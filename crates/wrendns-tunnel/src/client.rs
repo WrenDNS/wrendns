@@ -280,6 +280,9 @@ async fn connect_once(sh: &Arc<Shared>) -> (End, Option<Instant>) {
 
     let (out_tx, out_rx) = mpsc::channel::<TunnelFrame>(16);
     let conn = Conn::new(Arc::clone(sh), out_tx, out_rx);
+    if let Ok(mut g) = conn.slot.lock() {
+        *g = slot;
+    }
     if let Ok(mut g) = sh.current.lock() {
         *g = Some(Arc::clone(&conn));
     }
@@ -342,16 +345,6 @@ async fn connect_once(sh: &Arc<Shared>) -> (End, Option<Instant>) {
         }
     };
     let hello_at = conn.hello_instant.lock().ok().and_then(|g| *g);
-    // The first successful connection under a pin promotes it (§2.1.1): only when the hellos
-    // completed, so a broker that accepts and drops cannot move the pins.
-    if hello_at.is_some() {
-        if let (Some(slot), Ok(mut p)) = (slot, sh.pins.lock()) {
-            p.connected_under(slot);
-            if let Some(path) = &sh.cfg.pins_path {
-                let _ = p.save(path);
-            }
-        }
-    }
     if let Ok(mut g) = sh.current.lock() {
         *g = None;
     }
@@ -635,6 +628,16 @@ impl Ctl {
             conn.close_with(reason::SHUTDOWN, End::Untrusted("the broker's hello names another tenant or slug".into()))
                 .await;
             return Flow::Stop;
+        }
+        // The first successful connection under a pin promotes it (§2.1.1): the broker's chain was
+        // proven by the handshake and its hello names this tenant and slug. A rollover announced
+        // in this very hello is judged by the key just promoted.
+        let slot = conn.slot.lock().ok().and_then(|mut g| g.take());
+        if let (Some(slot), Ok(mut p)) = (slot, sh.pins.lock()) {
+            p.connected_under(slot);
+            if let Some(path) = &sh.cfg.pins_path {
+                let _ = p.save(path);
+            }
         }
         if let Some(r) = &h.ca_rollover {
             let res = sh.pins.lock().map(|mut p| {

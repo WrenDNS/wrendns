@@ -24,6 +24,12 @@ pub mod fake_broker;
 #[cfg(test)]
 mod rollover_vectors;
 #[cfg(test)]
+mod tests_relay;
+#[cfg(test)]
+mod tests_session;
+#[cfg(test)]
+mod tests_support;
+#[cfg(test)]
 mod tls_tests;
 #[cfg(test)]
 mod vectors;

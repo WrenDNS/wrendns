@@ -351,6 +351,8 @@ pub(crate) struct Conn {
     pub out_tx: Mutex<Option<mpsc::Sender<TunnelFrame>>>,
     pub out_rx: Mutex<Option<mpsc::Receiver<TunnelFrame>>>,
     pub hello_instant: Mutex<Option<Instant>>,
+    /// Which pin the broker's chain matched; taken when the hellos complete (§2.1.1).
+    pub slot: Mutex<Option<crate::tls::Slot>>,
     pub end: Mutex<Option<End>>,
     pub end_notify: Notify,
     /// Relayed and blob streams in flight (the drain waits for them).
@@ -370,6 +372,7 @@ impl Conn {
             out_tx: Mutex::new(Some(out_tx)),
             out_rx: Mutex::new(Some(out_rx)),
             hello_instant: Mutex::new(None),
+            slot: Mutex::new(None),
             end: Mutex::new(None),
             end_notify: Notify::new(),
             active: AtomicU64::new(0),

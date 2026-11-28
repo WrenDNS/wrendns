@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 # The fake broker is for tests only: compiled under cfg(test) and, for the e2e build, this feature.
-fake-broker = ["dep:rcgen", "dep:time"]
+fake-broker = ["dep:rcgen", "dep:time", "dep:tempfile"]
 
 [dependencies]
 # REQ: CLD-901 — every one of these is already linked by the cluster channel or the listeners.
@@ -31,12 +31,14 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 http-body-util = { version = "0.1.5", features = ["channel"] }
 h2 = "0.4.20"
 http = "1"
+http-body = "1"
 bytes = "1.12.1"
 tokio = { version = "1.53.1", features = ["net", "time", "rt", "macros", "io-util", "sync", "fs"] }
 tracing = "0.1.44"
 x509-parser = "0.18.1"
 rcgen = { version = "0.14.10", features = ["x509-parser"], optional = true }
 time = { version = "0.3.55", optional = true }
+tempfile = { version = "3.27.0", optional = true }
 
 [dev-dependencies]
 time = "0.3.55"
