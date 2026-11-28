@@ -79,6 +79,10 @@ opt-level = "s"
 [profile.release.package.wrendns-cluster]
 opt-level = "s"
 
+# REQ: CLD-901 — the cloud tunnel runs on its own tasks off the DNS path: size, not speed.
+[profile.release.package.wrendns-tunnel]
+opt-level = "s"
+
 [profile.release.package.utoipa]
 opt-level = "s"
 
