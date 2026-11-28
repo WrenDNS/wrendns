@@ -6,7 +6,7 @@
   // wrong link is fixed here: Move a record to another device, Unlink it, Merge two devices, Split
   // records out, each with a preview of the records that would move. It only reads the network and never
   // names a device in DNS (DSC-901).
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { api, type S } from '../lib/api';
   import { poll } from '../lib/poll';
   import { can } from '../lib/session.svelte';
@@ -14,9 +14,11 @@
   import CmdbPicker from '../lib/components/CmdbPicker.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
+  import Icon from '../lib/components/Icon.svelte';
   import LocationBadge from '../lib/components/LocationBadge.svelte';
   import LocationFilter from '../lib/components/LocationFilter.svelte';
   import { loadLocations, locationOfName, locs } from '../lib/locations.svelte';
+  import { navigate, route } from '../lib/router.svelte';
 
   type Entry = S['ConfigEntry'];
   type Ci = S['CmdbCi'];
@@ -207,8 +209,59 @@
     void loadLocations();
   });
   const placed = (c: Ci) => (c.ty === 'device' ? locationOfName(c.name) : undefined);
+  // Sorting. The list API pages by id and has no sort, so a column sorts the rows loaded so far (a
+  // server-side sort would need a sort key in the cursor and an index per column: not a small change).
+  type SortKey = 'name' | 'ty' | 'location' | 'sources' | 'records' | 'flags';
+  let sortKey = $state<SortKey | ''>('');
+  let sortDesc = $state(false);
+  const flagCount = (c: Ci) => (c.unconfirmed ? 1 : 0) + (c.unmappedPort ? 1 : 0) + (c.proposals > 0 ? 1 : 0);
+  const cell = (c: Ci, k: SortKey): string | number => {
+    switch (k) {
+      case 'name':
+        return c.name ?? c.id;
+      case 'ty':
+        return `${c.ty} ${c.kind ?? ''}`;
+      case 'location':
+        return placed(c)?.label ?? '';
+      case 'sources':
+        return c.sources.join(', ');
+      case 'records':
+        return c.records;
+      default:
+        return flagCount(c) * 1000 + c.proposals;
+    }
+  };
+  const sorted = (rows: Ci[]): Ci[] => {
+    const k = sortKey;
+    if (!k) return rows;
+    const dir = sortDesc ? -1 : 1;
+    return [...rows].sort((a, b) => {
+      const x = cell(a, k);
+      const y = cell(b, k);
+      // A cell with nothing in it sorts last either way.
+      if (x === '' || y === '') return x === y ? 0 : x === '' ? 1 : -1;
+      return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: 'base' })) * dir;
+    });
+  };
+  function sortBy(k: SortKey) {
+    if (sortKey === k) sortDesc = !sortDesc;
+    else {
+      sortKey = k;
+      sortDesc = false;
+    }
+  }
+  const ariaSort = (k: SortKey) => (sortKey === k ? (sortDesc ? 'descending' : 'ascending') : undefined);
+  const columns: [SortKey, string][] = [
+    ['name', 'Name'],
+    ['ty', 'Type'],
+    ['location', 'Location'],
+    ['sources', 'Sources'],
+    ['records', 'Records'],
+    ['flags', 'Flags'],
+  ];
+
   const groups = $derived.by(() => {
-    const rows = items.filter((c) => !locFilter || placed(c)?.slug === locFilter);
+    const rows = sorted(items.filter((c) => !locFilter || placed(c)?.slug === locFilter));
     if (!byLocation || !locs.items.length) return rows.length ? [{ key: '', label: '', rows }] : [];
     const out = locs.items.map((l) => ({ key: l.slug, label: l.label || l.slug, rows: rows.filter((c) => placed(c)?.slug === l.slug) }));
     out.push({ key: '', label: 'No location', rows: rows.filter((c) => !placed(c)) });
@@ -233,19 +286,86 @@
   let detailError = $state<unknown>(null);
   let ticked = $state<Record<string, boolean>>({});
 
+  let heading = $state<HTMLElement | undefined>();
+
+  // A CI opens through the address (`#/cmdb?ci=<id>`): a link to it works and Back closes it.
+  function go(id: string) {
+    if (route.params.get('ci') === id) void open(id);
+    else navigate('/cmdb', { ci: id });
+  }
+  function close() {
+    const was = selected;
+    navigate('/cmdb');
+    void tick().then(() => document.querySelector<HTMLElement>(`[data-testid="cmdb-row"][data-ci="${was}"] button`)?.focus());
+  }
   async function open(id: string) {
     selected = id;
     try {
-      detail = await api.cmdbCi(id);
+      const d = await api.cmdbCi(id);
+      if (selected !== id) return; // another CI was asked for meanwhile
+      detail = d;
       // A merged-away id leads to the CI it became.
-      selected = detail.ci.id;
+      selected = d.ci.id;
+      if (d.ci.id !== id && route.params.get('ci') === id) navigate('/cmdb', { ci: d.ci.id }, true);
       ticked = {};
       detailError = null;
+      // It opens below the list: bring it into view and put focus on its heading.
+      await tick();
+      heading?.scrollIntoView({ block: 'start' });
+      heading?.focus({ preventScroll: true });
     } catch (e) {
+      if (selected !== id) return;
       detail = null;
       detailError = e;
     }
   }
+  $effect(() => {
+    const id = route.params.get('ci');
+    const running = status?.running === true;
+    untrack(() => {
+      if (!id) {
+        selected = null;
+        detail = null;
+        detailError = null;
+      } else if (running && id !== selected) void open(id);
+    });
+  });
+  // A click on the row opens the CI, unless it landed on a control inside the row (a link, a button).
+  function rowClick(e: MouseEvent, id: string) {
+    if ((e.target as HTMLElement).closest('a, button, input, select, textarea, label')) return;
+    go(id);
+  }
+
+  // -- where a CI came from -------------------------------------------------------------------------
+  // The rule that linked a record, in words (the labels the reconciliation writes, `docs/design/cmdb.md`).
+  const linkWords = (link: string): string => {
+    switch (link) {
+      case 'auto:R2':
+        return 'matched by MAC address';
+      case 'auto:R3':
+        return 'matched by serial number';
+      case 'auto:R4':
+      case 'auto:key':
+        return "matched by the source's own device key";
+      case 'auto:addr':
+        return 'matched by an address it shares with another record';
+      case 'auto:port':
+        return 'matched by the switch port it was seen on';
+      case 'auto:own':
+        return 'no key matched: made a device of its own';
+      case 'manual':
+        return 'linked by hand';
+      case 'none':
+        return 'not linked to a device';
+      default:
+        return link;
+    }
+  };
+  // The record with the earliest first-seen time: the source that first reported the CI.
+  const firstRecord = $derived(
+    (detail?.records ?? []).reduce<Rec | null>((best, r) => (best === null || r.firstSeen < best.firstSeen ? r : best), null),
+  );
+  const reporting = $derived(new Set((detail?.records ?? []).filter((r) => r.state === 'present').map((r) => r.source)).size);
 
   const recKey = (r: Rec) => `${r.source}\u0000${r.key}`;
   const tickedRecords = $derived((detail?.records ?? []).filter((r) => ticked[recKey(r)]));
@@ -324,8 +444,8 @@
     await loadProposals();
     // Show where it ended: the new device of a split or an unlink, the survivor of a merge, else
     // the CI that was open (or the one the record went to).
-    const go = r.op === 'split' || r.op === 'unlink' || r.op === 'merge' ? (r.result ?? selected) : (was?.id ?? selected);
-    if (go) await open(go);
+    const target = r.op === 'split' || r.op === 'unlink' || r.op === 'merge' ? (r.result ?? selected) : (was?.id ?? selected);
+    if (target) go(target);
   }
 
   // -- the merge proposals -------------------------------------------------------------------------
@@ -486,8 +606,8 @@
               <span class="muted small">(rule {p.rule})</span>
               <div class="small">{p.detail}</div>
               <div class="row actions">
-                <button class="link" onclick={() => open(p.a)}>Open <code>{short(p.a)}</code></button>
-                <button class="link" onclick={() => open(p.b)}>Open <code>{short(p.b)}</code></button>
+                <button class="link" onclick={() => go(p.a)}>Open <code>{short(p.a)}</code></button>
+                <button class="link" onclick={() => go(p.b)}>Open <code>{short(p.b)}</code></button>
                 {#if operator && p.kind !== 'ambiguous_record'}
                   <button onclick={() => proposeMerge(p)} data-testid="cmdb-propose-merge">Merge them…</button>
                 {/if}
@@ -525,13 +645,23 @@
       <ErrorNote error={listError} />
       <div class="table-wrap">
         <table data-testid="cmdb-cis">
-          <thead><tr><th>Name</th><th>Type</th><th>Location</th><th>Sources</th><th>Records</th><th>Flags</th></tr></thead>
+          <thead>
+            <tr>
+              {#each columns as [k, label] (k)}
+                <th aria-sort={ariaSort(k)}>
+                  <button class="sort" onclick={() => sortBy(k)} data-testid={`cmdb-sort-${k}`}>{label}{#if sortKey === k}<span aria-hidden="true" class="arrow"><Icon name={sortDesc ? 'down' : 'up'} size={12} /></span>{/if}</button>
+                </th>
+              {/each}
+            </tr>
+          </thead>
           <tbody>
             {#each groups as g, gi (gi)}
               {#if g.label}<tr data-testid="cmdb-location-group"><th colspan="6">{g.label} ({g.rows.length})</th></tr>{/if}
             {#each g.rows as c (c.id)}
-              <tr data-testid="cmdb-row" data-ci={c.id} data-name={c.name ?? ''}>
-                <td><button class="link" onclick={() => open(c.id)}>{c.name ?? c.id}</button></td>
+              <!-- The whole row opens the CI for a pointer; the name is the button for the keyboard. -->
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+              <tr data-testid="cmdb-row" data-ci={c.id} data-name={c.name ?? ''} class="pick" class:selected={c.id === selected} onclick={(e) => rowClick(e, c.id)}>
+                <td><button class="link" aria-current={c.id === selected ? 'true' : undefined} onclick={() => go(c.id)}>{c.name ?? c.id}</button></td>
                 <td>{c.ty}{#if c.kind} <span class="muted small">({c.kind})</span>{/if}</td>
                 <td class="small"><LocationBadge loc={placed(c)} /></td>
                 <td class="small">{c.sources.join(', ')}</td>
@@ -549,7 +679,10 @@
           </tbody>
         </table>
       </div>
-      {#if next}<button onclick={() => loadList(true)} disabled={loadingList}>More</button>{/if}
+      {#if next}
+        {#if sortKey}<p class="muted small" data-testid="cmdb-sort-note">Sorted within the {items.length} loaded; load more to include the rest.</p>{/if}
+        <button onclick={() => loadList(true)} disabled={loadingList}>More</button>
+      {/if}
     </section>
 
     {#if picking}
@@ -562,10 +695,20 @@
 
     {#if detail}
       <section class="card" data-testid="cmdb-ci" data-ci={detail.ci.id}>
-        <h2>{detail.ci.name ?? detail.ci.id}</h2>
+        <div class="row">
+          <h2 tabindex="-1" bind:this={heading}>{detail.ci.name ?? detail.ci.id}</h2>
+          <button onclick={close} data-testid="cmdb-ci-close" aria-label="Close this CI">Close</button>
+        </div>
         <p class="small">
           <code>{detail.ci.id}</code> · {detail.ci.ty}{#if detail.ci.kind} ({detail.ci.kind}){/if} · first seen {when(detail.ci.firstSeen)}{#if detail.ci.lastSeen}, last seen {when(detail.ci.lastSeen)}{/if}{#if detail.ci.daysSeen}{' '}on {detail.ci.daysSeen} day{detail.ci.daysSeen === 1 ? '' : 's'}{/if}
         </p>
+        {#if firstRecord}
+          <p class="small" data-testid="cmdb-origin">
+            <strong>Origin</strong><HelpButton id="cmdb-origin" />
+            First reported by <strong>{firstRecord.source}</strong>{#if firstRecord.firstSeen} on {when(firstRecord.firstSeen)}{/if}.
+            {reporting} source{reporting === 1 ? '' : 's'} report{reporting === 1 ? 's' : ''} it now.
+          </p>
+        {/if}
         {#if detail.ci.unconfirmed}<p class="small">No source confirms this yet: it was made from a record with no key that matched no device.</p>{/if}
         {#each detail.aliases as a (a.id)}
           <p class="small muted" data-testid="cmdb-alias">The id <code>{short(a.id)}</code> was merged into this one and redirects until {when(a.until)}.</p>
@@ -592,7 +735,8 @@
                       <input type="checkbox" aria-label={`Select ${r.source} ${r.key}`} bind:checked={ticked[recKey(r)]} data-testid="cmdb-tick" />
                     {/if}
                     {r.source}<br /><code class="small">{r.key}</code><br />
-                    <span class="muted small">{r.state}, {r.link}</span>
+                    <span class="muted small">{r.state}, first seen {when(r.firstSeen)}</span><br />
+                    <span class="muted small" data-testid="cmdb-link" title={r.link}>{linkWords(r.link)}</span>
                     {#if operator && detail.ci.ty === 'device'}
                       <br />
                       <button class="link" onclick={() => startMove(r)} data-testid="cmdb-move">Move to…</button>
@@ -650,6 +794,28 @@
 </div>
 
 <style>
+  tr.pick {
+    cursor: pointer;
+  }
+  tr.selected td {
+    background: color-mix(in srgb, var(--accent, currentColor) 12%, transparent);
+  }
+  button.sort {
+    all: unset;
+    cursor: pointer;
+    font: inherit;
+    text-transform: inherit;
+    letter-spacing: inherit;
+  }
+  button.sort:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .arrow {
+    margin-left: var(--space-1);
+    opacity: 0.6;
+    font-size: 0.8em;
+  }
   tr.differs th,
   tr.differs td {
     background: color-mix(in srgb, var(--warn) 12%, transparent);
