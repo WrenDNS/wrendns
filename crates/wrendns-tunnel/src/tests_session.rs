@@ -751,3 +751,27 @@ async fn cld_901_rollover_in_broker_hello_is_applied_and_the_new_key_promoted() 
         assert_eq!(p.last_seq, 2);
     }
 }
+
+// REQ: CLD-901 (§2.1, ADR-1117 p57, §14.5) — a peer that completes TCP and then says nothing: the node
+// gives up at its handshake deadline, counts a failed attempt and dials again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_901_a_silent_peer_is_a_failed_attempt_at_the_handshake_deadline() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = silent.local_addr().unwrap().to_string();
+    let accepted = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let a2 = std::sync::Arc::clone(&accepted);
+    tokio::spawn(async move {
+        let mut keep = Vec::new();
+        while let Ok((s, _)) = silent.accept().await {
+            a2.fetch_add(1, Ordering::Relaxed);
+            keep.push(s);
+        }
+    });
+    let mut o = Opts::default();
+    o.connect = Some(addr);
+    o.timeouts.handshake = Duration::from_millis(300);
+    let f = Fixture::with(o).await;
+    until("two failed attempts", || Metrics::get(&f.tunnel.status.metrics.failed_attempts) >= 2).await;
+    assert!(accepted.load(Ordering::Relaxed) >= 2, "it dials again");
+    assert!(f.tunnel.status.snapshot().last_error.contains("handshake"));
+}

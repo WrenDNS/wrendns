@@ -105,6 +105,8 @@ pub struct Opts {
     pub features: Vec<String>,
     /// The node's pins when they differ from the broker's CA (current, backup).
     pub pins: Option<(Vec<u8>, Option<Vec<u8>>)>,
+    /// Dial this address instead of the fake broker's (a peer that never answers).
+    pub connect: Option<String>,
 }
 
 impl Default for Opts {
@@ -132,6 +134,7 @@ impl Default for Opts {
             broker: |_| {},
             features: vec![],
             pins: None,
+            connect: None,
         }
     }
 }
@@ -176,7 +179,7 @@ impl Fixture {
             ..TestBlobs::default()
         });
         let cfg = Config {
-            connect: broker.addr.to_string(),
+            connect: o.connect.unwrap_or_else(|| broker.addr.to_string()),
             server_name: host,
             suffix: SUFFIX.into(),
             binding: Binding {
