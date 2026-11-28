@@ -6746,7 +6746,7 @@ Owner decisions (2026-11-26, through the question tool): point 4 (the dnstap edi
 
 **Open (owner):** none that blocks the work. Left as the conservative option, not asked (2026-11-27): the attributes and the new encodings do not apply to an event sink's logs; the cluster name attribute is automatic and has no switch; mutual TLS (a client certificate) for the collector is not built.
 
-## ADR-1115 - Delegated DNS providers: a kind with no credential, the CNAME the owner creates by hand, and its verification at the zone's authoritative servers (Proposed 2026-11-28; CLD-904, CLD-919, DSC-908, CLU-004; T36.10b step b5; follows ADR-1084 as amended 2026-11-27, ADR-1109 and ADR-1112)
+## ADR-1115 — Delegated DNS providers: a kind with no credential, the CNAME the owner creates by hand, and its verification at the zone's authoritative servers (Proposed 2026-11-28; CLD-904, CLD-919, DSC-908, CLU-004; T36.10b step b5; follows ADR-1084 as amended 2026-11-27, ADR-1109 and ADR-1112)
 
 **Context:** Step b5 of T36.10b brings delegation for a DNS host without a usable API (GoDaddy and others). ADR-1084 (as amended) decided: no GoDaddy key is stored; the operator creates one `_acme-challenge` CNAME by hand, once; and the node verifies that CNAME by asking the zone's authoritative servers, found through the configured upstreams, never its own local data or cache (decided by the precedent of the other public checks). ADR-1109 stored `delegated_to` as a domain name and did nothing with it. Where the records were silent, each point below is the most conservative choice and is listed for the owner.
 
