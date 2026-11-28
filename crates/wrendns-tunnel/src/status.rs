@@ -22,6 +22,25 @@ pub mod health {
     pub const LEASE_REFUSED: &str = "cloud_lease_refused";
 }
 
+/// The metric names of §13, in the `wrendns_cloud_tunnel_` family (ADR-1119 point 7). The
+/// counters below are exported under these names by the node's metrics page; a labelled one
+/// takes its label from a fixed set, never from the broker's text.
+pub mod metric {
+    pub const UP: &str = "wrendns_cloud_tunnel_up";
+    pub const RECONNECTS: &str = "wrendns_cloud_tunnel_reconnects_total";
+    pub const STREAMS: &str = "wrendns_cloud_tunnel_streams";
+    pub const STREAMS_REFUSED: &str = "wrendns_cloud_tunnel_streams_refused_total";
+    pub const RELAY_HEADER_REFUSED: &str = "wrendns_cloud_tunnel_relay_header_refused_total";
+    pub const HEARTBEATS_DROPPED: &str = "wrendns_cloud_tunnel_heartbeats_dropped_total";
+    pub const FRAMES_IGNORED: &str = "wrendns_cloud_tunnel_frames_ignored_total";
+    pub const REFUSED_AFTER_CLOSE: &str = "wrendns_cloud_tunnel_streams_refused_after_close_total";
+    pub const UNREAD_RESETS: &str = "wrendns_cloud_tunnel_unread_resets_total";
+    pub const BLOBS_FAILED: &str = "wrendns_cloud_tunnel_blobs_failed_total";
+    pub const ROLLOVER_IGNORED: &str = "wrendns_cloud_tunnel_ca_rollover_ignored_total";
+    pub const QUEUE_FULL: &str = "wrendns_cloud_tunnel_send_queue_full_total";
+    pub const PIN_SAVE_FAILED: &str = "wrendns_cloud_tunnel_pin_save_failed_total";
+}
+
 /// The tunnel's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +73,10 @@ pub struct Metrics {
     pub blob_done_ignored: AtomicU64,
     pub rollover_ignored: AtomicU64,
     pub failed_attempts: AtomicU64,
+    /// The control stream's send queue was full when a frame other than a heartbeat was queued.
+    pub queue_full: AtomicU64,
+    /// Saving the pin file failed (the pins in memory are ahead of the pins on disk).
+    pub pin_save_failed: AtomicU64,
     header_refused: [AtomicU64; 10],
     blob_failed: Mutex<BTreeMap<String, u64>>,
 }
@@ -75,10 +98,16 @@ impl Metrics {
             .map_or(0, |i| self.header_refused[i].load(Ordering::Relaxed))
     }
 
-    /// Counts one failed blob by reason.
+    /// Counts one failed blob by reason. The label is one of the fixed codes of §2.5; any other
+    /// text from the broker is counted under `unknown`, so the label set stays bounded.
     pub fn blob_failed(&self, reason: &str) {
+        let label = if crate::proto::BLOB_REASONS.contains(&reason) {
+            reason
+        } else {
+            "unknown"
+        };
         if let Ok(mut m) = self.blob_failed.lock() {
-            *m.entry(reason.to_owned()).or_default() += 1;
+            *m.entry(label.to_owned()).or_default() += 1;
         }
     }
 
@@ -143,6 +172,9 @@ struct Inner {
 #[derive(Debug)]
 pub struct Status {
     inner: Mutex<Inner>,
+    /// When the broker last acknowledged a heartbeat, across connections (or when the tunnel
+    /// started): `cloud_unreachable` is raised 60 s after it, whatever ended the connection.
+    last_ack: Mutex<std::time::Instant>,
     /// The counters.
     pub metrics: Metrics,
 }
@@ -170,7 +202,23 @@ impl Status {
                 attempts: 0,
             }),
             metrics: Metrics::default(),
+            last_ack: Mutex::new(std::time::Instant::now()),
         }
+    }
+
+    /// Notes a heartbeat acknowledgement (or the start of a tunnel).
+    pub fn touch_ack(&self) {
+        if let Ok(mut g) = self.last_ack.lock() {
+            *g = std::time::Instant::now();
+        }
+    }
+
+    /// The instant of the last acknowledgement.
+    #[must_use]
+    pub fn last_ack(&self) -> std::time::Instant {
+        self.last_ack
+            .lock()
+            .map_or_else(|_| std::time::Instant::now(), |g| *g)
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> Option<R> {

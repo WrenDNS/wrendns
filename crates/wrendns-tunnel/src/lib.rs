@@ -49,6 +49,12 @@
     )
 )]
 
+// The fake broker is for tests: a release build with it enabled (through feature unification or by
+// hand) is refused at compile time, and so is the test address table that accepts the
+// documentation ranges.
+#[cfg(all(feature = "fake-broker", not(debug_assertions), not(test)))]
+compile_error!("the wrendns-tunnel fake-broker feature must never be enabled in a release build");
+
 pub mod backoff;
 pub mod client;
 pub mod conn;
@@ -69,6 +75,8 @@ mod rollover_vectors;
 mod tests_blob;
 #[cfg(test)]
 mod tests_close;
+#[cfg(test)]
+mod tests_fix;
 #[cfg(test)]
 mod tests_relay;
 #[cfg(test)]

@@ -225,6 +225,62 @@ pub mod reason {
     pub const RENEW_PENDING: &str = "renew_pending";
 }
 
+/// The `BlobDone.reason` codes of §2.5 / §11: the only labels the failed-blob counter takes.
+pub const BLOB_REASONS: [&str; 9] = [
+    "blob_limit",
+    "blob_expired",
+    "blob_kind_unknown",
+    "blob_too_large",
+    "blob_unknown",
+    "blob_size_mismatch",
+    "blob_hash_mismatch",
+    "blob_invalid",
+    "blob_stalled",
+];
+
+/// A reason code of §11: lowercase snake_case, at most 64 bytes, not empty.
+#[must_use]
+pub fn is_code(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Like [`is_code`] but an empty string is allowed (an optional code field).
+#[must_use]
+pub fn is_code_or_empty(s: &str) -> bool {
+    s.is_empty() || is_code(s)
+}
+
+/// How a `Close.reason` from the broker is shown (§11): a known code as it is, any other code as
+/// "unknown (<code>)". The text is never acted on.
+#[must_use]
+pub fn shown_reason(r: &str) -> String {
+    const KNOWN: [&str; 13] = [
+        reason::REMOVED,
+        reason::KEY_REPLACED,
+        reason::SUSPENDED,
+        reason::SUPERSEDED,
+        reason::IDENTITY_MISMATCH,
+        reason::VERSION_UNSUPPORTED,
+        reason::DRAINING,
+        reason::OVERLOADED,
+        reason::PROTOCOL_ERROR,
+        reason::SHUTDOWN,
+        reason::RENEWED,
+        reason::RENEW_REFUSED,
+        reason::RENEW_PENDING,
+    ];
+    if KNOWN.contains(&r) {
+        r.to_owned()
+    } else if is_code(r) {
+        format!("unknown ({r})")
+    } else {
+        "unknown".to_owned()
+    }
+}
+
 /// An identifier field: exactly `n` bytes, not all zero (§0 "Identifiers").
 #[must_use]
 pub fn is_id(b: &[u8], n: usize) -> bool {
@@ -319,12 +375,15 @@ pub fn check_close(c: &Close) -> Result<(), Fault> {
     if c.reason.len() > 64 || c.message.len() > 256 {
         return Err(proto("string too long in Close"));
     }
+    if !is_code(&c.reason) {
+        return Err(proto("Close.reason is not a code"));
+    }
     Ok(())
 }
 
 /// The receiver's checks on a `BlobOffer` (§2.5, Appendix A).
 pub fn check_blob_offer(o: &BlobOffer) -> Result<(), Fault> {
-    if o.kind.len() > 64 || o.sha256.len() != 32 || o.size == 0 {
+    if !is_code(&o.kind) || o.sha256.len() != 32 || o.size == 0 {
         return Err(proto("malformed BlobOffer"));
     }
     Ok(())
@@ -332,7 +391,7 @@ pub fn check_blob_offer(o: &BlobOffer) -> Result<(), Fault> {
 
 /// The receiver's checks on a `BlobDone` (§2.5, Appendix A).
 pub fn check_blob_done(d: &BlobDone) -> Result<(), Fault> {
-    if d.sha256.len() != 32 || d.reason.len() > 64 {
+    if d.sha256.len() != 32 || !is_code_or_empty(&d.reason) {
         return Err(proto("malformed BlobDone"));
     }
     Ok(())
@@ -340,8 +399,8 @@ pub fn check_blob_done(d: &BlobDone) -> Result<(), Fault> {
 
 /// `HeartbeatAck` strings (the lease status is a code of at most 64 bytes).
 pub fn check_heartbeat_ack(a: &HeartbeatAck) -> Result<(), Fault> {
-    if a.lease_status.len() > 64 {
-        return Err(proto("lease_status too long"));
+    if !is_code_or_empty(&a.lease_status) {
+        return Err(proto("lease_status is not a code"));
     }
     Ok(())
 }

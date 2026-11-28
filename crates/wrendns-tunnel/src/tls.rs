@@ -167,6 +167,10 @@ pub enum RolloverIgnored {
     Seq,
     #[error("not_before is under 30 days after issued")]
     Notice,
+    #[error(
+        "the announced key is the current one, but a backup pin exists (no promotion happened)"
+    )]
+    BackupPresent,
 }
 
 /// Which pin a broker chain matched.
@@ -329,7 +333,13 @@ impl PinSet {
         }
         if new == self.current {
             // The recovery announcement after a promotion: nothing is pending, `not_before` is not
-            // checked, and the announced backup is the backup pin at once.
+            // checked, and the announced backup is the backup pin at once. Only while the node has
+            // no backup pin, which is the state right after a promotion under the backup key
+            // (§2.1.1): with a backup present, a stolen current key could otherwise replace the
+            // offline backup pin without the 30 days' notice.
+            if self.backup.is_some() {
+                return Err(RolloverIgnored::BackupPresent);
+            }
             self.backup = Some(backup);
             self.last_seq = s.seq;
             return Ok(());

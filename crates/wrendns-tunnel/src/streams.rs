@@ -20,8 +20,17 @@ use tokio::sync::Notify;
 
 use crate::conn::{Conn, GaugeKind, RelayedStream, StreamGuard, budget_gauge};
 use crate::proto::Body as FrameBody;
+use crate::proto::reason as reason_code;
 use crate::relay::{self, Budget, Refusal, RelayHeader};
 use crate::status::Metrics;
+
+/// What the node holds of the caller's bytes the inner side has not read, per relayed stream, for
+/// every class (§7.1).
+pub(crate) const INBOUND_CAP: usize = 16 * 1024;
+
+/// The most offers of the broker a connection tracks at once, ended ones included (they stay for
+/// the 404-versus-503 rule): past it an offer is refused as `blob_limit`.
+pub(crate) const MAX_TRACKED_OFFERS: usize = 64;
 
 pub(crate) type RespBody = BoxBody<Bytes, h2::Error>;
 
@@ -84,7 +93,12 @@ pub(crate) async fn handle(
             return blob_put(&conn, hash, req.into_body()).await;
         }
     }
-    Ok(refuse(StatusCode::NOT_FOUND, "unknown_path", None))
+    // Not a code of §11 of its own: a stream the node does not serve is a protocol fault.
+    Ok(refuse(
+        StatusCode::NOT_FOUND,
+        reason_code::PROTOCOL_ERROR,
+        None,
+    ))
 }
 
 fn parse_hash(h: &str) -> Option<[u8; 32]> {
@@ -107,7 +121,8 @@ fn control(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<RespBody> {
         tokio::spawn(async move { c.protocol_error("a second control stream").await });
         return refuse(StatusCode::BAD_REQUEST, "protocol_error", None);
     }
-    let (tx, body) = Channel::<Bytes, h2::Error>::new(16);
+    // One deep: the node's outbound queue is the 16 frames of the mpsc and nothing more (§7.1).
+    let (tx, body) = Channel::<Bytes, h2::Error>::new(1);
     conn.control_started.notify_one();
     let c = Arc::clone(conn);
     tokio::spawn(crate::client::control_task(c, req.into_body(), tx));
@@ -172,14 +187,19 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
         }
         return refuse(StatusCode::SERVICE_UNAVAILABLE, reason, None);
     };
-    // The send buffer per stream: DNS 16 KiB, UI 256 KiB (§7.1).
+    // Two one-way pipes, so that each direction has its own size (§7.1): inbound (the caller's
+    // bytes the inner side has not read) is 16 KiB for every class; the node's own send queue is
+    // 16 KiB for DNS and 256 KiB for UI, and the pipe, the read chunk and the one-deep response
+    // channel together stay inside that figure.
     let cap = match class.budget {
         Budget::Dns => 16 * 1024,
         Budget::Ui => 256 * 1024,
     };
-    let (inner, ours) = tokio::io::duplex(cap);
-    let (mut from_inner, mut to_inner) = tokio::io::split(ours);
-    let (mut tx, resp) = Channel::<Bytes, h2::Error>::new(4);
+    let chunk = (cap / 4).min(16 * 1024);
+    let (in_inner, mut to_inner) = tokio::io::duplex(INBOUND_CAP);
+    let (out_inner, mut from_inner) = tokio::io::duplex(cap / 2);
+    let inner = crate::conn::PipeIo::new(in_inner, out_inner);
+    let (mut tx, resp) = Channel::<Bytes, h2::Error>::new(1);
     let abort = Arc::new(Notify::new());
     conn.active.fetch_add(1, Ordering::AcqRel);
     let stall = sh.cfg.timeouts.unread_stall;
@@ -215,7 +235,7 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
     let c_out = Arc::clone(conn);
     let a_out = Arc::clone(&abort);
     tokio::spawn(async move {
-        let mut buf = vec![0u8; 16 * 1024];
+        let mut buf = vec![0u8; chunk];
         loop {
             tokio::select! {
                 () = a_out.notified() => {
@@ -432,10 +452,17 @@ async fn read_put(
     if digest.as_ref() != hash {
         return fail("blob_hash_mismatch").await;
     }
-    if conn.sh.blobs.store(kind, buf).is_err() {
-        return fail("blob_invalid").await;
+    // The offer may have ended while the body was in flight (expired, or stalled by a third stream),
+    // and two streams of one offer may both have reached this point: only the one that ends the
+    // offer stores, and the others answer as for an unknown offer.
+    if !conn.claim_in_offer(&hash) {
+        return Ok(refuse(StatusCode::NOT_FOUND, "blob_unknown", None));
     }
-    conn.finish_in_offer(hash, true, "").await;
+    if conn.sh.blobs.store(kind, buf).is_err() {
+        conn.done_in_offer(hash, false, "blob_invalid").await;
+        return Ok(refuse(StatusCode::BAD_REQUEST, "blob_invalid", None));
+    }
+    conn.done_in_offer(hash, true, "").await;
     Ok(ok_full(Bytes::new()))
 }
 
@@ -445,17 +472,18 @@ pub(crate) async fn on_offer(conn: &Arc<Conn>, o: crate::proto::BlobOffer) {
         return;
     };
     // At most 16 outstanding; a second offer of a hash still outstanding is ignored.
-    let (dup, outstanding) = {
+    let (dup, outstanding, tracked) = {
         let Ok(b) = conn.blob.lock() else { return };
         (
             b.inbound.get(&hash).is_some_and(|x| !x.ended),
             b.inbound.values().filter(|x| !x.ended).count(),
+            b.inbound.len(),
         )
     };
     if dup {
         return;
     }
-    if outstanding >= 16 {
+    if outstanding >= 16 || tracked >= MAX_TRACKED_OFFERS {
         conn.refuse_offer(&o, "blob_limit").await;
         return;
     }
@@ -532,13 +560,18 @@ pub(crate) async fn offer_out(
             },
         );
     }
-    conn.send(crate::proto::frame(FrameBody::BlobOffer(
+    if !conn.try_queue(crate::proto::frame(FrameBody::BlobOffer(
         crate::proto::BlobOffer {
             kind: kind.to_owned(),
             sha256: hash.to_vec(),
             size,
         },
-    )))
-    .await;
+    ))) {
+        // A full queue: the offer is not made, and nothing waits for room.
+        if let Ok(mut b) = conn.blob.lock() {
+            b.outbound.remove(&hash);
+        }
+        return Err(());
+    }
     Ok(hash)
 }

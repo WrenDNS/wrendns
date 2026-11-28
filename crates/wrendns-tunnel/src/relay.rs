@@ -422,6 +422,7 @@ impl AddressTable {
 
     /// The test table: the documentation ranges (RFC 5737, RFC 3849) are allowed, so V1 to V7
     /// can keep using them.
+    #[cfg(any(test, feature = "fake-broker"))]
     #[must_use]
     pub fn for_tests(lan: Vec<Net>) -> Self {
         Self {

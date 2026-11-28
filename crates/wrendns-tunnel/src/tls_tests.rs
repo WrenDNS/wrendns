@@ -426,3 +426,24 @@ fn cld_901_suite_order_by_cpu_capability() {
             .all(|s| matches!(s, rustls::SupportedCipherSuite::Tls13(_)))
     );
 }
+
+// REQ: CLD-901 (§2.1.1) — the recovery shortcut (`new_spki` equals the current key, no 30 days'
+// notice) is for the node that has no backup pin, right after a promotion. With a backup present,
+// an announcement of {current, X} leaves the backup unchanged and is ignored.
+#[test]
+fn cld_901_current_key_announcement_cannot_replace_an_existing_backup() {
+    let cur = TestCa::new(KeyType::P256);
+    let bk = TestCa::new(KeyType::Ed25519);
+    let attacker = TestCa::new(KeyType::P256);
+    let mut pins = PinSet::new(
+        CaKey::from_spki(&cur.spki()).unwrap(),
+        Some(CaKey::from_spki(&bk.spki()).unwrap()),
+    );
+    let before = pins.clone();
+    let r = announce(&cur, 1, cur.spki(), attacker.spki(), (ISSUED, 0));
+    assert_eq!(pins.apply_rollover(&r), Err(RolloverIgnored::BackupPresent));
+    assert_eq!(
+        pins, before,
+        "the backup, the pending list and seq are unchanged"
+    );
+}

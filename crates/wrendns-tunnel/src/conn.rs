@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use tokio::io::DuplexStream;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::proto::{BlobDone, BlobOffer, Body, CertIds, Close, Lease, TunnelFrame, frame};
@@ -147,12 +149,52 @@ pub trait ClusterView: Send + Sync + 'static {
     fn heartbeat(&self) -> HeartbeatState;
 }
 
+/// The node's end of a relayed stream: reads the caller's bytes from one pipe and writes its own
+/// to another, so that each direction has its own buffer size (§7.1).
+#[derive(Debug)]
+pub struct PipeIo {
+    rd: DuplexStream,
+    wr: DuplexStream,
+}
+
+impl PipeIo {
+    pub(crate) fn new(rd: DuplexStream, wr: DuplexStream) -> Self {
+        Self { rd, wr }
+    }
+}
+
+impl AsyncRead for PipeIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.rd).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PipeIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.wr).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.wr).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.wr).poll_shutdown(cx)
+    }
+}
+
 /// A relayed stream, handed to the node's own acceptors in-process (§2.3): an in-memory stream with
 /// a "relayed" context, never a socket.
 #[derive(Debug)]
 pub struct RelayedStream {
     /// The caller's bytes (TLS ClientHello first) in, the node's bytes out.
-    pub io: DuplexStream,
+    pub io: PipeIo,
     pub header: RelayHeader,
     pub class: Class,
     abort: Arc<Notify>,
@@ -162,7 +204,7 @@ pub struct RelayedStream {
 
 impl RelayedStream {
     pub(crate) fn new(
-        io: DuplexStream,
+        io: PipeIo,
         header: RelayHeader,
         class: Class,
         abort: Arc<Notify>,
@@ -365,6 +407,10 @@ pub(crate) struct Conn {
     /// Relayed and blob streams in flight (the drain waits for them).
     pub active: AtomicU64,
     pub blob: Mutex<BlobState>,
+    /// A `Close` of the node's own is in the queue / has been handed to the stream (§9: the
+    /// `GOAWAY` follows it).
+    pub close_queued: AtomicBool,
+    pub close_written: AtomicBool,
 }
 
 impl Conn {
@@ -388,6 +434,8 @@ impl Conn {
             end_notify: Notify::new(),
             active: AtomicU64::new(0),
             blob: Mutex::new(BlobState::default()),
+            close_queued: AtomicBool::new(false),
+            close_written: AtomicBool::new(false),
         })
     }
 
@@ -399,10 +447,21 @@ impl Conn {
         self.out_tx.lock().ok().and_then(|g| g.clone())
     }
 
-    /// Queues a frame, waiting for room.
+    /// Queues a frame without waiting; `false` when the queue is full or closed. No protocol
+    /// decision ever waits for queue space: a broker that grants no window must not be able to
+    /// park the control task (§7.1).
+    pub(crate) fn try_queue(&self, f: TunnelFrame) -> bool {
+        self.sender().is_some_and(|tx| tx.try_send(f).is_ok())
+    }
+
+    /// Queues a frame. A full queue means the broker is not reading the control stream: it is
+    /// counted and the tunnel is closed (it is never waited for).
     pub(crate) async fn send(&self, f: TunnelFrame) {
-        if let Some(tx) = self.sender() {
-            let _ = tx.send(f).await;
+        if !self.try_queue(f) {
+            Metrics::bump(&self.metrics().queue_full);
+            self.finish(End::Failed(
+                "the control stream's send queue is full".into(),
+            ));
         }
     }
 
@@ -438,12 +497,25 @@ impl Conn {
             Ordering::AcqRel,
             Ordering::Acquire,
         );
-        self.send(frame(Body::Close(Close {
+        // try_send, then finish: a full queue loses the Close, never the decision to end.
+        if self.try_queue(frame(Body::Close(Close {
             reason: reason.to_owned(),
             ..Close::default()
-        })))
-        .await;
+        }))) {
+            self.close_queued.store(true, Ordering::Release);
+        }
         self.finish(e);
+    }
+
+    /// Replaces the recorded end when the broker's own `Close` (a removal, a replaced key, an
+    /// unsupported version) arrives while the node is already closing (§9: a `Close` from the
+    /// peer is always acted on). A stop of the node itself, or a removal, stays.
+    pub(crate) fn override_end(&self, e: End) {
+        if let Ok(mut g) = self.end.lock() {
+            if !matches!(g.as_ref(), Some(End::Stopped | End::Removed)) {
+                *g = Some(e);
+            }
+        }
     }
 
     /// `Close{protocol_error}` and a failed attempt (the broker broke a rule of the document).
@@ -458,27 +530,37 @@ impl Conn {
 
     /// Ends an offer with its one `BlobDone` (exactly one per offer whose outcome is known).
     pub(crate) async fn finish_in_offer(&self, hash: [u8; 32], ok: bool, reason: &str) {
-        let first = {
-            let Ok(mut b) = self.blob.lock() else { return };
-            match b.inbound.get_mut(&hash) {
-                Some(o) if !o.ended => {
-                    o.ended = true;
-                    true
-                }
-                _ => false,
-            }
-        };
-        if first {
-            if !ok {
-                self.metrics().blob_failed(reason);
-            }
-            self.send(frame(Body::BlobDone(BlobDone {
-                sha256: hash.to_vec(),
-                ok,
-                reason: reason.to_owned(),
-            })))
-            .await;
+        if self.claim_in_offer(&hash) {
+            self.done_in_offer(hash, ok, reason).await;
         }
+    }
+
+    /// Marks an offer as ended under the lock; `true` only for the caller that ended it, so that
+    /// exactly one `BlobDone` is sent and a `PUT` that finds its offer already ended stores nothing.
+    pub(crate) fn claim_in_offer(&self, hash: &[u8; 32]) -> bool {
+        let Ok(mut b) = self.blob.lock() else {
+            return false;
+        };
+        match b.inbound.get_mut(hash) {
+            Some(o) if !o.ended => {
+                o.ended = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The one `BlobDone` of a claimed offer.
+    pub(crate) async fn done_in_offer(&self, hash: [u8; 32], ok: bool, reason: &str) {
+        if !ok {
+            self.metrics().blob_failed(reason);
+        }
+        self.send(frame(Body::BlobDone(BlobDone {
+            sha256: hash.to_vec(),
+            ok,
+            reason: reason.to_owned(),
+        })))
+        .await;
     }
 
     /// An answer to an offer the node cannot even track (limit, kind, size).

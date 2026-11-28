@@ -64,6 +64,9 @@ pub struct BrokerOpts {
     pub offer_alpn: bool,
     /// Send the CA certificate in the chain.
     pub send_ca: bool,
+    /// The HTTP/2 window the broker grants each stream the node writes on (the control stream's
+    /// answer included); a small value makes the broker a peer that reads slowly or not at all.
+    pub stream_window: u32,
 }
 
 impl BrokerOpts {
@@ -78,6 +81,7 @@ impl BrokerOpts {
             check_alpn: true,
             offer_alpn: true,
             send_ca: true,
+            stream_window: 256 * 1024,
         }
     }
 }
@@ -345,7 +349,7 @@ async fn serve_tls(
     };
     let (send, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
         .timer(TokioTimer::new())
-        .initial_stream_window_size(256 * 1024)
+        .initial_stream_window_size(o.stream_window)
         .initial_connection_window_size(4 * 1024 * 1024)
         .handshake::<_, ReqBody>(TokioIo::new(tls))
         .await
