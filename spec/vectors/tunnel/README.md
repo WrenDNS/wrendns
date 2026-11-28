@@ -6,7 +6,7 @@ Shared test vectors for the WrenDNS cloud tunnel protocol, so that the node and 
 
 These are **test data**. They are licensed under the **Apache License, Version 2.0** (see [`LICENSE`](LICENSE) in this directory), so that the separate service repository may copy them. Only the test data in this directory is covered: the rest of WrenDNS, including the code that generates and checks these files (`crates/wrendns-tunnel`), stays **AGPL-3.0-or-later**. JSON has no comment syntax, so each file says so in its `spdx_license_identifier` key (`Apache-2.0`) and this directory-level rule applies to every file in it. The same pattern covers the Home Assistant integration (`integrations/home-assistant/`); see [`LICENSING.md`](../../../LICENSING.md).
 
-**The binding form is [`spec/14-cloud-protocol.md`](../../14-cloud-protocol.md).** If a vector and the specification disagree, the specification wins and the vector is wrong. Where a vector's bytes also stand in the specification (V1 to V7, F1, F2, the framing table of section 14.3, R1 to R3), a test checks that they are identical.
+**The binding form is [`spec/14-cloud-protocol.md`](../../14-cloud-protocol.md).** If a vector and the specification disagree, the specification wins and the vector is wrong. Where a vector's bytes also stand in the specification (V1 to V8, F1, F2, the framing table of section 14.3, R1 to R3), a test checks that they are identical.
 
 **Every key is a fixed test-only key and a secret of nothing.** An Ed25519 key is the 32-byte seed with every byte equal to one value: `01`, `02`, `03` and `04` are the CA keys of the rollover vectors (R1 to R3), `0a` is the node's cloud key that signs leases. The P-256 keys of R2 are the scalars `11` and `12` of section 14.7. The P-384 key in the key-type vectors was made once and its private half discarded; the RSA key there is a hand-made SubjectPublicKeyInfo.
 
@@ -24,11 +24,15 @@ One file per frame type (or per kind of input), each holding an array of vectors
 | `heartbeat_ack.json` | `HeartbeatAck`, with each `lease_status` code |
 | `close.json` | `Close`, every reason the node can receive or send |
 | `blob.json` | `BlobOffer` and `BlobDone` |
+| `cloud_cert.json` | T36.5's certificate frames (tags 16 to 18): `MemberCertRequest`, `CloudCertRenew`, `CloudCert` |
+| `member_removed.json` | T36.5's `MemberRemoved`, `MemberRemovedResult` and `Disconnect` (tags 19 to 21) |
+| `move_slug.json` | T36.5's Move slug frames (tags 22 to 24): `MoveSlugRequest`, `MoveSlugConfirm`, `MoveSlugResult` |
+| `node_names.json` | T36.5's `NodeNames` and `NodeNamesResult` (tags 25 and 26) |
 | `framing.json` | the control-stream framing and its faults (section 14.3), F1, F2 |
-| `proxy_v2.json` | PROXY v2 headers V1 to V7 and their variants (section 14.1) |
+| `proxy_v2.json` | PROXY v2 headers V1 to V8 and their variants (section 14.1) |
 | `proxy_sanity.json` | the caller-address table of section 14.2 |
 
-Every frame type of the tunnel's first task (tags 1 to 7) has, besides its ordinary vectors, one with an **unknown field number appended** (it must be skipped: `expect` is `accept`) and at least one with **a field out of its range** (refused as the specification says).
+Every frame type of the tunnel's first task (tags 1 to 7) and of T36.5's feature group `identity-v1` (tags 16 to 26, the four files above; 108 vectors) has, besides its ordinary vectors, one with an **unknown field number appended** (it must be skipped: `expect` is `accept`) and at least one with **a field out of its range** (refused as the specification says).
 
 ## The format
 
@@ -40,7 +44,7 @@ Each file is a JSON object `{"format": 1, "spdx_license_identifier": "Apache-2.0
 | `spec` | the section of `spec/14` that fixes the rule (`A` is Appendix A, the field tables) |
 | `adr` | the ADR point that fixed it (`ADR-1117 p58` is point 58 of ADR-1117), or `null` |
 | `direction` | `up`: node to cloud, read by the broker; `down`: cloud to node, read by the node |
-| `frame` | the message name (`NodeHello`, `BrokerHello`, `Heartbeat`, `HeartbeatAck`, `Close`, `BlobOffer`, `BlobDone`), `TunnelFrame` for raw bytes, `(opaque)` for a payload that is only framed, `PROXY v2 header`, `PROXY v2 source address` |
+| `frame` | the message name (`NodeHello`, `BrokerHello`, `Heartbeat`, `HeartbeatAck`, `Close`, `BlobOffer`, `BlobDone`, and for T36.5 `MemberCertRequest`, `CloudCertRenew`, `CloudCert`, `MemberRemoved`, `MemberRemovedResult`, `Disconnect`, `MoveSlugRequest`, `MoveSlugConfirm`, `MoveSlugResult`, `NodeNames`, `NodeNamesResult`), `TunnelFrame` for raw bytes, `(opaque)` for a payload that is only framed, `PROXY v2 header`, `PROXY v2 source address` |
 | `description` | what the vector shows |
 | `fields` | the frame's fields as a JSON object, named as in Appendix A, bytes as hex; a key left out is the proto3 default; `null` for raw bytes |
 | `unknown_field_appended_hex` | present when bytes were appended to the end of the message: a field no version-1 frame defines, which must be skipped |
@@ -66,7 +70,7 @@ The `fields` of a vector rebuild its `payload_hex` with any prost encoder; a dec
 | `health:<reason>` | the node raises that health reason (`cloud_tunnel_untrusted`, `cloud_node_removed`, `cloud_version_unsupported`) |
 | `relay_header_refused:<reason>` | the node refuses the relayed stream with that sub-reason of section 11 |
 
-A `Close` vector may also carry `shown_reason`: how the node shows the reason (an unknown code is shown as `unknown (<code>)` and never acted on).
+A frame of the feature group `identity-v1` is judged on its own fields (Appendix A) with no regard to the `features` the node listed; the rule that a node which did not list the group ignores and counts such a frame is session behaviour, not a vector. Inside `countersign`, `signed_hex` and `sig_hex` are opaque to these vectors (`countersign_refused` judges them, section 4). A `Close` vector may also carry `shown_reason`: how the node shows the reason (an unknown code is shown as `unknown (<code>)` and never acted on).
 
 ### The receiver's state (`context`)
 
@@ -82,7 +86,7 @@ When a vector has no `context`, the receiver is in this state; a `context` objec
 | `highest_confirmed_epoch` | `7` |
 | `register_state` | `confirmed` (the node ID's state in the register) |
 
-A lease that passes every check is `ok` in the vectors: they assume the lease would be confirmed, as in a one-member electorate. The PROXY vectors use the slug `example` and the suffix `wrendns.net`; `proxy_v2.json` gives `expect` under the test address table (which allows the documentation ranges, so V1 to V7 keep their RFC 5737 and RFC 3849 addresses) and `expect_production` under the production table, which refuses them as `special`. `proxy_sanity.json` rows have `address`, `table` (`production` or `test`) and `lan_networks` (the tenant's `[cloud] lan_networks`).
+A lease that passes every check is `ok` in the vectors: they assume the lease would be confirmed, as in a one-member electorate. The PROXY vectors use the slug `example` and the suffix `wrendns.net`; `proxy_v2.json` gives `expect` under the test address table (which allows the documentation ranges, so V1 to V8 keep their RFC 5737 and RFC 3849 addresses) and `expect_production` under the production table, which refuses them as `special`. `proxy_sanity.json` rows have `address`, `table` (`production` or `test`) and `lan_networks` (the tenant's `[cloud] lan_networks`).
 
 ## Regenerating and checking
 

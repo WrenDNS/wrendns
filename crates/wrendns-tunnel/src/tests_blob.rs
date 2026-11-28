@@ -356,3 +356,49 @@ async fn cld_901_blob_completing_during_the_drain_is_acknowledged_after_the_clos
             .is_none()
     );
 }
+
+// REQ: CLD-901 (§2.5, Appendix A, ADR-1117 p68) — `ok` decides and the reason only labels: a
+// BlobDone{ok: false} whose reason is `blob_unknown` or `blob_offer_streams` (response headers
+// only) or an unknown code ends its offer, is counted as `unknown`, and never as itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_901_blob_done_with_a_header_only_reason_is_counted_as_unknown() {
+    let mut f = Fixture::new().await;
+    let (_conn, mut ctl, _) = up(&mut f).await;
+    for (i, reason) in [
+        "blob_unknown",
+        "blob_offer_streams",
+        "blob_new_thing",
+        "blob_stalled",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = f
+            .tunnel
+            .offer_blob("test", vec![u8::try_from(i).unwrap(), 9, 9])
+            .await
+            .expect("offered");
+        ctl.send(&frame(Body::BlobDone(BlobDone {
+            sha256: h.to_vec(),
+            ok: false,
+            reason: reason.into(),
+        })))
+        .await;
+        let want = i as u64 + 1;
+        until("the failure to be counted", || {
+            f.tunnel
+                .status
+                .metrics
+                .blob_failures()
+                .values()
+                .sum::<u64>()
+                == want
+        })
+        .await;
+    }
+    let by = f.tunnel.status.metrics.blob_failures();
+    assert_eq!(by.get("unknown"), Some(&3), "{by:?}");
+    assert_eq!(by.get("blob_stalled"), Some(&1), "{by:?}");
+    assert!(!by.contains_key("blob_unknown"), "{by:?}");
+    assert_eq!(state(&f), crate::status::State::Up);
+}

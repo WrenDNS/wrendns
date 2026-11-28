@@ -16,6 +16,11 @@ use crate::proto::{
     check_broker_hello, check_close, check_heartbeat, check_heartbeat_ack, check_node_hello, is_id,
     reason, shown_reason,
 };
+use crate::proto::{
+    CloudCert, CloudCertRenew, Countersign, Disconnect, MemberCertRequest, MemberRemoved,
+    MemberRemovedResult, MoveSlugConfirm, MoveSlugRequest, MoveSlugResult, NodeName,
+    NodeNameResult, NodeNames, NodeNamesResult, check_identity_frame,
+};
 use crate::relay::{self, AddressTable, Net};
 use crate::tls::{CaKey, PinSet, Rollover};
 
@@ -217,8 +222,97 @@ pub(crate) fn body_from_fields(frame: &str, f: &Value) -> Body {
             ok: b(f, "ok"),
             reason: s(f, "reason"),
         }),
+        "MemberCertRequest" => Body::MemberCertRequest(MemberCertRequest {
+            request_id: h(f, "request_id"),
+            csr: h(f, "csr"),
+            countersign: countersign(f, "countersign"),
+            node_name: s(f, "node_name"),
+        }),
+        "CloudCertRenew" => Body::CloudCertRenew(CloudCertRenew {
+            request_id: h(f, "request_id"),
+            csr: h(f, "csr"),
+            countersign: countersign(f, "countersign"),
+        }),
+        "CloudCert" => Body::CloudCert(CloudCert {
+            request_id: h(f, "request_id"),
+            node_id: h(f, "node_id"),
+            certificate_chain: hex_list(f, "certificate_chain"),
+            refusal: s(f, "refusal"),
+        }),
+        "MemberRemoved" => Body::MemberRemoved(MemberRemoved {
+            request_id: h(f, "request_id"),
+            node_id: h(f, "node_id"),
+        }),
+        "MemberRemovedResult" => Body::MemberRemovedResult(MemberRemovedResult {
+            request_id: h(f, "request_id"),
+            node_id: h(f, "node_id"),
+            result: s(f, "result"),
+        }),
+        "Disconnect" => Body::Disconnect(Disconnect {
+            request_id: h(f, "request_id"),
+            reason: s(f, "reason"),
+        }),
+        "MoveSlugRequest" => Body::MoveSlugRequest(MoveSlugRequest {
+            move_id: h(f, "move_id"),
+            slug: s(f, "slug"),
+            target_cluster_id: h(f, "target_cluster_id"),
+            target_cluster_name: s(f, "target_cluster_name"),
+            expires_in_s: u32f(f, "expires_in_s"),
+        }),
+        "MoveSlugConfirm" => Body::MoveSlugConfirm(MoveSlugConfirm {
+            request_id: h(f, "request_id"),
+            move_id: h(f, "move_id"),
+            slug: s(f, "slug"),
+            target_cluster_id: h(f, "target_cluster_id"),
+            decision: i32::try_from(u(f, "decision")).expect("i32"),
+        }),
+        "MoveSlugResult" => Body::MoveSlugResult(MoveSlugResult {
+            request_id: h(f, "request_id"),
+            move_id: h(f, "move_id"),
+            result: s(f, "result"),
+        }),
+        "NodeNames" => Body::NodeNames(NodeNames {
+            request_id: h(f, "request_id"),
+            entries: array(f, "entries")
+                .iter()
+                .map(|e| NodeName {
+                    node_id: h(e, "node_id"),
+                    name: s(e, "name"),
+                })
+                .collect(),
+            seq: u(f, "seq"),
+        }),
+        "NodeNamesResult" => Body::NodeNamesResult(NodeNamesResult {
+            request_id: h(f, "request_id"),
+            result: s(f, "result"),
+            entries: array(f, "entries")
+                .iter()
+                .map(|e| NodeNameResult {
+                    node_id: h(e, "node_id"),
+                    result: s(e, "result"),
+                })
+                .collect(),
+            recorded_seq: u(f, "recorded_seq"),
+        }),
         other => panic!("unknown frame {other}"),
     }
+}
+
+fn array<'a>(f: &'a Value, k: &str) -> &'a [Value] {
+    f.get(k)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn hex_list(f: &Value, k: &str) -> Vec<Vec<u8>> {
+    array(f, k)
+        .iter()
+        .map(|x| unhx(x.as_str().expect("hex string")))
+        .collect()
+}
+
+fn countersign(f: &Value, k: &str) -> Option<Countersign> {
+    signed_pair(f, k).map(|(signed, sig)| Countersign { signed, sig })
 }
 
 /// The `TunnelFrame` payload for a body, with `appended` bytes at the end of the inner message
@@ -233,6 +327,17 @@ pub(crate) fn payload_of(body: &Body, appended: &[u8]) -> Vec<u8> {
         Body::Close(m) => (5, m.encode_to_vec()),
         Body::BlobOffer(m) => (6, m.encode_to_vec()),
         Body::BlobDone(m) => (7, m.encode_to_vec()),
+        Body::MemberCertRequest(m) => (16, m.encode_to_vec()),
+        Body::CloudCertRenew(m) => (17, m.encode_to_vec()),
+        Body::CloudCert(m) => (18, m.encode_to_vec()),
+        Body::MemberRemoved(m) => (19, m.encode_to_vec()),
+        Body::MemberRemovedResult(m) => (20, m.encode_to_vec()),
+        Body::Disconnect(m) => (21, m.encode_to_vec()),
+        Body::MoveSlugRequest(m) => (22, m.encode_to_vec()),
+        Body::MoveSlugConfirm(m) => (23, m.encode_to_vec()),
+        Body::MoveSlugResult(m) => (24, m.encode_to_vec()),
+        Body::NodeNames(m) => (25, m.encode_to_vec()),
+        Body::NodeNamesResult(m) => (26, m.encode_to_vec()),
     };
     inner.extend_from_slice(appended);
     let mut out = Vec::new();
@@ -300,6 +405,8 @@ pub(crate) fn judge_frame(direction: &str, frame_name: &str, framed: &[u8], ctx:
         Body::Close(m) => close(&m, to_broker),
         Body::BlobOffer(m) => fault(check_blob_offer(&m)),
         Body::BlobDone(m) => fault(check_blob_done(&m)),
+        // T36.5's group: every fault of a field is `Close{protocol_error}` (Appendix A).
+        other => fault(check_identity_frame(&other)),
     }
 }
 

@@ -82,6 +82,8 @@ mod tests_inbound;
 #[cfg(test)]
 mod tests_relay;
 #[cfg(test)]
+mod tests_reset;
+#[cfg(test)]
 mod tests_session;
 #[cfg(test)]
 mod tests_special;

@@ -178,7 +178,10 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
         Budget::Dns => (sh.cfg.limits.dns, "budget_dns"),
         Budget::Ui => (sh.cfg.limits.ui, "budget_ui"),
     };
-    let Some(guard) = StreamGuard::take(&sh.status, budget_gauge(class.budget), limit) else {
+    let grace = sh.cfg.timeouts.reset_grace;
+    let Some(guard) =
+        StreamGuard::take_after_resets(&sh.status, budget_gauge(class.budget), limit, grace).await
+    else {
         // A stream past its budget is refused with a counted reason, never queued.
         let m = conn.metrics();
         match class.budget {
@@ -203,14 +206,28 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
     let abort = Arc::new(Notify::new());
     conn.active.fetch_add(1, Ordering::AcqRel);
     let stall = sh.cfg.timeouts.unread_stall;
+    // The place is counted out at the reset, not when the inner session ends (§2.2, C14), and the
+    // outbound task tells the inbound one that the stream is gone.
+    let slot = guard.handle();
+    let gone = Arc::new(Notify::new());
     // The caller's bytes into the inner stream. A stream whose inbound data the inner side leaves
     // unread for 10 s is reset with CANCEL and counted (§7.1).
-    let (c_in, a_in) = (Arc::clone(conn), Arc::clone(&abort));
+    let (c_in, a_in, gone_in, slot_in) = (
+        Arc::clone(conn),
+        Arc::clone(&abort),
+        Arc::clone(&gone),
+        slot.clone(),
+    );
     tokio::spawn(async move {
         let mut chunk = rest;
         loop {
             if !chunk.is_empty() {
-                match tokio::time::timeout(stall, to_inner.write_all(&chunk)).await {
+                let write = tokio::time::timeout(stall, to_inner.write_all(&chunk));
+                let written = tokio::select! {
+                    w = write => w,
+                    () = gone_in.notified() => return,
+                };
+                match written {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) => break,
                     Err(_) => {
@@ -223,6 +240,8 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
             match body.frame().await {
                 Some(Ok(f)) => chunk = f.into_data().unwrap_or_default(),
                 Some(Err(_)) => {
+                    // RST_STREAM read (any code): free the place now, then end both halves.
+                    slot_in.release();
                     a_in.notify_one();
                     return;
                 }
@@ -246,6 +265,9 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         if tx.send_data(Bytes::copy_from_slice(&buf[..n])).await.is_err() {
+                            // hyper dropped the body: the stream was reset. Write nothing more.
+                            slot.release();
+                            gone.notify_one();
                             break;
                         }
                     }

@@ -783,6 +783,16 @@ impl Ctl {
                 Flow::Go
             }
             proto::Body::NodeHello(_) | proto::Body::Heartbeat(_) => Flow::Go,
+            // T36.5's frames (§4.5): decoded and checked, no behaviour yet. The node lists no
+            // `identity-v1` feature, so a frame of the group is ignored and counted.
+            other => {
+                if let Err(Fault::Protocol(w)) = proto::check_identity_frame(&other) {
+                    conn.protocol_error(w).await;
+                    return Flow::Stop;
+                }
+                Metrics::bump(&conn.metrics().frames_ignored);
+                Flow::Go
+            }
         }
     }
 
