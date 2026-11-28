@@ -134,6 +134,15 @@ impl std::fmt::Debug for Response {
 pub trait QueryHandler: Send + Sync + 'static {
     fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response;
 
+    /// REQ: CLD-901, NFR-001 — [`Self::handle`] for a query of a relayed stream
+    /// (`meta.relayed`). The stream listeners call this instead of `handle` for such a query, so
+    /// a wrapper that must treat the reported address differently (it is not a host that reached
+    /// this node) says so here and `handle`, which the UDP workers call for every packet, carries
+    /// no test for it. The default is `handle`.
+    fn handle_relayed(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
+        self.handle(req, meta, out)
+    }
+
     /// REQ: DNS-901 (T36.2) — asked by DoH and DoH3 before the body is read: `false` is a 404,
     /// the same answer as for a missing or invalid client ID (ADR-039). Anything not in the
     /// known-ID context, and every other transport, is admitted here (those are refused in

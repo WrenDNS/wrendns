@@ -20,8 +20,10 @@
 //!   returned in [`RelayedEnd`] either way.
 //!
 //! Nothing in the node calls these yet: the tunnel's acceptor adapter does (T36.4, `cloud::acceptor`).
-//! DNS over a relayed stream costs the UDP and the socket listeners nothing: no code of theirs
-//! changes shape, and the one added field of [`RequestMeta`] fits in its padding.
+//! DNS over a relayed stream costs the UDP and the socket listeners nothing: the one added field
+//! of [`RequestMeta`] fits in its padding, the pipeline compiles its query stage once for relayed
+//! streams and once for the rest (so the latter carries none of the relayed branches), and the
+//! handler's [`QueryHandler::handle_relayed`] is the only call a relayed query adds.
 
 use std::io;
 use std::net::SocketAddr;
@@ -62,10 +64,11 @@ impl Relay {
     }
 
     fn log(&self, what: &str) {
-        // One event per stream, not per query: the query log row has no place for these and is
-        // not widened (a per-row cost on every query); a relayed query's row carries the
-        // reported address, and this line ties the stream to its correlation ID.
-        tracing::debug!(
+        // One event per stream, not per query. A relayed query's row in the query log is marked
+        // as relayed (the top bit of its attempts field) and carries the reported address, and
+        // there is no room in the row for the correlation ID: this line, at the default level,
+        // ties the stream to it.
+        tracing::info!(
             correlation_id = %self.correlation_hex(),
             peer = %self.peer,
             marks = self.marks,

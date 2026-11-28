@@ -389,7 +389,11 @@ pub(crate) async fn serve_conn<S, H>(
         };
         let outcome = SCRATCH.with(|s| {
             let mut out = s.borrow_mut();
-            match handler.handle(&req, &meta, &mut out[..]) {
+            match if meta.relayed {
+                handler.handle_relayed(&req, &meta, &mut out[..])
+            } else {
+                handler.handle(&req, &meta, &mut out[..])
+            } {
                 Response::Ready(len) => Outcome::Now(framed(&out[..len])),
                 Response::Deferred(fut) => Outcome::Later(fut),
                 Response::Drop => Outcome::Now(None),

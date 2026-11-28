@@ -130,11 +130,14 @@ impl<H> Observed<H> {
 
 impl<H: QueryHandler> QueryHandler for Observed<H> {
     fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
-        // REQ: CLD-901 — a relayed address is the cloud's claim, not a host that reached this node.
-        if !meta.relayed {
-            self.evidence.note(meta.peer.ip());
-        }
+        self.evidence.note(meta.peer.ip());
         self.inner.handle(req, meta, out)
+    }
+
+    /// REQ: CLD-901 — a relayed address is the cloud's claim, not a host that reached this node:
+    /// it is not noted. (Here and not in `handle`, which every UDP packet passes through.)
+    fn handle_relayed(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
+        self.inner.handle_relayed(req, meta, out)
     }
 
     fn admit(&self, meta: &RequestMeta) -> bool {
@@ -222,5 +225,18 @@ mod tests {
         assert_eq!(ev.others(), 1);
         o.handle(&[0; 12], &meta("127.0.0.1"), &mut out);
         assert_eq!(ev.others(), 1);
+    }
+
+    /// REQ: CLD-901 — the relayed entries' call leaves the reported address out of the counter:
+    /// it is the cloud's claim, not a host that reached this node.
+    #[test]
+    fn cld_901_observed_does_not_count_a_relayed_address() {
+        let ev = Evidence::new(Vec::new());
+        let o = Observed::new(Arc::new(Stub), Arc::clone(&ev));
+        let mut out = [0u8; 16];
+        let mut m = meta("198.51.100.7");
+        m.relayed = true;
+        o.handle_relayed(&[0; 12], &m, &mut out);
+        assert_eq!(ev.others(), 0);
     }
 }

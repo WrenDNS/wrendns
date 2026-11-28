@@ -422,10 +422,16 @@ pub(crate) async fn resolve<H: QueryHandler + ?Sized>(
     if msg.len() < 12 {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let outcome = crate::tcp::with_scratch(|out| match handler.handle(msg, meta, out) {
-        Response::Ready(len) => Pending::Now(Some(out[..len].to_vec())),
-        Response::Deferred(f) => Pending::Later(f),
-        Response::Drop | Response::Close => Pending::Now(None),
+    let outcome = crate::tcp::with_scratch(|out| {
+        match if meta.relayed {
+            handler.handle_relayed(msg, meta, out)
+        } else {
+            handler.handle(msg, meta, out)
+        } {
+            Response::Ready(len) => Pending::Now(Some(out[..len].to_vec())),
+            Response::Deferred(f) => Pending::Later(f),
+            Response::Drop | Response::Close => Pending::Now(None),
+        }
     });
     let answer = match outcome {
         Pending::Now(a) => a,
