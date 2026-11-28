@@ -24,6 +24,8 @@ pub mod fake_broker;
 #[cfg(test)]
 mod rollover_vectors;
 #[cfg(test)]
+mod tests_blob;
+#[cfg(test)]
 mod tests_relay;
 #[cfg(test)]
 mod tests_session;
