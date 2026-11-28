@@ -225,7 +225,7 @@ impl QuickRules {
         groups: &[u16],
         now: i64,
     ) -> Option<QuickMatch> {
-        self.decide_at(qname, who, Some(peer), groups, now)
+        self.decide_at(qname, who, Some(&peer), groups, now)
     }
 
     /// REQ: CLD-901 (T36.4) — [`Self::decide`] for a client that has no address of its own (a
@@ -235,10 +235,11 @@ impl QuickRules {
         &self,
         qname: &[u8],
         who: Identity,
-        peer: Option<IpAddr>,
+        peer: Option<&IpAddr>,
         groups: &[u16],
         now: i64,
     ) -> Option<QuickMatch> {
+        let peer = peer.copied();
         if self.rules.is_empty() || qname.len() > 255 {
             return None;
         }

@@ -307,7 +307,7 @@ domain = "all.example"
     let ask = |peer: Option<IpAddr>, name: &str| {
         let who = s.table.identify_relayed(None);
         s.rules
-            .decide_at(&q(name), who, peer, &[], 0)
+            .decide_at(&q(name), who, peer.as_ref(), &[], 0)
             .map(|m| m.allow)
     };
     let lan: IpAddr = KID.parse().unwrap();

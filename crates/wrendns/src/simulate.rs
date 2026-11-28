@@ -710,7 +710,7 @@ impl Decider {
             if let Some((_, list)) = f.list_rewrite(
                 &q,
                 |_| ident,
-                Some(row.ip),
+                Some(&row.ip),
                 None,
                 never_paused(),
                 wrendns_policy::Workloads::none(),

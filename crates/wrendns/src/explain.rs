@@ -568,7 +568,7 @@ fn list_rewrite_step(
     let Some((rewrite, list)) = f.list_rewrite(
         q,
         |_| ident,
-        Some(req.client),
+        Some(&req.client),
         req.client_id,
         st.pause,
         st.workloads,
