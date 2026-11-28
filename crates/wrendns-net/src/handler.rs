@@ -36,20 +36,33 @@ pub struct RequestMeta {
     /// relayed stream): the query is refused unless it carries a known device key. Set by the
     /// listener, never by the client.
     pub gated: bool,
-    /// REQ: CLD-901 (T36.4, spec/14 §12.2) — the stream came through the cloud relay, not a socket
-    /// of this node: `peer` is only what the relay reported. It is good for limits and logs and
-    /// for nothing else: no IP, MAC or network rule identifies such a query and
-    /// `allowed_networks` never admits it. Set only by the relayed entries ([`crate::relay`]),
-    /// never by the client; those also set `gated`, and [`Self::in_key_context`] holds either way.
-    pub relayed: bool,
 }
 
-impl RequestMeta {
-    /// REQ: DNS-901, CLD-901 — the query is answered only for a known device key: a gated listener,
-    /// or any relayed stream.
-    #[inline]
-    pub const fn in_key_context(&self) -> bool {
-        self.gated || self.relayed
+/// REQ: CLD-901 (T36.4, spec/14 §12.2) — the facts of a query that came through the cloud relay,
+/// not a socket of this node: `meta.peer` is only what the relay reported. It is good for limits
+/// and logs and for nothing else: no IP, MAC or network rule identifies such a query and
+/// `allowed_networks` never admits it.
+///
+/// Relayed is a property of the type, not a flag: [`QueryHandler::handle`] takes a
+/// [`RequestMeta`], which cannot say "relayed", and only [`QueryHandler::handle_relayed`] takes
+/// this, so a relayed query can never be answered as a socket query by mixing the two up (the
+/// compiler refuses it), and the UDP path carries no flag at all. Only the relayed entries
+/// ([`crate::relay`]) build one; they also set `gated`.
+#[derive(Clone, Copy, Debug)]
+pub struct RelayedMeta(RequestMeta);
+
+impl RelayedMeta {
+    /// For the relayed entries (and tests): the key context holds, whatever `gated` said.
+    pub fn new(meta: RequestMeta) -> Self {
+        Self(RequestMeta {
+            gated: true,
+            ..meta
+        })
+    }
+
+    /// The same facts as an ordinary request's (always `gated`), for the admission check.
+    pub const fn meta(&self) -> &RequestMeta {
+        &self.0
     }
 }
 
@@ -139,8 +152,13 @@ pub trait QueryHandler: Send + Sync + 'static {
     /// a wrapper that must treat the reported address differently (it is not a host that reached
     /// this node) says so here and `handle`, which the UDP workers call for every packet, carries
     /// no test for it. The default is `handle`.
-    fn handle_relayed(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
-        self.handle(req, meta, out)
+    /// REQ: CLD-901 — [`Self::admit`] for a relayed stream; the default is `admit`.
+    fn admit_relayed(&self, meta: &RelayedMeta) -> bool {
+        self.admit(meta.meta())
+    }
+
+    fn handle_relayed(&self, req: &[u8], meta: &RelayedMeta, out: &mut [u8]) -> Response {
+        self.handle(req, meta.meta(), out)
     }
 
     /// REQ: DNS-901 (T36.2) — asked by DoH and DoH3 before the body is read: `false` is a 404,

@@ -19,8 +19,8 @@ use rustls_pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::watch;
 use wrendns_net::{
-    CertStore, DohConfig, Relay, RelayedDoh, RelayedDot, RelayedEnd, RequestMeta, Response,
-    TcpConfig, Transport,
+    CertStore, DohConfig, QueryHandler, Relay, RelayedDoh, RelayedDot, RelayedEnd, RelayedMeta,
+    RequestMeta, Response, TcpConfig, Transport,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -32,20 +32,36 @@ fn fixture(name: &str) -> PathBuf {
 /// What the handler saw: peer, client ID, transport, gated, relayed.
 type Seen = Arc<Mutex<Vec<(SocketAddr, Option<String>, Transport, bool, bool)>>>;
 
-fn handler(seen: Seen) -> impl Fn(&[u8], &RequestMeta, &mut [u8]) -> Response + Send + Sync {
-    move |req: &[u8], meta: &RequestMeta, out: &mut [u8]| {
-        seen.lock().unwrap().push((
+/// REQ: CLD-901 — records which entry the listener called: the relayed entries must call
+/// `handle_relayed` (the last field `true`), a socket never does. `handle` takes a
+/// [`RequestMeta`], which has no relayed flag, and `handle_relayed` a [`RelayedMeta`], which only
+/// the relayed entries build: a relayed request cannot reach `handle` without a type error.
+struct Recorder(Seen);
+
+impl Recorder {
+    fn answer(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8], relayed: bool) -> Response {
+        self.0.lock().unwrap().push((
             meta.peer,
             meta.client_id.map(|c| c.as_str().to_owned()),
             meta.transport,
             meta.gated,
-            meta.relayed,
+            relayed,
         ));
         let mut r = vec![req[0], req[1], 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0];
         r.extend_from_slice(&req[12..]);
         r.extend_from_slice(&[0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 1, 44, 0, 4, 1, 2, 3, 4]);
         out[..r.len()].copy_from_slice(&r);
         Response::Ready(r.len())
+    }
+}
+
+impl QueryHandler for Recorder {
+    fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
+        self.answer(req, meta, out, false)
+    }
+
+    fn handle_relayed(&self, req: &[u8], meta: &RelayedMeta, out: &mut [u8]) -> Response {
+        self.answer(req, meta.meta(), out, true)
     }
 }
 
@@ -86,7 +102,7 @@ fn dot_entry(max_per_address: usize) -> (Arc<RelayedDot<impl wrendns_net::QueryH
     cfg.tls = Some(store);
     cfg.max_connections_per_address = max_per_address;
     (
-        Arc::new(RelayedDot::new(cfg, Arc::new(handler(Arc::clone(&seen)))).unwrap()),
+        Arc::new(RelayedDot::new(cfg, Arc::new(Recorder(Arc::clone(&seen)))).unwrap()),
         seen,
     )
 }
@@ -96,7 +112,7 @@ fn doh_entry() -> (Arc<RelayedDoh<impl wrendns_net::QueryHandler>>, Seen) {
     let store = CertStore::load(fixture("a.crt"), fixture("a.key")).unwrap();
     let cfg = DohConfig::new("127.0.0.1:0".parse().unwrap(), store);
     (
-        Arc::new(RelayedDoh::new(cfg, Arc::new(handler(Arc::clone(&seen)))).unwrap()),
+        Arc::new(RelayedDoh::new(cfg, Arc::new(Recorder(Arc::clone(&seen)))).unwrap()),
         seen,
     )
 }

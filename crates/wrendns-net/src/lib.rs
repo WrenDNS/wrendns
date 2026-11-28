@@ -29,7 +29,9 @@ pub mod worker;
 pub use doh::{DohConfig, DohServer, DohStats};
 pub use doh3::{Doh3Config, Doh3Server};
 pub use doq::{DoqConfig, DoqServer, DoqStats};
-pub use handler::{ClientId, Deferred, QueryHandler, RequestMeta, Response, Transport};
+pub use handler::{
+    ClientId, Deferred, QueryHandler, RelayedMeta, RequestMeta, Response, Transport,
+};
 pub use iface::{IfaceAddr, Ipv4Interface, ipv4_interfaces};
 pub use ifaddrs::{IfAddr, local_addrs};
 pub use neigh::{Neighbor, neighbors};

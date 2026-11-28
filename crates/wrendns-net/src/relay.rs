@@ -10,7 +10,7 @@
 //!   relay reported (`Relay::peer`), the correlation ID and the broker's marks.
 //! * The reported address is only used to **limit** (the per-address connection cap, the rate
 //!   limiters behind the handler) and to **describe** (the query log). It never identifies or
-//!   admits: every query carries [`RequestMeta::relayed`], and `gated` with it, so the pipeline
+//!   admits: every query carries [`crate::RelayedMeta`], and `gated` with it, so the pipeline
 //!   answers only a known device key (a DoH path key; a DoT label, which travels in clear and so
 //!   gets public answers only), identifies the query by that key alone, never by IP, MAC, network
 //!   or router name, and never applies `allowed_networks`.
@@ -187,11 +187,11 @@ impl<H: QueryHandler> RelayedDot<H> {
             transport: Transport::Dot,
             client_id,
             gated: true,
-            relayed: true,
         };
         crate::tcp::serve_conn(
             tls,
             meta,
+            true,
             self.handler.as_ref(),
             &self.cfg,
             stop,

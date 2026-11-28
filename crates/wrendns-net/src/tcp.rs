@@ -283,6 +283,7 @@ async fn open<H: QueryHandler + ?Sized>(
         serve_conn(
             stream,
             plain_meta(cfg, peer, None),
+            false,
             handler,
             cfg,
             stop,
@@ -303,6 +304,7 @@ async fn open<H: QueryHandler + ?Sized>(
     serve_conn(
         tls,
         plain_meta(cfg, peer, client_id),
+        false,
         handler,
         cfg,
         stop,
@@ -319,7 +321,6 @@ fn plain_meta(cfg: &TcpConfig, peer: SocketAddr, client_id: Option<ClientId>) ->
         transport: cfg.transport,
         client_id,
         gated: cfg.require_client_id,
-        relayed: false,
     }
 }
 
@@ -328,6 +329,8 @@ fn plain_meta(cfg: &TcpConfig, peer: SocketAddr, client_id: Option<ClientId>) ->
 pub(crate) async fn serve_conn<S, H>(
     stream: S,
     meta: RequestMeta,
+    // REQ: CLD-901 — a relayed stream (the relay's entry): its queries go to `handle_relayed`.
+    relayed: bool,
     handler: &H,
     cfg: &TcpConfig,
     mut stop: watch::Receiver<bool>,
@@ -389,8 +392,8 @@ pub(crate) async fn serve_conn<S, H>(
         };
         let outcome = SCRATCH.with(|s| {
             let mut out = s.borrow_mut();
-            match if meta.relayed {
-                handler.handle_relayed(&req, &meta, &mut out[..])
+            match if relayed {
+                handler.handle_relayed(&req, &crate::handler::RelayedMeta::new(meta), &mut out[..])
             } else {
                 handler.handle(&req, &meta, &mut out[..])
             } {

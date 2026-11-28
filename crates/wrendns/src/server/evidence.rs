@@ -14,7 +14,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use wrendns_net::{QueryHandler, RequestMeta, Response};
+use wrendns_net::{QueryHandler, RelayedMeta, RequestMeta, Response};
 
 use crate::pipeline::Handler;
 
@@ -136,16 +136,21 @@ impl<H: QueryHandler> QueryHandler for Observed<H> {
 
     /// REQ: CLD-901 — a relayed address is the cloud's claim, not a host that reached this node:
     /// it is not noted. (Here and not in `handle`, which every UDP packet passes through.)
-    fn handle_relayed(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
+    fn handle_relayed(&self, req: &[u8], meta: &RelayedMeta, out: &mut [u8]) -> Response {
         self.inner.handle_relayed(req, meta, out)
     }
 
     fn admit(&self, meta: &RequestMeta) -> bool {
         // `admit` runs only after the request's path matched, and only a gated listener's matters.
-        if meta.gated && !meta.relayed {
+        if meta.gated {
             self.evidence.note_routed(meta.peer.ip());
         }
         self.inner.admit(meta)
+    }
+
+    /// A relayed address is the cloud's claim: it is not noted.
+    fn admit_relayed(&self, meta: &RelayedMeta) -> bool {
+        self.inner.admit_relayed(meta)
     }
 
     fn sent(&self) {
@@ -210,7 +215,6 @@ mod tests {
             transport: wrendns_net::Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         }
     }
 
@@ -234,9 +238,9 @@ mod tests {
         let ev = Evidence::new(Vec::new());
         let o = Observed::new(Arc::new(Stub), Arc::clone(&ev));
         let mut out = [0u8; 16];
-        let mut m = meta("198.51.100.7");
-        m.relayed = true;
+        let m = RelayedMeta::new(meta("198.51.100.7"));
         o.handle_relayed(&[0; 12], &m, &mut out);
+        o.admit_relayed(&m);
         assert_eq!(ev.others(), 0);
     }
 }

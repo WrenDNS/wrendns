@@ -255,7 +255,6 @@ impl<H: QueryHandler> Worker<H> {
                     transport: Transport::Udp,
                     client_id: None,
                     gated: false,
-                    relayed: false,
                 };
                 match self.handler.handle(data, &meta, tx) {
                     Response::Ready(len) => {
@@ -293,7 +292,6 @@ impl<H: QueryHandler> Worker<H> {
                 transport: Transport::Udp,
                 client_id: None,
                 gated: false,
-                relayed: false,
             };
             match self.handler.handle(&rx[..len], &meta, &mut tx) {
                 Response::Ready(n) => {

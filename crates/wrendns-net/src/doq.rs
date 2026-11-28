@@ -216,7 +216,6 @@ async fn serve_conn<H: QueryHandler>(
         transport: Transport::Doq,
         client_id,
         gated,
-        relayed: false,
     };
     while let Ok((send, recv)) = conn.accept_bi().await {
         let (conn, handler, stats) = (conn.clone(), Arc::clone(&handler), Arc::clone(&stats));

@@ -250,7 +250,6 @@ async fn answer<H: QueryHandler + ?Sized>(
             path_id.or(sni_id)
         },
         gated: cfg.require_client_id,
-        relayed: false,
     };
     // REQ: DNS-901 — unknown, revoked and missing keys: 404, before the body is read.
     if !handler.admit(&meta) {
@@ -282,5 +281,5 @@ async fn answer<H: QueryHandler + ?Sized>(
         }
         _ => return Err(StatusCode::METHOD_NOT_ALLOWED),
     };
-    resolve(handler, &msg, &meta).await
+    resolve(handler, &msg, &meta, false).await
 }

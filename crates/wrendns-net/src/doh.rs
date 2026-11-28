@@ -332,10 +332,14 @@ impl<H: QueryHandler> Ctx<H> {
                 path_id.or(self.sni_id)
             },
             gated: self.cfg.require_client_id || self.relayed,
-            relayed: self.relayed,
         };
         // REQ: DNS-901 — unknown, revoked and missing keys all end here, before the body is read.
-        if !self.handler.admit(&meta) {
+        if !(if self.relayed {
+            self.handler
+                .admit_relayed(&crate::handler::RelayedMeta::new(meta))
+        } else {
+            self.handler.admit(&meta)
+        }) {
             return status(StatusCode::NOT_FOUND);
         }
         let msg = match *req.method() {
@@ -363,10 +367,11 @@ impl<H: QueryHandler> Ctx<H> {
                 return r;
             }
         };
-        let (answer, max_age) = match resolve(self.handler.as_ref(), &msg, &meta).await {
-            Ok(a) => a,
-            Err(code) => return status(code),
-        };
+        let (answer, max_age) =
+            match resolve(self.handler.as_ref(), &msg, &meta, self.relayed).await {
+                Ok(a) => a,
+                Err(code) => return status(code),
+            };
         let mut r = hyper::Response::new(Full::new(Bytes::from(answer)));
         let h = r.headers_mut();
         h.insert(CONTENT_TYPE, HeaderValue::from_static(DNS_MESSAGE));
@@ -418,13 +423,14 @@ pub(crate) async fn resolve<H: QueryHandler + ?Sized>(
     handler: &H,
     msg: &[u8],
     meta: &RequestMeta,
+    relayed: bool,
 ) -> Result<(Vec<u8>, u32), StatusCode> {
     if msg.len() < 12 {
         return Err(StatusCode::BAD_REQUEST);
     }
     let outcome = crate::tcp::with_scratch(|out| {
-        match if meta.relayed {
-            handler.handle_relayed(msg, meta, out)
+        match if relayed {
+            handler.handle_relayed(msg, &crate::handler::RelayedMeta::new(*meta), out)
         } else {
             handler.handle(msg, meta, out)
         } {

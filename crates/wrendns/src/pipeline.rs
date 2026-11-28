@@ -18,7 +18,7 @@ use wrendns_cache::{Cache, CacheKey, Client, Flight, Lookup, Singleflight};
 use wrendns_config::BlockMode;
 use wrendns_config::{Cidr, RateLimitAction, SpecialConfig};
 use wrendns_filter::matcher::{ClientCtx, Decision, ListMask, Matcher, Scratch};
-use wrendns_net::{QueryHandler, RequestMeta, Response, Transport};
+use wrendns_net::{QueryHandler, RelayedMeta, RequestMeta, Response, Transport};
 use wrendns_policy::{
     ClientTable, Group, Identity, LocalData, Neighbors, Pause, RateLimiter, RewriteTarget, Special,
 };
@@ -1011,11 +1011,12 @@ impl Pipeline {
         self: &Arc<Self>,
         req: &[u8],
         meta: &RequestMeta,
+        relayed: bool,
         out: &mut [u8],
         start: Instant,
         oc: &mut Outcome,
     ) -> Response {
-        if meta.relayed {
+        if relayed {
             self.handle_sync_as::<true>(req, meta, out, start, oc)
         } else {
             self.handle_sync_as::<false>(req, meta, out, start, oc)
@@ -1510,6 +1511,7 @@ impl Pipeline {
         q: &Query<'_>,
         d: Dns64,
         meta: &RequestMeta,
+        relayed: bool,
         out: &mut [u8],
         len: usize,
         start: Instant,
@@ -1532,7 +1534,7 @@ impl Pipeline {
         let this = Arc::clone(self);
         let req = req.to_vec();
         let mut original = out[..len].to_vec();
-        let (transport, peer, relayed) = (meta.transport, meta.peer.ip(), meta.relayed);
+        let (transport, peer) = (meta.transport, meta.peer.ip());
         Response::Deferred(Box::pin(async move {
             let waited = Instant::now();
             let q = parse_query(&req).ok()?;
@@ -1964,7 +1966,7 @@ impl Pipeline {
     }
 
     /// Routing, private-PTR handling, cache lookup, and deferral to upstreams.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn resolve_or_defer(
         self: &Arc<Self>,
         req: &[u8],
@@ -2052,7 +2054,17 @@ impl Pipeline {
                     && oc.status == Status::Cached
                     && needs_dns64(&out[..len], &d.exclude)
                 {
-                    return self.dns64_after_cache(req, &q, d, meta, out, len, start, *oc);
+                    return self.dns64_after_cache(
+                        req,
+                        &q,
+                        d,
+                        meta,
+                        who.relayed,
+                        out,
+                        len,
+                        start,
+                        *oc,
+                    );
                 }
                 Response::Ready(self.finish(&q, out, len, meta.transport))
             }
@@ -2909,6 +2921,27 @@ impl Pipeline {
         start: Instant,
         t_upstream: Duration,
     ) {
+        // REQ: NFR-001 — for the callers that learn it at run time (deferred answers).
+        if relayed {
+            self.emit_as::<true>(peer, transport, req, resp, oc, start, t_upstream);
+        } else {
+            self.emit_as::<false>(peer, transport, req, resp, oc, start, t_upstream);
+        }
+    }
+
+    /// [`Self::emit`] with the relayed mark a constant of the instantiation: the UDP path's copy
+    /// carries no relayed code or data (REQ: CLD-901, NFR-001).
+    #[allow(clippy::too_many_arguments)]
+    fn emit_as<const RELAYED: bool>(
+        &self,
+        peer: std::net::IpAddr,
+        transport: Transport,
+        req: &[u8],
+        resp: Option<&[u8]>,
+        oc: &Outcome,
+        start: Instant,
+        t_upstream: Duration,
+    ) {
         let (name, qclass) = wrendns_telemetry::event::question(req);
         let hdr = |i: usize| resp.and_then(|r| r.get(i)).copied().unwrap_or(0);
         let ip = match peer {
@@ -2930,7 +2963,11 @@ impl Pipeline {
             upstream: oc.upstream,
             // REQ: CLD-901 (spec/14 §12.2) — the row says the address is the relay's claim.
             // (arithmetic, not a branch: this runs for every UDP query too)
-            attempts: u8::from(relayed) * wrendns_telemetry::event::ATTEMPTS_RELAYED,
+            attempts: if RELAYED {
+                wrendns_telemetry::event::ATTEMPTS_RELAYED
+            } else {
+                0
+            },
             t_total_us: micros(start.elapsed()),
             t_upstream_us: micros(t_upstream),
             resp_size: resp.map_or(0, |r| u16::try_from(r.len()).unwrap_or(u16::MAX)),
@@ -3105,9 +3142,8 @@ impl Handler {
                     start.elapsed(),
                 );
                 let resp = Some(&out[..*len]);
-                self.0.emit(
+                self.0.emit_as::<RELAYED>(
                     meta.peer.ip(),
-                    RELAYED,
                     meta.transport,
                     req,
                     resp,
@@ -3124,9 +3160,8 @@ impl Handler {
                     oc.qtype,
                     start.elapsed(),
                 );
-                self.0.emit(
+                self.0.emit_as::<RELAYED>(
                     meta.peer.ip(),
-                    RELAYED,
                     meta.transport,
                     req,
                     None,
@@ -3144,7 +3179,7 @@ impl Handler {
 impl QueryHandler for Handler {
     /// REQ: DNS-901 (T36.2) — DoH and DoH3 ask before reading the body.
     fn admit(&self, meta: &RequestMeta) -> bool {
-        !meta.in_key_context()
+        !meta.gated
             || self.0.keys.check(meta, &self.0.state.load().policy.clients)
                 == crate::key_gate::Verdict::Known
     }
@@ -3152,13 +3187,11 @@ impl QueryHandler for Handler {
     fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
         // REQ: NFR-001 — the UDP and socket path, the stage compiled without the relayed
         // branches. Only the relayed entries set `relayed`, and they call `handle_relayed`.
-        debug_assert!(!meta.relayed);
         self.handle_as::<false>(req, meta, out)
     }
 
-    fn handle_relayed(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
-        debug_assert!(meta.relayed);
-        self.handle_as::<true>(req, meta, out)
+    fn handle_relayed(&self, req: &[u8], meta: &RelayedMeta, out: &mut [u8]) -> Response {
+        self.handle_as::<true>(req, meta.meta(), out)
     }
 
     /// REQ: DNS-007, DNS-008 — the batch's answers are out: start the refreshes it queued.
@@ -3221,7 +3254,6 @@ pub(crate) mod tests_support {
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let mut out = [0u8; 4096];
         match Handler(Arc::clone(p)).handle(&q[..len], &meta, &mut out) {
@@ -3277,7 +3309,6 @@ mod tests {
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         }
     }
 
@@ -3402,7 +3433,6 @@ blocked_services = ["tiktok"]
                 transport: Transport::Udp,
                 client_id: None,
                 gated: false,
-                relayed: false,
             };
             match Handler(Arc::clone(&p)).handle(&query(name, rtype::A, true), &meta, &mut out) {
                 Response::Ready(len) => out[..len].to_vec(),
@@ -3822,7 +3852,6 @@ groups = ["kids"]
                 transport: Transport::Udp,
                 client_id: None,
                 gated: false,
-                relayed: false,
             };
             match Handler(Arc::clone(&p)).handle(&query(name, rtype::A, true), &meta, &mut out) {
                 Response::Ready(len) => out[..len].to_vec(),
@@ -3957,7 +3986,6 @@ groups = ["kids"]
                 transport: Transport::Udp,
                 client_id: None,
                 gated: false,
-                relayed: false,
             };
             match Handler(Arc::clone(&p)).handle(
                 &query("ads.example.com", rtype::A, true),
@@ -4056,7 +4084,6 @@ groups = ["kids"]
                 transport: Transport::Udp,
                 client_id: None,
                 gated: false,
-                relayed: false,
             };
             match Handler(Arc::clone(&p)).handle(&query(name, rtype::A, true), &meta, &mut out) {
                 Response::Ready(len) => summarize(&out[..len]).unwrap().rcode,
@@ -4117,7 +4144,6 @@ groups = ["kids"]
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         match Handler(Arc::clone(p)).handle(&query(name, qtype, true), &meta, &mut out) {
             Response::Ready(len) => out[..len].to_vec(),
@@ -5146,7 +5172,6 @@ groups = ["kids"]
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let hit = query("hit.example.com", rtype::A, true);
         let blocked = query("ads.example", rtype::A, true);
@@ -5277,7 +5302,6 @@ groups = ["kids"]
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let mut out = [0u8; 4096];
         let req = query("www.example.org", rtype::A, true);
@@ -5346,7 +5370,6 @@ groups = ["kids"]
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let mut out = [0u8; 4096];
         let Response::Deferred(answer) = Handler(Arc::clone(&p)).handle(
@@ -5553,7 +5576,6 @@ groups = ["kids"]
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let ask = |edns: bool| {
             let p = Arc::clone(&p);
@@ -5625,7 +5647,6 @@ groups = ["kids"]
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let ask = |name: &str| {
             let mut out = [0u8; 4096];
@@ -5743,7 +5764,6 @@ groups = ["kids"]
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let statuses = |p: &Arc<Pipeline>| {
             let mut v = Vec::new();
@@ -6092,7 +6112,6 @@ members = [\"u\"]
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let mut out = [0u8; 4096];
         let req = query("casino.example.org", rtype::A, true);
@@ -6492,7 +6511,6 @@ members = [\"u\"]
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let cases = [
             ("10.2.2.50", query("scope.lab.home.arpa", rtype::A, true)),
@@ -6622,7 +6640,6 @@ mod policy_tests {
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let mut out = [0u8; 4096];
         match Handler(Arc::clone(p)).handle(&buf[..len], &meta, &mut out) {
@@ -6764,7 +6781,6 @@ mod policy_tests {
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let mut out = [0u8; 4096];
         let Response::Ready(l) = Handler(Arc::clone(&p)).handle(&buf[..len], &meta, &mut out)
@@ -6851,7 +6867,6 @@ mod reload_tests {
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         let answer = |p: &Arc<Pipeline>| {
             let mut out = [0u8; 1024];
@@ -6932,7 +6947,6 @@ value = "10.50.5.100"
                 transport: Transport::Udp,
                 client_id: None,
                 gated: false,
-                relayed: false,
             };
             let mut out = [0u8; 1024];
             let mut oc = Outcome {
@@ -6944,7 +6958,7 @@ value = "10.50.5.100"
                 upstream: 0,
             };
             let req = raw.unwrap_or(&buf[..len]);
-            let _ = p.handle_sync(req, &meta, &mut out, Instant::now(), &mut oc);
+            let _ = p.handle_sync(req, &meta, false, &mut out, Instant::now(), &mut oc);
             (oc.status, oc.group)
         };
         assert_eq!(
@@ -7044,7 +7058,6 @@ mod key_gate_tests {
             transport,
             client_id: id.and_then(ClientId::new),
             gated,
-            relayed: false,
         }
     }
 
@@ -7446,13 +7459,21 @@ mod relayed_tests {
         u32::try_from(i).unwrap() + 1
     }
 
-    fn meta(peer: &str, id: Option<&str>, relayed: bool, gated: bool) -> RequestMeta {
-        RequestMeta {
-            peer: peer.parse().unwrap(),
-            local: None,
-            transport: Transport::Doh,
-            client_id: id.and_then(ClientId::new),
-            gated,
+    /// A request and whether it came over a relayed stream (a type, not a field, in production).
+    struct Rq {
+        m: RequestMeta,
+        relayed: bool,
+    }
+
+    fn meta(peer: &str, id: Option<&str>, relayed: bool, gated: bool) -> Rq {
+        Rq {
+            m: RequestMeta {
+                peer: peer.parse().unwrap(),
+                local: None,
+                transport: Transport::Doh,
+                client_id: id.and_then(ClientId::new),
+                gated,
+            },
             relayed,
         }
     }
@@ -7467,7 +7488,7 @@ mod relayed_tests {
 
     /// What the pipeline decided: the status, the identified device (reference, 0 for none) and
     /// its group.
-    fn judge(p: &Arc<Pipeline>, m: &RequestMeta) -> (Status, u32, u16) {
+    fn judge(p: &Arc<Pipeline>, m: &Rq) -> (Status, u32, u16) {
         let mut out = [0u8; 4096];
         let mut oc = Outcome {
             status: Status::Dropped,
@@ -7477,21 +7498,21 @@ mod relayed_tests {
             rule: None,
             upstream: 0,
         };
-        let _ = p.handle_sync(&query(), m, &mut out, Instant::now(), &mut oc);
+        let _ = p.handle_sync(&query(), &m.m, m.relayed, &mut out, Instant::now(), &mut oc);
         (oc.status, oc.client_ref, oc.group)
     }
 
     /// The call a listener makes: `handle_relayed` for a relayed stream, `handle` for a socket.
-    fn ask(p: &Arc<Pipeline>, m: &RequestMeta, out: &mut [u8]) -> Response {
+    fn ask(p: &Arc<Pipeline>, m: &Rq, out: &mut [u8]) -> Response {
         let h = Handler(Arc::clone(p));
         if m.relayed {
-            h.handle_relayed(&query(), m, out)
+            h.handle_relayed(&query(), &RelayedMeta::new(m.m), out)
         } else {
-            h.handle(&query(), m, out)
+            h.handle(&query(), &m.m, out)
         }
     }
 
-    fn rcode_of(p: &Arc<Pipeline>, m: &RequestMeta) -> u16 {
+    fn rcode_of(p: &Arc<Pipeline>, m: &Rq) -> u16 {
         let mut out = [0u8; 4096];
         match ask(p, m, &mut out) {
             Response::Ready(n) => summarize(&out[..n]).unwrap().rcode,
@@ -7619,7 +7640,6 @@ mod relayed_tests {
             transport: Transport::Udp,
             client_id: None,
             gated: false,
-            relayed: false,
         };
         // The first answer comes from the upstream and fills the cache.
         if let Response::Deferred(f) = handler.handle(&req, &udp, &mut out) {
@@ -7630,7 +7650,7 @@ mod relayed_tests {
         // instruction counter to divide.
         if let Ok(n) = std::env::var("COUNT_N") {
             let n: u64 = n.parse().unwrap();
-            let relayed = meta(INSIDE, Some(KEY), true, true);
+            let relayed = RelayedMeta::new(meta(INSIDE, Some(KEY), true, true).m);
             let on_relayed = std::env::var("COUNT_PATH").is_ok_and(|p| p == "relayed");
             for _ in 0..n {
                 let reply = if on_relayed {
@@ -7654,7 +7674,7 @@ mod relayed_tests {
         println!(
             "handle(),          cache hit, UDP path:     {best:?} per query (best of 9 x {N})"
         );
-        let relayed = meta(INSIDE, Some(KEY), true, true);
+        let relayed = RelayedMeta::new(meta(INSIDE, Some(KEY), true, true).m);
         let mut best = Duration::MAX;
         for _ in 0..9 {
             let started = Instant::now();
