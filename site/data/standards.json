@@ -306,6 +306,26 @@
       ],
       "summary": "The network inventory reads only the private IPv4 networks 10/8, 172.16/12 and 192.168/16 that the configuration lists. Anything else, including the shared 100.64/10 range, is refused, and a subnet is a filter on addresses the inventory already has, never a range to scan.",
       "diagram": "rfc1918"
+    },
+    {
+      "rfc": "2136",
+      "title": "Dynamic Updates in the Domain Name System (DNS UPDATE)",
+      "status": "partial",
+      "reqs": [
+        "CLD-904"
+      ],
+      "summary": "WrenDNS sends updates to your own authoritative server as one of its DNS-provider kinds: one UPDATE message per change, over TCP and signed with TSIG. It does not accept dynamic updates itself.",
+      "diagram": "rfc2136"
+    },
+    {
+      "rfc": "8945",
+      "title": "Secret Key Transaction Authentication for DNS (TSIG)",
+      "status": "partial",
+      "reqs": [
+        "CLD-904"
+      ],
+      "summary": "Updates to your server are signed with a shared secret key, using HMAC-SHA256 only; a truncated MAC is refused. An answer is trusted only if its MAC verifies against the request.",
+      "diagram": "rfc8945"
     }
   ]
 }

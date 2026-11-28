@@ -1,0 +1,186 @@
+{
+  "description": "A 4-byte big-endian length, then one prost-encoded TunnelFrame, at most 1 MiB (section 2.4, 14.3, 14.6). Where declared_length is present it is the length field and differs from the payload length.",
+  "format": 1,
+  "frame": "Control-stream framing",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-044",
+      "description": "An opaque 2-byte payload 08 01 is framed as 00 00 00 02 08 01 (the framing alone; the payload is not a TunnelFrame).",
+      "direction": "up",
+      "expect": "accept",
+      "fields": null,
+      "frame": "(opaque)",
+      "framed_hex": "000000020801",
+      "id": "framing/opaque_two_bytes",
+      "payload_hex": "0801",
+      "spec": "14.3"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "declared_length": 1048576,
+      "description": "A length field of 1,048,576 (1 MiB) is accepted as a length; the payload is read.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": null,
+      "frame": "TunnelFrame",
+      "framed_hex": "00100000",
+      "id": "framing/length_1_mib",
+      "payload_hex": "",
+      "spec": "14.3"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "declared_length": 1048577,
+      "description": "A length field of 1,048,577 is answered with Close{protocol_error} without reading the payload (the stream cannot be resynchronised).",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": null,
+      "frame": "TunnelFrame",
+      "framed_hex": "00100001",
+      "id": "framing/length_over_1_mib",
+      "payload_hex": "",
+      "spec": "14.3"
+    },
+    {
+      "adr": "ADR-044",
+      "description": "A zero-length frame is invalid.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": null,
+      "frame": "TunnelFrame",
+      "framed_hex": "00000000",
+      "id": "framing/length_zero",
+      "payload_hex": "",
+      "spec": "2.4"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "description": "Field 1 (node_hello) claims 5 bytes and none follow: the payload does not decode.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": null,
+      "frame": "TunnelFrame",
+      "framed_hex": "000000020a05",
+      "id": "framing/truncated_node_hello",
+      "payload_hex": "0a05",
+      "spec": "14.3"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "description": "A length varint that never ends.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": null,
+      "frame": "TunnelFrame",
+      "framed_hex": "000000020a80",
+      "id": "framing/truncated_varint",
+      "payload_hex": "0a80",
+      "spec": "2.4"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "description": "Field 1 (node_hello) sent as a varint, not length-delimited.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": null,
+      "frame": "TunnelFrame",
+      "framed_hex": "000000020801",
+      "id": "framing/wrong_wire_type_on_a_known_field",
+      "payload_hex": "0801",
+      "spec": "2.4"
+    },
+    {
+      "adr": null,
+      "description": "A frame whose body decodes as unset (field 40, a frame type from a newer peer, skipped by prost) is ignored and counted; N and N-1 interoperate.",
+      "direction": "down",
+      "expect": "ignored_counted",
+      "fields": null,
+      "frame": "TunnelFrame",
+      "framed_hex": "00000003c20200",
+      "id": "framing/frame_type_from_a_newer_peer",
+      "payload_hex": "c20200",
+      "spec": "2.4"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "description": "A HeartbeatAck (field 4, empty) sent by the node: wrong direction.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": null,
+      "frame": "TunnelFrame",
+      "framed_hex": "000000022200",
+      "id": "framing/heartbeat_ack_from_the_node",
+      "payload_hex": "2200",
+      "spec": "14.3"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "description": "A Heartbeat (field 3, empty) sent by the broker: wrong direction.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": null,
+      "frame": "TunnelFrame",
+      "framed_hex": "000000021a00",
+      "id": "framing/heartbeat_from_the_broker",
+      "payload_hex": "1a00",
+      "spec": "14.3"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "context": {
+        "after_hellos": true
+      },
+      "description": "F1 sent a second time after the hellos: one hello each.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "instance": "0102030405060708",
+        "min_protocol": 1,
+        "node_id": "fedcba9876543210",
+        "protocol": 1,
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "frame": "NodeHello",
+      "framed_hex": "000000360a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba98765432102208010203040506070828013001",
+      "id": "framing/f1_second_hello",
+      "payload_hex": "0a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba98765432102208010203040506070828013001",
+      "spec": "14.3"
+    },
+    {
+      "adr": "ADR-1117 p19",
+      "description": "F1 framed: a 4-byte big-endian length (54), then the TunnelFrame.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "instance": "0102030405060708",
+        "min_protocol": 1,
+        "node_id": "fedcba9876543210",
+        "protocol": 1,
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "frame": "NodeHello",
+      "framed_hex": "000000360a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba98765432102208010203040506070828013001",
+      "id": "framing/f1",
+      "payload_hex": "0a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba98765432102208010203040506070828013001",
+      "spec": "14.6"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "F2: Close{protocol_error}, framed.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "reason": "protocol_error"
+      },
+      "frame": "Close",
+      "framed_hex": "000000122a100a0e70726f746f636f6c5f6572726f72",
+      "id": "framing/f2",
+      "payload_hex": "2a100a0e70726f746f636f6c5f6572726f72",
+      "spec": "14.6"
+    }
+  ]
+}

@@ -1,0 +1,299 @@
+{
+  "description": "Tag 5, both ways. Every reason the node can receive or send.",
+  "format": 1,
+  "frame": "Close",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The broker closes with removed: treated as the certificate_revoked alert: the node stops dialling.",
+      "direction": "down",
+      "expect": "health:cloud_node_removed",
+      "fields": {
+        "reason": "removed"
+      },
+      "frame": "Close",
+      "framed_hex": "0000000b2a090a0772656d6f766564",
+      "id": "close/down_removed",
+      "payload_hex": "2a090a0772656d6f766564",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The broker closes with key_replaced: the node makes a new key (or raises cloud_node_removed on the primary or the only member).",
+      "direction": "down",
+      "expect": "health:cloud_node_removed",
+      "fields": {
+        "reason": "key_replaced"
+      },
+      "frame": "Close",
+      "framed_hex": "000000102a0e0a0c6b65795f7265706c61636564",
+      "id": "close/down_key_replaced",
+      "payload_hex": "2a0e0a0c6b65795f7265706c61636564",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The broker closes with suspended: treated as draining, with the normal backoff.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "reason": "suspended"
+      },
+      "frame": "Close",
+      "framed_hex": "0000000d2a0b0a0973757370656e646564",
+      "id": "close/down_suspended",
+      "payload_hex": "2a0b0a0973757370656e646564",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The broker closes with superseded: the node redials with the normal backoff.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "reason": "superseded"
+      },
+      "frame": "Close",
+      "framed_hex": "0000000e2a0c0a0a73757065727365646564",
+      "id": "close/down_superseded",
+      "payload_hex": "2a0c0a0a73757065727365646564",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The broker closes with identity_mismatch: the node redials with the normal backoff.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "reason": "identity_mismatch"
+      },
+      "frame": "Close",
+      "framed_hex": "000000152a130a116964656e746974795f6d69736d61746368",
+      "id": "close/down_identity_mismatch",
+      "payload_hex": "2a130a116964656e746974795f6d69736d61746368",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The broker closes with draining: the node redials with the normal backoff, honouring retry_after_s.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "reason": "draining",
+        "retry_after_s": 30
+      },
+      "frame": "Close",
+      "framed_hex": "0000000e2a0c0a08647261696e696e67101e",
+      "id": "close/down_draining",
+      "payload_hex": "2a0c0a08647261696e696e67101e",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The broker closes with overloaded: the node redials, honouring retry_after_s.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "reason": "overloaded",
+        "retry_after_s": 30
+      },
+      "frame": "Close",
+      "framed_hex": "000000102a0e0a0a6f7665726c6f61646564101e",
+      "id": "close/down_overloaded",
+      "payload_hex": "2a0e0a0a6f7665726c6f61646564101e",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The broker closes with protocol_error: the node redials with the normal backoff.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "reason": "protocol_error"
+      },
+      "frame": "Close",
+      "framed_hex": "000000122a100a0e70726f746f636f6c5f6572726f72",
+      "id": "close/down_protocol_error",
+      "payload_hex": "2a100a0e70726f746f636f6c5f6572726f72",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The broker closes with renewed: only on a renew-only tunnel; the node dials a full tunnel at once.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "reason": "renewed"
+      },
+      "frame": "Close",
+      "framed_hex": "0000000b2a090a0772656e65776564",
+      "id": "close/down_renewed",
+      "payload_hex": "2a090a0772656e65776564",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The broker closes with renew_refused: only on a renew-only tunnel.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "reason": "renew_refused"
+      },
+      "frame": "Close",
+      "framed_hex": "000000112a0f0a0d72656e65775f72656675736564",
+      "id": "close/down_renew_refused",
+      "payload_hex": "2a0f0a0d72656e65775f72656675736564",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The broker closes with renew_pending: only on a renew-only tunnel.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "reason": "renew_pending"
+      },
+      "frame": "Close",
+      "framed_hex": "000000112a0f0a0d72656e65775f70656e64696e67",
+      "id": "close/down_renew_pending",
+      "payload_hex": "2a0f0a0d72656e65775f70656e64696e67",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p10",
+      "description": "After BrokerHello{protocol: 0}: the node raises cloud_version_unsupported and retries at the backoff cap.",
+      "direction": "down",
+      "expect": "health:cloud_version_unsupported",
+      "fields": {
+        "reason": "version_unsupported",
+        "supported_max": 3,
+        "supported_min": 2
+      },
+      "frame": "Close",
+      "framed_hex": "0000001b2a190a1376657273696f6e5f756e737570706f7274656420022803",
+      "id": "close/down_version_unsupported",
+      "payload_hex": "2a190a1376657273696f6e5f756e737570706f7274656420022803",
+      "spec": "3"
+    },
+    {
+      "adr": "ADR-1099 p20",
+      "description": "A well-formed reason the node does not know is shown as unknown (frobnicate) and never acted on.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "message": "shown escaped",
+        "reason": "frobnicate"
+      },
+      "frame": "Close",
+      "framed_hex": "0000001d2a1b0a0a66726f626e69636174651a0d73686f776e2065736361706564",
+      "id": "close/down_unknown_reason",
+      "payload_hex": "2a1b0a0a66726f626e69636174651a0d73686f776e2065736361706564",
+      "shown_reason": "unknown (frobnicate)",
+      "spec": "11"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "The node closes with shutdown.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "reason": "shutdown"
+      },
+      "frame": "Close",
+      "framed_hex": "0000000c2a0a0a0873687574646f776e",
+      "id": "close/up_shutdown",
+      "payload_hex": "2a0a0a0873687574646f776e",
+      "spec": "9"
+    },
+    {
+      "adr": "ADR-1099 p19",
+      "description": "F2: the node closes with protocol_error when the broker breaks a rule.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "reason": "protocol_error"
+      },
+      "frame": "Close",
+      "framed_hex": "000000122a100a0e70726f746f636f6c5f6572726f72",
+      "id": "close/up_protocol_error",
+      "payload_hex": "2a100a0e70726f746f636f6c5f6572726f72",
+      "spec": "14.6"
+    },
+    {
+      "adr": "ADR-1117 p19",
+      "description": "A reason over 64 bytes is out of range.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "reason": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "frame": "Close",
+      "framed_hex": "000000452a430a416161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "id": "close/down_reason_65_bytes",
+      "payload_hex": "2a430a416161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p19",
+      "description": "A reason that is not lowercase snake_case.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "reason": "Not A Code"
+      },
+      "frame": "Close",
+      "framed_hex": "0000000e2a0c0a0a4e6f74204120436f6465",
+      "id": "close/down_reason_not_a_code",
+      "payload_hex": "2a0c0a0a4e6f74204120436f6465",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p19",
+      "description": "A message over 256 bytes is out of range, never truncated.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "message": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+        "reason": "draining"
+      },
+      "frame": "Close",
+      "framed_hex": "000001112a8e020a08647261696e696e671a81026d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d",
+      "id": "close/down_message_257_bytes",
+      "payload_hex": "2a8e020a08647261696e696e671a81026d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p19",
+      "description": "A message of exactly 256 bytes is in range.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "message": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+        "reason": "shutdown"
+      },
+      "frame": "Close",
+      "framed_hex": "000001102a8d020a0873687574646f776e1a80026d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d",
+      "id": "close/up_message_256_bytes",
+      "payload_hex": "2a8d020a0873687574646f776e1a80026d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d",
+      "spec": "A"
+    },
+    {
+      "adr": null,
+      "description": "An unknown field number appended to the message is skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "reason": "draining",
+        "retry_after_s": 5
+      },
+      "frame": "Close",
+      "framed_hex": "000000142a120a08647261696e696e6710059a0603010203",
+      "id": "close/unknown_field_appended",
+      "payload_hex": "2a120a08647261696e696e6710059a0603010203",
+      "spec": "2.4",
+      "unknown_field_appended_hex": "9a0603010203"
+    }
+  ]
+}

@@ -1,0 +1,472 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: CLD-901 (spec/14 §14) — what judges a shared test vector. It builds a frame from a vector's
+//! `fields` with the crate's prost structs, and gives the outcome a receiver of that frame reaches
+//! with the crate's real decoder ([`crate::frame::Decoder`]) and checks ([`crate::proto`],
+//! [`crate::tls::PinSet`], [`crate::relay`]), in the vocabulary of the vector files
+//! (`spec/vectors/tunnel/README.md`). Test code only: the lease verdict here is the broker's
+//! (§5), which this crate does not implement, written from §5's table.
+
+use prost::Message as _;
+use serde_json::{Value, json};
+
+use crate::frame::Decoder;
+use crate::proto::{
+    BlobDone, BlobOffer, Body, BrokerHello, CaRollover, CertIds, Close, Dir, Fault, Heartbeat,
+    HeartbeatAck, Lease, LeaseSigned, NodeHello, TunnelFrame, check_blob_done, check_blob_offer,
+    check_broker_hello, check_close, check_heartbeat, check_heartbeat_ack, check_node_hello, is_id,
+    reason, shown_reason,
+};
+use crate::relay::{self, AddressTable, Net};
+use crate::tls::{CaKey, PinSet, Rollover};
+
+/// The domain of the lease signature (§5, §6.3).
+pub(crate) const LEASE_DOMAIN: &str = "wrendns-tunnel-lease-v1";
+
+pub(crate) fn hx(b: &[u8]) -> String {
+    use std::fmt::Write as _;
+    b.iter().fold(String::new(), |mut s, x| {
+        let _ = write!(s, "{x:02x}");
+        s
+    })
+}
+
+pub(crate) fn unhx(s: &str) -> Vec<u8> {
+    assert!(s.len() % 2 == 0 && s.is_ascii(), "odd hex: {s}");
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// The DER SubjectPublicKeyInfo of the Ed25519 test key whose seed is 32 bytes of `seed`. These
+/// keys are test-only values and secrets of nothing (README of the vector files).
+pub(crate) fn ed25519_spki(seed: u8) -> Vec<u8> {
+    use ring::signature::KeyPair as _;
+    let kp = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("seed");
+    let mut v = unhx("302a300506032b6570032100");
+    v.extend_from_slice(kp.public_key().as_ref());
+    v
+}
+
+/// An Ed25519 signature by the test key of `seed` (deterministic).
+pub(crate) fn ed25519_sign(seed: u8, msg: &[u8]) -> Vec<u8> {
+    let kp = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("seed");
+    kp.sign(msg).as_ref().to_vec()
+}
+
+/// The seed of the test key the node's cloud certificate holds (it signs leases).
+pub(crate) const NODE_KEY_SEED: u8 = 0x0a;
+
+pub(crate) const TENANT_HEX: &str = "101112131415161718191a1b1c1d1e1f";
+pub(crate) const CLUSTER_HEX: &str = "0123456789abcdef";
+pub(crate) const NODE_HEX: &str = "fedcba9876543210";
+pub(crate) const INSTANCE_HEX: &str = "0102030405060708";
+pub(crate) const SLUG: &str = "example";
+pub(crate) const SUFFIX: &str = "wrendns.net";
+/// The broker's clock, in Unix seconds, when a vector says nothing else.
+pub(crate) const BROKER_TIME_S: u64 = 1_800_000_100;
+/// The cluster's highest confirmed epoch, when a vector says nothing else.
+pub(crate) const HIGHEST_EPOCH: u64 = 7;
+
+fn arr<const N: usize>(v: &[u8]) -> [u8; N] {
+    let mut o = [0u8; N];
+    o.copy_from_slice(v);
+    o
+}
+
+// ---- the context ---------------------------------------------------------------------------
+
+/// What a receiver knows when a frame arrives. Every vector file's README gives the defaults.
+pub(crate) struct Ctx {
+    pub after_hellos: bool,
+    pub cert: CertIds,
+    pub cert_key: Vec<u8>,
+    pub slug: String,
+    pub pins: Option<PinSet>,
+    pub broker_time_s: u64,
+    pub highest_epoch: u64,
+    pub register_confirmed: bool,
+}
+
+impl Ctx {
+    pub(crate) fn from_json(v: &Value) -> Self {
+        let null = Value::Null;
+        let get = |k: &str| v.get(k).unwrap_or(&null);
+        let cert = get("certificate");
+        let id = |k: &str, d: &str| -> Vec<u8> {
+            unhx(cert.get(k).and_then(Value::as_str).unwrap_or(d))
+        };
+        let pins = get("pins");
+        let pins = pins.is_object().then(|| {
+            let key = |k: &str| {
+                let s = pins.get(k).and_then(Value::as_str).unwrap_or("");
+                (!s.is_empty()).then(|| CaKey::from_spki(&unhx(s)).expect("pin spki"))
+            };
+            let mut p = PinSet::new(
+                key("current_spki_der_hex").expect("a current pin"),
+                key("backup_spki_der_hex"),
+            );
+            p.last_seq = pins.get("last_seq").and_then(Value::as_u64).unwrap_or(0);
+            p
+        });
+        Self {
+            after_hellos: get("after_hellos").as_bool().unwrap_or(false),
+            cert: CertIds {
+                tenant_id: arr(&id("tenant_id", TENANT_HEX)),
+                cluster_id: arr(&id("cluster_id", CLUSTER_HEX)),
+                node_id: arr(&id("node_id", NODE_HEX)),
+            },
+            cert_key: cert
+                .get("key_spki_der_hex")
+                .and_then(Value::as_str)
+                .map_or_else(|| ed25519_spki(NODE_KEY_SEED), unhx),
+            slug: get("slug").as_str().unwrap_or(SLUG).to_owned(),
+            pins,
+            broker_time_s: get("broker_time_s").as_u64().unwrap_or(BROKER_TIME_S),
+            highest_epoch: get("highest_confirmed_epoch")
+                .as_u64()
+                .unwrap_or(HIGHEST_EPOCH),
+            register_confirmed: get("register_state").as_str().unwrap_or("confirmed")
+                == "confirmed",
+        }
+    }
+}
+
+// ---- frames from fields --------------------------------------------------------------------
+
+fn s(f: &Value, k: &str) -> String {
+    f.get(k).and_then(Value::as_str).unwrap_or("").to_owned()
+}
+fn h(f: &Value, k: &str) -> Vec<u8> {
+    unhx(f.get(k).and_then(Value::as_str).unwrap_or(""))
+}
+fn u(f: &Value, k: &str) -> u64 {
+    f.get(k).and_then(Value::as_u64).unwrap_or(0)
+}
+fn b(f: &Value, k: &str) -> bool {
+    f.get(k).and_then(Value::as_bool).unwrap_or(false)
+}
+fn u32f(f: &Value, k: &str) -> u32 {
+    u32::try_from(u(f, k)).expect("u32")
+}
+fn signed_pair(f: &Value, k: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    f.get(k)
+        .filter(|v| v.is_object())
+        .map(|o| (h(o, "signed_hex"), h(o, "sig_hex")))
+}
+
+/// Builds the body a vector's `fields` describe; a key left out is the proto3 default.
+pub(crate) fn body_from_fields(frame: &str, f: &Value) -> Body {
+    match frame {
+        "NodeHello" => Body::NodeHello(NodeHello {
+            tenant_id: h(f, "tenant_id"),
+            cluster_id: h(f, "cluster_id"),
+            node_id: h(f, "node_id"),
+            instance: h(f, "instance"),
+            protocol: u32f(f, "protocol"),
+            min_protocol: u32f(f, "min_protocol"),
+            features: f
+                .get("features")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|x| x.as_str().expect("feature").to_owned())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }),
+        "BrokerHello" => Body::BrokerHello(BrokerHello {
+            protocol: u32f(f, "protocol"),
+            tenant_id: h(f, "tenant_id"),
+            slug: s(f, "slug"),
+            ca_rollover: signed_pair(f, "ca_rollover")
+                .map(|(signed, sig)| CaRollover { signed, sig }),
+            renew_only: b(f, "renew_only"),
+        }),
+        "Heartbeat" => Body::Heartbeat(Heartbeat {
+            seq: u(f, "seq"),
+            node_id: h(f, "node_id"),
+            cluster_id: h(f, "cluster_id"),
+            role: s(f, "role"),
+            epoch: u(f, "epoch"),
+            ready: b(f, "ready"),
+            version: s(f, "version"),
+            maintenance: b(f, "maintenance"),
+            lease: signed_pair(f, "lease").map(|(signed, sig)| Lease { signed, sig }),
+            primary_node_id: h(f, "primary_node_id"),
+        }),
+        "HeartbeatAck" => Body::HeartbeatAck(HeartbeatAck {
+            seq: u(f, "seq"),
+            broker_time: u(f, "broker_time"),
+            lease_status: s(f, "lease_status"),
+        }),
+        "Close" => Body::Close(Close {
+            reason: s(f, "reason"),
+            retry_after_s: u32f(f, "retry_after_s"),
+            message: s(f, "message"),
+            supported_min: u32f(f, "supported_min"),
+            supported_max: u32f(f, "supported_max"),
+        }),
+        "BlobOffer" => Body::BlobOffer(BlobOffer {
+            kind: s(f, "kind"),
+            sha256: h(f, "sha256"),
+            size: u(f, "size"),
+        }),
+        "BlobDone" => Body::BlobDone(BlobDone {
+            sha256: h(f, "sha256"),
+            ok: b(f, "ok"),
+            reason: s(f, "reason"),
+        }),
+        other => panic!("unknown frame {other}"),
+    }
+}
+
+/// The `TunnelFrame` payload for a body, with `appended` bytes at the end of the inner message
+/// (an unknown field a newer peer might send). With nothing appended it is exactly what
+/// `TunnelFrame::encode_to_vec` gives.
+pub(crate) fn payload_of(body: &Body, appended: &[u8]) -> Vec<u8> {
+    let (tag, mut inner) = match body {
+        Body::NodeHello(m) => (1u64, m.encode_to_vec()),
+        Body::BrokerHello(m) => (2, m.encode_to_vec()),
+        Body::Heartbeat(m) => (3, m.encode_to_vec()),
+        Body::HeartbeatAck(m) => (4, m.encode_to_vec()),
+        Body::Close(m) => (5, m.encode_to_vec()),
+        Body::BlobOffer(m) => (6, m.encode_to_vec()),
+        Body::BlobDone(m) => (7, m.encode_to_vec()),
+    };
+    inner.extend_from_slice(appended);
+    let mut out = Vec::new();
+    prost::encoding::encode_varint(tag << 3 | 2, &mut out);
+    prost::encoding::encode_varint(inner.len() as u64, &mut out);
+    out.extend_from_slice(&inner);
+    out
+}
+
+pub(crate) fn framed(declared: u32, payload: &[u8]) -> Vec<u8> {
+    let mut o = declared.to_be_bytes().to_vec();
+    o.extend_from_slice(payload);
+    o
+}
+
+// ---- judging a frame -----------------------------------------------------------------------
+
+#[derive(prost::Message, Clone, PartialEq)]
+struct Raw {
+    #[prost(uint32, tag = "1")]
+    v: u32,
+}
+
+fn fault(r: Result<(), Fault>) -> String {
+    match r {
+        Ok(()) => "accept".into(),
+        Err(Fault::Protocol(_)) => "close:protocol_error".into(),
+        Err(Fault::IdentityMismatch) => "close:identity_mismatch".into(),
+    }
+}
+
+/// The outcome of a receiver reading `framed` as a control-stream frame. `direction` is the
+/// vector's: `up` is read by the broker, `down` by the node.
+pub(crate) fn judge_frame(direction: &str, frame_name: &str, framed: &[u8], ctx: &Ctx) -> String {
+    let mut d = Decoder::new();
+    d.push(framed);
+    if frame_name == "(opaque)" {
+        return match d.next::<Raw>() {
+            Ok(Some(_) | None) => "accept".into(),
+            Err(_) => "close:protocol_error".into(),
+        };
+    }
+    let f = match d.next::<TunnelFrame>() {
+        Err(_) => return "close:protocol_error".into(),
+        // A valid length and the payload still to come: the receiver reads on.
+        Ok(None) => return "accept".into(),
+        Ok(Some(f)) => f,
+    };
+    let Some(body) = f.body else {
+        return "ignored_counted".into();
+    };
+    let to_broker = direction == "up";
+    match (body.dir(), to_broker) {
+        (Dir::Down, true) | (Dir::Up, false) => return "close:protocol_error".into(),
+        _ => {}
+    }
+    match body {
+        Body::NodeHello(_) | Body::BrokerHello(_) if ctx.after_hellos => {
+            "close:protocol_error".into()
+        }
+        Body::NodeHello(m) => fault(check_node_hello(&m, &ctx.cert)),
+        Body::BrokerHello(m) => broker_hello(&m, ctx),
+        Body::Heartbeat(m) => heartbeat(&m, ctx),
+        Body::HeartbeatAck(m) => fault(check_heartbeat_ack(&m)),
+        Body::Close(m) => close(&m, to_broker),
+        Body::BlobOffer(m) => fault(check_blob_offer(&m)),
+        Body::BlobDone(m) => fault(check_blob_done(&m)),
+    }
+}
+
+fn broker_hello(m: &BrokerHello, ctx: &Ctx) -> String {
+    if check_broker_hello(m).is_err() {
+        return "close:protocol_error".into();
+    }
+    if m.protocol == 0 {
+        return "accept".into();
+    }
+    if m.tenant_id != ctx.cert.tenant_id || !m.slug.eq_ignore_ascii_case(&ctx.slug) {
+        return "health:cloud_tunnel_untrusted".into();
+    }
+    if let Some(r) = &m.ca_rollover {
+        let mut pins = ctx
+            .pins
+            .clone()
+            .expect("a rollover needs the pins in the context");
+        return match pins.apply_rollover(r) {
+            Ok(Rollover::Applied) => "accept".into(),
+            Ok(Rollover::Repeat) => "noop".into(),
+            Err(_) => "ignored_counted".into(),
+        };
+    }
+    "accept".into()
+}
+
+fn heartbeat(m: &Heartbeat, ctx: &Ctx) -> String {
+    if let Err(e) = check_heartbeat(m, &ctx.cert) {
+        return fault(Err(e));
+    }
+    match &m.lease {
+        Some(l) => format!("lease_status:{}", lease_verdict(m, l, ctx)),
+        None => "accept".into(),
+    }
+}
+
+fn close(m: &Close, to_broker: bool) -> String {
+    if let Err(e) = check_close(m) {
+        return fault(Err(e));
+    }
+    if to_broker {
+        return "accept".into();
+    }
+    match m.reason.as_str() {
+        reason::REMOVED | reason::KEY_REPLACED => "health:cloud_node_removed".into(),
+        reason::VERSION_UNSUPPORTED => "health:cloud_version_unsupported".into(),
+        _ => "accept".into(),
+    }
+}
+
+/// The broker's verdict on a lease, §5's table in its order. The vectors assume the lease would be
+/// confirmed (a one-member electorate), so a lease that passes every check is `ok`.
+pub(crate) fn lease_verdict(hb: &Heartbeat, l: &Lease, ctx: &Ctx) -> &'static str {
+    let key = CaKey::from_spki(&ctx.cert_key).expect("the certificate's key");
+    let mut msg = LEASE_DOMAIN.as_bytes().to_vec();
+    msg.push(0);
+    msg.extend_from_slice(&l.signed);
+    if l.sig.len() != 64 || !key.verify(&msg, &l.sig) {
+        return "lease_bad_signature";
+    }
+    let Ok(sg) = LeaseSigned::decode(l.signed.as_slice()) else {
+        return "lease_malformed";
+    };
+    if !is_id(&sg.tenant_id, 16) || !is_id(&sg.cluster_id, 8) || !is_id(&sg.node_id, 8) {
+        return "lease_malformed";
+    }
+    if sg.tenant_id != ctx.cert.tenant_id
+        || sg.cluster_id != ctx.cert.cluster_id
+        || sg.node_id != ctx.cert.node_id
+    {
+        return "lease_wrong_identity";
+    }
+    if sg.expires <= sg.issued || sg.expires - sg.issued > 60 {
+        return "lease_malformed";
+    }
+    let now = ctx.broker_time_s;
+    if sg.expires < now {
+        return "lease_expired";
+    }
+    if sg.issued > now + 300 || sg.expires > now + 300 {
+        return "lease_ahead";
+    }
+    if !(hb.role == "primary" || hb.role == "emergency") || hb.epoch != sg.epoch {
+        return "lease_inconsistent";
+    }
+    if sg.epoch < ctx.highest_epoch {
+        return "lease_stale_epoch";
+    }
+    if !ctx.register_confirmed {
+        return "lease_unregistered";
+    }
+    "ok"
+}
+
+/// What the node shows for a `Close.reason` it received (§11).
+pub(crate) fn shown(code: &str) -> String {
+    shown_reason(code)
+}
+
+// ---- PROXY v2 headers and addresses --------------------------------------------------------
+
+fn lan_nets(v: &Value) -> Vec<Net> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| Net::parse(x.as_str().expect("net")).expect("net"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn table(production: bool, lan: Vec<Net>) -> AddressTable {
+    if production {
+        AddressTable::production(lan)
+    } else {
+        AddressTable::for_tests(lan)
+    }
+}
+
+/// The node's decision on a PROXY v2 header: `accept` (with the class) or the refusal.
+pub(crate) fn judge_proxy(header: &[u8], production: bool, lan: &Value) -> String {
+    match relay::parse(header)
+        .and_then(|(hd, n)| {
+            if n == header.len() {
+                Ok(hd)
+            } else {
+                Err(relay::Refusal::Malformed)
+            }
+        })
+        .and_then(|hd| relay::admit(&hd, &table(production, lan_nets(lan)), SLUG, SUFFIX))
+    {
+        Ok(_) => "accept".into(),
+        Err(r) => format!("relay_header_refused:{}", r.as_str()),
+    }
+}
+
+/// The parsed fields of a header the node accepts as well-formed (before the address check).
+pub(crate) fn parsed_proxy(header: &[u8]) -> Value {
+    match relay::parse(header) {
+        Err(_) => Value::Null,
+        Ok((hd, _)) => {
+            let class = relay::classify(&hd.authority, hd.dst.port(), SLUG, SUFFIX).ok();
+            json!({
+                "source": hd.src.to_string(),
+                "destination": hd.dst.to_string(),
+                "authority": hd.authority,
+                "unique_id_hex": hd.unique_id.map_or(String::new(), |u| hx(&u)),
+                "marks": hd.marks,
+                "from_tunnel_address": hd.from_tunnel_address(),
+                "class": class.map(|c| json!({
+                    "budget": format!("{:?}", c.budget).to_ascii_lowercase(),
+                    "acceptor": match c.acceptor {
+                        relay::Acceptor::Dot => "dot",
+                        relay::Acceptor::Https => "https",
+                    },
+                })),
+            })
+        }
+    }
+}
+
+/// The node's decision on a caller address alone (§12.2, §14.2).
+pub(crate) fn judge_address(addr: &str, production: bool, lan: &Value) -> String {
+    let ip: std::net::IpAddr = addr.parse().expect("address");
+    match table(production, lan_nets(lan)).check(ip) {
+        Ok(()) => "accept".into(),
+        Err(r) => format!("relay_header_refused:{}", r.as_str()),
+    }
+}

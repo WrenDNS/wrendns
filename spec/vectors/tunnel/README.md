@@ -1,0 +1,100 @@
+# Cloud tunnel test vectors
+
+Shared test vectors for the WrenDNS cloud tunnel protocol, so that the node and the separate service that terminates the tunnel (the broker) can run the same bytes and check that they agree.
+
+## What these files are, and their licence
+
+These are **test data**. They are licensed under the **Apache License, Version 2.0** (see [`LICENSE`](LICENSE) in this directory), so that the separate service repository may copy them. Only the test data in this directory is covered: the rest of WrenDNS, including the code that generates and checks these files (`crates/wrendns-tunnel`), stays **AGPL-3.0-or-later**. JSON has no comment syntax, so each file says so in its `spdx_license_identifier` key (`Apache-2.0`) and this directory-level rule applies to every file in it. The same pattern covers the Home Assistant integration (`integrations/home-assistant/`); see [`LICENSING.md`](../../../LICENSING.md).
+
+**The binding form is [`spec/14-cloud-protocol.md`](../../14-cloud-protocol.md).** If a vector and the specification disagree, the specification wins and the vector is wrong. Where a vector's bytes also stand in the specification (V1 to V7, F1, F2, the framing table of section 14.3, R1 to R3), a test checks that they are identical.
+
+**Every key is a fixed test-only key and a secret of nothing.** An Ed25519 key is the 32-byte seed with every byte equal to one value: `01`, `02`, `03` and `04` are the CA keys of the rollover vectors (R1 to R3), `0a` is the node's cloud key that signs leases. The P-256 keys of R2 are the scalars `11` and `12` of section 14.7. The P-384 key in the key-type vectors was made once and its private half discarded; the RSA key there is a hand-made SubjectPublicKeyInfo.
+
+## The files
+
+One file per frame type (or per kind of input), each holding an array of vectors. One file per frame type keeps related vectors together (the accepted ones next to the faults of the same frame), keeps the count of files small, and lets a test runner load one file as one table; a single vector is still found by its `id`.
+
+| File | Contents |
+|---|---|
+| `node_hello.json` | `NodeHello`, F1 of section 14.6 and the identifier checks |
+| `broker_hello.json` | `BrokerHello`, without a rollover |
+| `ca_rollover.json` | `BrokerHello` carrying a tunnel CA rollover announcement: R1, R2, R3 (the recovery announcement) and their faults |
+| `heartbeat.json` | `Heartbeat`, without a lease |
+| `lease.json` | `Heartbeat` carrying the primary's lease: `LeaseSigned`, its signature and one vector per verdict of section 5 |
+| `heartbeat_ack.json` | `HeartbeatAck`, with each `lease_status` code |
+| `close.json` | `Close`, every reason the node can receive or send |
+| `blob.json` | `BlobOffer` and `BlobDone` |
+| `framing.json` | the control-stream framing and its faults (section 14.3), F1, F2 |
+| `proxy_v2.json` | PROXY v2 headers V1 to V7 and their variants (section 14.1) |
+| `proxy_sanity.json` | the caller-address table of section 14.2 |
+
+Every frame type of the tunnel's first task (tags 1 to 7) has, besides its ordinary vectors, one with an **unknown field number appended** (it must be skipped: `expect` is `accept`) and at least one with **a field out of its range** (refused as the specification says).
+
+## The format
+
+Each file is a JSON object `{"format": 1, "spdx_license_identifier": "Apache-2.0", "note": ..., "frame": ..., "description": ..., "vectors": [...]}`. Bytes are lowercase hexadecimal strings with no spaces. Each vector has:
+
+| Key | Meaning |
+|---|---|
+| `id` | unique, `<file>/<name>` |
+| `spec` | the section of `spec/14` that fixes the rule (`A` is Appendix A, the field tables) |
+| `adr` | the ADR point that fixed it (`ADR-1117 p58` is point 58 of ADR-1117), or `null` |
+| `direction` | `up`: node to cloud, read by the broker; `down`: cloud to node, read by the node |
+| `frame` | the message name (`NodeHello`, `BrokerHello`, `Heartbeat`, `HeartbeatAck`, `Close`, `BlobOffer`, `BlobDone`), `TunnelFrame` for raw bytes, `(opaque)` for a payload that is only framed, `PROXY v2 header`, `PROXY v2 source address` |
+| `description` | what the vector shows |
+| `fields` | the frame's fields as a JSON object, named as in Appendix A, bytes as hex; a key left out is the proto3 default; `null` for raw bytes |
+| `unknown_field_appended_hex` | present when bytes were appended to the end of the message: a field no version-1 frame defines, which must be skipped |
+| `context` | present when the receiver's state differs from the defaults below |
+| `payload_hex` | the prost bytes of the `TunnelFrame` alone (what follows the length prefix) |
+| `framed_hex` | the 4-byte big-endian length, then the payload |
+| `declared_length` | present when the length field differs from the payload length (the oversize and empty frames of section 14.3) |
+| `key_spki_der_hex`, `domain`, `signed_hex`, `sig_hex` | for a signed object (a lease, a rollover announcement): the DER SubjectPublicKeyInfo of the key that verifies it, the domain-separation string, the exact signed bytes and the signature, which is over `domain \|\| 0x00 \|\| signed` |
+| `signed_object`, `signed_fields`, `sig_verifies` | which message `signed_hex` is (`LeaseSigned` or `CaRolloverSigned`), its decoded fields, and whether `sig_hex` verifies (it does not in the vectors that mutate the signature) |
+| `expect` | the outcome, below |
+
+The `fields` of a vector rebuild its `payload_hex` with any prost encoder; a decoder fed `framed_hex` must reach `expect`.
+
+### `expect`
+
+| Value | Meaning |
+|---|---|
+| `accept` | well formed and accepted (an unknown field is skipped; a frame that is only a valid length still waiting for its payload is accepted) |
+| `close:<reason>` | the receiver closes the tunnel with `Close{<reason>}`: `close:protocol_error`, `close:identity_mismatch` |
+| `ignored_counted` | ignored and counted, and the tunnel stays up (an unknown frame type, a bad rollover announcement) |
+| `noop` | ignored as a repeat: nothing changes, nothing is counted, nothing is logged at warning level (a rollover announcement whose `seq` equals the last accepted one) |
+| `lease_status:<code>` | the broker's verdict on the heartbeat's lease, a code of section 11 |
+| `health:<reason>` | the node raises that health reason (`cloud_tunnel_untrusted`, `cloud_node_removed`, `cloud_version_unsupported`) |
+| `relay_header_refused:<reason>` | the node refuses the relayed stream with that sub-reason of section 11 |
+
+A `Close` vector may also carry `shown_reason`: how the node shows the reason (an unknown code is shown as `unknown (<code>)` and never acted on).
+
+### The receiver's state (`context`)
+
+When a vector has no `context`, the receiver is in this state; a `context` object overrides the keys it names.
+
+| Key | Default |
+|---|---|
+| `certificate` | tenant `101112131415161718191a1b1c1d1e1f`, cluster `0123456789abcdef`, node `fedcba9876543210` (section 14.6), and the Ed25519 key of seed `0a` as `key_spki_der_hex` |
+| `slug` | `example` (the node's binding, with the tenant above) |
+| `after_hellos` | `false`; `true` means the hellos are complete, so a second hello is a fault |
+| `pins` | none; the rollover vectors give `{"current_spki_der_hex", "backup_spki_der_hex", "last_seq"}`, the node's tunnel CA pin state before the frame |
+| `broker_time_s` | `1800000100`, the broker's clock for lease checks |
+| `highest_confirmed_epoch` | `7` |
+| `register_state` | `confirmed` (the node ID's state in the register) |
+
+A lease that passes every check is `ok` in the vectors: they assume the lease would be confirmed, as in a one-member electorate. The PROXY vectors use the slug `example` and the suffix `wrendns.net`; `proxy_v2.json` gives `expect` under the test address table (which allows the documentation ranges, so V1 to V7 keep their RFC 5737 and RFC 3849 addresses) and `expect_production` under the production table, which refuses them as `special`. `proxy_sanity.json` rows have `address`, `table` (`production` or `test`) and `lan_networks` (the tenant's `[cloud] lan_networks`).
+
+## Regenerating and checking
+
+The files are generated from the crate's own encoder, and committed. From the repository root:
+
+```
+# regenerate (rewrites the files in this directory)
+cargo test -p wrendns-tunnel --features fake-broker -- --ignored write_tunnel_vectors
+
+# check: the files are what the generator builds, every vector reads back with the real decoder,
+# every signature verifies, and the bytes that also stand in spec/14 are identical
+cargo test -p wrendns-tunnel --features fake-broker vector_files
+```
+
+The generator (`crates/wrendns-tunnel/src/vector_files.rs`) states each vector's expected outcome by hand and fails if the crate's decoder disagrees, so a wrong expectation cannot be written to a file.

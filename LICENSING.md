@@ -33,6 +33,7 @@ Everything in that version stays available under Apache-2.0 OR MIT for good: a l
 ## What stays Apache-2.0
 
 - **The Home Assistant integration** in [`integrations/home-assistant/`](integrations/home-assistant/), which ships on its own (HACS), is Apache-2.0, so other projects and stores can adopt it. It has its own [`LICENSE`](integrations/home-assistant/LICENSE).
+- **The shared cloud tunnel test vectors** in [`spec/vectors/tunnel/`](spec/vectors/tunnel/) are Apache-2.0, so that the separate service that terminates the tunnel may copy them. Only that test data is covered: the code that generates and checks it (`crates/wrendns-tunnel`) and everything else stays AGPL-3.0-or-later. The directory has its own [`LICENSE`](spec/vectors/tunnel/LICENSE), and because its JSON files cannot carry a comment header each one names the licence in an `spdx_license_identifier` key (`spec/14-cloud-protocol.md` is the binding form of what they contain).
 - A browser extension, if one ships later, will be Apache-2.0 the same way, with its own `LICENSE` (ADR-1033). None is in the repository today.
 
 ## Upstream's code keeps its notices
@@ -45,7 +46,7 @@ Dependencies keep their own licences. For the Rust dependencies, `cargo deny` al
 
 ## Source file headers
 
-A source file added since `permissive-final` starts with `SPDX-License-Identifier: AGPL-3.0-or-later`; CI checks it (`scripts/check-spdx.py`). Older files are not edited for this: `LICENSE` and `NOTICE` cover them.
+A source file added since `permissive-final` starts with `SPDX-License-Identifier: AGPL-3.0-or-later`; CI checks it (`scripts/check-spdx.py`), which skips the Apache-2.0 directories above. Data files that cannot carry a header (JSON) follow the licence of their directory. Older files are not edited for this: `LICENSE` and `NOTICE` cover them.
 
 ## Contributing
 
