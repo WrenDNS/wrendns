@@ -50,6 +50,7 @@ fn run(
         ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
         name: None,
         client_id: None,
+        relayed: false,
     };
     let matches = m.matches(&wire, qtype, &client, mask);
     explain(m, &wire, &matches, |n| sources.get(n).cloned())
@@ -161,6 +162,7 @@ fn flt_906_explain_names_the_rpz_rule() {
             ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
             name: None,
             client_id: None,
+            relayed: false,
         };
         let matches = m.rewrite_matches(&wire, rtype::A, &client, &all);
         summary(&explain(&m, &wire, &matches, |n| sources.get(n).cloned()))

@@ -460,6 +460,7 @@ fn flt_003_the_live_matcher_decides_like_the_finished_snapshot() {
         ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 20)),
         name: None,
         client_id: None,
+        relayed: false,
     };
     let decide = |m: &Matcher, name: &str| {
         let wire = wrendns_proto::NameBuf::from_presentation(name).unwrap();

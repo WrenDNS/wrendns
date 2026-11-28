@@ -702,6 +702,7 @@ impl Decider {
             ip: row.ip,
             name: device,
             client_id: None,
+            relayed: false,
         };
         // A list's `$dnsrewrite` decides before blocking (the pipeline's own function; a
         // replay never sees a pause).
@@ -709,7 +710,7 @@ impl Decider {
             if let Some((_, list)) = f.list_rewrite(
                 &q,
                 |_| ident,
-                row.ip,
+                Some(&row.ip),
                 None,
                 never_paused(),
                 wrendns_policy::Workloads::none(),
@@ -1175,7 +1176,9 @@ struct Replay<'a> {
 
 impl Replay<'_> {
     fn row(&mut self, r: &qlog::Row, tally: &mut Tally) {
-        if !replayed(r.status) {
+        // REQ: CLD-901 — a relayed row's address is the cloud's claim: no rule of this node would
+        // have matched it, so there is nothing to replay.
+        if !replayed(r.status) || r.attempts & wrendns_telemetry::event::ATTEMPTS_RELAYED != 0 {
             tally.unchanged += 1;
             return;
         }
@@ -1350,6 +1353,11 @@ fn devices_only_inner(inputs: &Inputs, started: Instant) -> Result<Tally, Proble
     };
     let mut alike: HashMap<IpAddr, bool> = HashMap::new();
     scan(&inputs.dirs, &inputs.window, started, &mut tally, |r, t| {
+        // REQ: CLD-901 — a relayed row has no address of its own to identify by.
+        if r.attempts & wrendns_telemetry::event::ATTEMPTS_RELAYED != 0 {
+            t.unchanged += 1;
+            return;
+        }
         let ip = Ipv6Addr::from(r.client_ip).to_canonical();
         let same = *alike.entry(ip).or_insert_with(|| {
             let b = base.group_names(base.identify(
