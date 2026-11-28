@@ -12,3 +12,4 @@
 pub mod fixture;
 pub mod pki;
 pub mod server;
+pub mod wire;

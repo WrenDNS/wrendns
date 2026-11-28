@@ -78,6 +78,8 @@ mod tests_close;
 #[cfg(test)]
 mod tests_fix;
 #[cfg(test)]
+mod tests_inbound;
+#[cfg(test)]
 mod tests_relay;
 #[cfg(test)]
 mod tests_session;
