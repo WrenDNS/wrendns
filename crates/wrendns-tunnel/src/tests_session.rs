@@ -771,7 +771,10 @@ async fn cld_901_a_silent_peer_is_a_failed_attempt_at_the_handshake_deadline() {
     o.connect = Some(addr);
     o.timeouts.handshake = Duration::from_millis(300);
     let f = Fixture::with(o).await;
-    until("two failed attempts", || Metrics::get(&f.tunnel.status.metrics.failed_attempts) >= 2).await;
+    until("two failed attempts", || {
+        Metrics::get(&f.tunnel.status.metrics.failed_attempts) >= 2
+    })
+    .await;
     assert!(accepted.load(Ordering::Relaxed) >= 2, "it dials again");
     assert!(f.tunnel.status.snapshot().last_error.contains("handshake"));
 }
