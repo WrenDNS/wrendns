@@ -19,6 +19,8 @@
 //! equal to the value named in the README (`01` to `04`, `0a`), and the P-256 keys of R2 are the
 //! scalars of spec/14 §14.7. They are secrets of nothing.
 
+mod identity;
+
 use std::path::PathBuf;
 
 use prost::Message as _;
@@ -1792,6 +1794,18 @@ fn proxy_file() -> Value {
             production: special,
         }),
         proxy_vector(Px {
+            id: "proxy_v2/v8_whole_header",
+            spec: "14.1",
+            adr: Some("ADR-1117 p68"),
+            desc: "V8. V7 as the broker writes it, a whole header: the authority, the correlation ID 00 01 ... 0f and the marks with no bit set, 73 bytes. Accepted as V7 is (UI budget, HTTPS acceptor).",
+            header: px_header(
+                443,
+                &[auth("Example.WrenDNS.net"), (0x05, &uid), (0xe0, &[0])],
+            ),
+            test: ok,
+            production: special,
+        }),
+        proxy_vector(Px {
             id: "proxy_v2/unknown_tlv_is_skipped",
             spec: "2.3",
             adr: None,
@@ -1987,6 +2001,12 @@ fn sanity_file() -> Value {
 // ---- all files -------------------------------------------------------------------------------
 
 pub(crate) fn all_files() -> Vec<(&'static str, Value)> {
+    let mut files = base_files();
+    files.extend(identity::files());
+    files
+}
+
+fn base_files() -> Vec<(&'static str, Value)> {
     vec![
         ("node_hello.json", node_hello_file()),
         ("broker_hello.json", broker_hello_file()),

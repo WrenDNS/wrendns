@@ -1,0 +1,501 @@
+{
+  "description": "T36.5's Move slug confirmation frames, tags 22 to 24, feature group identity-v1 (spec/14 section 4.5, Appendix A).",
+  "format": 1,
+  "frame": "MoveSlugRequest, MoveSlugConfirm, MoveSlugResult",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A well-formed MoveSlugRequest: the broker sends it.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "expires_in_s": 3600,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "Other cluster"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "0000003ab201370a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "id": "move_slug/move_slug_request_accepted",
+      "payload_hex": "b201370a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "MoveSlugRequest with an unknown field number appended: skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "expires_in_s": 3600,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "Other cluster"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "00000040b2013d0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c757374657228901c9a0603010203",
+      "id": "move_slug/move_slug_request_unknown_field_appended",
+      "payload_hex": "b2013d0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c757374657228901c9a0603010203",
+      "spec": "4.5",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "expires_in_s of 86,400 is the top of the range.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "expires_in_s": 86400,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "Other cluster"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "0000003bb201380a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c75737465722880a305",
+      "id": "move_slug/move_slug_request_expires_86400",
+      "payload_hex": "b201380a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c75737465722880a305",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "expires_in_s is 1 to 86,400.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "Other cluster"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "00000037b201340a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c7573746572",
+      "id": "move_slug/move_slug_request_expires_0",
+      "payload_hex": "b201340a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c7573746572",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "expires_in_s above 86,400 is out of range.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "expires_in_s": 86401,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "Other cluster"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "0000003bb201380a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c75737465722881a305",
+      "id": "move_slug/move_slug_request_expires_86401",
+      "payload_hex": "b201380a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c75737465722881a305",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "slug is 6 to 32 bytes.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "expires_in_s": 3600,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slug": "abcde",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "Other cluster"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "00000038b201350a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf120561626364651a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "id": "move_slug/move_slug_request_slug_5_bytes",
+      "payload_hex": "b201350a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf120561626364651a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "slug is 6 to 32 bytes.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "expires_in_s": 3600,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slug": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "Other cluster"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "00000054b201510a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12216161616161616161616161616161616161616161616161616161616161616161611a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "id": "move_slug/move_slug_request_slug_33_bytes",
+      "payload_hex": "b201510a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12216161616161616161616161616161616161616161616161616161616161616161611a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "move_id is 16 bytes, not all zero.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "expires_in_s": 3600,
+        "move_id": "00000000000000000000000000000000",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "Other cluster"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "0000003ab201370a100000000000000000000000000000000012076578616d706c651a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "id": "move_slug/move_slug_request_move_id_zero",
+      "payload_hex": "b201370a100000000000000000000000000000000012076578616d706c651a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "move_id is 16 bytes.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "expires_in_s": 3600,
+        "move_id": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "Other cluster"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "00000039b201360a0fa0a0a0a0a0a0a0a0a0a0a0a0a0a0a012076578616d706c651a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "id": "move_slug/move_slug_request_move_id_15_bytes",
+      "payload_hex": "b201360a0fa0a0a0a0a0a0a0a0a0a0a0a0a0a0a012076578616d706c651a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "target_cluster_id is an ID, not all zero.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "expires_in_s": 3600,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slug": "example",
+        "target_cluster_id": "0000000000000000",
+        "target_cluster_name": "Other cluster"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "0000003ab201370a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080000000000000000220d4f7468657220636c757374657228901c",
+      "id": "move_slug/move_slug_request_target_cluster_id_zero",
+      "payload_hex": "b201370a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080000000000000000220d4f7468657220636c757374657228901c",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A name of 64 bytes is within the limit.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "expires_in_s": 3600,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "0000006db2016a0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef22406161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616128901c",
+      "id": "move_slug/move_slug_request_target_cluster_name_64",
+      "payload_hex": "b2016a0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef22406161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616128901c",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A string longer than its limit is malformed.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "expires_in_s": 3600,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "0000006eb2016b0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef2241616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616128901c",
+      "id": "move_slug/move_slug_request_target_cluster_name_65",
+      "payload_hex": "b2016b0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef2241616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616128901c",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "MoveSlugRequest in the wrong direction (§2.4 \"Framing faults\"): MoveSlugRequest is a node-to-broker or broker-to-node frame only.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "expires_in_s": 3600,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef",
+        "target_cluster_name": "Other cluster"
+      },
+      "frame": "MoveSlugRequest",
+      "framed_hex": "0000003ab201370a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "id": "move_slug/move_slug_request_wrong_direction",
+      "payload_hex": "b201370a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf12076578616d706c651a080123456789abcdef220d4f7468657220636c757374657228901c",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A well-formed MoveSlugConfirm: the node sends it.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "decision": 1,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef"
+      },
+      "frame": "MoveSlugConfirm",
+      "framed_hex": "0000003cba01390a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef2801",
+      "id": "move_slug/move_slug_confirm_accepted",
+      "payload_hex": "ba01390a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef2801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "MoveSlugConfirm with an unknown field number appended: skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "decision": 1,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef"
+      },
+      "frame": "MoveSlugConfirm",
+      "framed_hex": "00000042ba013f0a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef28019a0603010203",
+      "id": "move_slug/move_slug_confirm_unknown_field_appended",
+      "payload_hex": "ba013f0a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef28019a0603010203",
+      "spec": "4.5",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "decision 2 is a decline.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "decision": 2,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef"
+      },
+      "frame": "MoveSlugConfirm",
+      "framed_hex": "0000003cba01390a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef2802",
+      "id": "move_slug/move_slug_confirm_decline",
+      "payload_hex": "ba01390a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef2802",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "decision 0 (unspecified) is malformed.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef"
+      },
+      "frame": "MoveSlugConfirm",
+      "framed_hex": "0000003aba01370a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef",
+      "id": "move_slug/move_slug_confirm_decision_unspecified",
+      "payload_hex": "ba01370a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A decision other than 1 or 2 is malformed.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "decision": 3,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef"
+      },
+      "frame": "MoveSlugConfirm",
+      "framed_hex": "0000003cba01390a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef2803",
+      "id": "move_slug/move_slug_confirm_decision_3",
+      "payload_hex": "ba01390a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef2803",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "slug is 6 to 32 bytes.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "decision": 1,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "slug": "abcde",
+        "target_cluster_id": "0123456789abcdef"
+      },
+      "frame": "MoveSlugConfirm",
+      "framed_hex": "0000003aba01370a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a05616263646522080123456789abcdef2801",
+      "id": "move_slug/move_slug_confirm_slug_5_bytes",
+      "payload_hex": "ba01370a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a05616263646522080123456789abcdef2801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "move_id is 16 bytes, not all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "decision": 1,
+        "move_id": "00000000000000000000000000000000",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef"
+      },
+      "frame": "MoveSlugConfirm",
+      "framed_hex": "0000003cba01390a100f0e0d0c0b0a090807060504030201001210000000000000000000000000000000001a076578616d706c6522080123456789abcdef2801",
+      "id": "move_slug/move_slug_confirm_move_id_zero",
+      "payload_hex": "ba01390a100f0e0d0c0b0a090807060504030201001210000000000000000000000000000000001a076578616d706c6522080123456789abcdef2801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "request_id must not be all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "decision": 1,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "00000000000000000000000000000000",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef"
+      },
+      "frame": "MoveSlugConfirm",
+      "framed_hex": "0000003cba01390a10000000000000000000000000000000001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef2801",
+      "id": "move_slug/move_slug_confirm_request_id_zero",
+      "payload_hex": "ba01390a10000000000000000000000000000000001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef2801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "MoveSlugConfirm in the wrong direction (§2.4 \"Framing faults\"): MoveSlugConfirm is a node-to-broker or broker-to-node frame only.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "decision": 1,
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "slug": "example",
+        "target_cluster_id": "0123456789abcdef"
+      },
+      "frame": "MoveSlugConfirm",
+      "framed_hex": "0000003cba01390a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef2801",
+      "id": "move_slug/move_slug_confirm_wrong_direction",
+      "payload_hex": "ba01390a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a076578616d706c6522080123456789abcdef2801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A well-formed MoveSlugResult: the broker sends it.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "move_applied"
+      },
+      "frame": "MoveSlugResult",
+      "framed_hex": "00000035c201320a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a0c6d6f76655f6170706c696564",
+      "id": "move_slug/move_slug_result_accepted",
+      "payload_hex": "c201320a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a0c6d6f76655f6170706c696564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "MoveSlugResult with an unknown field number appended: skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "move_applied"
+      },
+      "frame": "MoveSlugResult",
+      "framed_hex": "0000003bc201380a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a0c6d6f76655f6170706c6965649a0603010203",
+      "id": "move_slug/move_slug_result_unknown_field_appended",
+      "payload_hex": "c201380a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a0c6d6f76655f6170706c6965649a0603010203",
+      "spec": "4.5",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "An unknown result code is shown as unknown and not acted on.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "move_new_thing"
+      },
+      "frame": "MoveSlugResult",
+      "framed_hex": "00000037c201340a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a0e6d6f76655f6e65775f7468696e67",
+      "id": "move_slug/move_slug_result_unknown_code",
+      "payload_hex": "c201340a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a0e6d6f76655f6e65775f7468696e67",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "result is a code and not empty.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "MoveSlugResult",
+      "framed_hex": "00000027c201240a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "id": "move_slug/move_slug_result_result_empty",
+      "payload_hex": "c201240a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "move_id is 16 bytes, not all zero.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "move_id": "00000000000000000000000000000000",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "move_applied"
+      },
+      "frame": "MoveSlugResult",
+      "framed_hex": "00000035c201320a100f0e0d0c0b0a090807060504030201001210000000000000000000000000000000001a0c6d6f76655f6170706c696564",
+      "id": "move_slug/move_slug_result_move_id_zero",
+      "payload_hex": "c201320a100f0e0d0c0b0a090807060504030201001210000000000000000000000000000000001a0c6d6f76655f6170706c696564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "MoveSlugResult in the wrong direction (§2.4 \"Framing faults\"): MoveSlugResult is a node-to-broker or broker-to-node frame only.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "move_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "move_applied"
+      },
+      "frame": "MoveSlugResult",
+      "framed_hex": "00000035c201320a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a0c6d6f76655f6170706c696564",
+      "id": "move_slug/move_slug_result_wrong_direction",
+      "payload_hex": "c201320a100f0e0d0c0b0a090807060504030201001210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1a0c6d6f76655f6170706c696564",
+      "spec": "4.5"
+    }
+  ]
+}
