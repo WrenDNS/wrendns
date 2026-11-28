@@ -633,3 +633,78 @@ fn cld_901_recovery_announcement_is_refused_while_a_backup_pin_is_held() {
     );
     assert_eq!(pins, before);
 }
+
+// REQ: CLD-901 (§2.1.1, C12) — only Ed25519 and ECDSA P-256 are accepted as a tunnel CA key. A key
+// of any other type (a P-384 key, an RSA key made by hand, a P-256 key in compressed form, an
+// Ed25519 key with parameters, a SPKI with trailing bytes or cut short) is refused as a pin; a pin
+// file that holds one as the current key, the backup or a pending key does not load (so the node
+// never stores a pin of another type); and an announcement naming one as the new key or the new
+// backup is ignored and counted (tested above).
+#[test]
+fn cld_901_a_tunnel_ca_pin_of_another_key_type_is_refused() {
+    let rsa = unhex("3014300d06092a864886f70d01010105000303000102");
+    let p384 = rcgen::PublicKeyData::subject_public_key_info(
+        &rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap(),
+    );
+    let good = unhex(rv::R2_CURRENT_SPKI);
+    let mut trailing = good.clone();
+    trailing.push(0);
+    let cut = good[..good.len() - 1].to_vec();
+    // A P-256 key whose point is not the uncompressed form (the 65-byte point starts with 04).
+    let mut compressed = good.clone();
+    let n = compressed.len();
+    compressed[n - 65] = 0x02;
+    let mut ed_params = unhex(rv::R1_CURRENT_SPKI);
+    // AlgorithmIdentifier with NULL parameters: 30 0d 06 03 2b 65 70 05 00.
+    ed_params.splice(4..9, [0x30, 0x0d, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x05, 0x00]);
+    ed_params[1] += 2;
+    let mut short = unhex(rv::R1_CURRENT_SPKI);
+    short.truncate(short.len() - 1);
+    for (name, bad) in [
+        ("rsa", rsa),
+        ("p384", p384),
+        ("trailing", trailing),
+        ("cut", cut),
+        ("compressed", compressed),
+        ("ed25519 with parameters", ed_params),
+        ("ed25519 cut short", short),
+    ] {
+        assert!(
+            CaKey::from_spki(&bad).is_err(),
+            "{name} is refused as a pin"
+        );
+        let hexs = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tunnel-ca.json");
+        let good_hex = rv::R1_CURRENT_SPKI;
+        let bad_hex = hexs(&bad);
+        for json in [
+            format!(r#"{{"current_spki":"{bad_hex}","backup_spki":"{good_hex}"}}"#),
+            format!(r#"{{"current_spki":"{good_hex}","backup_spki":"{bad_hex}"}}"#),
+            format!(
+                r#"{{"current_spki":"{good_hex}","pending":[{{"spki":"{bad_hex}","not_before":1}}]}}"#
+            ),
+            format!(
+                r#"{{"current_spki":"{good_hex}","pending":[{{"spki":"{good_hex}","not_before":1,"backup_spki":"{bad_hex}"}}]}}"#
+            ),
+        ] {
+            std::fs::write(&path, &json).unwrap();
+            assert!(PinSet::load(&path).is_err(), "{name}: {json}");
+        }
+    }
+    // The two accepted types do load, in every slot.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tunnel-ca.json");
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"current_spki":"{}","backup_spki":"{}","pending":[{{"spki":"{}","not_before":1,"backup_spki":"{}"}}]}}"#,
+            rv::R2_CURRENT_SPKI,
+            rv::R1_CURRENT_SPKI,
+            rv::R2_NEW_SPKI,
+            rv::R1_NEW_SPKI
+        ),
+    )
+    .unwrap();
+    assert!(PinSet::load(&path).is_ok());
+}

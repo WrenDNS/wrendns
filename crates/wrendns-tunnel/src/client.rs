@@ -401,30 +401,47 @@ async fn connect_once(sh: &Arc<Shared>) -> (End, Option<Instant>) {
                 if !t.goaway_delay.is_zero() {
                     tokio::time::sleep(t.goaway_delay).await;
                 }
-                // The node's Close goes to the stream before its GOAWAY (§9); a broker that grants
-                // no window cannot hold this for more than a second.
+                // The node's Close goes to the stream before its GOAWAY (§9). The connection is
+                // driven while the node waits, so that the Close is written to the wire and not
+                // only handed to the stream (hyper's first GOAWAY would otherwise overtake it); a
+                // broker that grants no window cannot hold this for more than a second.
+                let mut serving_done = false;
                 for _ in 0..100 {
                     if !conn.close_queued.load(Ordering::Acquire)
                         || conn.close_written.load(Ordering::Acquire)
                     {
                         break;
                     }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                serving.as_mut().graceful_shutdown();
-                let deadline = tokio::time::sleep(t.drain);
-                tokio::pin!(deadline);
-                loop {
                     tokio::select! {
-                        _ = &mut serving => break,
-                        () = &mut deadline => break,
-                        () = tokio::time::sleep(Duration::from_millis(20)) => {
-                            if conn.active.load(Ordering::Acquire) == 0 { break; }
+                        _ = &mut serving => { serving_done = true; break; }
+                        () = tokio::time::sleep(Duration::from_millis(10)) => {}
+                    }
+                }
+                if !serving_done && conn.close_queued.load(Ordering::Acquire) {
+                    // The Close has left the channel; let the connection write it out.
+                    tokio::select! {
+                        _ = &mut serving => { serving_done = true; }
+                        () = tokio::time::sleep(Duration::from_millis(20)) => {}
+                    }
+                }
+                if !serving_done {
+                    serving.as_mut().graceful_shutdown();
+                    let deadline = tokio::time::sleep(t.drain);
+                    tokio::pin!(deadline);
+                    loop {
+                        tokio::select! {
+                            _ = &mut serving => { serving_done = true; break; }
+                            () = &mut deadline => break,
+                            () = tokio::time::sleep(Duration::from_millis(20)) => {
+                                if conn.active.load(Ordering::Acquire) == 0 { break; }
+                            }
                         }
                     }
                 }
                 conn.close_control();
-                let _ = tokio::time::timeout(Duration::from_secs(2), &mut serving).await;
+                if !serving_done {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), &mut serving).await;
+                }
                 break conn.end.lock().ok().and_then(|mut g| g.take()).unwrap_or(End::Failed("closed".into()));
             }
             _ = stop.changed() => {

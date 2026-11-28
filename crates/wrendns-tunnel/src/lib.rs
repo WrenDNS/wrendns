@@ -84,9 +84,13 @@ mod tests_relay;
 #[cfg(test)]
 mod tests_session;
 #[cfg(test)]
+mod tests_special;
+#[cfg(test)]
 mod tests_support;
 #[cfg(test)]
 mod tests_vector_files;
+#[cfg(test)]
+mod tests_wire;
 #[cfg(test)]
 mod tls_tests;
 #[cfg(test)]
