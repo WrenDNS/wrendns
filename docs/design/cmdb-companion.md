@@ -1,6 +1,6 @@
 # The CMDB as a companion service (M31, revised) — design
 
-Status: design only, Proposed (ADR-1118). Nothing here is built. It revises M31 after the owner's decisions of 2026-11-28 and replaces the plan of `docs/design/cmdb.md` from T31.3 on. The model of `docs/design/cmdb.md` (CI types, relations, port identity, definitive sources, MACD) stays the reference where this page does not change it. Requirements DSC-901 to DSC-907 still apply, with the changes listed below; requirement IDs DSC-918 to DSC-921 are reserved for the new rows (free on 2026-11-28 on `main`; recheck when the rows are written).
+Status: design only, Accepted 2026-11-28 (ADR-1118, owner decisions through the question tool). Nothing here is built. It revises M31 after the owner's decisions of 2026-11-28 and replaces the plan of `docs/design/cmdb.md` from T31.3 on. The model of `docs/design/cmdb.md` (CI types, relations, port identity, definitive sources, MACD) stays the reference where this page does not change it. Requirements DSC-901 to DSC-907 still apply, with the changes listed below; requirement IDs DSC-918 to DSC-921 are reserved for the new rows (free on 2026-11-28 on `main`; recheck when the rows are written).
 
 ## The owner's decisions this design follows (2026-11-28, binding)
 
@@ -9,6 +9,12 @@ Status: design only, Proposed (ADR-1118). Nothing here is built. It revises M31 
 3. A name or FQDN match only **proposes** a link; it never merges by itself.
 4. The current page gets a small usability fix now (another track). Nothing more is built before the owner has read this design.
 5. Two contracts and a precedence order the owner shared are a way of thinking, not a product list. The scope is **one WrenDNS installation**. The boundary that plays the part of a customer boundary is the **location** (`[[location]]`). The principles taken: one normalised observation per source, per record, per observation window, with the raw record kept (Contract A); a canonical CI uid minted once and never reissued, one crosswalk table, and a location crosswalk with a match method and a confidence (Contract B); and the precedence order with its rules on serials, MAC strength, IP, class compatibility, quarantine and review.
+
+**Decisions of 2026-11-28, made after the design was written (through the question tool):**
+
+6. After seeing the measured cost of today's CMDB on the node (section 1), the owner confirmed: "Companion service, as designed".
+7. "Accept all recommendations": each of the thirteen questions of section 11 is decided as its recommended option. The owner may overturn any of them before the first build task starts.
+8. Work on the companion starts after the tunnel client (roadmap task T36.4) is in review; the first phase is the node's observation feed (T31.9) and the device registry (T31.10).
 
 A later constraint from the hosted-service design (2026-11-28) narrows the split: the node keeps a **minimal device registry** of its own that works with no companion installed, because it is on the DNS answer path. See "What stays on the node" and "What the hosted service relies on".
 
@@ -90,6 +96,8 @@ The registry is the node's own record of the devices a person configured. It wor
 **The rule.** The registry `id` matches `^(ci|dev)_[0-9a-f]{32}$` and is opaque: no consumer may read meaning into it.
 
 1. On the upgrade that adds `[[client]] id`, every configured device whose MAC matcher selects a device CI in an existing `cmdb.db` takes **that CI's id verbatim**. Every other configured device gets a new `dev_<32 hex>`. The node writes the IDs of API-managed clients into their managed rows; for a client defined in a file with no `id`, the node keeps a node-managed map from the entry's name to its minted ID (replicated), and the UI offers the line to add to the file. A renamed file entry with no `id` is a new device, and the UI says so before the rename is applied.
+**The exact form.** Two prefixes only: `ci_` (3 characters) or `dev_` (4 characters), then exactly 32 lowercase hexadecimal characters (`[0-9a-f]`). The length is therefore fixed per prefix: 35 characters for `ci_`, 36 for `dev_`, so at most 36 in all. The whole string uses only the characters `[a-z0-9_]`. An ID is never reissued. Anything that carries it (the cloud view and export formats of T36.16 and T37.2) treats it as an opaque string of at most 36 characters from `[a-z0-9_]`; a receiver validates it as untrusted input and never parses it or reads meaning into the prefix.
+
 2. An ID is minted once and never reissued, never derived from a MAC, and survives a rename, a MAC change, a group change and the move of the CMDB out of the node.
 3. The node's ID and the companion's uid are **separate keys joined by one crosswalk row** in the companion: `(uid; source system wrendns_registry, instance <cluster id>, record id <device id>; authoritative for identity)`. For migrated devices the two strings start out equal, because both come from the same CI id; that is a consequence of the migration, not a shared key, and nothing may rely on it. A merge or split in the companion moves the crosswalk row and rewrites the hint's `uid`; the node's ID never changes. Neither side can reissue the other's key.
 4. Two registry devices are two devices. When both crosswalk rows land on one CI, the companion does not merge them: it raises a review item "two configured devices look like one", which a person resolves on the node (by removing one of the clients), never in the companion.
@@ -154,7 +162,7 @@ The raw record is kept so the data can be rebuilt and a person can see exactly w
 
 ### 3.3 Delivery: the companion pulls
 
-**Recommended: pull.** The companion reads `GET /api/v1/observations?after=<epoch>.<seq>&limit=500` (at most 500 items and 1 MiB a page) and gets `{producer, epoch, floor, next, items}`. It pulls every 60 seconds and at once while `next` has more.
+**Decided: pull** (section 11, question 3). The companion reads `GET /api/v1/observations?after=<epoch>.<seq>&limit=500` (at most 500 items and 1 MiB a page) and gets `{producer, epoch, floor, next, items}`. It pulls every 60 seconds and at once while `next` has more.
 
 - **Producer.** Observations are made where the sources are read: on the node `[discovery]` designates (the named node, else the primary or the standalone node; never a resolver pod or a witness), even when discovery itself is off, as the CMDB runs today. The request may go to any node: a node that is not the producer forwards it (a federated read, N−1 safe, "unknown call" on an older node). `config` and `cluster` observations come from the producer's live configuration.
 - **The ring.** The producer keeps observations in a **memory ring** of `[cmdb_feed] ring_mib` (default 2, 1 to 16). Unchanged records are `seen` entries of about 80 bytes; only changed records carry a body. The ring never blocks the producer and never grows: when it is full the oldest entries go, the floor moves and `wrendns_cmdb_feed_dropped_total` counts them. Nothing is written to disk on the node.
@@ -279,7 +287,7 @@ The thresholds are the companion's settings (`link_strength` 0.5, 0.3 to 0.9; `r
 
 ### 5.5 The location boundary, and a device that moves
 
-MAC matching (step 3) is scoped to the record's location, so a MAC reused in two locations (a cloned virtual machine, a lab kit) does not merge two things. A device that moves keeps its CI (DSC-910). So a **globally administered** MAC (OUI-assigned) matches across locations when the candidate CI was last seen in the other location in an earlier window and not in this one (a move); when both locations report it present in the same window, it goes to review (a clone or a shared MAC). A **locally administered** (randomised) MAC never matches across locations. This adapts the owner's boundary principle to DSC-910 and is owner question 5.
+MAC matching (step 3) is scoped to the record's location, so a MAC reused in two locations (a cloned virtual machine, a lab kit) does not merge two things. A device that moves keeps its CI (DSC-910). So a **globally administered** MAC (OUI-assigned) matches across locations when the candidate CI was last seen in the other location in an earlier window and not in this one (a move); when both locations report it present in the same window, it goes to review (a clone or a shared MAC). A **locally administered** (randomised) MAC never matches across locations. This adapts the owner's boundary principle to DSC-910 and is decided (section 11, question 5).
 
 ### 5.6 Class compatibility
 
@@ -316,7 +324,7 @@ After a match at any step, if the record's identity attributes conflict with the
 | two registry devices on one CI | section 2.3 |
 | a non-authoritative crosswalk hit that the record's identity contradicts | section 4.2 |
 
-**One item per source record and reason**: a re-observation updates the item (its last seen and its candidates), never adds one. **Address-only records** (an mDNS answer, query attribution, an address-only import row) are grouped by source kind and location into one item with a count and a bulk action (owner question 6); the members stay listed inside it.
+**One item per source record and reason**: a re-observation updates the item (its last seen and its candidates), never adds one. **Address-only records** (an mDNS answer, query attribution, an address-only import row) are grouped by source kind and location into one item with a count and a bulk action (decided, section 11, question 6); the members stay listed inside it.
 
 **What a reviewer can do:** link to a CI (a candidate or one picked by search; writes a crosswalk row with `method = review`), create a CI (mints a uid), merge or split the candidates, mark the record "not a device" (a muted crosswalk row; the record is kept and stays visible on its source's list), or dismiss (closes the item; it comes back only if the record changes). Agents may read the queue and propose an action; only a person applies one (as ADR-1005 §9).
 
@@ -351,7 +359,7 @@ The matching code takes a type `IdentityEvidence { serials, stack_id, macs, stab
 
 The owner's contract keeps one observation per source record per window; the node's design writes only on change to spare an SD card. Both hold:
 
-- The **window** is 1 hour by default (`window_minutes`, 15 to 1,440; owner question 7).
+- The **window** is 1 hour by default (`window_minutes`, 15 to 1,440; decided, section 11, question 7).
 - Every source record present in a window has **one window row** (`obs_window`: obs id, record ref, window, kind, body ref, observed and ingested times; about 40 bytes). A later observation in the same window replaces it.
 - The **body** is stored once per distinct content (`obs_body`, keyed by `body_hash`, zstd-compressed, normalised fields plus the raw record). An unchanged record's window row points at the body it already has, so a stable network writes about 40 bytes per record per hour.
 - **Compaction:** after 7 days, runs of window rows with the same body are collapsed into one `obs_run` row (record, body, first window, last window, count). A run still answers "what did this source say in window W" exactly, so the one-per-window property is kept in a smaller form.
@@ -377,7 +385,7 @@ The owner's contract keeps one observation per source record per window; the nod
 
 ### 6.3 Retention and sizes
 
-Defaults: window rows 7 days before compaction; runs 400 days; bodies kept while a window row or run refers to them, and changed bodies at least 90 days (owner question 8); decisions, aliases and MACD kept for good (MACD as ADR-1005: 365 days, cap 10,000). A disk cap (`max_disk_mib`, default 1,024) compacts and then drops the oldest runs first, never a decision or an alias.
+Defaults: window rows 7 days before compaction; runs 400 days; bodies kept while a window row or run refers to them, and changed bodies at least 90 days (decided, section 11, question 8); decisions, aliases and MACD kept for good (MACD as ADR-1005: 365 days, cap 10,000). A disk cap (`max_disk_mib`, default 1,024) compacts and then drops the oldest runs first, never a decision or an alias.
 
 Estimates (3 source records a device, 1-hour window, 5 % of records changing a day, 1 KiB a compressed body, 40 B a window row, 60 B a run, indexes doubling the row cost):
 
@@ -425,9 +433,9 @@ The MCP tools of ADR-1005 §10 move to a companion MCP endpoint with the same na
 
 ### 7.3 Roles and sign-in
 
-**Recommended: people sign in through the node.** The companion has no user store. Its sign-in page sends the browser to the node it is paired with (`/api/v1/auth/companion-grant`), where the person is signed in as usual (local user with TOTP, or OIDC); the node answers with a short-lived signed assertion (Ed25519 with a key made at pairing, 60 seconds, audience the companion's id, the user, the role and the custom-role permissions of ADR-1049) and the companion opens its own session. **Agents** use node API tokens: the companion checks a token with the node's `GET /api/v1/auth/me` and caches the answer for 60 seconds; the scopes `cmdb:read` and `ops:cmdb` keep their meaning (ADR-1005 §9). Roles map one to one: Viewer reads, Operator resolves review items and approves as ADR-1004 §9 says, Admin changes settings, precedence and `protected`. When the node is unreachable, sessions already open stay valid until they expire (8 hours) and no new sign-in is possible; the companion says so on its sign-in page.
+**Decided: people sign in through the node** (section 11, question 2). The companion has no user store. Its sign-in page sends the browser to the node it is paired with (`/api/v1/auth/companion-grant`), where the person is signed in as usual (local user with TOTP, or OIDC); the node answers with a short-lived signed assertion (Ed25519 with a key made at pairing, 60 seconds, audience the companion's id, the user, the role and the custom-role permissions of ADR-1049) and the companion opens its own session. **Agents** use node API tokens: the companion checks a token with the node's `GET /api/v1/auth/me` and caches the answer for 60 seconds; the scopes `cmdb:read` and `ops:cmdb` keep their meaning (ADR-1005 §9). Roles map one to one: Viewer reads, Operator resolves review items and approves as ADR-1004 §9 says, Admin changes settings, precedence and `protected`. When the node is unreachable, sessions already open stay valid until they expire (8 hours) and no new sign-in is possible; the companion says so on its sign-in page.
 
-**Alternatives:** the companion's own local users (a second set of passwords and TOTP to keep, and a second role model); the companion as its own OIDC client of the same identity provider (works only where OIDC is set up, and still needs a local admin). Owner question 2.
+**Alternatives:** the companion's own local users (a second set of passwords and TOTP to keep, and a second role model); the companion as its own OIDC client of the same identity provider (works only where OIDC is set up, and still needs a local admin). Not taken (section 11, question 2).
 
 ### 7.4 How the node's UI links to it
 
@@ -437,11 +445,11 @@ The node bundle carries no CMDB page. With `[cmdb_feed] companion_url` set, the 
 
 ### 8.1 Name
 
-Program `wrendns-cmdb`, shown as "WrenDNS CMDB". Alternative: "WrenDNS Inventory" (but the node already has a network inventory, so the word would mean two things). Owner question 10.
+Program `wrendns-cmdb`, shown as "WrenDNS CMDB". Alternative: "WrenDNS Inventory" (but the node already has a network inventory, so the word would mean two things). Decided (section 11, question 10).
 
 ### 8.2 Where the code lives
 
-**Recommended: this repository, as separate crates and a separate binary, AGPL-3.0-or-later like the node and under the same licence terms (ADR-1033).**
+**Decided: this repository, as separate crates and a separate binary, AGPL-3.0-or-later like the node and under the same licence terms (ADR-1033).**
 
 - `crates/wrendns-observation`: the record types, the normalisers, the schema version, the assertion format. Used by the node and the companion.
 - `crates/wrendns-cmdb`: the companion's binary, store, matching, API and MCP.
@@ -449,7 +457,7 @@ Program `wrendns-cmdb`, shown as "WrenDNS CMDB". Alternative: "WrenDNS Inventory
 
 Consequences: one version number for both (lockstep), one release workflow that also builds the `wrendns-cmdb` image and binaries and lists them in `SHA256SUMS`, the same `edge` and `stable` channels (`docs/releasing.md`); CI runs the companion's jobs only when its paths or the shared crates change (path filters, so the CI speed goals of M39 are kept); the interface crate is checked by both sides' tests in one run, so a change that breaks the other side fails at once.
 
-**Alternative: its own repository.** Independent releases and CI, but the interface crate is shared across repositories (a published crate or a git dependency), a change to it needs two coordinated pull requests, and the privacy and attribution checks run twice. Owner question 1.
+**Alternative: its own repository.** Independent releases and CI, but the interface crate is shared across repositories (a published crate or a git dependency), a change to it needs two coordinated pull requests, and the privacy and attribution checks run twice. Not taken (section 11, question 1).
 
 ### 8.3 What it shares with the node as library crates
 
@@ -472,11 +480,11 @@ Consequences: one version number for both (lockstep), one release workflow that 
 
 ### 8.5 Upgrade compatibility
 
-Lockstep versions are recommended (owner question 12). The companion reads observations from a node of its own minor version and the one before, and refuses an older node with a visible reason. A node serves its current and previous observation schema (section 3.4). The order for an upgrade is node first, then companion; a companion newer than its node by one minor release works with the features that version of the interface has.
+Lockstep versions are decided (section 11, question 12). The companion reads observations from a node of its own minor version and the one before, and refuses an older node with a visible reason. A node serves its current and previous observation schema (section 3.4). The order for an upgrade is node first, then companion; a companion newer than its node by one minor release works with the features that version of the interface has.
 
 ## 9. Phases
 
-Each phase ships on its own. T31.8 (the owner's answers to section 11 and the requirement rows) comes first.
+Each phase ships on its own. The owner's answers to section 11 are given (2026-11-28); what remains of T31.8 is the requirement rows. Phases 1 and 2 start after the tunnel client (T36.4) is in review.
 
 | Phase | What | The node loses | The node keeps or gains | New tasks; what they replace |
 |---|---|---|---|---|
@@ -494,25 +502,25 @@ Each phase ships on its own. T31.8 (the owner's answers to section 11 and the re
 |---|---|---|
 | A device object with several device keys (one per OS profile), each with a label kept on the node and a managed-profile flag; the key-to-device-to-group binding on the node | ADR-1050 point 5, T36.8 ("anchored to the CMDB device") | The anchor becomes the registry entry (`[[client]]` with `id` and `keys`, section 2.2), which is shared configuration on every member and in the resolver pods' snapshot. The binding never depends on the companion. ADR-1050 point 5's "anchored to the CMDB device" reads "anchored to the node's device registry entry" (ADR-1118 amends it). |
 | Last seen per device key and a quiet-device alert through the node's own destinations, with no companion | the hosted design's requirement | Built on the node in phase 1 (section 2.2): last seen per key and device on the primary, `device_quiet` through ADR-984's destinations. |
-| The cloud view carries bindings by opaque device ID, display name and device-key ID only (ADR-1063 point 1); that ID must stay stable | ADR-1063 | The opaque device ID is the registry `id`. For an installation with a CMDB, it is the existing CI id of the device, copied verbatim on the upgrade; otherwise a new `dev_` value. It is minted once, never reissued, and does not change when the CMDB leaves the node, when the companion merges or splits, or when no companion exists (section 2.3). No ID has been sent to the cloud yet (T36.8, T36.16 and T37.2 are not built), so no tenant sees a change. |
+| The cloud view carries bindings by opaque device ID, display name and device-key ID only (ADR-1063 point 1); that ID must stay stable | ADR-1063 | The opaque device ID is the registry `id`. For an installation with a CMDB, it is the existing CI id of the device, copied verbatim on the upgrade; otherwise a new `dev_` value. It has the exact form of section 2.3: prefix `ci_` (35 characters in all) or `dev_` (36 characters), then 32 lowercase hexadecimal characters, character set `[a-z0-9_]`, never reissued. The cloud-view and export formats (T36.16 and T37.2) carry it as an opaque string of at most 36 characters from `[a-z0-9_]`, which a receiver validates as untrusted input and never parses. It does not change when the CMDB leaves the node, when the companion merges or splits, or when no companion exists (section 2.3). No ID has been sent to the cloud yet (T36.8, T36.16 and T37.2 are not built), so no tenant sees a change. |
 | The Shadow AI export's directory entry (ADR-1060 point 1): pseudonym, display name, group, device class, OS family, identity certainty, the CMDB owner, latest private LAN address | ADR-1060, `docs/design/shadow-ai.md` | The **node's primary** still produces the export batch (the telemetry thread and the federated merge, unchanged); the companion takes no part, and the batch format is unchanged. Fields: **pseudonym** — the keyed hash of the registry `id` (for a migrated device the same value as the CI id the record names, so the pseudonym is the same), else the MAC, else the address; **display name** — the registry `name`, else the CMDB hint's name, else the inventory's ranked name; **group** — the node's policy resolution; **device class** and **OS family** — the configured `kind`, else device identification (OBS-025, `docs/design/device-identification.md`); **identity certainty** — the node's inventory (address only, randomised MAC, shared address); **CMDB owner** — the registry `owner`, set by hand on the node (ADR-1060's "set by hand" holds; with a companion, its `assigned_to` is shown there and is never written back as the owner); **latest private LAN address** — the node's inventory. |
 
 Other records that name the CMDB and how they read after the split: T36.10a AC 2 ("renamed without a new CMDB CI") is checked in the companion's three-node test; T36.10c's location badge on the CMDB page moves to the companion's list; T36.10e and ADR-1083 take the WAN address from the router read on the designated node; T38.2's topology is built from the node's inventory and integration reads, and the companion may offer its own relation view.
 
-## 11. Owner questions
+## 11. The owner's decisions on the thirteen questions
 
-Each is written to be asked as one multiple-choice question. Everything else above is decided by the owner's decisions of 2026-11-28 and the records.
+Decided 2026-11-28 through the question tool: the owner chose "Accept all recommendations", so each of the thirteen questions is decided as its recommended option. The owner may overturn any of them before the first build task (T31.9) starts; a change is recorded here and in ADR-1118. Each entry gives the question, the decided option, the option not taken, and the date.
 
-1. **Where should the companion's code live?** (a) In this repository, as its own program and crates, released together with WrenDNS. (b) In its own repository with its own releases. *Recommended: (a).* One version, one release workflow and one CI run that tests both sides of the interface together; path filters keep CI fast.
-2. **How should people sign in to the companion?** (a) Through the WrenDNS node: the same users, roles and two-factor, no second password. (b) Its own users and passwords. (c) Directly with the same OIDC provider, plus a local admin. *Recommended: (a).* One set of users and roles, and agents keep their WrenDNS tokens; the cost is that new sign-ins wait while the node is unreachable.
-3. **How should observations travel?** (a) The companion fetches them from the node. (b) The node sends them to the companion. *Recommended: (a).* The node never opens a connection, never waits on the companion and never needs its credential.
-4. **Where should the node hold observations the companion has not fetched yet?** (a) In memory, 2 MiB by default, with a full resend from the node when anything is missed. (b) In a file on the node's disk. *Recommended: (a).* No SD-card writes and a fixed memory cost; the resend rebuilds anything lost from data the node already has.
-5. **A device with a factory MAC shows up at another location. What should happen?** (a) Treat it as the same device that moved, unless both locations see it at the same time (then ask a person). (b) Always ask a person. (c) Never match across locations. *Recommended: (a).* It keeps one record for a laptop that travels (DSC-910) and still catches clones; randomised MACs never match across locations.
-6. **Records that carry only an address and a name (mDNS answers, query attribution): how should the review queue show them?** (a) Grouped per source and location, with one bulk decision. (b) One item each. *Recommended: (a).* Your decision keeps them all; grouping keeps a busy network's queue readable.
-7. **How long is one observation window?** (a) 1 hour. (b) 15 minutes. (c) 24 hours. *Recommended: (a).* About 0.6 MiB written a day for a home of 100 devices, with change timing to the hour.
-8. **How long should the companion keep what sources said?** (a) Changes for 90 days and a compact per-window record for 400 days. (b) 30 days of everything. (c) 365 days of everything. *Recommended: (a).* Enough to rebuild after a mistake and to see a year of presence, about 7 MiB for a home and 120 MiB for a site of 2,000 devices.
-9. **When should the CMDB leave the node?** (a) The companion ships in one release with the node's CMDB still in place and an import; the next release removes it from the node. (b) Both in the same release. (c) Keep the node's CMDB indefinitely as an option. *Recommended: (a).* Installations that turned the CMDB on in 1.0 move their data before anything is removed.
-10. **What is the companion called?** (a) WrenDNS CMDB (`wrendns-cmdb`). (b) WrenDNS Inventory. *Recommended: (a).* The node already has a "network inventory"; one word should not mean two things.
-11. **May the companion send a confirmed device name and type back to the node, to be shown (never used for DNS)?** (a) Yes, shown beside the configured name with a copy button. (b) No, the node shows only its own data. *Recommended: (a).* The node's pages and the hosted views get better names without the CMDB ever deciding a DNS name, a group or a match.
-12. **Should the companion and the node share version numbers?** (a) Yes, released together. (b) No, separate versions with a compatibility table. *Recommended: (a).* Users upgrade both to the same number and never have to read a table.
-13. **How strict should MAC matching be?** (a) Link when at least half of the observed MACs match (and at least two when the device reports three or more). (b) Stricter: three quarters. *Recommended: (a).* It links a replaced stack member and a moved line card to the right device, and a single shared MAC never links; (b) sends more of those cases to review.
+1. **Where does the companion's code live?** Decided: in this repository, as its own program and crates, released together with WrenDNS (one version, one release workflow, one CI run testing both sides of the interface). Not taken: its own repository with its own releases. Owner decision 2026-11-28 (accepted the recommendation).
+2. **How do people sign in to the companion?** Decided: through the WrenDNS node (same users, roles and two-factor, no second password; agents keep their node tokens). Not taken: its own users and passwords, or the same OIDC provider directly plus a local admin. Owner decision 2026-11-28 (accepted the recommendation).
+3. **How do observations travel?** Decided: the companion pulls them from the node (the node never opens a connection or holds the companion's credential). Not taken: the node pushing them. Owner decision 2026-11-28 (accepted the recommendation).
+4. **Where does the node hold observations not yet fetched?** Decided: in memory, 2 MiB by default, with a full resend when anything is missed. Not taken: a file on the node's disk. Owner decision 2026-11-28 (accepted the recommendation).
+5. **A device with a factory MAC shows up at another location: what happens?** Decided: it is treated as the same device that moved, unless both locations see it in the same window (then a person decides); randomised MACs never match across locations. Not taken: always ask a person, or never match across locations. Owner decision 2026-11-28 (accepted the recommendation).
+6. **How does the review queue show records with only an address and a name?** Decided: grouped per source and location, with one bulk decision. Not taken: one item each. Owner decision 2026-11-28 (accepted the recommendation).
+7. **How long is one observation window?** Decided: 1 hour. Not taken: 15 minutes or 24 hours. Owner decision 2026-11-28 (accepted the recommendation).
+8. **How long does the companion keep what sources said?** Decided: changes for 90 days and a compact per-window record for 400 days. Not taken: 30 days or 365 days of everything. Owner decision 2026-11-28 (accepted the recommendation).
+9. **When does the CMDB leave the node?** Decided: the companion ships in one release with the node's CMDB still in place and an import; the next release removes it from the node. Not taken: both in the same release, or keeping the node's CMDB indefinitely. Owner decision 2026-11-28 (accepted the recommendation).
+10. **What is the companion called?** Decided: WrenDNS CMDB (`wrendns-cmdb`). Not taken: WrenDNS Inventory (the node already has a "network inventory"). Owner decision 2026-11-28 (accepted the recommendation).
+11. **May the companion send a confirmed device name and type back to the node?** Decided: yes, shown beside the configured name with a copy button and never used for DNS, a matcher or a group. Not taken: no write-back. Owner decision 2026-11-28 (accepted the recommendation).
+12. **Do the companion and the node share version numbers?** Decided: yes, released together. Not taken: separate versions with a compatibility table. Owner decision 2026-11-28 (accepted the recommendation).
+13. **How strict is MAC matching?** Decided: link when at least half of the observed MACs match (and at least two when the device reports three or more). Not taken: the stricter three quarters. Owner decision 2026-11-28 (accepted the recommendation).
