@@ -7,10 +7,23 @@
 //! Every byte from the broker is untrusted input: bounded reads, and a bad one is a counted
 //! refusal or a `Close`, never a panic.
 
+pub mod backoff;
+pub mod client;
+pub mod conn;
 pub mod frame;
 pub mod proto;
 pub mod relay;
 mod special;
+pub mod status;
+mod streams;
+pub mod tls;
 
+#[cfg(any(test, feature = "fake-broker"))]
+pub mod fake_broker;
+
+#[cfg(test)]
+mod rollover_vectors;
+#[cfg(test)]
+mod tls_tests;
 #[cfg(test)]
 mod vectors;

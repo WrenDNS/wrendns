@@ -106,6 +106,23 @@ pub fn parse(b: &[u8]) -> Result<(RelayHeader, usize), Refusal> {
     Ok((parse_body(head, body)?, total))
 }
 
+/// How many bytes the header takes in all, once its first 16 bytes have arrived (`None` until
+/// then). A bad signature, version or length is refused as soon as it can be seen.
+pub fn total_len(buf: &[u8]) -> Result<Option<usize>, Refusal> {
+    match buf.first_chunk::<16>() {
+        Some(head) => Ok(Some(16 + body_len(head)?)),
+        None => {
+            // Refuse early what can no longer be a header.
+            let n = buf.len().min(12);
+            if buf[..n] == SIGNATURE[..n] {
+                Ok(None)
+            } else {
+                Err(Refusal::Malformed)
+            }
+        }
+    }
+}
+
 /// Checks the 16-byte prefix and returns the length of what follows it.
 fn body_len(head: &[u8; 16]) -> Result<usize, Refusal> {
     if head[..12] != SIGNATURE || head[12] >> 4 != 2 {
