@@ -173,6 +173,17 @@ pub enum RolloverIgnored {
     BackupPresent,
 }
 
+/// What an announcement that was not ignored did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rollover {
+    /// The announcement was new: the pins changed (a pending key, or the backup of a recovery).
+    Applied,
+    /// Its `seq` equals the last accepted `seq`: the broker repeats the announcement in every
+    /// `BrokerHello` until the next one supersedes it, and there is no acknowledgement. Nothing
+    /// changes and nothing is counted or logged as a fault (§2.1.1, ADR-1117 p58).
+    Repeat,
+}
+
 /// Which pin a broker chain matched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
@@ -313,7 +324,7 @@ impl PinSet {
     /// Verifies and stores a rollover announcement (§2.1.1). The signature is checked by the key
     /// type of the **current pin**, before `signed` is parsed; any failure leaves the pins as they
     /// are and is the caller's to count.
-    pub fn apply_rollover(&mut self, r: &CaRollover) -> Result<(), RolloverIgnored> {
+    pub fn apply_rollover(&mut self, r: &CaRollover) -> Result<Rollover, RolloverIgnored> {
         if r.sig.len() != 64 {
             return Err(RolloverIgnored::SigLength);
         }
@@ -328,21 +339,27 @@ impl PinSet {
             .map_err(|_| RolloverIgnored::Undecodable)?;
         let new = CaKey::from_spki(&s.new_spki).map_err(|_| RolloverIgnored::KeyType)?;
         let backup = CaKey::from_spki(&s.new_backup_spki).map_err(|_| RolloverIgnored::KeyType)?;
-        if s.seq == 0 || s.seq <= self.last_seq {
+        if s.seq == 0 || s.seq < self.last_seq {
             return Err(RolloverIgnored::Seq);
+        }
+        if s.seq == self.last_seq {
+            // A repeat of the announcement already accepted (§2.1.1, ADR-1117 p58): a no-op, not a
+            // fault, whatever it carries.
+            return Ok(Rollover::Repeat);
         }
         if new == self.current {
             // The recovery announcement after a promotion: nothing is pending, `not_before` is not
-            // checked, and the announced backup is the backup pin at once. Only while the node has
-            // no backup pin, which is the state right after a promotion under the backup key
-            // (§2.1.1): with a backup present, a stolen current key could otherwise replace the
-            // offline backup pin without the 30 days' notice.
+            // checked (it governs only when a new current key may be accepted), and the announced
+            // backup is the backup pin at once. Only while the node has no backup pin, which is the
+            // state right after a promotion under the backup key (§2.1.1, ADR-1117 p58): with a
+            // backup present, a stolen current key could otherwise replace the offline backup pin
+            // without the 30 days' notice.
             if self.backup.is_some() {
                 return Err(RolloverIgnored::BackupPresent);
             }
             self.backup = Some(backup);
             self.last_seq = s.seq;
-            return Ok(());
+            return Ok(Rollover::Applied);
         }
         if s.not_before < s.issued.saturating_add(ROLLOVER_NOTICE_SECS) {
             return Err(RolloverIgnored::Notice);
@@ -355,7 +372,7 @@ impl PinSet {
             });
         }
         self.last_seq = s.seq;
-        Ok(())
+        Ok(Rollover::Applied)
     }
 
     /// Called after the first successful connection under `slot` (§2.1.1). A connection under the

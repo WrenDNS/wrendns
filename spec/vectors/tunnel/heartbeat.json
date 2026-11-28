@@ -1,0 +1,251 @@
+{
+  "description": "Tag 3, up. The primary's lease has its own file (lease.json).",
+  "format": 1,
+  "frame": "Heartbeat",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1117 p19",
+      "description": "An ordinary heartbeat of a ready replica.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "replica",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "0000002a1a2808011208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e30",
+      "id": "heartbeat/replica",
+      "payload_hex": "1a2808011208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e30",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "description": "seq 0 is acknowledged with that seq: the broker never checks seq.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "replica",
+        "seq": 0,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000281a261208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e30",
+      "id": "heartbeat/seq_zero",
+      "payload_hex": "1a261208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e30",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p2",
+      "description": "primary_node_id is empty or 8 bytes.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "fedcba9876543210",
+        "ready": true,
+        "role": "replica",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000341a3208011208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e305208fedcba9876543210",
+      "id": "heartbeat/primary_node_id",
+      "payload_hex": "1a3208011208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e305208fedcba9876543210",
+      "spec": "5"
+    },
+    {
+      "adr": null,
+      "description": "A node in maintenance is not routed to, but its heartbeat is well formed.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "maintenance": true,
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": false,
+        "role": "replica",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "0000002a1a2808011208fedcba98765432101a080123456789abcdef22077265706c6963613a05312e312e304001",
+      "id": "heartbeat/maintenance",
+      "payload_hex": "1a2808011208fedcba98765432101a080123456789abcdef22077265706c6963613a05312e312e304001",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p2",
+      "description": "primary_node_id of 4 bytes is malformed.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "01020304",
+        "ready": true,
+        "role": "replica",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000301a2e08011208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e30520401020304",
+      "id": "heartbeat/primary_node_id_4_bytes",
+      "payload_hex": "1a2e08011208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e30520401020304",
+      "spec": "14.6"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "description": "A well-formed node_id that is not the certificate's: identity_mismatch, neither counted nor acknowledged.",
+      "direction": "up",
+      "expect": "close:identity_mismatch",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "node_id": "fedcba9876543211",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "replica",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "0000002a1a2808011208fedcba98765432111a080123456789abcdef22077265706c69636130013a05312e312e30",
+      "id": "heartbeat/node_id_not_the_certificates",
+      "payload_hex": "1a2808011208fedcba98765432111a080123456789abcdef22077265706c69636130013a05312e312e30",
+      "spec": "14.6"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "description": "A well-formed cluster_id that is not the certificate's: identity_mismatch.",
+      "direction": "up",
+      "expect": "close:identity_mismatch",
+      "fields": {
+        "cluster_id": "0123456789abcdee",
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "replica",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "0000002a1a2808011208fedcba98765432101a080123456789abcdee22077265706c69636130013a05312e312e30",
+      "id": "heartbeat/cluster_id_not_the_certificates",
+      "payload_hex": "1a2808011208fedcba98765432101a080123456789abcdee22077265706c69636130013a05312e312e30",
+      "spec": "14.6"
+    },
+    {
+      "adr": "ADR-1117 p3",
+      "description": "node_id of 7 bytes is malformed.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "node_id": "fedcba98765432",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "replica",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000291a2708011207fedcba987654321a080123456789abcdef22077265706c69636130013a05312e312e30",
+      "id": "heartbeat/node_id_7_bytes",
+      "payload_hex": "1a2708011207fedcba987654321a080123456789abcdef22077265706c69636130013a05312e312e30",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p19",
+      "description": "A role over 16 bytes is out of range, never truncated.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "rrrrrrrrrrrrrrrrr",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000341a3208011208fedcba98765432101a080123456789abcdef2211727272727272727272727272727272727230013a05312e312e30",
+      "id": "heartbeat/role_17_bytes",
+      "payload_hex": "1a3208011208fedcba98765432101a080123456789abcdef2211727272727272727272727272727272727230013a05312e312e30",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p19",
+      "description": "A version string over 64 bytes is out of range.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "replica",
+        "seq": 1,
+        "version": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000661a6408011208fedcba98765432101a080123456789abcdef22077265706c69636130013a417676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676",
+      "id": "heartbeat/version_65_bytes",
+      "payload_hex": "1a6408011208fedcba98765432101a080123456789abcdef22077265706c69636130013a417676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676",
+      "spec": "A"
+    },
+    {
+      "adr": null,
+      "description": "An unknown field number appended to the message is skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "replica",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000301a2e08011208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e309a0603010203",
+      "id": "heartbeat/unknown_field_appended",
+      "payload_hex": "1a2e08011208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e309a0603010203",
+      "spec": "2.4",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "description": "A Heartbeat read by the node is a frame in the wrong direction.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "replica",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "0000002a1a2808011208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e30",
+      "id": "heartbeat/sent_by_the_broker",
+      "payload_hex": "1a2808011208fedcba98765432101a080123456789abcdef22077265706c69636130013a05312e312e30",
+      "spec": "14.3"
+    }
+  ]
+}
