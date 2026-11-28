@@ -752,6 +752,51 @@ async fn cld_901_rollover_in_broker_hello_is_applied_and_the_new_key_promoted() 
     }
 }
 
+// REQ: CLD-901 (§2.1.1, ADR-1117 p58) — the recovery flow of the broker team: the broker switches to
+// the backup key and puts, in the FIRST BrokerHello, an announcement signed by that key with
+// `new_spki` equal to it and a fresh backup; it repeats the announcement in every BrokerHello. The
+// node promotes the key, applies the announcement at once, and the repeats change and count nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_901_recovery_announcement_in_the_first_hello_and_its_repeats() {
+    for kind in [KeyType::Ed25519, KeyType::P256] {
+        let old = TestCa::new(KeyType::Ed25519);
+        let broker_ca = std::sync::Arc::new(TestCa::new(kind));
+        let fresh = TestCa::new(KeyType::P256);
+        let mut o = Opts::default();
+        o.tunnel_ca_kind = kind;
+        o.pins = Some((old.spki(), Some(broker_ca.spki())));
+        let mut f = Fixture::with(o).await;
+        *f.broker.tunnel_ca.lock().unwrap() = broker_ca.clone();
+        let now = now_ms() / 1000;
+        let recovery = signed_rollover(&broker_ca, 1, &broker_ca, &fresh, now, now);
+        for round in 0..3 {
+            let mut conn = f.broker.accept().await;
+            let mut ctl = conn.open_control().await;
+            next_hello(&mut ctl).await;
+            let mut h = crate::tests_support::broker_hello();
+            h.ca_rollover = Some(recovery.clone());
+            ctl.send(&frame(Body::BrokerHello(h))).await;
+            let hb = next_heartbeat(&mut ctl).await;
+            ctl.send(&ack(hb.seq, "")).await;
+            let p = pins_of(&f);
+            assert_eq!(p.current.spki(), broker_ca.spki().as_slice(), "{round}");
+            assert_eq!(
+                p.backup.as_ref().unwrap().spki(),
+                fresh.spki().as_slice(),
+                "the announced backup applies at once, in the first hello ({round})"
+            );
+            assert!(p.pending.is_empty());
+            assert_eq!(p.last_seq, 1);
+            assert_eq!(
+                Metrics::get(&f.tunnel.status.metrics.rollover_ignored),
+                0,
+                "a repeat is not counted ({round})"
+            );
+            ctl.end();
+        }
+    }
+}
+
 // REQ: CLD-901 (§2.1, ADR-1117 p57, §14.5) — a peer that completes TCP and then says nothing: the node
 // gives up at its handshake deadline, counts a failed attempt and dials again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

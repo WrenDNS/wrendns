@@ -48,5 +48,10 @@ Separately licensed parts
 integrations/home-assistant/ (the Home Assistant integration, which ships on
 its own) is licensed under the Apache License, Version 2.0; see its LICENSE.
 
+spec/vectors/tunnel/ (the shared cloud tunnel test vectors: test data only,
+which the separate service that terminates the tunnel may copy) is licensed
+under the Apache License, Version 2.0; see its LICENSE. The code that generates
+and checks that data is AGPL-3.0-or-later.
+
 Third-party components bundled with WrenDNS (fonts, icons, data sets) keep
 their own licences, listed in docs/third-party-notices.md.

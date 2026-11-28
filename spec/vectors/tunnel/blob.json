@@ -1,0 +1,311 @@
+{
+  "description": "Tags 6 and 7, both ways (section 2.5).",
+  "format": 1,
+  "frame": "BlobOffer and BlobDone",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1099 p8",
+      "description": "The node offers an object by its hash.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "kind": "example_kind",
+        "sha256": "abababababababababababababababababababababababababababababababab",
+        "size": 1048576
+      },
+      "frame": "BlobOffer",
+      "framed_hex": "0000003632340a0c6578616d706c655f6b696e641220abababababababababababababababababababababababababababababababab18808040",
+      "id": "blob_offer/up",
+      "payload_hex": "32340a0c6578616d706c655f6b696e641220abababababababababababababababababababababababababababababababab18808040",
+      "spec": "2.5"
+    },
+    {
+      "adr": "ADR-1099 p8",
+      "description": "The broker offers an object to the node.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "kind": "example_kind",
+        "sha256": "abababababababababababababababababababababababababababababababab",
+        "size": 1
+      },
+      "frame": "BlobOffer",
+      "framed_hex": "0000003432320a0c6578616d706c655f6b696e641220abababababababababababababababababababababababababababababababab1801",
+      "id": "blob_offer/down",
+      "payload_hex": "32320a0c6578616d706c655f6b696e641220abababababababababababababababababababababababababababababababab1801",
+      "spec": "2.5"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "size must be at least 1.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "kind": "example_kind",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobOffer",
+      "framed_hex": "0000003232300a0c6578616d706c655f6b696e641220abababababababababababababababababababababababababababababababab",
+      "id": "blob_offer/size_zero",
+      "payload_hex": "32300a0c6578616d706c655f6b696e641220abababababababababababababababababababababababababababababababab",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "sha256 must be 32 bytes.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "kind": "example_kind",
+        "sha256": "ababababababababababababababababababababababababababababababab",
+        "size": 5
+      },
+      "frame": "BlobOffer",
+      "framed_hex": "0000003332310a0c6578616d706c655f6b696e64121fababababababababababababababababababababababababababababababab1805",
+      "id": "blob_offer/sha256_31_bytes",
+      "payload_hex": "32310a0c6578616d706c655f6b696e64121fababababababababababababababababababababababababababababababab1805",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "kind is a snake_case code.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "kind": "Bad-Kind",
+        "sha256": "abababababababababababababababababababababababababababababababab",
+        "size": 5
+      },
+      "frame": "BlobOffer",
+      "framed_hex": "00000030322e0a084261642d4b696e641220abababababababababababababababababababababababababababababababab1805",
+      "id": "blob_offer/kind_not_snake_case",
+      "payload_hex": "322e0a084261642d4b696e641220abababababababababababababababababababababababababababababababab1805",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "kind over 64 bytes is out of range.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "kind": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "sha256": "abababababababababababababababababababababababababababababababab",
+        "size": 5
+      },
+      "frame": "BlobOffer",
+      "framed_hex": "0000006932670a416b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b1220abababababababababababababababababababababababababababababababab1805",
+      "id": "blob_offer/kind_65_bytes",
+      "payload_hex": "32670a416b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b1220abababababababababababababababababababababababababababababababab1805",
+      "spec": "A"
+    },
+    {
+      "adr": null,
+      "description": "An unknown field number appended to the message is skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "kind": "example_kind",
+        "sha256": "abababababababababababababababababababababababababababababababab",
+        "size": 5
+      },
+      "frame": "BlobOffer",
+      "framed_hex": "0000003a32380a0c6578616d706c655f6b696e641220abababababababababababababababababababababababababababababababab18059a0603010203",
+      "id": "blob_offer/unknown_field_appended",
+      "payload_hex": "32380a0c6578616d706c655f6b696e641220abababababababababababababababababababababababababababababababab18059a0603010203",
+      "spec": "2.4",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1099 p8",
+      "description": "ok: true, with an empty reason, once the object is stored.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "ok": true,
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "000000263a240a20abababababababababababababababababababababababababababababababab1001",
+      "id": "blob_done/stored",
+      "payload_hex": "3a240a20abababababababababababababababababababababababababababababababab1001",
+      "spec": "2.5"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "The receiver ends the offer with blob_limit.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "ok": false,
+        "reason": "blob_limit",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "000000303a2e0a20abababababababababababababababababababababababababababababababab1a0a626c6f625f6c696d6974",
+      "id": "blob_done/failed_blob_limit",
+      "payload_hex": "3a2e0a20abababababababababababababababababababababababababababababababab1a0a626c6f625f6c696d6974",
+      "spec": "2.5"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "The receiver ends the offer with blob_expired.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "ok": false,
+        "reason": "blob_expired",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "000000323a300a20abababababababababababababababababababababababababababababababab1a0c626c6f625f65787069726564",
+      "id": "blob_done/failed_blob_expired",
+      "payload_hex": "3a300a20abababababababababababababababababababababababababababababababab1a0c626c6f625f65787069726564",
+      "spec": "2.5"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "The receiver ends the offer with blob_kind_unknown.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "ok": false,
+        "reason": "blob_kind_unknown",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "000000373a350a20abababababababababababababababababababababababababababababababab1a11626c6f625f6b696e645f756e6b6e6f776e",
+      "id": "blob_done/failed_blob_kind_unknown",
+      "payload_hex": "3a350a20abababababababababababababababababababababababababababababababab1a11626c6f625f6b696e645f756e6b6e6f776e",
+      "spec": "2.5"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "The receiver ends the offer with blob_too_large.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "ok": false,
+        "reason": "blob_too_large",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "000000343a320a20abababababababababababababababababababababababababababababababab1a0e626c6f625f746f6f5f6c61726765",
+      "id": "blob_done/failed_blob_too_large",
+      "payload_hex": "3a320a20abababababababababababababababababababababababababababababababab1a0e626c6f625f746f6f5f6c61726765",
+      "spec": "2.5"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "The receiver ends the offer with blob_size_mismatch.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "ok": false,
+        "reason": "blob_size_mismatch",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "000000383a360a20abababababababababababababababababababababababababababababababab1a12626c6f625f73697a655f6d69736d61746368",
+      "id": "blob_done/failed_blob_size_mismatch",
+      "payload_hex": "3a360a20abababababababababababababababababababababababababababababababab1a12626c6f625f73697a655f6d69736d61746368",
+      "spec": "2.5"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "The receiver ends the offer with blob_hash_mismatch.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "ok": false,
+        "reason": "blob_hash_mismatch",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "000000383a360a20abababababababababababababababababababababababababababababababab1a12626c6f625f686173685f6d69736d61746368",
+      "id": "blob_done/failed_blob_hash_mismatch",
+      "payload_hex": "3a360a20abababababababababababababababababababababababababababababababab1a12626c6f625f686173685f6d69736d61746368",
+      "spec": "2.5"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "The receiver ends the offer with blob_invalid.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "ok": false,
+        "reason": "blob_invalid",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "000000323a300a20abababababababababababababababababababababababababababababababab1a0c626c6f625f696e76616c6964",
+      "id": "blob_done/failed_blob_invalid",
+      "payload_hex": "3a300a20abababababababababababababababababababababababababababababababab1a0c626c6f625f696e76616c6964",
+      "spec": "2.5"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "The receiver ends the offer with blob_stalled.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "ok": false,
+        "reason": "blob_stalled",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "000000323a300a20abababababababababababababababababababababababababababababababab1a0c626c6f625f7374616c6c6564",
+      "id": "blob_done/failed_blob_stalled",
+      "payload_hex": "3a300a20abababababababababababababababababababababababababababababababab1a0c626c6f625f7374616c6c6564",
+      "spec": "2.5"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "sha256 must be 32 bytes.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "ok": true,
+        "sha256": "ababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "000000253a230a1fababababababababababababababababababababababababababababababab1001",
+      "id": "blob_done/sha256_31_bytes",
+      "payload_hex": "3a230a1fababababababababababababababababababababababababababababababab1001",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p10",
+      "description": "reason is a snake_case code or empty.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "ok": false,
+        "reason": "Not A Code",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "000000303a2e0a20abababababababababababababababababababababababababababababababab1a0a4e6f74204120436f6465",
+      "id": "blob_done/reason_not_a_code",
+      "payload_hex": "3a2e0a20abababababababababababababababababababababababababababababababab1a0a4e6f74204120436f6465",
+      "spec": "A"
+    },
+    {
+      "adr": null,
+      "description": "An unknown field number appended to the message is skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "ok": true,
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame": "BlobDone",
+      "framed_hex": "0000002c3a2a0a20abababababababababababababababababababababababababababababababab10019a0603010203",
+      "id": "blob_done/unknown_field_appended",
+      "payload_hex": "3a2a0a20abababababababababababababababababababababababababababababababab10019a0603010203",
+      "spec": "2.4",
+      "unknown_field_appended_hex": "9a0603010203"
+    }
+  ]
+}

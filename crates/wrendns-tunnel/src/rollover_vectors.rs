@@ -13,3 +13,10 @@ pub(crate) const R2_NEW_SPKI: &str = "3059301306072a8648ce3d020106082a8648ce3d03
 pub(crate) const R2_NEW_BACKUP_SPKI: &str =
     "302a300506032b6570032100ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1";
 pub(crate) const R2_SIG: &str = "ad661d86f9b570fa0f41f80c8ef9e9b154db666f8ab2863f953bc718d928dc926a234a0b178ecd01f3b4e57e40589f3372c4842bc5f73602b5938576f88b0818";
+/// R3 (§14.7): the recovery announcement. The signer is the Ed25519 key of seed 03, which is both
+/// the current pin after the promotion and `new_spki`.
+pub(crate) const R3_CURRENT_SPKI: &str =
+    "302a300506032b6570032100ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1";
+pub(crate) const R3_NEW_BACKUP_SPKI: &str =
+    "302a300506032b6570032100ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c";
+pub(crate) const R3_SIG: &str = "7c67bbcad4eb319207b0456e27f8fe28e738108dfbcee428721591cf715fa2948697429b53288ec6e8ead2679c770f768946765ae5656ee1cc14fbf698a2cf0b";

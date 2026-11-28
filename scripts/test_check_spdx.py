@@ -31,6 +31,7 @@ class Scope(unittest.TestCase):
     def test_lic_001_exclusions(self):
         for path in [
             "integrations/home-assistant/custom_components/wrendns/x.py",
+            "spec/vectors/tunnel/make.py",
             "ui/node_modules/p/index.js",
             "crates/wrendns/testdata/a/make.py",
             "ui/tests/e2e/fixtures/x.ts",
