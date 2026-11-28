@@ -5,20 +5,22 @@
 //! * The Ed25519 key exists only when [`Identity::generate_key`] is called (linking asks for it); a
 //!   node that is not linked makes none. A witness and an ephemeral resolver member never hold
 //!   one ([`Identity::open`] refuses them).
-//! * Every file is written atomically (temporary file in the same directory, then rename), and on
-//!   Unix with mode 0600 from the first byte in a 0700 directory. On other platforms the mode is not
+//! * Every file is written atomically, as ADR-1120 point 3 says: "a temporary file in the same
+//!   directory, created with mode 0600 from its first byte, written and flushed to disk
+//!   (`sync_all`), renamed over the old file, and then, on Unix, the directory itself flushed (an
+//!   `fsync` of the directory)", in a directory of mode 0700. On other platforms the mode is not
 //!   set: the data directory's own access rules apply.
 //! * Nothing here is replicated, backed up or put in a support package: those work from allow-lists
-//!   that do not name `cloud/` (tests in `identity_tests.rs` keep it so).
+//!   that do not name `cloud/` (tests in `identity_tests.rs` keep it so). Only `binding.json` is a
+//!   copy of something replicated (the primary's cloud state, [`super::binding`]).
 //! * The key never goes into an error, a log line or a `Debug` output; only its fingerprint does.
 //!
-//! The file names and formats are kept in [`layout`], the one place the final spec text (B0)
-//! changes: DER for the key (PKCS#8) and the certificate chain (the DER certificates one after the
-//! other, the node's own first), JSON for the binding and, through the tunnel crate, for the pins.
+//! The file names and formats are those of ADR-1120 point 3 and are kept in [`layout`].
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde::{Deserialize, Serialize};
@@ -26,22 +28,34 @@ use wrendns_tunnel::tls::PinSet;
 use x509_parser::prelude::{FromDer, X509Certificate};
 use zeroize::Zeroizing;
 
-/// The file names and formats of the identity directory.
+use super::binding::{BindingFile, BindingStore};
+use super::requests::Requests;
+
+/// The file names and formats of the identity directory (ADR-1120 point 3).
 pub(crate) mod layout {
     /// The directory under the data directory.
     pub(crate) const DIR: &str = "cloud";
-    /// The key: a PKCS#8 DER document.
-    pub(crate) const KEY: &str = "node.key.der";
-    /// The certificate chain: DER certificates one after the other, the node's own first.
-    pub(crate) const CHAIN: &str = "node.chain.der";
-    /// The tunnel CA pins (the tunnel crate's own JSON format, `PinSet`).
+    /// The key: "the Ed25519 cloud key as PKCS#8 DER, as `ring`'s `Ed25519KeyPair::generate_pkcs8`
+    /// makes it; the only secret of the directory".
+    pub(crate) const KEY: &str = "cloud-key.der";
+    /// The certificate chain: `{"format": 1, "chain": ["<base64 DER leaf>", "<base64 DER tunnel CA
+    /// certificate>"]}`, "the same base64 as the link answer, so one decoder serves both".
+    pub(crate) const CERT: &str = "cloud-cert.json";
+    /// The tunnel CA pins, "exactly as ADR-1119 point 2 has it" (the tunnel crate's `PinSet`).
     pub(crate) const PINS: &str = "tunnel-ca.json";
-    /// The binding: tenant, cluster, slug, issuer, time of linking (JSON).
+    /// The node's own pending request state.
+    pub(crate) const REQUESTS: &str = "requests.json";
+    /// This node's copy of the cluster's cloud state.
     pub(crate) const BINDING: &str = "binding.json";
     /// Every file the module owns, for [`super::Identity::delete`].
-    pub(crate) const ALL: [&str; 4] = [KEY, CHAIN, PINS, BINDING];
-    /// The longest chain the node stores.
+    pub(crate) const ALL: [&str; 5] = [KEY, CERT, PINS, REQUESTS, BINDING];
+    /// A chain has 2 to 4 entries, the leaf first (spec/14 §4.4 check 4).
+    pub(crate) const MIN_CHAIN: usize = 2;
     pub(crate) const MAX_CHAIN: usize = 4;
+    /// "each a DER certificate of at most 16 KiB".
+    pub(crate) const MAX_CERT_BYTES: usize = 16 * 1024;
+    /// The format number of `cloud-cert.json`.
+    pub(crate) const CERT_FORMAT: u32 = 1;
 }
 
 /// The prefix of an Ed25519 `SubjectPublicKeyInfo` (RFC 8410): the 32-byte key follows.
@@ -58,6 +72,15 @@ static KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn key_lock() -> std::sync::MutexGuard<'static, ()> {
     KEY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+static BINDING_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Serialises "read the stored copy, compare, write" for the binding file.
+fn binding_lock() -> std::sync::MutexGuard<'static, ()> {
+    BINDING_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -98,7 +121,7 @@ pub(crate) enum IdentityError {
     /// The key file is not an Ed25519 PKCS#8 document.
     BadKey,
     /// A received certificate or chain was refused, with the reason.
-    Certificate(&'static str),
+    Certificate(CertRefusal),
     /// A stored or received value was refused, with the reason.
     Invalid(&'static str),
     Io(std::io::Error),
@@ -123,6 +146,53 @@ impl std::error::Error for IdentityError {}
 impl From<std::io::Error> for IdentityError {
     fn from(e: std::io::Error) -> Self {
         Self::Io(e)
+    }
+}
+
+/// Why a received certificate chain is not stored, with the code string the spec names for it
+/// (spec/14 §4.4 and §11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CertRefusal {
+    /// The chain is not 2 to 4 DER certificates of at most 16 KiB (`link_malformed`).
+    Malformed(&'static str),
+    /// "the leaf's `SubjectPublicKeyInfo` is the node's own cloud key" (`cert_refused`,
+    /// `wrong_key`).
+    WrongKey,
+    /// The dates (`cert_refused`, `dates`).
+    Dates,
+    /// "the leaf's signature verifies under the key of a certificate of the chain whose
+    /// `SubjectPublicKeyInfo` matches" a pin (`cert_refused`, `untrusted`).
+    Untrusted,
+}
+
+impl CertRefusal {
+    /// The error code of spec/14 §11: `link_malformed` or `cert_refused`.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Malformed(_) => "link_malformed",
+            Self::WrongKey | Self::Dates | Self::Untrusted => "cert_refused",
+        }
+    }
+
+    /// The `cert_refused` reason (`wrong_key`, `dates`, `untrusted`); none for a malformed chain.
+    pub(crate) fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Malformed(_) => None,
+            Self::WrongKey => Some("wrong_key"),
+            Self::Dates => Some("dates"),
+            Self::Untrusted => Some("untrusted"),
+        }
+    }
+}
+
+impl fmt::Display for CertRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed(why) => write!(f, "link_malformed ({why})"),
+            Self::WrongKey => f.write_str("cert_refused (wrong_key)"),
+            Self::Dates => f.write_str("cert_refused (dates)"),
+            Self::Untrusted => f.write_str("cert_refused (untrusted)"),
+        }
     }
 }
 
@@ -163,86 +233,6 @@ impl fmt::Debug for Fingerprint {
     }
 }
 
-/// The binding a linking delivers (spec/14 §4 "Binding"). IDs are lowercase hex: a tenant ID of 16
-/// bytes, a cluster ID of 8 (spec/14 §0).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Binding {
-    pub tenant_id: String,
-    pub cluster_id: String,
-    pub slug: String,
-    /// The DNS suffix of the tenant's names (a host name).
-    pub suffix: String,
-    /// The tunnel host the node dials (a host name).
-    pub tunnel_host: String,
-    pub issuer_url: String,
-    /// A non-default portal base address, stored with the link (https only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub portal_base: Option<String>,
-    /// Unix seconds, on the node's own clock.
-    pub linked_unix: u64,
-}
-
-impl Binding {
-    /// Refuses what the node refuses at linking: malformed IDs, a slug outside 6 to 32 bytes or the
-    /// slug alphabet (lowercase letters, digits, hyphen), an issuer URL that is not https.
-    pub(crate) fn validate(&self) -> Result<(), IdentityError> {
-        let id = |s: &str, len: usize| {
-            s.len() == len
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                && s.bytes().any(|b| b != b'0')
-        };
-        if !id(&self.tenant_id, 32) {
-            return Err(IdentityError::Invalid("malformed tenant ID"));
-        }
-        if !id(&self.cluster_id, 16) {
-            return Err(IdentityError::Invalid("malformed cluster ID"));
-        }
-        let slug_ok = (6..=32).contains(&self.slug.len())
-            && self
-                .slug
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !self.slug.starts_with('-')
-            && !self.slug.ends_with('-');
-        if !slug_ok {
-            return Err(IdentityError::Invalid("slug outside the slug rules"));
-        }
-        let https = |u: &str| {
-            u.strip_prefix("https://").is_some_and(|r| {
-                !r.is_empty() && !r.starts_with('/') && !r.contains(char::is_whitespace)
-            })
-        };
-        if !https(&self.issuer_url) {
-            return Err(IdentityError::Invalid("issuer URL is not https"));
-        }
-        if let Some(p) = &self.portal_base
-            && !https(p)
-        {
-            return Err(IdentityError::Invalid("portal base address is not https"));
-        }
-        if !host_name(&self.suffix) {
-            return Err(IdentityError::Invalid("malformed suffix"));
-        }
-        if !host_name(&self.tunnel_host) {
-            return Err(IdentityError::Invalid("malformed tunnel host"));
-        }
-        Ok(())
-    }
-}
-
-/// A plain DNS host name: dot-separated labels of letters, digits and hyphens, at most 253 bytes.
-fn host_name(h: &str) -> bool {
-    !h.is_empty()
-        && h.len() <= 253
-        && h.split('.').all(|l| {
-            (1..=63).contains(&l.len())
-                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-        })
-}
-
 /// A certificate's dates, Unix seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Validity {
@@ -259,9 +249,18 @@ impl Validity {
         }
     }
 
-    /// Valid at `now`, a `notBefore` up to [`NOT_BEFORE_SKEW_SECS`] ahead tolerated.
-    fn live(&self, now: u64) -> bool {
-        self.not_before <= now.saturating_add(NOT_BEFORE_SKEW_SECS) && now < self.not_after
+    /// The check of the dates (spec/14 §4.4 check 4): "`notBefore` is before `notAfter`,
+    /// `notAfter` is after the node's clock, and `notBefore` is at most **300 s** after the node's
+    /// clock, a margin for clock drift between the node and the cloud CA".
+    fn check(&self, now: u64) -> Result<(), CertRefusal> {
+        if self.not_before < self.not_after
+            && now < self.not_after
+            && self.not_before <= now.saturating_add(NOT_BEFORE_SKEW_SECS)
+        {
+            Ok(())
+        } else {
+            Err(CertRefusal::Dates)
+        }
     }
 
     /// Renewal is due at two thirds of the certificate's life (ADR-1048 point 1).
@@ -295,22 +294,65 @@ impl fmt::Debug for Identity {
     }
 }
 
-fn parse_chain(der: &[u8]) -> Result<Vec<X509Certificate<'_>>, IdentityError> {
-    let mut rest = der;
-    let mut v = Vec::new();
-    while !rest.is_empty() {
-        let (r, c) = X509Certificate::from_der(rest)
-            .map_err(|_| IdentityError::Certificate("not a DER certificate"))?;
-        v.push(c);
-        rest = r;
-        if v.len() > layout::MAX_CHAIN {
-            return Err(IdentityError::Certificate("the chain is too long"));
+/// The checks of the chain's shape and of the certificate profile, in the spec's order
+/// (spec/14 §4.4 check 4 and "The certificate profile"): "`certificate_chain` has 2 to 4 entries,
+/// each a DER certificate of at most 16 KiB, the leaf first (`link_malformed`). Then **the three
+/// checks of the certificate profile, and nothing else**: the leaf's `SubjectPublicKeyInfo` is the
+/// node's own cloud key (`cert_refused`, `wrong_key`); the dates [...] (`cert_refused`, `dates`);
+/// and the leaf's signature verifies under the key of a certificate of the chain whose
+/// `SubjectPublicKeyInfo` matches `current_spki` or `backup_spki` of this answer (`cert_refused`,
+/// `untrusted`)." The pins are those of the same binding; a pending key whose `not_before` has
+/// passed also counts, as it does at the tunnel. The tunnel CA may be Ed25519 or ECDSA P-256
+/// (spec/14 §2.1.1).
+pub(crate) fn check_chain(
+    chain: &[Vec<u8>],
+    own_spki: &[u8],
+    pins: &PinSet,
+    now: u64,
+) -> Result<Validity, CertRefusal> {
+    if !(layout::MIN_CHAIN..=layout::MAX_CHAIN).contains(&chain.len()) {
+        return Err(CertRefusal::Malformed("the chain has 2 to 4 certificates"));
+    }
+    let mut certs = Vec::with_capacity(chain.len());
+    for der in chain {
+        if der.len() > layout::MAX_CERT_BYTES {
+            return Err(CertRefusal::Malformed("a certificate is over 16 KiB"));
+        }
+        match X509Certificate::from_der(der) {
+            Ok(([], c)) => certs.push(c),
+            _ => return Err(CertRefusal::Malformed("not a DER certificate")),
         }
     }
-    if v.is_empty() {
-        return Err(IdentityError::Certificate("no certificate"));
+    let leaf = &certs[0];
+    if leaf.tbs_certificate.subject_pki.raw != own_spki {
+        return Err(CertRefusal::WrongKey);
+    }
+    let v = Validity::of(leaf);
+    v.check(now)?;
+    let accepted = pins.accepted(now);
+    let anchored = certs[1..].iter().any(|ca| {
+        accepted
+            .iter()
+            .any(|(_, k)| k.spki() == ca.tbs_certificate.subject_pki.raw)
+            && leaf
+                .verify_signature(Some(&ca.tbs_certificate.subject_pki))
+                .is_ok()
+    });
+    if !anchored {
+        return Err(CertRefusal::Untrusted);
     }
     Ok(v)
+}
+
+/// The certificate file's JSON.
+#[derive(Serialize, Deserialize)]
+struct CertFile {
+    format: u32,
+    chain: Vec<String>,
+}
+
+fn b64() -> base64::engine::GeneralPurpose {
+    base64::engine::general_purpose::STANDARD
 }
 
 impl Identity {
@@ -356,12 +398,13 @@ impl Identity {
     }
 
     /// "Make a new cloud key" (ADR-1117 p33): a new key replaces the old one and the certificate
-    /// that belonged to the old one is removed with it. The binding and the pins stay.
+    /// that belonged to the old one is removed with it. The binding, the pins and the request
+    /// state stay.
     pub(crate) fn replace_key(&self) -> Result<Fingerprint, IdentityError> {
         let _g = key_lock();
         // The old certificate goes first: a crash between the steps leaves no certificate beside a
         // key it does not belong to.
-        remove(&self.path(layout::CHAIN))?;
+        remove(&self.path(layout::CERT))?;
         self.write_new_key()
     }
 
@@ -395,8 +438,9 @@ impl Identity {
         Ok(Fingerprint::of_spki(&self.spki()?))
     }
 
-    /// The PKCS#10 request, signed by the cloud key, that proves possession when linking (the
-    /// assumed shape of plan B5). `common_name` is carried as the subject.
+    /// The PKCS#10 request, signed by the cloud key, that proves possession when linking
+    /// (spec/14 §4.4: "the node puts its node ID in the subject's common name and adds no
+    /// extension"; the portal uses only the public key). `common_name` is the node ID.
     pub(crate) fn csr(&self, common_name: &str) -> Result<Vec<u8>, IdentityError> {
         let pkcs8 = self.key_pkcs8()?;
         spki_of(&pkcs8)?;
@@ -414,66 +458,35 @@ impl Identity {
 
     // ---- certificate ---------------------------------------------------------------------
 
-    /// Checks a received chain (DER certificates, the node's own first) without storing it: the
-    /// leaf's public key is this node's key, its dates hold at `clock`, and the leaf verifies under
-    /// a chain certificate that is itself valid and whose public key is one of the accepted `pins`.
+    /// Checks a received chain (DER certificates, the leaf first) without storing it: [`check_chain`]
+    /// against this node's key.
     pub(crate) fn check_certificate(
         &self,
-        chain_der: &[u8],
+        chain: &[Vec<u8>],
         pins: &PinSet,
         clock: &dyn Clock,
     ) -> Result<Validity, IdentityError> {
-        let now = clock.now_unix();
-        let certs = parse_chain(chain_der)?;
-        let leaf = &certs[0];
-        if leaf.tbs_certificate.subject_pki.raw != self.spki()?.as_slice() {
-            return Err(IdentityError::Certificate(
-                "the certificate is for another key",
-            ));
-        }
-        let v = Validity::of(leaf);
-        if v.not_after <= v.not_before {
-            return Err(IdentityError::Certificate(
-                "the certificate's dates are empty",
-            ));
-        }
-        if now >= v.not_after {
-            return Err(IdentityError::Certificate("the certificate has expired"));
-        }
-        if !v.live(now) {
-            return Err(IdentityError::Certificate(
-                "the certificate is not valid yet",
-            ));
-        }
-        let accepted = pins.accepted(now);
-        let anchored = certs[1..].iter().any(|ca| {
-            accepted
-                .iter()
-                .any(|(_, k)| k.spki() == ca.tbs_certificate.subject_pki.raw)
-                && Validity::of(ca).live(now)
-                && leaf
-                    .verify_signature(Some(&ca.tbs_certificate.subject_pki))
-                    .is_ok()
-        });
-        if !anchored {
-            return Err(IdentityError::Certificate(
-                "the certificate is not under a pinned tunnel CA key",
-            ));
-        }
-        Ok(v)
+        let own = self.spki()?;
+        check_chain(chain, &own, pins, clock.now_unix()).map_err(IdentityError::Certificate)
     }
 
     /// Checks the chain ([`Identity::check_certificate`]) and, only if it passes, stores it
-    /// atomically.
+    /// atomically as `cloud-cert.json`.
     pub(crate) fn store_certificate(
         &self,
-        chain_der: &[u8],
+        chain: &[Vec<u8>],
         pins: &PinSet,
         clock: &dyn Clock,
     ) -> Result<Validity, IdentityError> {
-        let v = self.check_certificate(chain_der, pins, clock)?;
+        let v = self.check_certificate(chain, pins, clock)?;
         self.make_dir()?;
-        write_atomic(&self.path(layout::CHAIN), chain_der)?;
+        let file = CertFile {
+            format: layout::CERT_FORMAT,
+            chain: chain.iter().map(|c| b64().encode(c)).collect(),
+        };
+        let json = serde_json::to_vec_pretty(&file)
+            .map_err(|_| IdentityError::Invalid("the certificate file does not serialize"))?;
+        write_atomic(&self.path(layout::CERT), &json)?;
         tracing::info!(
             not_after = v.not_after,
             "cloud: stored a new node certificate"
@@ -481,34 +494,47 @@ impl Identity {
         Ok(v)
     }
 
-    /// The stored chain, if any.
-    /// A chain whose leaf is not for the stored key (left by an interrupted key replacement) counts
-    /// as no certificate.
-    pub(crate) fn load_chain(&self) -> Result<Option<Vec<u8>>, IdentityError> {
-        let der = match std::fs::read(self.path(layout::CHAIN)) {
+    /// The stored chain (the leaf first), if any. A chain whose leaf is not for the stored key
+    /// (left by an interrupted key replacement) counts as no certificate. A file that does not
+    /// parse is an error and is left in place.
+    pub(crate) fn load_chain(&self) -> Result<Option<Vec<Vec<u8>>>, IdentityError> {
+        let raw = match std::fs::read(self.path(layout::CERT)) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
+        let unreadable = || IdentityError::Invalid("the certificate file is unreadable");
+        let file: CertFile = serde_json::from_slice(&raw).map_err(|_| unreadable())?;
+        if file.format != layout::CERT_FORMAT
+            || !(layout::MIN_CHAIN..=layout::MAX_CHAIN).contains(&file.chain.len())
+        {
+            return Err(unreadable());
+        }
+        let chain = file
+            .chain
+            .iter()
+            .map(|c| b64().decode(c).map_err(|_| unreadable()))
+            .collect::<Result<Vec<_>, _>>()?;
         let spki = match self.spki() {
             Ok(k) => k,
             Err(IdentityError::NoKey) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let certs = parse_chain(&der)?;
-        if certs[0].tbs_certificate.subject_pki.raw != spki.as_slice() {
+        let (_, leaf) = X509Certificate::from_der(&chain[0]).map_err(|_| unreadable())?;
+        if leaf.tbs_certificate.subject_pki.raw != spki.as_slice() {
             return Ok(None);
         }
-        Ok(Some(der))
+        Ok(Some(chain))
     }
 
     /// The stored certificate's dates, if one is stored.
     pub(crate) fn validity(&self) -> Result<Option<Validity>, IdentityError> {
-        let Some(der) = self.load_chain()? else {
+        let Some(chain) = self.load_chain()? else {
             return Ok(None);
         };
-        let certs = parse_chain(&der)?;
-        Ok(Some(Validity::of(&certs[0])))
+        let (_, leaf) = X509Certificate::from_der(&chain[0])
+            .map_err(|_| IdentityError::Invalid("the certificate file is unreadable"))?;
+        Ok(Some(Validity::of(&leaf)))
     }
 
     /// Whether renewal is due at the clock's time: two thirds of the certificate's life.
@@ -546,24 +572,60 @@ impl Identity {
             .map_err(|_| IdentityError::Invalid("the pin file is unreadable"))
     }
 
-    /// Validates and stores the binding.
-    pub(crate) fn save_binding(&self, b: &Binding) -> Result<(), IdentityError> {
-        b.validate()?;
+    /// Stores a copy of the cluster's cloud state, handed in by the caller (the primary's commit, or
+    /// what the primary sent); this module never makes one. "A member keeps the highest (epoch,
+    /// `seq`) it has received from its current primary" (ADR-1120 point 5): a copy whose epoch is
+    /// older, or whose `seq` within the same epoch is not higher, never replaces the stored one
+    /// ([`BindingStore::Stale`]).
+    pub(crate) fn save_binding(&self, new: &BindingFile) -> Result<BindingStore, IdentityError> {
+        new.validate().map_err(IdentityError::Invalid)?;
+        let _g = binding_lock();
+        if let Some(cur) = self.load_binding()?
+            && !new.is_newer_than(&cur)
+        {
+            return Ok(BindingStore::Stale);
+        }
         self.make_dir()?;
-        let json = serde_json::to_vec_pretty(b)
+        let json = serde_json::to_vec_pretty(new)
             .map_err(|_| IdentityError::Invalid("the binding does not serialize"))?;
         write_atomic(&self.path(layout::BINDING), &json)?;
+        Ok(BindingStore::Stored)
+    }
+
+    /// The stored copy of the cloud state, if any. A file that does not parse is an error and is
+    /// left in place for the admin.
+    pub(crate) fn load_binding(&self) -> Result<Option<BindingFile>, IdentityError> {
+        match std::fs::read(self.path(layout::BINDING)) {
+            Ok(raw) => {
+                let b: BindingFile = serde_json::from_slice(&raw)
+                    .map_err(|_| IdentityError::Invalid("the binding file is unreadable"))?;
+                b.validate().map_err(IdentityError::Invalid)?;
+                Ok(Some(b))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Stores the node's own pending request state atomically.
+    pub(crate) fn save_requests(&self, r: &Requests) -> Result<(), IdentityError> {
+        r.validate().map_err(IdentityError::Invalid)?;
+        self.make_dir()?;
+        let json = serde_json::to_vec_pretty(r)
+            .map_err(|_| IdentityError::Invalid("the request state does not serialize"))?;
+        write_atomic(&self.path(layout::REQUESTS), &json)?;
         Ok(())
     }
 
-    /// The stored binding, if any.
-    pub(crate) fn load_binding(&self) -> Result<Option<Binding>, IdentityError> {
-        match std::fs::read(self.path(layout::BINDING)) {
+    /// The stored request state, if any. A file that does not parse is an error and is left in
+    /// place.
+    pub(crate) fn load_requests(&self) -> Result<Option<Requests>, IdentityError> {
+        match std::fs::read(self.path(layout::REQUESTS)) {
             Ok(raw) => {
-                let b: Binding = serde_json::from_slice(&raw)
-                    .map_err(|_| IdentityError::Invalid("the binding file is unreadable"))?;
-                b.validate()?;
-                Ok(Some(b))
+                let r: Requests = serde_json::from_slice(&raw)
+                    .map_err(|_| IdentityError::Invalid("the request state file is unreadable"))?;
+                r.validate().map_err(IdentityError::Invalid)?;
+                Ok(Some(r))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),

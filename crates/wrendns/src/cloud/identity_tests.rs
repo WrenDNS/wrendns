@@ -9,9 +9,11 @@ use rcgen::{CertificateParams, Issuer, KeyPair};
 use time::OffsetDateTime;
 use wrendns_tunnel::tls::{CaKey, PinSet};
 
+use super::binding::{BindingFile, BindingStore, CloudState, LinkBinding};
 use super::identity::{
-    Binding, Clock, Fingerprint, Identity, IdentityError, NodeKind, Renewal, layout,
+    CertRefusal, Clock, Fingerprint, Identity, IdentityError, NodeKind, Renewal, layout,
 };
+use super::requests::Requests;
 
 const FULL: NodeKind = NodeKind {
     witness: false,
@@ -67,8 +69,8 @@ impl Ca {
     }
 
     /// A client certificate for the key `subject` (DER PKCS#8), valid for `(from, to)` Unix
-    /// seconds, followed by the CA's own certificate.
-    fn chain_for(&self, pkcs8: &[u8], from: u64, to: u64) -> Vec<u8> {
+    /// seconds, followed by the CA's own certificate: the chain, the leaf first.
+    fn chain_for(&self, pkcs8: &[u8], from: u64, to: u64) -> Vec<Vec<u8>> {
         let subject = KeyPair::try_from(pkcs8).unwrap();
         let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
         let at = |t: u64| OffsetDateTime::from_unix_timestamp(i64::try_from(t).unwrap()).unwrap();
@@ -79,9 +81,7 @@ impl Ca {
             KeyPair::try_from(self.key.serialize_der().as_slice()).unwrap(),
         );
         let leaf = p.signed_by(&subject, &issuer).unwrap();
-        let mut v = leaf.der().to_vec();
-        v.extend_from_slice(&self.cert_der());
-        v
+        vec![leaf.der().to_vec(), self.cert_der()]
     }
 }
 
@@ -98,17 +98,26 @@ fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
-fn binding() -> Binding {
-    Binding {
-        tenant_id: "0123456789abcdef0123456789abcdef".into(),
-        cluster_id: "00112233445566ff".into(),
-        slug: "home-net".into(),
-        suffix: "wrendns.example.test".into(),
-        tunnel_host: "tunnel.example.test".into(),
-        issuer_url: "https://issuer.example.test".into(),
+fn state() -> CloudState {
+    CloudState {
+        binding: LinkBinding {
+            tenant_id: "0123456789abcdef0123456789abcdef".into(),
+            slug: "home-net".into(),
+            suffix: "wrendns.example.test".into(),
+            tunnel_host: "tunnel.wrendns.example.test".into(),
+            issuer_url: "https://issuer.example.test".into(),
+        },
         portal_base: None,
         linked_unix: NOW,
+        linked_by: "00112233445566ff".into(),
+        needs_new_key: vec![],
+        removals: vec![],
+        unlink: None,
     }
+}
+
+fn binding() -> BindingFile {
+    BindingFile::new(1, 1, state())
 }
 
 #[test]
@@ -148,12 +157,36 @@ fn cld_902_generate_stores_0600_and_never_overwrites() {
     assert_eq!(fp.to_hex().len(), 64);
     assert!(matches!(i.generate_key(), Err(IdentityError::KeyExists)));
     assert_eq!(i.fingerprint().unwrap(), fp, "the key is untouched");
-    i.save_binding(&binding()).unwrap();
-    i.save_pins(&Ca::new().pins()).unwrap();
+    assert_eq!(i.save_binding(&binding()).unwrap(), BindingStore::Stored);
+    let ca = Ca::new();
+    i.save_pins(&ca.pins()).unwrap();
+    i.save_requests(&Requests::default()).unwrap();
+    i.store_certificate(
+        &ca.chain_for(&key_der(&i), NOW - DAY, NOW + 29 * DAY),
+        &ca.pins(),
+        &At(NOW),
+    )
+    .unwrap();
+    // ADR-1120 point 3: the five files, by these names.
+    let mut names: Vec<String> = std::fs::read_dir(i.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "binding.json",
+            "cloud-cert.json",
+            "cloud-key.der",
+            "requests.json",
+            "tunnel-ca.json"
+        ]
+    );
     #[cfg(unix)]
     {
         assert_eq!(mode(i.dir()), 0o700);
-        for f in [layout::KEY, layout::BINDING, layout::PINS] {
+        for f in layout::ALL {
             assert_eq!(mode(&i.dir().join(f)), 0o600, "{f}");
         }
     }
@@ -198,7 +231,7 @@ fn cld_902_a_failed_write_leaves_the_old_file_whole_and_no_temporary() {
     let tmp = tempfile::tempdir().unwrap();
     // The final step (the rename) fails when the target is a non-empty directory; the temporary
     // file has been written by then.
-    let target = tmp.path().join("node.key.der");
+    let target = tmp.path().join("cloud-key.der");
     std::fs::create_dir(&target).unwrap();
     std::fs::write(target.join("keep"), b"x").unwrap();
     assert!(super::identity::write_atomic(&target, b"new key bytes").is_err());
@@ -210,7 +243,7 @@ fn cld_902_a_failed_write_leaves_the_old_file_whole_and_no_temporary() {
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(left, ["node.key.der"], "no temporary file is left");
+    assert_eq!(left, ["cloud-key.der"], "no temporary file is left");
     // A good write over a good file replaces it whole.
     let f = tmp.path().join("f");
     std::fs::write(&f, b"old").unwrap();
@@ -257,9 +290,9 @@ fn cld_902_a_chain_for_another_key_counts_as_no_certificate() {
     )
     .unwrap();
     // Plant the old chain next to a new key, as an interrupted replacement would leave it.
-    let old_chain = i.load_chain().unwrap().unwrap();
+    let old_file = std::fs::read(i.dir().join(layout::CERT)).unwrap();
     i.replace_key().unwrap();
-    std::fs::write(i.dir().join(layout::CHAIN), &old_chain).unwrap();
+    std::fs::write(i.dir().join(layout::CERT), &old_file).unwrap();
     assert!(i.load_chain().unwrap().is_none());
     assert!(i.validity().unwrap().is_none());
     assert_eq!(i.renewal(&At(NOW)).unwrap(), Renewal::NoCertificate);
@@ -282,9 +315,7 @@ fn cld_902_a_p256_tunnel_ca_signs_an_ed25519_node_certificate() {
         i.check_certificate(&rogue.chain_for(&me, from, to), &pins, &At(NOW))
             .is_err()
     );
-    let mut mismatched = rogue.chain_for(&me, from, to);
-    mismatched.truncate(mismatched.len() - rogue.cert_der().len());
-    mismatched.extend_from_slice(&ca.cert_der());
+    let mismatched = vec![rogue.chain_for(&me, from, to).remove(0), ca.cert_der()];
     assert!(i.check_certificate(&mismatched, &pins, &At(NOW)).is_err());
 }
 
@@ -364,58 +395,216 @@ fn cld_902_a_good_certificate_is_stored_and_a_bad_one_is_not() {
     assert_eq!((v.not_before, v.not_after), (from, to));
     assert_eq!(i.load_chain().unwrap().unwrap(), good);
     #[cfg(unix)]
-    assert_eq!(mode(&i.dir().join(layout::CHAIN)), 0o600);
+    assert_eq!(mode(&i.dir().join(layout::CERT)), 0o600);
     let stored = i.load_chain().unwrap();
 
-    let refused = |chain: &[u8], pins: &PinSet, clock: &dyn Clock, why: &str| {
+    // Each refusal names the code string of spec/14 §4.4 and §11 and leaves the stored one alone.
+    let refused = |chain: &[Vec<u8>], pins: &PinSet, clock: &dyn Clock, want: CertRefusal| {
         let e = i.store_certificate(chain, pins, clock).unwrap_err();
-        assert!(matches!(e, IdentityError::Certificate(_)), "{why}: {e}");
-        assert_eq!(
-            i.load_chain().unwrap(),
-            stored,
-            "{why}: the stored one is unchanged"
-        );
+        let IdentityError::Certificate(got) = e else {
+            panic!("{want:?}: {e}")
+        };
+        assert_eq!(got, want, "{got}");
+        assert_eq!(i.load_chain().unwrap(), stored, "{want:?}: stored one kept");
     };
-    // Another node's key.
+    let malformed = |chain: &[Vec<u8>]| {
+        let e = i.store_certificate(chain, &pins, &clock).unwrap_err();
+        assert!(
+            matches!(e, IdentityError::Certificate(CertRefusal::Malformed(_))),
+            "{e}"
+        );
+        assert_eq!(i.load_chain().unwrap(), stored);
+    };
+    // Rule 1, the key: another node's key.
     let other = KeyPair::generate_for(&rcgen::PKCS_ED25519)
         .unwrap()
         .serialize_der();
-    refused(&ca.chain_for(&other, from, to), &pins, &clock, "wrong key");
-    // Expired, not yet valid, and an empty life.
+    refused(
+        &ca.chain_for(&other, from, to),
+        &pins,
+        &clock,
+        CertRefusal::WrongKey,
+    );
+    // Rule 2, the dates: expired, not yet valid by more than 300 s, an empty life.
     refused(
         &ca.chain_for(&me, NOW - 40 * DAY, NOW - DAY),
         &pins,
         &clock,
-        "expired",
+        CertRefusal::Dates,
     );
     refused(
         &ca.chain_for(&me, NOW + DAY, NOW + 30 * DAY),
         &pins,
         &clock,
-        "not yet valid",
+        CertRefusal::Dates,
     );
-    refused(&ca.chain_for(&me, NOW, NOW), &pins, &clock, "no life");
-    // Under a CA that is not pinned.
+    refused(
+        &ca.chain_for(&me, NOW, NOW),
+        &pins,
+        &clock,
+        CertRefusal::Dates,
+    );
+    refused(&good, &pins, &At(to + 1), CertRefusal::Dates);
+    refused(&good, &pins, &At(to), CertRefusal::Dates);
+    // Rule 3, the signature under a pinned CA: an unpinned CA, and the leaf signed by one CA with
+    // another's certificate attached.
     let rogue = Ca::new();
     refused(
         &rogue.chain_for(&me, from, to),
         &pins,
         &clock,
-        "unpinned CA",
+        CertRefusal::Untrusted,
     );
-    // A leaf alone (no chain certificate), and the leaf signed by one CA with another's certificate
-    // attached.
-    let leaf_only = &good[..good.len() - ca.cert_der().len()];
-    refused(leaf_only, &pins, &clock, "no CA in the chain");
-    let mut mismatched = rogue.chain_for(&me, from, to);
-    mismatched.truncate(mismatched.len() - rogue.cert_der().len());
-    mismatched.extend_from_slice(&ca.cert_der());
-    refused(&mismatched, &pins, &clock, "signature under another key");
-    // Garbage.
-    refused(b"not a certificate", &pins, &clock, "garbage");
-    refused(b"", &pins, &clock, "empty");
-    // The same good chain, but the clock is past its end.
-    refused(&good, &pins, &At(to + 1), "clock past notAfter");
+    let mismatched = vec![rogue.chain_for(&me, from, to).remove(0), ca.cert_der()];
+    refused(&mismatched, &pins, &clock, CertRefusal::Untrusted);
+    // Rule 4, the shape: 2 to 4 entries, each a DER certificate of at most 16 KiB.
+    malformed(&good[..1]);
+    malformed(&[]);
+    let mut five = good.clone();
+    five.extend(good.iter().cloned().cycle().take(3));
+    malformed(&five);
+    malformed(&[good[0].clone(), b"not a certificate".to_vec()]);
+    malformed(&[b"not a certificate".to_vec(), good[1].clone()]);
+    let mut big = good[1].clone();
+    big.resize(layout::MAX_CERT_BYTES + 1, 0);
+    malformed(&[good[0].clone(), big]);
+    // A certificate with trailing bytes is not a DER certificate.
+    let mut trailing = good[1].clone();
+    trailing.push(0);
+    malformed(&[good[0].clone(), trailing]);
+    // Four entries are fine.
+    let four = vec![
+        good[0].clone(),
+        rogue.cert_der(),
+        rogue.cert_der(),
+        good[1].clone(),
+    ];
+    i.store_certificate(&four, &pins, &clock).unwrap();
+    assert_eq!(i.load_chain().unwrap().unwrap(), four);
+}
+
+#[test]
+fn cld_902_the_dates_rule_has_its_limits_exactly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let i = ident(tmp.path());
+    i.generate_key().unwrap();
+    let ca = Ca::new();
+    let me = key_der(&i);
+    let ok = |from: u64, to: u64, now: u64| {
+        i.check_certificate(&ca.chain_for(&me, from, to), &ca.pins(), &At(now))
+    };
+    // notBefore 300 s ahead is within the margin, 301 s is not.
+    assert!(ok(NOW + 300, NOW + 30 * DAY, NOW).is_ok());
+    assert!(matches!(
+        ok(NOW + 301, NOW + 30 * DAY, NOW),
+        Err(IdentityError::Certificate(CertRefusal::Dates))
+    ));
+    // notAfter must be after the clock: equal is refused, one second more is accepted.
+    assert!(ok(NOW - DAY, NOW + 1, NOW).is_ok());
+    assert!(matches!(
+        ok(NOW - DAY, NOW, NOW),
+        Err(IdentityError::Certificate(CertRefusal::Dates))
+    ));
+    // The codes the spec names.
+    let e = ok(NOW - DAY, NOW, NOW).unwrap_err();
+    let IdentityError::Certificate(r) = e else {
+        panic!()
+    };
+    assert_eq!((r.code(), r.reason()), ("cert_refused", Some("dates")));
+    assert_eq!(CertRefusal::WrongKey.reason(), Some("wrong_key"));
+    assert_eq!(CertRefusal::Untrusted.reason(), Some("untrusted"));
+    assert_eq!(CertRefusal::Malformed("x").code(), "link_malformed");
+}
+
+#[test]
+fn cld_902_the_chain_may_be_anchored_at_the_backup_pin_and_either_ca_key_type() {
+    let tmp = tempfile::tempdir().unwrap();
+    let i = ident(tmp.path());
+    i.generate_key().unwrap();
+    let me = key_der(&i);
+    let (from, to) = (NOW - DAY, NOW + 29 * DAY);
+    // The CA is the backup pin, current is another key: stored. Both key types.
+    for ca in [Ca::new(), Ca::p256()] {
+        let other = Ca::p256();
+        let mut pins = other.pins();
+        pins.backup = Some(ca.pins().current);
+        i.check_certificate(&ca.chain_for(&me, from, to), &pins, &At(NOW))
+            .unwrap();
+    }
+}
+
+#[test]
+fn cld_902_the_certificate_file_is_json_the_tunnel_crate_reads() {
+    // ADR-1120 point 3: `cloud-cert.json` is `{"format": 1, "chain": [base64 DER, ...]}` and the
+    // tunnel crate's reader loads what this module writes, with the key from `cloud-key.der`.
+    use base64::Engine as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let i = ident(tmp.path());
+    i.generate_key().unwrap();
+    let ca = Ca::new();
+    let chain = ca.chain_for(&key_der(&i), NOW - DAY, NOW + 29 * DAY);
+    i.store_certificate(&chain, &ca.pins(), &At(NOW)).unwrap();
+
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(i.dir().join(layout::CERT)).unwrap()).unwrap();
+    assert_eq!(raw["format"], 1);
+    let want: Vec<String> = chain
+        .iter()
+        .map(|c| base64::engine::general_purpose::STANDARD.encode(c))
+        .collect();
+    assert_eq!(raw["chain"], serde_json::json!(want));
+
+    let (read, key) =
+        wrendns_tunnel::tls::load_identity(&i.dir().join(layout::CERT), &i.dir().join(layout::KEY))
+            .unwrap();
+    assert_eq!(
+        read.iter().map(|c| c.as_ref().to_vec()).collect::<Vec<_>>(),
+        chain
+    );
+    assert_eq!(key.secret_der(), key_der(&i).as_slice());
+
+    // The pin file goes through the same two sides: written here, read by the tunnel crate.
+    i.save_pins(&ca.pins()).unwrap();
+    assert_eq!(
+        wrendns_tunnel::tls::PinSet::load(&i.dir().join(layout::PINS)).unwrap(),
+        ca.pins()
+    );
+    // A certificate file of another format is refused by the reader.
+    std::fs::write(
+        i.dir().join(layout::CERT),
+        br#"{"format":2,"chain":["AAAA"]}"#,
+    )
+    .unwrap();
+    assert!(
+        wrendns_tunnel::tls::load_identity(&i.dir().join(layout::CERT), &i.dir().join(layout::KEY))
+            .is_err()
+    );
+    // And a file that does not parse is an error here, left in place for the admin.
+    assert!(i.load_chain().is_err());
+    assert!(i.dir().join(layout::CERT).is_file());
+}
+
+#[test]
+fn cld_902_the_request_state_file_is_written_and_read_atomically() {
+    let tmp = tempfile::tempdir().unwrap();
+    let i = ident(tmp.path());
+    assert!(i.load_requests().unwrap().is_none());
+    let mut r = Requests::default();
+    r.used_tokens.push("ab".repeat(32));
+    i.save_requests(&r).unwrap();
+    assert_eq!(i.load_requests().unwrap().unwrap(), r);
+    #[cfg(unix)]
+    assert_eq!(mode(&i.dir().join(layout::REQUESTS)), 0o600);
+    // A file that does not parse is an error and stays in place.
+    std::fs::write(i.dir().join(layout::REQUESTS), b"{").unwrap();
+    assert!(i.load_requests().is_err());
+    assert!(i.dir().join(layout::REQUESTS).is_file());
+    // An unknown format number is refused.
+    let bad = Requests {
+        format: 9,
+        ..Requests::default()
+    };
+    assert!(i.save_requests(&bad).is_err());
 }
 
 #[test]
@@ -450,6 +639,7 @@ fn cld_902_a_new_key_drops_the_old_certificate_and_delete_removes_everything() {
     .unwrap();
     i.save_pins(&ca.pins()).unwrap();
     i.save_binding(&binding()).unwrap();
+    i.save_requests(&Requests::default()).unwrap();
     assert_eq!(i.load_binding().unwrap().unwrap(), binding());
     assert_eq!(i.load_pins().unwrap().unwrap(), ca.pins());
 
@@ -463,40 +653,9 @@ fn cld_902_a_new_key_drops_the_old_certificate_and_delete_removes_everything() {
     std::fs::write(i.dir().join("tunnel-ca.json.tmp"), b"x").unwrap();
     i.delete().unwrap();
     assert!(!i.dir().exists(), "the directory and every file are gone");
+    assert!(!tmp.path().join("cloud").exists());
     assert!(!i.has_key());
     i.delete().unwrap();
-}
-
-#[test]
-fn cld_902_binding_refuses_what_the_node_refuses_at_linking() {
-    let tmp = tempfile::tempdir().unwrap();
-    let i = ident(tmp.path());
-    let bad = |f: &dyn Fn(&mut Binding)| {
-        let mut b = binding();
-        f(&mut b);
-        assert!(
-            matches!(i.save_binding(&b), Err(IdentityError::Invalid(_))),
-            "{b:?}"
-        );
-    };
-    bad(&|b| b.tenant_id = "abc".into());
-    bad(&|b| b.tenant_id = "0".repeat(32));
-    bad(&|b| b.cluster_id = "00112233445566".into());
-    bad(&|b| b.cluster_id = "0".repeat(16));
-    bad(&|b| b.slug = "short".into());
-    bad(&|b| b.slug = "x".repeat(33));
-    bad(&|b| b.slug = "Has_Upper".into());
-    bad(&|b| b.issuer_url = "http://issuer.example.test".into());
-    bad(&|b| b.issuer_url = "https://".into());
-    bad(&|b| b.portal_base = Some("http://portal.example.test".into()));
-    bad(&|b| b.suffix = "bad_suffix".into());
-    bad(&|b| b.tunnel_host = String::new());
-    bad(&|b| b.tunnel_host = "-x.example.test".into());
-    assert!(!i.dir().exists(), "a refused binding writes nothing");
-    i.save_binding(&binding()).unwrap();
-    // A file edited by hand into something invalid is refused on load.
-    std::fs::write(i.dir().join(layout::BINDING), b"{\"tenant_id\":\"x\"}").unwrap();
-    assert!(i.load_binding().is_err());
 }
 
 // REQ: CLD-902 — `<data_dir>/cloud/` is not in a backup: the backup works from a list of what it
@@ -528,6 +687,7 @@ fn cld_902_the_cloud_directory_never_appears_in_a_backup() {
     .unwrap();
     i.save_pins(&ca.pins()).unwrap();
     i.save_binding(&binding()).unwrap();
+    i.save_requests(&Requests::default()).unwrap();
     let key = key_der(&i);
     let cfg = wrendns_config::Loader::new()
         .file(&conf)
@@ -538,17 +698,17 @@ fn cld_902_the_cloud_directory_never_appears_in_a_backup() {
     crate::backup::create(&[conf], &cfg, true, &out).unwrap();
     let m = crate::backup::show(&out).unwrap();
     let names: Vec<&str> = m.entries.iter().map(|e| e.path.as_str()).collect();
-    assert!(
-        names
-            .iter()
-            .all(|n| !n.contains("cloud") && !n.contains("node.key")),
-        "{names:?}"
-    );
+    assert!(names.iter().all(|n| !n.contains("cloud")), "{names:?}");
     // Not even as bytes: decompress the whole archive and look for the key and the fingerprint.
     let raw = std::fs::read(&out).unwrap();
     let plain = zstd::stream::decode_all(raw.as_slice()).unwrap();
     assert!(!contains(&plain, &key), "the key is in the backup");
-    assert!(!contains(&plain, b"tunnel-ca.json") && !contains(&plain, b"binding.json"));
+    for name in layout::ALL {
+        assert!(
+            !contains(&plain, name.as_bytes()),
+            "{name} is in the backup"
+        );
+    }
     // And a restore onto a new machine does not bring it back.
     let new = tmp.path().join("new");
     crate::backup::restore(&out, Some(&new.join("data")), Some(&new.join("etc")), false).unwrap();

@@ -33,6 +33,7 @@ h2 = "0.4.20"
 http = "1"
 http-body = "1"
 bytes = "1.12.1"
+base64 = "0.23.1"
 tokio = { version = "1.53.1", features = ["net", "time", "rt", "macros", "io-util", "sync", "fs"] }
 tracing = "0.1.44"
 x509-parser = "0.18.1"

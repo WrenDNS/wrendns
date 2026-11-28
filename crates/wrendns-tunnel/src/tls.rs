@@ -617,19 +617,47 @@ pub fn client_config(
     Ok(c)
 }
 
-/// Reads the node's cloud certificate chain and key from PEM files.
+/// The node's cloud certificate file, `<data_dir>/cloud/cloud-cert.json` (ADR-1120 point 3): the
+/// format number and the chain as base64 of DER, the leaf first. The wrendns binary writes it and
+/// this reader loads it, so the two meet in one test there.
+#[derive(serde::Deserialize)]
+struct CertFile {
+    format: u32,
+    chain: Vec<String>,
+}
+
+/// The one format number of the certificate file.
+pub const CERT_FILE_FORMAT: u32 = 1;
+
+/// Reads the node's cloud certificate chain from `cloud-cert.json` and its key from `cloud-key.der`
+/// (a PKCS#8 document), the files the node's identity module writes (spec/14 §4.4, ADR-1120
+/// point 3). REQ: CLD-902.
 pub fn load_identity(
-    cert_pem: &Path,
-    key_pem: &Path,
+    cert_json: &Path,
+    key_der: &Path,
 ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>), String> {
-    use rustls::pki_types::pem::PemObject as _;
-    let chain: Vec<_> = CertificateDer::pem_file_iter(cert_pem)
-        .map_err(|e| e.to_string())?
-        .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())?;
-    if chain.is_empty() {
-        return Err("no certificate in the file".into());
+    use base64::Engine as _;
+    let raw = std::fs::read(cert_json).map_err(|e| e.to_string())?;
+    let f: CertFile = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    if f.format != CERT_FILE_FORMAT {
+        return Err("unknown certificate file format".into());
     }
-    let key = PrivateKeyDer::from_pem_file(key_pem).map_err(|e| e.to_string())?;
-    Ok((chain, key))
+    if f.chain.is_empty() || f.chain.len() > 4 {
+        return Err("the chain has no certificate or too many".into());
+    }
+    let chain = f
+        .chain
+        .iter()
+        .map(|c| {
+            base64::engine::general_purpose::STANDARD
+                .decode(c)
+                .map(CertificateDer::from)
+                .map_err(|_| "a certificate is not base64".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let key = std::fs::read(key_der).map_err(|e| e.to_string())?;
+    Ok((
+        chain,
+        PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(key)),
+    ))
 }

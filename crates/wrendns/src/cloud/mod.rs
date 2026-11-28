@@ -1,12 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: CLD-902 (T36.5, ADR-1048 points 1 and 2) — the node's link to WrenDNS Cloud.
+//! REQ: CLD-902 (T36.5, ADR-1048 points 1 and 2, ADR-1120) — the node's link to WrenDNS Cloud.
 //!
-//! Only the identity files exist so far ([`identity`]); the linking flow, the status read and the
-//! tunnel are wired by the steps that follow, so nothing here is called from the rest of the
-//! binary yet.
+//! Only the identity files ([`identity`]), the type of the cluster's cloud state ([`binding`]), the
+//! node's request state ([`requests`]) and the pure parts of the link exchange ([`link`]) exist so
+//! far; the linking flow, the status read and the tunnel are wired by the steps that follow, so
+//! nothing here is called from the rest of the binary yet.
 
-// REQ: CLD-902 — B2 builds the identity store with no caller; B3 to B5 wire it.
+// REQ: CLD-902 — the identity store has no caller yet; the steps that follow wire it.
+#[allow(dead_code)]
+pub(crate) mod binding;
 #[allow(dead_code)]
 pub(crate) mod identity;
+#[allow(dead_code)]
+pub(crate) mod link;
+#[allow(dead_code)]
+pub(crate) mod requests;
+
+#[cfg(test)]
+mod binding_tests;
 #[cfg(test)]
 mod identity_tests;
+#[cfg(test)]
+mod link_tests;
+#[cfg(test)]
+mod link_vectors;

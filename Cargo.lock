@@ -3690,6 +3690,7 @@ dependencies = [
 name = "wrendns-tunnel"
 version = "1.1.0"
 dependencies = [
+ "base64",
  "bytes",
  "h2",
  "http",

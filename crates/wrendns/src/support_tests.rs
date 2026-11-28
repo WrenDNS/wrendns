@@ -378,8 +378,15 @@ fn cld_902_the_cloud_directory_is_not_in_a_support_package() {
     let cloud = tmp.path().join("cloud");
     std::fs::create_dir_all(&cloud).unwrap();
     for (n, c) in [
-        ("node.key.der", "PLANTED-KEY-BYTES-0a1b2c3d4e5f"),
-        ("node.chain.der", "PLANTED-CHAIN-BYTES-6a7b8c9d0e1f"),
+        ("cloud-key.der", "PLANTED-KEY-BYTES-0a1b2c3d4e5f"),
+        (
+            "cloud-cert.json",
+            "{\"chain\":[\"PLANTED-CHAIN-BYTES-6a7b8c9d0e1f\"]}",
+        ),
+        (
+            "requests.json",
+            "{\"used_tokens\":[\"PLANTED-TOKEN-5566\"]}",
+        ),
         ("tunnel-ca.json", "{\"current_spki\":\"PLANTED-PIN-1122\"}"),
         ("binding.json", "{\"slug\":\"PLANTED-SLUG-3344\"}"),
     ] {
@@ -392,9 +399,7 @@ fn cld_902_the_cloud_directory_is_not_in_a_support_package() {
         let out = build(&b, &req(level, 0, false), false).unwrap();
         let listed = paths(&out);
         assert!(
-            listed
-                .iter()
-                .all(|p| !p.contains("cloud") && !p.contains("node.key")),
+            listed.iter().all(|p| !p.contains("cloud")),
             "{level}: {listed:?}"
         );
         let all = everything(&out);
