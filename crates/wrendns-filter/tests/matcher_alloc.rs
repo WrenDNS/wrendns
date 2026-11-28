@@ -72,6 +72,7 @@ fn nfr_002_filter_decisions_do_not_allocate() {
         ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
         name: Some("laptop"),
         client_id: None,
+        relayed: false,
     };
     for lookup in [Lookup::Walk, Lookup::Indexed] {
         let m = Matcher::with_lookup(Some(Arc::clone(&snap)), lookup).unwrap();

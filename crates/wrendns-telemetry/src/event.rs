@@ -72,6 +72,12 @@ impl RuleKind {
     }
 }
 
+/// REQ: CLD-901 (T36.4, spec/14 §12.2) — the bit of [`QueryEvent::attempts`] that marks a query
+/// that came over a relayed stream: its `client_ip` is what the cloud relay reported, not a host
+/// that reached this node. A client query's row always carries 0 attempts (they are counted on
+/// the upstream event), so the top bit is free and the row keeps its width.
+pub const ATTEMPTS_RELAYED: u8 = 0x80;
+
 /// One client transaction (`spec/06` §1). The qname travels next to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueryEvent {
@@ -101,6 +107,19 @@ pub struct QueryEvent {
     pub t_upstream_us: u32,
     pub resp_size: u16,
     pub answers: u16,
+}
+
+impl QueryEvent {
+    /// REQ: CLD-901 — the query came over a relayed stream (`client_ip` is the relay's claim): no
+    /// reader of the log treats the address as a device of this node.
+    pub const fn relayed(&self) -> bool {
+        self.attempts & ATTEMPTS_RELAYED != 0
+    }
+
+    /// The upstream attempts made, without the relayed mark.
+    pub const fn attempts_made(&self) -> u8 {
+        self.attempts & !ATTEMPTS_RELAYED
+    }
 }
 
 /// One upstream exchange (`spec/06` §1), including prefetches and coalesced misses.

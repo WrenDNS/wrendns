@@ -55,6 +55,7 @@ fn decide_full(m: &Matcher, name: &str, qtype: u16, names: &[&str], mask: &ListM
         ip: CLIENT_IP,
         name: names.first().copied(),
         client_id: None,
+        relayed: false,
     };
     let mut scratch = Scratch::default();
     match m.decide(&wire(name), qtype, &client, mask, &mut scratch) {
@@ -230,6 +231,7 @@ fn flt_001_modifier_rules() {
         ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 99)),
         name: None,
         client_id: None,
+        relayed: false,
     };
     let mut scratch = Scratch::default();
     assert_eq!(
@@ -379,6 +381,7 @@ fn flt_013_matches_lists_every_rule_in_precedence_order() {
         ip: CLIENT_IP,
         name: None,
         client_id: None,
+        relayed: false,
     };
     let shown = |mask: &ListMask, qtype: u16| -> Vec<String> {
         m.matches(&wire("ads.example.com"), qtype, &client, mask)
@@ -555,6 +558,7 @@ fn obs_024_merged_decisions_equal_a_full_compile() {
                 ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, ips[ci])),
                 name: None,
                 client_id: None,
+                relayed: false,
             };
             let mut full_mask = ListMask::default();
             let mut serving_mask = ListMask::default();
@@ -617,6 +621,7 @@ fn flt_002_a_dotted_label_does_not_bypass_the_lists() {
         ip: CLIENT_IP,
         name: None,
         client_id: None,
+        relayed: false,
     };
     let ask = |labels: &[&str]| {
         let mut scratch = Scratch::default();
@@ -691,6 +696,7 @@ walled.example A 192.0.2.7
         ip: CLIENT_IP,
         name: None,
         client_id: None,
+        relayed: false,
     };
     let mask = ListMask::all(1);
     let answer = |name: &str| {
@@ -721,4 +727,39 @@ walled.example A 192.0.2.7
             line: 1
         }
     );
+}
+
+// REQ: CLD-901 (T36.4, spec/14 §12.2) — a `$client` rule naming an address or a network never
+// matches a query over a relayed stream, whatever address the relay reported; a name or a client ID
+// still can.
+#[test]
+fn cld_901_relayed_queries_match_no_client_address_rule() {
+    let m = matcher_with(
+        vec![input(
+            "m",
+            ListKind::Block,
+            "||ip.example.org^$client=192.168.1.20\n\
+             ||net.example.org^$client=192.168.1.0/24\n\
+             ||id.example.org^$client=abcdefghijklmnopqrstuvwxy2\n",
+        )],
+        1,
+    );
+    let all = ListMask::all(1);
+    let ask = |name: &str, relayed: bool| {
+        let client = ClientCtx {
+            ip: CLIENT_IP,
+            name: None,
+            client_id: Some("abcdefghijklmnopqrstuvwxy2"),
+            relayed,
+        };
+        let mut scratch = Scratch::default();
+        matches!(
+            m.decide(&wire(name), rtype::A, &client, &all, &mut scratch),
+            Decision::Block(_)
+        )
+    };
+    assert!(ask("ip.example.org", false) && ask("net.example.org", false));
+    assert!(!ask("ip.example.org", true), "an IP rule");
+    assert!(!ask("net.example.org", true), "a network rule");
+    assert!(ask("id.example.org", true), "a client ID still matches");
 }

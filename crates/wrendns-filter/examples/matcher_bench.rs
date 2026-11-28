@@ -126,6 +126,7 @@ fn main() {
         ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
         name: None,
         client_id: None,
+        relayed: false,
     };
     let mut scratch = Scratch::default();
     for q in &queries {

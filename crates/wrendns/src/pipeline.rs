@@ -18,7 +18,7 @@ use wrendns_cache::{Cache, CacheKey, Client, Flight, Lookup, Singleflight};
 use wrendns_config::BlockMode;
 use wrendns_config::{Cidr, RateLimitAction, SpecialConfig};
 use wrendns_filter::matcher::{ClientCtx, Decision, ListMask, Matcher, Scratch};
-use wrendns_net::{QueryHandler, RequestMeta, Response, Transport};
+use wrendns_net::{QueryHandler, RelayedMeta, RequestMeta, Response, Transport};
 use wrendns_policy::{
     ClientTable, Group, Identity, LocalData, Neighbors, Pause, RateLimiter, RewriteTarget, Special,
 };
@@ -248,10 +248,23 @@ pub(crate) struct FilterState {
 /// Who sent a query, as far as identification needs (carried into deferred answers).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Who {
+    /// The sender's address; for a relayed stream only what the relay reported (see `relayed`).
     pub(crate) peer: IpAddr,
+    /// REQ: CLD-901 (T36.4) — the query came over a relayed stream: `peer` describes and limits
+    /// but never identifies, so it is left out of every match (`addr`).
+    pub(crate) relayed: bool,
     pub(crate) mac: Option<[u8; 6]>,
     /// From the DoT SNI or the DoH path.
     pub(crate) client_id: Option<wrendns_net::ClientId>,
+}
+
+impl Who {
+    /// The address to match rules and tables against: `None` for a relayed stream, whose address
+    /// is the cloud's claim (REQ: CLD-901, spec/14 §12.2).
+    #[inline]
+    pub(crate) fn addr(&self) -> Option<&IpAddr> {
+        (!self.relayed).then_some(&self.peer)
+    }
 }
 
 /// Drops a swapped-out value on a background thread after a grace period (T2.7). Readers
@@ -462,7 +475,8 @@ impl FilterState {
         &self,
         q: &Query<'_>,
         identify: impl FnOnce(&ClientTable) -> Identity,
-        ip: IpAddr,
+        // `None`: a relayed stream (REQ: CLD-901), whose address no `$client` rule may match.
+        ip: Option<&IpAddr>,
         client_id: Option<&str>,
         pause: &Pause,
         workloads: &wrendns_policy::Workloads,
@@ -476,9 +490,18 @@ impl FilterState {
         }
         let wl = workload_table(ident, workloads);
         let client = ClientCtx {
-            ip,
-            name: client_name(&self.clients, ident, wl.as_deref().map(Arc::as_ref), ip),
+            ip: ip
+                .copied()
+                .unwrap_or(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)),
+            name: client_name(
+                &self.clients,
+                ident,
+                wl.as_deref().map(Arc::as_ref),
+                ip.copied()
+                    .unwrap_or(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)),
+            ),
             client_id,
+            relayed: ip.is_none(),
         };
         self.matcher
             .rewrites(q.qname.as_wire(), q.qtype, &client, self.mask(ident))
@@ -977,8 +1000,55 @@ impl Pipeline {
     }
 
     /// The synchronous stage: parse, then answer from cache or defer.
-    #[allow(clippy::too_many_lines)] // the query path in order, one step after another
+    ///
+    /// REQ: CLD-901, NFR-001 — the stage below (`stage`) is compiled twice, with `RELAYED` a
+    /// constant, so the UDP and socket path carries none of the relayed branches (identification,
+    /// the drill, the key gate, the local answer). Production picks the instantiation at the entry
+    /// (`Handler::handle` or `handle_relayed`); this test-only function picks it by the flag, as
+    /// the tests' requests carry it.
+    #[cfg(test)]
     fn handle_sync(
+        self: &Arc<Self>,
+        req: &[u8],
+        meta: &RequestMeta,
+        relayed: bool,
+        out: &mut [u8],
+        start: Instant,
+        oc: &mut Outcome,
+    ) -> Response {
+        if relayed {
+            self.handle_sync_as::<true>(req, meta, out, start, oc)
+        } else {
+            self.handle_sync_as::<false>(req, meta, out, start, oc)
+        }
+    }
+
+    /// [`Self::handle_sync`] where the caller knows which: the UDP and socket path (the
+    /// [`QueryHandler::handle`] below) is `false`, a relayed stream (`handle_relayed`) `true`, so
+    /// neither carries a test for the other. A relayed query is in the key context whatever the
+    /// entry set: `gated` is set here.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // measured: the UDP path's instruction count (spec/10, T36.4)
+    fn handle_sync_as<const RELAYED: bool>(
+        self: &Arc<Self>,
+        req: &[u8],
+        meta: &RequestMeta,
+        out: &mut [u8],
+        start: Instant,
+        oc: &mut Outcome,
+    ) -> Response {
+        if RELAYED {
+            let meta = RequestMeta {
+                gated: true,
+                ..*meta
+            };
+            return self.stage::<true>(req, &meta, out, start, oc);
+        }
+        self.stage::<false>(req, meta, out, start, oc)
+    }
+
+    #[allow(clippy::too_many_lines)] // the query path in order, one step after another
+    fn stage<const RELAYED: bool>(
         self: &Arc<Self>,
         req: &[u8],
         meta: &RequestMeta,
@@ -1009,16 +1079,11 @@ impl Pipeline {
         // logged under the first configured group).
         let who = Who {
             peer: meta.peer.ip(),
+            relayed: RELAYED,
             mac: q.edns.as_ref().and_then(wrendns_proto::Edns::client_mac),
             client_id: meta.client_id,
         };
-        let ident = st.policy.clients.identify(
-            who.peer,
-            who.client_id.as_ref().map(wrendns_net::ClientId::as_str),
-            who.mac,
-            &self.neighbors,
-            &self.workloads,
-        );
+        let ident = self.identify_as::<RELAYED>(&st.policy.clients, who);
         oc.client_ref = ident.client.map_or(0, |c| u32::from(c) + 1);
         oc.group = st
             .policy
@@ -1029,8 +1094,11 @@ impl Pipeline {
             .unwrap_or(0);
         // REQ: CLU-014 (ADR-151) — a failover drill's target gets no answer (after
         // identification, so groups and names work; before rate limiting). One relaxed load
-        // when no drill runs.
-        if let Some(t) = self.drill.active() {
+        // when no drill runs. A relayed stream is never a target: a drill names an address, a
+        // device or a group of this node's clients (REQ: CLD-901).
+        if let Some(t) = self.drill.active()
+            && !RELAYED
+        {
             let workloads = workload_table(ident, &self.workloads);
             let workload = workloads
                 .as_ref()
@@ -1065,7 +1133,8 @@ impl Pipeline {
         // REQ: DNS-901 (ADR-1090 point 3) — a key sent in clear (DoT, DoQ) is treated as leaked:
         // public answers only, so no local, device, zone or inventory record is answered.
         if !public_only(meta)
-            && let Some(len) = self.local_answer(&q, &st.policy, ident, who.peer, out)
+            && let Some(len) =
+                self.local_answer(&q, &st.policy, ident, (!RELAYED).then_some(&who.peer), out)
         {
             oc.status = Status::Local;
             return Response::Ready(self.finish(&q, out, len, meta.transport));
@@ -1145,12 +1214,17 @@ impl Pipeline {
 
     /// REQ: DNS-010 — local data is authoritative and answered before cache/upstreams; then
     /// (DNS-018, T7.22) the authoritative zones the client's groups see, before any filtering.
+    // REQ: NFR-001 — called from the one query stage, which is compiled twice (`RELAYED`): left
+    // to the compiler, a second caller keeps it out of line on the UDP path, which cost it a call,
+    // the arguments' spills and a copy of the question per query. Forced in, as it was before.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // measured: the UDP path's instruction count (spec/10, T36.4)
     fn local_answer(
         &self,
         q: &Query<'_>,
         policy: &Policy,
         ident: Identity,
-        peer: IpAddr,
+        peer: Option<&IpAddr>,
         out: &mut [u8],
     ) -> Option<usize> {
         if let Some(len) =
@@ -1173,7 +1247,7 @@ impl Pipeline {
         if policy.zones.is_empty() {
             return devices.answer(
                 q,
-                Some(peer),
+                peer.copied(),
                 out,
                 response_edns(q, self.settings.edns_payload, None),
             );
@@ -1194,7 +1268,7 @@ impl Pipeline {
         q: &Query<'_>,
         groups: &[Box<str>],
         out: &mut [u8],
-        devices: Option<(&crate::device_dns::DeviceNames, IpAddr)>,
+        devices: Option<(&crate::device_dns::DeviceNames, Option<&IpAddr>)>,
     ) -> Option<usize> {
         let st = self.state.load();
         let Some(z) = st.policy.zones.iter().find(|z| {
@@ -1205,7 +1279,7 @@ impl Pipeline {
             let (d, peer) = devices?;
             return d.answer(
                 q,
-                Some(peer),
+                peer.copied(),
                 out,
                 response_edns(q, self.settings.edns_payload, None),
             );
@@ -1231,7 +1305,7 @@ impl Pipeline {
         if let Some(len) = devices.and_then(|(d, peer)| {
             d.answer(
                 q,
-                Some(peer),
+                peer.copied(),
                 out,
                 response_edns(q, self.settings.edns_payload, None),
             )
@@ -1256,13 +1330,7 @@ impl Pipeline {
     /// REQ: DNS-016 (T7.21) — the client's group NAT64 prefix and (T9.10) exclusions, when
     /// it has DNS64.
     fn dns64_for(&self, policy: &Policy, who: Who) -> Option<(std::net::Ipv6Addr, Vec<Cidr>)> {
-        let ident = policy.clients.identify(
-            who.peer,
-            who.client_id.as_ref().map(wrendns_net::ClientId::as_str),
-            who.mac,
-            &self.neighbors,
-            &self.workloads,
-        );
+        let ident = self.identify_who(&policy.clients, who);
         let g = policy.clients.primary_group(ident);
         g.dns64.map(|p| (p, g.dns64_exclude.clone()))
     }
@@ -1443,6 +1511,7 @@ impl Pipeline {
         q: &Query<'_>,
         d: Dns64,
         meta: &RequestMeta,
+        relayed: bool,
         out: &mut [u8],
         len: usize,
         start: Instant,
@@ -1487,6 +1556,7 @@ impl Pipeline {
             );
             this.emit(
                 peer,
+                relayed,
                 transport,
                 &req,
                 Some(&bytes),
@@ -1498,8 +1568,41 @@ impl Pipeline {
         }))
     }
 
+    /// REQ: FLT-006, CLD-901 — who sent a query (`spec/03` §3 step 2). A relayed stream is
+    /// identified by its client ID alone: never by its address, a MAC or a network.
+    #[inline]
+    fn identify_who(&self, clients: &ClientTable, who: Who) -> Identity {
+        if who.relayed {
+            self.identify_as::<true>(clients, who)
+        } else {
+            self.identify_as::<false>(clients, who)
+        }
+    }
+
+    /// [`Self::identify_who`] where the caller knows which (the stage of the query path, compiled
+    /// for both, so the socket path has no test for it).
+    #[inline]
+    fn identify_as<const RELAYED: bool>(&self, clients: &ClientTable, who: Who) -> Identity {
+        let client_id = who.client_id.as_ref().map(wrendns_net::ClientId::as_str);
+        if RELAYED {
+            return clients.identify_relayed(client_id);
+        }
+        clients.identify(
+            who.peer,
+            client_id,
+            who.mac,
+            &self.neighbors,
+            &self.workloads,
+        )
+    }
+
     /// REQ: FLT-014 (T9.20) — the `$dnsrewrite` answer for this client, if a list it uses has
     /// one for the name. One bool check when no list has rewrites.
+    // REQ: NFR-001 — called from the one query stage, which is compiled twice (`RELAYED`): left
+    // to the compiler, a second caller keeps it out of line on the UDP path, which cost it a call,
+    // the arguments' spills and a copy of the question per query. Forced in, as it was before.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // measured: the UDP path's instruction count (spec/10, T36.4)
     fn list_rewrite(
         &self,
         q: &Query<'_>,
@@ -1510,16 +1613,8 @@ impl Pipeline {
         let client_id = who.client_id.as_ref().map(wrendns_net::ClientId::as_str);
         f.list_rewrite(
             q,
-            |clients| {
-                clients.identify(
-                    who.peer,
-                    client_id,
-                    who.mac,
-                    &self.neighbors,
-                    &self.workloads,
-                )
-            },
-            who.peer,
+            |clients| self.identify_who(clients, who),
+            who.addr(),
             client_id,
             &self.pause,
             &self.workloads,
@@ -1726,6 +1821,11 @@ impl Pipeline {
 
     /// `spec/03` §3 steps 2–4: access, rate limit, loop tag, ANY, special names. Returns the
     /// special-name class to continue with, or the response to send right away.
+    // REQ: NFR-001 — called from the one query stage, which is compiled twice (`RELAYED`): left
+    // to the compiler, a second caller keeps it out of line on the UDP path, which cost it a call,
+    // the arguments' spills and a copy of the question per query. Forced in, as it was before.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // measured: the UDP path's instruction count (spec/10, T36.4)
     fn pre_checks(
         &self,
         q: &Query<'_>,
@@ -1866,7 +1966,7 @@ impl Pipeline {
     }
 
     /// Routing, private-PTR handling, cache lookup, and deferral to upstreams.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn resolve_or_defer(
         self: &Arc<Self>,
         req: &[u8],
@@ -1912,7 +2012,7 @@ impl Pipeline {
         };
         let mut key = self.key(&q, sel.view);
         // REQ: DNS-015 (T9.9) — a group passing clients' subnets on caches per subnet.
-        if sel.group.ecs_client() {
+        if sel.group.ecs_client() && !who.relayed {
             key = key.with_ecs(wrendns_upstream::client_subnet(who.peer));
         }
         let client = Client::from_query(&q, response_edns(&q, self.settings.edns_payload, None));
@@ -1954,7 +2054,17 @@ impl Pipeline {
                     && oc.status == Status::Cached
                     && needs_dns64(&out[..len], &d.exclude)
                 {
-                    return self.dns64_after_cache(req, &q, d, meta, out, len, start, *oc);
+                    return self.dns64_after_cache(
+                        req,
+                        &q,
+                        d,
+                        meta,
+                        who.relayed,
+                        out,
+                        len,
+                        start,
+                        *oc,
+                    );
                 }
                 Response::Ready(self.finish(&q, out, len, meta.transport))
             }
@@ -2026,13 +2136,7 @@ impl Pipeline {
         name: &[u8],
         qtype: u16,
     ) -> Option<(Identity, Decision)> {
-        let ident = f.clients.identify(
-            who.peer,
-            who.client_id.as_ref().map(wrendns_net::ClientId::as_str),
-            who.mac,
-            &self.neighbors,
-            &self.workloads,
-        );
+        let ident = self.identify_who(&f.clients, who);
         let group = f.clients.primary_group(ident);
         if self.pause.is_paused(&group.name, unix_now) {
             return None;
@@ -2042,6 +2146,7 @@ impl Pipeline {
             ip: who.peer,
             name: client_name(&f.clients, ident, wl.as_deref().map(Arc::as_ref), who.peer),
             client_id: who.client_id.as_ref().map(wrendns_net::ClientId::as_str),
+            relayed: who.relayed,
         };
         let decision = FILTER_SCRATCH.with(|s| {
             f.matcher
@@ -2101,6 +2206,11 @@ impl Pipeline {
 
     /// REQ: FLT-010 (T7.10) — the block answer when a block-everything schedule is on for the
     /// client's group (and blocking isn't paused). One load and an index when nothing is on.
+    // REQ: NFR-001 — called from the one query stage, which is compiled twice (`RELAYED`): left
+    // to the compiler, a second caller keeps it out of line on the UDP path, which cost it a call,
+    // the arguments' spills and a copy of the question per query. Forced in, as it was before.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // measured: the UDP path's instruction count (spec/10, T36.4)
     fn schedule_block(
         &self,
         q: &Query<'_>,
@@ -2180,13 +2290,7 @@ impl Pipeline {
         // REQ: FLT-015 (T7.20) — the client's answer filter, if its group has one.
         let answer_filter = answers_on
             .then(|| {
-                let ident = st.policy.clients.identify(
-                    who.peer,
-                    who.client_id.as_ref().map(wrendns_net::ClientId::as_str),
-                    who.mac,
-                    &self.neighbors,
-                    &self.workloads,
-                );
+                let ident = self.identify_who(&st.policy.clients, who);
                 st.policy.clients.primary_group(ident)
             })
             .filter(|g| g.answers.is_some());
@@ -2223,13 +2327,7 @@ impl Pipeline {
             }
             // REQ: FLT-005 (ADR-067) — quick rules decide CNAME targets too, before the lists.
             if !st.policy.quick.is_empty() {
-                let ident = st.policy.clients.identify(
-                    who.peer,
-                    who.client_id.as_ref().map(wrendns_net::ClientId::as_str),
-                    who.mac,
-                    &self.neighbors,
-                    &self.workloads,
-                );
+                let ident = self.identify_who(&st.policy.clients, who);
                 if let Some(m) = self.quick_decision(&st.policy, target.as_wire(), ident, who) {
                     if m.allow {
                         continue;
@@ -2274,9 +2372,13 @@ impl Pipeline {
             return None;
         }
         let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
-        let m = policy
-            .quick
-            .decide(name, ident, who.peer, policy.clients.group_ids(ident), now)?;
+        let m = policy.quick.decide_at(
+            name,
+            ident,
+            who.addr(),
+            policy.clients.group_ids(ident),
+            now,
+        )?;
         if !m.allow
             && self
                 .pause
@@ -2394,7 +2496,16 @@ impl Pipeline {
             this.metrics
                 .record(proto(transport), status, rcode, oc.qtype, start.elapsed());
             let resp = answer.as_ref().map(|(bytes, _, _)| bytes.as_slice());
-            this.emit(peer, transport, &req, resp, &oc, start, t_upstream);
+            this.emit(
+                peer,
+                who.relayed,
+                transport,
+                &req,
+                resp,
+                &oc,
+                start,
+                t_upstream,
+            );
             answer.map(|(bytes, _, _)| bytes)
         }))
     }
@@ -2802,6 +2913,28 @@ impl Pipeline {
     fn emit(
         &self,
         peer: std::net::IpAddr,
+        relayed: bool,
+        transport: Transport,
+        req: &[u8],
+        resp: Option<&[u8]>,
+        oc: &Outcome,
+        start: Instant,
+        t_upstream: Duration,
+    ) {
+        // REQ: NFR-001 — for the callers that learn it at run time (deferred answers).
+        if relayed {
+            self.emit_as::<true>(peer, transport, req, resp, oc, start, t_upstream);
+        } else {
+            self.emit_as::<false>(peer, transport, req, resp, oc, start, t_upstream);
+        }
+    }
+
+    /// [`Self::emit`] with the relayed mark a constant of the instantiation: the UDP path's copy
+    /// carries no relayed code or data (REQ: CLD-901, NFR-001).
+    #[allow(clippy::too_many_arguments)]
+    fn emit_as<const RELAYED: bool>(
+        &self,
+        peer: std::net::IpAddr,
         transport: Transport,
         req: &[u8],
         resp: Option<&[u8]>,
@@ -2828,7 +2961,13 @@ impl Pipeline {
             flags: u16::from_be_bytes([hdr(2), hdr(3)]),
             rule: oc.rule,
             upstream: oc.upstream,
-            attempts: 0,
+            // REQ: CLD-901 (spec/14 §12.2) — the row says the address is the relay's claim.
+            // (arithmetic, not a branch: this runs for every UDP query too)
+            attempts: if RELAYED {
+                wrendns_telemetry::event::ATTEMPTS_RELAYED
+            } else {
+                0
+            },
             t_total_us: micros(start.elapsed()),
             t_upstream_us: micros(t_upstream),
             resp_size: resp.map_or(0, |r| u16::try_from(r.len()).unwrap_or(u16::MAX)),
@@ -2967,15 +3106,17 @@ fn rewrite_is_private(rw: &wrendns_filter::rewrite::ListRewrite) -> bool {
     }
 }
 
-impl QueryHandler for Handler {
-    /// REQ: DNS-901 (T36.2) — DoH and DoH3 ask before reading the body.
-    fn admit(&self, meta: &RequestMeta) -> bool {
-        !meta.gated
-            || self.0.keys.check(meta, &self.0.state.load().policy.clients)
-                == crate::key_gate::Verdict::Known
-    }
-
-    fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
+impl Handler {
+    /// [`QueryHandler::handle`] and `handle_relayed`: one body, compiled for each, so a UDP query
+    /// runs the code it ran before relayed streams existed (REQ: CLD-901, NFR-001).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // measured: the UDP path's instruction count (spec/10, T36.4)
+    fn handle_as<const RELAYED: bool>(
+        &self,
+        req: &[u8],
+        meta: &RequestMeta,
+        out: &mut [u8],
+    ) -> Response {
         let start = Instant::now();
         let mut oc = Outcome {
             status: Status::Dropped,
@@ -2985,7 +3126,9 @@ impl QueryHandler for Handler {
             rule: None,
             upstream: 0,
         };
-        let resp = self.0.handle_sync(req, meta, out, start, &mut oc);
+        let resp = self
+            .0
+            .handle_sync_as::<RELAYED>(req, meta, out, start, &mut oc);
         // REQ: OBS-002 — counters on the hot path: lock-free, allocation-free. Deferred answers
         // are recorded when their future completes.
         match &resp {
@@ -2999,7 +3142,7 @@ impl QueryHandler for Handler {
                     start.elapsed(),
                 );
                 let resp = Some(&out[..*len]);
-                self.0.emit(
+                self.0.emit_as::<RELAYED>(
                     meta.peer.ip(),
                     meta.transport,
                     req,
@@ -3017,7 +3160,7 @@ impl QueryHandler for Handler {
                     oc.qtype,
                     start.elapsed(),
                 );
-                self.0.emit(
+                self.0.emit_as::<RELAYED>(
                     meta.peer.ip(),
                     meta.transport,
                     req,
@@ -3030,6 +3173,25 @@ impl QueryHandler for Handler {
             Response::Deferred(_) => {}
         }
         resp
+    }
+}
+
+impl QueryHandler for Handler {
+    /// REQ: DNS-901 (T36.2) — DoH and DoH3 ask before reading the body.
+    fn admit(&self, meta: &RequestMeta) -> bool {
+        !meta.gated
+            || self.0.keys.check(meta, &self.0.state.load().policy.clients)
+                == crate::key_gate::Verdict::Known
+    }
+
+    fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
+        // REQ: NFR-001 — the UDP and socket path, the stage compiled without the relayed
+        // branches. Only the relayed entries set `relayed`, and they call `handle_relayed`.
+        self.handle_as::<false>(req, meta, out)
+    }
+
+    fn handle_relayed(&self, req: &[u8], meta: &RelayedMeta, out: &mut [u8]) -> Response {
+        self.handle_as::<true>(req, meta.meta(), out)
     }
 
     /// REQ: DNS-007, DNS-008 — the batch's answers are out: start the refreshes it queued.
@@ -6796,7 +6958,7 @@ value = "10.50.5.100"
                 upstream: 0,
             };
             let req = raw.unwrap_or(&buf[..len]);
-            let _ = p.handle_sync(req, &meta, &mut out, Instant::now(), &mut oc);
+            let _ = p.handle_sync(req, &meta, false, &mut out, Instant::now(), &mut oc);
             (oc.status, oc.group)
         };
         assert_eq!(
@@ -7210,5 +7372,318 @@ mod key_gate_tests {
         assert!(!key_shape(&"a".repeat(64)));
         assert!(!key_shape("abcdefghijklmnopqrstuvwxy1"), "1 is not base32");
         assert!(!key_shape("kids-tablet"));
+    }
+}
+
+/// REQ: CLD-901 (T36.4, spec/14 §12.2) — a query over a relayed stream is gated, and identified by
+/// its key alone: the address the relay reports describes and limits, and never admits or
+/// identifies.
+#[cfg(test)]
+mod relayed_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use wrendns_cache::CachePolicy;
+    use wrendns_config::Cidr;
+    use wrendns_net::ClientId;
+    use wrendns_proto::{
+        EdnsOut, NameBuf, ResponseBuilder, build_query, parse_query, rtype, summarize,
+    };
+
+    use super::*;
+
+    const KEY: &str = "abcdefghijklmnopqrstuvwxy2";
+    /// An address the node's rules admit and name: in `allowed_networks`, a group's network and an
+    /// IP client rule's address (documentation range, standing in for an address "inside").
+    const INSIDE: &str = "203.0.113.9:4000";
+
+    /// Allows 203.0.113.0/24, which is also the network of group `kids`; a client `ipdev` is that
+    /// one address; a client `phone` is the key `KEY`. The upstream counts its queries.
+    async fn node() -> (Arc<Pipeline>, Arc<AtomicUsize>) {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while let Ok((n, from)) = sock.recv_from(&mut buf).await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let query = parse_query(&buf[..n]).unwrap();
+                let mut out = [0u8; 512];
+                let mut reply = ResponseBuilder::new(&query, &mut out, rcode::NOERROR).unwrap();
+                reply
+                    .answer_a(60, std::net::Ipv4Addr::new(192, 0, 2, 7))
+                    .unwrap();
+                let len = reply.finish(None).unwrap();
+                let _ = sock.send_to(&out[..len], from).await;
+            }
+        });
+        let cfg: wrendns_config::Config = wrendns_config::Loader::new()
+            .toml_str(
+                "t.toml",
+                format!(
+                    "[[upstream]]\nname = \"u\"\nurl = \"udp://{addr}\"\n\
+                     [[upstream_group]]\nname = \"default\"\nmembers = [\"u\"]\n\
+                     [[group]]\nname = \"default\"\n\
+                     [[group]]\nname = \"kids\"\nnetworks = [\"203.0.113.0/24\"]\n\
+                     [[client]]\nname = \"phone\"\nmatch = [\"id:{KEY}\"]\n\
+                     [[client]]\nname = \"ipdev\"\nmatch = [\"203.0.113.9\"]\n"
+                ),
+            )
+            .env(Vec::<(String, String)>::new())
+            .load()
+            .unwrap()
+            .config;
+        let p = Pipeline::new(
+            Settings::default(),
+            Arc::new(Cache::new(CachePolicy::default())),
+            Arc::new(Router::from_config(&cfg).unwrap()),
+            Policy {
+                allowed: vec![Cidr::parse("203.0.113.0/24").unwrap()],
+                clients: Arc::new(ClientTable::from_config(&cfg)),
+                ..Policy::open()
+            },
+        );
+        (p, hits)
+    }
+
+    /// The reference (index + 1) the query log gives the device called `name`.
+    fn device(p: &Arc<Pipeline>, name: &str) -> u32 {
+        let st = p.state.load();
+        let i = st
+            .policy
+            .clients
+            .clients()
+            .iter()
+            .position(|c| &*c.name == name)
+            .unwrap();
+        u32::try_from(i).unwrap() + 1
+    }
+
+    /// A request and whether it came over a relayed stream (a type, not a field, in production).
+    struct Rq {
+        m: RequestMeta,
+        relayed: bool,
+    }
+
+    fn meta(peer: &str, id: Option<&str>, relayed: bool, gated: bool) -> Rq {
+        Rq {
+            m: RequestMeta {
+                peer: peer.parse().unwrap(),
+                local: None,
+                transport: Transport::Doh,
+                client_id: id.and_then(ClientId::new),
+                gated,
+            },
+            relayed,
+        }
+    }
+
+    fn query() -> Vec<u8> {
+        let mut buf = [0u8; 512];
+        let n = NameBuf::from_presentation("www.example.org").unwrap();
+        let len =
+            build_query(&mut buf, 9, &n, rtype::A, 1, true, Some(EdnsOut::new(1232))).unwrap();
+        buf[..len].to_vec()
+    }
+
+    /// What the pipeline decided: the status, the identified device (reference, 0 for none) and
+    /// its group.
+    fn judge(p: &Arc<Pipeline>, m: &Rq) -> (Status, u32, u16) {
+        let mut out = [0u8; 4096];
+        let mut oc = Outcome {
+            status: Status::Dropped,
+            qtype: 0,
+            client_ref: 0,
+            group: 0,
+            rule: None,
+            upstream: 0,
+        };
+        let _ = p.handle_sync(&query(), &m.m, m.relayed, &mut out, Instant::now(), &mut oc);
+        (oc.status, oc.client_ref, oc.group)
+    }
+
+    /// The call a listener makes: `handle_relayed` for a relayed stream, `handle` for a socket.
+    fn ask(p: &Arc<Pipeline>, m: &Rq, out: &mut [u8]) -> Response {
+        let h = Handler(Arc::clone(p));
+        if m.relayed {
+            h.handle_relayed(&query(), &RelayedMeta::new(m.m), out)
+        } else {
+            h.handle(&query(), &m.m, out)
+        }
+    }
+
+    fn rcode_of(p: &Arc<Pipeline>, m: &Rq) -> u16 {
+        let mut out = [0u8; 4096];
+        match ask(p, m, &mut out) {
+            Response::Ready(n) => summarize(&out[..n]).unwrap().rcode,
+            _ => u16::MAX,
+        }
+    }
+
+    /// An address that `allowed_networks` admits and an IP rule names is neither admitted nor
+    /// identified by either when the stream is relayed: with no key it is refused, and `relayed`
+    /// alone is enough for that (the entries also set `gated`).
+    #[tokio::test]
+    async fn cld_901_a_relayed_query_is_not_admitted_by_allowed_networks_or_an_ip_rule() {
+        let (p, hits) = node().await;
+        let default_group = p.state.load().policy.clients.default_group_id();
+        // On a socket the address is admitted and is the IP client's device, in group kids.
+        let (status, client, group) = judge(&p, &meta(INSIDE, None, false, false));
+        assert_ne!(status, Status::Refused);
+        assert_eq!(client, device(&p, "ipdev"));
+        assert_ne!(group, default_group, "the network's group");
+        // Relayed, with no key: refused, as nobody. `gated` is not what does it.
+        for gated in [true, false] {
+            let m = meta(INSIDE, None, true, gated);
+            assert_eq!(rcode_of(&p, &m), rcode::REFUSED, "gated {gated}");
+            let (status, client, group) = judge(&p, &m);
+            assert_eq!((status, client, group), (Status::Refused, 0, default_group));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "nothing went upstream");
+    }
+
+    /// A relayed query with a known key is answered and is that key's device, but takes none of the
+    /// reported address's identity: not the IP rule's device, not the network's group.
+    #[tokio::test]
+    async fn cld_901_a_relayed_known_key_takes_nothing_from_the_reported_address() {
+        let (p, _) = node().await;
+        let default_group = p.state.load().policy.clients.default_group_id();
+        let phone = device(&p, "phone");
+        // The same query on a socket, naming the key, is the phone in the address's network group.
+        let (_, client, group) = judge(&p, &meta(INSIDE, Some(KEY), false, false));
+        assert_eq!(client, phone);
+        assert_ne!(group, default_group);
+        // Relayed: the phone, in the default group.
+        let (status, client, group) = judge(&p, &meta(INSIDE, Some(KEY), true, true));
+        assert_ne!(status, Status::Refused);
+        assert_eq!((client, group), (phone, default_group));
+    }
+
+    /// The reported address is what the gate's limits see: refusals count against it, so one
+    /// address is limited and another is not.
+    #[tokio::test]
+    async fn cld_901_limits_see_the_reported_address() {
+        let (p, _) = node().await;
+        let from = |peer: &str| meta(peer, Some("zyxwvutsrqponmlkjihgfedcb2"), true, true);
+        let answered = |p: &Arc<Pipeline>, peer: &str| {
+            let mut out = [0u8; 4096];
+            !matches!(ask(p, &from(peer), &mut out), Response::Drop)
+        };
+        let n = (0..40).filter(|_| answered(&p, "198.51.100.7:1")).count();
+        assert_eq!(
+            n, 20,
+            "the first 20 are refused with an answer, the rest dropped"
+        );
+        assert!(
+            answered(&p, "198.51.100.8:1"),
+            "another address has its own count"
+        );
+    }
+
+    /// REQ: CLD-901 (spec/14 §12.2) — a relayed query's row in the query log is marked as
+    /// relayed, in the row's own bits, and a query on a socket is not; the mark is not an attempt
+    /// count.
+    #[tokio::test]
+    async fn cld_901_a_relayed_query_is_marked_in_the_query_log() {
+        use wrendns_telemetry::event::Record;
+        let (p, _) = node().await;
+        for (relayed, peer) in [(true, "198.51.100.7:1"), (false, "203.0.113.9:4000")] {
+            let m = meta(peer, Some(KEY), relayed, relayed);
+            let mut out = [0u8; 4096];
+            match ask(&p, &m, &mut out) {
+                Response::Deferred(f) => assert!(f.await.is_some()),
+                Response::Ready(_) => {}
+                _ => panic!("answered"),
+            }
+        }
+        let mut rows = Vec::new();
+        p.telemetry.drainer().drain(|r| {
+            if let Record::Query(e, _) = r {
+                rows.push(e);
+            }
+        });
+        assert_eq!(rows.len(), 2);
+        // The same address read back out of the row of a socket query is a device; of a relayed
+        // one it is not.
+        let relayed: Vec<bool> = rows
+            .iter()
+            .map(wrendns_telemetry::QueryEvent::relayed)
+            .collect();
+        assert_eq!(relayed, [true, false]);
+        assert!(rows.iter().all(|e| e.attempts_made() == 0));
+    }
+
+    /// A measurement tool for AGENTS rule 4, not a gate (it asserts no budget) — what the
+    /// pipeline's handler costs for a cache hit, on the path the UDP workers call (`handle`) and
+    /// on the relayed one (`handle_relayed`), with no socket and no load generator.
+    ///
+    /// Time (noisy: two builds differ by a few percent from code layout alone):
+    /// `cargo test --release -p wrendns --bin wrendns measure_handle_cost -- --ignored --nocapture`.
+    ///
+    /// Count (exact and repeatable; the way to compare two trees): run the same test binary under
+    /// `valgrind --tool=callgrind` with `COUNT_N=100000` and again with `COUNT_N=300000`, and
+    /// divide the difference of the two `I refs` totals by 200000 for the instructions per query;
+    /// `COUNT_PATH=relayed` counts the relayed entry instead. Build both trees the same way
+    /// (release profile) and compare the numbers.
+    #[tokio::test]
+    #[ignore = "a measurement, run by hand"]
+    async fn measure_handle_cost() {
+        const N: u32 = 200_000;
+        let (p, _) = node().await;
+        let handler = Handler(Arc::clone(&p));
+        let req = query();
+        let mut out = [0u8; 4096];
+        let udp = RequestMeta {
+            peer: INSIDE.parse().unwrap(),
+            local: None,
+            transport: Transport::Udp,
+            client_id: None,
+            gated: false,
+        };
+        // The first answer comes from the upstream and fills the cache.
+        if let Response::Deferred(f) = handler.handle(&req, &udp, &mut out) {
+            assert!(f.await.is_some());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Counting mode: exactly COUNT_N cache hits on one path, nothing else, for an
+        // instruction counter to divide.
+        if let Ok(n) = std::env::var("COUNT_N") {
+            let n: u64 = n.parse().unwrap();
+            let relayed = RelayedMeta::new(meta(INSIDE, Some(KEY), true, true).m);
+            let on_relayed = std::env::var("COUNT_PATH").is_ok_and(|p| p == "relayed");
+            for _ in 0..n {
+                let reply = if on_relayed {
+                    handler.handle_relayed(&req, &relayed, &mut out)
+                } else {
+                    handler.handle(&req, &udp, &mut out)
+                };
+                assert!(matches!(reply, Response::Ready(_)));
+            }
+            return;
+        }
+        let mut best = Duration::MAX;
+        for _ in 0..9 {
+            let started = Instant::now();
+            for _ in 0..N {
+                let reply = handler.handle(&req, &udp, &mut out);
+                assert!(matches!(reply, Response::Ready(_)));
+            }
+            best = best.min(started.elapsed() / N);
+        }
+        println!(
+            "handle(),          cache hit, UDP path:     {best:?} per query (best of 9 x {N})"
+        );
+        let relayed = RelayedMeta::new(meta(INSIDE, Some(KEY), true, true).m);
+        let mut best = Duration::MAX;
+        for _ in 0..9 {
+            let started = Instant::now();
+            for _ in 0..N {
+                let reply = handler.handle_relayed(&req, &relayed, &mut out);
+                assert!(matches!(reply, Response::Ready(_)));
+            }
+            best = best.min(started.elapsed() / N);
+        }
+        println!("handle_relayed(), cache hit, relayed path: {best:?} per query (best of 9 x {N})");
     }
 }

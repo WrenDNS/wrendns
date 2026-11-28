@@ -281,5 +281,5 @@ async fn answer<H: QueryHandler + ?Sized>(
         }
         _ => return Err(StatusCode::METHOD_NOT_ALLOWED),
     };
-    resolve(handler, &msg, &meta).await
+    resolve(handler, &msg, &meta, false).await
 }
