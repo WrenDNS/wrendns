@@ -7,6 +7,48 @@
 //! Every byte from the broker is untrusted input: bounded reads, and a bad one is a counted
 //! refusal or a `Close`, never a panic.
 
+// Style lints that fight the shape of a protocol state machine: long handlers that read top to
+// bottom, `Result<_, ()>` for "refused" outcomes the caller only counts, and generated tables.
+#![allow(
+    clippy::collapsible_if,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    clippy::many_single_char_names,
+    clippy::result_unit_err,
+    clippy::doc_markdown,
+    clippy::should_implement_trait,
+    clippy::needless_pass_by_value,
+    clippy::unreadable_literal,
+    clippy::duration_suboptimal_units,
+    clippy::struct_excessive_bools,
+    clippy::type_complexity,
+    clippy::unused_async,
+    clippy::unused_async_trait_impl,
+    clippy::if_same_then_else,
+    clippy::single_match_else,
+    clippy::collapsible_match,
+    clippy::nonminimal_bool,
+    clippy::assigning_clones,
+    clippy::manual_is_multiple_of
+)]
+// The behaviour tests are long scenarios that read like the spec's own list.
+#![cfg_attr(
+    test,
+    allow(
+        unreachable_pub,
+        clippy::field_reassign_with_default,
+        clippy::bool_assert_comparison,
+        clippy::manual_assert,
+        clippy::cast_possible_truncation,
+        clippy::items_after_statements,
+        clippy::unnecessary_to_owned,
+        clippy::assert_is_empty,
+        clippy::cloned_ref_to_slice_refs,
+        clippy::format_collect,
+        clippy::range_plus_one
+    )
+)]
+
 pub mod backoff;
 pub mod client;
 pub mod conn;

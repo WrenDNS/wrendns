@@ -85,7 +85,10 @@ impl Metrics {
     /// Failed blobs by reason.
     #[must_use]
     pub fn blob_failures(&self) -> BTreeMap<String, u64> {
-        self.blob_failed.lock().map(|m| m.clone()).unwrap_or_default()
+        self.blob_failed
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default()
     }
 
     /// Adds one to a counter.
@@ -255,8 +258,27 @@ impl Status {
                 i.attempts,
             )
         });
-        let (state, last_error, suite, round_trip_ms, clock_offset_s, lease_status, renew_only, reasons, attempts) =
-            i.unwrap_or((State::Off, String::new(), String::new(), None, None, String::new(), false, vec![], 0));
+        let (
+            state,
+            last_error,
+            suite,
+            round_trip_ms,
+            clock_offset_s,
+            lease_status,
+            renew_only,
+            reasons,
+            attempts,
+        ) = i.unwrap_or((
+            State::Off,
+            String::new(),
+            String::new(),
+            None,
+            None,
+            String::new(),
+            false,
+            vec![],
+            0,
+        ));
         Snapshot {
             state,
             last_error,

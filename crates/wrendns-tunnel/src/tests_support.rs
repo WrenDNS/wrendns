@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use crate::fake_broker::fixture::{Fixture, SLUG, ids};
 use crate::fake_broker::server::{BrokerConn, Control};
-use crate::proto::{Body, BrokerHello, Close, Heartbeat, HeartbeatAck, NodeHello, TunnelFrame, frame};
+use crate::proto::{
+    Body, BrokerHello, Close, Heartbeat, HeartbeatAck, NodeHello, TunnelFrame, frame,
+};
 use crate::status::State;
 
 /// A good `BrokerHello` for the fixture's node.
@@ -48,7 +50,10 @@ pub const WAIT: Duration = Duration::from_secs(5);
 
 /// Reads the node's frame, which must arrive within the wait.
 pub async fn next(c: &mut Control) -> TunnelFrame {
-    c.recv_within(WAIT).await.expect("a frame in time").expect("a frame")
+    c.recv_within(WAIT)
+        .await
+        .expect("a frame in time")
+        .expect("a frame")
 }
 
 pub async fn next_hello(c: &mut Control) -> NodeHello {

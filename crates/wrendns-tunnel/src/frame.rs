@@ -208,9 +208,21 @@ mod tests {
             x
         };
         let seeds = [
-            encode(&frame(Body::Heartbeat(Heartbeat { seq: 3, role: "primary".into(), ..Heartbeat::default() }))),
-            encode(&frame(Body::Close(Close { reason: "draining".into(), retry_after_s: 9, ..Close::default() }))),
-            encode(&frame(Body::BlobOffer(BlobOffer { kind: "k".into(), sha256: vec![1; 32], size: 5 }))),
+            encode(&frame(Body::Heartbeat(Heartbeat {
+                seq: 3,
+                role: "primary".into(),
+                ..Heartbeat::default()
+            }))),
+            encode(&frame(Body::Close(Close {
+                reason: "draining".into(),
+                retry_after_s: 9,
+                ..Close::default()
+            }))),
+            encode(&frame(Body::BlobOffer(BlobOffer {
+                kind: "k".into(),
+                sha256: vec![1; 32],
+                size: 5,
+            }))),
         ];
         for round in 0..3000usize {
             let mut stream: Vec<u8> = Vec::new();

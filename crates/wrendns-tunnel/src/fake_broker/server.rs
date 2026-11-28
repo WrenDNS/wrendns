@@ -100,7 +100,9 @@ impl ClientCertVerifier for Denying {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
-        let ok = self.inner.verify_client_cert(end_entity, intermediates, now)?;
+        let ok = self
+            .inner
+            .verify_client_cert(end_entity, intermediates, now)?;
         if let Some(ids) = ids_of(end_entity) {
             if self.denied.lock().is_ok_and(|d| d.contains(&ids.node_id)) {
                 return Err(rustls::Error::InvalidCertificate(CertificateError::Revoked));
@@ -175,18 +177,25 @@ impl FakeBroker {
 
     /// The next connection whose TLS handshake and checks passed.
     pub async fn accept(&mut self) -> BrokerConn {
-        self.accept_within(Duration::from_secs(10)).await.expect("no connection")
+        self.accept_within(Duration::from_secs(10))
+            .await
+            .expect("no connection")
     }
 
     /// As [`FakeBroker::accept`] with a limit.
     pub async fn accept_within(&mut self, d: Duration) -> Option<BrokerConn> {
-        tokio::time::timeout(d, self.conns.recv()).await.ok().flatten()
+        tokio::time::timeout(d, self.conns.recv())
+            .await
+            .ok()
+            .flatten()
     }
 
     /// Whether the fake logged `what` (for example `no_sni`, `alpn_rejected`).
     #[must_use]
     pub fn logged(&self, what: &str) -> bool {
-        self.log.lock().is_ok_and(|l| l.iter().any(|x| x.starts_with(what)))
+        self.log
+            .lock()
+            .is_ok_and(|l| l.iter().any(|x| x.starts_with(what)))
     }
 }
 
@@ -195,7 +204,9 @@ impl FakeBroker {
 async fn peek_client_hello(tcp: &tokio::net::TcpStream) -> (bool, bool) {
     let mut buf = vec![0u8; 4096];
     for _ in 0..50 {
-        let Ok(n) = tcp.peek(&mut buf).await else { return (false, false) };
+        let Ok(n) = tcp.peek(&mut buf).await else {
+            return (false, false);
+        };
         if n >= 5 {
             let rec = usize::from(u16::from_be_bytes([buf[3], buf[4]]));
             if n >= 5 + rec || n == buf.len() {
@@ -211,18 +222,29 @@ fn scan_extensions(b: &[u8]) -> (bool, bool) {
     let (mut psk, mut early) = (false, false);
     let mut p = 5 + 4 + 2 + 32; // record, handshake header, version, random
     let rd8 = |p: usize| b.get(p).copied().map(usize::from);
-    let rd16 = |p: usize| Some(usize::from(b.get(p).copied()?) << 8 | usize::from(b.get(p + 1).copied()?));
-    let Some(sid) = rd8(p) else { return (false, false) };
+    let rd16 =
+        |p: usize| Some(usize::from(b.get(p).copied()?) << 8 | usize::from(b.get(p + 1).copied()?));
+    let Some(sid) = rd8(p) else {
+        return (false, false);
+    };
     p += 1 + sid;
-    let Some(cs) = rd16(p) else { return (false, false) };
+    let Some(cs) = rd16(p) else {
+        return (false, false);
+    };
     p += 2 + cs;
-    let Some(cm) = rd8(p) else { return (false, false) };
+    let Some(cm) = rd8(p) else {
+        return (false, false);
+    };
     p += 1 + cm;
-    let Some(el) = rd16(p) else { return (false, false) };
+    let Some(el) = rd16(p) else {
+        return (false, false);
+    };
     p += 2;
     let end = (p + el).min(b.len());
     while p + 4 <= end {
-        let (Some(t), Some(l)) = (rd16(p), rd16(p + 2)) else { break };
+        let (Some(t), Some(l)) = (rd16(p), rd16(p + 2)) else {
+            break;
+        };
         match t {
             0x0029 => psk = true,
             0x002a => early = true,
@@ -274,9 +296,13 @@ async fn serve_tls(
     cfg.session_storage = Arc::new(NoServerSessionStorage {});
     cfg.max_early_data_size = 0;
 
-    let start = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp).await.ok()?;
+    let start = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp)
+        .await
+        .ok()?;
     let sni = start.client_hello().server_name().map(str::to_owned);
-    if o.require_sni && sni.as_deref().map(str::to_ascii_lowercase) != Some(o.host.to_ascii_lowercase()) {
+    if o.require_sni
+        && sni.as_deref().map(str::to_ascii_lowercase) != Some(o.host.to_ascii_lowercase())
+    {
         // A ClientHello without `tunnel.<suffix>` never reaches the tunnel's TLS configuration.
         note(format!("no_sni:{sni:?}"));
         return None;
@@ -292,9 +318,13 @@ async fn serve_tls(
         let c = tls.get_ref().1;
         (
             c.alpn_protocol().map(<[u8]>::to_vec),
-            c.negotiated_cipher_suite().map(crate::tls::suite_name).unwrap_or_default(),
+            c.negotiated_cipher_suite()
+                .map(crate::tls::suite_name)
+                .unwrap_or_default(),
             matches!(c.handshake_kind(), Some(rustls::HandshakeKind::Resumed)),
-            c.peer_certificates().and_then(|p| p.first()).and_then(ids_of),
+            c.peer_certificates()
+                .and_then(|p| p.first())
+                .and_then(ids_of),
         )
     };
     if o.check_alpn && alpn.as_deref() != Some(crate::tls::ALPN) {
@@ -348,7 +378,9 @@ impl BrokerConn {
     /// Opens the control stream (`POST /tunnel/v1/control`).
     pub async fn open_control(&mut self) -> Control {
         let (tx, body) = Channel::<Bytes, Infallible>::new(16);
-        let fut = self.send.send_request(req(Method::POST, "/tunnel/v1/control", body.boxed()));
+        let fut = self
+            .send
+            .send_request(req(Method::POST, "/tunnel/v1/control", body.boxed()));
         let resp = tokio::time::timeout(Duration::from_secs(10), fut)
             .await
             .expect("control response in time")
@@ -365,7 +397,9 @@ impl BrokerConn {
     /// node's response headers have arrived.
     pub async fn relay(&mut self, header: Vec<u8>, first: &[u8]) -> Relay {
         let (mut tx, body) = Channel::<Bytes, Infallible>::new(16);
-        let fut = self.send.send_request(req(Method::POST, "/tunnel/v1/relay", body.boxed()));
+        let fut = self
+            .send
+            .send_request(req(Method::POST, "/tunnel/v1/relay", body.boxed()));
         let handle = tokio::spawn(fut);
         let mut data = header;
         data.extend_from_slice(first);
@@ -374,9 +408,17 @@ impl BrokerConn {
     }
 
     /// Opens a relayed stream without waiting for the response (connect and drop tests).
-    pub fn relay_nowait(&mut self, header: Vec<u8>) -> (Sender<Bytes, Infallible>, tokio::task::JoinHandle<Result<http::Response<Incoming>, hyper::Error>>) {
+    pub fn relay_nowait(
+        &mut self,
+        header: Vec<u8>,
+    ) -> (
+        Sender<Bytes, Infallible>,
+        tokio::task::JoinHandle<Result<http::Response<Incoming>, hyper::Error>>,
+    ) {
         let (tx, body) = Channel::<Bytes, Infallible>::new(16);
-        let fut = self.send.send_request(req(Method::POST, "/tunnel/v1/relay", body.boxed()));
+        let fut = self
+            .send
+            .send_request(req(Method::POST, "/tunnel/v1/relay", body.boxed()));
         let handle = tokio::spawn(fut);
         let mut t2 = tx;
         let _ = t2.try_send(http_body::Frame::data(Bytes::from(header)));
@@ -384,11 +426,23 @@ impl BrokerConn {
     }
 
     /// `PUT /tunnel/v1/blob/<hash>`; returns the status and the `wrendns-reason` header.
-    pub async fn blob_put(&mut self, hash_hex: &str, body: Vec<u8>) -> (StatusCode, Option<String>) {
-        let r = req(Method::PUT, &format!("/tunnel/v1/blob/{hash_hex}"), full(body));
+    pub async fn blob_put(
+        &mut self,
+        hash_hex: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, Option<String>) {
+        let r = req(
+            Method::PUT,
+            &format!("/tunnel/v1/blob/{hash_hex}"),
+            full(body),
+        );
         match self.send.send_request(r).await {
             Ok(resp) => {
-                let reason = resp.headers().get("wrendns-reason").and_then(|v| v.to_str().ok()).map(str::to_owned);
+                let reason = resp
+                    .headers()
+                    .get("wrendns-reason")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
                 (resp.status(), reason)
             }
             Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Some("reset".into())),
@@ -399,35 +453,67 @@ impl BrokerConn {
     pub async fn blob_put_stream(
         &mut self,
         hash_hex: &str,
-    ) -> (Sender<Bytes, Infallible>, tokio::task::JoinHandle<Result<http::Response<Incoming>, hyper::Error>>) {
+    ) -> (
+        Sender<Bytes, Infallible>,
+        tokio::task::JoinHandle<Result<http::Response<Incoming>, hyper::Error>>,
+    ) {
         let (tx, body) = Channel::<Bytes, Infallible>::new(16);
-        let fut = self.send.send_request(req(Method::PUT, &format!("/tunnel/v1/blob/{hash_hex}"), body.boxed()));
+        let fut = self.send.send_request(req(
+            Method::PUT,
+            &format!("/tunnel/v1/blob/{hash_hex}"),
+            body.boxed(),
+        ));
         (tx, tokio::spawn(fut))
     }
 
     /// `GET /tunnel/v1/blob/<hash>`; returns the status, the reason header and the body.
     pub async fn blob_get(&mut self, hash_hex: &str) -> (StatusCode, Option<String>, Vec<u8>) {
-        let r = req(Method::GET, &format!("/tunnel/v1/blob/{hash_hex}"), full(vec![]));
+        let r = req(
+            Method::GET,
+            &format!("/tunnel/v1/blob/{hash_hex}"),
+            full(vec![]),
+        );
         match self.send.send_request(r).await {
             Ok(resp) => {
-                let reason = resp.headers().get("wrendns-reason").and_then(|v| v.to_str().ok()).map(str::to_owned);
+                let reason = resp
+                    .headers()
+                    .get("wrendns-reason")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
                 let status = resp.status();
-                let body = resp.into_body().collect().await.map(|c| c.to_bytes().to_vec()).unwrap_or_default();
+                let body = resp
+                    .into_body()
+                    .collect()
+                    .await
+                    .map(|c| c.to_bytes().to_vec())
+                    .unwrap_or_default();
                 (status, reason, body)
             }
-            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Some("reset".into()), vec![]),
+            Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("reset".into()),
+                vec![],
+            ),
         }
     }
 
     /// Opens a stream of any method and path (a stream after a `Close`, an unknown path).
     pub async fn raw(&mut self, method: Method, path: &str) -> Result<StatusCode, String> {
         let r = req(method, path, full(vec![]));
-        self.send.send_request(r).await.map(|r| r.status()).map_err(|e| e.to_string())
+        self.send
+            .send_request(r)
+            .await
+            .map(|r| r.status())
+            .map_err(|e| e.to_string())
     }
 
     /// Opens a relayed-stream request and reports how it ended: the status, or the HTTP/2 reason
     /// the stream was reset with (`REFUSED_STREAM` for a stream above the node's boundary).
-    pub async fn raw_h2(&mut self, method: Method, path: &str) -> Result<StatusCode, Option<h2::Reason>> {
+    pub async fn raw_h2(
+        &mut self,
+        method: Method,
+        path: &str,
+    ) -> Result<StatusCode, Option<h2::Reason>> {
         let r = req(method, path, full(vec![]));
         match self.send.send_request(r).await {
             Ok(resp) => Ok(resp.status()),
@@ -525,7 +611,12 @@ impl Relay {
         let r = tokio::time::timeout(Duration::from_secs(10), h).await;
         match r {
             Ok(Ok(Ok(resp))) => {
-                let hdr = |n: &str| resp.headers().get(n).and_then(|v| v.to_str().ok()).map(str::to_owned);
+                let hdr = |n: &str| {
+                    resp.headers()
+                        .get(n)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned)
+                };
                 Self {
                     status: resp.status(),
                     reason: hdr("wrendns-reason"),
@@ -585,7 +676,9 @@ impl Relay {
     /// Waits until the node's side ends; returns whether it was a reset.
     pub async fn wait_end(&mut self) -> bool {
         loop {
-            let Some(b) = self.body.as_mut() else { return self.reset };
+            let Some(b) = self.body.as_mut() else {
+                return self.reset;
+            };
             match tokio::time::timeout(Duration::from_secs(5), b.frame()).await {
                 Ok(Some(Ok(_))) => {}
                 Ok(Some(Err(_))) => {

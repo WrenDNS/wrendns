@@ -78,13 +78,22 @@ fn cld_901_f1_is_accepted_for_the_matching_certificate() {
 fn cld_901_min_protocol_zero_is_a_protocol_error() {
     let mut h = f1_hello();
     h.min_protocol = 0;
-    assert!(matches!(check_node_hello(&h, &cert()), Err(Fault::Protocol(_))));
+    assert!(matches!(
+        check_node_hello(&h, &cert()),
+        Err(Fault::Protocol(_))
+    ));
     // min_protocol above protocol is malformed too; protocol 0 as well.
     h.min_protocol = 2;
-    assert!(matches!(check_node_hello(&h, &cert()), Err(Fault::Protocol(_))));
+    assert!(matches!(
+        check_node_hello(&h, &cert()),
+        Err(Fault::Protocol(_))
+    ));
     h = f1_hello();
     h.protocol = 0;
-    assert!(matches!(check_node_hello(&h, &cert()), Err(Fault::Protocol(_))));
+    assert!(matches!(
+        check_node_hello(&h, &cert()),
+        Err(Fault::Protocol(_))
+    ));
 }
 
 // REQ: CLD-901 (§14.6, §0) — a tenant_id of 15 bytes, or an all-zero node_id, is a protocol error,
@@ -93,13 +102,22 @@ fn cld_901_min_protocol_zero_is_a_protocol_error() {
 fn cld_901_malformed_ids_are_protocol_errors_not_mismatches() {
     let mut h = f1_hello();
     h.tenant_id.pop();
-    assert!(matches!(check_node_hello(&h, &cert()), Err(Fault::Protocol(_))));
+    assert!(matches!(
+        check_node_hello(&h, &cert()),
+        Err(Fault::Protocol(_))
+    ));
     let mut h = f1_hello();
     h.node_id = vec![0; 8];
-    assert!(matches!(check_node_hello(&h, &cert()), Err(Fault::Protocol(_))));
+    assert!(matches!(
+        check_node_hello(&h, &cert()),
+        Err(Fault::Protocol(_))
+    ));
     let mut h = f1_hello();
     h.instance = vec![0; 8];
-    assert!(matches!(check_node_hello(&h, &cert()), Err(Fault::Protocol(_))));
+    assert!(matches!(
+        check_node_hello(&h, &cert()),
+        Err(Fault::Protocol(_))
+    ));
 }
 
 // REQ: CLD-901 (§14.6, §3.1) — a well-formed ID that is not the certificate's is an identity
@@ -127,7 +145,10 @@ fn cld_901_heartbeat_identifier_checks() {
     assert_eq!(check_heartbeat(&hb(), &cert()), Ok(()));
     let mut h = hb();
     h.primary_node_id = vec![1, 2, 3, 4];
-    assert!(matches!(check_heartbeat(&h, &cert()), Err(Fault::Protocol(_))));
+    assert!(matches!(
+        check_heartbeat(&h, &cert()),
+        Err(Fault::Protocol(_))
+    ));
     let mut h = hb();
     h.node_id = hex("fe dc ba 98 76 54 32 11");
     assert_eq!(check_heartbeat(&h, &cert()), Err(Fault::IdentityMismatch));

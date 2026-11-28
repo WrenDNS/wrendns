@@ -24,7 +24,12 @@ fn hexs(h: &[u8; 32]) -> String {
 }
 
 async fn offer(ctl: &mut Control, kind: &str, hash: [u8; 32], size: u64) {
-    ctl.send(&frame(Body::BlobOffer(BlobOffer { kind: kind.into(), sha256: hash.to_vec(), size }))).await;
+    ctl.send(&frame(Body::BlobOffer(BlobOffer {
+        kind: kind.into(),
+        sha256: hash.to_vec(),
+        size,
+    })))
+    .await;
 }
 
 /// The next `BlobDone`, skipping heartbeats; `None` if none arrives within the limit.
@@ -33,7 +38,9 @@ async fn done_within(ctl: &mut Control, d: Duration) -> Option<BlobDone> {
     loop {
         let left = end.saturating_duration_since(tokio::time::Instant::now());
         match ctl.recv_within(left).await {
-            Ok(Some(TunnelFrame { body: Some(Body::BlobDone(b)) })) => return Some(b),
+            Ok(Some(TunnelFrame {
+                body: Some(Body::BlobDone(b)),
+            })) => return Some(b),
             Ok(Some(_)) => {}
             _ => return None,
         }
@@ -59,7 +66,12 @@ async fn cld_901_blob_put_is_stored_and_acknowledged_once() {
     assert!(d.ok && d.reason.is_empty());
     assert_eq!(d.sha256, h.to_vec());
     assert_eq!(f.blobs.stored.lock().unwrap().as_slice(), &[data]);
-    assert!(done_within(&mut ctl, Duration::from_millis(400)).await.is_none(), "one BlobDone per offer");
+    assert!(
+        done_within(&mut ctl, Duration::from_millis(400))
+            .await
+            .is_none(),
+        "one BlobDone per offer"
+    );
 }
 
 // REQ: CLD-901 (§2.5, ADR-1117 p29) — a PUT opened at the same moment as its BlobOffer is stored, not
@@ -87,7 +99,11 @@ async fn cld_901_unoffered_hash_is_404_blob_unknown_with_no_blob_done() {
     assert_eq!((st.as_u16(), why.as_deref()), (404, Some("blob_unknown")));
     let (st, why) = conn.blob_put(&h, b"nothing".to_vec()).await;
     assert_eq!((st.as_u16(), why.as_deref()), (404, Some("blob_unknown")));
-    assert!(done_within(&mut ctl, Duration::from_millis(500)).await.is_none());
+    assert!(
+        done_within(&mut ctl, Duration::from_millis(500))
+            .await
+            .is_none()
+    );
 }
 
 // REQ: CLD-901 (§2.5) — a body one byte short or one byte long fails as blob_size_mismatch (400 with
@@ -102,7 +118,10 @@ async fn cld_901_put_body_failures_have_their_reasons() {
     let h = sha(&data);
     offer(&mut ctl, "test", h, 5000).await;
     let (st, why) = conn.blob_put(&hexs(&h), data[..4999].to_vec()).await;
-    assert_eq!((st.as_u16(), why.as_deref()), (400, Some("blob_size_mismatch")));
+    assert_eq!(
+        (st.as_u16(), why.as_deref()),
+        (400, Some("blob_size_mismatch"))
+    );
     let d = done(&mut ctl).await;
     assert_eq!((d.ok, d.reason.as_str()), (false, "blob_size_mismatch"));
     // The offer has ended: every further stream is 404.
@@ -114,14 +133,21 @@ async fn cld_901_put_body_failures_have_their_reasons() {
     let mut long = data2.clone();
     long.push(0);
     let (st, why) = conn.blob_put(&hexs(&h2), long).await;
-    assert_eq!((st.as_u16(), why.as_deref()), (500, Some("reset")), "the stream was reset");
+    assert_eq!(
+        (st.as_u16(), why.as_deref()),
+        (500, Some("reset")),
+        "the stream was reset"
+    );
     assert_eq!(done(&mut ctl).await.reason, "blob_size_mismatch");
     // Wrong hash, right size.
     let data3 = vec![9u8; 5000];
     let h3 = sha(&data3);
     offer(&mut ctl, "test", h3, 5000).await;
     let (st, why) = conn.blob_put(&hexs(&h3), vec![1u8; 5000]).await;
-    assert_eq!((st.as_u16(), why.as_deref()), (400, Some("blob_hash_mismatch")));
+    assert_eq!(
+        (st.as_u16(), why.as_deref()),
+        (400, Some("blob_hash_mismatch"))
+    );
     assert_eq!(done(&mut ctl).await.reason, "blob_hash_mismatch");
     // The kind's own checks.
     f.blobs.invalid.store(true, Ordering::Relaxed);
@@ -146,16 +172,27 @@ async fn cld_901_offers_are_refused_by_kind_size_and_count() {
     assert_eq!(done(&mut ctl).await.reason, "blob_kind_unknown");
     offer(&mut ctl, "test", sha(b"b"), (1 << 20) + 1).await;
     assert_eq!(done(&mut ctl).await.reason, "blob_too_large");
-    assert_eq!(conn.blob_put(&hexs(&sha(b"b")), vec![0]).await.0, 404, "no stream for a refused offer");
+    assert_eq!(
+        conn.blob_put(&hexs(&sha(b"b")), vec![0]).await.0,
+        404,
+        "no stream for a refused offer"
+    );
     for i in 0..16u8 {
         offer(&mut ctl, "test", sha(&[i, 1]), 10).await;
     }
     offer(&mut ctl, "test", sha(&[99, 1]), 10).await;
     let d = done(&mut ctl).await;
-    assert_eq!((d.reason.as_str(), d.sha256), ("blob_limit", sha(&[99, 1]).to_vec()));
+    assert_eq!(
+        (d.reason.as_str(), d.sha256),
+        ("blob_limit", sha(&[99, 1]).to_vec())
+    );
     // A second offer of a hash still outstanding is ignored.
     offer(&mut ctl, "test", sha(&[0, 1]), 10).await;
-    assert!(done_within(&mut ctl, Duration::from_millis(400)).await.is_none());
+    assert!(
+        done_within(&mut ctl, Duration::from_millis(400))
+            .await
+            .is_none()
+    );
 }
 
 // REQ: CLD-901 (§2.5, §7.1) — a third concurrent blob stream gets 503 budget_blob and the offer
@@ -179,19 +216,34 @@ async fn cld_901_blob_stream_limits_stalls_and_the_third_failure() {
     let (st, why) = conn.blob_put(&hexs(&sha(&other)), other.clone()).await;
     assert_eq!((st.as_u16(), why.as_deref()), (503, Some("budget_blob")));
     assert_eq!(Metrics::get(&f.tunnel.status.metrics.refused_blob), 1);
-    assert!(r1.await.is_ok() && r2.await.is_ok(), "answered, then reset when stalled");
+    assert!(
+        r1.await.is_ok() && r2.await.is_ok(),
+        "answered, then reset when stalled"
+    );
     tokio::time::sleep(Duration::from_millis(700)).await;
-    assert!(done_within(&mut ctl, Duration::from_millis(100)).await.is_none(), "transport failures end nothing");
+    assert!(
+        done_within(&mut ctl, Duration::from_millis(100))
+            .await
+            .is_none(),
+        "transport failures end nothing"
+    );
     // Stream 3 is open (stalled, not yet failed) when stream 4 arrives: 503 blob_offer_streams.
     let (_t3, _r3) = conn.blob_put_stream(&hx).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (st, why) = conn.blob_put(&hx, data.clone()).await;
-    assert_eq!((st.as_u16(), why.as_deref()), (503, Some("blob_offer_streams")));
+    assert_eq!(
+        (st.as_u16(), why.as_deref()),
+        (503, Some("blob_offer_streams"))
+    );
     // Stream 3 stalls: the third failure ends the offer.
     let d = done(&mut ctl).await;
     assert_eq!((d.reason.as_str(), d.sha256), ("blob_stalled", h.to_vec()));
     let (st, why) = conn.blob_put(&hx, data).await;
-    assert_eq!((st.as_u16(), why.as_deref()), (404, Some("blob_unknown")), "404 once the offer has ended");
+    assert_eq!(
+        (st.as_u16(), why.as_deref()),
+        (404, Some("blob_unknown")),
+        "404 once the offer has ended"
+    );
 }
 
 // REQ: CLD-901 (§2.5) — an offer whose 5 minutes end before it has been answered gets
@@ -217,17 +269,32 @@ async fn cld_901_node_offered_blob_is_fetched_by_the_broker() {
     let mut f = Fixture::new().await;
     let (mut conn, mut ctl, _) = up(&mut f).await;
     let data: Vec<u8> = (0..70_000u32).map(|i| (i % 253) as u8).collect();
-    let h = f.tunnel.offer_blob("test", data.clone()).await.expect("offered");
+    let h = f
+        .tunnel
+        .offer_blob("test", data.clone())
+        .await
+        .expect("offered");
     let o = loop {
-        if let Some(TunnelFrame { body: Some(Body::BlobOffer(o)) }) = ctl.recv_within(WAIT).await.unwrap() {
+        if let Some(TunnelFrame {
+            body: Some(Body::BlobOffer(o)),
+        }) = ctl.recv_within(WAIT).await.unwrap()
+        {
             break o;
         }
     };
-    assert_eq!((o.kind.as_str(), o.sha256.clone(), o.size), ("test", h.to_vec(), 70_000));
+    assert_eq!(
+        (o.kind.as_str(), o.sha256.clone(), o.size),
+        ("test", h.to_vec(), 70_000)
+    );
     let (st, _, body) = conn.blob_get(&hexs(&h)).await;
     assert_eq!(st, 200);
     assert_eq!(body, data);
-    ctl.send(&frame(Body::BlobDone(BlobDone { sha256: h.to_vec(), ok: true, reason: String::new() }))).await;
+    ctl.send(&frame(Body::BlobDone(BlobDone {
+        sha256: h.to_vec(),
+        ok: true,
+        reason: String::new(),
+    })))
+    .await;
     // The slot is free: an offer of the same object is accepted again after the BlobDone.
     let mut freed = false;
     for _ in 0..200 {
@@ -239,8 +306,16 @@ async fn cld_901_node_offered_blob_is_fetched_by_the_broker() {
     }
     assert!(freed, "the slot is free again");
     // A BlobDone for nothing outstanding.
-    ctl.send(&frame(Body::BlobDone(BlobDone { sha256: vec![3; 32], ok: true, reason: String::new() }))).await;
-    until("the stray BlobDone to be counted", || Metrics::get(&f.tunnel.status.metrics.blob_done_ignored) == 1).await;
+    ctl.send(&frame(Body::BlobDone(BlobDone {
+        sha256: vec![3; 32],
+        ok: true,
+        reason: String::new(),
+    })))
+    .await;
+    until("the stray BlobDone to be counted", || {
+        Metrics::get(&f.tunnel.status.metrics.blob_done_ignored) == 1
+    })
+    .await;
     assert_eq!(state(&f), crate::status::State::Up);
     // 16 outstanding at most (one is outstanding already).
     let mut n = 1;
@@ -262,14 +337,22 @@ async fn cld_901_blob_completing_during_the_drain_is_acknowledged_after_the_clos
     let h = sha(&data);
     offer(&mut ctl, "test", h, 20_000).await;
     let (mut tx, resp) = conn.blob_put_stream(&hexs(&h)).await;
-    tx.send_data(Bytes::copy_from_slice(&data[..10_000])).await.unwrap();
+    tx.send_data(Bytes::copy_from_slice(&data[..10_000]))
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await;
     ctl.send(&close_frame("draining")).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    tx.send_data(Bytes::copy_from_slice(&data[10_000..])).await.unwrap();
+    tx.send_data(Bytes::copy_from_slice(&data[10_000..]))
+        .await
+        .unwrap();
     drop(tx);
     assert_eq!(resp.await.unwrap().unwrap().status(), 200);
     let d = done(&mut ctl).await;
     assert!(d.ok);
-    assert!(done_within(&mut ctl, Duration::from_millis(300)).await.is_none());
+    assert!(
+        done_within(&mut ctl, Duration::from_millis(300))
+            .await
+            .is_none()
+    );
 }

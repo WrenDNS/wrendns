@@ -11,7 +11,10 @@ use tokio::sync::mpsc;
 use super::pki::TestCa;
 use super::server::{BrokerOpts, FakeBroker};
 use crate::client::Tunnel;
-use crate::conn::{Binding, BlobSink, ClusterView, Config, HeartbeatState, Limits, RelayAcceptor, RelayedStream, Timeouts};
+use crate::conn::{
+    Binding, BlobSink, ClusterView, Config, HeartbeatState, Limits, RelayAcceptor, RelayedStream,
+    Timeouts,
+};
 use crate::proto::CertIds;
 use crate::relay::AddressTable;
 use crate::tls::{CaKey, KeyType, PinSet};
@@ -21,7 +24,10 @@ pub const SLUG: &str = "example";
 
 pub fn ids() -> CertIds {
     CertIds {
-        tenant_id: [0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f],
+        tenant_id: [
+            0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
+            0x1e, 0x1f,
+        ],
         cluster_id: [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef],
         node_id: [0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10],
     }

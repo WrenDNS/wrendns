@@ -51,7 +51,10 @@ fn cld_901_r1_ed25519_rollover_is_accepted() {
     assert_eq!(pins.apply_rollover(&r), Ok(()));
     assert_eq!(pins.pending.len(), 1);
     assert_eq!(pins.pending[0].key, key(rv::R1_NEW_SPKI));
-    assert_eq!(pins.pending[0].backup_after, Some(key(rv::R1_NEW_BACKUP_SPKI)));
+    assert_eq!(
+        pins.pending[0].backup_after,
+        Some(key(rv::R1_NEW_BACKUP_SPKI))
+    );
     assert_eq!(pins.pending[0].not_before, NOT_BEFORE);
     assert_eq!(pins.last_seq, 1);
 }
@@ -72,7 +75,10 @@ fn cld_901_c12_r2_p256_rollover_is_accepted_by_the_key_type_of_the_pin() {
     };
     assert_eq!(pins.apply_rollover(&r), Ok(()));
     assert_eq!(pins.pending[0].key.kind(), KeyType::P256);
-    assert_eq!(pins.pending[0].backup_after.as_ref().unwrap().kind(), KeyType::Ed25519);
+    assert_eq!(
+        pins.pending[0].backup_after.as_ref().unwrap().kind(),
+        KeyType::Ed25519
+    );
 }
 
 // REQ: CLD-901 (§14.7) — R2 presented to a node whose current pin is R1's Ed25519 key is ignored.
@@ -91,8 +97,20 @@ fn cld_901_r2_under_an_ed25519_pin_is_ignored() {
 #[test]
 fn cld_901_damaged_signatures_are_ignored() {
     for (cur, new, bk, sig, seq) in [
-        (rv::R1_CURRENT_SPKI, rv::R1_NEW_SPKI, rv::R1_NEW_BACKUP_SPKI, rv::R1_SIG, 1),
-        (rv::R2_CURRENT_SPKI, rv::R2_NEW_SPKI, rv::R2_NEW_BACKUP_SPKI, rv::R2_SIG, 2),
+        (
+            rv::R1_CURRENT_SPKI,
+            rv::R1_NEW_SPKI,
+            rv::R1_NEW_BACKUP_SPKI,
+            rv::R1_SIG,
+            1,
+        ),
+        (
+            rv::R2_CURRENT_SPKI,
+            rv::R2_NEW_SPKI,
+            rv::R2_NEW_BACKUP_SPKI,
+            rv::R2_SIG,
+            2,
+        ),
     ] {
         let good = unhex(sig);
         let mut variants: Vec<(Vec<u8>, RolloverIgnored)> = Vec::new();
@@ -168,7 +186,13 @@ fn cld_901_other_key_types_short_notice_and_old_seq_are_ignored() {
             assert_eq!(pins.apply_rollover(&r), Err(RolloverIgnored::KeyType));
         }
         // Less than 30 days' notice.
-        let r = announce(&cur, 1, next.spki(), bk.spki(), (ISSUED, ISSUED + 29 * 24 * 3600));
+        let r = announce(
+            &cur,
+            1,
+            next.spki(),
+            bk.spki(),
+            (ISSUED, ISSUED + 29 * 24 * 3600),
+        );
         assert_eq!(pins.apply_rollover(&r), Err(RolloverIgnored::Notice));
         // Exactly 30 days is enough; then a repeated or lower seq is ignored.
         let r = announce(&cur, 5, next.spki(), bk.spki(), ok);
@@ -205,8 +229,14 @@ fn cld_901_rollover_takes_effect_at_not_before_and_promotes_on_first_use() {
         CaKey::from_spki(&cur.spki()).unwrap(),
         Some(CaKey::from_spki(&old_bk.spki()).unwrap()),
     );
-    pins.apply_rollover(&announce(&cur, 1, next.spki(), bk.spki(), (ISSUED, NOT_BEFORE)))
-        .unwrap();
+    pins.apply_rollover(&announce(
+        &cur,
+        1,
+        next.spki(),
+        bk.spki(),
+        (ISSUED, NOT_BEFORE),
+    ))
+    .unwrap();
     assert_eq!(pins.accepted(NOT_BEFORE - 1).len(), 2, "current and backup");
     let acc = pins.accepted(NOT_BEFORE);
     assert_eq!(acc.len(), 3);
@@ -217,7 +247,11 @@ fn cld_901_rollover_takes_effect_at_not_before_and_promotes_on_first_use() {
     assert_eq!(pins.current.spki(), next.spki().as_slice());
     assert_eq!(pins.backup.as_ref().unwrap().spki(), bk.spki().as_slice());
     assert!(pins.pending.is_empty());
-    assert!(pins.accepted(NOT_BEFORE).iter().all(|(_, k)| k.spki() != cur.spki().as_slice()));
+    assert!(
+        pins.accepted(NOT_BEFORE)
+            .iter()
+            .all(|(_, k)| k.spki() != cur.spki().as_slice())
+    );
 }
 
 // REQ: CLD-901 (§2.1.1, ADR-1117 p47, §14.7) — the backup promotion: after a connection under the
@@ -235,8 +269,14 @@ fn cld_901_backup_promotion_and_recovery_announcement() {
         Some(CaKey::from_spki(&bk.spki()).unwrap()),
     );
     // A pending key announced earlier is dropped by the promotion.
-    pins.apply_rollover(&announce(&cur, 1, TestCa::new(KeyType::P256).spki(), TestCa::new(KeyType::P256).spki(), (ISSUED, NOT_BEFORE)))
-        .unwrap();
+    pins.apply_rollover(&announce(
+        &cur,
+        1,
+        TestCa::new(KeyType::P256).spki(),
+        TestCa::new(KeyType::P256).spki(),
+        (ISSUED, NOT_BEFORE),
+    ))
+    .unwrap();
     let recovery = announce(&bk, 2, bk.spki(), newbk.spki(), (ISSUED, 0));
     assert_eq!(
         pins.clone().apply_rollover(&recovery),
@@ -249,11 +289,18 @@ fn cld_901_backup_promotion_and_recovery_announcement() {
     pins.connected_under(Slot::Backup);
     assert_eq!(pins.current.spki(), bk.spki().as_slice());
     assert!(pins.backup.is_none() && pins.pending.is_empty());
-    assert!(pins.accepted(u64::MAX).iter().all(|(_, k)| k.spki() != cur.spki().as_slice()));
+    assert!(
+        pins.accepted(u64::MAX)
+            .iter()
+            .all(|(_, k)| k.spki() != cur.spki().as_slice())
+    );
     // The recovery announcement: `new_spki` equals the current key, `not_before` is not checked.
     assert_eq!(pins.apply_rollover(&recovery), Ok(()));
     assert!(pins.pending.is_empty());
-    assert_eq!(pins.backup.as_ref().unwrap().spki(), newbk.spki().as_slice());
+    assert_eq!(
+        pins.backup.as_ref().unwrap().spki(),
+        newbk.spki().as_slice()
+    );
     assert_eq!(pins.last_seq, 2);
 }
 
@@ -267,8 +314,14 @@ fn cld_901_pin_file_round_trip() {
         CaKey::from_spki(&cur.spki()).unwrap(),
         Some(CaKey::from_spki(&bk.spki()).unwrap()),
     );
-    pins.apply_rollover(&announce(&cur, 3, next.spki(), bk.spki(), (ISSUED, NOT_BEFORE)))
-        .unwrap();
+    pins.apply_rollover(&announce(
+        &cur,
+        3,
+        next.spki(),
+        bk.spki(),
+        (ISSUED, NOT_BEFORE),
+    ))
+    .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tunnel-ca.json");
     pins.save(&path).unwrap();
@@ -277,14 +330,26 @@ fn cld_901_pin_file_round_trip() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
     // A file naming a key of another type is refused, not half-loaded.
-    std::fs::write(&path, r#"{"current_spki":"3014300d06092a864886f70d01010105000303000102"}"#).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"current_spki":"3014300d06092a864886f70d01010105000303000102"}"#,
+    )
+    .unwrap();
     assert!(PinSet::load(&path).is_err());
 }
 
-fn verifier_for(accepted: Vec<(Slot, CaKey)>) -> (std::sync::Arc<TunnelVerifier>, std::sync::Arc<crate::tls::VerifyOutcome>) {
+fn verifier_for(
+    accepted: Vec<(Slot, CaKey)>,
+) -> (
+    std::sync::Arc<TunnelVerifier>,
+    std::sync::Arc<crate::tls::VerifyOutcome>,
+) {
     TunnelVerifier::new(accepted, provider(true))
 }
 
@@ -332,11 +397,18 @@ fn cld_901_verifier_checks_the_leaf_dates() {
     let now = time::OffsetDateTime::now_utc();
     let (leaf, _) = ca.server_leaf_valid(
         "tunnel.wrendns.net",
-        (now - time::Duration::days(40), now - time::Duration::days(10)),
+        (
+            now - time::Duration::days(40),
+            now - time::Duration::days(10),
+        ),
     );
-    let (v, out) = verifier_for(PinSet::new(CaKey::from_spki(&ca.spki()).unwrap(), None).accepted(0));
+    let (v, out) =
+        verifier_for(PinSet::new(CaKey::from_spki(&ca.spki()).unwrap(), None).accepted(0));
     let name = ServerName::try_from("tunnel.wrendns.net").unwrap();
-    assert!(v.verify_server_cert(&leaf, &[ca.cert.clone()], &name, &[], UnixTime::now()).is_err());
+    assert!(
+        v.verify_server_cert(&leaf, &[ca.cert.clone()], &name, &[], UnixTime::now())
+            .is_err()
+    );
     assert!(out.untrusted());
 }
 
@@ -347,5 +419,10 @@ fn cld_901_suite_order_by_cpu_capability() {
     let first = |aes| provider(aes).cipher_suites[0].suite();
     assert_eq!(first(false), CipherSuite::TLS13_CHACHA20_POLY1305_SHA256);
     assert_ne!(first(true), CipherSuite::TLS13_CHACHA20_POLY1305_SHA256);
-    assert!(provider(true).cipher_suites.iter().all(|s| matches!(s, rustls::SupportedCipherSuite::Tls13(_))));
+    assert!(
+        provider(true)
+            .cipher_suites
+            .iter()
+            .all(|s| matches!(s, rustls::SupportedCipherSuite::Tls13(_)))
+    );
 }

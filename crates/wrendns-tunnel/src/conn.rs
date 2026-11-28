@@ -14,7 +14,7 @@ use tokio::io::DuplexStream;
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::proto::{BlobDone, BlobOffer, Body, CertIds, Close, Lease, TunnelFrame, frame};
-use crate::relay::{AddressTable, Budget, Class, RelayHeader, Refusal};
+use crate::relay::{AddressTable, Budget, Class, Refusal, RelayHeader};
 use crate::status::{Metrics, Status};
 use crate::tls::PinSet;
 
@@ -121,7 +121,10 @@ pub struct Config {
 
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Config").field("connect", &self.connect).field("server_name", &self.server_name).finish_non_exhaustive()
+        f.debug_struct("Config")
+            .field("connect", &self.connect)
+            .field("server_name", &self.server_name)
+            .finish_non_exhaustive()
     }
 }
 
@@ -365,7 +368,11 @@ pub(crate) struct Conn {
 }
 
 impl Conn {
-    pub(crate) fn new(sh: Arc<Shared>, out_tx: mpsc::Sender<TunnelFrame>, out_rx: mpsc::Receiver<TunnelFrame>) -> Arc<Self> {
+    pub(crate) fn new(
+        sh: Arc<Shared>,
+        out_tx: mpsc::Sender<TunnelFrame>,
+        out_rx: mpsc::Receiver<TunnelFrame>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             sh,
             accepted: AtomicU64::new(0),
@@ -442,8 +449,11 @@ impl Conn {
     /// `Close{protocol_error}` and a failed attempt (the broker broke a rule of the document).
     pub(crate) async fn protocol_error(&self, why: &str) {
         tracing::warn!(why, "tunnel protocol error");
-        self.close_with(crate::proto::reason::PROTOCOL_ERROR, End::Failed(format!("protocol error: {why}")))
-            .await;
+        self.close_with(
+            crate::proto::reason::PROTOCOL_ERROR,
+            End::Failed(format!("protocol error: {why}")),
+        )
+        .await;
     }
 
     /// Ends an offer with its one `BlobDone` (exactly one per offer whose outcome is known).

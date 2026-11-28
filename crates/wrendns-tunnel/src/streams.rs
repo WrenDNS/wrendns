@@ -11,9 +11,9 @@ use std::time::Instant;
 
 use bytes::{Bytes, BytesMut};
 use http::{Method, Request, Response, StatusCode};
+use http_body_util::channel::Channel;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt as _, Empty, Full};
-use http_body_util::channel::Channel;
 use hyper::body::Incoming;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::Notify;
@@ -26,11 +26,15 @@ use crate::status::Metrics;
 pub(crate) type RespBody = BoxBody<Bytes, h2::Error>;
 
 fn empty() -> RespBody {
-    Empty::<Bytes>::new().map_err(|e: Infallible| match e {}).boxed()
+    Empty::<Bytes>::new()
+        .map_err(|e: Infallible| match e {})
+        .boxed()
 }
 
 fn refuse(status: StatusCode, reason: &str, detail: Option<&str>) -> Response<RespBody> {
-    let mut b = Response::builder().status(status).header("wrendns-reason", reason);
+    let mut b = Response::builder()
+        .status(status)
+        .header("wrendns-reason", reason);
     if let Some(d) = detail {
         b = b.header("wrendns-detail", d);
     }
@@ -46,7 +50,10 @@ fn cancel() -> h2::Error {
 }
 
 /// The service: called once per stream, in its own task.
-pub(crate) async fn handle(conn: Arc<Conn>, req: Request<Incoming>) -> Result<Response<RespBody>, h2::Error> {
+pub(crate) async fn handle(
+    conn: Arc<Conn>,
+    req: Request<Incoming>,
+) -> Result<Response<RespBody>, h2::Error> {
     let seq = conn.accepted.fetch_add(1, Ordering::AcqRel) + 1;
     if seq > conn.boundary.load(Ordering::Acquire) {
         // A stream above the boundary was not processed (RFC 9113 §8.7): refuse it unread.
@@ -137,7 +144,11 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
     let to = sh.cfg.timeouts.relay_header;
     let refuse_header = |r: Refusal| {
         sh.status.metrics.header_refused(r);
-        refuse(StatusCode::BAD_REQUEST, "relay_header_refused", Some(r.as_str()))
+        refuse(
+            StatusCode::BAD_REQUEST,
+            "relay_header_refused",
+            Some(r.as_str()),
+        )
     };
     let (header, rest) = match tokio::time::timeout(to, read_relay_header(&mut body)).await {
         Ok(Ok(x)) => x,
@@ -324,7 +335,11 @@ async fn put_transport_failure(conn: &Arc<Conn>, hash: [u8; 32]) {
 }
 
 /// `PUT`: the broker delivers an object it offered.
-async fn blob_put(conn: &Arc<Conn>, hash: [u8; 32], mut body: Incoming) -> Result<Response<RespBody>, h2::Error> {
+async fn blob_put(
+    conn: &Arc<Conn>,
+    hash: [u8; 32],
+    mut body: Incoming,
+) -> Result<Response<RespBody>, h2::Error> {
     let sh = &conn.sh;
     // The PUT race: the stream may arrive before the control task has read the offer.
     let hold_until = Instant::now() + sh.cfg.timeouts.put_hold;
@@ -340,9 +355,15 @@ async fn blob_put(conn: &Arc<Conn>, hash: [u8; 32], mut body: Incoming) -> Resul
         Standing::Offer { kind, size } => (kind, size),
         Standing::TooManyStreams => {
             Metrics::bump(&conn.metrics().refused_blob);
-            return Ok(refuse(StatusCode::SERVICE_UNAVAILABLE, "blob_offer_streams", None));
+            return Ok(refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "blob_offer_streams",
+                None,
+            ));
         }
-        Standing::Ended | Standing::None => return Ok(refuse(StatusCode::NOT_FOUND, "blob_unknown", None)),
+        Standing::Ended | Standing::None => {
+            return Ok(refuse(StatusCode::NOT_FOUND, "blob_unknown", None));
+        }
     };
     let over = conn.blob.lock().map_or(true, |mut b| {
         if b.puts_active >= sh.cfg.limits.blob_each_way {
@@ -391,7 +412,8 @@ async fn read_put(
                 if let Ok(d) = f.into_data() {
                     if buf.len() + d.len() > want {
                         // More than `size`: stop at size + 1, reset with CANCEL, the offer ends.
-                        conn.finish_in_offer(hash, false, "blob_size_mismatch").await;
+                        conn.finish_in_offer(hash, false, "blob_size_mismatch")
+                            .await;
                         return Err(cancel());
                     }
                     buf.extend_from_slice(&d);
@@ -483,7 +505,11 @@ pub(crate) fn on_done(conn: &Conn, d: &crate::proto::BlobDone) {
 
 /// Offers an object to the broker (`BlobOffer`); the broker then `GET`s it. At most 16 may be
 /// outstanding.
-pub(crate) async fn offer_out(conn: &Arc<Conn>, kind: &str, bytes: Vec<u8>) -> Result<[u8; 32], ()> {
+pub(crate) async fn offer_out(
+    conn: &Arc<Conn>,
+    kind: &str,
+    bytes: Vec<u8>,
+) -> Result<[u8; 32], ()> {
     if bytes.is_empty() || kind.len() > 64 {
         return Err(());
     }
@@ -506,11 +532,13 @@ pub(crate) async fn offer_out(conn: &Arc<Conn>, kind: &str, bytes: Vec<u8>) -> R
             },
         );
     }
-    conn.send(crate::proto::frame(FrameBody::BlobOffer(crate::proto::BlobOffer {
-        kind: kind.to_owned(),
-        sha256: hash.to_vec(),
-        size,
-    })))
+    conn.send(crate::proto::frame(FrameBody::BlobOffer(
+        crate::proto::BlobOffer {
+            kind: kind.to_owned(),
+            sha256: hash.to_vec(),
+            size,
+        },
+    )))
     .await;
     Ok(hash)
 }

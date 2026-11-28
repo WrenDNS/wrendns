@@ -162,14 +162,25 @@ fn hex(b: &[u8]) -> String {
 /// The common name the fake profile puts in a client certificate.
 #[must_use]
 pub fn cn_of(ids: &CertIds) -> String {
-    format!("{}.{}.{}", hex(&ids.tenant_id), hex(&ids.cluster_id), hex(&ids.node_id))
+    format!(
+        "{}.{}.{}",
+        hex(&ids.tenant_id),
+        hex(&ids.cluster_id),
+        hex(&ids.node_id)
+    )
 }
 
 /// Reads the IDs back out of a client certificate's common name.
 #[must_use]
 pub fn ids_of(cert: &CertificateDer<'_>) -> Option<CertIds> {
     let (_, c) = x509_parser::parse_x509_certificate(cert).ok()?;
-    let cn = c.subject().iter_common_name().next()?.as_str().ok()?.to_owned();
+    let cn = c
+        .subject()
+        .iter_common_name()
+        .next()?
+        .as_str()
+        .ok()?
+        .to_owned();
     let mut it = cn.split('.');
     let dec = |s: &str| -> Option<Vec<u8>> {
         (0..s.len())

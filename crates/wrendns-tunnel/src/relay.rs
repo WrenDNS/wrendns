@@ -318,11 +318,19 @@ pub fn classify(
     let dns_site = format!("{slug}-dns");
     let (budget, label) = if prefix == dns_site {
         (Budget::Dns, false)
-    } else if prefix.strip_suffix(dns_site.as_str()).and_then(|p| p.strip_suffix('.')).is_some_and(one_label) {
+    } else if prefix
+        .strip_suffix(dns_site.as_str())
+        .and_then(|p| p.strip_suffix('.'))
+        .is_some_and(one_label)
+    {
         (Budget::Dns, true)
     } else if prefix == slug {
         (Budget::Ui, false)
-    } else if prefix.strip_suffix(slug.as_str()).and_then(|p| p.strip_suffix('.')).is_some_and(one_label) {
+    } else if prefix
+        .strip_suffix(slug.as_str())
+        .and_then(|p| p.strip_suffix('.'))
+        .is_some_and(one_label)
+    {
         (Budget::Ui, false)
     } else {
         return Err(Refusal::UnknownName);
@@ -372,10 +380,15 @@ impl Net {
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
         match (self.addr, ip) {
-            (IpAddr::V4(n), IpAddr::V4(i)) => {
-                in_prefix(u128::from(u32::from(n)), u128::from(u32::from(i)), self.prefix, 32)
+            (IpAddr::V4(n), IpAddr::V4(i)) => in_prefix(
+                u128::from(u32::from(n)),
+                u128::from(u32::from(i)),
+                self.prefix,
+                32,
+            ),
+            (IpAddr::V6(n), IpAddr::V6(i)) => {
+                in_prefix(u128::from(n), u128::from(i), self.prefix, 128)
             }
-            (IpAddr::V6(n), IpAddr::V6(i)) => in_prefix(u128::from(n), u128::from(i), self.prefix, 128),
             _ => false,
         }
     }
@@ -429,7 +442,10 @@ impl AddressTable {
                 if o[0] == 169 && o[1] == 254 {
                     return Err(Refusal::LinkLocal);
                 }
-                if o[0] == 10 || (o[0] == 172 && (16..32).contains(&o[1])) || (o[0] == 192 && o[1] == 168) {
+                if o[0] == 10
+                    || (o[0] == 172 && (16..32).contains(&o[1]))
+                    || (o[0] == 192 && o[1] == 168)
+                {
                     return Err(Refusal::Private);
                 }
                 if o[0] == 100 && (64..128).contains(&o[1]) {
@@ -541,7 +557,8 @@ mod tests {
             .collect()
     }
 
-    const V1: &str = "0d 0a 0d 0a 00 0d 0a 51 55 49 54 0a 21 11 00 0c cb 00 71 07 c6 33 64 0a c9 3a 03 55";
+    const V1: &str =
+        "0d 0a 0d 0a 00 0d 0a 51 55 49 54 0a 21 11 00 0c cb 00 71 07 c6 33 64 0a c9 3a 03 55";
     const V2: &str = "0d 0a 0d 0a 00 0d 0a 51 55 49 54 0a 21 21 00 24 \
         20 01 0d b8 00 00 00 00 00 00 00 00 00 00 00 07 \
         20 01 0d b8 01 00 00 00 00 00 00 00 00 00 00 0a c9 3a 03 55";
@@ -557,7 +574,12 @@ mod tests {
     fn admit_test(b: &[u8]) -> Result<Class, Refusal> {
         let (h, n) = parse(b)?;
         assert_eq!(n, b.len());
-        admit(&h, &AddressTable::for_tests(vec![]), "example", "wrendns.net")
+        admit(
+            &h,
+            &AddressTable::for_tests(vec![]),
+            "example",
+            "wrendns.net",
+        )
     }
 
     // REQ: CLD-901 (§14.1 V1) — no AUTHORITY TLV is malformed.
@@ -595,7 +617,12 @@ mod tests {
         );
         let (h, _) = parse(&hex(V3)).unwrap();
         assert_eq!(
-            admit(&h, &AddressTable::production(vec![]), "example", "wrendns.net"),
+            admit(
+                &h,
+                &AddressTable::production(vec![]),
+                "example",
+                "wrendns.net"
+            ),
             Err(Refusal::Special)
         );
         assert_eq!(h.authority, "example.wrendns.net");
@@ -628,14 +655,24 @@ mod tests {
         );
         assert!(h.from_tunnel_address());
         assert_eq!(
-            admit(&h, &AddressTable::for_tests(vec![]), "example", "wrendns.net"),
+            admit(
+                &h,
+                &AddressTable::for_tests(vec![]),
+                "example",
+                "wrendns.net"
+            ),
             Ok(Class {
                 budget: Budget::Dns,
                 acceptor: Acceptor::Dot
             })
         );
         assert_eq!(
-            admit(&h, &AddressTable::production(vec![]), "example", "wrendns.net"),
+            admit(
+                &h,
+                &AddressTable::production(vec![]),
+                "example",
+                "wrendns.net"
+            ),
             Err(Refusal::Special)
         );
         // Any of the three TLVs repeated is refused.
@@ -650,7 +687,11 @@ mod tests {
             b.extend_from_slice(v);
             let n = u16::try_from(b.len() - 16).unwrap().to_be_bytes();
             b[14..16].copy_from_slice(&n);
-            assert_eq!(parse(&b).map(|x| x.1), Err(Refusal::Malformed), "TLV {t:#x}");
+            assert_eq!(
+                parse(&b).map(|x| x.1),
+                Err(Refusal::Malformed),
+                "TLV {t:#x}"
+            );
         }
     }
 
@@ -661,8 +702,14 @@ mod tests {
         let mut b = hex(V5);
         b[26..28].copy_from_slice(&[0x1f, 0x90]);
         let (h, _) = parse(&b).unwrap();
-        for t in [AddressTable::for_tests(vec![]), AddressTable::production(vec![])] {
-            assert_eq!(admit(&h, &t, "example", "wrendns.net"), Err(Refusal::Malformed));
+        for t in [
+            AddressTable::for_tests(vec![]),
+            AddressTable::production(vec![]),
+        ] {
+            assert_eq!(
+                admit(&h, &t, "example", "wrendns.net"),
+                Err(Refusal::Malformed)
+            );
         }
         // V3 with port 853: a UI name on the DoT port is malformed.
         let mut b = hex(V3);
@@ -696,10 +743,15 @@ mod tests {
                 acceptor: Acceptor::Dot
             })
         );
-        assert_eq!(classify(n, 443, "example", "wrendns.net"), Err(Refusal::Malformed));
+        assert_eq!(
+            classify(n, 443, "example", "wrendns.net"),
+            Err(Refusal::Malformed)
+        );
         // DoH identifies a device by the key in the path on the DNS site's own name.
         assert_eq!(
-            classify("example-dns.wrendns.net", 443, "example", "wrendns.net").unwrap().acceptor,
+            classify("example-dns.wrendns.net", 443, "example", "wrendns.net")
+                .unwrap()
+                .acceptor,
             Acceptor::Https
         );
     }
@@ -750,7 +802,13 @@ mod tests {
             assert_eq!(t.check(a.parse().unwrap()), Err(*want), "{a}");
         }
         // Globally reachable exceptions inside refused blocks, and ordinary public addresses.
-        for ok in ["192.0.0.9", "1.1.1.1", "8.8.8.8", "2606:4700:4700::1111", "2001:4860:4860::8888"] {
+        for ok in [
+            "192.0.0.9",
+            "1.1.1.1",
+            "8.8.8.8",
+            "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+        ] {
             assert_eq!(t.check(ok.parse().unwrap()), Ok(()), "{ok}");
         }
         // The test table allows the documentation ranges only.
@@ -758,7 +816,10 @@ mod tests {
         for ok in ["203.0.113.7", "198.51.100.1", "192.0.2.1", "2001:db8::7"] {
             assert_eq!(tt.check(ok.parse().unwrap()), Ok(()), "{ok}");
         }
-        assert_eq!(tt.check("198.18.0.1".parse().unwrap()), Err(Refusal::Special));
+        assert_eq!(
+            tt.check("198.18.0.1".parse().unwrap()),
+            Err(Refusal::Special)
+        );
     }
 
     // REQ: CLD-901 (§12.2) — `lan_networks` entries shorter than /8 or /32 are refused.

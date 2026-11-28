@@ -102,7 +102,13 @@ impl Tunnel {
 
     /// Offers a large object to the broker by reference (§2.5); at most 16 may be outstanding.
     pub async fn offer_blob(&self, kind: &str, bytes: Vec<u8>) -> Result<[u8; 32], ()> {
-        let c = self.shared.current.lock().ok().and_then(|g| g.clone()).ok_or(())?;
+        let c = self
+            .shared
+            .current
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or(())?;
         streams::offer_out(&c, kind, bytes).await
     }
 }
@@ -120,7 +126,9 @@ fn instance() -> [u8; 8] {
 }
 
 fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// The dial loop: attempt, classify the end, wait, repeat.
@@ -168,7 +176,9 @@ fn after(sh: &Shared, end: &End, attempts: u32) -> (Duration, State) {
     match end {
         End::Stopped => (Duration::ZERO, State::Off),
         End::Untrusted(why) => {
-            st.set_error(format!("the cloud's tunnel is not trusted: {why}. Link the node again."));
+            st.set_error(format!(
+                "the cloud's tunnel is not trusted: {why}. Link the node again."
+            ));
             st.raise(health::TUNNEL_UNTRUSTED);
             Metrics::bump(&st.metrics.failed_attempts);
             (normal(0), State::Backoff)
@@ -188,7 +198,10 @@ fn after(sh: &Shared, end: &End, attempts: u32) -> (Duration, State) {
             st.raise(health::VERSION_UNSUPPORTED);
             (cap(Duration::from_secs(backoff::CAP_SECS)), State::Backoff)
         }
-        End::Closed { reason, retry_after_s } => {
+        End::Closed {
+            reason,
+            retry_after_s,
+        } => {
             st.set_error(format!("the cloud closed the tunnel: {reason}"));
             (normal(*retry_after_s), State::Backoff)
         }
@@ -220,7 +233,8 @@ fn alert_in(e: &(dyn std::error::Error + 'static)) -> Option<rustls::AlertDescri
         }
         if let Some(io) = x.downcast_ref::<std::io::Error>() {
             if let Some(inner) = io.get_ref() {
-                if let Some(rustls::Error::AlertReceived(a)) = inner.downcast_ref::<rustls::Error>() {
+                if let Some(rustls::Error::AlertReceived(a)) = inner.downcast_ref::<rustls::Error>()
+                {
                     return Some(*a);
                 }
             }
@@ -241,9 +255,18 @@ fn end_for_alert(a: rustls::AlertDescription) -> Option<End> {
 /// One attempt. Returns how it ended and when its hellos completed (if they did).
 async fn connect_once(sh: &Arc<Shared>) -> (End, Option<Instant>) {
     let t = sh.cfg.timeouts.clone();
-    let accepted = sh.pins.lock().map(|p| p.accepted(now_unix())).unwrap_or_default();
+    let accepted = sh
+        .pins
+        .lock()
+        .map(|p| p.accepted(now_unix()))
+        .unwrap_or_default();
     let (verifier, outcome) = TunnelVerifier::new(accepted, provider(sh.cfg.has_aes));
-    let cc = match client_config(verifier, sh.cfg.chain.clone(), sh.cfg.key.clone_key(), sh.cfg.has_aes) {
+    let cc = match client_config(
+        verifier,
+        sh.cfg.chain.clone(),
+        sh.cfg.key.clone_key(),
+        sh.cfg.has_aes,
+    ) {
         Ok(c) => c,
         Err(e) => return (End::Failed(format!("TLS configuration: {e}")), None),
     };
@@ -256,11 +279,19 @@ async fn connect_once(sh: &Arc<Shared>) -> (End, Option<Instant>) {
         Err(_) => return (End::Failed("connect timed out".into()), None),
     };
     let _ = tcp.set_nodelay(true);
-    let tls = match tokio::time::timeout(t.handshake, TlsConnector::from(Arc::new(cc)).connect(name, tcp)).await {
+    let tls = match tokio::time::timeout(
+        t.handshake,
+        TlsConnector::from(Arc::new(cc)).connect(name, tcp),
+    )
+    .await
+    {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
             if outcome.untrusted() {
-                return (End::Untrusted("the broker's chain matches no pinned key".into()), None);
+                return (
+                    End::Untrusted("the broker's chain matches no pinned key".into()),
+                    None,
+                );
             }
             if let Some(end) = alert_in(&e).and_then(end_for_alert) {
                 return (end, None);
@@ -274,11 +305,16 @@ async fn connect_once(sh: &Arc<Shared>) -> (End, Option<Instant>) {
         let c = tls.get_ref().1;
         (
             c.alpn_protocol() == Some(crate::tls::ALPN),
-            c.negotiated_cipher_suite().map(suite_name).unwrap_or_default(),
+            c.negotiated_cipher_suite()
+                .map(suite_name)
+                .unwrap_or_default(),
         )
     };
     if !alpn_ok {
-        return (End::Failed("the broker did not negotiate wrendns-tunnel/1".into()), None);
+        return (
+            End::Failed("the broker did not negotiate wrendns-tunnel/1".into()),
+            None,
+        );
     }
     sh.status.set_suite(suite);
     let slot = outcome.matched();
@@ -382,8 +418,14 @@ struct Ctl {
 
 /// The control stream's task: the node's hello, the broker's hello, heartbeats, and everything the
 /// broker sends on the stream.
-pub(crate) async fn control_task(conn: Arc<Conn>, mut body: Incoming, mut tx: Sender<Bytes, h2::Error>) {
-    let Some(mut out_rx) = conn.out_rx.lock().ok().and_then(|mut g| g.take()) else { return };
+pub(crate) async fn control_task(
+    conn: Arc<Conn>,
+    mut body: Incoming,
+    mut tx: Sender<Bytes, h2::Error>,
+) {
+    let Some(mut out_rx) = conn.out_rx.lock().ok().and_then(|mut g| g.take()) else {
+        return;
+    };
     // The writer: frames in order, ending the node's half when the connection drops its sender.
     tokio::spawn(async move {
         while let Some(f) = out_rx.recv().await {
@@ -483,7 +525,8 @@ impl Ctl {
         let now = Instant::now();
         let t = self.conn.sh.cfg.timeouts.clone();
         if !self.got_hello && now >= self.hello_sent + hello_wait {
-            self.conn.finish(End::Failed("no BrokerHello within 10 s".into()));
+            self.conn
+                .finish(End::Failed("no BrokerHello within 10 s".into()));
             return Flow::Stop;
         }
         if self.is_closing() {
@@ -492,7 +535,9 @@ impl Ctl {
         if self.conn.hello_done.load(Ordering::Acquire) {
             if now >= self.last_ack + t.liveness {
                 // Gone after three missed intervals: close and reconnect (§5).
-                self.conn.close_with(reason::SHUTDOWN, End::Unreachable).await;
+                self.conn
+                    .close_with(reason::SHUTDOWN, End::Unreachable)
+                    .await;
                 return Flow::Stop;
             }
             if now >= self.next_hb {
@@ -505,7 +550,13 @@ impl Ctl {
             .conn
             .blob
             .lock()
-            .map(|b| b.inbound.iter().filter(|(_, o)| !o.ended && now >= o.deadline).map(|(h, _)| *h).collect())
+            .map(|b| {
+                b.inbound
+                    .iter()
+                    .filter(|(_, o)| !o.ended && now >= o.deadline)
+                    .map(|(h, _)| *h)
+                    .collect()
+            })
             .unwrap_or_default();
         for h in expired {
             self.conn.finish_in_offer(h, false, "blob_expired").await;
@@ -518,7 +569,8 @@ impl Ctl {
                 }
             }
             b.outbound.retain(|_, o| now < o.sent + t.blob_free);
-            b.inbound.retain(|_, o| !(o.ended && now >= o.deadline + t.blob_free));
+            b.inbound
+                .retain(|_, o| !(o.ended && now >= o.deadline + t.blob_free));
         }
         Flow::Go
     }
@@ -580,7 +632,8 @@ impl Ctl {
             proto::Body::BrokerHello(h) => self.on_broker_hello(h).await,
             proto::Body::HeartbeatAck(a) => {
                 if !conn.hello_done.load(Ordering::Acquire) {
-                    conn.protocol_error("an acknowledgement before the hellos").await;
+                    conn.protocol_error("an acknowledgement before the hellos")
+                        .await;
                     return Flow::Stop;
                 }
                 if let Err(Fault::Protocol(w)) = check_heartbeat_ack(&a) {
@@ -629,12 +682,18 @@ impl Ctl {
             return Flow::Go;
         }
         if h.protocol > PROTOCOL || h.protocol < MIN_PROTOCOL {
-            conn.protocol_error("a version the node did not offer").await;
+            conn.protocol_error("a version the node did not offer")
+                .await;
             return Flow::Stop;
         }
-        if h.tenant_id != sh.cfg.binding.tenant_id || !h.slug.eq_ignore_ascii_case(&sh.cfg.binding.slug) {
-            conn.close_with(reason::SHUTDOWN, End::Untrusted("the broker's hello names another tenant or slug".into()))
-                .await;
+        if h.tenant_id != sh.cfg.binding.tenant_id
+            || !h.slug.eq_ignore_ascii_case(&sh.cfg.binding.slug)
+        {
+            conn.close_with(
+                reason::SHUTDOWN,
+                End::Untrusted("the broker's hello names another tenant or slug".into()),
+            )
+            .await;
             return Flow::Stop;
         }
         // The first successful connection under a pin promotes it (§2.1.1): the broker's chain was
@@ -663,7 +722,8 @@ impl Ctl {
         }
         if h.renew_only {
             // The node dialled a full tunnel and the broker disagrees about expiry (§4.1).
-            conn.close_with(reason::SHUTDOWN, End::RenewOnlyDisagreement).await;
+            conn.close_with(reason::SHUTDOWN, End::RenewOnlyDisagreement)
+                .await;
             return Flow::Stop;
         }
         conn.hello_done.store(true, Ordering::Release);
@@ -688,8 +748,14 @@ impl Ctl {
         let now = Instant::now();
         self.last_ack = now;
         st.clear(health::UNREACHABLE);
-        let sent = self.sent.iter().position(|(s, _, _)| *s == a.seq).and_then(|i| self.sent.remove(i));
-        let rtt = sent.map_or(0, |(_, at, _)| u64::try_from(now.duration_since(at).as_millis()).unwrap_or(u64::MAX));
+        let sent = self
+            .sent
+            .iter()
+            .position(|(s, _, _)| *s == a.seq)
+            .and_then(|i| self.sent.remove(i));
+        let rtt = sent.map_or(0, |(_, at, _)| {
+            u64::try_from(now.duration_since(at).as_millis()).unwrap_or(u64::MAX)
+        });
         // The offset is shown and never used to sign (§5).
         let offset = i64::try_from(a.broker_time / 1000).unwrap_or(i64::MAX)
             - i64::try_from(now_unix()).unwrap_or(0);
@@ -724,7 +790,11 @@ impl Ctl {
             reason::VERSION_UNSUPPORTED => End::VersionUnsupported,
             // `suspended` is treated as `draining`.
             _ => End::Closed {
-                reason: if r == reason::SUSPENDED { reason::DRAINING.into() } else { c.reason.clone() },
+                reason: if r == reason::SUSPENDED {
+                    reason::DRAINING.into()
+                } else {
+                    c.reason.clone()
+                },
                 retry_after_s: c.retry_after_s,
             },
         };

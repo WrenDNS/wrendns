@@ -7,9 +7,11 @@ use std::time::Duration;
 
 use prost::Message as _;
 
-use crate::fake_broker::fixture::{Fixture, Opts, SLUG, SUFFIX, ids};
+use crate::fake_broker::fixture::{Fixture, Opts, ids};
 use crate::fake_broker::pki::TestCa;
-use crate::proto::{Body, BrokerHello, CaRollover, CaRolloverSigned, Close, Lease, TunnelFrame, frame, reason};
+use crate::proto::{
+    Body, BrokerHello, CaRollover, CaRolloverSigned, Close, Lease, TunnelFrame, frame, reason,
+};
 use crate::status::{Metrics, State, health};
 use crate::tests_support::*;
 use crate::tls::{CaKey, KeyType, PinSet};
@@ -21,9 +23,16 @@ use crate::tls::{CaKey, KeyType, PinSet};
 async fn cld_901_start_up_sequence_and_heartbeats() {
     let mut f = Fixture::new().await;
     let mut conn = f.broker.accept().await;
-    assert_eq!(conn.info.sni.as_deref(), Some("tunnel.wrendns.net"), "the SNI is set explicitly");
+    assert_eq!(
+        conn.info.sni.as_deref(),
+        Some("tunnel.wrendns.net"),
+        "the SNI is set explicitly"
+    );
     assert_eq!(conn.info.alpn.as_deref(), Some(&b"wrendns-tunnel/1"[..]));
-    assert!(!conn.info.saw_psk && !conn.info.saw_early_data, "no pre_shared_key, no early data");
+    assert!(
+        !conn.info.saw_psk && !conn.info.saw_early_data,
+        "no pre_shared_key, no early data"
+    );
     assert_eq!(conn.info.ids, Some(ids()));
     let mut ctl = conn.open_control().await;
     assert_eq!(ctl.status, 200, "the control stream is answered 200");
@@ -34,10 +43,17 @@ async fn cld_901_start_up_sequence_and_heartbeats() {
     assert_eq!(h.cluster_id, ids().cluster_id);
     assert_eq!(h.node_id, ids().node_id);
     assert_eq!(h.instance.len(), 8);
-    assert_eq!(h.instance, f.tunnel.instance(), "the instance of the tunnel");
+    assert_eq!(
+        h.instance,
+        f.tunnel.instance(),
+        "the instance of the tunnel"
+    );
     assert!(crate::proto::check_node_hello(&h, &ids()).is_ok());
     // No heartbeat before the broker's hello.
-    assert!(ctl.recv_within(Duration::from_millis(300)).await.is_err(), "nothing before BrokerHello");
+    assert!(
+        ctl.recv_within(Duration::from_millis(300)).await.is_err(),
+        "nothing before BrokerHello"
+    );
     ctl.send(&hello_frame()).await;
     let hb = next_heartbeat(&mut ctl).await;
     assert_eq!(hb.seq, 1);
@@ -51,7 +67,11 @@ async fn cld_901_start_up_sequence_and_heartbeats() {
     until("Up", || state(&f) == State::Up).await;
     assert_eq!(next_heartbeat(&mut ctl).await.seq, 2);
     assert_eq!(next_heartbeat(&mut ctl).await.seq, 3);
-    assert_eq!(f.tunnel.status.snapshot().suite.is_empty(), false, "cloud_status shows the suite");
+    assert_eq!(
+        f.tunnel.status.snapshot().suite.is_empty(),
+        false,
+        "cloud_status shows the suite"
+    );
     assert!(f.tunnel.status.metrics.up.load(Ordering::Relaxed));
 }
 
@@ -76,10 +96,22 @@ async fn cld_901_identity_mismatch_gets_close_and_no_broker_hello() {
     let mut ctl = conn.open_control().await;
     let h = next_hello(&mut ctl).await;
     let cert = conn.info.ids.clone().unwrap();
-    assert_eq!(crate::proto::check_node_hello(&h, &cert), Err(crate::proto::Fault::IdentityMismatch));
+    assert_eq!(
+        crate::proto::check_node_hello(&h, &cert),
+        Err(crate::proto::Fault::IdentityMismatch)
+    );
     ctl.send(&close_frame(reason::IDENTITY_MISMATCH)).await;
-    until("a failed attempt or a redial", || f.tunnel.status.state() != State::Up).await;
-    assert!(f.broker.accept_within(Duration::from_secs(5)).await.is_some(), "the node dials again");
+    until("a failed attempt or a redial", || {
+        f.tunnel.status.state() != State::Up
+    })
+    .await;
+    assert!(
+        f.broker
+            .accept_within(Duration::from_secs(5))
+            .await
+            .is_some(),
+        "the node dials again"
+    );
 }
 
 // REQ: CLD-901 (§3, §14.5) — an unsupported version gets BrokerHello{protocol: 0} and
@@ -90,7 +122,11 @@ async fn cld_901_unsupported_version_raises_cloud_version_unsupported() {
     let mut conn = f.broker.accept().await;
     let mut ctl = conn.open_control().await;
     next_hello(&mut ctl).await;
-    ctl.send(&frame(Body::BrokerHello(BrokerHello { protocol: 0, ..BrokerHello::default() }))).await;
+    ctl.send(&frame(Body::BrokerHello(BrokerHello {
+        protocol: 0,
+        ..BrokerHello::default()
+    })))
+    .await;
     ctl.send(&frame(Body::Close(Close {
         reason: reason::VERSION_UNSUPPORTED.into(),
         supported_min: 2,
@@ -98,9 +134,27 @@ async fn cld_901_unsupported_version_raises_cloud_version_unsupported() {
         ..Close::default()
     })))
     .await;
-    until("cloud_version_unsupported", || f.tunnel.status.reasons().contains(&health::VERSION_UNSUPPORTED)).await;
-    assert!(f.tunnel.status.snapshot().last_error.contains("Update the node"));
-    assert!(f.broker.accept_within(Duration::from_secs(5)).await.is_some(), "retried at the backoff cap");
+    until("cloud_version_unsupported", || {
+        f.tunnel
+            .status
+            .reasons()
+            .contains(&health::VERSION_UNSUPPORTED)
+    })
+    .await;
+    assert!(
+        f.tunnel
+            .status
+            .snapshot()
+            .last_error
+            .contains("Update the node")
+    );
+    assert!(
+        f.broker
+            .accept_within(Duration::from_secs(5))
+            .await
+            .is_some(),
+        "retried at the backoff cap"
+    );
 }
 
 // REQ: CLD-901 (§3) — a BrokerHello naming another tenant or slug closes the tunnel and raises
@@ -108,15 +162,27 @@ async fn cld_901_unsupported_version_raises_cloud_version_unsupported() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cld_901_broker_hello_for_another_tenant_or_slug_is_untrusted() {
     for bad in [
-        BrokerHello { tenant_id: vec![9; 16], ..crate::tests_support::broker_hello() },
-        BrokerHello { slug: "someoneelse".into(), ..crate::tests_support::broker_hello() },
+        BrokerHello {
+            tenant_id: vec![9; 16],
+            ..crate::tests_support::broker_hello()
+        },
+        BrokerHello {
+            slug: "someoneelse".into(),
+            ..crate::tests_support::broker_hello()
+        },
     ] {
         let mut f = Fixture::new().await;
         let mut conn = f.broker.accept().await;
         let mut ctl = conn.open_control().await;
         next_hello(&mut ctl).await;
         ctl.send(&frame(Body::BrokerHello(bad))).await;
-        until("cloud_tunnel_untrusted", || f.tunnel.status.reasons().contains(&health::TUNNEL_UNTRUSTED)).await;
+        until("cloud_tunnel_untrusted", || {
+            f.tunnel
+                .status
+                .reasons()
+                .contains(&health::TUNNEL_UNTRUSTED)
+        })
+        .await;
         let c = until_close(&mut ctl).await.expect("a Close");
         assert_eq!(c.reason, reason::SHUTDOWN);
     }
@@ -128,9 +194,17 @@ async fn cld_901_broker_hello_for_another_tenant_or_slug_is_untrusted() {
 async fn cld_901_no_control_stream_closes_and_backs_off() {
     let mut f = Fixture::new().await;
     let conn = f.broker.accept().await;
-    until("a failed attempt", || Metrics::get(&f.tunnel.status.metrics.failed_attempts) >= 1).await;
+    until("a failed attempt", || {
+        Metrics::get(&f.tunnel.status.metrics.failed_attempts) >= 1
+    })
+    .await;
     until("the connection to close", || !conn.is_up()).await;
-    assert!(f.broker.accept_within(Duration::from_secs(5)).await.is_some());
+    assert!(
+        f.broker
+            .accept_within(Duration::from_secs(5))
+            .await
+            .is_some()
+    );
 }
 
 // REQ: CLD-901 (§3.1 step 5) — no BrokerHello within the wait closes and counts a failed attempt.
@@ -140,8 +214,16 @@ async fn cld_901_no_broker_hello_closes_and_backs_off() {
     let mut conn = f.broker.accept().await;
     let mut ctl = conn.open_control().await;
     next_hello(&mut ctl).await;
-    until("a failed attempt", || Metrics::get(&f.tunnel.status.metrics.failed_attempts) >= 1).await;
-    assert!(f.broker.accept_within(Duration::from_secs(5)).await.is_some());
+    until("a failed attempt", || {
+        Metrics::get(&f.tunnel.status.metrics.failed_attempts) >= 1
+    })
+    .await;
+    assert!(
+        f.broker
+            .accept_within(Duration::from_secs(5))
+            .await
+            .is_some()
+    );
 }
 
 // REQ: CLD-901 (§3.1) — a relayed stream opened before BrokerHello gets Close{protocol_error}.
@@ -151,7 +233,16 @@ async fn cld_901_relayed_stream_before_broker_hello_is_a_protocol_error() {
     let mut conn = f.broker.accept().await;
     let mut ctl = conn.open_control().await;
     next_hello(&mut ctl).await;
-    let r = conn.relay(crate::relay::encode("203.0.113.7:51514".parse().unwrap(), "198.51.100.10:443".parse().unwrap(), &[]), &[]).await;
+    let r = conn
+        .relay(
+            crate::relay::encode(
+                "203.0.113.7:51514".parse().unwrap(),
+                "198.51.100.10:443".parse().unwrap(),
+                &[],
+            ),
+            &[],
+        )
+        .await;
     assert_eq!(r.status, 400);
     assert_eq!(r.reason.as_deref(), Some("protocol_error"));
     let c = until_close(&mut ctl).await.expect("a Close");
@@ -165,14 +256,22 @@ async fn cld_901_control_stream_ending_closes_the_tunnel_and_the_node_redials() 
     let mut f = Fixture::new().await;
     let (_conn, mut ctl, _) = up(&mut f).await;
     ctl.end();
-    assert!(f.broker.accept_within(Duration::from_secs(5)).await.is_some(), "a new connection");
+    assert!(
+        f.broker
+            .accept_within(Duration::from_secs(5))
+            .await
+            .is_some(),
+        "a new connection"
+    );
 }
 
 async fn fault(bytes: Vec<u8>, what: &str) {
     let mut f = Fixture::new().await;
     let (_conn, mut ctl, _) = up(&mut f).await;
     ctl.send_raw(bytes).await;
-    let c = until_close(&mut ctl).await.unwrap_or_else(|| panic!("{what}: a Close"));
+    let c = until_close(&mut ctl)
+        .await
+        .unwrap_or_else(|| panic!("{what}: a Close"));
     assert_eq!(c.reason, reason::PROTOCOL_ERROR, "{what}");
 }
 
@@ -181,8 +280,16 @@ async fn fault(bytes: Vec<u8>, what: &str) {
 async fn cld_901_framing_faults_close_with_protocol_error() {
     fault(vec![0x00, 0x10, 0x00, 0x01], "a length over 1 MiB").await;
     fault(vec![0, 0, 0, 0], "a zero length").await;
-    fault(vec![0, 0, 0, 2, 0x0a, 0x05], "a payload that does not decode").await;
-    fault(vec![0, 0, 0, 2, 0x1a, 0x00], "a Heartbeat from the broker (wrong direction)").await;
+    fault(
+        vec![0, 0, 0, 2, 0x0a, 0x05],
+        "a payload that does not decode",
+    )
+    .await;
+    fault(
+        vec![0, 0, 0, 2, 0x1a, 0x00],
+        "a Heartbeat from the broker (wrong direction)",
+    )
+    .await;
     // F1 sent as a second hello (and the wrong direction too).
     let mut f1 = crate::frame::encode(&frame(Body::NodeHello(crate::proto::NodeHello::default())));
     f1.truncate(f1.len());
@@ -202,7 +309,9 @@ async fn cld_901_length_of_one_mib_is_read_not_refused() {
     while tokio::time::Instant::now() < until {
         match ctl.recv_within(Duration::from_millis(600)).await {
             Err(()) => break,
-            Ok(Some(TunnelFrame { body: Some(Body::Close(c)) })) => panic!("closed: {c:?}"),
+            Ok(Some(TunnelFrame {
+                body: Some(Body::Close(c)),
+            })) => panic!("closed: {c:?}"),
             Ok(Some(_)) => {}
             Ok(None) => panic!("the stream ended"),
         }
@@ -213,9 +322,18 @@ async fn cld_901_length_of_one_mib_is_read_not_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cld_901_malformed_broker_hello_is_a_protocol_error() {
     for bad in [
-        BrokerHello { tenant_id: vec![1; 15], ..crate::tests_support::broker_hello() },
-        BrokerHello { slug: "abc".into(), ..crate::tests_support::broker_hello() },
-        BrokerHello { protocol: 7, ..crate::tests_support::broker_hello() },
+        BrokerHello {
+            tenant_id: vec![1; 15],
+            ..crate::tests_support::broker_hello()
+        },
+        BrokerHello {
+            slug: "abc".into(),
+            ..crate::tests_support::broker_hello()
+        },
+        BrokerHello {
+            protocol: 7,
+            ..crate::tests_support::broker_hello()
+        },
     ] {
         let mut f = Fixture::new().await;
         let mut conn = f.broker.accept().await;
@@ -233,7 +351,10 @@ async fn cld_901_unknown_frame_type_is_ignored_and_counted() {
     let mut f = Fixture::new().await;
     let (_conn, mut ctl, _) = up(&mut f).await;
     ctl.send_raw(vec![0, 0, 0, 3, 0xc2, 0x02, 0x00]).await;
-    until("the frame to be counted", || Metrics::get(&f.tunnel.status.metrics.frames_ignored) == 1).await;
+    until("the frame to be counted", || {
+        Metrics::get(&f.tunnel.status.metrics.frames_ignored) == 1
+    })
+    .await;
     assert_eq!(f.tunnel.status.state(), State::Up);
 }
 
@@ -248,31 +369,53 @@ async fn cld_901_lease_status_and_cloud_lease_refused() {
         v.role = "primary".into();
         v.epoch = 5;
         v.primary_node_id = ids().node_id.to_vec();
-        v.lease = Some(Lease { signed: vec![1, 2, 3], sig: vec![4; 64] });
+        v.lease = Some(Lease {
+            signed: vec![1, 2, 3],
+            sig: vec![4; 64],
+        });
     }
     let (_conn, mut ctl, hb) = up(&mut f).await;
     assert_eq!(hb.role, "primary");
     assert_eq!(hb.epoch, 5);
     assert_eq!(hb.primary_node_id, ids().node_id.to_vec());
-    assert_eq!(hb.lease, Some(Lease { signed: vec![1, 2, 3], sig: vec![4; 64] }));
+    assert_eq!(
+        hb.lease,
+        Some(Lease {
+            signed: vec![1, 2, 3],
+            sig: vec![4; 64]
+        })
+    );
     for _ in 0..3 {
         let h = next_heartbeat(&mut ctl).await;
         // A broker clock 90 s ahead: shown as an offset, never used to sign.
         let mut a = ack(h.seq, "lease_expired");
-        if let Some(TunnelFrame { body: Some(Body::HeartbeatAck(x)) }) = Some(&mut a) {
+        if let Some(TunnelFrame {
+            body: Some(Body::HeartbeatAck(x)),
+        }) = Some(&mut a)
+        {
             x.broker_time += 90_000;
         }
         ctl.send(&a).await;
     }
-    until("cloud_lease_refused", || f.tunnel.status.reasons().contains(&health::LEASE_REFUSED)).await;
+    until("cloud_lease_refused", || {
+        f.tunnel.status.reasons().contains(&health::LEASE_REFUSED)
+    })
+    .await;
     let s = f.tunnel.status.snapshot();
     assert_eq!(s.lease_status, "lease_expired");
-    assert!((89..=91).contains(&s.clock_offset_s.unwrap()), "{:?}", s.clock_offset_s);
+    assert!(
+        (89..=91).contains(&s.clock_offset_s.unwrap()),
+        "{:?}",
+        s.clock_offset_s
+    );
     // The state is degraded only: the tunnel is still up.
     assert_eq!(s.state, State::Up);
     let h = next_heartbeat(&mut ctl).await;
     ctl.send(&ack(h.seq, "unconfirmed")).await;
-    until("cloud_lease_refused cleared", || !f.tunnel.status.reasons().contains(&health::LEASE_REFUSED)).await;
+    until("cloud_lease_refused cleared", || {
+        !f.tunnel.status.reasons().contains(&health::LEASE_REFUSED)
+    })
+    .await;
     // Odd sequence numbers are acknowledged as they are and change nothing.
     for seq in [0, 7, 7] {
         ctl.send(&ack(seq, "ok")).await;
@@ -288,8 +431,16 @@ async fn cld_901_no_acknowledgement_raises_cloud_unreachable_and_redials() {
     o.timeouts.liveness = Duration::from_millis(700);
     let mut f = Fixture::with(o).await;
     let (_conn, _ctl, _) = up(&mut f).await;
-    until("cloud_unreachable", || f.tunnel.status.reasons().contains(&health::UNREACHABLE)).await;
-    assert!(f.broker.accept_within(Duration::from_secs(5)).await.is_some());
+    until("cloud_unreachable", || {
+        f.tunnel.status.reasons().contains(&health::UNREACHABLE)
+    })
+    .await;
+    assert!(
+        f.broker
+            .accept_within(Duration::from_secs(5))
+            .await
+            .is_some()
+    );
 }
 
 // REQ: CLD-901 (§2.1, §2.2) — the node negotiates wrendns-tunnel/1; a broker that negotiates no
@@ -304,7 +455,10 @@ async fn cld_901_node_closes_when_no_alpn_was_negotiated() {
     let mut f = Fixture::with(o).await;
     let conn = f.broker.accept().await;
     assert_eq!(conn.info.alpn, None);
-    until("a failed attempt", || Metrics::get(&f.tunnel.status.metrics.failed_attempts) >= 1).await;
+    until("a failed attempt", || {
+        Metrics::get(&f.tunnel.status.metrics.failed_attempts) >= 1
+    })
+    .await;
 }
 
 async fn raw_client(f: &Fixture, alpn: bool, sni: bool) -> Result<(), String> {
@@ -312,7 +466,10 @@ async fn raw_client(f: &Fixture, alpn: bool, sni: bool) -> Result<(), String> {
     let (cert, key) = f.cloud_ca.client_cert(&ids(), 30);
     let ca = f.broker.tunnel_ca.lock().unwrap().clone();
     let (v, _) = crate::tls::TunnelVerifier::new(
-        vec![(crate::tls::Slot::Current, CaKey::from_spki(&ca.spki()).unwrap())],
+        vec![(
+            crate::tls::Slot::Current,
+            CaKey::from_spki(&ca.spki()).unwrap(),
+        )],
         crate::tls::provider(true),
     );
     let mut cc = crate::tls::client_config(v, vec![cert], key, true).map_err(|e| e.to_string())?;
@@ -320,7 +477,9 @@ async fn raw_client(f: &Fixture, alpn: bool, sni: bool) -> Result<(), String> {
         cc.alpn_protocols.clear();
     }
     cc.enable_sni = sni;
-    let tcp = tokio::net::TcpStream::connect(f.broker.addr).await.map_err(|e| e.to_string())?;
+    let tcp = tokio::net::TcpStream::connect(f.broker.addr)
+        .await
+        .map_err(|e| e.to_string())?;
     let name = ServerName::try_from("tunnel.wrendns.net").unwrap();
     let mut tls = tokio_rustls::TlsConnector::from(std::sync::Arc::new(cc))
         .connect(name, tcp)
@@ -328,18 +487,33 @@ async fn raw_client(f: &Fixture, alpn: bool, sni: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     // Read until the broker closes: it must do so before any HTTP/2 byte.
     let mut buf = [0u8; 64];
-    let n = tokio::time::timeout(Duration::from_secs(3), tokio::io::AsyncReadExt::read(&mut tls, &mut buf))
-        .await
-        .map_err(|_| "timeout".to_string())?
-        .map_err(|e| e.to_string())?;
-    if n == 0 { Ok(()) } else { Err(format!("{n} bytes from the broker")) }
+    let n = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::io::AsyncReadExt::read(&mut tls, &mut buf),
+    )
+    .await
+    .map_err(|_| "timeout".to_string())?
+    .map_err(|e| e.to_string())?;
+    if n == 0 {
+        Ok(())
+    } else {
+        Err(format!("{n} bytes from the broker"))
+    }
 }
 
 // REQ: CLD-901 (§2.2, ADR-1117 p16, §14.5 TLS) — a client offering no ALPN completes the handshake
 // and is closed by the fake broker before any HTTP/2 byte, and nothing is routed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cld_901_client_offering_no_alpn_is_closed_before_http2() {
-    let mut f = Fixture::with(Opts { timeouts: { let mut t = Opts::default().timeouts; t.connect = Duration::from_secs(10); t }, ..Opts::default() }).await;
+    let mut f = Fixture::with(Opts {
+        timeouts: {
+            let mut t = Opts::default().timeouts;
+            t.connect = Duration::from_secs(10);
+            t
+        },
+        ..Opts::default()
+    })
+    .await;
     // Stop the real node so that only the raw client connects.
     let _ = &mut f;
     assert_eq!(raw_client(&f, false, true).await, Ok(()));
@@ -391,9 +565,18 @@ async fn cld_901_denied_certificate_stops_dialling_with_cloud_node_removed() {
     let (_c, mut ctl, _) = up(&mut f).await;
     f.broker.denied.lock().unwrap().push(ids().node_id);
     ctl.end();
-    until("cloud_node_removed", || f.tunnel.status.reasons().contains(&health::NODE_REMOVED)).await;
+    until("cloud_node_removed", || {
+        f.tunnel.status.reasons().contains(&health::NODE_REMOVED)
+    })
+    .await;
     assert_eq!(f.tunnel.status.state(), State::Stopped);
-    assert!(f.broker.accept_within(Duration::from_millis(800)).await.is_none(), "no automatic dialling");
+    assert!(
+        f.broker
+            .accept_within(Duration::from_millis(800))
+            .await
+            .is_none(),
+        "no automatic dialling"
+    );
 }
 
 // REQ: CLD-901 (§8.2) — Close{removed} and Close{key_replaced} are treated as certificate_revoked.
@@ -406,8 +589,16 @@ async fn cld_901_close_removed_is_treated_as_a_revocation() {
         let mut ctl = conn.open_control().await;
         next_hello(&mut ctl).await;
         ctl.send(&close_frame(r)).await;
-        until("cloud_node_removed", || f.tunnel.status.reasons().contains(&health::NODE_REMOVED)).await;
-        assert!(f.broker.accept_within(Duration::from_millis(500)).await.is_none());
+        until("cloud_node_removed", || {
+            f.tunnel.status.reasons().contains(&health::NODE_REMOVED)
+        })
+        .await;
+        assert!(
+            f.broker
+                .accept_within(Duration::from_millis(500))
+                .await
+                .is_none()
+        );
     }
 }
 
@@ -423,10 +614,28 @@ async fn cld_901_chain_under_neither_pin_is_refused_as_untrusted() {
     let mut o = Opts::default();
     o.pins = Some((stranger.spki(), None));
     let mut f = Fixture::with(o).await;
-    until("cloud_tunnel_untrusted", || f.tunnel.status.reasons().contains(&health::TUNNEL_UNTRUSTED)).await;
-    assert!(f.broker.accept_within(Duration::from_millis(300)).await.is_none(), "never reached the hello");
+    until("cloud_tunnel_untrusted", || {
+        f.tunnel
+            .status
+            .reasons()
+            .contains(&health::TUNNEL_UNTRUSTED)
+    })
+    .await;
+    assert!(
+        f.broker
+            .accept_within(Duration::from_millis(300))
+            .await
+            .is_none(),
+        "never reached the hello"
+    );
     until("a retry", || f.tunnel.status.snapshot().attempts >= 2).await;
-    assert!(f.tunnel.status.snapshot().last_error.contains("Link the node again"));
+    assert!(
+        f.tunnel
+            .status
+            .snapshot()
+            .last_error
+            .contains("Link the node again")
+    );
 }
 
 // REQ: CLD-901 (§2.1.1, §14.5, ADR-1117 p47) — a chain under the backup key is accepted at once; the
@@ -451,11 +660,22 @@ async fn cld_901_chain_under_the_backup_key_is_accepted_and_promoted() {
         let p = pins_of(&g);
         assert_eq!(p.current.kind(), kind);
         assert!(p.pending.is_empty());
-        assert_ne!(p.current.spki(), old.spki().as_slice(), "the old current key is dropped");
+        assert_ne!(
+            p.current.spki(),
+            old.spki().as_slice(),
+            "the old current key is dropped"
+        );
     }
 }
 
-fn signed_rollover(signer: &TestCa, seq: u64, new: &TestCa, backup: &TestCa, issued: u64, not_before: u64) -> CaRollover {
+fn signed_rollover(
+    signer: &TestCa,
+    seq: u64,
+    new: &TestCa,
+    backup: &TestCa,
+    issued: u64,
+    not_before: u64,
+) -> CaRollover {
     let signed = CaRolloverSigned {
         seq,
         new_spki: new.spki(),
@@ -467,7 +687,10 @@ fn signed_rollover(signer: &TestCa, seq: u64, new: &TestCa, backup: &TestCa, iss
     let mut msg = crate::tls::ROLLOVER_DOMAIN.to_vec();
     msg.push(0);
     msg.extend_from_slice(&signed);
-    CaRollover { sig: signer.sign(&msg), signed }
+    CaRollover {
+        sig: signer.sign(&msg),
+        signed,
+    }
 }
 
 // REQ: CLD-901 (§2.1.1, §14.5, ADR-1117 p38) — a rollover announced in BrokerHello is stored; once
@@ -475,7 +698,10 @@ fn signed_rollover(signer: &TestCa, seq: u64, new: &TestCa, backup: &TestCa, iss
 // algorithm may change (Ed25519 to P-256 and back). A rollover under 30 days' notice is ignored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cld_901_rollover_in_broker_hello_is_applied_and_the_new_key_promoted() {
-    for (from, to) in [(KeyType::Ed25519, KeyType::P256), (KeyType::P256, KeyType::Ed25519)] {
+    for (from, to) in [
+        (KeyType::Ed25519, KeyType::P256),
+        (KeyType::P256, KeyType::Ed25519),
+    ] {
         let mut o = Opts::default();
         o.tunnel_ca_kind = from;
         let mut f = Fixture::with(o).await;
@@ -491,7 +717,10 @@ async fn cld_901_rollover_in_broker_hello_is_applied_and_the_new_key_promoted() 
         let mut h = crate::tests_support::broker_hello();
         h.ca_rollover = Some(signed_rollover(&old, 1, &new, &backup, now, now + 29 * day));
         ctl.send(&frame(Body::BrokerHello(h))).await;
-        until("the announcement to be counted", || Metrics::get(&f.tunnel.status.metrics.rollover_ignored) == 1).await;
+        until("the announcement to be counted", || {
+            Metrics::get(&f.tunnel.status.metrics.rollover_ignored) == 1
+        })
+        .await;
         assert!(pins_of(&f).pending.is_empty());
         ctl.end();
         // Good notice, already due: stored as pending.
@@ -499,7 +728,14 @@ async fn cld_901_rollover_in_broker_hello_is_applied_and_the_new_key_promoted() 
         let mut ctl = conn.open_control().await;
         next_hello(&mut ctl).await;
         let mut h = crate::tests_support::broker_hello();
-        h.ca_rollover = Some(signed_rollover(&old, 2, &new, &backup, now - 31 * day, now - day));
+        h.ca_rollover = Some(signed_rollover(
+            &old,
+            2,
+            &new,
+            &backup,
+            now - 31 * day,
+            now - day,
+        ));
         ctl.send(&frame(Body::BrokerHello(h))).await;
         next_heartbeat(&mut ctl).await;
         assert_eq!(pins_of(&f).pending.len(), 1);

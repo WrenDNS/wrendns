@@ -226,7 +226,11 @@ impl PinSet {
             CaKey::from_spki(&unhex(s).ok_or("bad hex")?).map_err(str::to_owned)
         };
         let opt = |s: &str| -> Result<Option<CaKey>, String> {
-            if s.is_empty() { Ok(None) } else { key(s).map(Some) }
+            if s.is_empty() {
+                Ok(None)
+            } else {
+                key(s).map(Some)
+            }
         };
         let mut pending = Vec::new();
         for p in &f.pending {
@@ -248,14 +252,22 @@ impl PinSet {
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let f = PinFile {
             current_spki: hex(self.current.spki()),
-            backup_spki: self.backup.as_ref().map(|k| hex(k.spki())).unwrap_or_default(),
+            backup_spki: self
+                .backup
+                .as_ref()
+                .map(|k| hex(k.spki()))
+                .unwrap_or_default(),
             pending: self
                 .pending
                 .iter()
                 .map(|p| PendingFile {
                     spki: hex(p.key.spki()),
                     not_before: p.not_before,
-                    backup_spki: p.backup_after.as_ref().map(|k| hex(k.spki())).unwrap_or_default(),
+                    backup_spki: p
+                        .backup_after
+                        .as_ref()
+                        .map(|k| hex(k.spki()))
+                        .unwrap_or_default(),
                 })
                 .collect(),
             seq: self.last_seq,
@@ -308,7 +320,8 @@ impl PinSet {
         if !self.current.verify(&msg, &r.sig) {
             return Err(RolloverIgnored::BadSignature);
         }
-        let s = CaRolloverSigned::decode(r.signed.as_slice()).map_err(|_| RolloverIgnored::Undecodable)?;
+        let s = CaRolloverSigned::decode(r.signed.as_slice())
+            .map_err(|_| RolloverIgnored::Undecodable)?;
         let new = CaKey::from_spki(&s.new_spki).map_err(|_| RolloverIgnored::KeyType)?;
         let backup = CaKey::from_spki(&s.new_backup_spki).map_err(|_| RolloverIgnored::KeyType)?;
         if s.seq == 0 || s.seq <= self.last_seq {
@@ -396,7 +409,10 @@ pub struct TunnelVerifier {
 impl TunnelVerifier {
     /// A verifier for one dial.
     #[must_use]
-    pub fn new(accepted: Vec<(Slot, CaKey)>, provider: Arc<CryptoProvider>) -> (Arc<Self>, Arc<VerifyOutcome>) {
+    pub fn new(
+        accepted: Vec<(Slot, CaKey)>,
+        provider: Arc<CryptoProvider>,
+    ) -> (Arc<Self>, Arc<VerifyOutcome>) {
         let outcome = Arc::new(VerifyOutcome::default());
         (
             Arc::new(Self {
@@ -411,7 +427,10 @@ impl TunnelVerifier {
     fn pin_of(&self, cert: &CertificateDer<'_>) -> Option<Slot> {
         let (_, c) = x509_parser::parse_x509_certificate(cert).ok()?;
         let spki = c.tbs_certificate.subject_pki.raw;
-        self.accepted.iter().find(|(_, k)| k.spki() == spki).map(|(s, _)| *s)
+        self.accepted
+            .iter()
+            .find(|(_, k)| k.spki() == spki)
+            .map(|(s, _)| *s)
     }
 }
 
@@ -431,15 +450,20 @@ impl ServerCertVerifier for TunnelVerifier {
         let mut last: Option<rustls::Error> = None;
         let mut any = false;
         for ca in intermediates {
-            let Some(slot) = self.pin_of(ca) else { continue };
+            let Some(slot) = self.pin_of(ca) else {
+                continue;
+            };
             any = true;
             let mut roots = RootCertStore::empty();
             if roots.add(ca.clone().into_owned()).is_err() {
                 continue;
             }
-            let v = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&self.provider))
-                .build()
-                .map_err(|e| rustls::Error::General(e.to_string()))?;
+            let v = WebPkiServerVerifier::builder_with_provider(
+                Arc::new(roots),
+                Arc::clone(&self.provider),
+            )
+            .build()
+            .map_err(|e| rustls::Error::General(e.to_string()))?;
             match v.verify_server_cert(end_entity, &[], server_name, ocsp, now) {
                 Ok(ok) => {
                     if let Ok(mut g) = self.outcome.matched.lock() {
@@ -452,7 +476,9 @@ impl ServerCertVerifier for TunnelVerifier {
         }
         if any {
             self.outcome.untrusted.store(true, Ordering::Relaxed);
-            return Err(last.unwrap_or_else(|| rustls::Error::General("tunnel chain refused".into())));
+            return Err(
+                last.unwrap_or_else(|| rustls::Error::General("tunnel chain refused".into()))
+            );
         }
         fail("the broker's chain is under no pinned tunnel CA key")
     }
@@ -463,7 +489,9 @@ impl ServerCertVerifier for TunnelVerifier {
         _cert: &CertificateDer<'_>,
         _dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::General("TLS 1.2 is not used on the tunnel".into()))
+        Err(rustls::Error::General(
+            "TLS 1.2 is not used on the tunnel".into(),
+        ))
     }
 
     fn verify_tls13_signature(
@@ -482,7 +510,10 @@ impl ServerCertVerifier for TunnelVerifier {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         // Ed25519 and ECDSA P-256 for the broker's chain (§2.1.1).
-        vec![SignatureScheme::ED25519, SignatureScheme::ECDSA_NISTP256_SHA256]
+        vec![
+            SignatureScheme::ED25519,
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+        ]
     }
 }
 
@@ -513,9 +544,17 @@ pub fn provider(has_aes: bool) -> Arc<CryptoProvider> {
     };
     let mut p = ring_provider::default_provider();
     p.cipher_suites = if has_aes {
-        vec![TLS13_AES_256_GCM_SHA384, TLS13_AES_128_GCM_SHA256, TLS13_CHACHA20_POLY1305_SHA256]
+        vec![
+            TLS13_AES_256_GCM_SHA384,
+            TLS13_AES_128_GCM_SHA256,
+            TLS13_CHACHA20_POLY1305_SHA256,
+        ]
     } else {
-        vec![TLS13_CHACHA20_POLY1305_SHA256, TLS13_AES_256_GCM_SHA384, TLS13_AES_128_GCM_SHA256]
+        vec![
+            TLS13_CHACHA20_POLY1305_SHA256,
+            TLS13_AES_256_GCM_SHA384,
+            TLS13_AES_128_GCM_SHA256,
+        ]
     };
     Arc::new(p)
 }

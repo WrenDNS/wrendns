@@ -29,7 +29,9 @@ async fn cld_901_c9_stream_after_close_is_refused_with_refused_stream() {
     o.timeouts.goaway_delay = Duration::from_millis(600);
     let mut f = Fixture::with(o).await;
     let (mut conn, mut ctl, _) = up(&mut f).await;
-    let mut r = conn.relay(relay_header("example.wrendns.net", 443), b"before").await;
+    let mut r = conn
+        .relay(relay_header("example.wrendns.net", 443), b"before")
+        .await;
     assert_eq!(r.status, 200);
     crate::fake_broker::fixture::spawn_echo(f.streams.recv().await.unwrap());
     ctl.send(&close_frame("draining")).await;
@@ -40,7 +42,10 @@ async fn cld_901_c9_stream_after_close_is_refused_with_refused_stream() {
         Err(Some(h2::Reason::REFUSED_STREAM)),
         "C9: hyper resets with REFUSED_STREAM when the service returns that reason"
     );
-    assert_eq!(Metrics::get(&f.tunnel.status.metrics.refused_after_close), 1);
+    assert_eq!(
+        Metrics::get(&f.tunnel.status.metrics.refused_after_close),
+        1
+    );
     // The stream in flight is served to the end.
     assert_eq!(r.read(6).await, b"before");
     r.send(b"after").await;
@@ -48,7 +53,12 @@ async fn cld_901_c9_stream_after_close_is_refused_with_refused_stream() {
     r.finish();
     drop(r);
     // The drain ends when the stream has, and the node dials again.
-    assert!(f.broker.accept_within(Duration::from_secs(5)).await.is_some());
+    assert!(
+        f.broker
+            .accept_within(Duration::from_secs(5))
+            .await
+            .is_some()
+    );
 }
 
 // REQ: CLD-901 (§9) — when the node stops it sends Close{shutdown} on the control stream, then ends
@@ -60,21 +70,46 @@ async fn cld_901_node_close_sends_close_then_ends_the_control_stream() {
     f.tunnel.stop().await;
     let c = until_close(&mut ctl).await.expect("a Close");
     assert_eq!(c.reason, "shutdown");
-    assert!(ctl.recv_within(WAIT).await.unwrap().is_none(), "then the node's half of the control stream ends");
+    assert!(
+        ctl.recv_within(WAIT).await.unwrap().is_none(),
+        "then the node's half of the control stream ends"
+    );
     until("the connection to go", || !conn.is_up()).await;
-    assert!(f.broker.accept_within(Duration::from_millis(600)).await.is_none(), "stopped means stopped");
+    assert!(
+        f.broker
+            .accept_within(Duration::from_millis(600))
+            .await
+            .is_none(),
+        "stopped means stopped"
+    );
 }
 
 // REQ: CLD-901 (§8.1, §9) — Close{superseded} and Close{suspended} (treated as draining) make the node
 // reconnect with the normal backoff; Close{protocol_error} too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cld_901_superseded_suspended_and_protocol_error_closes_reconnect() {
-    for r in ["superseded", "suspended", "protocol_error", "draining", "overloaded", "identity_mismatch"] {
+    for r in [
+        "superseded",
+        "suspended",
+        "protocol_error",
+        "draining",
+        "overloaded",
+        "identity_mismatch",
+    ] {
         let mut f = Fixture::new().await;
         let (_c, mut ctl, _) = up(&mut f).await;
         ctl.send(&close_frame(r)).await;
-        assert!(f.broker.accept_within(Duration::from_secs(5)).await.is_some(), "after Close{{{r}}}");
-        assert!(f.tunnel.status.reasons().is_empty() || f.tunnel.status.reasons() == vec![health::UNREACHABLE]);
+        assert!(
+            f.broker
+                .accept_within(Duration::from_secs(5))
+                .await
+                .is_some(),
+            "after Close{{{r}}}"
+        );
+        assert!(
+            f.tunnel.status.reasons().is_empty()
+                || f.tunnel.status.reasons() == vec![health::UNREACHABLE]
+        );
     }
 }
 
@@ -88,8 +123,17 @@ async fn cld_901_retry_after_is_honoured() {
     let (_c, mut ctl, _) = up(&mut f).await;
     let t = std::time::Instant::now();
     ctl.send(&frame_close_retry("draining", 2)).await;
-    assert!(f.broker.accept_within(Duration::from_secs(6)).await.is_some());
-    assert!(t.elapsed() >= Duration::from_millis(1900), "waited {:?}", t.elapsed());
+    assert!(
+        f.broker
+            .accept_within(Duration::from_secs(6))
+            .await
+            .is_some()
+    );
+    assert!(
+        t.elapsed() >= Duration::from_millis(1900),
+        "waited {:?}",
+        t.elapsed()
+    );
 }
 
 fn frame_close_retry(reason: &str, after: u32) -> crate::proto::TunnelFrame {
@@ -110,12 +154,18 @@ async fn cld_901_attempt_count_resets_only_after_the_tunnel_stayed_up() {
         let (_c, mut ctl, _) = up(&mut f).await;
         ctl.end();
     }
-    until("three attempts counted", || f.tunnel.status.snapshot().attempts >= 3).await;
+    until("three attempts counted", || {
+        f.tunnel.status.snapshot().attempts >= 3
+    })
+    .await;
     // Now stay up past the reset time (400 ms in the tests, 60 s in the protocol).
     let (_c, mut ctl, _) = up(&mut f).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
     ctl.end();
-    until("the count to restart", || f.tunnel.status.snapshot().attempts == 1).await;
+    until("the count to restart", || {
+        f.tunnel.status.snapshot().attempts == 1
+    })
+    .await;
 }
 
 // REQ: CLD-901 (§2.4, §12.2) — hostile input: mutated frames of every kind on a live control stream
@@ -133,8 +183,16 @@ async fn cld_901_mutated_frames_never_break_the_node() {
         hello_frame(),
         ack(1, "ok"),
         close_frame("draining"),
-        crate::proto::frame(crate::proto::Body::BlobOffer(crate::proto::BlobOffer { kind: "test".into(), sha256: vec![1; 32], size: 9 })),
-        crate::proto::frame(crate::proto::Body::BlobDone(crate::proto::BlobDone { sha256: vec![1; 32], ok: false, reason: "blob_stalled".into() })),
+        crate::proto::frame(crate::proto::Body::BlobOffer(crate::proto::BlobOffer {
+            kind: "test".into(),
+            sha256: vec![1; 32],
+            size: 9,
+        })),
+        crate::proto::frame(crate::proto::Body::BlobDone(crate::proto::BlobDone {
+            sha256: vec![1; 32],
+            ok: false,
+            reason: "blob_stalled".into(),
+        })),
     ];
     let mut f = Fixture::new().await;
     for i in 0..30usize {

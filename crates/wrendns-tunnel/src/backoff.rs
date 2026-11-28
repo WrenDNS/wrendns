@@ -15,7 +15,11 @@ pub const RESET_AFTER: Duration = Duration::from_secs(60);
 /// The cap for attempt `n` counting from 0: `min(300 s, 1 s * 2^n)`.
 #[must_use]
 pub fn cap(n: u32) -> Duration {
-    Duration::from_secs(if n >= 9 { CAP_SECS } else { (1u64 << n).min(CAP_SECS) })
+    Duration::from_secs(if n >= 9 {
+        CAP_SECS
+    } else {
+        (1u64 << n).min(CAP_SECS)
+    })
 }
 
 /// The wait for attempt `n`: `unit` (uniform in `[0, 1)`) of the cap, at least 200 ms, and at least
@@ -39,7 +43,16 @@ mod tests {
     // REQ: CLD-901 (§14.4) — the caps by attempt.
     #[test]
     fn cld_901_caps_by_attempt() {
-        for (n, secs) in [(0, 1), (1, 2), (4, 16), (8, 256), (9, 300), (10, 300), (40, 300), (u32::MAX, 300)] {
+        for (n, secs) in [
+            (0, 1),
+            (1, 2),
+            (4, 16),
+            (8, 256),
+            (9, 300),
+            (10, 300),
+            (40, 300),
+            (u32::MAX, 300),
+        ] {
             assert_eq!(cap(n), Duration::from_secs(secs), "attempt {n}");
         }
     }
