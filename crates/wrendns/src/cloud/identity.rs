@@ -52,6 +52,16 @@ const ED25519_SPKI_PREFIX: [u8; 12] = [
 /// How far into the future a certificate's `notBefore` may be (clock drift), seconds.
 pub(crate) const NOT_BEFORE_SKEW_SECS: u64 = 300;
 
+/// Serialises key creation and replacement inside the process, so "only if there is none" cannot
+/// be raced (two callers both seeing no key, the second silently replacing the first's).
+static KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn key_lock() -> std::sync::MutexGuard<'static, ()> {
+    KEY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The time source, injected so renewal and date checks are tested without waiting.
 pub(crate) trait Clock {
     /// Unix seconds.
@@ -160,7 +170,14 @@ pub(crate) struct Binding {
     pub tenant_id: String,
     pub cluster_id: String,
     pub slug: String,
+    /// The DNS suffix of the tenant's names (a host name).
+    pub suffix: String,
+    /// The tunnel host the node dials (a host name).
+    pub tunnel_host: String,
     pub issuer_url: String,
+    /// A non-default portal base address, stored with the link (https only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portal_base: Option<String>,
     /// Unix seconds, on the node's own clock.
     pub linked_unix: u64,
 }
@@ -191,14 +208,39 @@ impl Binding {
         if !slug_ok {
             return Err(IdentityError::Invalid("slug outside the slug rules"));
         }
-        let https = self.issuer_url.strip_prefix("https://").is_some_and(|r| {
-            !r.is_empty() && !r.starts_with('/') && !r.contains(char::is_whitespace)
-        });
-        if !https {
+        let https = |u: &str| {
+            u.strip_prefix("https://").is_some_and(|r| {
+                !r.is_empty() && !r.starts_with('/') && !r.contains(char::is_whitespace)
+            })
+        };
+        if !https(&self.issuer_url) {
             return Err(IdentityError::Invalid("issuer URL is not https"));
+        }
+        if let Some(p) = &self.portal_base
+            && !https(p)
+        {
+            return Err(IdentityError::Invalid("portal base address is not https"));
+        }
+        if !host_name(&self.suffix) {
+            return Err(IdentityError::Invalid("malformed suffix"));
+        }
+        if !host_name(&self.tunnel_host) {
+            return Err(IdentityError::Invalid("malformed tunnel host"));
         }
         Ok(())
     }
+}
+
+/// A plain DNS host name: dot-separated labels of letters, digits and hyphens, at most 253 bytes.
+fn host_name(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 253
+        && h.split('.').all(|l| {
+            (1..=63).contains(&l.len())
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+        })
 }
 
 /// A certificate's dates, Unix seconds.
@@ -306,6 +348,7 @@ impl Identity {
 
     /// Makes the node's key, only when asked, and refuses to overwrite one.
     pub(crate) fn generate_key(&self) -> Result<Fingerprint, IdentityError> {
+        let _g = key_lock();
         if self.has_key() {
             return Err(IdentityError::KeyExists);
         }
@@ -315,9 +358,11 @@ impl Identity {
     /// "Make a new cloud key" (ADR-1117 p33): a new key replaces the old one and the certificate
     /// that belonged to the old one is removed with it. The binding and the pins stay.
     pub(crate) fn replace_key(&self) -> Result<Fingerprint, IdentityError> {
-        let fp = self.write_new_key()?;
+        let _g = key_lock();
+        // The old certificate goes first: a crash between the steps leaves no certificate beside a
+        // key it does not belong to.
         remove(&self.path(layout::CHAIN))?;
-        Ok(fp)
+        self.write_new_key()
     }
 
     fn write_new_key(&self) -> Result<Fingerprint, IdentityError> {
@@ -437,12 +482,24 @@ impl Identity {
     }
 
     /// The stored chain, if any.
+    /// A chain whose leaf is not for the stored key (left by an interrupted key replacement) counts
+    /// as no certificate.
     pub(crate) fn load_chain(&self) -> Result<Option<Vec<u8>>, IdentityError> {
-        match std::fs::read(self.path(layout::CHAIN)) {
-            Ok(b) => Ok(Some(b)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+        let der = match std::fs::read(self.path(layout::CHAIN)) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let spki = match self.spki() {
+            Ok(k) => k,
+            Err(IdentityError::NoKey) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let certs = parse_chain(&der)?;
+        if certs[0].tbs_certificate.subject_pki.raw != spki.as_slice() {
+            return Ok(None);
         }
+        Ok(Some(der))
     }
 
     /// The stored certificate's dates, if one is stored.
@@ -471,10 +528,10 @@ impl Identity {
 
     // ---- pins and binding ----------------------------------------------------------------
 
-    /// Stores the pins (atomically, through the tunnel crate's own writer).
+    /// Stores the pins (the tunnel crate's JSON, written by this module's atomic writer).
     pub(crate) fn save_pins(&self, pins: &PinSet) -> Result<(), IdentityError> {
         self.make_dir()?;
-        pins.save(&self.path(layout::PINS))?;
+        write_atomic(&self.path(layout::PINS), &pins.to_json()?)?;
         Ok(())
     }
 
@@ -563,7 +620,7 @@ fn remove(path: &Path) -> std::io::Result<()> {
 
 /// Writes `data` to `path` atomically, owner-only on Unix from the first byte (the way the
 /// cluster identity is written, `wrendns-cluster` `node.rs`).
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);

@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use rcgen::{CertificateParams, Issuer, KeyPair};
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use wrendns_tunnel::tls::{CaKey, PinSet};
 
 use super::identity::{
@@ -38,11 +38,22 @@ struct Ca {
 
 impl Ca {
     fn new() -> Self {
-        let key = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        Self::with(&rcgen::PKCS_ED25519)
+    }
+
+    /// An ECDSA P-256 CA (spec/14 §2.1.1 allows it for the tunnel CA).
+    fn p256() -> Self {
+        Self::with(&rcgen::PKCS_ECDSA_P256_SHA256)
+    }
+
+    /// Fixed dates around [`NOW`], so no test depends on the date it runs on.
+    fn with(alg: &'static rcgen::SignatureAlgorithm) -> Self {
+        let key = KeyPair::generate_for(alg).unwrap();
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        params.not_before = OffsetDateTime::now_utc() - Duration::days(30);
-        params.not_after = OffsetDateTime::now_utc() + Duration::days(3650);
+        let at = |t: u64| OffsetDateTime::from_unix_timestamp(i64::try_from(t).unwrap()).unwrap();
+        params.not_before = at(NOW - 365 * DAY);
+        params.not_after = at(NOW + 3650 * DAY);
         Self { params, key }
     }
 
@@ -92,7 +103,10 @@ fn binding() -> Binding {
         tenant_id: "0123456789abcdef0123456789abcdef".into(),
         cluster_id: "00112233445566ff".into(),
         slug: "home-net".into(),
+        suffix: "wrendns.example.test".into(),
+        tunnel_host: "tunnel.example.test".into(),
         issuer_url: "https://issuer.example.test".into(),
+        portal_base: None,
         linked_unix: NOW,
     }
 }
@@ -160,14 +174,118 @@ fn cld_902_atomic_replace_keeps_the_old_file_until_the_rename() {
     // A leftover temporary file (a crash mid-write) never replaces the key and is ignored.
     std::fs::write(i.dir().join("node.key.tmp.1.1"), b"partial").unwrap();
     assert_eq!(i.fingerprint().unwrap(), old);
-    assert_eq!(key_der(&i), before);
-    // Replacing writes a whole new file; a reader sees the old key or the new one, never a mix.
+    #[cfg(unix)]
+    let inode = |p: &Path| {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(p).unwrap().ino()
+    };
+    #[cfg(unix)]
+    let ino_before = inode(&i.dir().join(layout::KEY));
     let new = i.replace_key().unwrap();
     assert_ne!(new, old);
     assert_eq!(i.fingerprint().unwrap(), new);
     assert_ne!(key_der(&i), before);
+    // A rename-based write puts a new file in place; an in-place write would keep the inode.
     #[cfg(unix)]
-    assert_eq!(mode(&i.dir().join(layout::KEY)), 0o600);
+    {
+        assert_ne!(inode(&i.dir().join(layout::KEY)), ino_before);
+        assert_eq!(mode(&i.dir().join(layout::KEY)), 0o600);
+    }
+}
+
+#[test]
+fn cld_902_a_failed_write_leaves_the_old_file_whole_and_no_temporary() {
+    let tmp = tempfile::tempdir().unwrap();
+    // The final step (the rename) fails when the target is a non-empty directory; the temporary
+    // file has been written by then.
+    let target = tmp.path().join("node.key.der");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("keep"), b"x").unwrap();
+    assert!(super::identity::write_atomic(&target, b"new key bytes").is_err());
+    assert!(
+        target.is_dir() && target.join("keep").is_file(),
+        "target untouched"
+    );
+    let left: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["node.key.der"], "no temporary file is left");
+    // A good write over a good file replaces it whole.
+    let f = tmp.path().join("f");
+    std::fs::write(&f, b"old").unwrap();
+    super::identity::write_atomic(&f, b"new").unwrap();
+    assert_eq!(std::fs::read(&f).unwrap(), b"new");
+}
+
+#[test]
+fn cld_902_two_concurrent_generates_make_exactly_one_key() {
+    for _ in 0..20 {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let results: Vec<_> = (0..4)
+            .map(|_| {
+                let d = dir.clone();
+                std::thread::spawn(move || ident(&d).generate_key())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        let ok: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        assert_eq!(ok.len(), 1, "exactly one caller makes the key");
+        assert!(
+            results
+                .iter()
+                .filter(|r| r.is_err())
+                .all(|r| matches!(r, Err(IdentityError::KeyExists)))
+        );
+        assert_eq!(ident(&dir).fingerprint().unwrap(), *ok[0]);
+    }
+}
+
+#[test]
+fn cld_902_a_chain_for_another_key_counts_as_no_certificate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let i = ident(tmp.path());
+    i.generate_key().unwrap();
+    let ca = Ca::new();
+    i.store_certificate(
+        &ca.chain_for(&key_der(&i), NOW - DAY, NOW + 29 * DAY),
+        &ca.pins(),
+        &At(NOW),
+    )
+    .unwrap();
+    // Plant the old chain next to a new key, as an interrupted replacement would leave it.
+    let old_chain = i.load_chain().unwrap().unwrap();
+    i.replace_key().unwrap();
+    std::fs::write(i.dir().join(layout::CHAIN), &old_chain).unwrap();
+    assert!(i.load_chain().unwrap().is_none());
+    assert!(i.validity().unwrap().is_none());
+    assert_eq!(i.renewal(&At(NOW)).unwrap(), Renewal::NoCertificate);
+}
+
+#[test]
+fn cld_902_a_p256_tunnel_ca_signs_an_ed25519_node_certificate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let i = ident(tmp.path());
+    i.generate_key().unwrap();
+    let ca = Ca::p256();
+    let pins = ca.pins();
+    let me = key_der(&i);
+    let (from, to) = (NOW - DAY, NOW + 29 * DAY);
+    let good = ca.chain_for(&me, from, to);
+    i.store_certificate(&good, &pins, &At(NOW)).unwrap();
+    // Wrong chain: another P-256 CA's certificate attached, or an unpinned P-256 CA.
+    let rogue = Ca::p256();
+    assert!(
+        i.check_certificate(&rogue.chain_for(&me, from, to), &pins, &At(NOW))
+            .is_err()
+    );
+    let mut mismatched = rogue.chain_for(&me, from, to);
+    mismatched.truncate(mismatched.len() - rogue.cert_der().len());
+    mismatched.extend_from_slice(&ca.cert_der());
+    assert!(i.check_certificate(&mismatched, &pins, &At(NOW)).is_err());
 }
 
 #[test]
@@ -370,6 +488,10 @@ fn cld_902_binding_refuses_what_the_node_refuses_at_linking() {
     bad(&|b| b.slug = "Has_Upper".into());
     bad(&|b| b.issuer_url = "http://issuer.example.test".into());
     bad(&|b| b.issuer_url = "https://".into());
+    bad(&|b| b.portal_base = Some("http://portal.example.test".into()));
+    bad(&|b| b.suffix = "bad_suffix".into());
+    bad(&|b| b.tunnel_host = String::new());
+    bad(&|b| b.tunnel_host = "-x.example.test".into());
     assert!(!i.dir().exists(), "a refused binding writes nothing");
     i.save_binding(&binding()).unwrap();
     // A file edited by hand into something invalid is refused on load.

@@ -252,8 +252,8 @@ impl PinSet {
         })
     }
 
-    /// Writes the file atomically (temporary file, then rename), mode 0600 on Unix.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+    /// The file's JSON form, as [`PinSet::save`] writes it.
+    pub fn to_json(&self) -> std::io::Result<Vec<u8>> {
         let f = PinFile {
             current_spki: hex(self.current.spki()),
             backup_spki: self
@@ -276,22 +276,43 @@ impl PinSet {
                 .collect(),
             seq: self.last_seq,
         };
-        let json = serde_json::to_vec_pretty(&f).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
+        serde_json::to_vec_pretty(&f).map_err(std::io::Error::other)
+    }
+
+    /// Writes the file atomically (a new, uniquely named temporary file, owner-only on Unix from
+    /// the first byte, then rename and a directory sync).
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        use std::io::Write as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let json = self.to_json()?;
+        let tmp = path.with_extension(format!(
+            "tmp.{}.{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
         {
-            use std::io::Write as _;
-            let mut o = std::fs::OpenOptions::new();
-            o.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                o.mode(0o600);
-            }
-            let mut file = o.open(&tmp)?;
-            file.write_all(&json)?;
-            file.sync_all()?;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            o.mode(0o600);
         }
-        std::fs::rename(&tmp, path)
+        let written = o.open(&tmp).and_then(|mut file| {
+            file.write_all(&json)?;
+            file.sync_all()
+        });
+        if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        #[cfg(unix)]
+        if let Some(parent) = path.parent()
+            && let Ok(d) = std::fs::File::open(parent)
+        {
+            let _ = d.sync_all();
+        }
+        Ok(())
     }
 
     /// The keys a broker chain may be anchored at right now: the current key, the backup, and the
