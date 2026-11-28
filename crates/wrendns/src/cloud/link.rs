@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: CLD-902 (T36.5; spec/14 §4.4 "The link exchange: HTTPS to the portal", §14.8) — the pure
+//! REQ: CLD-902 (T36.5; spec/14 §4.4 "The link exchange: HTTPS to the portal", §14.9) — the pure
 //! building blocks of the link exchange: the `link_request` JSON and its parameter form, and the
 //! parsing and checking of a success answer. No network code and nothing here calls the portal;
 //! the flow that does is a later step.
@@ -190,13 +190,37 @@ pub(crate) fn link_request_param(json: &[u8]) -> String {
 
 // ---- The success answer -----------------------------------------------------------------------
 
-/// The state the portal gave a member in `members` (shown only).
+/// The state the portal gave a member in `members` (shown only): "the four states by name
+/// (`confirmed`, `named`, `pending`, `denied`), any other `state` as "unknown (<state>)"" (spec/14
+/// §4.4 check 6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MemberState {
     Confirmed,
     Named,
-    /// "a `state` other than the two is shown as "unknown (<state>)"".
+    Pending,
+    Denied,
     Unknown(String),
+}
+
+impl std::fmt::Display for MemberState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Confirmed => f.write_str("confirmed"),
+            Self::Named => f.write_str("named"),
+            Self::Pending => f.write_str("pending"),
+            Self::Denied => f.write_str("denied"),
+            Self::Unknown(s) => write!(f, "unknown ({})", shown(s)),
+        }
+    }
+}
+
+/// A string the portal sent, made safe to show: control characters become `?` and it is cut at 64
+/// characters (the portal's words are untrusted input).
+pub(crate) fn shown(s: &str) -> String {
+    s.chars()
+        .take(64)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
 }
 
 /// One entry of the answer's `members`.
@@ -221,7 +245,11 @@ pub(crate) struct LinkSuccess {
     pub needs_new_key: Vec<String>,
     /// Entries that name a node ID that is not a current full member: ignored, shown and audited.
     pub ignored_needs_new_key: Vec<String>,
+    /// Exactly the entries for the node IDs the request named, in the request's order.
     pub members: Vec<AnswerMember>,
+    /// Entries whose node ID the request did not name (or named twice): "ignored, shown and
+    /// audited, and the attempt goes on" (ADR-1120 point 14).
+    pub ignored_members: Vec<String>,
 }
 
 /// What the node knows when it reads the answer.
@@ -235,6 +263,9 @@ pub(crate) struct SuccessContext<'a> {
     pub full_members: &'a [String],
     /// The node's clock, Unix seconds.
     pub now: u64,
+    /// The node IDs the request named: the linking node, then each listed member, in the request's
+    /// order (at most 16).
+    pub requested: &'a [String],
 }
 
 /// Why a success answer is refused, with the code of spec/14 §11.
@@ -379,21 +410,33 @@ pub(crate) fn parse_success(
         .needs_new_key
         .into_iter()
         .partition::<Vec<_>, _>(|n| ctx.full_members.contains(n));
-    // 6.
+    // 6. "`members` has at most 16 entries, each a well-formed node ID with a `state`"; "an entry
+    // whose node ID the request did not name is ignored, shown and audited, and the attempt goes
+    // on" (ADR-1120 point 14).
     if b.members.len() > 16 || !b.members.iter().all(|m| hex_id(&m.id, 16)) {
         return Err(Malformed("members is malformed or has over 16 entries"));
     }
-    let members = b
-        .members
-        .into_iter()
-        .map(|m| AnswerMember {
-            id: m.id,
-            state: match m.state.as_str() {
-                "confirmed" => MemberState::Confirmed,
-                "named" => MemberState::Named,
-                _ => MemberState::Unknown(m.state),
-            },
-        })
+    let mut ignored_members = Vec::new();
+    let mut kept: Vec<AnswerMember> = Vec::new();
+    for m in b.members {
+        if !ctx.requested.contains(&m.id) || kept.iter().any(|k| k.id == m.id) {
+            ignored_members.push(m.id);
+            continue;
+        }
+        let state = match m.state.as_str() {
+            "confirmed" => MemberState::Confirmed,
+            "named" => MemberState::Named,
+            "pending" => MemberState::Pending,
+            "denied" => MemberState::Denied,
+            _ => MemberState::Unknown(m.state),
+        };
+        kept.push(AnswerMember { id: m.id, state });
+    }
+    // In the request's order, whatever the answer's.
+    let members = ctx
+        .requested
+        .iter()
+        .filter_map(|id| kept.iter().find(|k| &k.id == id).cloned())
         .collect();
     Ok(LinkSuccess {
         binding,
@@ -403,5 +446,131 @@ pub(crate) fn parse_success(
         needs_new_key,
         ignored_needs_new_key,
         members,
+        ignored_members,
     })
+}
+
+// ---- The portal's errors and the 429 wait ------------------------------------------------------
+
+/// Which request an error answer belongs to: the table of spec/14 §4.4 "The answers to polling" is
+/// read by all three, but `authorization_pending`, `slow_down` and `expired_token` are unknown
+/// codes at Request 1, `authorization_pending` and `slow_down` are unknown at the enrol-token
+/// grant, and `invalid_token` is the enrol-token grant's own [ADR-1120 point 14].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ErrorSite {
+    Request1,
+    Polling,
+    EnrolToken,
+}
+
+/// An error code of the portal's HTTP `400` answer, typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PortalError {
+    AuthorizationPending,
+    SlowDown,
+    AccessDenied,
+    ExpiredToken,
+    InvalidRequest,
+    InvalidClient,
+    UnsupportedProtocol,
+    KeyDenied,
+    KeyInUse,
+    ClusterLinkedElsewhere,
+    InvalidToken,
+    /// Any other code: "unknown (<code>)" (S1).
+    Unknown(String),
+}
+
+/// What the node does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ErrorAction {
+    /// Poll again after `interval`.
+    PollAgain,
+    /// Add 5 s to `interval` for the rest of this code's life, and poll again.
+    SlowDown,
+    /// End the attempt.
+    End,
+}
+
+/// Reads an error code at a request (spec/14 §4.4 table; ADR-1120 point 14).
+pub(crate) fn map_error_code(code: &str, site: ErrorSite) -> PortalError {
+    use ErrorSite::{EnrolToken, Polling, Request1};
+    let unknown = || PortalError::Unknown(code.to_owned());
+    match code {
+        "authorization_pending" if site == Polling => PortalError::AuthorizationPending,
+        "slow_down" if site == Polling => PortalError::SlowDown,
+        "expired_token" if site != Request1 => PortalError::ExpiredToken,
+        "invalid_token" if site == EnrolToken => PortalError::InvalidToken,
+        "access_denied" => PortalError::AccessDenied,
+        "invalid_request" => PortalError::InvalidRequest,
+        "invalid_client" => PortalError::InvalidClient,
+        "unsupported_protocol" => PortalError::UnsupportedProtocol,
+        "key_denied" => PortalError::KeyDenied,
+        "key_in_use" => PortalError::KeyInUse,
+        "cluster_linked_elsewhere" => PortalError::ClusterLinkedElsewhere,
+        _ => unknown(),
+    }
+}
+
+impl PortalError {
+    /// What the node does next: only `authorization_pending` and `slow_down` continue.
+    pub(crate) fn action(&self) -> ErrorAction {
+        match self {
+            Self::AuthorizationPending => ErrorAction::PollAgain,
+            Self::SlowDown => ErrorAction::SlowDown,
+            _ => ErrorAction::End,
+        }
+    }
+
+    /// Whether the panel offers **Make a new cloud key** (never automatically): `key_denied` and
+    /// `key_in_use`.
+    pub(crate) fn offers_new_key(&self) -> bool {
+        matches!(self, Self::KeyDenied | Self::KeyInUse)
+    }
+
+    /// The text the panel shows (spec/14 §4.4's table, "The panel shows").
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::AuthorizationPending | Self::SlowDown => {
+                "waiting for confirmation in the portal".into()
+            }
+            Self::AccessDenied => "a tenant admin refused the link in the portal".into(),
+            Self::ExpiredToken => "the code expired; start again".into(),
+            Self::InvalidRequest => "the portal refused the request (invalid_request)".into(),
+            Self::InvalidClient => "the portal refused the request (invalid_client)".into(),
+            Self::UnsupportedProtocol => {
+                "the portal does not serve this node's version; update the node".into()
+            }
+            Self::KeyDenied => "this node's cloud key is denied in the cloud".into(),
+            Self::KeyInUse => {
+                "this node's cloud key is already in use by another node or in another tenant"
+                    .into()
+            }
+            Self::ClusterLinkedElsewhere => {
+                "this cluster is linked in another tenant; unlink it there first".into()
+            }
+            Self::InvalidToken => "the enrolment token is not valid: wrong, used or revoked".into(),
+            Self::Unknown(c) => format!("unknown ({})", shown(c)),
+        }
+    }
+}
+
+/// The wait after a `429`: "`Retry-After` is read as delta-seconds (RFC 9110 section 10.2.3),
+/// clamped to 1 to 3,600; a missing value or an HTTP date is read as 60 s" (spec/14 §4.4 "Rate
+/// limits").
+pub(crate) fn retry_after_secs(header: Option<&str>) -> u64 {
+    const MISSING: u64 = 60;
+    let Some(v) = header.map(str::trim) else {
+        return MISSING;
+    };
+    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return MISSING;
+    }
+    // A run of digits too long for a u64 is far above the clamp.
+    v.parse::<u64>().map_or(3_600, |n| n.clamp(1, 3_600))
+}
+
+/// The panel's line for a `429`.
+pub(crate) fn rate_limit_text(wait_secs: u64) -> String {
+    format!("the portal asked to wait {wait_secs} s")
 }

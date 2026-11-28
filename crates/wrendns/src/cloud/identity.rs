@@ -165,12 +165,29 @@ pub(crate) enum CertRefusal {
     Untrusted,
 }
 
+/// The error code of every refusal of a certificate that arrives in a `CloudCert` (spec/14 §11).
+pub(crate) const CLOUD_CERT_CODE: &str = "cert_refused";
+
 impl CertRefusal {
     /// The error code of spec/14 §11: `link_malformed` or `cert_refused`.
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Malformed(_) => "link_malformed",
             Self::WrongKey | Self::Dates | Self::Untrusted => "cert_refused",
+        }
+    }
+
+    /// The reason when the chain arrived in a `CloudCert` rather than in the link answer: "a chain
+    /// of the wrong shape is refused as `link_malformed` in the link answer and as `cert_refused`
+    /// with the reason `malformed` when it arrives in a `CloudCert`" (spec/14 §4.4 "The certificate
+    /// profile"; ADR-1120 point 13 (d)). Every refusal of a `CloudCert` has the code
+    /// [`CLOUD_CERT_CODE`]; the reason is `malformed`, `wrong_key`, `dates` or `untrusted`.
+    pub(crate) fn cloud_cert_reason(self) -> &'static str {
+        match self {
+            Self::Malformed(_) => "malformed",
+            Self::WrongKey => "wrong_key",
+            Self::Dates => "dates",
+            Self::Untrusted => "untrusted",
         }
     }
 
@@ -218,6 +235,42 @@ impl Fingerprint {
             let _ = write!(s, "{b:02x}");
             s
         })
+    }
+}
+
+impl Fingerprint {
+    /// The display form: "eight groups of eight characters separated by a single space, in order"
+    /// (spec/14 §4.4 "How a fingerprint is shown"; ADR-1120 point 11).
+    pub(crate) fn display_groups(self) -> String {
+        let hex = self.to_hex();
+        let mut out = String::with_capacity(71);
+        for (i, chunk) in hex.as_bytes().chunks(8).enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            out.push_str(std::str::from_utf8(chunk).unwrap_or(""));
+        }
+        out
+    }
+
+    /// Reads a fingerprint back from its 64-character form or its display form: "copying or
+    /// comparing uses the 64 characters without the spaces, and an input with spaces is compared
+    /// after removing them" (spec/14 §4.4). Only lowercase hexadecimal is a fingerprint.
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let hex: String = text.chars().filter(|c| *c != ' ').collect();
+        if hex.len() != 64
+            || !hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        let mut o = [0u8; 32];
+        for (i, pair) in hex.as_bytes().chunks(2).enumerate() {
+            let s = std::str::from_utf8(pair).ok()?;
+            o[i] = u8::from_str_radix(s, 16).ok()?;
+        }
+        Some(Self(o))
     }
 }
 

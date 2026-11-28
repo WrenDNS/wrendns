@@ -11,7 +11,8 @@ use wrendns_tunnel::tls::{CaKey, PinSet};
 
 use super::binding::{BindingFile, BindingStore, CloudState, LinkBinding};
 use super::identity::{
-    CertRefusal, Clock, Fingerprint, Identity, IdentityError, NodeKind, Renewal, layout,
+    CLOUD_CERT_CODE, CertRefusal, Clock, Fingerprint, Identity, IdentityError, NodeKind, Renewal,
+    check_chain, layout,
 };
 use super::requests::Requests;
 
@@ -108,10 +109,12 @@ fn state() -> CloudState {
             issuer_url: "https://issuer.example.test".into(),
         },
         portal_base: None,
-        linked_unix: NOW,
+        linked_at: NOW,
         linked_by: "00112233445566ff".into(),
         needs_new_key: vec![],
         removals: vec![],
+        names_seq: 0,
+        names_result: None,
         unlink: None,
     }
 }
@@ -827,5 +830,76 @@ fn cld_902_the_key_is_in_no_log_line_or_error() {
         ] {
             assert!(!t.contains(&needle), "key material in: {t}");
         }
+    }
+}
+
+/// Spec/14 §4.4 "The certificate profile" and ADR-1120 point 13 (e): "the pins of the same binding"
+/// for a `CloudCert` include a pending rollover key whose `not_before` has passed, and not one whose
+/// `not_before` is still ahead.
+#[test]
+fn cld_902_a_pending_rollover_key_counts_as_a_pin_once_its_not_before_has_passed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let i = ident(tmp.path());
+    i.generate_key().unwrap();
+    let me = key_der(&i);
+    let (from, to) = (NOW - DAY, NOW + 29 * DAY);
+    let ca = Ca::new();
+    let mut pins = Ca::p256().pins();
+    pins.pending.push(wrendns_tunnel::tls::Pending {
+        key: ca.pins().current,
+        not_before: NOW + 100,
+        backup_after: None,
+    });
+    let chain = ca.chain_for(&me, from, to);
+    assert_eq!(
+        check_chain(&chain, &i.spki().unwrap(), &pins, NOW),
+        Err(CertRefusal::Untrusted)
+    );
+    assert!(check_chain(&chain, &i.spki().unwrap(), &pins, NOW + 100).is_ok());
+}
+
+/// ADR-1120 point 13 (g): "the tunnel CA certificate's own dates are not checked": a CA certificate
+/// expired long before the node's clock still anchors a leaf whose own dates are good.
+#[test]
+fn cld_902_the_ca_certificates_own_dates_are_not_checked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let i = ident(tmp.path());
+    i.generate_key().unwrap();
+    let me = key_der(&i);
+    let mut ca = Ca::new();
+    let at = |t: u64| OffsetDateTime::from_unix_timestamp(i64::try_from(t).unwrap()).unwrap();
+    ca.params.not_before = at(NOW - 3000 * DAY);
+    ca.params.not_after = at(NOW - 2000 * DAY);
+    let chain = ca.chain_for(&me, NOW - DAY, NOW + 29 * DAY);
+    assert!(check_chain(&chain, &i.spki().unwrap(), &ca.pins(), NOW).is_ok());
+}
+
+/// ADR-1120 point 13 (d): a chain of the wrong shape is `link_malformed` in the link answer and
+/// `cert_refused` with the reason `malformed` in a `CloudCert`; the other refusals keep their reason.
+#[test]
+fn cld_902_a_malformed_chain_is_cert_refused_malformed_in_a_cloud_cert() {
+    let m = CertRefusal::Malformed("x");
+    assert_eq!((m.code(), m.reason()), ("link_malformed", None));
+    assert_eq!(CLOUD_CERT_CODE, "cert_refused");
+    assert_eq!(m.cloud_cert_reason(), "malformed");
+    for (r, why) in [
+        (CertRefusal::WrongKey, "wrong_key"),
+        (CertRefusal::Dates, "dates"),
+        (CertRefusal::Untrusted, "untrusted"),
+    ] {
+        assert_eq!(r.cloud_cert_reason(), why);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let i = ident(tmp.path());
+    i.generate_key().unwrap();
+    let ca = Ca::new();
+    let chain = ca.chain_for(&key_der(&i), NOW - DAY, NOW + DAY);
+    let mut trailing = chain.clone();
+    trailing[0].push(0);
+    for bad in [vec![chain[0].clone()], trailing, vec![vec![1, 2, 3]; 2]] {
+        assert!(matches!(
+            check_chain(&bad, &i.spki().unwrap(), &ca.pins(), NOW),
+            Err(CertRefusal::Malformed(_))
+        ));
     }
 }

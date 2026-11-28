@@ -4,8 +4,8 @@
 // and that an older (epoch, seq) never replaces a newer one.
 
 use super::binding::{
-    BindingFile, BindingStore, CloudState, LinkBinding, Removal, RemovalAnswer, UnlinkMarker,
-    UnlinkReason,
+    BUILTIN_PORTAL_BASE, BindingFile, BindingStore, CloudState, LinkBinding, NameEntryResult,
+    NamesCode, NamesResult, Removal, RemovalAnswer, UnlinkMarker, UnlinkReason, portal_base_ok,
 };
 use super::identity::{Identity, IdentityError, NodeKind, layout};
 
@@ -30,10 +30,12 @@ fn state() -> CloudState {
             issuer_url: "https://issuer.example/".into(),
         },
         portal_base: None,
-        linked_unix: 1_800_000_000,
+        linked_at: 1_800_000_000,
         linked_by: "fedcba9876543210".into(),
         needs_new_key: vec![],
         removals: vec![],
+        names_seq: 0,
+        names_result: None,
         unlink: None,
     }
 }
@@ -54,15 +56,20 @@ fn cld_902_the_file_holds_the_specs_fields_and_no_pins() {
     st.removals = vec![
         Removal {
             node_id: "1122334455667788".into(),
-            answer: Some(RemovalAnswer::RemovalHeld),
+            latest_answer: Some(RemovalAnswer::RemovalHeld),
         },
         Removal {
             node_id: "99aabbccddeeff00".into(),
-            answer: None,
+            latest_answer: None,
         },
     ];
     st.unlink = Some(UnlinkMarker {
         reason: UnlinkReason::SlugMoved,
+    });
+    st.names_seq = 4;
+    st.names_result = Some(NamesResult {
+        code: NamesCode::NamesStale,
+        entries: vec![],
     });
     let bf = BindingFile::new(3, 7, st);
     assert_eq!(id.save_binding(&bf).unwrap(), BindingStore::Stored);
@@ -91,8 +98,10 @@ fn cld_902_the_file_holds_the_specs_fields_and_no_pins() {
         keys,
         [
             "issuer_url",
+            "linked_at",
             "linked_by",
-            "linked_unix",
+            "names_result",
+            "names_seq",
             "needs_new_key",
             "portal_base",
             "removals",
@@ -104,7 +113,7 @@ fn cld_902_the_file_holds_the_specs_fields_and_no_pins() {
         ]
     );
     assert_eq!(js["state"]["unlink"]["reason"], "slug_moved");
-    assert_eq!(js["state"]["removals"][0]["answer"], "removal_held");
+    assert_eq!(js["state"]["removals"][0]["latest_answer"], "removal_held");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -226,6 +235,12 @@ fn cld_902_binding_refuses_what_the_node_refuses_at_linking() {
     ] {
         bad(&|s| s.binding.slug = slug.into());
     }
+    // ADR-1120 point 13 (b): a slug is a DNS label, so a hyphen first or last is refused.
+    for slug in [
+        "-example", "example-", "-examp-", "abxn--cd", "exam-dns", "exam-dev",
+    ] {
+        bad(&|s| s.binding.slug = slug.into());
+    }
     bad(&|s| s.binding.slug = "x".repeat(33));
     bad(&|s| s.binding.suffix = "bad_suffix".into());
     bad(&|s| s.binding.suffix = "a".repeat(254));
@@ -240,7 +255,7 @@ fn cld_902_binding_refuses_what_the_node_refuses_at_linking() {
     bad(&|s| {
         s.removals = vec![Removal {
             node_id: "zz".into(),
-            answer: None,
+            latest_answer: None,
         }];
     });
     // The portal's base address: absolute https, a host, no user information, query or fragment,
@@ -252,6 +267,13 @@ fn cld_902_binding_refuses_what_the_node_refuses_at_linking() {
         "https://portal.example.test/link/v1/?x=1",
         "https://portal.example.test/link/v1/#f",
         "https:///link/v1/",
+        // ADR-1120 point 13 (f): a host name only, never an IP literal.
+        "https://192.0.2.7/link/v1/",
+        "https://192.0.2.7:8443/link/v1/",
+        "https://[2001:db8::1]/link/v1/",
+        "https://[2001:db8::1]:8443/link/v1/",
+        // Present only when it is not the built-in address.
+        BUILTIN_PORTAL_BASE,
         &format!("https://portal.example.test/{}/", "a".repeat(250)),
     ] {
         bad(&|s| s.portal_base = Some(p.into()));
@@ -273,4 +295,55 @@ fn cld_902_binding_refuses_what_the_node_refuses_at_linking() {
         assert!(i.load_binding().is_err());
         assert_eq!(std::fs::read(i.dir().join(layout::BINDING)).unwrap(), bytes);
     }
+}
+
+/// ADR-1120 point 13 (a): the portal's base address is stored only when it is not the built-in one,
+/// and absent means the built-in one.
+#[test]
+fn cld_902_portal_base_defaults_to_the_built_in_address() {
+    let mut s = state();
+    assert_eq!(s.portal_base(), BUILTIN_PORTAL_BASE);
+    assert!(portal_base_ok(BUILTIN_PORTAL_BASE));
+    s.portal_base = Some("https://staging.example.test/link/v1/".into());
+    assert_eq!(s.portal_base(), "https://staging.example.test/link/v1/");
+    assert!(s.validate().is_ok());
+}
+
+/// ADR-1120 point 13 (a): the names' sequence and latest result, the removals as
+/// `{node_id, latest_answer}`, and one unlink marker with its reason survive a round trip, and the
+/// cluster ID is not in the state.
+#[test]
+fn cld_902_state_keeps_names_removals_and_the_unlink_marker() {
+    let mut s = state();
+    s.names_seq = 7;
+    s.names_result = Some(NamesResult {
+        code: NamesCode::NamesRecorded,
+        entries: vec![("1122334455667788".into(), NameEntryResult::Taken)],
+    });
+    s.removals = vec![Removal {
+        node_id: "1122334455667788".into(),
+        latest_answer: Some(RemovalAnswer::RemovalApplied),
+    }];
+    s.unlink = Some(UnlinkMarker {
+        reason: UnlinkReason::SlugMoved,
+    });
+    let f = BindingFile::new(2, 9, s);
+    let text = serde_json::to_string(&f).unwrap();
+    assert!(
+        text.contains("\"latest_answer\":\"removal_applied\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"slug_moved\"") && !text.contains("cluster_id"),
+        "{text}"
+    );
+    let back: BindingFile = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, f);
+    assert!(back.validate().is_ok());
+    let mut bad = f.clone();
+    bad.state.names_result = Some(NamesResult {
+        code: NamesCode::NamesRecorded,
+        entries: vec![("1122334455667788".into(), NameEntryResult::Applied); 65],
+    });
+    assert!(bad.validate().is_err());
 }

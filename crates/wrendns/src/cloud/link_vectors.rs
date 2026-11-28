@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// REQ: CLD-902 (T36.5; spec/14 §14.8) — the test vectors of the link exchange, copied from the spec
+// REQ: CLD-902 (T36.5; spec/14 §14.9) — the test vectors of the link exchange, copied from the spec
 // text by a script (not typed): the keys are test-only values (Ed25519 seeds of 32 equal bytes).
 
 /// The `SubjectPublicKeyInfo` of seed `01` (the tunnel CA's current pin), hex.

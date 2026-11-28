@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// REQ: CLD-902 (T36.5; spec/14 §4.4, §14.8) — the link exchange's pure parts against the spec's own
+// REQ: CLD-902 (T36.5; spec/14 §4.4, §14.9) — the link exchange's pure parts against the spec's own
 // vectors: the CSR, L1 (the `link_request` JSON), L2 (its base64url form) and L3 (the success
 // answer) with the checks the node makes on it.
 
@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use super::binding::LinkBinding;
 use super::identity::{CertRefusal, Clock, Fingerprint, Identity, NodeKind, layout};
 use super::link::{
-    AnswerMember, LinkError, LinkMember, LinkRequestError, LinkRequestInput, MemberState,
-    SuccessContext, build_link_request, link_request_param, parse_success,
+    AnswerMember, ErrorAction, ErrorSite, LinkError, LinkMember, LinkRequestError,
+    LinkRequestInput, MemberState, PortalError, SuccessContext, build_link_request,
+    link_request_param, map_error_code, parse_success, rate_limit_text, retry_after_secs,
 };
 use super::link_vectors::{
     CA_HEX, CSR_HEX, L1, L2, L3, LEAF_HEX, SPKI_01, SPKI_03, SPKI_04, SPKI_05,
@@ -91,7 +92,14 @@ fn ctx<'a>(spki: &'a [u8], full: &'a [String], now: u64) -> SuccessContext<'a> {
         node_id: NODE_ID,
         full_members: full,
         now,
+        requested: requested(),
     }
+}
+
+/// The node IDs L1 names, in its order: the linking node, then its member.
+fn requested() -> &'static [String] {
+    static R: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    R.get_or_init(|| vec![NODE_ID.to_owned(), MEMBER_ID.to_owned()])
 }
 
 fn parse(body: &[u8]) -> Result<super::link::LinkSuccess, LinkError> {
@@ -451,6 +459,8 @@ fn cld_902_l3_binding_field_rows() {
     set("slug", "exampl").unwrap();
     for s in [
         "examp",
+        "-example",
+        "example-",
         "example-dev",
         "example-dns",
         "xn--example",
@@ -514,13 +524,10 @@ fn cld_902_l3_needs_new_key_and_members_rows() {
     let sixteen: Vec<Value> = (1..=16)
         .map(|n| json!({"id": format!("{n:016x}"), "state": "named"}))
         .collect();
-    assert_eq!(
-        parse(&l3_with(|v| v["members"] = json!(sixteen)))
-            .unwrap()
-            .members
-            .len(),
-        16
-    );
+    // Sixteen entries are accepted, and those the request did not name are ignored and reported.
+    let s16 = parse(&l3_with(|v| v["members"] = json!(sixteen))).unwrap();
+    assert_eq!(s16.members.len(), 0);
+    assert_eq!(s16.ignored_members.len(), 16);
     let seventeen: Vec<Value> = (1..=17)
         .map(|n| json!({"id": format!("{n:016x}"), "state": "named"}))
         .collect();
@@ -533,6 +540,7 @@ fn cld_902_l3_needs_new_key_and_members_rows() {
     }))
     .unwrap();
     assert_eq!(s.members[0].state, MemberState::Unknown("frozen".into()));
+    assert_eq!(s.members[0].state.to_string(), "unknown (frozen)");
 }
 
 #[test]
@@ -591,4 +599,197 @@ fn cld_902_a_success_answer_is_stored_and_read_back_by_both_sides() {
     assert_eq!(key.secret_der(), pkcs8_of_seed(4).as_slice());
     // The leaf is for this key, so the stored file counts as this node's certificate.
     assert!(i.validity().unwrap().is_some());
+}
+
+// ---- ADR-1120 point 14: the members of the answer ----------------------------------------------
+
+/// "`members` is exactly the node IDs the request named, in request order, each with a state among
+/// confirmed, named, pending, denied": the answer's own order does not matter, an entry the request
+/// did not name is ignored and reported, and the attempt goes on.
+#[test]
+fn cld_902_answer_members_follow_the_request() {
+    let s = parse(&l3_with(|v| {
+        v["members"] = json!([
+            {"id": MEMBER_ID, "state": "pending"},
+            {"id": "99aabbccddeeff00", "state": "named"},
+            {"id": NODE_ID, "state": "confirmed"},
+            {"id": MEMBER_ID, "state": "denied"},
+        ]);
+    }))
+    .unwrap();
+    assert_eq!(
+        s.members,
+        [
+            AnswerMember {
+                id: NODE_ID.into(),
+                state: MemberState::Confirmed
+            },
+            AnswerMember {
+                id: MEMBER_ID.into(),
+                state: MemberState::Pending
+            }
+        ]
+    );
+    assert_eq!(s.ignored_members, ["99aabbccddeeff00", MEMBER_ID]);
+    let s = parse(&l3_with(|v| {
+        v["members"] = json!([{"id": MEMBER_ID, "state": "denied"}]);
+    }))
+    .unwrap();
+    assert_eq!(s.members[0].state, MemberState::Denied);
+    assert_eq!(MemberState::Named.to_string(), "named");
+}
+
+// ---- The fingerprint's display form (spec/14 §4.4 "How a fingerprint is shown") -----------------
+
+#[test]
+fn cld_902_fingerprint_display_and_parse_back() {
+    // The computed example of section 4.4: the key of seed 04.
+    let fp = Fingerprint::of_spki(&unhex(SPKI_04));
+    assert_eq!(
+        fp.to_hex(),
+        "d016df3d83373617c06b5e1d6359caa06eeba8b3af2c7077234f109f2194516c"
+    );
+    let shown = fp.display_groups();
+    assert_eq!(
+        shown,
+        "d016df3d 83373617 c06b5e1d 6359caa0 6eeba8b3 af2c7077 234f109f 2194516c"
+    );
+    assert_eq!(shown.split(' ').count(), 8);
+    assert!(shown.split(' ').all(|g| g.len() == 8));
+    assert_eq!(Fingerprint::parse(&shown), Some(fp));
+    assert_eq!(Fingerprint::parse(&fp.to_hex()), Some(fp));
+    assert_eq!(Fingerprint::parse(&format!("  {shown}  ")), Some(fp));
+    assert_eq!(Fingerprint::parse(&shown[..70]), None);
+    assert_eq!(Fingerprint::parse(&shown.to_uppercase()), None);
+    assert_eq!(Fingerprint::parse(&shown.replace('d', "g")), None);
+}
+
+// ---- The portal's errors (spec/14 §4.4 table and "The portal's other answers") ------------------
+
+#[test]
+fn cld_902_error_codes_at_polling() {
+    use ErrorSite::Polling;
+    let e = |c: &str| map_error_code(c, Polling);
+    assert_eq!(e("authorization_pending").action(), ErrorAction::PollAgain);
+    assert_eq!(
+        e("authorization_pending").text(),
+        "waiting for confirmation in the portal"
+    );
+    assert_eq!(e("slow_down").action(), ErrorAction::SlowDown);
+    assert_eq!(
+        e("slow_down").text(),
+        "waiting for confirmation in the portal"
+    );
+    let ends = [
+        (
+            "access_denied",
+            "a tenant admin refused the link in the portal",
+        ),
+        ("expired_token", "the code expired; start again"),
+        (
+            "invalid_request",
+            "the portal refused the request (invalid_request)",
+        ),
+        (
+            "invalid_client",
+            "the portal refused the request (invalid_client)",
+        ),
+        (
+            "unsupported_protocol",
+            "the portal does not serve this node's version; update the node",
+        ),
+        ("key_denied", "this node's cloud key is denied in the cloud"),
+        (
+            "key_in_use",
+            "this node's cloud key is already in use by another node or in another tenant",
+        ),
+        (
+            "cluster_linked_elsewhere",
+            "this cluster is linked in another tenant; unlink it there first",
+        ),
+        ("no_such_code", "unknown (no_such_code)"),
+    ];
+    for (code, text) in ends {
+        let err = e(code);
+        assert_eq!(err.action(), ErrorAction::End, "{code}");
+        assert_eq!(err.text(), text, "{code}");
+        assert_eq!(
+            err.offers_new_key(),
+            code == "key_denied" || code == "key_in_use"
+        );
+    }
+    // `invalid_token` belongs to the enrol-token grant alone.
+    assert_eq!(
+        e("invalid_token"),
+        PortalError::Unknown("invalid_token".into())
+    );
+}
+
+#[test]
+fn cld_902_error_codes_at_request_1_and_the_token_grant() {
+    use ErrorSite::{EnrolToken, Request1};
+    // The six codes of ADR-1120 point 14 (c) read as at polling.
+    for c in [
+        "invalid_request",
+        "invalid_client",
+        "unsupported_protocol",
+        "key_denied",
+        "key_in_use",
+        "cluster_linked_elsewhere",
+    ] {
+        assert_eq!(map_error_code(c, Request1).action(), ErrorAction::End);
+        assert!(!matches!(
+            map_error_code(c, Request1),
+            PortalError::Unknown(_)
+        ));
+    }
+    // `authorization_pending`, `slow_down` and `expired_token` are unknown codes at Request 1 and
+    // end the attempt.
+    for c in ["authorization_pending", "slow_down", "expired_token"] {
+        let err = map_error_code(c, Request1);
+        assert_eq!(err, PortalError::Unknown(c.into()));
+        assert_eq!(err.action(), ErrorAction::End);
+        assert_eq!(err.text(), format!("unknown ({c})"));
+    }
+    // The token grant: `invalid_token` and `expired_token` are its own; pending and slow_down are
+    // unknown.
+    assert_eq!(
+        map_error_code("invalid_token", EnrolToken).text(),
+        "the enrolment token is not valid: wrong, used or revoked"
+    );
+    assert_eq!(
+        map_error_code("expired_token", EnrolToken),
+        PortalError::ExpiredToken
+    );
+    for c in ["authorization_pending", "slow_down"] {
+        assert_eq!(
+            map_error_code(c, EnrolToken),
+            PortalError::Unknown(c.into())
+        );
+    }
+    // An unknown code is shown without control characters, cut at 64 characters.
+    let t = map_error_code("a\nb", Request1).text();
+    assert_eq!(t, "unknown (a?b)");
+    assert_eq!(
+        map_error_code(&"x".repeat(100), Request1).text().len(),
+        64 + 10
+    );
+}
+
+#[test]
+fn cld_902_retry_after_is_clamped() {
+    assert_eq!(retry_after_secs(Some("120")), 120);
+    assert_eq!(retry_after_secs(Some(" 7 ")), 7);
+    assert_eq!(retry_after_secs(Some("0")), 1);
+    assert_eq!(retry_after_secs(Some("1")), 1);
+    assert_eq!(retry_after_secs(Some("3600")), 3_600);
+    assert_eq!(retry_after_secs(Some("3601")), 3_600);
+    assert_eq!(retry_after_secs(Some("99999999999999999999999999")), 3_600);
+    // Missing, an HTTP date, a negative or a fractional value: 60 s.
+    assert_eq!(retry_after_secs(None), 60);
+    assert_eq!(retry_after_secs(Some("")), 60);
+    assert_eq!(retry_after_secs(Some("Wed, 21 Oct 2026 07:28:00 GMT")), 60);
+    assert_eq!(retry_after_secs(Some("-5")), 60);
+    assert_eq!(retry_after_secs(Some("1.5")), 60);
+    assert_eq!(rate_limit_text(120), "the portal asked to wait 120 s");
 }
