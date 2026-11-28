@@ -3441,6 +3441,7 @@ dependencies = [
  "wrendns-store",
  "wrendns-support",
  "wrendns-telemetry",
+ "wrendns-tunnel",
  "wrendns-upstream",
  "x509-parser",
  "zeroize",

@@ -367,3 +367,42 @@ fn obs_009_lists_carry_this_nodes_hits_by_name() {
         .collect();
     assert_eq!(hits, [("ads".to_owned(), 2), ("quiet".to_owned(), 0)]);
 }
+
+// REQ: CLD-902 (T36.5) — `<data_dir>/cloud/` never reaches a support package, live or offline,
+// at any level: the package reads a short list of files under the data directory, and the cloud
+// key, certificate, pins and binding are not on it.
+#[test]
+fn cld_902_the_cloud_directory_is_not_in_a_support_package() {
+    let _s = serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let cloud = tmp.path().join("cloud");
+    std::fs::create_dir_all(&cloud).unwrap();
+    for (n, c) in [
+        ("node.key.der", "PLANTED-KEY-BYTES-0a1b2c3d4e5f"),
+        ("node.chain.der", "PLANTED-CHAIN-BYTES-6a7b8c9d0e1f"),
+        ("tunnel-ca.json", "{\"current_spki\":\"PLANTED-PIN-1122\"}"),
+        ("binding.json", "{\"slug\":\"PLANTED-SLUG-3344\"}"),
+    ] {
+        std::fs::write(cloud.join(n), c).unwrap();
+    }
+    let dir = tmp.path().display().to_string().replace('\\', "/");
+    let toml = format!("[node]\nname = \"home-pi\"\ndata_dir = '{dir}'\n");
+    let b = backend(&toml);
+    for level in ["strict", "standard", "none"] {
+        let out = build(&b, &req(level, 0, false), false).unwrap();
+        let listed = paths(&out);
+        assert!(
+            listed
+                .iter()
+                .all(|p| !p.contains("cloud") && !p.contains("node.key")),
+            "{level}: {listed:?}"
+        );
+        let all = everything(&out);
+        assert!(!all.contains("PLANTED-"), "{level}: {all}");
+    }
+    let cfg = b.src.config.load();
+    let (pkg, _) = offline(&cfg, &req("none", 0, false)).unwrap();
+    let listed = paths(&pkg);
+    assert!(listed.iter().all(|p| !p.contains("cloud")), "{listed:?}");
+    assert!(!everything(&pkg).contains("PLANTED-"));
+}

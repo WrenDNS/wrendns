@@ -22,6 +22,7 @@ mod build_info;
 mod cache_history;
 mod cache_sizing;
 mod checks;
+mod cloud;
 mod cluster;
 mod cmdb;
 mod credential_rules;
