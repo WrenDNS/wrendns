@@ -149,6 +149,9 @@ pub struct Fixture {
     pub streams: mpsc::UnboundedReceiver<RelayedStream>,
     pub blobs: Arc<TestBlobs>,
     pub dir: tempfile::TempDir,
+    /// The DER of the node's cloud private key (PKCS#8), so that a test can look for it on the
+    /// wire. A test-only copy of a test-only key.
+    pub node_key_der: Vec<u8>,
 }
 
 impl Fixture {
@@ -166,6 +169,7 @@ impl Fixture {
         (o.broker)(&mut bo);
         let broker = FakeBroker::start(bo).await;
         let (cert, key) = cloud_ca.client_cert(&o.cert_ids, 30);
+        let node_key_der = key.secret_der().to_vec();
         let dir = tempfile::tempdir().expect("tempdir");
         let view = Arc::new(TestView(Mutex::new(HeartbeatState {
             role: "replica".into(),
@@ -219,6 +223,7 @@ impl Fixture {
             streams,
             blobs,
             dir,
+            node_key_der,
         }
     }
 }

@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 use tokio_rustls::LazyConfigAcceptor;
 
 use super::pki::{TestCa, ids_of};
+use super::wire::{Capture, Tap, Wire};
 use crate::frame::{Decoder, encode};
 use crate::proto::{CertIds, TunnelFrame};
 
@@ -67,6 +68,9 @@ pub struct BrokerOpts {
     /// The HTTP/2 window the broker grants each stream the node writes on (the control stream's
     /// answer included); a small value makes the broker a peer that reads slowly or not at all.
     pub stream_window: u32,
+    /// Record every plaintext HTTP/2 byte of the connection in both directions (see
+    /// [`BrokerConn::wire`]).
+    pub capture: bool,
 }
 
 impl BrokerOpts {
@@ -82,6 +86,7 @@ impl BrokerOpts {
             offer_alpn: true,
             send_ca: true,
             stream_window: 256 * 1024,
+            capture: false,
         }
     }
 }
@@ -347,15 +352,21 @@ async fn serve_tls(
         saw_early_data: early,
         peer: Some(peer),
     };
+    let wire = o.capture.then(Capture::default);
     let (send, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
         .timer(TokioTimer::new())
         .initial_stream_window_size(o.stream_window)
         .initial_connection_window_size(4 * 1024 * 1024)
-        .handshake::<_, ReqBody>(TokioIo::new(tls))
+        .handshake::<_, ReqBody>(TokioIo::new(Tap::new(tls, wire.clone())))
         .await
         .ok()?;
     let driver = tokio::spawn(async move { conn.await.map_err(|e| e.to_string()) });
-    Some(BrokerConn { info, send, driver })
+    Some(BrokerConn {
+        info,
+        send,
+        driver,
+        wire,
+    })
 }
 
 /// One tunnel connection, from the broker's side: it opens every stream.
@@ -364,6 +375,7 @@ pub struct BrokerConn {
     pub info: ConnInfo,
     send: SendRequest<ReqBody>,
     pub driver: tokio::task::JoinHandle<Result<(), String>>,
+    wire: Option<Capture>,
 }
 
 fn req(method: Method, path: &str, body: ReqBody) -> Request<ReqBody> {
@@ -379,6 +391,25 @@ fn full(b: Vec<u8>) -> ReqBody {
 }
 
 impl BrokerConn {
+    /// A snapshot of every plaintext byte of the connection so far (needs
+    /// [`BrokerOpts::capture`]).
+    #[must_use]
+    pub fn wire(&self) -> Wire {
+        self.wire
+            .as_ref()
+            .and_then(|w| w.lock().ok().map(|g| g.clone()))
+            .expect("the fake broker was started with capture on")
+    }
+
+    /// How many plaintext bytes have crossed so far, `(from the node, to the node)`.
+    #[must_use]
+    pub fn wire_len(&self) -> (usize, usize) {
+        self.wire
+            .as_ref()
+            .and_then(|w| w.lock().ok().map(|g| (g.from_node.len(), g.to_node.len())))
+            .expect("the fake broker was started with capture on")
+    }
+
     /// Opens the control stream (`POST /tunnel/v1/control`).
     pub async fn open_control(&mut self) -> Control {
         let (tx, body) = Channel::<Bytes, Infallible>::new(16);

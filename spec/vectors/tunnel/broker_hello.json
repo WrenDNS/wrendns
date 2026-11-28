@@ -1,0 +1,220 @@
+{
+  "description": "Tag 2, down. The rollover announcement has its own file (ca_rollover.json).",
+  "format": 1,
+  "frame": "BrokerHello",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1099 p9",
+      "description": "The broker's hello: the chosen version, the tenant ID and slug it holds.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "protocol": 1,
+        "slug": "example",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "0000001f121d08011210101112131415161718191a1b1c1d1e1f1a076578616d706c65",
+      "id": "broker_hello/protocol_1",
+      "payload_hex": "121d08011210101112131415161718191a1b1c1d1e1f1a076578616d706c65",
+      "spec": "3"
+    },
+    {
+      "adr": "ADR-1117 p7",
+      "description": "renew_only is a well-formed field; the node's reaction to it depends on its dial.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "protocol": 1,
+        "renew_only": true,
+        "slug": "example",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "00000021121f08011210101112131415161718191a1b1c1d1e1f1a076578616d706c652801",
+      "id": "broker_hello/renew_only",
+      "payload_hex": "121f08011210101112131415161718191a1b1c1d1e1f1a076578616d706c652801",
+      "spec": "4.1"
+    },
+    {
+      "adr": "ADR-1099 p10",
+      "description": "protocol 0 means unsupported; only a Close{version_unsupported} follows.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "protocol": 0
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "000000021200",
+      "id": "broker_hello/protocol_0_unsupported",
+      "payload_hex": "1200",
+      "spec": "3"
+    },
+    {
+      "adr": "ADR-1117 p56",
+      "description": "Host names and slugs compare ASCII case-insensitively.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "protocol": 1,
+        "slug": "EXAMPLE",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "0000001f121d08011210101112131415161718191a1b1c1d1e1f1a074558414d504c45",
+      "id": "broker_hello/slug_in_other_case",
+      "payload_hex": "121d08011210101112131415161718191a1b1c1d1e1f1a074558414d504c45",
+      "spec": "2.3"
+    },
+    {
+      "adr": "ADR-1099 p9",
+      "description": "A slug that is not the node's binding: the node closes and raises cloud_tunnel_untrusted.",
+      "direction": "down",
+      "expect": "health:cloud_tunnel_untrusted",
+      "fields": {
+        "protocol": 1,
+        "slug": "another",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "0000001f121d08011210101112131415161718191a1b1c1d1e1f1a07616e6f74686572",
+      "id": "broker_hello/other_slug",
+      "payload_hex": "121d08011210101112131415161718191a1b1c1d1e1f1a07616e6f74686572",
+      "spec": "3"
+    },
+    {
+      "adr": "ADR-1099 p9",
+      "description": "A tenant_id that is not the node's binding: cloud_tunnel_untrusted.",
+      "direction": "down",
+      "expect": "health:cloud_tunnel_untrusted",
+      "fields": {
+        "protocol": 1,
+        "slug": "example",
+        "tenant_id": "101112131415161718191a1b1c1d1e20"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "0000001f121d08011210101112131415161718191a1b1c1d1e201a076578616d706c65",
+      "id": "broker_hello/other_tenant",
+      "payload_hex": "121d08011210101112131415161718191a1b1c1d1e201a076578616d706c65",
+      "spec": "3"
+    },
+    {
+      "adr": "ADR-1050 p3",
+      "description": "A slug under 6 bytes is out of range.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "protocol": 1,
+        "slug": "exmpl",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "0000001d121b08011210101112131415161718191a1b1c1d1e1f1a0565786d706c",
+      "id": "broker_hello/slug_5_bytes",
+      "payload_hex": "121b08011210101112131415161718191a1b1c1d1e1f1a0565786d706c",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1050 p3",
+      "description": "A slug over 32 bytes is out of range.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "protocol": 1,
+        "slug": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "00000039123708011210101112131415161718191a1b1c1d1e1f1a21616161616161616161616161616161616161616161616161616161616161616161",
+      "id": "broker_hello/slug_33_bytes",
+      "payload_hex": "123708011210101112131415161718191a1b1c1d1e1f1a21616161616161616161616161616161616161616161616161616161616161616161",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p3",
+      "description": "tenant_id of 15 bytes is malformed.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "protocol": 1,
+        "slug": "example",
+        "tenant_id": "101112131415161718191a1b1c1d1e"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "0000001e121c0801120f101112131415161718191a1b1c1d1e1a076578616d706c65",
+      "id": "broker_hello/tenant_id_15_bytes",
+      "payload_hex": "121c0801120f101112131415161718191a1b1c1d1e1a076578616d706c65",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p3",
+      "description": "tenant_id all zero is malformed.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "protocol": 1,
+        "slug": "example",
+        "tenant_id": "00000000000000000000000000000000"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "0000001f121d08011210000000000000000000000000000000001a076578616d706c65",
+      "id": "broker_hello/tenant_id_all_zero",
+      "payload_hex": "121d08011210000000000000000000000000000000001a076578616d706c65",
+      "spec": "A"
+    },
+    {
+      "adr": null,
+      "description": "An unknown field number appended to the message is skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "protocol": 1,
+        "slug": "example",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "00000025122308011210101112131415161718191a1b1c1d1e1f1a076578616d706c659a0603010203",
+      "id": "broker_hello/unknown_field_appended",
+      "payload_hex": "122308011210101112131415161718191a1b1c1d1e1f1a076578616d706c659a0603010203",
+      "spec": "2.4",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "context": {
+        "after_hellos": true
+      },
+      "description": "A second BrokerHello on a tunnel.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "protocol": 1,
+        "slug": "example",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "0000001f121d08011210101112131415161718191a1b1c1d1e1f1a076578616d706c65",
+      "id": "broker_hello/second_hello",
+      "payload_hex": "121d08011210101112131415161718191a1b1c1d1e1f1a076578616d706c65",
+      "spec": "3.1"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "description": "A BrokerHello read by the broker is a frame in the wrong direction.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "protocol": 1,
+        "slug": "example",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "frame": "BrokerHello",
+      "framed_hex": "0000001f121d08011210101112131415161718191a1b1c1d1e1f1a076578616d706c65",
+      "id": "broker_hello/sent_by_the_node",
+      "payload_hex": "121d08011210101112131415161718191a1b1c1d1e1f1a076578616d706c65",
+      "spec": "2.4"
+    }
+  ]
+}
