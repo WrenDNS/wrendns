@@ -84,9 +84,14 @@ impl Tunnel {
     }
 
     /// Stops dialling and closes the tunnel with `Close{shutdown}`.
-    pub async fn stop(self) {
+    pub async fn stop(&self) {
         let _ = self.stop.send(true);
-        let _ = self.task.await;
+        for _ in 0..1000 {
+            if self.task.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// The tunnel's `instance` (tests: it must differ from the cluster's and change per start).
@@ -320,6 +325,9 @@ async fn connect_once(sh: &Arc<Shared>) -> (End, Option<Instant>) {
             () = conn.end_notify.notified() => {
                 // The control task (or a handler) decided: stop new streams, let the others finish,
                 // then end the control stream and the connection (§9).
+                if !t.goaway_delay.is_zero() {
+                    tokio::time::sleep(t.goaway_delay).await;
+                }
                 serving.as_mut().graceful_shutdown();
                 let deadline = tokio::time::sleep(t.drain);
                 tokio::pin!(deadline);

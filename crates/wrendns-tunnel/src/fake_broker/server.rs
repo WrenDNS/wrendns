@@ -425,6 +425,26 @@ impl BrokerConn {
         self.send.send_request(r).await.map(|r| r.status()).map_err(|e| e.to_string())
     }
 
+    /// Opens a relayed-stream request and reports how it ended: the status, or the HTTP/2 reason
+    /// the stream was reset with (`REFUSED_STREAM` for a stream above the node's boundary).
+    pub async fn raw_h2(&mut self, method: Method, path: &str) -> Result<StatusCode, Option<h2::Reason>> {
+        let r = req(method, path, full(vec![]));
+        match self.send.send_request(r).await {
+            Ok(resp) => Ok(resp.status()),
+            Err(e) => {
+                let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(&e);
+                while let Some(x) = cur {
+                    if let Some(h) = x.downcast_ref::<h2::Error>() {
+                        return Err(h.reason());
+                    }
+                    cur = x.source();
+                }
+                eprintln!("raw_h2 error without an h2 reason: {e:?}");
+                Err(None)
+            }
+        }
+    }
+
     /// Whether the HTTP/2 connection is still up.
     #[must_use]
     pub fn is_up(&self) -> bool {

@@ -194,4 +194,57 @@ mod tests {
         let f: TunnelFrame = d.next().unwrap().unwrap();
         assert!(f.body.is_none());
     }
+
+    // REQ: CLD-901 (§2.4, §12.1) — random and mutated bytes fed in random chunks never panic, and the
+    // decoder never holds more than one frame plus the chunk just pushed.
+    #[test]
+    fn cld_901_decoder_fuzz_is_bounded_and_never_panics() {
+        use crate::proto::{BlobOffer, Close, Heartbeat, frame};
+        let mut x: u64 = 0xdead_beef_0bad_f00d;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let seeds = [
+            encode(&frame(Body::Heartbeat(Heartbeat { seq: 3, role: "primary".into(), ..Heartbeat::default() }))),
+            encode(&frame(Body::Close(Close { reason: "draining".into(), retry_after_s: 9, ..Close::default() }))),
+            encode(&frame(Body::BlobOffer(BlobOffer { kind: "k".into(), sha256: vec![1; 32], size: 5 }))),
+        ];
+        for round in 0..3000usize {
+            let mut stream: Vec<u8> = Vec::new();
+            for _ in 0..(next() % 5) {
+                let mut f = seeds[usize::try_from(next()).unwrap() % seeds.len()].clone();
+                for _ in 0..(next() % 3) {
+                    let at = usize::try_from(next()).unwrap() % f.len();
+                    f[at] = next().to_le_bytes()[0];
+                }
+                stream.extend_from_slice(&f);
+            }
+            if round % 7 == 0 {
+                stream.extend((0..next() % 64).map(|_| next().to_le_bytes()[0]));
+            }
+            let mut d = Decoder::new();
+            let mut pos = 0;
+            while pos < stream.len() {
+                let n = (usize::try_from(next()).unwrap() % 40 + 1).min(stream.len() - pos);
+                d.push(&stream[pos..pos + n]);
+                pos += n;
+                loop {
+                    match d.next::<TunnelFrame>() {
+                        Ok(Some(f)) => {
+                            let _ = f.body.as_ref().map(Body::dir);
+                        }
+                        Ok(None) => break,
+                        Err(_) => {
+                            pos = stream.len();
+                            break;
+                        }
+                    }
+                }
+                assert!(d.buffered() <= MAX_FRAME + 4 + 40, "bounded memory");
+            }
+        }
+    }
 }

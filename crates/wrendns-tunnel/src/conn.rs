@@ -48,6 +48,9 @@ pub struct Timeouts {
     pub backoff_cap: Option<Duration>,
     /// How long a full tunnel must stay up before the attempt count resets (§8.1).
     pub reset_after: Duration,
+    /// Tests only: how long after a `Close` the node waits before its own GOAWAY, so that a stream
+    /// the broker opened in the meantime reaches the boundary rule (§9).
+    pub goaway_delay: Duration,
 }
 
 impl Timeouts {
@@ -71,6 +74,7 @@ impl Timeouts {
             stopped_retry: Duration::from_secs(24 * 3600),
             backoff_cap: None,
             reset_after: crate::backoff::RESET_AFTER,
+            goaway_delay: Duration::ZERO,
         }
     }
 }

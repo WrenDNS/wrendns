@@ -26,6 +26,8 @@ mod rollover_vectors;
 #[cfg(test)]
 mod tests_blob;
 #[cfg(test)]
+mod tests_close;
+#[cfg(test)]
 mod tests_relay;
 #[cfg(test)]
 mod tests_session;
