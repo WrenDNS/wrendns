@@ -3686,6 +3686,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrendns-tunnel"
+version = "1.1.0"
+dependencies = [
+ "bytes",
+ "h2",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "prost",
+ "rand",
+ "rcgen",
+ "ring",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "x509-parser",
+]
+
+[[package]]
 name = "wrendns-upstream"
 version = "1.1.0"
 dependencies = [
