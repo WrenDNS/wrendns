@@ -17,6 +17,8 @@ use crate::relay::encode;
 use crate::status::Metrics;
 use crate::tests_support::*;
 
+/// The UI send buffer of §7.1 (256 KiB) plus the broker's 256 KiB window and a frame of slack.
+const UI_BOUND: usize = 600 * 1024;
 const CALLER: &str = "203.0.113.7:51514";
 const UI: (&str, u16) = ("example.wrendns.net", 443);
 const DNS: (&str, u16) = ("example-dns.wrendns.net", 853);
@@ -89,7 +91,7 @@ async fn cld_901_c13_node_stops_sending_on_a_stream_after_the_reset() {
         "no DATA on the reset stream after the reset was read"
     );
     assert!(
-        written.load(Ordering::Relaxed) < 2 * 1024 * 1024,
+        written.load(Ordering::Relaxed) < UI_BOUND,
         "the writer was stopped, not drained: {}",
         written.load(Ordering::Relaxed)
     );
@@ -173,7 +175,7 @@ async fn cld_901_a_paced_stream_is_tolerated_for_longer_than_every_node_timer() 
     );
     let held = written.load(Ordering::Relaxed);
     assert!(
-        held > 0 && held < 2 * 1024 * 1024,
+        held > 0 && held < UI_BOUND,
         "bounded by the send buffer: {held}"
     );
     // The node serves another stream meanwhile.
@@ -188,6 +190,109 @@ async fn cld_901_a_paced_stream_is_tolerated_for_longer_than_every_node_timer() 
         "the stream moved on"
     );
     assert!(conn.is_up());
+}
+
+// REQ: CLD-901 (§3.1 "No frame before the hello") — the broker's first frame is its hello or a
+// Close: a well-formed T36.5 down frame sent before the BrokerHello is a protocol error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_901_an_identity_frame_before_the_broker_hello_is_a_protocol_error() {
+    use crate::proto::{Body, MoveSlugRequest, frame};
+    let mut f = Fixture::new().await;
+    let mut conn = f.broker.accept().await;
+    let mut ctl = conn.open_control().await;
+    let _ = next_hello(&mut ctl).await;
+    let good = MoveSlugRequest {
+        move_id: vec![7; 16],
+        slug: "example".into(),
+        target_cluster_id: vec![1; 8],
+        target_cluster_name: "Other".into(),
+        expires_in_s: 60,
+    };
+    assert!(crate::proto::check_identity_frame(&Body::MoveSlugRequest(good.clone())).is_ok());
+    ctl.send(&frame(Body::MoveSlugRequest(good))).await;
+    let c = until_close(&mut ctl).await.expect("a Close");
+    assert_eq!(c.reason, "protocol_error");
+}
+
+// REQ: CLD-901 (§2.2 "After a reset", C13) — a stream whose inner session reads nothing (the
+// inbound pipe is full) and writes nothing is still ended at the reset: the place is freed and the
+// inner connection closed at once, long before the unread-data stall, and no stall is counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_901_c13_a_reset_ends_a_stream_whose_inner_side_is_idle() {
+    let mut o = capturing();
+    o.timeouts.unread_stall = Duration::from_secs(30);
+    let mut f = Fixture::with(o).await;
+    let (mut conn, _ctl, _) = up(&mut f).await;
+    let mut r = conn.relay(hdr(UI), b"hi").await;
+    assert_eq!(r.status, 200);
+    let mut s = f.streams.recv().await.expect("a stream");
+    // The caller fills the inbound pipe; the inner side reads none of it and writes none.
+    for _ in 0..2 {
+        r.send(&[0x41u8; 16 * 1024]).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let m = &f.tunnel.status.metrics;
+    assert_eq!(Metrics::get(&m.streams_ui), 1);
+    r.reset();
+    until("the place to be freed by the reset", || {
+        Metrics::get(&m.streams_ui) == 0
+    })
+    .await;
+    // The inner connection is closed: reads end (after the bytes the pipe still holds).
+    let mut sink = vec![0u8; 64 * 1024];
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        use tokio::io::AsyncReadExt as _;
+        while s.io.read(&mut sink).await.is_ok_and(|n| n > 0) {}
+    })
+    .await;
+    assert!(ended.is_ok(), "the inner connection ended");
+    assert_eq!(Metrics::get(&m.unread_resets), 0, "no stall was counted");
+    // A new stream opens at once.
+    let again = conn.relay(hdr(UI), &[]).await;
+    assert_eq!(again.status, 200);
+    assert!(conn.is_up());
+}
+
+// REQ: CLD-901 (§2.2, §7.1, C14) — with no wait for a release at all (`reset_grace` 0) the reset
+// itself frees the place in time far more often than not: the 25 ms wait is a cover, and this
+// measures what it covers. The count of budget 503s is printed and must stay below 10 of 100.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_901_c14_without_the_grace_the_race_is_rare() {
+    let mut o = Opts::default();
+    o.timeouts.reset_grace = Duration::ZERO;
+    let mut f = Fixture::with(o).await;
+    let (mut conn, _ctl, _) = up(&mut f).await;
+    let mut relays = std::collections::VecDeque::new();
+    let mut inner = Vec::new();
+    for _ in 0..32 {
+        let r = conn.relay(hdr(UI), &[]).await;
+        inner.push(f.streams.recv().await.expect("a stream"));
+        relays.push_back(r);
+    }
+    let mut refused = 0;
+    for _ in 0..100 {
+        let mut old = relays.pop_front().expect("a stream");
+        old.reset();
+        let new = conn.relay(hdr(UI), &[]).await;
+        if new.status.as_u16() == 503 {
+            refused += 1;
+            // The place frees a moment later: refill so that the class stays at its budget.
+            while relays.len() < 32 {
+                let r = conn.relay(hdr(UI), &[]).await;
+                if r.status.as_u16() == 200 {
+                    inner.push(f.streams.recv().await.expect("a stream"));
+                    relays.push_back(r);
+                } else {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+            continue;
+        }
+        inner.push(f.streams.recv().await.expect("a stream"));
+        relays.push_back(new);
+    }
+    eprintln!("budget 503s with no grace: {refused} of 100");
+    assert!(refused < 10, "{refused} of 100 were refused with no grace");
 }
 
 // REQ: CLD-901 (§4.5, Appendix A) — T36.5's frames travel on the control stream both ways: a
@@ -231,8 +336,17 @@ async fn cld_901_identity_frames_are_ignored_when_good_and_refused_when_malforme
         Metrics::get(&g.tunnel.status.metrics.frames_ignored) >= 1
     })
     .await;
-    ctl2.send(&frame(Body::NodeNames(crate::proto::NodeNames::default())))
-        .await;
+    // Well-formed, so that only its direction is wrong.
+    let names = crate::proto::NodeNames {
+        request_id: vec![9; 16],
+        entries: vec![crate::proto::NodeName {
+            node_id: vec![1; 8],
+            name: "kitchen".into(),
+        }],
+        seq: 1,
+    };
+    assert!(crate::proto::check_identity_frame(&Body::NodeNames(names.clone())).is_ok());
+    ctl2.send(&frame(Body::NodeNames(names))).await;
     let c = until_close(&mut ctl2).await.expect("a Close");
     assert_eq!(c.reason, "protocol_error");
 }

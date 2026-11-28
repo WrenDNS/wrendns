@@ -112,6 +112,8 @@ fn cert_file() -> Value {
             bad("csr_4097_bytes", "A csr of 4,097 bytes is out of range.", with(mcr.clone(), "csr", json!("ab".repeat(4097)))),
             bad("countersign_absent", "countersign is required.", without(mcr.clone(), "countersign")),
             good("countersign_sig_63_bytes", "A countersign.sig that is not 64 bytes is a countersignature that fails (countersign_refused), never a tunnel close.", with(mcr.clone(), "countersign", json!({"signed_hex": "0a0101", "sig_hex": "5a".repeat(63)}))),
+            good("countersign_signed_1024_bytes", "A countersign.signed of 1 KiB is within the range.", with(mcr.clone(), "countersign", json!({"signed_hex": "0a".repeat(1024), "sig_hex": "5a".repeat(64)}))),
+            bad("countersign_signed_1025_bytes", "A countersign.signed over 1 KiB is a field outside its stated length: the tunnel is closed. Its content is judged by countersign_refused.", with(mcr.clone(), "countersign", json!({"signed_hex": "0a".repeat(1025), "sig_hex": "5a".repeat(64)}))),
             good("node_name_63_bytes", "A node_name of 63 bytes is within the limit.", with(mcr.clone(), "node_name", json!(long(63)))),
             bad("node_name_64_bytes", "A string longer than its limit is malformed, never truncated.", with(mcr.clone(), "node_name", json!(long(64)))),
         ],
@@ -133,6 +135,16 @@ fn cert_file() -> Value {
                     "request_id_zero",
                     "request_id must not be all zero.",
                     with(renew.clone(), "request_id", json!(rid0)),
+                ),
+                good(
+                    "countersign_signed_1024_bytes",
+                    "A countersign.signed of 1 KiB is within the range.",
+                    with(renew.clone(), "countersign", json!({"signed_hex": "0a".repeat(1024), "sig_hex": "5a".repeat(64)})),
+                ),
+                bad(
+                    "countersign_signed_1025_bytes",
+                    "A countersign.signed over 1 KiB is a field outside its stated length: the tunnel is closed.",
+                    with(renew.clone(), "countersign", json!({"signed_hex": "0a".repeat(1025), "sig_hex": "5a".repeat(64)})),
                 ),
                 bad(
                     "csr_empty",
@@ -163,6 +175,7 @@ fn cert_file() -> Value {
                 bad("chain_1_entry", "A chain has 2 to 4 entries.", with(cc.clone(), "certificate_chain", json!(["3003020100"]))),
                 good("chain_4_entries", "Four entries are within the range.", with(cc.clone(), "certificate_chain", json!(["30", "31", "32", "33"]))),
                 bad("chain_5_entries", "Five entries are out of range.", with(cc.clone(), "certificate_chain", json!(["30", "31", "32", "33", "34"]))),
+                good("chain_entry_empty", "An empty entry is within the stated range: the certificate profile (section 4.4) discards the chain as cert_refused; the tunnel stays up.", with(cc.clone(), "certificate_chain", json!(["", "30"]))),
                 good("chain_entry_16384_bytes", "An entry of 16 KiB is within the range.", with(cc.clone(), "certificate_chain", json!(["ab".repeat(16384), "30"]))),
                 bad("chain_entry_16385_bytes", "An entry over 16 KiB is out of range.", with(cc.clone(), "certificate_chain", json!(["ab".repeat(16385), "30"]))),
                 bad("chain_without_node_id", "node_id is empty only with a refusal.", without(cc.clone(), "node_id")),
@@ -448,6 +461,9 @@ fn names_file() -> Value {
             base: nnr.clone(),
             more: vec![
                 good("names_stale", "names_stale carries the recorded_seq.", json!({"request_id": RID, "result": "names_stale", "recorded_seq": 7})),
+                bad("names_refused_with_entries", "entries come only with names_recorded.", with(json!({"request_id": RID, "result": "names_refused"}), "entries", json!([{"node_id": hex8(1), "result": "name_applied"}]))),
+                bad("names_recorded_with_recorded_seq", "recorded_seq comes only with names_stale (else 0).", with(nnr.clone(), "recorded_seq", json!(7))),
+                bad("names_stale_with_entries", "entries come only with names_recorded.", with(json!({"request_id": RID, "result": "names_stale", "recorded_seq": 7}), "entries", json!([{"node_id": hex8(1), "result": "name_applied"}]))),
                 good("names_refused", "names_refused has no entries.", json!({"request_id": RID, "result": "names_refused"})),
                 good("unknown_result_code", "An unknown result is shown and not acted on; the set is re-sent 10 minutes later.", json!({"request_id": RID, "result": "names_new_thing"})),
                 good("unknown_entry_code", "An unknown entry result is shown as unknown.", with(nnr.clone(), "entries", json!([{"node_id": hex8(1), "result": "name_new_thing"}]))),

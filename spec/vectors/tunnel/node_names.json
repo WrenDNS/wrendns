@@ -873,6 +873,75 @@
     },
     {
       "adr": "ADR-1120 p2",
+      "description": "entries come only with names_recorded.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_refused"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "0000003ed2013b0a100f0e0d0c0b0a09080706050403020100120d6e616d65735f726566757365641a180a080101010101010101120c6e616d655f6170706c696564",
+      "id": "node_names/node_names_result_names_refused_with_entries",
+      "payload_hex": "d2013b0a100f0e0d0c0b0a09080706050403020100120d6e616d65735f726566757365641a180a080101010101010101120c6e616d655f6170706c696564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "recorded_seq comes only with names_stale (else 0).",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0202020202020202",
+            "result": "name_invalid"
+          }
+        ],
+        "recorded_seq": 7,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_recorded"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "0000005bd201580a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c69642007",
+      "id": "node_names/node_names_result_names_recorded_with_recorded_seq",
+      "payload_hex": "d201580a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c69642007",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "entries come only with names_recorded.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          }
+        ],
+        "recorded_seq": 7,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_stale"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "0000003ed2013b0a100f0e0d0c0b0a09080706050403020100120b6e616d65735f7374616c651a180a080101010101010101120c6e616d655f6170706c6965642007",
+      "id": "node_names/node_names_result_names_stale_with_entries",
+      "payload_hex": "d2013b0a100f0e0d0c0b0a09080706050403020100120b6e616d65735f7374616c651a180a080101010101010101120c6e616d655f6170706c6965642007",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
       "description": "names_refused has no entries.",
       "direction": "down",
       "expect": "accept",

@@ -59,6 +59,7 @@ pub mod backoff;
 pub mod client;
 pub mod conn;
 pub mod frame;
+mod pipe_body;
 pub mod proto;
 pub mod relay;
 mod special;

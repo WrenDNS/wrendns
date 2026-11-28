@@ -786,6 +786,11 @@ impl Ctl {
             // T36.5's frames (§4.5): decoded and checked, no behaviour yet. The node lists no
             // `identity-v1` feature, so a frame of the group is ignored and counted.
             other => {
+                // The broker's first frame is its hello or a Close (§3.1).
+                if !self.got_hello {
+                    conn.protocol_error("a frame before the hello").await;
+                    return Flow::Stop;
+                }
                 if let Err(Fault::Protocol(w)) = proto::check_identity_frame(&other) {
                     conn.protocol_error(w).await;
                     return Flow::Stop;

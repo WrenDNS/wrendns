@@ -621,11 +621,22 @@ fn csr_ok(c: &[u8]) -> bool {
     (1..=4096).contains(&c.len())
 }
 
-/// The broker's checks on a `MemberCertRequest` (Appendix A). The countersignature's `signed` and
-/// the length of its `sig` are judged by `countersign_refused`, never here.
+/// `Countersign.signed` is at most 1 KiB (Appendix A); its content and the length of `sig` are
+/// judged by `countersign_refused`, never here.
+fn countersign_ok(c: Option<&Countersign>) -> bool {
+    c.is_none_or(|c| c.signed.len() <= 1024)
+}
+
+/// The broker's checks on a `MemberCertRequest` (Appendix A). The countersignature's `signed`
+/// content and the length of its `sig` are judged by `countersign_refused`, never here; the length
+/// of `signed` is a field length like any other.
 pub fn check_member_cert_request(m: &MemberCertRequest) -> Result<(), Fault> {
     request_id(&m.request_id, "malformed request_id in MemberCertRequest")?;
-    if !csr_ok(&m.csr) || m.countersign.is_none() || m.node_name.len() > 63 {
+    if !csr_ok(&m.csr)
+        || m.countersign.is_none()
+        || !countersign_ok(m.countersign.as_ref())
+        || m.node_name.len() > 63
+    {
         return Err(proto("malformed MemberCertRequest"));
     }
     Ok(())
@@ -634,8 +645,8 @@ pub fn check_member_cert_request(m: &MemberCertRequest) -> Result<(), Fault> {
 /// The broker's checks on a `CloudCertRenew` (Appendix A).
 pub fn check_cloud_cert_renew(m: &CloudCertRenew) -> Result<(), Fault> {
     request_id(&m.request_id, "malformed request_id in CloudCertRenew")?;
-    if !csr_ok(&m.csr) {
-        return Err(proto("malformed csr in CloudCertRenew"));
+    if !csr_ok(&m.csr) || !countersign_ok(m.countersign.as_ref()) {
+        return Err(proto("malformed CloudCertRenew"));
     }
     Ok(())
 }
@@ -651,9 +662,7 @@ pub fn check_cloud_cert(m: &CloudCert) -> Result<(), Fault> {
     }
     if chain {
         if !(2..=4).contains(&m.certificate_chain.len())
-            || m.certificate_chain
-                .iter()
-                .any(|c| c.is_empty() || c.len() > 16 * 1024)
+            || m.certificate_chain.iter().any(|c| c.len() > 16 * 1024)
             || !is_id(&m.node_id, 8)
         {
             return Err(proto("malformed chain in CloudCert"));
@@ -755,6 +764,18 @@ pub fn check_node_names_result(m: &NodeNamesResult) -> Result<(), Fault> {
             .any(|e| !is_id(&e.node_id, 8) || !is_code(&e.result))
     {
         return Err(proto("malformed NodeNamesResult"));
+    }
+    // `entries` only with `names_recorded`, `recorded_seq` only with `names_stale` (else 0); an
+    // unknown result code is shown, so its other fields are not judged.
+    let known = matches!(
+        m.result.as_str(),
+        "names_recorded" | "names_refused" | "names_stale" | "store_unavailable"
+    );
+    if known
+        && ((m.result != "names_recorded" && !m.entries.is_empty())
+            || (m.result != "names_stale" && m.recorded_seq != 0))
+    {
+        return Err(proto("NodeNamesResult carries a field its result does not"));
     }
     Ok(())
 }

@@ -70,7 +70,7 @@ The `fields` of a vector rebuild its `payload_hex` with any prost encoder; a dec
 | `health:<reason>` | the node raises that health reason (`cloud_tunnel_untrusted`, `cloud_node_removed`, `cloud_version_unsupported`) |
 | `relay_header_refused:<reason>` | the node refuses the relayed stream with that sub-reason of section 11 |
 
-A frame of the feature group `identity-v1` is judged on its own fields (Appendix A) with no regard to the `features` the node listed; the rule that a node which did not list the group ignores and counts such a frame is session behaviour, not a vector. Inside `countersign`, `signed_hex` and `sig_hex` are opaque to these vectors (`countersign_refused` judges them, section 4). A `Close` vector may also carry `shown_reason`: how the node shows the reason (an unknown code is shown as `unknown (<code>)` and never acted on).
+A frame of the feature group `identity-v1` is judged on its own fields (Appendix A) with no regard to the `features` the node listed; the rule that a node which did not list the group ignores and counts such a frame is session behaviour, not a vector. Inside `countersign`, the content of `signed_hex` and the length of `sig_hex` are opaque to these vectors (`countersign_refused` judges them, section 4); the length of `signed_hex` is not: 1 KiB is accepted and one byte more is `close:protocol_error` (Appendix A). A `Close` vector may also carry `shown_reason`: how the node shows the reason (an unknown code is shown as `unknown (<code>)` and never acted on).
 
 ### The receiver's state (`context`)
 

@@ -202,7 +202,7 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
     let (in_inner, mut to_inner) = tokio::io::duplex(INBOUND_CAP);
     let (out_inner, mut from_inner) = tokio::io::duplex(cap / 2);
     let inner = crate::conn::PipeIo::new(in_inner, out_inner);
-    let (mut tx, resp) = Channel::<Bytes, h2::Error>::new(1);
+    let (tx, resp) = crate::pipe_body::pipe(1);
     let abort = Arc::new(Notify::new());
     conn.active.fetch_add(1, Ordering::AcqRel);
     let stall = sh.cfg.timeouts.unread_stall;
@@ -261,11 +261,18 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
                     tx.abort(cancel());
                     break;
                 }
+                // hyper dropped the body: it read RST_STREAM for this stream (or the connection
+                // ended). Free the place and end both halves, whatever the inner side is doing.
+                () = tx.closed() => {
+                    slot.release();
+                    gone.notify_one();
+                    break;
+                }
                 n = from_inner.read(&mut buf) => match n {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         if tx.send_data(Bytes::copy_from_slice(&buf[..n])).await.is_err() {
-                            // hyper dropped the body: the stream was reset. Write nothing more.
+                            // The body is gone: the stream was reset. Write nothing more.
                             slot.release();
                             gone.notify_one();
                             break;
