@@ -29,7 +29,7 @@ use crate::proto::{
 };
 use crate::status::{Metrics, State, Status, health};
 use crate::streams;
-use crate::tls::{PinSet, TunnelVerifier, client_config, provider, suite_name};
+use crate::tls::{PinSet, Rollover, TunnelVerifier, client_config, provider, suite_name};
 
 /// The protocol version this build speaks (§3). While 1 is the only version, `min_protocol` is 1.
 pub const PROTOCOL: u32 = 1;
@@ -816,12 +816,13 @@ impl Ctl {
         if let Some(r) = &h.ca_rollover {
             let res = sh.pins.lock().map(|mut p| {
                 let res = p.apply_rollover(r);
-                if res.is_ok() {
+                if res == Ok(Rollover::Applied) {
                     persist(&sh, &p);
                 }
                 res
             });
-            if !matches!(res, Ok(Ok(()))) {
+            // A repeat of the accepted announcement is a no-op: not counted (§2.1.1, ADR-1117 p58).
+            if !matches!(res, Ok(Ok(_))) {
                 Metrics::bump(&conn.metrics().rollover_ignored);
             }
         }

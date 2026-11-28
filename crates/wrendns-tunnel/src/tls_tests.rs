@@ -9,7 +9,9 @@ use rustls::pki_types::{ServerName, UnixTime};
 use crate::fake_broker::pki::TestCa;
 use crate::proto::{CaRollover, CaRolloverSigned};
 use crate::rollover_vectors as rv;
-use crate::tls::{CaKey, KeyType, PinSet, RolloverIgnored, Slot, TunnelVerifier, provider};
+use crate::tls::{
+    CaKey, KeyType, PinSet, Rollover, RolloverIgnored, Slot, TunnelVerifier, provider,
+};
 
 fn unhex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -48,7 +50,7 @@ fn cld_901_r1_ed25519_rollover_is_accepted() {
         signed,
         sig: unhex(rv::R1_SIG),
     };
-    assert_eq!(pins.apply_rollover(&r), Ok(()));
+    assert_eq!(pins.apply_rollover(&r), Ok(Rollover::Applied));
     assert_eq!(pins.pending.len(), 1);
     assert_eq!(pins.pending[0].key, key(rv::R1_NEW_SPKI));
     assert_eq!(
@@ -73,7 +75,7 @@ fn cld_901_c12_r2_p256_rollover_is_accepted_by_the_key_type_of_the_pin() {
         signed,
         sig: unhex(rv::R2_SIG),
     };
-    assert_eq!(pins.apply_rollover(&r), Ok(()));
+    assert_eq!(pins.apply_rollover(&r), Ok(Rollover::Applied));
     assert_eq!(pins.pending[0].key.kind(), KeyType::P256);
     assert_eq!(
         pins.pending[0].backup_after.as_ref().unwrap().kind(),
@@ -194,13 +196,18 @@ fn cld_901_other_key_types_short_notice_and_old_seq_are_ignored() {
             (ISSUED, ISSUED + 29 * 24 * 3600),
         );
         assert_eq!(pins.apply_rollover(&r), Err(RolloverIgnored::Notice));
-        // Exactly 30 days is enough; then a repeated or lower seq is ignored.
+        // Exactly 30 days is enough; then a lower seq is ignored and counted, and the same seq is
+        // a no-op (ADR-1117 p58).
         let r = announce(&cur, 5, next.spki(), bk.spki(), ok);
-        assert_eq!(pins.apply_rollover(&r), Ok(()));
-        for seq in [5, 4, 1] {
+        assert_eq!(pins.apply_rollover(&r), Ok(Rollover::Applied));
+        for seq in [4, 1] {
             let r = announce(&cur, seq, TestCa::new(kind).spki(), bk.spki(), ok);
             assert_eq!(pins.apply_rollover(&r), Err(RolloverIgnored::Seq), "{seq}");
         }
+        let before = pins.clone();
+        let r = announce(&cur, 5, next.spki(), bk.spki(), ok);
+        assert_eq!(pins.apply_rollover(&r), Ok(Rollover::Repeat));
+        assert_eq!(pins, before);
         // seq 0 is never valid.
         let r = announce(&cur, 0, TestCa::new(kind).spki(), bk.spki(), ok);
         assert_eq!(pins.apply_rollover(&r), Err(RolloverIgnored::Seq));
@@ -295,7 +302,7 @@ fn cld_901_backup_promotion_and_recovery_announcement() {
             .all(|(_, k)| k.spki() != cur.spki().as_slice())
     );
     // The recovery announcement: `new_spki` equals the current key, `not_before` is not checked.
-    assert_eq!(pins.apply_rollover(&recovery), Ok(()));
+    assert_eq!(pins.apply_rollover(&recovery), Ok(Rollover::Applied));
     assert!(pins.pending.is_empty());
     assert_eq!(
         pins.backup.as_ref().unwrap().spki(),
@@ -446,4 +453,183 @@ fn cld_901_current_key_announcement_cannot_replace_an_existing_backup() {
         pins, before,
         "the backup, the pending list and seq are unchanged"
     );
+}
+
+// REQ: CLD-901 (§14.7 R3, ADR-1117 p58) — the recovery announcement. R3 is signed by the Ed25519
+// key of seed 03 (the backup key, now the current pin after a promotion), names that same key as
+// `new_spki` and a fresh Ed25519 backup (seed 04), `seq` 3, `not_before` equal to `issued`. Its
+// `signed` bytes are what the prost struct encodes, and its signature (deterministic) verifies.
+#[test]
+fn cld_901_r3_recovery_announcement_vector() {
+    let signed = signed_r3();
+    assert_eq!(signed.len(), 106);
+    assert_eq!(&signed[..4], &[0x08, 0x03, 0x12, 0x2c]);
+    let mut msg = crate::tls::ROLLOVER_DOMAIN.to_vec();
+    msg.push(0);
+    msg.extend_from_slice(&signed);
+    // Ed25519 is deterministic: the signer of seed 03 produces exactly the vector's `sig`.
+    let kp = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[3; 32]).unwrap();
+    assert_eq!(kp.sign(&msg).as_ref(), unhex(rv::R3_SIG).as_slice());
+    assert!(key(rv::R3_CURRENT_SPKI).verify(&msg, &unhex(rv::R3_SIG)));
+    let r3 = CaRollover {
+        signed,
+        sig: unhex(rv::R3_SIG),
+    };
+    // A node right after the promotion under the backup key: the last accepted `seq` is 2 and
+    // there is no backup pin. The announced backup applies at once, with nothing pending.
+    let mut pins = PinSet::new(key(rv::R3_CURRENT_SPKI), None);
+    pins.last_seq = 2;
+    assert_eq!(pins.apply_rollover(&r3), Ok(Rollover::Applied));
+    assert_eq!(pins.backup, Some(key(rv::R3_NEW_BACKUP_SPKI)));
+    assert!(pins.pending.is_empty());
+    assert_eq!(pins.current, key(rv::R3_CURRENT_SPKI));
+    assert_eq!(pins.last_seq, 3);
+    // The repeat in the next BrokerHello (same `seq`) is a no-op.
+    let after = pins.clone();
+    assert_eq!(pins.apply_rollover(&r3), Ok(Rollover::Repeat));
+    assert_eq!(pins, after);
+    // Before the promotion (current pin P-256 of R2, backup pin seed 03) it is checked against the
+    // current pin: ignored and counted.
+    let mut early = PinSet::new(key(rv::R2_CURRENT_SPKI), Some(key(rv::R3_CURRENT_SPKI)));
+    early.last_seq = 2;
+    let before = early.clone();
+    assert_eq!(
+        early.apply_rollover(&r3),
+        Err(RolloverIgnored::BadSignature)
+    );
+    assert_eq!(early, before);
+    // With a backup pin held, the same announcement under the current key is refused (ADR-1117 p58).
+    let mut held = PinSet::new(key(rv::R3_CURRENT_SPKI), Some(key(rv::R1_CURRENT_SPKI)));
+    held.last_seq = 2;
+    assert_eq!(
+        held.apply_rollover(&r3),
+        Err(RolloverIgnored::BackupPresent)
+    );
+}
+
+fn signed_r3() -> Vec<u8> {
+    CaRolloverSigned {
+        seq: 3,
+        new_spki: unhex(rv::R3_CURRENT_SPKI),
+        new_backup_spki: unhex(rv::R3_NEW_BACKUP_SPKI),
+        not_before: ISSUED,
+        issued: ISSUED,
+    }
+    .encode_to_vec()
+}
+
+fn promoted_pins(old: &TestCa, bk: &TestCa) -> PinSet {
+    let mut pins = PinSet::new(
+        CaKey::from_spki(&old.spki()).unwrap(),
+        Some(CaKey::from_spki(&bk.spki()).unwrap()),
+    );
+    pins.last_seq = 2;
+    pins.connected_under(Slot::Backup);
+    assert!(pins.backup.is_none(), "the backup was just promoted");
+    pins
+}
+
+// REQ: CLD-901 (§2.1.1 "Backup", ADR-1117 p58 a) — in the recovery case (the announcement's
+// `new_spki` is the current pin and the node holds no backup pin) the announced backup takes effect
+// at once, whatever `not_before` says: `not_before` governs only when a new current key may be
+// accepted, never when a backup is replaced in recovery.
+#[test]
+fn cld_901_recovery_announcement_applies_the_new_backup_at_once() {
+    for not_before in [0, ISSUED, ISSUED + 1, NOT_BEFORE] {
+        let old = TestCa::new(KeyType::P256);
+        let bk = TestCa::new(KeyType::Ed25519);
+        let fresh = TestCa::new(KeyType::P256);
+        let mut pins = promoted_pins(&old, &bk);
+        let r = announce(&bk, 3, bk.spki(), fresh.spki(), (ISSUED, not_before));
+        assert_eq!(
+            pins.apply_rollover(&r),
+            Ok(Rollover::Applied),
+            "{not_before}"
+        );
+        assert_eq!(
+            pins.backup.as_ref().unwrap().spki(),
+            fresh.spki().as_slice()
+        );
+        assert_eq!(pins.current.spki(), bk.spki().as_slice());
+        assert!(pins.pending.is_empty(), "nothing is pending");
+        assert_eq!(pins.last_seq, 3);
+        // The new backup is accepted as a chain anchor at once, before any `not_before`.
+        assert!(pins.accepted(0).iter().any(|(s, _)| *s == Slot::Backup));
+    }
+}
+
+// REQ: CLD-901 (§2.1.1, ADR-1117 p58 b) — the broker repeats the announcement in every BrokerHello
+// until the next rollover supersedes it. An announcement whose `seq` equals the last accepted one
+// is a no-op (the pins and `seq` do not change and the outcome is not an ignore, which is what the
+// caller counts); a lower `seq` stays "ignored and counted".
+#[test]
+fn cld_901_a_repeated_announcement_is_a_no_op_and_a_lower_seq_is_counted() {
+    let old = TestCa::new(KeyType::P256);
+    let bk = TestCa::new(KeyType::Ed25519);
+    let fresh = TestCa::new(KeyType::P256);
+    let mut pins = promoted_pins(&old, &bk);
+    let r = announce(&bk, 3, bk.spki(), fresh.spki(), (ISSUED, NOT_BEFORE));
+    assert_eq!(pins.apply_rollover(&r), Ok(Rollover::Applied));
+    let after = pins.clone();
+    for _ in 0..3 {
+        assert_eq!(pins.apply_rollover(&r), Ok(Rollover::Repeat));
+        assert_eq!(pins, after, "nothing changes");
+    }
+    // The same `seq` with other contents is the same no-op: the first announcement of a `seq` wins.
+    let other = announce(
+        &bk,
+        3,
+        bk.spki(),
+        TestCa::new(KeyType::P256).spki(),
+        (ISSUED, 0),
+    );
+    assert_eq!(pins.apply_rollover(&other), Ok(Rollover::Repeat));
+    assert_eq!(pins, after);
+    // A lower `seq` is ignored and counted.
+    let lower = announce(&bk, 2, bk.spki(), fresh.spki(), (ISSUED, NOT_BEFORE));
+    assert_eq!(pins.apply_rollover(&lower), Err(RolloverIgnored::Seq));
+    assert_eq!(pins, after);
+    // An equal `seq` is a repeat only if the signature verifies: a bad one is still counted.
+    let mut bad = r.clone();
+    bad.sig[0] ^= 1;
+    assert_eq!(
+        pins.apply_rollover(&bad),
+        Err(RolloverIgnored::BadSignature)
+    );
+    // A repeat of a pending-key announcement is a no-op as well.
+    let cur = TestCa::new(KeyType::Ed25519);
+    let next = TestCa::new(KeyType::Ed25519);
+    let mut p2 = PinSet::new(CaKey::from_spki(&cur.spki()).unwrap(), None);
+    let r = announce(&cur, 1, next.spki(), bk.spki(), (ISSUED, NOT_BEFORE));
+    assert_eq!(p2.apply_rollover(&r), Ok(Rollover::Applied));
+    let after = p2.clone();
+    assert_eq!(p2.apply_rollover(&r), Ok(Rollover::Repeat));
+    assert_eq!(p2, after);
+}
+
+// REQ: CLD-901 (§2.1.1, ADR-1117 p58 c) — the recovery shortcut stays refused and counted while
+// the node holds a backup pin (a stolen current key cannot replace the offline backup), here the
+// backup the recovery announcement itself just gave.
+#[test]
+fn cld_901_recovery_announcement_is_refused_while_a_backup_pin_is_held() {
+    let old = TestCa::new(KeyType::P256);
+    let bk = TestCa::new(KeyType::Ed25519);
+    let fresh = TestCa::new(KeyType::P256);
+    let mut pins = promoted_pins(&old, &bk);
+    let first = announce(&bk, 3, bk.spki(), fresh.spki(), (ISSUED, NOT_BEFORE));
+    assert_eq!(pins.apply_rollover(&first), Ok(Rollover::Applied));
+    // A higher `seq` naming the current key while the backup pin is held: refused and counted.
+    let before = pins.clone();
+    let again = announce(
+        &bk,
+        4,
+        bk.spki(),
+        TestCa::new(KeyType::P256).spki(),
+        (ISSUED, 0),
+    );
+    assert_eq!(
+        pins.apply_rollover(&again),
+        Err(RolloverIgnored::BackupPresent)
+    );
+    assert_eq!(pins, before);
 }
