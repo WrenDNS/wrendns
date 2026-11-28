@@ -1,0 +1,262 @@
+{
+  "description": "Tag 4, down. Fields 3 and 4 are reserved for later tasks and are not used here.",
+  "format": 1,
+  "frame": "HeartbeatAck",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1117 p19",
+      "description": "The acknowledgement of a heartbeat that carried no lease: lease_status empty.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "seq": 1
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "0000000b2209080110a0adf7c2b134",
+      "id": "heartbeat_ack/no_lease",
+      "payload_hex": "2209080110a0adf7c2b134",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease_status code of section 11; the node shows it and raises cloud_lease_refused only after three refusals in a row.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "ok",
+        "seq": 2
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "0000000f220d080210a0adf7c2b1342a026f6b",
+      "id": "heartbeat_ack/lease_status_ok",
+      "payload_hex": "220d080210a0adf7c2b1342a026f6b",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease_status code of section 11; the node shows it and raises cloud_lease_refused only after three refusals in a row.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "unconfirmed",
+        "seq": 2
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "000000182216080210a0adf7c2b1342a0b756e636f6e6669726d6564",
+      "id": "heartbeat_ack/lease_status_unconfirmed",
+      "payload_hex": "2216080210a0adf7c2b1342a0b756e636f6e6669726d6564",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease_status code of section 11; the node shows it and raises cloud_lease_refused only after three refusals in a row.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "lease_expired",
+        "seq": 2
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "0000001a2218080210a0adf7c2b1342a0d6c656173655f65787069726564",
+      "id": "heartbeat_ack/lease_status_lease_expired",
+      "payload_hex": "2218080210a0adf7c2b1342a0d6c656173655f65787069726564",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease_status code of section 11; the node shows it and raises cloud_lease_refused only after three refusals in a row.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "lease_ahead",
+        "seq": 2
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "000000182216080210a0adf7c2b1342a0b6c656173655f6168656164",
+      "id": "heartbeat_ack/lease_status_lease_ahead",
+      "payload_hex": "2216080210a0adf7c2b1342a0b6c656173655f6168656164",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease_status code of section 11; the node shows it and raises cloud_lease_refused only after three refusals in a row.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "lease_bad_signature",
+        "seq": 2
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "00000020221e080210a0adf7c2b1342a136c656173655f6261645f7369676e6174757265",
+      "id": "heartbeat_ack/lease_status_lease_bad_signature",
+      "payload_hex": "221e080210a0adf7c2b1342a136c656173655f6261645f7369676e6174757265",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease_status code of section 11; the node shows it and raises cloud_lease_refused only after three refusals in a row.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "lease_wrong_identity",
+        "seq": 2
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "00000021221f080210a0adf7c2b1342a146c656173655f77726f6e675f6964656e74697479",
+      "id": "heartbeat_ack/lease_status_lease_wrong_identity",
+      "payload_hex": "221f080210a0adf7c2b1342a146c656173655f77726f6e675f6964656e74697479",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease_status code of section 11; the node shows it and raises cloud_lease_refused only after three refusals in a row.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "lease_inconsistent",
+        "seq": 2
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "0000001f221d080210a0adf7c2b1342a126c656173655f696e636f6e73697374656e74",
+      "id": "heartbeat_ack/lease_status_lease_inconsistent",
+      "payload_hex": "221d080210a0adf7c2b1342a126c656173655f696e636f6e73697374656e74",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease_status code of section 11; the node shows it and raises cloud_lease_refused only after three refusals in a row.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "lease_stale_epoch",
+        "seq": 2
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "0000001e221c080210a0adf7c2b1342a116c656173655f7374616c655f65706f6368",
+      "id": "heartbeat_ack/lease_status_lease_stale_epoch",
+      "payload_hex": "221c080210a0adf7c2b1342a116c656173655f7374616c655f65706f6368",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease_status code of section 11; the node shows it and raises cloud_lease_refused only after three refusals in a row.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "lease_unregistered",
+        "seq": 2
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "0000001f221d080210a0adf7c2b1342a126c656173655f756e72656769737465726564",
+      "id": "heartbeat_ack/lease_status_lease_unregistered",
+      "payload_hex": "221d080210a0adf7c2b1342a126c656173655f756e72656769737465726564",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease_status code of section 11; the node shows it and raises cloud_lease_refused only after three refusals in a row.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "lease_malformed",
+        "seq": 2
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "0000001c221a080210a0adf7c2b1342a0f6c656173655f6d616c666f726d6564",
+      "id": "heartbeat_ack/lease_status_lease_malformed",
+      "payload_hex": "221a080210a0adf7c2b1342a0f6c656173655f6d616c666f726d6564",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1099 p20",
+      "description": "A well-formed code the node does not know is shown as unknown (<code>) and never acted on.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "a_future_code",
+        "seq": 3
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "0000001a2218080310a0adf7c2b1342a0d615f6675747572655f636f6465",
+      "id": "heartbeat_ack/unknown_code",
+      "payload_hex": "2218080310a0adf7c2b1342a0d615f6675747572655f636f6465",
+      "spec": "11"
+    },
+    {
+      "adr": "ADR-1117 p19",
+      "description": "lease_status must be a lowercase snake_case code.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "Not A Code",
+        "seq": 4
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "000000172215080410a0adf7c2b1342a0a4e6f74204120436f6465",
+      "id": "heartbeat_ack/lease_status_not_a_code",
+      "payload_hex": "2215080410a0adf7c2b1342a0a4e6f74204120436f6465",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1117 p19",
+      "description": "A code over 64 bytes is out of range.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "lease_status": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "seq": 5
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "00000047224508052a416161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "id": "heartbeat_ack/lease_status_65_bytes",
+      "payload_hex": "224508052a416161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "spec": "A"
+    },
+    {
+      "adr": null,
+      "description": "An unknown field number appended to the message is skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "broker_time": 1800000100000,
+        "lease_status": "ok",
+        "seq": 6
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "000000152213080610a0adf7c2b1342a026f6b9a0603010203",
+      "id": "heartbeat_ack/unknown_field_appended",
+      "payload_hex": "2213080610a0adf7c2b1342a026f6b9a0603010203",
+      "spec": "2.4",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1117 p26",
+      "description": "A HeartbeatAck read by the broker is a frame in the wrong direction.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "seq": 7
+      },
+      "frame": "HeartbeatAck",
+      "framed_hex": "0000000422020807",
+      "id": "heartbeat_ack/sent_by_the_node",
+      "payload_hex": "22020807",
+      "spec": "14.3"
+    }
+  ]
+}

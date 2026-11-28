@@ -1,0 +1,715 @@
+{
+  "description": "The primary's lease (sections 5 and 6.3): LeaseSigned and its Ed25519 signature by the node's cloud key over lease-domain || 0x00 || signed. Each vector is a Heartbeat; the verdict is the broker's lease_status.",
+  "format": 1,
+  "frame": "Heartbeat with a lease",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A primary's heartbeat with a valid lease: issued 10 s and expires 50 s from the broker's clock (60 s of life), at the highest confirmed epoch. The verdict is ok when the lease is confirmed (a one-member electorate).",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:ok",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "id": "lease/ok_primary",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "An emergency primary holds the lease like a primary (ADR-1117 p5).",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:ok",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "emergency",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a91aa60108011208fedcba98765432101a080123456789abcdef2209656d657267656e6379280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "id": "lease/ok_emergency",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa60108011208fedcba98765432101a080123456789abcdef2209656d657267656e6379280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "An unknown field number inside the signed bytes (covered by the signature) is skipped; the lease is judged on the fields it knows.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:ok",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "40aa98250721dd669ae88b03dabe34265ebd9b0d8882da0509946db02745951ff9bc937b871d32ab9b7a14055f195af2d5f34192890fb6f9ae7022b66c5e6c08",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da069a0603010203"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000ad1aaa0108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a7e0a3a0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da069a0603010203124040aa98250721dd669ae88b03dabe34265ebd9b0d8882da0509946db02745951ff9bc937b871d32ab9b7a14055f195af2d5f34192890fb6f9ae7022b66c5e6c08",
+      "id": "lease/unknown_field_in_signed",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aaa0108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a7e0a3a0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da069a0603010203124040aa98250721dd669ae88b03dabe34265ebd9b0d8882da0509946db02745951ff9bc937b871d32ab9b7a14055f195af2d5f34192890fb6f9ae7022b66c5e6c08",
+      "sig_hex": "40aa98250721dd669ae88b03dabe34265ebd9b0d8882da0509946db02745951ff9bc937b871d32ab9b7a14055f195af2d5f34192890fb6f9ae7022b66c5e6c08",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da069a0603010203",
+      "signed_object": "LeaseSigned",
+      "signed_unknown_field_appended_hex": "9a0603010203",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "One bit of sig flipped: the first check fails.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_bad_signature",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "7ffbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407ffbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "id": "lease/bad_signature_flipped_bit",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407ffbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_hex": "7ffbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_verifies": false,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A sig of other than 64 bytes is a signature that fails.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_bad_signature",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d853",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a61aa30108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a770a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06123f7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d853",
+      "id": "lease/bad_signature_63_bytes",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa30108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a770a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06123f7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d853",
+      "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d853",
+      "sig_verifies": false,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A sig of other than 64 bytes is a signature that fails.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_bad_signature",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d00",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a81aa50108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a790a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612417efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d00",
+      "id": "lease/bad_signature_65_bytes",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa50108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a790a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612417efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d00",
+      "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d00",
+      "sig_verifies": false,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A correctly signed lease whose node_id has 4 bytes: lease_malformed, and the tunnel stays up (ADR-1117 p5).",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_malformed",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "0debd1d9c005cbd1e427d8964b27b604ad4004e8c0d311ed80b9e3f6e5b81038d2d2f4c442bc45be5c5fe0c2f658f824a061ad0756e709509d18ff6344213004",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a04fedcba98200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a31aa00108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a740a300a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a04fedcba98200728daa4a7da063096a5a7da0612400debd1d9c005cbd1e427d8964b27b604ad4004e8c0d311ed80b9e3f6e5b81038d2d2f4c442bc45be5c5fe0c2f658f824a061ad0756e709509d18ff6344213004",
+      "id": "lease/malformed_node_id_4_bytes",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa00108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a740a300a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a04fedcba98200728daa4a7da063096a5a7da0612400debd1d9c005cbd1e427d8964b27b604ad4004e8c0d311ed80b9e3f6e5b81038d2d2f4c442bc45be5c5fe0c2f658f824a061ad0756e709509d18ff6344213004",
+      "sig_hex": "0debd1d9c005cbd1e427d8964b27b604ad4004e8c0d311ed80b9e3f6e5b81038d2d2f4c442bc45be5c5fe0c2f658f824a061ad0756e709509d18ff6344213004",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba98",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a04fedcba98200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease whose tenant_id is not the certificate's (all three IDs are checked).",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_wrong_identity",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "1e9d12b8bc50b1642aaed479cdd4133e0837a4f198ccbbc491cabf67626d143ba047142742dbedc2aa9b091b69a3a05da9a3c87a08b345e6e04f1cddc871960b",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e2012080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e2012080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612401e9d12b8bc50b1642aaed479cdd4133e0837a4f198ccbbc491cabf67626d143ba047142742dbedc2aa9b091b69a3a05da9a3c87a08b345e6e04f1cddc871960b",
+      "id": "lease/wrong_identity_tenant",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e2012080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612401e9d12b8bc50b1642aaed479cdd4133e0837a4f198ccbbc491cabf67626d143ba047142742dbedc2aa9b091b69a3a05da9a3c87a08b345e6e04f1cddc871960b",
+      "sig_hex": "1e9d12b8bc50b1642aaed479cdd4133e0837a4f198ccbbc491cabf67626d143ba047142742dbedc2aa9b091b69a3a05da9a3c87a08b345e6e04f1cddc871960b",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e20"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e2012080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease whose node_id is not the certificate's.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_wrong_identity",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "42ccb41285b09a44f7d9c4131c81c2d2112ee6bb94d319d486ba041a009a3ba70fba54b2959da7c2f2f2c3f4fbfeaf7644cd8b50cfc0cd0461261285c97ec60e",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543211200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543211200728daa4a7da063096a5a7da06124042ccb41285b09a44f7d9c4131c81c2d2112ee6bb94d319d486ba041a009a3ba70fba54b2959da7c2f2f2c3f4fbfeaf7644cd8b50cfc0cd0461261285c97ec60e",
+      "id": "lease/wrong_identity_node",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543211200728daa4a7da063096a5a7da06124042ccb41285b09a44f7d9c4131c81c2d2112ee6bb94d319d486ba041a009a3ba70fba54b2959da7c2f2f2c3f4fbfeaf7644cd8b50cfc0cd0461261285c97ec60e",
+      "sig_hex": "42ccb41285b09a44f7d9c4131c81c2d2112ee6bb94d319d486ba041a009a3ba70fba54b2959da7c2f2f2c3f4fbfeaf7644cd8b50cfc0cd0461261285c97ec60e",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543211",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543211200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "expires is not after issued.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_malformed",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "63cfa35dde22bf69893304102c90731fd76ddc9f4fa7935f8c37bf7aa0ae157e213c4a66900c92adcca578d34c18849a802ce3da49090df93c8aecc86f476c09",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da0630daa4a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da0630daa4a7da06124063cfa35dde22bf69893304102c90731fd76ddc9f4fa7935f8c37bf7aa0ae157e213c4a66900c92adcca578d34c18849a802ce3da49090df93c8aecc86f476c09",
+      "id": "lease/malformed_expires_not_after_issued",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da0630daa4a7da06124063cfa35dde22bf69893304102c90731fd76ddc9f4fa7935f8c37bf7aa0ae157e213c4a66900c92adcca578d34c18849a802ce3da49090df93c8aecc86f476c09",
+      "sig_hex": "63cfa35dde22bf69893304102c90731fd76ddc9f4fa7935f8c37bf7aa0ae157e213c4a66900c92adcca578d34c18849a802ce3da49090df93c8aecc86f476c09",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000090,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da0630daa4a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "expires is more than 60 s after issued.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_malformed",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "31bea044b22d4c5feaf6ba61657ff9bf5254996701278d9461e8fdfc67ee3e8c2993667489618353ba2d7e2845a402424c08fc8adb71b919b03fa4af0042cc09",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063097a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063097a5a7da06124031bea044b22d4c5feaf6ba61657ff9bf5254996701278d9461e8fdfc67ee3e8c2993667489618353ba2d7e2845a402424c08fc8adb71b919b03fa4af0042cc09",
+      "id": "lease/malformed_expires_61_s_after_issued",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063097a5a7da06124031bea044b22d4c5feaf6ba61657ff9bf5254996701278d9461e8fdfc67ee3e8c2993667489618353ba2d7e2845a402424c08fc8adb71b919b03fa4af0042cc09",
+      "sig_hex": "31bea044b22d4c5feaf6ba61657ff9bf5254996701278d9461e8fdfc67ee3e8c2993667489618353ba2d7e2845a402424c08fc8adb71b919b03fa4af0042cc09",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000151,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063097a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "expires exactly 60 s after issued is allowed.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:ok",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "id": "lease/ok_expires_exactly_60_s_after_issued",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "expires is already past (a node clock behind the broker's by more than about 60 s causes it).",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_expired",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "4b7d78a45aebd95bed0a10d4a1d51943990edd62afa5539c9e18119da761fd7c2750b01e9a00987650fb223638c28324219ed07051a4c882c7a1aec10c10b300",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba98765432102007289ca3a7da0630d8a3a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba98765432102007289ca3a7da0630d8a3a7da0612404b7d78a45aebd95bed0a10d4a1d51943990edd62afa5539c9e18119da761fd7c2750b01e9a00987650fb223638c28324219ed07051a4c882c7a1aec10c10b300",
+      "id": "lease/expired",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba98765432102007289ca3a7da0630d8a3a7da0612404b7d78a45aebd95bed0a10d4a1d51943990edd62afa5539c9e18119da761fd7c2750b01e9a00987650fb223638c28324219ed07051a4c882c7a1aec10c10b300",
+      "sig_hex": "4b7d78a45aebd95bed0a10d4a1d51943990edd62afa5539c9e18119da761fd7c2750b01e9a00987650fb223638c28324219ed07051a4c882c7a1aec10c10b300",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1799999960,
+        "issued": 1799999900,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba98765432102007289ca3a7da0630d8a3a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "issued and expires are more than 5 minutes ahead of the broker's clock.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_ahead",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "503cf2f7975d6c41a5d5b5547a9f9ea0ea448eddeff4e9709707e1d6cdbfba6b27f57b120acb8b4f3b1018aa80e0b8c4804f76645f1f756292bccee058d70303",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728f4a7a7da0630b0a8a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728f4a7a7da0630b0a8a7da061240503cf2f7975d6c41a5d5b5547a9f9ea0ea448eddeff4e9709707e1d6cdbfba6b27f57b120acb8b4f3b1018aa80e0b8c4804f76645f1f756292bccee058d70303",
+      "id": "lease/ahead",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728f4a7a7da0630b0a8a7da061240503cf2f7975d6c41a5d5b5547a9f9ea0ea448eddeff4e9709707e1d6cdbfba6b27f57b120acb8b4f3b1018aa80e0b8c4804f76645f1f756292bccee058d70303",
+      "sig_hex": "503cf2f7975d6c41a5d5b5547a9f9ea0ea448eddeff4e9709707e1d6cdbfba6b27f57b120acb8b4f3b1018aa80e0b8c4804f76645f1f756292bccee058d70303",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000560,
+        "issued": 1800000500,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728f4a7a7da0630b0a8a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "A lease carried by a heartbeat whose role is neither primary nor emergency.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_inconsistent",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "replica",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077265706c696361280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "id": "lease/inconsistent_role_replica",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077265706c696361280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "The heartbeat's epoch differs from the lease's.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_inconsistent",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 8,
+        "lease": {
+          "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280830013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "id": "lease/inconsistent_epoch",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280830013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "description": "An epoch below the cluster's highest confirmed epoch (7 in the context).",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_stale_epoch",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 6,
+        "lease": {
+          "sig_hex": "7a833788aee95a835f8492e8296b783b3f37469f307d95653767cba66de77950d5410be4efdef98e8c7264b3dde3c531207c06d9558200a376ed0897b6854b00",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200628daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280630013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200628daa4a7da063096a5a7da0612407a833788aee95a835f8492e8296b783b3f37469f307d95653767cba66de77950d5410be4efdef98e8c7264b3dde3c531207c06d9558200a376ed0897b6854b00",
+      "id": "lease/stale_epoch",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280630013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200628daa4a7da063096a5a7da0612407a833788aee95a835f8492e8296b783b3f37469f307d95653767cba66de77950d5410be4efdef98e8c7264b3dde3c531207c06d9558200a376ed0897b6854b00",
+      "sig_hex": "7a833788aee95a835f8492e8296b783b3f37469f307d95653767cba66de77950d5410be4efdef98e8c7264b3dde3c531207c06d9558200a376ed0897b6854b00",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 6,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200628daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    },
+    {
+      "adr": "ADR-1117 p5",
+      "context": {
+        "register_state": "pending"
+      },
+      "description": "The node ID's state in the register is not confirmed.",
+      "direction": "up",
+      "domain": "wrendns-tunnel-lease-v1",
+      "expect": "lease_status:lease_unregistered",
+      "fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "lease": {
+          "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+          "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06"
+        },
+        "node_id": "fedcba9876543210",
+        "primary_node_id": "",
+        "ready": true,
+        "role": "primary",
+        "seq": 1,
+        "version": "1.1.0"
+      },
+      "frame": "Heartbeat",
+      "framed_hex": "000000a71aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "id": "lease/unregistered",
+      "key_spki_der_hex": "302a300506032b657003210043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c",
+      "payload_hex": "1aa40108011208fedcba98765432101a080123456789abcdef22077072696d617279280730013a05312e312e304a780a340a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da0612407efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_hex": "7efbbc37083de73a9932cf6686da4cb13d28f626cee8c6064b159d8dc36387480ce8a690b4ad7d7036cfd2affd87b9f85ab091b6a68ebfcc119a3b5cf5d8530d",
+      "sig_verifies": true,
+      "signed_fields": {
+        "cluster_id": "0123456789abcdef",
+        "epoch": 7,
+        "expires": 1800000150,
+        "issued": 1800000090,
+        "node_id": "fedcba9876543210",
+        "tenant_id": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1a08fedcba9876543210200728daa4a7da063096a5a7da06",
+      "signed_object": "LeaseSigned",
+      "spec": "5"
+    }
+  ]
+}
