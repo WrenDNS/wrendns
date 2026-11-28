@@ -1886,6 +1886,16 @@
       "docs": "cmdb-one-record-for-each-thing-on-the-network"
     },
     {
+      "id": "cmdb-origin",
+      "title": "Where an item came from",
+      "term": "Origin and link rule",
+      "summary": "The origin names the source that reported the item first, and when. Under each source's record the page says how that record was matched to the item: by MAC address, by serial number, by the source's own device key, by an address it shares with another record, by the switch port it was seen on, by hand, or not at all.",
+      "when": "Open an item and read its origin when a device shows up that you don't expect, or when you want to know why a record sits under it.",
+      "example": "A laptop shows \"First reported by unifi:home\" and two records. The router's record was matched by MAC address, and Home Assistant's by serial number.",
+      "caution": "The first source is the one with the earliest first-seen time among the records the item holds now. If you move a record from another item, its first-seen time moves with it. A record that is not linked to a device stands alone until a rule or a person links it.",
+      "docs": "cmdb-one-record-for-each-thing-on-the-network"
+    },
+    {
       "id": "cmdb-proposals",
       "title": "Merge proposals",
       "term": "Merge proposal",

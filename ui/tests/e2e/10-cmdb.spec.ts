@@ -29,6 +29,8 @@ let idA = '';
 let idB = '';
 let idC = '';
 const problems: string[] = [];
+// Filler devices for the list tests (below), so the list is long enough to scroll.
+const PADS = Array.from({ length: 36 }, (_, i) => `cmdb-pad-${String(i).padStart(2, '0')}`);
 
 test.beforeAll(async ({ browser }) => {
   ctx = await browser.newContext();
@@ -63,7 +65,7 @@ test.afterEach(() => {
 
 test.afterAll(async () => {
   // Back to how the suite found it: the CMDB off (the file's settings), the devices gone.
-  for (const n of [A, B, C]) await page.request.delete(`/api/v1/clients/${n}`, { headers: h() }).catch(() => {});
+  for (const n of [A, B, C, ...PADS]) await page.request.delete(`/api/v1/clients/${n}`, { headers: h() }).catch(() => {});
   await page.request.delete('/api/v1/cmdb-settings/default', { headers: h() }).catch(() => {});
   await ctx.close();
 });
@@ -292,6 +294,79 @@ test('dsc_903 a viewer sees the page but has no controls and cannot change a lin
   } finally {
     await v.c.close();
   }
+});
+
+test('dsc_903 a row opens the CI, marks it, brings it into view, names its origin and closes', async () => {
+  for (const [i, name] of PADS.entries()) {
+    const r = await page.request.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: [`aa:00:00:00:d0:${i.toString(16).padStart(2, '0')}`], groups: ['default'] } });
+    expect(r.status(), await r.text()).toBe(200);
+  }
+  const last = PADS[PADS.length - 1]!;
+  const lastId = await deviceId(last);
+  await page.goto('/#/cmdb');
+  await page.reload();
+  await expect(page.getByTestId('cmdb-state')).toHaveText('Runs on this node', { timeout: 30_000 });
+  await expect(page.getByRole('row', { name: new RegExp(last) })).toBeVisible();
+  // The last row is far below the heading: a click on the row's own cell (not the name) opens it.
+  const row = page.locator(`[data-testid="cmdb-row"][data-ci="${lastId}"]`);
+  await row.scrollIntoViewIfNeeded();
+  await row.getByRole('cell').nth(1).click();
+  const ci = page.getByTestId('cmdb-ci');
+  await expect(ci).toHaveAttribute('data-ci', lastId);
+  await expect(page).toHaveURL(new RegExp(`#/cmdb\\?ci=${lastId}$`));
+  await expect(row).toHaveClass(/selected/);
+  await expect(row.getByRole('button', { name: last })).toHaveAttribute('aria-current', 'true');
+  // It is in view and its heading has focus.
+  const heading = ci.getByRole('heading', { name: last });
+  await expect(heading).toBeInViewport();
+  await expect(heading).toBeFocused();
+  // Origin: the source that first reported it, how many report it now, and how the record was linked.
+  const origin = ci.getByTestId('cmdb-origin');
+  await expect(origin).toContainText('First reported by config');
+  await expect(origin).toContainText('1 source reports it now');
+  await expect(ci.getByTestId('cmdb-link').first()).toHaveText('matched by MAC address');
+  await origin.getByRole('button', { name: 'Help: Where an item came from' }).click();
+  await expect(page.getByTestId('help-panel')).toContainText('matched by MAC address');
+  await page.keyboard.press('Escape');
+  // Close takes it away, clears the address and puts focus back on the name.
+  await ci.getByTestId('cmdb-ci-close').click();
+  await expect(page.getByTestId('cmdb-ci')).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/cmdb$/);
+  await expect(row.getByRole('button', { name: last })).toBeFocused();
+  // The address opens it again, and Back closes it.
+  await page.goto(`/#/cmdb?ci=${lastId}`);
+  await expect(page.getByTestId('cmdb-ci')).toHaveAttribute('data-ci', lastId);
+  await page.goBack();
+  await expect(page.getByTestId('cmdb-ci')).toHaveCount(0);
+});
+
+test('dsc_903 every column of the CI list sorts, both ways, and says so', async () => {
+  await page.goto('/#/cmdb');
+  await page.reload();
+  await expect(page.getByTestId('cmdb-state')).toHaveText('Runs on this node', { timeout: 30_000 });
+  await page.getByLabel('Find a CI').fill('cmdb-pad-');
+  await expect(page.getByTestId('cmdb-row')).toHaveCount(PADS.length);
+  const names = async () => page.locator('[data-testid="cmdb-row"]').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-name') ?? ''));
+  const th = (label: string) => page.getByTestId('cmdb-cis').getByRole('columnheader', { name: label, exact: true });
+  await th('Name').getByRole('button').click();
+  await expect(th('Name')).toHaveAttribute('aria-sort', 'ascending');
+  expect(await names()).toEqual([...PADS]);
+  await th('Name').getByRole('button').click();
+  await expect(th('Name')).toHaveAttribute('aria-sort', 'descending');
+  expect(await names()).toEqual([...PADS].reverse());
+  // Another column takes the sort over; the first loses its aria-sort.
+  await th('Records').getByRole('button').click();
+  await expect(th('Records')).toHaveAttribute('aria-sort', 'ascending');
+  await expect(th('Name')).not.toHaveAttribute('aria-sort', /.+/);
+  for (const label of ['Type', 'Location', 'Sources', 'Flags']) {
+    await th(label).getByRole('button').focus();
+    await page.keyboard.press('Enter');
+    await expect(th(label)).toHaveAttribute('aria-sort', 'ascending');
+    await page.keyboard.press('Enter');
+    await expect(th(label)).toHaveAttribute('aria-sort', 'descending');
+  }
+  // The sort stays on the loaded rows, and one page holds them all here.
+  await expect(page.getByTestId('cmdb-sort-note')).toHaveCount(0);
 });
 
 test('dsc_906 the numeric settings round-trip, the page says nothing reads them yet, and privacy level 2 refuses', async () => {
