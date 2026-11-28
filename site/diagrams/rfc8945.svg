@@ -1,0 +1,14 @@
+<svg viewBox="0 0 320 150" role="img" width="320"><title>A signed request and a signed answer: each carries a MAC over the message</title>
+<text x="40" y="16" text-anchor="middle" class="svg-text">WrenDNS</text><text x="280" y="16" text-anchor="middle" class="svg-text">DNS server</text>
+<path d="M40 24 V145 M280 24 V145" class="svg-ink" stroke-width="1"/>
+<text x="160" y="32" text-anchor="middle" class="svg-sub">request</text>
+<rect x="62" y="36" width="110" height="20" rx="4" class="svg-box"/><text x="117" y="50" text-anchor="middle" class="svg-sub">message</text>
+<rect x="180" y="36" width="78" height="20" rx="4" class="svg-ok" opacity=".75"/><text x="219" y="50" text-anchor="middle" fill="#fff" font-size="10" font-weight="700">request MAC</text>
+<path d="M40 66 L280 66" class="svg-stroke-brand" stroke-width="2"/>
+<text x="160" y="82" text-anchor="middle" class="svg-sub">MAC = HMAC-SHA256(key, request, time)</text>
+<text x="160" y="98" text-anchor="middle" class="svg-sub">answer; its MAC also covers the request MAC</text>
+<rect x="62" y="102" width="110" height="20" rx="4" class="svg-box"/><text x="117" y="116" text-anchor="middle" class="svg-sub">answer</text>
+<rect x="180" y="102" width="78" height="20" rx="4" class="svg-accent" opacity=".75"/><text x="219" y="116" text-anchor="middle" fill="#fff" font-size="10" font-weight="700">response MAC</text>
+<path d="M280 130 L40 130" class="svg-stroke-ok" stroke-width="2"/>
+<text x="160" y="146" text-anchor="middle" class="svg-sub">A trusted answer is one whose MAC verifies.</text>
+</svg>
