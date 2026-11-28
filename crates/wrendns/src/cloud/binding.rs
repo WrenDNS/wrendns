@@ -33,14 +33,10 @@ pub(crate) struct LinkBinding {
 }
 
 impl LinkBinding {
-    /// Check 2 of spec/14 §4.4 "What the node checks before it stores anything": "`tenant_id` is
-    /// 32 lowercase hexadecimal characters, not all zero; `slug` passes the slug rules a node can
-    /// check (ADR-1050 point 3: `a` to `z`, `0` to `9` and hyphen, 6 to 32 bytes, not ending in
-    /// `-dev`, and "no `xn--`", which the node reads strictly as no `xn--` anywhere in the slug,
-    /// not only as a prefix; ADR-1064 point 2: not ending in `-dns`); `suffix` is a host name of at
-    /// most 253 bytes made of letter-digit-hyphen labels; `tunnel_host` equals `tunnel.<suffix>`,
-    /// compared ASCII case-insensitively; `issuer_url` is an absolute `https` URL of at most 512
-    /// bytes".
+    /// Check 2 of spec/14 §4.4 "What the node checks before it stores anything": the tenant ID,
+    /// the slug (only its syntax, by [`slug_syntax_ok`], which holds the sentence of check 2 and
+    /// ADR-1050 point 3, ADR-1064 point 2), the suffix, `tunnel_host` equal to `tunnel.<suffix>`
+    /// (ASCII case-insensitive) and the issuer URL.
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if !hex_id(&self.tenant_id, 32) {
             return Err("malformed tenant ID");
@@ -135,10 +131,14 @@ pub(crate) fn portal_base_ok(u: &str) -> bool {
     // name is never all digits (RFC 3696 section 2).
     let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
     !authority.contains(['[', ']'])
-        && host
-            .rsplit('.')
-            .next()
-            .is_some_and(|l| !l.bytes().all(|b| b.is_ascii_digit()))
+        && host.rsplit('.').next().is_some_and(|l| {
+            // The WHATWG "ends in a number" rule: all digits, or `0x` and hex digits.
+            let hex = l
+                .strip_prefix("0x")
+                .or_else(|| l.strip_prefix("0X"))
+                .is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+            !(l.bytes().all(|b| b.is_ascii_digit()) || hex)
+        })
 }
 
 /// The latest answer to a removal the primary reported (spec/14 §4.5 `MemberRemovedResult`; §11).
@@ -174,19 +174,66 @@ pub(crate) enum NamesCode {
     StoreUnavailable,
 }
 
-/// One entry's result in a `names_recorded` answer (ADR-1120 point 10).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// One entry's result in a `names_recorded` answer: spec/14 Appendix A `NodeNameResult` field 2
+/// (`name_applied`, `name_invalid`, `name_reserved`, `name_taken`, `name_unknown` or
+/// `name_removed` [ADR-1117 p70]; "an unknown code is shown as "unknown (<code>)"") and §11. A code
+/// this build does not know is kept as it came, so a newer primary's file still parses (ADR-1120
+/// p3, p13 (a)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub(crate) enum NameEntryResult {
-    #[serde(rename = "name_applied")]
     Applied,
-    #[serde(rename = "name_invalid")]
     Invalid,
-    #[serde(rename = "name_reserved")]
     Reserved,
-    #[serde(rename = "name_taken")]
     Taken,
-    #[serde(rename = "name_unknown")]
     Unknown,
+    /// The register's entry is `denied` ("removed in the cloud"); terminal, not re-sent.
+    Removed,
+    /// Any other code, as received.
+    Other(String),
+}
+
+impl From<String> for NameEntryResult {
+    fn from(s: String) -> Self {
+        match s.as_str() {
+            "name_applied" => Self::Applied,
+            "name_invalid" => Self::Invalid,
+            "name_reserved" => Self::Reserved,
+            "name_taken" => Self::Taken,
+            "name_unknown" => Self::Unknown,
+            "name_removed" => Self::Removed,
+            _ => Self::Other(s),
+        }
+    }
+}
+
+impl From<NameEntryResult> for String {
+    fn from(r: NameEntryResult) -> Self {
+        match r {
+            NameEntryResult::Applied => "name_applied".into(),
+            NameEntryResult::Invalid => "name_invalid".into(),
+            NameEntryResult::Reserved => "name_reserved".into(),
+            NameEntryResult::Taken => "name_taken".into(),
+            NameEntryResult::Unknown => "name_unknown".into(),
+            NameEntryResult::Removed => "name_removed".into(),
+            NameEntryResult::Other(c) => c,
+        }
+    }
+}
+
+impl std::fmt::Display for NameEntryResult {
+    /// The panel's text: an unknown code is shown as "unknown (<code>)".
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Applied => f.write_str("name_applied"),
+            Self::Invalid => f.write_str("name_invalid"),
+            Self::Reserved => f.write_str("name_reserved"),
+            Self::Taken => f.write_str("name_taken"),
+            Self::Unknown => f.write_str("name_unknown"),
+            Self::Removed => f.write_str("name_removed"),
+            Self::Other(c) => write!(f, "unknown ({})", super::link::shown(c)),
+        }
+    }
 }
 
 /// The latest `NodeNamesResult`: its code and the result per node, for every member's panel.

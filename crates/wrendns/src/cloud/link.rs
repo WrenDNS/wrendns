@@ -51,6 +51,16 @@ pub(crate) struct LinkRequestInput {
     pub members: Vec<LinkMember>,
 }
 
+impl LinkRequestInput {
+    /// The node IDs the request names, in its order: the linking node, then each listed member.
+    /// A success answer's `members` is judged against exactly this list ([`SuccessContext`]).
+    pub(crate) fn requested_ids(&self) -> Vec<String> {
+        std::iter::once(self.node_id.clone())
+            .chain(self.members.iter().map(|m| m.id.clone()))
+            .collect()
+    }
+}
+
 /// Why a request cannot be built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LinkRequestError {
@@ -501,7 +511,11 @@ pub(crate) fn map_error_code(code: &str, site: ErrorSite) -> PortalError {
         "slow_down" if site == Polling => PortalError::SlowDown,
         "expired_token" if site != Request1 => PortalError::ExpiredToken,
         "invalid_token" if site == EnrolToken => PortalError::InvalidToken,
-        "access_denied" => PortalError::AccessDenied,
+        // The token grant's errors are `invalid_token`, `expired_token` "and the codes of the polling
+        // table from `invalid_request` on" (spec/14 §4.4), and `access_denied` is above that row, so
+        // there it is an unknown code. This is the stricter of two readings (§4.4 also says the same
+        // table reads the token grant's errors); reported to the spec owner.
+        "access_denied" if site != EnrolToken => PortalError::AccessDenied,
         "invalid_request" => PortalError::InvalidRequest,
         "invalid_client" => PortalError::InvalidClient,
         "unsupported_protocol" => PortalError::UnsupportedProtocol,
@@ -510,6 +524,27 @@ pub(crate) fn map_error_code(code: &str, site: ErrorSite) -> PortalError {
         "cluster_linked_elsewhere" => PortalError::ClusterLinkedElsewhere,
         _ => unknown(),
     }
+}
+
+/// Reads the body of an HTTP `400` from the portal: a JSON object with a string `error`; every
+/// other member (`error_description` and so on) is ignored, and a body that is not such an object
+/// ends the attempt as `link_malformed` (spec/14 §4.4 "The portal's other answers": "HTTP `400` with
+/// the body `bad`" is `link_malformed`).
+pub(crate) fn read_error_body(body: &[u8], site: ErrorSite) -> Result<PortalError, LinkError> {
+    let v: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| LinkError::Malformed("the portal's error answer is not JSON"))?;
+    match v.get("error").and_then(serde_json::Value::as_str) {
+        Some(code) => Ok(map_error_code(code, site)),
+        None => Err(LinkError::Malformed(
+            "the portal's error answer has no `error` string",
+        )),
+    }
+}
+
+/// The polling interval after a `slow_down`: "`interval` 5 becomes 10 for the rest of the code's
+/// life, and a second `slow_down` makes it 15" (spec/14 §4.4), that is 5 s more each time.
+pub(crate) fn slow_down_interval(interval_secs: u64) -> u64 {
+    interval_secs.saturating_add(5)
 }
 
 impl PortalError {

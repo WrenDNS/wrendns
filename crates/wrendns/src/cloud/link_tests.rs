@@ -11,7 +11,8 @@ use super::identity::{CertRefusal, Clock, Fingerprint, Identity, NodeKind, layou
 use super::link::{
     AnswerMember, ErrorAction, ErrorSite, LinkError, LinkMember, LinkRequestError,
     LinkRequestInput, MemberState, PortalError, SuccessContext, build_link_request,
-    link_request_param, map_error_code, parse_success, rate_limit_text, retry_after_secs,
+    link_request_param, map_error_code, parse_success, rate_limit_text, read_error_body,
+    retry_after_secs, slow_down_interval,
 };
 use super::link_vectors::{
     CA_HEX, CSR_HEX, L1, L2, L3, LEAF_HEX, SPKI_01, SPKI_03, SPKI_04, SPKI_05,
@@ -792,4 +793,98 @@ fn cld_902_retry_after_is_clamped() {
     assert_eq!(retry_after_secs(Some("-5")), 60);
     assert_eq!(retry_after_secs(Some("1.5")), 60);
     assert_eq!(rate_limit_text(120), "the portal asked to wait 120 s");
+}
+
+#[test]
+fn cld_902_error_bodies_read_by_their_error_member_alone() {
+    use ErrorSite::Polling;
+    // "{"error":"authorization_pending","error_description":"<b>x</b>"}": the description is ignored.
+    let r = read_error_body(
+        br#"{"error":"authorization_pending","error_description":"<b>x</b>"}"#,
+        Polling,
+    );
+    assert_eq!(r, Ok(PortalError::AuthorizationPending));
+    assert_eq!(
+        read_error_body(br#"{"error":"no_such_code"}"#, Polling)
+            .unwrap()
+            .text(),
+        "unknown (no_such_code)"
+    );
+    // HTTP 400 with the body `bad`, a missing or non-string `error`, or a non-object: link_malformed.
+    for body in [
+        &b"bad"[..],
+        b"",
+        b"{}",
+        br#"{"error":5}"#,
+        br#"{"error":null}"#,
+        b"[]",
+        br#""authorization_pending""#,
+    ] {
+        assert!(
+            matches!(read_error_body(body, Polling), Err(LinkError::Malformed(_))),
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+    }
+}
+
+#[test]
+fn cld_902_slow_down_adds_five_seconds_each_time() {
+    // "`interval` 5 becomes 10 ..., and a second `slow_down` makes it 15".
+    let a = slow_down_interval(5);
+    let b = slow_down_interval(a);
+    assert_eq!((a, b), (10, 15));
+    assert_eq!(slow_down_interval(u64::MAX), u64::MAX);
+}
+
+#[test]
+fn cld_902_access_denied_is_unknown_at_the_token_grant() {
+    // spec/14 §4.4: the grant reads "the codes of the polling table from `invalid_request` on".
+    let e = map_error_code("access_denied", ErrorSite::EnrolToken);
+    assert_eq!(e, PortalError::Unknown("access_denied".into()));
+    assert_eq!(e.text(), "unknown (access_denied)");
+    assert_eq!(e.action(), ErrorAction::End);
+}
+
+#[test]
+fn cld_902_sixteen_requested_nodes_get_sixteen_members_in_request_order() {
+    let id = |n: u32| format!("{n:016x}");
+    let mut inp = LinkRequestInput {
+        node_version: "1.0.0".into(),
+        cluster_id: "0123456789abcdef".into(),
+        cluster_name: "home".into(),
+        node_id: NODE_ID.into(),
+        node_name: "pi-a".into(),
+        csr: Vec::new(),
+        members: Vec::new(),
+    };
+    inp.members = (1..=15)
+        .map(|n| LinkMember {
+            id: id(n),
+            name: format!("pi-{n}"),
+            spki: None,
+        })
+        .collect();
+    let requested = inp.requested_ids();
+    assert_eq!(requested.len(), 16);
+    assert_eq!(requested[0], NODE_ID);
+    // The answer lists them in another order.
+    let mut shuffled = requested.clone();
+    shuffled.reverse();
+    let answer: Vec<Value> = shuffled
+        .iter()
+        .map(|i| json!({"id": i, "state": "named"}))
+        .collect();
+    let spki = unhex(SPKI_04);
+    let full: Vec<String> = Vec::new();
+    let c = SuccessContext {
+        requested: &requested,
+        ..ctx(&spki, &full, NOW)
+    };
+    let body = l3_with(|v| v["members"] = json!(answer));
+    let s = parse_success(&body, &c).unwrap();
+    let got: Vec<&str> = s.members.iter().map(|m| m.id.as_str()).collect();
+    let want: Vec<&str> = requested.iter().map(String::as_str).collect();
+    assert_eq!(got, want);
+    assert_eq!(s.ignored_members.len(), 0);
 }

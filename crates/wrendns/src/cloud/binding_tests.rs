@@ -272,6 +272,10 @@ fn cld_902_binding_refuses_what_the_node_refuses_at_linking() {
         "https://192.0.2.7:8443/link/v1/",
         "https://[2001:db8::1]/link/v1/",
         "https://[2001:db8::1]:8443/link/v1/",
+        // The WHATWG parser reads these as IPv4 addresses too.
+        "https://0x7f000001/link/v1/",
+        "https://1.2.3.0x4/link/v1/",
+        "https://0X7F000001:8443/link/v1/",
         // Present only when it is not the built-in address.
         BUILTIN_PORTAL_BASE,
         &format!("https://portal.example.test/{}/", "a".repeat(250)),
@@ -346,4 +350,47 @@ fn cld_902_state_keeps_names_removals_and_the_unlink_marker() {
         entries: vec![("1122334455667788".into(), NameEntryResult::Applied); 65],
     });
     assert!(bad.validate().is_err());
+}
+
+/// spec/14 Appendix A `NodeNameResult` and ADR-1117 p70: `name_removed` is one of the six results,
+/// and a code this build does not know survives a round trip and is shown as "unknown (<code>)".
+#[test]
+fn cld_902_name_results_keep_name_removed_and_unknown_codes() {
+    let mut s = state();
+    s.names_result = Some(NamesResult {
+        code: NamesCode::NamesRecorded,
+        entries: vec![
+            ("1122334455667788".into(), NameEntryResult::Removed),
+            (
+                "99aabbccddeeff00".into(),
+                NameEntryResult::Other("name_odd".into()),
+            ),
+        ],
+    });
+    let f = BindingFile::new(1, 1, s);
+    let text = serde_json::to_string(&f).unwrap();
+    assert!(
+        text.contains("\"name_removed\"") && text.contains("\"name_odd\""),
+        "{text}"
+    );
+    let back: BindingFile = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, f);
+    assert!(back.validate().is_ok());
+    assert_eq!(NameEntryResult::Removed.to_string(), "name_removed");
+    assert_eq!(
+        NameEntryResult::Other("name_odd".into()).to_string(),
+        "unknown (name_odd)"
+    );
+    for c in [
+        "name_applied",
+        "name_invalid",
+        "name_reserved",
+        "name_taken",
+        "name_unknown",
+        "name_removed",
+    ] {
+        let r = NameEntryResult::from(c.to_owned());
+        assert!(!matches!(r, NameEntryResult::Other(_)), "{c}");
+        assert_eq!(String::from(r), c);
+    }
 }
