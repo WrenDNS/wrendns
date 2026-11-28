@@ -328,6 +328,7 @@ pub(crate) fn explain(
                 ip: req.client,
                 name: device.as_deref(),
                 client_id: req.client_id,
+                relayed: false,
             };
             let wire = q.qname.as_wire();
             let matches = f.matcher.matches(wire, q.qtype, &ctx, f.mask(ident));
@@ -567,7 +568,7 @@ fn list_rewrite_step(
     let Some((rewrite, list)) = f.list_rewrite(
         q,
         |_| ident,
-        req.client,
+        Some(req.client),
         req.client_id,
         st.pause,
         st.workloads,

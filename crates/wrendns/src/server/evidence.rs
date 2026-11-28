@@ -130,13 +130,16 @@ impl<H> Observed<H> {
 
 impl<H: QueryHandler> QueryHandler for Observed<H> {
     fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
-        self.evidence.note(meta.peer.ip());
+        // REQ: CLD-901 — a relayed address is the cloud's claim, not a host that reached this node.
+        if !meta.relayed {
+            self.evidence.note(meta.peer.ip());
+        }
         self.inner.handle(req, meta, out)
     }
 
     fn admit(&self, meta: &RequestMeta) -> bool {
         // `admit` runs only after the request's path matched, and only a gated listener's matters.
-        if meta.gated {
+        if meta.gated && !meta.relayed {
             self.evidence.note_routed(meta.peer.ip());
         }
         self.inner.admit(meta)
@@ -204,6 +207,7 @@ mod tests {
             transport: wrendns_net::Transport::Udp,
             client_id: None,
             gated: false,
+            relayed: false,
         }
     }
 

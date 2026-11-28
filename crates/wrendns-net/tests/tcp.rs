@@ -94,6 +94,7 @@ async fn dns_001_tcp_deferred_answers_are_written_out_of_order() {
                 transport: wrendns_net::Transport::Tcp,
                 client_id: None,
                 gated: false,
+                relayed: false,
             },
             out,
         )

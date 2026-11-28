@@ -191,7 +191,7 @@ async fn serve_conn<H: QueryHandler>(
     acceptor: tokio_rustls::TlsAcceptor,
     cfg: Arc<DohConfig>,
     handler: Arc<H>,
-    (mut stop, stats): (watch::Receiver<bool>, Arc<DohStats>),
+    (stop, stats): (watch::Receiver<bool>, Arc<DohStats>),
     per_address: &Arc<crate::peer_limit::PeerLimit>,
 ) {
     if cfg.proxy_protocol {
@@ -219,6 +219,22 @@ async fn serve_conn<H: QueryHandler>(
         stats.tls_failed.fetch_add(1, Ordering::Relaxed);
         return;
     };
+    serve_tls(tls, peer, false, cfg, handler, (stop, stats)).await;
+}
+
+/// Serves the HTTP exchanges of one completed TLS session, over any byte stream (a socket, or a
+/// relayed stream, `crate::relay`, which sets `relayed`).
+pub(crate) async fn serve_tls<S, H>(
+    tls: tokio_rustls::server::TlsStream<S>,
+    peer: SocketAddr,
+    relayed: bool,
+    cfg: Arc<DohConfig>,
+    handler: Arc<H>,
+    (mut stop, stats): (watch::Receiver<bool>, Arc<DohStats>),
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    H: QueryHandler,
+{
     let (sni_id, h2) = {
         let conn = tls.get_ref().1;
         (
@@ -230,6 +246,7 @@ async fn serve_conn<H: QueryHandler>(
         handler,
         cfg: Arc::clone(&cfg),
         peer,
+        relayed,
         sni_id,
         stats,
     });
@@ -272,6 +289,8 @@ struct Ctx<H> {
     handler: Arc<H>,
     cfg: Arc<DohConfig>,
     peer: SocketAddr,
+    /// REQ: CLD-901 — a relayed stream (always gated: only a key in the path identifies it).
+    relayed: bool,
     sni_id: Option<ClientId>,
     stats: Arc<DohStats>,
 }
@@ -307,12 +326,13 @@ impl<H: QueryHandler> Ctx<H> {
             transport: Transport::Doh,
             // REQ: DNS-901 (ADR-1090 point 2) — on a gated listener only the path is a key: the
             // server name is sent in clear, and a key in clear gets public answers only.
-            client_id: if self.cfg.require_client_id {
+            client_id: if self.cfg.require_client_id || self.relayed {
                 path_id
             } else {
                 path_id.or(self.sni_id)
             },
-            gated: self.cfg.require_client_id,
+            gated: self.cfg.require_client_id || self.relayed,
+            relayed: self.relayed,
         };
         // REQ: DNS-901 — unknown, revoked and missing keys all end here, before the body is read.
         if !self.handler.admit(&meta) {

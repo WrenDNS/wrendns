@@ -16,6 +16,7 @@ pub mod legacy_env;
 pub mod neigh;
 pub mod peer_limit;
 pub mod proxy;
+pub mod relay;
 #[cfg(target_os = "linux")]
 pub mod stacks;
 #[cfg(target_os = "linux")]
@@ -32,6 +33,7 @@ pub use handler::{ClientId, Deferred, QueryHandler, RequestMeta, Response, Trans
 pub use iface::{IfaceAddr, Ipv4Interface, ipv4_interfaces};
 pub use ifaddrs::{IfAddr, local_addrs};
 pub use neigh::{Neighbor, neighbors};
+pub use relay::{Relay, RelayedDoh, RelayedDot, RelayedEnd, RelayedStats};
 #[cfg(target_os = "linux")]
 pub use sys::MappedFile;
 

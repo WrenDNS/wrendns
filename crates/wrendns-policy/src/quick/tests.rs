@@ -286,3 +286,36 @@ devices = ["hostname:kitchen-tablet"]
     s.table.set_router_names(std::collections::HashMap::new());
     assert_eq!(s.ask("192.168.1.50", "games.example", 0), None);
 }
+
+// REQ: CLD-901 (T36.4, spec/14 §12.2) — a client with no address of its own (a relayed stream) is
+// matched by device, group and everyone, never by a rule's network.
+#[test]
+fn cld_901_relayed_clients_match_no_network_rule() {
+    let s = setup(
+        r#"
+[[rule]]
+id = "lan-block"
+action = "block"
+domain = "net.example"
+devices = ["192.168.1.0/24"]
+[[rule]]
+id = "everyone-block"
+action = "block"
+domain = "all.example"
+"#,
+    );
+    let ask = |peer: Option<IpAddr>, name: &str| {
+        let who = s.table.identify_relayed(None);
+        s.rules
+            .decide_at(&q(name), who, peer, &[], 0)
+            .map(|m| m.allow)
+    };
+    let lan: IpAddr = KID.parse().unwrap();
+    assert_eq!(ask(Some(lan), "net.example"), Some(false), "on the LAN");
+    assert_eq!(ask(None, "net.example"), None, "relayed: no network match");
+    assert_eq!(
+        ask(None, "all.example"),
+        Some(false),
+        "everyone still applies"
+    );
+}

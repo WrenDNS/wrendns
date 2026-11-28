@@ -212,7 +212,7 @@ impl QuickRules {
             return false;
         };
         let host = self.router_names.as_ref().and_then(|n| n.get(peer));
-        applies(&r.scope, who, peer, groups, host.as_deref())
+        applies(&r.scope, who, Some(peer), groups, host.as_deref())
     }
 
     /// The deciding rule for `qname` (wire format) asked by a client, at `now` (Unix
@@ -225,6 +225,20 @@ impl QuickRules {
         groups: &[u16],
         now: i64,
     ) -> Option<QuickMatch> {
+        self.decide_at(qname, who, Some(peer), groups, now)
+    }
+
+    /// REQ: CLD-901 (T36.4) — [`Self::decide`] for a client that has no address of its own (a
+    /// relayed stream: the address is the cloud's claim): a rule scoped to a network or a router
+    /// name never applies; a device, a group and everyone still do.
+    pub fn decide_at(
+        &self,
+        qname: &[u8],
+        who: Identity,
+        peer: Option<IpAddr>,
+        groups: &[u16],
+        now: i64,
+    ) -> Option<QuickMatch> {
         if self.rules.is_empty() || qname.len() > 255 {
             return None;
         }
@@ -233,7 +247,7 @@ impl QuickRules {
         name.copy_from_slice(qname);
         name.make_ascii_lowercase();
         // REQ: FLT-006 (T24.9, ADR-973) — the device's router name, read only when a rule uses one.
-        let host = self.router_names.as_ref().and_then(|n| n.get(peer));
+        let host = peer.and_then(|p| self.router_names.as_ref().and_then(|n| n.get(p)));
         let mut best: Option<((u8, u8, bool), u32)> = None;
         let mut at = 0usize;
         while at < name.len() {
@@ -287,7 +301,7 @@ pub fn quick_ref(id: &str) -> u16 {
 fn applies(
     scope: &RuleScope,
     who: Identity,
-    peer: IpAddr,
+    peer: Option<IpAddr>,
     groups: &[u16],
     host: Option<&str>,
 ) -> bool {
@@ -300,7 +314,7 @@ fn applies(
             hosts,
         } => {
             who.client.is_some_and(|c| clients.contains(&c))
-                || nets.iter().any(|n| n.contains(peer))
+                || peer.is_some_and(|p| nets.iter().any(|n| n.contains(p)))
                 || host.is_some_and(|h| hosts.iter().any(|x| &**x == h))
         }
     }

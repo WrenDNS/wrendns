@@ -386,6 +386,7 @@ impl Sink for ShadowSink {
                         .and_then(|i| f.clients.clients().get(usize::try_from(i).ok()?))
                         .map(|c| &*c.name),
                     client_id: None,
+                    relayed: false,
                 };
                 if let Decision::Block(a) =
                     f.matcher

@@ -280,7 +280,15 @@ async fn open<H: QueryHandler + ?Sized>(
         return;
     };
     let Some(acceptor) = acceptor else {
-        serve_conn(stream, peer, None, handler, cfg, stop, stats).await;
+        serve_conn(
+            stream,
+            plain_meta(cfg, peer, None),
+            handler,
+            cfg,
+            stop,
+            stats,
+        )
+        .await;
         return;
     };
     let Ok(Ok(tls)) = timeout(cfg.idle_timeout, acceptor.accept(stream)).await else {
@@ -292,13 +300,34 @@ async fn open<H: QueryHandler + ?Sized>(
         (Some(store), Some(sni)) => store.client_id(sni),
         _ => None,
     };
-    serve_conn(tls, peer, client_id, handler, cfg, stop, stats).await;
+    serve_conn(
+        tls,
+        plain_meta(cfg, peer, client_id),
+        handler,
+        cfg,
+        stop,
+        stats,
+    )
+    .await;
 }
 
-async fn serve_conn<S, H>(
+/// The facts of a query on a socket this listener accepted.
+fn plain_meta(cfg: &TcpConfig, peer: SocketAddr, client_id: Option<ClientId>) -> RequestMeta {
+    RequestMeta {
+        peer,
+        local: None,
+        transport: cfg.transport,
+        client_id,
+        gated: cfg.require_client_id,
+        relayed: false,
+    }
+}
+
+/// Serves the queries of one connection, over any byte stream (a socket, a TLS session on one,
+/// or a relayed stream, `crate::relay`); `meta` is what every query on it carries.
+pub(crate) async fn serve_conn<S, H>(
     stream: S,
-    peer: SocketAddr,
-    client_id: Option<ClientId>,
+    meta: RequestMeta,
     handler: &H,
     cfg: &TcpConfig,
     mut stop: watch::Receiver<bool>,
@@ -312,13 +341,6 @@ async fn serve_conn<S, H>(
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(inflight);
     // Caps queries being answered at once on this connection (RFC 7766 §6.2.1.2).
     let slots = Arc::new(Semaphore::new(inflight));
-    let meta = RequestMeta {
-        peer,
-        local: None,
-        transport: cfg.transport,
-        client_id,
-        gated: cfg.require_client_id,
-    };
     // REQ: DNS-001 (RFC 7766 §6.2.3) — a client that stops reading its answers must not hold
     // the connection (and its slot) forever: a write that stalls for the idle timeout closes
     // it. Dropping `rx` then fails the reader's next send, so it stops too.

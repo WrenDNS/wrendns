@@ -36,7 +36,28 @@ pub struct RequestMeta {
     /// relayed stream): the query is refused unless it carries a known device key. Set by the
     /// listener, never by the client.
     pub gated: bool,
+    /// REQ: CLD-901 (T36.4, spec/14 §12.2) — the stream came through the cloud relay, not a socket
+    /// of this node: `peer` is only what the relay reported. It is good for limits and logs and
+    /// for nothing else: no IP, MAC or network rule identifies such a query and
+    /// `allowed_networks` never admits it. Set only by the relayed entries ([`crate::relay`]),
+    /// never by the client; those also set `gated`, and [`Self::in_key_context`] holds either way.
+    pub relayed: bool,
 }
+
+impl RequestMeta {
+    /// REQ: DNS-901, CLD-901 — the query is answered only for a known device key: a gated listener,
+    /// or any relayed stream.
+    #[inline]
+    pub const fn in_key_context(&self) -> bool {
+        self.gated || self.relayed
+    }
+}
+
+// REQ: CLD-901, NFR-001 — `relayed` fits in the padding: the request facts a worker builds for
+// every UDP packet are no larger than before the flag.
+const _: () = assert!(std::mem::size_of::<RequestMeta>() <= BASELINE_META_SIZE);
+/// Its size before the flag (T36.4), in bytes.
+const BASELINE_META_SIZE: usize = 124;
 
 /// A client ID (one DNS label: letters, digits, `-`, at most 63 bytes), stored inline so
 /// [`RequestMeta`] stays `Copy` and allocation-free.

@@ -2943,6 +2943,7 @@ own_lookups = true
             transport: Transport::Udp,
             client_id: None,
             gated: false,
+            relayed: false,
         };
         let mut out = [0u8; 4096];
         let Response::Ready(n) = Handler(p).handle(&q[..len], &meta, &mut out) else {

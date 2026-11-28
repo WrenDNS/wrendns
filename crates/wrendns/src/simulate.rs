@@ -702,6 +702,7 @@ impl Decider {
             ip: row.ip,
             name: device,
             client_id: None,
+            relayed: false,
         };
         // A list's `$dnsrewrite` decides before blocking (the pipeline's own function; a
         // replay never sees a pause).
@@ -709,7 +710,7 @@ impl Decider {
             if let Some((_, list)) = f.list_rewrite(
                 &q,
                 |_| ident,
-                row.ip,
+                Some(row.ip),
                 None,
                 never_paused(),
                 wrendns_policy::Workloads::none(),
