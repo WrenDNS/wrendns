@@ -10463,7 +10463,7 @@
           "map"
         ],
         "summary": "Where answers point (world view).",
-        "description": "Countries with the rate, count and slow share of the answers that point there, and a marker\nfor each upstream whose address has a country. `available: false` with a `reason` when\nanswers can't be placed: `geoip_off` or `geoip_missing` (the GeoIP database, `GET\n/map/geoip`), `address_not_recorded` (the lookup's answer address isn't kept yet, ADR-970: the\nupstream `markers` are then where the upstreams are, not where answers point) or `privacy`\n(level 3 keeps nothing per event). `unlocated` counts the answers with no place: failed,\nblocked and local ones, and prefixes with no country. Countries come from the database of the\nnode that answers.",
+        "description": "Countries with the rate, count and slow share of the answers that point there, and a marker\nfor each upstream: on its country, or `anycast: true` for a well-known public anycast resolver\n(no single place), or `unplaced` with the reason (`private_address`, `no_country`, `host_name`). `available: false` with a `reason` when\nanswers can't be placed: `geoip_off` or `geoip_missing` (the GeoIP database, `GET\n/map/geoip`), `address_not_recorded` (the lookup's answer address isn't kept yet, ADR-970: the\nupstream `markers` are then where the upstreams are, not where answers point) or `privacy`\n(level 3 keeps nothing per event). `unlocated` counts the answers with no place: failed,\nblocked and local ones, and prefixes with no country. Countries come from the database of the\nnode that answers.",
         "operationId": "get_world",
         "parameters": [
           {
@@ -30970,7 +30970,7 @@
           "unplacedUpstreams": {
             "type": "integer",
             "format": "int64",
-            "description": "Upstreams with no place on the map (a host name, or an address with no country).",
+            "description": "Upstreams that are neither on a country nor anycast (a host name, a private address, or\nan address with no country): the markers with `unplaced` set.",
             "minimum": 0
           },
           "updatedAt": {
@@ -37371,11 +37371,16 @@
           "health"
         ],
         "properties": {
+          "anycast": {
+            "type": "boolean",
+            "description": "True for a well-known public anycast resolver (answered from many sites, so it has no\nsingle country). Absent when false."
+          },
           "cc": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The country the upstream's address is in. Absent when it has no single place: a\nwell-known anycast service (`anycast`) or an upstream with no place (`unplaced`)."
           },
           "health": {
             "$ref": "#/components/schemas/MapHealth"
@@ -37386,6 +37391,13 @@
           "qps": {
             "type": "number",
             "format": "double"
+          },
+          "unplaced": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why an upstream with no country is not on the map: `private_address`, `no_country`\n(not in the database) or `host_name` (a name, not an address). Absent for placed and\nanycast upstreams."
           }
         }
       },

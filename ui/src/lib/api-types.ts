@@ -3622,7 +3622,8 @@ export interface paths {
         /**
          * Where answers point (world view).
          * @description Countries with the rate, count and slow share of the answers that point there, and a marker
-         *     for each upstream whose address has a country. `available: false` with a `reason` when
+         *     for each upstream: on its country, or `anycast: true` for a well-known public anycast resolver
+         *     (no single place), or `unplaced` with the reason (`private_address`, `no_country`, `host_name`). `available: false` with a `reason` when
          *     answers can't be placed: `geoip_off` or `geoip_missing` (the GeoIP database, `GET
          *     /map/geoip`), `address_not_recorded` (the lookup's answer address isn't kept yet, ADR-970: the
          *     upstream `markers` are then where the upstreams are, not where answers point) or `privacy`
@@ -11445,7 +11446,8 @@ export interface components {
             unlocated: components["schemas"]["WorldUnlocated"];
             /**
              * Format: int64
-             * @description Upstreams with no place on the map (a host name, or an address with no country).
+             * @description Upstreams that are neither on a country nor anycast (a host name, a private address, or
+             *     an address with no country): the markers with `unplaced` set.
              */
             unplacedUpstreams: number;
             updatedAt: string;
@@ -14147,11 +14149,26 @@ export interface components {
         };
         /** @description An upstream placed on the map. */
         WorldMarker: {
+            /**
+             * @description True for a well-known public anycast resolver (answered from many sites, so it has no
+             *     single country). Absent when false.
+             */
+            anycast?: boolean;
+            /**
+             * @description The country the upstream's address is in. Absent when it has no single place: a
+             *     well-known anycast service (`anycast`) or an upstream with no place (`unplaced`).
+             */
             cc?: string | null;
             health: components["schemas"]["MapHealth"];
             name: string;
             /** Format: double */
             qps: number;
+            /**
+             * @description Why an upstream with no country is not on the map: `private_address`, `no_country`
+             *     (not in the database) or `host_name` (a name, not an address). Absent for placed and
+             *     anycast upstreams.
+             */
+            unplaced?: string | null;
         };
         /** @description One country of the world view. */
         WorldRegion: {

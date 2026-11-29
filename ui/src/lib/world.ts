@@ -92,7 +92,11 @@ export interface Placed {
   arcs: Arc[];
   /** Regions the table has no point for (drawn in the table only). */
   unplaced: Region[];
-  home: { x: number; y: number; label: string };
+  /**
+   * Where arcs start. `set` is true when a home country gives it a place on the map; without one
+   * the arcs come in from the bottom edge and "Your network" is not drawn (it is in the side list).
+   */
+  home: { x: number; y: number; label: string; set: boolean };
 }
 
 /** A curve that rises between two points: the longer the way, the higher it goes. */
@@ -139,39 +143,80 @@ export function place(w: World, opts: { maxAnimated: number }): Placed {
       animated: n++ < opts.maxAnimated,
     });
   }
-  return { arcs, unplaced, home: { x: start.x, y: start.y, label } };
+  return { arcs, unplaced, home: { x: start.x, y: start.y, label, set: home !== null } };
+}
+
+/** The words for why an upstream is not on the map (`unplaced` of the API). */
+export const UNPLACED_WORDS: Record<string, string> = {
+  private_address: 'Private address: a country database has no place for it',
+  no_country: 'Not in the country database',
+  host_name: 'A host name, with no address to place',
+  no_point: 'Its country has no point on this map',
+};
+
+export interface UpstreamGroups {
+  /** Upstreams on a country, grouped by it, the biggest group first. */
+  countries: { cc: string; items: Marker[] }[];
+  /** Well-known public anycast resolvers: no single location. */
+  anycast: Marker[];
+  /** Everything else, each with the reason in words. */
+  unplaced: { marker: Marker; why: string }[];
+}
+
+const knownCode = (cc: string) => cc.length === 2 && cc !== 'ZZ' && cc !== 'XX';
+
+/**
+ * Sorts the upstreams into the three groups of the world view. A marker the API did not sort
+ * (an older node: a country code of ZZ, or no country and no reason) is sorted here by the same rules.
+ */
+export function groupUpstreams(markers: Marker[]): UpstreamGroups {
+  const byCc = new Map<string, Marker[]>();
+  const anycast: Marker[] = [];
+  const unplaced: { marker: Marker; why: string }[] = [];
+  for (const m of markers) {
+    const cc = (m.cc ?? '').toUpperCase();
+    if (m.anycast) anycast.push(m);
+    else if (cc && knownCode(cc) && countryPoint(cc)) byCc.set(cc, [...(byCc.get(cc) ?? []), m]);
+    else {
+      const reason = m.unplaced ?? (cc && knownCode(cc) ? 'no_point' : 'no_country');
+      unplaced.push({ marker: m, why: UNPLACED_WORDS[reason] ?? reason });
+    }
+  }
+  const countries = [...byCc.entries()].map(([cc, items]) => ({ cc, items })).sort((a, b) => b.items.length - a.items.length || a.cc.localeCompare(b.cc));
+  return { countries, anycast, unplaced };
 }
 
 export interface MarkerPlaced {
   id: string;
-  name: string;
   cc: string;
   x: number;
   y: number;
+  /** The worst state among the upstreams in the country. */
   health: Health;
-  qps: number;
+  count: number;
+  names: string[];
 }
 
-/** Upstream markers at their country, fanned out a little when several share one. */
-export function placeMarkers(markers: Marker[]): MarkerPlaced[] {
-  const seen = new Map<string, number>();
+const SEVERITY: Record<Health, number> = { red: 3, yellow: 2, green: 1, idle: 0 };
+
+/**
+ * One point per country with a count; the names are in the side list, never labels on the map.
+ * A country that has an answer arc too gets its point nudged up, so the two do not sit on each other.
+ */
+export function placeMarkers(groups: UpstreamGroups, arcCountries: string[] = []): MarkerPlaced[] {
   const out: MarkerPlaced[] = [];
-  for (const m of markers) {
-    const cc = (m.cc ?? '').toUpperCase();
-    const p = cc ? countryPoint(cc) : null;
+  for (const g of groups.countries) {
+    const p = countryPoint(g.cc);
     if (!p) continue;
-    const k = seen.get(cc) ?? 0;
-    seen.set(cc, k + 1);
-    const a = (k * 2 * Math.PI) / 5;
-    const r = k === 0 ? 0 : 9;
+    const health = g.items.reduce<Health>((w, m) => (SEVERITY[m.health] > SEVERITY[w] ? m.health : w), 'idle');
     out.push({
-      id: `mk:${m.name}`,
-      name: m.name,
-      cc,
-      x: Math.round((p.x + Math.cos(a) * r) * 10) / 10,
-      y: Math.round((p.y + Math.sin(a) * r) * 10) / 10,
-      health: m.health,
-      qps: m.qps,
+      id: `mk:${g.cc}`,
+      cc: g.cc,
+      x: p.x,
+      y: arcCountries.includes(g.cc) ? p.y - 14 : p.y,
+      health,
+      count: g.items.length,
+      names: g.items.map((m) => m.name),
     });
   }
   return out;
@@ -219,7 +264,13 @@ export function whyUnavailable(reason: string | null | undefined): Why | null {
 export const upstreamsOnly = (w: World): boolean => w.regions.length === 0 && w.markers.length > 0;
 
 export function summary(w: World, placed: Placed): string {
-  if (w.regions.length === 0) return w.markers.length ? `${w.markers.length} upstream locations, no answers placed.` : 'Nothing is placed.';
+  if (w.regions.length === 0) {
+    if (!w.markers.length) return 'Nothing is placed.';
+    const g = groupUpstreams(w.markers);
+    const on = g.countries.reduce((n, c) => n + c.items.length, 0);
+    if (on === 0) return `No upstream is on a country, ${g.anycast.length} anycast, ${g.unplaced.length} not placed. No answers placed.`;
+    return `${on} upstream${on === 1 ? '' : 's'} placed in ${g.countries.length} ${g.countries.length === 1 ? 'country' : 'countries'}, ${g.anycast.length} anycast, ${g.unplaced.length} not placed. No answers placed.`;
+  }
   const top = w.regions.slice(0, 3).map((r) => `${countryName(r.cc)} ${r.count}`);
   return `${w.regions.length} countries, ${placed.arcs.length} drawn. Busiest: ${top.join(', ')}.`;
 }

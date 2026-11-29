@@ -10,7 +10,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { BASE_URL, PORTS } from './ports';
-import { arcPath, countryName, countryPoint, landPath, place, placeMarkers, project, upstreamsOnly, whyUnavailable, MAP_H, MAP_W, type World } from '../../src/lib/world';
+import { arcPath, countryName, countryPoint, groupUpstreams, landPath, place, placeMarkers, project, upstreamsOnly, whyUnavailable, MAP_H, MAP_W, type World } from '../../src/lib/world';
 import { COUNTRY_DATA, GRID, LAND_MASK } from '../../src/lib/world-data';
 
 test.describe.configure({ mode: 'serial' });
@@ -146,7 +146,9 @@ test('obs_902 world view draws arcs from a mocked answer', async ({ browser }) =
   // An arc and an end for each country, once; the home marker says where they start.
   await expect(o.page.locator('[data-arc]')).toHaveCount(4);
   for (const cc of ['US', 'DE', 'IE', 'NL']) await expect(o.page.locator(`[data-country="${cc}"]`)).toHaveCount(1);
-  await expect(o.page.getByTestId('world-home')).toContainText('Your network');
+  // No home location is set: "Your network" is in the side list, not drawn on the map.
+  await expect(o.page.getByTestId('world-home')).toHaveCount(0);
+  await expect(o.page.getByTestId('world-home-item')).toContainText('Your network');
   // Colour is never alone: the shapes differ by state, and the label says it in words.
   const shapes = new Set<string>();
   for (const cc of ['US', 'DE', 'IE']) shapes.add((await o.page.locator(`[data-country="${cc}"] .shape`).getAttribute('d')) ?? '');
@@ -165,7 +167,7 @@ test('obs_902 world view draws arcs from a mocked answer', async ({ browser }) =
   await o.page.getByTestId('layer-upstreams').uncheck();
   await expect(o.page.locator('[data-marker]')).toHaveCount(0);
   await o.page.getByTestId('layer-upstreams').check();
-  await expect(o.page.locator('[data-marker="quad9"]')).toHaveAttribute('aria-label', /Upstream quad9 in Switzerland: Failing/);
+  await expect(o.page.locator('[data-marker="CH"]')).toHaveAttribute('aria-label', /1 upstream in Switzerland, worst state Failing: quad9/);
   // The same filters narrow it: the node goes to the server, the state narrows what is drawn.
   await o.page.getByTestId('filter-health').selectOption('yellow');
   await expect(o.page.locator('[data-arc]')).toHaveCount(1);
@@ -226,7 +228,7 @@ test('obs_902 world view labels upstream-only markers', async ({ browser }) => {
   o.world.body = world({ regions: [], reason: undefined });
   await goWorld(o);
   await expect(o.page.getByTestId('world-upstream-only')).toBeVisible();
-  await expect(o.page.getByTestId('world-summary')).toContainText('2 upstream locations, no answers placed');
+  await expect(o.page.getByTestId('world-summary')).toContainText('2 upstreams placed in 2 countries, 0 anycast, 0 not placed. No answers placed.');
   // With answers placed the label is gone.
   o.world.body = world();
   await goWorld(o);
@@ -508,6 +510,111 @@ test('obs_902_obs_901 the GeoIP and Network map cards never save over each other
   await o.ctx.close();
 });
 
+// ================================================================== upstream groups
+
+const six = (over: Partial<World> = {}): World =>
+  world({
+    available: false,
+    reason: 'address_not_recorded',
+    regions: [],
+    markers: [
+      { name: 'resolver-a', cc: null, anycast: true, qps: 3, health: 'green' },
+      { name: 'resolver-b', cc: null, anycast: true, qps: 2, health: 'green' },
+      { name: 'imported-a', cc: null, anycast: true, qps: 0.5, health: 'yellow' },
+      { name: 'imported-b', cc: null, anycast: true, qps: 0.1, health: 'idle' },
+      { name: 'zone-a', cc: null, unplaced: 'private_address', qps: 1, health: 'green' },
+      { name: 'zone-b', cc: null, unplaced: 'no_country', qps: 1, health: 'green' },
+      { name: 'dns-us-1', cc: 'US', qps: 2, health: 'green' },
+      { name: 'dns-us-2', cc: 'US', qps: 1, health: 'red' },
+      { name: 'dns-de-1', cc: 'DE', qps: 1, health: 'green' },
+    ],
+    unplacedUpstreams: 2,
+    ...over,
+  });
+
+const boxesOverlap = (a: { x: number; y: number; width: number; height: number }, b: { x: number; y: number; width: number; height: number }) =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+for (const [name, size] of [['1280', { width: 1280, height: 900 }], ['1920', { width: 1920, height: 1080 }], ['narrow', { width: 420, height: 900 }]] as const) {
+  test(`obs_902 world view groups upstreams without overlapping labels at ${name}`, async ({ browser }) => {
+    const o = await open(browser, six());
+    await o.page.setViewportSize(size);
+    await goWorld(o);
+    const counts = o.page.getByTestId('world-summary');
+    await expect(counts).toContainText('3 upstreams placed in 2 countries, 4 anycast, 2 not placed.');
+    // The three groups, each upstream once, with its rate and state in words.
+    const any = o.page.getByTestId('world-group-anycast');
+    await expect(any).toContainText('Anycast (no single location)');
+    await expect(any.locator('[data-anycast-row]')).toHaveCount(4);
+    await expect(any.locator('[data-anycast-row="imported-a"]')).toContainText('degraded');
+    const np = o.page.getByTestId('world-group-unplaced');
+    await expect(np.locator('[data-unplaced-row]')).toHaveCount(2);
+    await expect(np.locator('[data-unplaced-row="zone-a"]')).toContainText('Private address');
+    await expect(np.locator('[data-unplaced-row="zone-b"]')).toContainText('Not in the country database');
+    const on = o.page.getByTestId('world-group-countries');
+    await expect(on.locator('[data-country-row="US"] [data-upstream-row]')).toHaveCount(2);
+    await expect(on.locator('[data-country-row="DE"] [data-upstream-row]')).toHaveCount(1);
+    // Two points on the map, not nine; none of the anycast or unplaced ones is a point.
+    await expect(o.page.locator('[data-marker]')).toHaveCount(2);
+    await expect(o.page.locator('[data-marker="US"]')).toHaveAttribute('data-count', '2');
+    // No label of the map overlaps another (bounding boxes of the point labels).
+    const boxes = await o.page.locator('svg [data-testid="marker-label"], svg .cc, svg .home text').evaluateAll((els) =>
+      els.map((e) => {
+        const r = e.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      }),
+    );
+    expect(boxes.length).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) expect(boxesOverlap(boxes[i], boxes[j]), `labels ${i} and ${j}`).toBe(false);
+    // The label is the page's label size, whatever the width of the drawing.
+    const px = await o.page.locator('svg [data-testid="marker-label"]').first().evaluate((e) => e.getBoundingClientRect().height);
+    expect(px).toBeGreaterThan(8);
+    expect(px).toBeLessThan(22);
+    // Nothing runs past the window sideways.
+    expect(await o.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+    expect(o.problems).toEqual([]);
+    await o.ctx.close();
+  });
+}
+
+test('obs_902 the list is keyboard reachable and keyed to the map points', async ({ browser }) => {
+  const o = await open(browser, six());
+  await goWorld(o);
+  const btn = o.page.locator('[data-country-row="US"] button');
+  await btn.focus();
+  await o.page.keyboard.press('Enter');
+  await expect(btn).toHaveAttribute('aria-pressed', 'true');
+  await expect(o.page.locator('[data-marker="US"]')).toHaveClass(/active/);
+  await o.page.keyboard.press('Enter');
+  await expect(btn).toHaveAttribute('aria-pressed', 'false');
+  await o.ctx.close();
+});
+
+test('obs_902 your network is drawn only when a home location is set', async ({ browser }) => {
+  const o = await open(browser, six());
+  await goWorld(o);
+  await expect(o.page.getByTestId('world-home')).toHaveCount(0);
+  await expect(o.page.getByTestId('world-home-note')).toContainText('No location is set');
+  // An admin gets the way to the setting.
+  await expect(o.page.getByTestId('world-set-location')).toHaveText('Set your location');
+  await o.page.getByTestId('world-set-location').click();
+  await expect(o.page.getByTestId('geoip-card')).toBeVisible();
+  // With a home country the marker is on the map, on land, inside the drawing.
+  o.world.body = six({ homeCountry: 'DE' });
+  await goWorld(o);
+  await expect(o.page.getByTestId('world-home')).toHaveCount(1);
+  await expect(o.page.getByTestId('world-home')).toContainText('Germany (home)');
+  await expect(o.page.getByTestId('world-home-note')).toHaveCount(0);
+  const inside = await o.page.evaluate(() => {
+    const svg = document.querySelector('[data-testid="world-figure"] svg')!.getBoundingClientRect();
+    const h = document.querySelector('[data-testid="world-home"] circle')!.getBoundingClientRect();
+    return h.y > svg.y && h.y + h.height < svg.y + svg.height * 0.9;
+  });
+  expect(inside).toBe(true);
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
+});
+
 // ================================================================== sizes
 
 test('obs_902 the world chunk is at most 30 KiB and dist at most 512 KiB gzipped', () => {
@@ -593,16 +700,27 @@ test('obs_902 arcs start at the home point and end at each country', () => {
   expect(far.my).toBeLessThan(near.my);
 });
 
-test('obs_902 markers fan out when upstreams share a country', () => {
-  const markers = placeMarkers([
+test('obs_902 upstreams are grouped: one point per country, anycast and not placed apart', () => {
+  const groups = groupUpstreams([
     { name: 'a', cc: 'US', qps: 1, health: 'green' },
-    { name: 'b', cc: 'US', qps: 1, health: 'green' },
+    { name: 'b', cc: 'us', qps: 1, health: 'green' },
     { name: 'c', cc: 'US', qps: 1, health: 'yellow' },
-    { name: 'none', cc: null, qps: 1, health: 'green' },
+    { name: 'any1', cc: null, anycast: true, qps: 1, health: 'green' },
+    { name: 'zone', cc: null, unplaced: 'private_address', qps: 1, health: 'green' },
+    { name: 'zz', cc: 'ZZ', qps: 1, health: 'green' },
     { name: 'nowhere', cc: 'XX', qps: 1, health: 'green' },
+    { name: 'byname', cc: null, unplaced: 'host_name', qps: 1, health: 'idle' },
   ]);
-  expect(markers.map((m) => m.name)).toEqual(['a', 'b', 'c']);
-  expect(new Set(markers.map((m) => `${m.x},${m.y}`)).size).toBe(3);
+  expect(groups.countries.map((c) => [c.cc, c.items.map((m) => m.name)])).toEqual([['US', ['a', 'b', 'c']]]);
+  expect(groups.anycast.map((m) => m.name)).toEqual(['any1']);
+  expect(groups.unplaced.map((u) => u.marker.name)).toEqual(['zone', 'zz', 'nowhere', 'byname']);
+  expect(groups.unplaced[0].why).toContain('Private address');
+  expect(groups.unplaced[1].why).toContain('country database');
+  // One point for the three, its count and its worst state; nudged up when the country has an arc too.
+  const pts = placeMarkers(groups);
+  expect(pts).toHaveLength(1);
+  expect(pts[0]).toMatchObject({ cc: 'US', count: 3, health: 'yellow' });
+  expect(placeMarkers(groups, ['US'])[0].y).toBeLessThan(pts[0].y);
 });
 
 test('obs_902 each reason has its own words, and only the setting ones link to a setting', () => {
