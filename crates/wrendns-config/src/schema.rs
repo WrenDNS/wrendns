@@ -3226,6 +3226,14 @@ pub struct QlogConfig {
     pub fsync: bool,
     /// Flush the in-progress block after this many seconds.
     pub flush_interval_secs: u32,
+    /// REQ: OBS-003, OBS-902 (T26.7, ADR-1122 section 2) — keep, with each A or AAAA lookup's row,
+    /// the address the answer pointed at (the first A or AAAA record sent). It is the log's own
+    /// copy: privacy levels 1 and above keep none at any setting, and the live map's address
+    /// prefixes are not affected. Applies from the next row, without a restart. Default on, new
+    /// installs and upgrades alike (owner decision, 2026-11-29): an upgraded node stores addresses
+    /// like a new one, the release notes name the change, and an admin sees a notice on the Query
+    /// log page with a link to this switch.
+    pub record_answers: bool,
 }
 
 impl Default for QlogConfig {
@@ -3237,6 +3245,7 @@ impl Default for QlogConfig {
             privacy_level: 0,
             fsync: false,
             flush_interval_secs: 10,
+            record_answers: true,
         }
     }
 }

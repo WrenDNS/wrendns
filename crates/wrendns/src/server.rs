@@ -995,6 +995,10 @@ pub(crate) fn query_log(
         },
         rotate_after: ship
             .then(|| Duration::from_secs(u64::from(cfg.telemetry.ship.interval_secs))),
+        // REQ: OBS-902 (T26.7, ADR-1122 section 2) — the answer address, and (in ship mode) version 1
+        // segments until the target reads version 2 (CLU-010).
+        record_answers: q.record_answers,
+        ship,
     };
     match wrendns_store::qlog::Builder::spawn(settings) {
         Ok(b) => {
@@ -1690,6 +1694,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
             std::path::Path::new(cfg.node.data_dir.as_str()).join("qlog"),
             cfg.telemetry.ship.to.as_ref().map(ToString::to_string),
             Arc::clone(&sources.ship),
+            sources.qlog.clone(),
             http_stopped.clone(),
         ));
     }
@@ -2203,6 +2208,14 @@ async fn reload(
         .pipeline
         .telemetry
         .set_privacy(new.telemetry.qlog.privacy_level);
+    // REQ: OBS-902 (T26.7, ADR-1122 section 2) - the log's copy of the answer address follows the
+    // setting from the next row.
+    if let Some(q) = &sources.qlog {
+        q.record_answers.store(
+            new.telemetry.qlog.record_answers,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
     config_marker(sources, current, &new);
     sources.config.store(Arc::new(new.clone()));
     follow_allowed(sources, &new);

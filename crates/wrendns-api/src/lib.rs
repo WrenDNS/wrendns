@@ -112,6 +112,21 @@ pub trait Backend: Send + Sync + 'static {
             .map_or(0, |d| d.as_secs())
     }
     fn system_info(&self) -> SystemInfo;
+    /// REQ: OBS-902 (T26.7, ADR-1122 section 2) — whether the one-time notice on the Query log page
+    /// (rows now keep the address each answer pointed at) is still to be shown to this admin: the
+    /// log keeps answers now and the admin has not dismissed it. Never for anyone else.
+    fn answers_notice_pending(&self, admin: &str) -> bool {
+        let _ = admin;
+        false
+    }
+    /// REQ: OBS-902 (T26.7) — records that `admin` dismissed the notice `id` (node-local, per admin).
+    ///
+    /// # Errors
+    /// A 404 for a notice this node does not have.
+    fn dismiss_notice(&self, id: &str, admin: &str) -> Result<(), Problem> {
+        let _ = admin;
+        Err(Problem::not_found(format!("no notice `{id}`")))
+    }
     /// This node's own data only, for `scope=node:local` (CLU-002); `None` when reads aren't
     /// federated (a standalone node).
     fn local(&self) -> Option<Shared> {
@@ -1624,6 +1639,10 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
     use axum::middleware::{from_fn, from_fn_with_state};
     let data = Router::new()
         .route("/api/v1/system/info", get(system_info))
+        .route(
+            "/api/v1/system/notices/{id}/dismiss",
+            axum::routing::post(system_notice_dismiss),
+        )
         .route("/api/v1/system/health", get(system_health))
         .route("/api/v1/system/probes", get(system_probes))
         .route("/api/v1/cluster", get(cluster))
@@ -1924,7 +1943,7 @@ async fn fallback(
         license(name = "AGPL-3.0-or-later", identifier = "AGPL-3.0-or-later")
     ),
     paths(
-        system_info, system_health, system_probes, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries,
+        system_info, system_notice_dismiss, system_health, system_probes, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries,
         queries_stream,
         explain, lists, groups, services, clients, upstreams,
         auth::routes::status, auth::routes::setup, auth::routes::login, auth::routes::logout,
@@ -2118,8 +2137,41 @@ async fn system_info(State(b): State<Shared>, ext: axum::http::Extensions) -> Js
         }
         // REQ: API-902 (T27.14f) - the API's own address, certificate and proxy list, likewise.
         info.api = None;
+    } else if let Some(p) = ext.get::<auth::Principal>() {
+        // REQ: OBS-902 (T26.7, ADR-1122 section 2) - the one-time notice is an admin's own.
+        info.answers_notice = b.answers_notice_pending(&p.username);
     }
     Json(info)
+}
+
+/// Dismiss a one-time notice.
+///
+/// An admin's own session dismisses the notice `query_log_answers` (the Query log page's notice that
+/// rows now keep the address each answer pointed at, with a link to `[telemetry.qlog]
+/// record_answers`). The dismissal is stored on the node, for that admin; `answersNotice` in
+/// `/system/info` is then absent. It is not a setting and not an MCP tool.
+#[utoipa::path(post, path = "/api/v1/system/notices/{id}/dismiss", tag = "system",
+    params(("id" = String, Path, description = "`query_log_answers`.")),
+    responses((status = 204, description = "Dismissed."),
+        (status = 403, body = Problem, description = "Not an admin's own session."),
+        (status = 404, body = Problem, description = "No such notice.")))]
+async fn system_notice_dismiss(
+    State(b): State<Shared>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    ext: axum::http::Extensions,
+) -> Result<axum::http::StatusCode, Problem> {
+    let Some(p) = ext
+        .get::<auth::Principal>()
+        .filter(|_| is_admin_session(&ext))
+    else {
+        return Err(Problem::new(
+            problem::Code::Forbidden,
+            "only an admin's own session dismisses this notice",
+        ));
+    };
+    let name = p.username.clone();
+    blocking(move || b.dismiss_notice(&id, &name)).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 /// How WrenDNS is doing: healthy, degraded, or severe, and why.
@@ -2627,6 +2679,8 @@ async fn queries(
     if p.name_match.is_some_and(|m| m != NameMatch::Substring) && p.name.is_none() {
         return Err(Problem::invalid("`match` needs `name`"));
     }
+    // REQ: OBS-003 (T26.7) - a bad `answer` is a 422 naming it, before any node is asked.
+    parse_answer_filter(p.answer.as_deref())?;
     check_negations(&[
         ("nameNot", p.name_not, "name", p.name.is_some()),
         ("clientNot", p.client_not, "client", p.client.is_some()),
@@ -2666,6 +2720,50 @@ async fn queries(
     }
     page.missing_nodes = b.missing_nodes();
     Ok(Json(page))
+}
+
+/// REQ: OBS-003 (T26.7, ADR-1122 section 1) — most values one `answer` filter may list, as `client` has.
+pub const MAX_ANSWER_TOKENS: usize = 100;
+
+/// REQ: OBS-003 (T26.7, ADR-1122 section 1) — the addresses a `GET /queries` `answer` filter lists
+/// (comma-separated, spaces around a value and empty values dropped, as for `client`), each in the form
+/// of the field: an IPv4 or IPv6 address with no zone and no brackets. At most [`MAX_ANSWER_TOKENS`]
+/// values; a value that is not an address, or too many values, is a 422 naming `answer`. An address
+/// given as IPv4-mapped IPv6 is the IPv4 one.
+///
+/// # Errors
+/// A problem naming `answer`.
+pub fn parse_answer_filter(answer: Option<&str>) -> Result<Vec<std::net::IpAddr>, Problem> {
+    let tokens: Vec<&str> = answer
+        .map(|a| {
+            a.split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if tokens.len() > MAX_ANSWER_TOKENS {
+        return Err(
+            Problem::invalid(format!("`answer`: at most {MAX_ANSWER_TOKENS} addresses"))
+                .hint("List fewer addresses, or search by name."),
+        );
+    }
+    let mut out: Vec<std::net::IpAddr> = Vec::new();
+    for t in tokens {
+        let ip = t.parse::<std::net::IpAddr>().map_err(|_| {
+            Problem::invalid(format!("`answer`: `{t}` is not an IP address")).hint(
+                "Give addresses as in the `answer` field: 192.0.2.7 or 2001:db8::1, comma-separated.",
+            )
+        })?;
+        let ip = match ip {
+            std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4),
+            v4 @ std::net::IpAddr::V4(_) => v4,
+        };
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    Ok(out)
 }
 
 /// Explain a decision.

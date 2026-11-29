@@ -204,6 +204,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
             "privacy_level",
             "fsync",
             "flush_interval_secs",
+            "record_answers",
         ],
         ManagedKind::TelemetryMetrics => &["per_client", "per_client_cap"],
         // REQ: OBS-007, API-905 (T40.13) - the whole `[telemetry.dnstap]` section.
@@ -559,7 +560,18 @@ pub(crate) fn prepare(
             );
         }
     }
-    let stored = normalize(kind, &Value::Object(obj))?;
+    let mut stored = normalize(kind, &Value::Object(obj))?;
+    // REQ: OBS-902, CLU-010 (T26.7, ADR-1122 section 2) - `record_answers` is stored only when it is
+    // off (it is on by default): a member from before the field refuses a stored entry that names
+    // it (`deny_unknown_fields`), so every other save of these settings stays readable by it, and
+    // the first `false` waits for every member (`settings_feature_gate`).
+    if kind == ManagedKind::TelemetryQlog
+        && stored.get("record_answers") == Some(&Value::Bool(true))
+        && file.get("record_answers") != Some(&Value::Bool(false))
+        && let Value::Object(o) = &mut stored
+    {
+        o.remove("record_answers");
+    }
     for k in keys(kind) {
         if file_set(kind, own, k) && stored.get(*k) != file.get(*k) {
             return Err(Problem::new(

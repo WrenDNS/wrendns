@@ -943,6 +943,8 @@ mod tests {
             retention_days: 30,
             retention_bytes: u64::MAX,
             rotate_after: None,
+            record_answers: true,
+            ship: false,
         })
         .unwrap();
         for i in 0..600 {

@@ -591,6 +591,7 @@ impl EventSinks {
             upstream_ms: crate::api_backend::ms(u64::from(ev.t_upstream_us)),
             response_bytes: ev.resp_size,
             answers: ev.answers,
+            answer: None,
             node: Some(self.node.clone()),
         }
     }

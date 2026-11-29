@@ -1484,6 +1484,12 @@ impl Backend for Federated {
     fn system_info(&self) -> SystemInfo {
         self.local.system_info()
     }
+    fn answers_notice_pending(&self, admin: &str) -> bool {
+        self.local.answers_notice_pending(admin)
+    }
+    fn dismiss_notice(&self, id: &str, admin: &str) -> Result<(), Problem> {
+        self.local.dismiss_notice(id, admin)
+    }
     // REQ: AGT-011, CLU-002 (T7.3) — the same reads over some of the nodes.
     fn scoped(&self, scope: &str) -> Result<Shared, Problem> {
         let only = self.narrow(scope)?;
@@ -4194,6 +4200,7 @@ mod name_tests {
             upstream_ms: 0.5,
             response_bytes: 40,
             answers: 1,
+            answer: None,
             node: None,
         }
     }

@@ -384,6 +384,8 @@ impl Backend for Fake {
                 tls_cert_name: Some("dns.pem".into()),
             }],
             query_log: true,
+            record_answers: false,
+            answers_notice: false,
             filter_snapshot: Some(3),
             filter_names: 42,
             client_ips_masked: None,
@@ -526,6 +528,7 @@ impl Backend for Fake {
             upstream_ms: 29.0,
             response_bytes: 60,
             answers: 1,
+            answer: None,
             node: None,
         };
         let items = if q.trace.is_some() {
@@ -566,6 +569,7 @@ impl Backend for Fake {
             upstream_ms: 0.0,
             response_bytes: 60,
             answers: 1,
+            answer: None,
             node: None,
         })))
         .unwrap();

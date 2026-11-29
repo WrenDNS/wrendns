@@ -15,7 +15,7 @@ use regex_automata::meta::Regex;
 use regex_automata::util::syntax;
 use wrendns_telemetry::{Proto, Rule, RuleKind, Status};
 
-use super::format::{self, BlockHeader, COLUMNS, Col};
+use super::format::{self, BlockHeader, Col};
 use super::reader::{Columns, Dictionary, Segment};
 use super::{SegmentId, list_segments};
 
@@ -57,6 +57,10 @@ pub struct Filter {
     pub client_ip: Option<[u8; 16]>,
     /// REQ: FLT-017 — any of these client addresses (a Kubernetes workload's pods); empty: any.
     pub client_any: Vec<[u8; 16]>,
+    /// REQ: OBS-003 (ADR-1122 section 1) — any of these answer addresses (v4-mapped; the first A
+    /// or AAAA of the answer sent); empty: any. Segments before version 2 hold none, so they
+    /// never match.
+    pub answer_any: Vec<[u8; 16]>,
     pub client_ref: Option<u32>,
     pub group: Option<u16>,
     pub status: Vec<Status>,
@@ -90,6 +94,10 @@ pub struct Row {
     pub t_upstream_us: u32,
     pub resp_size: u16,
     pub answers: u16,
+    /// REQ: OBS-902 (ADR-1122 section 2) — the first A or AAAA address of the answer sent
+    /// (v4-mapped, rendered as `client` is): none for another question type, a blocked or
+    /// truncated answer, privacy, `record_answers` off, or a row from before version 2.
+    pub answer: Option<[u8; 16]>,
 }
 
 /// Where a page ended: continue strictly after (older than) this row.
@@ -275,6 +283,8 @@ struct Plan<'a> {
     keys: Vec<u64>,
     /// Bloom keys of which a candidate block must (maybe) contain one (FLT-017).
     any_keys: Vec<u64>,
+    /// Bloom keys of the answer addresses, of which a candidate block must (maybe) hold one.
+    answer_keys: Vec<u64>,
     /// Predicate columns besides time, name, and client.
     cols: Vec<Col>,
 }
@@ -321,6 +331,7 @@ pub fn search_with(
         name,
         keys,
         any_keys,
+        answer_keys: f.answer_any.iter().map(format::answer_key).collect(),
         cols: predicate_columns(f),
     };
     let mut segments: Vec<(SegmentId, std::path::PathBuf)> = list_segments(dir)?
@@ -455,6 +466,7 @@ pub fn estimate(dir: &Path, f: &Filter) -> io::Result<Estimate> {
         .filter(|_| !f.not.name)
         .and_then(NamePred::bloom_key);
     let (keys, any_keys) = bloom_keys(f, name.as_ref());
+    let answer_keys: Vec<u64> = f.answer_any.iter().map(format::answer_key).collect();
     let to_us = if f.to_us == 0 { u64::MAX } else { f.to_us };
     let mut e = Estimate::default();
     for (id, path) in list_segments(dir)? {
@@ -466,6 +478,9 @@ pub fn estimate(dir: &Path, f: &Filter) -> io::Result<Estimate> {
         let Ok(seg) = Segment::open(&path) else {
             continue;
         };
+        if !f.answer_any.is_empty() && !seg.has_answers() {
+            continue;
+        }
         if let (Some(k), Some(names)) = (name_key, &seg.names)
             && !names.may_contain(k)
         {
@@ -476,6 +491,7 @@ pub fn estimate(dir: &Path, f: &Filter) -> io::Result<Estimate> {
             if block_may_match(h, f, to_us)
                 && keys.iter().all(|&k| h.bloom_may_contain(k))
                 && (any_keys.is_empty() || any_keys.iter().any(|&k| h.bloom_may_contain(k)))
+                && (answer_keys.is_empty() || answer_keys.iter().any(|&k| h.bloom_may_contain(k)))
             {
                 e.blocks += 1;
                 e.rows += u64::from(h.rows);
@@ -522,9 +538,10 @@ struct Scratch {
     pos: Vec<(usize, usize)>,
 }
 
-/// The dictionary IDs that satisfy the name and client predicates; a negated predicate's set is
-/// the IDs that do not (REQ: OBS-003, ADR-171).
-fn id_sets(d: &Dictionary, plan: &Plan<'_>, dotted: &mut Vec<u8>) -> (IdSet, IdSet) {
+/// The dictionary IDs that satisfy the name, client and answer predicates; a negated predicate's
+/// set is the IDs that do not (REQ: OBS-003, ADR-171). The answer set is indexed by the ID (the
+/// column holds the ID plus one).
+fn id_sets(d: &Dictionary, plan: &Plan<'_>, dotted: &mut Vec<u8>) -> (IdSet, IdSet, IdSet) {
     let f = plan.f;
     let names = plan.name.as_ref().map(|p| {
         d.names()
@@ -546,7 +563,9 @@ fn id_sets(d: &Dictionary, plan: &Plan<'_>, dotted: &mut Vec<u8>) -> (IdSet, IdS
         ),
         None => None,
     };
-    (names, clients)
+    let answers = (!f.answer_any.is_empty())
+        .then(|| d.answers.iter().map(|a| f.answer_any.contains(a)).collect());
+    (names, clients, answers)
 }
 
 /// Searches one segment; returns true when the page is full.
@@ -560,6 +579,10 @@ fn search_segment(
     s: &mut Scratch,
 ) -> io::Result<bool> {
     let f = plan.f;
+    // Segments before version 2 hold no answer addresses.
+    if !f.answer_any.is_empty() && !seg.has_answers() {
+        return Ok(false);
+    }
     // A finished segment's name filter rules out an exact name without reading blocks.
     if let (Some(key), Some(filter)) = (
         plan.name
@@ -583,6 +606,8 @@ fn search_segment(
                 && plan.keys.iter().all(|&k| h.bloom_may_contain(k))
                 && (plan.any_keys.is_empty()
                     || plan.any_keys.iter().any(|&k| h.bloom_may_contain(k)))
+                && (plan.answer_keys.is_empty()
+                    || plan.answer_keys.iter().any(|&k| h.bloom_may_contain(k)))
         })
         .collect();
     if candidates.is_empty() {
@@ -590,12 +615,19 @@ fn search_segment(
     }
     // The dictionary is read only when a predicate needs it, or for the first match's name.
     let mut dict: Option<Dictionary> = None;
-    let (mut names, mut clients): (IdSet, IdSet) = (None, None);
-    if plan.name.is_some() || f.client_ip.is_some() || !f.client_any.is_empty() {
-        let d = seg.dictionary()?;
+    let (mut names, mut clients, mut answers): (IdSet, IdSet, IdSet) = (None, None, None);
+    if plan.name.is_some()
+        || f.client_ip.is_some()
+        || !f.client_any.is_empty()
+        || !f.answer_any.is_empty()
+    {
+        let mut d = seg.dictionary()?;
+        if !f.answer_any.is_empty() {
+            seg.add_answers(&mut d)?;
+        }
         page.stats.dictionaries += 1;
-        (names, clients) = id_sets(&d, plan, &mut s.dotted);
-        if !any(&names) || !any(&clients) {
+        (names, clients, answers) = id_sets(&d, plan, &mut s.dotted);
+        if !any(&names) || !any(&clients) || !any(&answers) {
             return Ok(false);
         }
         dict = Some(d);
@@ -612,7 +644,7 @@ fn search_segment(
         let mut cols = Columns::new(rows);
         page.stats.blocks_read += 1;
         page.stats.rows_scanned += end_row;
-        let ids = (&names, &clients);
+        let ids = (&names, &clients, &answers);
         if !select(
             seg,
             i,
@@ -625,7 +657,7 @@ fn search_segment(
         )? {
             continue;
         }
-        seg.load(i, &mut cols, &COLUMNS)?; // a match: now the rest of the row
+        seg.load(i, &mut cols, seg.columns())?; // a match: now the rest of the row
         // The rows this page will take from the block (newest first).
         let room = limit - page.rows.len();
         let picked: Vec<usize> = (0..end_row)
@@ -635,9 +667,24 @@ fn search_segment(
             .collect();
         // Names and clients for those rows: from the full dictionary if a predicate already
         // read it, else only the dictionary blocks that hold them.
-        let lookup = if dict.is_none() {
-            let ids = |col| picked.iter().map(|&r| cols.get(col, r)).collect::<Vec<_>>();
-            Some(seg.lookup(&ids(Col::NameId), &ids(Col::ClientId))?)
+        let ids = |col| picked.iter().map(|&r| cols.get(col, r)).collect::<Vec<_>>();
+        // The answer addresses come from the dictionary when the filter already read it, else
+        // from the dictionary blocks that hold them (answer IDs are stored plus one).
+        let answer_ids: Vec<u64> = if dict.as_ref().is_some_and(|d| !d.answers.is_empty()) {
+            Vec::new()
+        } else {
+            ids(Col::AnswerId)
+                .into_iter()
+                .filter_map(|a| a.checked_sub(1))
+                .collect()
+        };
+        let lookup = if dict.is_none() || !answer_ids.is_empty() {
+            let (n, c) = if dict.is_none() {
+                (ids(Col::NameId), ids(Col::ClientId))
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            Some(seg.lookup(&n, &c, &answer_ids)?)
         } else {
             None
         };
@@ -675,6 +722,15 @@ impl Names<'_> {
             (None, None) => (None, None),
         }
     }
+
+    /// The address of answer column value `aid` (the ID plus one; 0 is none).
+    fn answer(&self, aid: u64) -> Option<[u8; 16]> {
+        let id = aid.checked_sub(1)?;
+        if let Some(d) = self.dict.filter(|d| !d.answers.is_empty()) {
+            return d.answers.get(usize::try_from(id).ok()?).copied();
+        }
+        self.lookup?.answers.get(&id).copied()
+    }
 }
 
 /// Appends the picked rows (newest first) until the page is full; then sets the cursor at
@@ -699,7 +755,9 @@ fn push_rows(
         }
         let (name, client) = names.get(cols.get(Col::NameId, r), cols.get(Col::ClientId, r));
         let ts = min_ts + cols.get(Col::Ts, r);
-        page.rows.push(row(cols, r, ts, id.node, name, client));
+        let answer = names.answer(cols.get(Col::AnswerId, r));
+        page.rows
+            .push(row(cols, r, ts, id.node, name, client, answer));
         s.pos.push((block, r));
     }
     false
@@ -712,7 +770,7 @@ fn select(
     seg: &mut Segment,
     i: usize,
     plan: &Plan<'_>,
-    (names, clients): (&IdSet, &IdSet),
+    (names, clients, answers): (&IdSet, &IdSet, &IdSet),
     (min_ts, max_ts): (u64, u64),
     end_row: usize,
     cols: &mut Columns,
@@ -743,6 +801,13 @@ fn select(
         return Ok(false);
     }
     if clients.is_some() && !keep(seg, cols, Col::ClientId, &|v| contains(clients, v))? {
+        return Ok(false);
+    }
+    if answers.is_some()
+        && !keep(seg, cols, Col::AnswerId, &|v| {
+            v > 0 && contains(answers, v - 1)
+        })?
+    {
         return Ok(false);
     }
     let one = |v: Option<u64>| v.unwrap_or(0);
@@ -865,6 +930,7 @@ fn row(
     node: u16,
     name: Option<&[u8]>,
     client: Option<[u8; 16]>,
+    answer: Option<[u8; 16]>,
 ) -> Row {
     let name = name.map_or_else(String::new, wrendns_telemetry::event::dotted);
     let client_ip = client.unwrap_or([0; 16]);
@@ -906,5 +972,6 @@ fn row(
         t_upstream_us: c.get(Col::UpstreamUs, r) as u32,
         resp_size: c.get(Col::RespSize, r) as u16,
         answers: c.get(Col::Answers, r) as u16,
+        answer,
     }
 }

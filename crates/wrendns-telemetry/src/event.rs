@@ -195,6 +195,22 @@ impl Answer {
         self.len == 0
     }
 
+    /// The address in the query log's and the API's one form: 16 bytes, an IPv4 address
+    /// v4-mapped (as the client address is kept; `agg::client_text` renders both).
+    pub fn mapped(&self) -> Option<[u8; 16]> {
+        match self.len {
+            4 => {
+                let mut m = [0u8; 16];
+                m[10] = 0xFF;
+                m[11] = 0xFF;
+                m[12..].copy_from_slice(&self.addr[..4]);
+                Some(m)
+            }
+            16 => Some(self.addr),
+            _ => None,
+        }
+    }
+
     /// The address as an `IpAddr`.
     pub fn ip(&self) -> Option<std::net::IpAddr> {
         match self.len {

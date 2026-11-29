@@ -3,9 +3,21 @@
 //! ```text
 //! segment  = header(32) block* [footer]
 //! header   = "VQLG" version:u16 node:u16 hour:u64 part:u32 reserved[12]
-//! block    = block_header(BLOCK_HEADER) body(body_len)
+//! block    = block_header(block_header_len(version)) body(body_len)
 //! body     = frame*   ; one zstd frame per section, back to back:
-//!                     ; name dictionary delta, client dictionary delta, then COLUMNS
+//!                     ; name dictionary delta, client dictionary delta, the columns of
+//!                     ; version 1, then (version 2) the AnswerId column and the answer
+//!                     ; dictionary delta
+//! ```
+//!
+//! Version 2 (ADR-1122 section 2) adds the destination address of an A or AAAA lookup: an
+//! answer dictionary (16-byte v4-mapped addresses, as the client dictionary), an `AnswerId`
+//! column (`id + 1`, 0 for none) and the address's key in the block bloom. Its block header has
+//! `new_answers` after `new_clients` and two more sections at the end of the table; a reader
+//! takes both versions, and a version 1 segment has no answers. The old sections keep their
+//! places, so a version 1 reader's section arithmetic is a prefix of version 2's.
+//!
+//! ```text
 //! footer   = (offset:u64 block_header)* name_filter
 //!            index_offset:u64 count:u32 filter_len:u32 "VQFT"
 //! ```
@@ -19,7 +31,11 @@
 
 /// Segment magic and version.
 pub const SEGMENT_MAGIC: &[u8; 4] = b"VQLG";
-pub const VERSION: u16 = 1;
+/// The version this build writes (ADR-1122 section 2); [`VERSION_1`] is still read, and is written
+/// by a node in ship mode until its target reads version 2.
+pub const VERSION: u16 = 2;
+/// The first version: no answer dictionary and no `AnswerId` column.
+pub const VERSION_1: u16 = 1;
 pub const HEADER_LEN: usize = 32;
 const BLOCK_MAGIC: &[u8; 4] = b"VQBK";
 const FOOTER_MAGIC: &[u8; 4] = b"VQFT";
@@ -61,9 +77,12 @@ pub enum Col {
     UpstreamUs,
     RespSize,
     Answers,
+    /// Version 2: `answer id + 1` (varint), 0 = no address recorded.
+    AnswerId,
 }
 
-pub const COLUMNS: [Col; 19] = [
+/// The columns of version 1.
+pub const COLUMNS_V1: [Col; 19] = [
     Col::Ts,
     Col::NameId,
     Col::ClientId,
@@ -85,6 +104,39 @@ pub const COLUMNS: [Col; 19] = [
     Col::Answers,
 ];
 
+/// The columns of version 2: those of version 1, then `AnswerId`.
+pub const COLUMNS: [Col; 20] = [
+    Col::Ts,
+    Col::NameId,
+    Col::ClientId,
+    Col::ClientRef,
+    Col::Group,
+    Col::Qtype,
+    Col::Qclass,
+    Col::Rcode,
+    Col::Status,
+    Col::Proto,
+    Col::Flags,
+    Col::RuleList,
+    Col::RuleKind,
+    Col::Upstream,
+    Col::Attempts,
+    Col::TotalUs,
+    Col::UpstreamUs,
+    Col::RespSize,
+    Col::Answers,
+    Col::AnswerId,
+];
+
+/// The columns a segment of `version` holds.
+pub fn columns(version: u16) -> &'static [Col] {
+    if version >= VERSION {
+        &COLUMNS
+    } else {
+        &COLUMNS_V1
+    }
+}
+
 impl Col {
     /// One byte per row (no varint).
     pub const fn is_byte(self) -> bool {
@@ -102,22 +154,56 @@ impl Col {
 
 /// Sections before the columns (name and client dictionary deltas).
 pub const DICT_SECTIONS: usize = 2;
-pub const SECTIONS: usize = DICT_SECTIONS + COLUMNS.len();
+/// Sections of a version 1 block.
+pub const SECTIONS_V1: usize = DICT_SECTIONS + COLUMNS_V1.len();
+/// Sections of a version 2 block: version 1's, the `AnswerId` column (already counted in
+/// `COLUMNS`) and the answer dictionary last.
+pub const SECTIONS: usize = DICT_SECTIONS + COLUMNS.len() + 1;
+/// Where the answer dictionary delta is in a version 2 body.
+pub const ANSWER_DICT_SECTION: usize = SECTIONS - 1;
 
-/// Fixed block header size.
+/// Fixed block header size of version 1.
 pub const BLOCK_HEADER: usize =
-    4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + SECTIONS * (4 + 8) + BLOOM_BYTES;
-/// Offset of the section table inside a block header.
-pub const SECTION_TABLE_AT: usize = 4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4;
+    4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + SECTIONS_V1 * (4 + 8) + BLOOM_BYTES;
+/// Fixed block header size of version 2 (`new_answers`, two more sections).
+pub const BLOCK_HEADER_V2: usize =
+    4 + 4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + SECTIONS * (4 + 8) + BLOOM_BYTES;
+
+/// The block header's size in a segment of `version`.
+pub const fn block_header_len(version: u16) -> usize {
+    if version >= VERSION {
+        BLOCK_HEADER_V2
+    } else {
+        BLOCK_HEADER
+    }
+}
+
+/// Sections in a block of `version`.
+pub const fn sections_in(version: u16) -> usize {
+    if version >= VERSION {
+        SECTIONS
+    } else {
+        SECTIONS_V1
+    }
+}
+
+/// Offset of the section table inside a block header of `version`.
+pub const fn section_table_at(version: u16) -> usize {
+    4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + if version >= VERSION { 4 } else { 0 }
+}
 
 /// What a block header says about its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockHeader {
+    /// The segment version it belongs to (decides its layout; not stored in the header).
+    pub version: u16,
     pub body_len: u32,
     pub rows: u32,
-    /// Dictionary entries this block adds (names, clients).
+    /// Dictionary entries this block adds (names, clients, answers).
     pub new_names: u32,
     pub new_clients: u32,
+    /// Version 2 only; 0 in version 1.
+    pub new_answers: u32,
     pub min_ts: u64,
     pub max_ts: u64,
     /// Bit `s` set if some row has status `s`.
@@ -125,18 +211,21 @@ pub struct BlockHeader {
     /// Bit `r` for RCODE `r` (0–15), bit 16 for "other", bit 17 for no response.
     pub rcode_mask: u32,
     pub max_total_us: u32,
-    /// Per section: compressed length and xxh3 checksum of the frame.
+    /// Per section: compressed length and xxh3 checksum of the frame. A version 1 block has
+    /// [`SECTIONS_V1`] of them (the rest stay empty).
     pub sections: [(u32, [u8; 8]); SECTIONS],
     pub bloom: Box<[u8; BLOOM_BYTES]>,
 }
 
 impl BlockHeader {
-    pub fn empty() -> Self {
+    pub fn empty(version: u16) -> Self {
         Self {
+            version,
             body_len: 0,
             rows: 0,
             new_names: 0,
             new_clients: 0,
+            new_answers: 0,
             min_ts: u64::MAX,
             max_ts: 0,
             status_mask: 0,
@@ -153,36 +242,41 @@ impl BlockHeader {
         out.extend_from_slice(&self.rows.to_le_bytes());
         out.extend_from_slice(&self.new_names.to_le_bytes());
         out.extend_from_slice(&self.new_clients.to_le_bytes());
+        if self.version >= VERSION {
+            out.extend_from_slice(&self.new_answers.to_le_bytes());
+        }
         out.extend_from_slice(&self.min_ts.to_le_bytes());
         out.extend_from_slice(&self.max_ts.to_le_bytes());
         out.extend_from_slice(&self.status_mask.to_le_bytes());
         out.extend_from_slice(&self.rcode_mask.to_le_bytes());
         out.extend_from_slice(&self.max_total_us.to_le_bytes());
-        for (len, sum) in &self.sections {
+        for (len, sum) in &self.sections[..sections_in(self.version)] {
             out.extend_from_slice(&len.to_le_bytes());
             out.extend_from_slice(sum);
         }
         out.extend_from_slice(&self.bloom[..]);
     }
 
-    pub fn read(b: &[u8]) -> Option<Self> {
+    /// Parses a block header of a segment of `version`.
+    pub fn read(b: &[u8], version: u16) -> Option<Self> {
         let mut r = Reader::new(b);
         if r.take(4)? != BLOCK_MAGIC {
             return None;
         }
-        let mut h = Self {
-            body_len: r.u32()?,
-            rows: r.u32()?,
-            new_names: r.u32()?,
-            new_clients: r.u32()?,
-            min_ts: r.u64()?,
-            max_ts: r.u64()?,
-            status_mask: r.u32()?,
-            rcode_mask: r.u32()?,
-            max_total_us: r.u32()?,
-            ..Self::empty()
-        };
-        for s in &mut h.sections {
+        let mut h = Self::empty(version);
+        h.body_len = r.u32()?;
+        h.rows = r.u32()?;
+        h.new_names = r.u32()?;
+        h.new_clients = r.u32()?;
+        if version >= VERSION {
+            h.new_answers = r.u32()?;
+        }
+        h.min_ts = r.u64()?;
+        h.max_ts = r.u64()?;
+        h.status_mask = r.u32()?;
+        h.rcode_mask = r.u32()?;
+        h.max_total_us = r.u32()?;
+        for s in &mut h.sections[..sections_in(version)] {
             *s = (r.u32()?, r.take(8)?.try_into().ok()?);
         }
         h.bloom = Box::new(r.take(BLOOM_BYTES)?.try_into().ok()?);
@@ -191,7 +285,8 @@ impl BlockHeader {
             && total == u64::from(h.body_len)
             && usize::try_from(h.rows).is_ok_and(|n| n <= MAX_ROWS)
             && h.new_names <= h.rows
-            && h.new_clients <= h.rows;
+            && h.new_clients <= h.rows
+            && h.new_answers <= h.rows;
         sane.then_some(h)
     }
 
@@ -201,8 +296,8 @@ impl BlockHeader {
         start..start + self.sections[k].0 as usize
     }
 
-    /// Sets the bloom bits for a key: [`name_key`] or [`client_key`]. Keys are content
-    /// hashes, not dictionary IDs, so a search can rule a block out before reading any
+    /// Sets the bloom bits for a key: [`name_key`], [`client_key`] or [`answer_key`]. Keys are
+    /// content hashes, not dictionary IDs, so a search can rule a block out before reading any
     /// dictionary.
     pub fn bloom_insert(&mut self, key: u64) {
         for bit in bloom_bits(key) {
@@ -227,6 +322,11 @@ pub fn client_key(ip: &[u8; 16]) -> u64 {
     xxhash_rust::xxh3::xxh3_64_with_seed(ip, 0x6970_6970)
 }
 
+/// Bloom key of an answer address (v4-mapped, as the client's).
+pub fn answer_key(ip: &[u8; 16]) -> u64 {
+    xxhash_rust::xxh3::xxh3_64_with_seed(ip, 0x616E_7377)
+}
+
 /// Three bit positions from a key (re-mixed, so name and client keys spread alike).
 fn bloom_bits(key: u64) -> [usize; 3] {
     let mut z = key;
@@ -245,6 +345,8 @@ fn bloom_bits(key: u64) -> [usize; 3] {
 /// Segment header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SegmentHeader {
+    /// [`VERSION`] or [`VERSION_1`].
+    pub version: u16,
     pub node: u16,
     /// Hours since the Unix epoch.
     pub hour: u64,
@@ -254,7 +356,7 @@ pub struct SegmentHeader {
 impl SegmentHeader {
     pub fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(SEGMENT_MAGIC);
-        out.extend_from_slice(&VERSION.to_le_bytes());
+        out.extend_from_slice(&self.version.to_le_bytes());
         out.extend_from_slice(&self.node.to_le_bytes());
         out.extend_from_slice(&self.hour.to_le_bytes());
         out.extend_from_slice(&self.part.to_le_bytes());
@@ -263,10 +365,15 @@ impl SegmentHeader {
 
     pub fn read(b: &[u8]) -> Option<Self> {
         let mut r = Reader::new(b);
-        if r.take(4)? != SEGMENT_MAGIC || r.u16()? != VERSION {
+        if r.take(4)? != SEGMENT_MAGIC {
+            return None;
+        }
+        let version = r.u16()?;
+        if version != VERSION && version != VERSION_1 {
             return None;
         }
         Some(Self {
+            version,
             node: r.u16()?,
             hour: r.u64()?,
             part: r.u32()?,
@@ -372,8 +479,10 @@ impl NameFilter {
     }
 }
 
-/// Size of one footer index entry.
-pub const INDEX_ENTRY: usize = 8 + BLOCK_HEADER;
+/// Size of one footer index entry in a segment of `version`.
+pub const fn index_entry_len(version: u16) -> usize {
+    8 + block_header_len(version)
+}
 
 /// Checksum of a section frame: xxh3-64. It only detects corruption (nothing here is
 /// content-addressed), and BLAKE3 over every section was a measurable share of a 30-day
@@ -386,17 +495,24 @@ pub fn checksum(frame: &[u8]) -> [u8; 8] {
 /// footer, if any, keeps the old sums and is then ignored by readers as inconsistent). For
 /// the fuzzer: lets mutations reach decoding instead of stopping at a checksum.
 pub fn repair_checksums(seg: &mut [u8]) {
+    let Some(version) = SegmentHeader::read(seg).map(|h| h.version) else {
+        return;
+    };
+    let hl = block_header_len(version);
     let mut off = HEADER_LEN;
-    while let Some(h) = seg.get(off..off + BLOCK_HEADER).and_then(BlockHeader::read) {
-        let start = off + BLOCK_HEADER;
+    while let Some(h) = seg
+        .get(off..off + hl)
+        .and_then(|b| BlockHeader::read(b, version))
+    {
+        let start = off + hl;
         let end = start + h.body_len as usize;
         if end > seg.len() {
             return;
         }
-        for k in 0..SECTIONS {
+        for k in 0..sections_in(version) {
             let r = h.section_range(k);
             let sum = checksum(&seg[start + r.start..start + r.end]);
-            let at = off + SECTION_TABLE_AT + k * 12 + 4;
+            let at = off + section_table_at(version) + k * 12 + 4;
             seg[at..at + 8].copy_from_slice(&sum);
         }
         off = end;

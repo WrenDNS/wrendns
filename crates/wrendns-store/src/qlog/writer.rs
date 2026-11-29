@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 use wrendns_telemetry::QueryEvent;
 
 use super::format::{
-    self, BLOCK_HEADER, BlockHeader, COLUMNS, Col, HEADER_LEN, MAX_ROWS, SegmentHeader,
+    self, BlockHeader, COLUMNS, COLUMNS_V1, Col, HEADER_LEN, MAX_ROWS, SegmentHeader, VERSION,
+    VERSION_1, block_header_len,
 };
 use super::{retention, segment_path};
 
@@ -50,6 +51,13 @@ pub struct Settings {
     pub retention_bytes: u64,
     /// Start a new part at least this often (ship mode closes parts so they can be shipped).
     pub rotate_after: Option<Duration>,
+    /// REQ: OBS-003, OBS-902 (ADR-1122 section 2) — `[telemetry.qlog] record_answers`: keep each
+    /// row's answer address (privacy level 0 only). Can be changed while running
+    /// ([`Stats::record_answers`]).
+    pub record_answers: bool,
+    /// REQ: CLU-010 (ADR-1122 section 2) — ship mode: write segment version 1 until the target
+    /// reports that it reads version 2 ([`Stats::target_reads_v2`]).
+    pub ship: bool,
 }
 
 /// Write-path counters (for `/metrics`).
@@ -69,6 +77,13 @@ pub struct Stats {
     pub segments: AtomicU64,
     /// The last write error, for logs and status.
     pub last_error: Mutex<Option<String>>,
+    /// REQ: OBS-902 (ADR-1122 section 2) — whether rows keep their answer address now
+    /// (`[telemetry.qlog] record_answers`; the privacy level is applied as well).
+    pub record_answers: AtomicBool,
+    /// REQ: CLU-010 (ADR-1122 section 2) — whether the segments may be written in version 2: always
+    /// outside ship mode; in ship mode once the target announces `qlog_answers`. A part is
+    /// version 1 until then, and the next part after the change starts in the new version.
+    pub target_reads_v2: AtomicBool,
 }
 
 /// One row as the builder holds it.
@@ -77,9 +92,13 @@ struct RowIn {
     ev: QueryEvent,
     name_id: u32,
     client_id: u32,
-    /// Bloom keys of the stored name and client (computed once per dictionary entry).
+    /// The answer address's dictionary ID plus one; 0 for none (version 2).
+    answer_id: u32,
+    /// Bloom keys of the stored name, client and answer (computed once per dictionary entry;
+    /// `answer_key` is 0 and unused with no answer).
     name_key: u64,
     client_key: u64,
+    answer_key: u64,
 }
 
 /// Which segment part a block belongs to: hour plus a per-process sequence.
@@ -93,10 +112,13 @@ struct PartKey {
 #[derive(Debug)]
 struct RawBlock {
     key: PartKey,
+    /// The segment version of the part (decides the sections written).
+    version: u16,
     rows: Vec<RowIn>,
     /// Dictionary entries introduced by this block, in ID order.
     new_names: Vec<Box<[u8]>>,
     new_clients: Vec<[u8; 16]>,
+    new_answers: Vec<[u8; 16]>,
 }
 
 enum Msg {
@@ -116,9 +138,13 @@ pub struct Builder {
     /// Name → (ID, bloom key of the stored form).
     names: HashMap<Box<[u8]>, (u32, u64)>,
     clients: HashMap<[u8; 16], (u32, u64)>,
+    answers: HashMap<[u8; 16], (u32, u64)>,
+    /// The version of the open part.
+    version: u16,
     rows: Vec<RowIn>,
     new_names: Vec<Box<[u8]>>,
     new_clients: Vec<[u8; 16]>,
+    new_answers: Vec<[u8; 16]>,
     opened: Instant,
     /// When the current part started (for `rotate_after`).
     part_opened: Instant,
@@ -129,6 +155,12 @@ impl Builder {
     /// Starts the writer thread. With privacy level 3 nothing is ever written.
     pub fn spawn(settings: Settings) -> io::Result<Self> {
         let stats = Arc::new(Stats::default());
+        stats
+            .record_answers
+            .store(settings.record_answers, Ordering::Relaxed);
+        stats
+            .target_reads_v2
+            .store(!settings.ship, Ordering::Relaxed);
         let (tx, rx) = mpsc::sync_channel(QUEUE);
         let (tx, thread) = if settings.privacy >= 3 {
             (None, None)
@@ -147,9 +179,12 @@ impl Builder {
             next_seq: 0,
             names: HashMap::new(),
             clients: HashMap::new(),
+            answers: HashMap::new(),
+            version: VERSION,
             rows: Vec::with_capacity(MAX_ROWS),
             new_names: Vec::new(),
             new_clients: Vec::new(),
+            new_answers: Vec::new(),
             opened: Instant::now(),
             part_opened: Instant::now(),
             thread,
@@ -162,6 +197,24 @@ impl Builder {
 
     /// Adds one query (REQ: OBS-003). `name` is the wire-format qname.
     pub fn push(&mut self, ev: &QueryEvent, name: &[u8]) {
+        self.push_answer(ev, name, None);
+    }
+
+    /// The segment version a part started now is written in.
+    fn wanted_version(&self) -> u16 {
+        if self.stats.target_reads_v2.load(Ordering::Relaxed) {
+            VERSION
+        } else {
+            VERSION_1
+        }
+    }
+
+    /// [`Self::push`] with the first A or AAAA address of the answer sent (v4-mapped).
+    ///
+    /// REQ: OBS-902 (ADR-1122 section 2) — kept as names and clients are, decided when the row is
+    /// written: only at privacy level 0, with `record_answers` on, and in a version 2 part (a part
+    /// in ship mode before its target reads version 2 has no answer column).
+    pub fn push_answer(&mut self, ev: &QueryEvent, name: &[u8], answer: Option<[u8; 16]>) {
         if self.tx.is_none() {
             return;
         }
@@ -181,7 +234,11 @@ impl Builder {
             Some(_) => {}
             None => self.rotate(hour),
         }
-        if self.names.len() >= MAX_DICT || self.clients.len() >= MAX_DICT {
+        if self.names.len() >= MAX_DICT
+            || self.clients.len() >= MAX_DICT
+            || self.answers.len() >= MAX_DICT
+            || self.version != self.wanted_version()
+        {
             let h = self.key.map_or(hour, |k| k.hour);
             self.rotate(h);
         }
@@ -214,12 +271,34 @@ impl Builder {
             self.new_clients.push(ev.client_ip);
             (id, key)
         };
+        let answer = answer.filter(|_| {
+            privacy == 0
+                && self.version >= VERSION
+                && self.stats.record_answers.load(Ordering::Relaxed)
+        });
+        let (answer_id, answer_key) = match answer {
+            None => (0, 0),
+            Some(a) => {
+                let (id, key) = if let Some(&v) = self.answers.get(&a) {
+                    v
+                } else {
+                    let id = u32::try_from(self.answers.len()).unwrap_or(u32::MAX - 1);
+                    let key = format::answer_key(&a);
+                    self.answers.insert(a, (id, key));
+                    self.new_answers.push(a);
+                    (id, key)
+                };
+                (id + 1, key)
+            }
+        };
         self.rows.push(RowIn {
             ev,
             name_id,
             client_id,
+            answer_id,
             name_key,
             client_key,
+            answer_key,
         });
         if self.rows.len() >= MAX_ROWS {
             self.seal();
@@ -245,6 +324,8 @@ impl Builder {
         self.part_opened = Instant::now();
         self.names.clear();
         self.clients.clear();
+        self.answers.clear();
+        self.version = self.wanted_version();
     }
 
     /// Hands the open block to the writer thread.
@@ -259,9 +340,11 @@ impl Builder {
         let n = rows.len() as u64;
         let block = RawBlock {
             key,
+            version: self.version,
             rows,
             new_names: std::mem::take(&mut self.new_names),
             new_clients: std::mem::take(&mut self.new_clients),
+            new_answers: std::mem::take(&mut self.new_answers),
         };
         self.opened = Instant::now();
         match tx.try_send(Msg::Block(block)) {
@@ -293,8 +376,8 @@ impl Drop for Builder {
 
 impl wrendns_telemetry::ring::Sink for Builder {
     fn record(&mut self, r: &wrendns_telemetry::event::Record) {
-        if let wrendns_telemetry::event::Record::Query(ev, name, _) = r {
-            self.push(ev, name.as_wire());
+        if let wrendns_telemetry::event::Record::Query(ev, name, answer) = r {
+            self.push_answer(ev, name.as_wire(), answer.mapped());
         }
     }
     fn tick(&mut self, now: Instant) {
@@ -388,7 +471,7 @@ fn write_block(
             .filter(|o| o.key.hour == b.key.hour)
             .map_or(0, |o| o.part + 1);
         finish(open, s.fsync)?;
-        *open = Some(create(s, b.key, from)?);
+        *open = Some(create(s, b.key, b.version, from)?);
         stats.segments.fetch_add(1, Ordering::Relaxed);
     }
     let started = Instant::now();
@@ -396,7 +479,7 @@ fn write_block(
         return Ok(());
     };
     let (header, body) = encode_block(b)?;
-    let mut buf = Vec::with_capacity(BLOCK_HEADER + body.len());
+    let mut buf = Vec::with_capacity(block_header_len(b.version) + body.len());
     header.write(&mut buf);
     buf.extend_from_slice(&body);
     o.file.write_all(&buf)?;
@@ -423,7 +506,7 @@ fn write_block(
 
 /// Creates the file for a new part: the first part number from `from` on that isn't on disk
 /// for this hour.
-fn create(s: &Settings, key: PartKey, from: u32) -> io::Result<Open> {
+fn create(s: &Settings, key: PartKey, version: u16, from: u32) -> io::Result<Open> {
     let mut part = from;
     let path = loop {
         let p = segment_path(&s.dir, key.hour, s.node, part);
@@ -441,6 +524,7 @@ fn create(s: &Settings, key: PartKey, from: u32) -> io::Result<Open> {
         .open(&path)?;
     let mut head = Vec::with_capacity(HEADER_LEN);
     SegmentHeader {
+        version,
         node: s.node,
         hour: key.hour,
         part,
@@ -476,8 +560,21 @@ fn finish(open: &mut Option<Open>, fsync: bool) -> io::Result<()> {
 /// A complete segment (header, blocks, footer) in memory, with the same encoding as the
 /// writer thread. For tests and the fuzzer's structure-aware mode; no threads, no files.
 pub fn encode_in_memory(rows: &[(QueryEvent, Vec<u8>)], hour: u64) -> io::Result<Vec<u8>> {
+    let rows: Vec<(QueryEvent, Vec<u8>, Option<[u8; 16]>)> =
+        rows.iter().map(|(e, n)| (*e, n.clone(), None)).collect();
+    encode_in_memory_with(&rows, hour, VERSION)
+}
+
+/// [`encode_in_memory`] with each row's answer address (v4-mapped), in segment `version`
+/// ([`VERSION`] or [`VERSION_1`], which keeps no answers).
+pub fn encode_in_memory_with(
+    rows: &[(QueryEvent, Vec<u8>, Option<[u8; 16]>)],
+    hour: u64,
+    version: u16,
+) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     SegmentHeader {
+        version,
         node: 0,
         hour,
         part: 0,
@@ -485,16 +582,19 @@ pub fn encode_in_memory(rows: &[(QueryEvent, Vec<u8>)], hour: u64) -> io::Result
     .write(&mut out);
     let mut names: HashMap<Vec<u8>, (u32, u64)> = HashMap::new();
     let mut clients: HashMap<[u8; 16], (u32, u64)> = HashMap::new();
+    let mut answers: HashMap<[u8; 16], (u32, u64)> = HashMap::new();
     let mut index = Vec::new();
     let mut keys = Vec::new();
     for chunk in rows.chunks(MAX_ROWS) {
         let mut block = RawBlock {
             key: PartKey { hour, seq: 0 },
+            version,
             rows: Vec::with_capacity(chunk.len()),
             new_names: Vec::new(),
             new_clients: Vec::new(),
+            new_answers: Vec::new(),
         };
-        for (ev, name) in chunk {
+        for (ev, name, answer) in chunk {
             let next = u32::try_from(names.len()).unwrap_or(u32::MAX);
             let (name_id, name_key) = *names.entry(name.clone()).or_insert_with(|| {
                 block.new_names.push(name.clone().into());
@@ -505,12 +605,25 @@ pub fn encode_in_memory(rows: &[(QueryEvent, Vec<u8>)], hour: u64) -> io::Result
                 block.new_clients.push(ev.client_ip);
                 (next, format::client_key(&ev.client_ip))
             });
+            let (answer_id, answer_key) = match answer.filter(|_| version >= VERSION) {
+                None => (0, 0),
+                Some(a) => {
+                    let next = u32::try_from(answers.len()).unwrap_or(u32::MAX - 1);
+                    let (id, key) = *answers.entry(a).or_insert_with(|| {
+                        block.new_answers.push(a);
+                        (next, format::answer_key(&a))
+                    });
+                    (id + 1, key)
+                }
+            };
             block.rows.push(RowIn {
                 ev: *ev,
                 name_id,
                 client_id,
+                answer_id,
                 name_key,
                 client_key,
+                answer_key,
             });
         }
         keys.extend(block.new_names.iter().map(|n| format::name_key(n)));
@@ -528,10 +641,11 @@ pub fn encode_in_memory(rows: &[(QueryEvent, Vec<u8>)], hour: u64) -> io::Result
 fn encode_block(b: &RawBlock) -> io::Result<(BlockHeader, Vec<u8>)> {
     let mut rows = b.rows.clone();
     rows.sort_by_key(|r| r.ev.ts_us);
-    let mut h = BlockHeader::empty();
+    let mut h = BlockHeader::empty(b.version);
     h.rows = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     h.new_names = u32::try_from(b.new_names.len()).unwrap_or(u32::MAX);
     h.new_clients = u32::try_from(b.new_clients.len()).unwrap_or(u32::MAX);
+    h.new_answers = u32::try_from(b.new_answers.len()).unwrap_or(u32::MAX);
     for r in &rows {
         h.min_ts = h.min_ts.min(r.ev.ts_us);
         h.max_ts = h.max_ts.max(r.ev.ts_us);
@@ -545,6 +659,11 @@ fn encode_block(b: &RawBlock) -> io::Result<(BlockHeader, Vec<u8>)> {
         h.max_total_us = h.max_total_us.max(r.ev.t_total_us);
         h.bloom_insert(r.name_key);
         h.bloom_insert(r.client_key);
+        if r.answer_id != 0 {
+            // REQ: OBS-003 (ADR-1122 section 6) — the answer filter finds blocks as the client
+            // filter does.
+            h.bloom_insert(r.answer_key);
+        }
     }
     let mut body = Vec::new();
     let mut raw = Vec::new();
@@ -569,10 +688,22 @@ fn encode_block(b: &RawBlock) -> io::Result<(BlockHeader, Vec<u8>)> {
         raw.extend_from_slice(c);
     }
     add(&raw, &mut body, &mut h)?;
-    for col in COLUMNS {
+    let columns: &[Col] = if b.version >= VERSION {
+        &COLUMNS
+    } else {
+        &COLUMNS_V1
+    };
+    for &col in columns {
         raw.clear();
         for r in &rows {
             put(&mut raw, col, r, h.min_ts);
+        }
+        add(&raw, &mut body, &mut h)?;
+    }
+    if b.version >= VERSION {
+        raw.clear();
+        for a in &b.new_answers {
+            raw.extend_from_slice(a);
         }
         add(&raw, &mut body, &mut h)?;
     }
@@ -604,6 +735,7 @@ fn put(out: &mut Vec<u8>, col: Col, r: &RowIn, min_ts: u64) {
         Col::UpstreamUs => u64::from(e.t_upstream_us),
         Col::RespSize => u64::from(e.resp_size),
         Col::Answers => u64::from(e.answers),
+        Col::AnswerId => u64::from(r.answer_id),
     };
     if col.is_byte() {
         #[allow(clippy::cast_possible_truncation)] // byte columns hold u8 values

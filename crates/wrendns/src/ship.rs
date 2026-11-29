@@ -438,12 +438,46 @@ fn remove(qlog: &Path, path: &Path) {
     }
 }
 
-/// The shipper: until `stop`, delivers closed parts of `qlog` to the target.
+/// REQ: CLU-010, OBS-003 (T26.7, ADR-1122 section 2) — whether `target` announces that it reads
+/// query-log segment version 2 (the `qlog_answers` feature of the version exchange). A target that is
+/// not among the members yet has not reported: it does not.
+fn target_reads_v2(cluster: &Cluster, target: &str) -> bool {
+    cluster
+        .members()
+        .iter()
+        .any(|m| m.node_id == target && reads_v2(&m.features))
+}
+
+/// Whether a build that announced `features` reads query-log segment version 2.
+fn reads_v2(features: &[String]) -> bool {
+    wrendns_cluster::gate::knows(features, wrendns_cluster::gate::Feature::QlogAnswers)
+}
+
+/// REQ: CLU-010 (ADR-1122 section 2) — whether a closed part of `version` may go to the target now.
+/// The receiver files a part as it is and an older build reads only version 1, so a version 2 part
+/// goes only to a target known to read it (`reads_v2` is `None` with no target to ask).
+fn may_ship(version: u16, reads_v2: Option<bool>) -> bool {
+    version < wrendns_store::qlog::format::VERSION || reads_v2 == Some(true)
+}
+
+/// The version of the segment file at `path` (0 when it can't be read).
+fn segment_version(path: &Path) -> u16 {
+    let mut head = [0u8; 6];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .ok()
+        .filter(|_| &head[..4] == wrendns_store::qlog::format::SEGMENT_MAGIC)
+        .map_or(0, |_| u16::from_le_bytes([head[4], head[5]]))
+}
+
+/// The shipper: until `stop`, delivers closed parts of `qlog` to the target. `writer` is the
+/// query-log writer's counters: it keeps writing version 1 until the target reads version 2.
 pub(crate) async fn run(
     cluster: Arc<Cluster>,
     qlog: PathBuf,
     to: Option<String>,
     stats: Arc<Stats>,
+    writer: Option<Arc<wrendns_store::qlog::Stats>>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) {
     info!(
@@ -455,7 +489,17 @@ pub(crate) async fn run(
         let parts = closed(&qlog);
         stats.pending.store(parts.len() as u64, Ordering::Relaxed);
         let me = cluster.identity.meta.node_id.clone();
-        match target(&cluster, to.as_deref()) {
+        let tgt = target(&cluster, to.as_deref());
+        // REQ: CLU-010 (ADR-1122 section 2) — the next part is written in version 2 once the
+        // target reads it; with no target known the last answer stands (version 1 at the start).
+        let reads_v2 = tgt
+            .as_deref()
+            .filter(|t| *t != me)
+            .map(|t| target_reads_v2(&cluster, t));
+        if let (Some(w), Some(v2)) = (&writer, reads_v2) {
+            w.target_reads_v2.store(v2, Ordering::Relaxed);
+        }
+        match tgt {
             _ if parts.is_empty() => {}
             None if to.is_none() && cluster.is_primary() => {
                 if !said_self {
@@ -472,6 +516,12 @@ pub(crate) async fn run(
             Some(t) if t == me => {}
             Some(t) => {
                 for (id, path) in parts {
+                    // A part written in version 2 (before the target changed to an older build)
+                    // waits: an older receiver would store it and not be able to read it.
+                    if !may_ship(segment_version(&path), reads_v2) {
+                        debug!("query log part {id:?} waits: its target does not read version 2");
+                        break;
+                    }
                     match ship_one(&cluster, &t, id, &path).await {
                         Ok(n) => {
                             remove(&qlog, &path);
@@ -571,6 +621,129 @@ mod tests {
         );
         assert!(receive(dd, "../etc", &chunk(0, 10, &hash), 30, u64::MAX, &stats).is_err());
         assert_eq!(stats.segments_received.load(Ordering::Relaxed), 1);
+    }
+
+    fn answer_ev(i: u64) -> wrendns_telemetry::QueryEvent {
+        wrendns_telemetry::QueryEvent {
+            ts_us: (now_s() / 3600) * 3_600_000_000 + i,
+            client_ip: [1; 16],
+            client_ref: 0,
+            group: 0,
+            qtype: 1,
+            qclass: 1,
+            rcode: Some(0),
+            status: wrendns_telemetry::Status::Forwarded,
+            proto: wrendns_telemetry::Proto::Udp,
+            flags: 0x8180,
+            rule: None,
+            upstream: 1,
+            attempts: 1,
+            t_total_us: 900,
+            t_upstream_us: 800,
+            resp_size: 60,
+            answers: 1,
+        }
+    }
+
+    /// Writes one closed part from a ship-mode builder (`ship`), with a row carrying an answer,
+    /// and returns the data directory it wrote under.
+    fn shipped_part(target_reads_v2: bool) -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("qlog");
+        let mut b = wrendns_store::qlog::Builder::spawn(wrendns_store::qlog::Settings {
+            dir: dir.clone(),
+            node: 0,
+            privacy: 0,
+            flush_interval: Duration::from_secs(3600),
+            fsync: false,
+            retention_days: 30,
+            retention_bytes: u64::MAX,
+            rotate_after: Some(Duration::from_secs(300)),
+            record_answers: true,
+            ship: true,
+        })
+        .unwrap();
+        // The shipper's decision, as `run` stores it from the target's announcement.
+        b.stats()
+            .target_reads_v2
+            .store(target_reads_v2, Ordering::Relaxed);
+        let mut m = [0u8; 16];
+        m[10] = 0xFF;
+        m[11] = 0xFF;
+        m[12..].copy_from_slice(&[192, 0, 2, 7]);
+        b.push_answer(&answer_ev(1), b"\x01a\x07example\x00", Some(m));
+        drop(b);
+        (tmp, dir)
+    }
+
+    // REQ: CLU-010, OBS-003 (T26.7, ADR-1122 section 2) — a node in ship mode writes segment
+    // version 1 while its target does not announce `qlog_answers`: the part reaches an older receiver
+    // (which files it as it is and reads only version 1) and its rows are readable there, with no
+    // answer. A version 2 part waits for a target that reads it; the feature is in the version
+    // exchange (an older build announces none).
+    #[test]
+    fn clu_010_qlog_v2_shipped_to_v1_receiver() {
+        let old: Vec<String> = Vec::new();
+        let new = wrendns_cluster::gate::own_features();
+        assert!(!reads_v2(&old) && reads_v2(&new));
+        // The old target: version 1 is written, may ship, and the receiver's search reads it.
+        let (_keep, dir) = shipped_part(reads_v2(&old));
+        let segs = list_segments(&dir).unwrap();
+        assert_eq!(segs.len(), 1);
+        let (id, path) = &segs[0];
+        let bytes = std::fs::read(path).unwrap();
+        assert_eq!(&bytes[..4], b"VQLG");
+        // An older reader accepted exactly version 1 (`r.u16()? != VERSION`).
+        assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 1);
+        assert_eq!(segment_version(path), 1);
+        assert!(may_ship(segment_version(path), Some(false)));
+        let recv = tempfile::tempdir().unwrap();
+        let dd = recv.path().to_str().unwrap();
+        let hash = blake3::hash(&bytes).to_hex().to_string();
+        let body = encode(
+            &Chunk {
+                hour: id.hour,
+                node: id.node,
+                part: id.part,
+                offset: 0,
+                total: bytes.len() as u64,
+                hash,
+            },
+            &bytes,
+        );
+        let stats = Stats::default();
+        assert_eq!(
+            receive(dd, "abc123", &body, 30, u64::MAX, &stats).unwrap(),
+            b"done"
+        );
+        let dirs = shipped_dirs(dd);
+        let page = wrendns_store::qlog::search(
+            &dirs[0].1,
+            &wrendns_store::qlog::Filter::default(),
+            10,
+            None,
+        )
+        .unwrap();
+        assert_eq!(page.rows.len(), 1, "the row is readable at the receiver");
+        assert_eq!(page.rows[0].answer, None, "a version 1 part has no answer");
+        // A target that reads version 2: the next part is version 2 and ships; to an old one it waits.
+        let (_keep2, dir2) = shipped_part(reads_v2(&new));
+        let p2 = list_segments(&dir2).unwrap().remove(0).1;
+        assert_eq!(segment_version(&p2), 2);
+        let page =
+            wrendns_store::qlog::search(&dir2, &wrendns_store::qlog::Filter::default(), 10, None)
+                .unwrap();
+        assert_eq!(
+            page.rows[0].answer.map(wrendns_telemetry::agg::client_text),
+            Some("192.0.2.7".to_owned())
+        );
+        assert!(may_ship(2, Some(true)));
+        assert!(
+            !may_ship(2, Some(false)),
+            "an old target is not sent version 2"
+        );
+        assert!(!may_ship(2, None), "nor with no target to ask");
+        assert!(may_ship(1, None) && may_ship(1, Some(false)));
     }
 
     // REQ: CLU-007 (T10.7) — a sender can't fill the disk with unfinished segments (a few in
