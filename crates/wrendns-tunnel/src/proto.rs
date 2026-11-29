@@ -691,10 +691,12 @@ pub fn check_member_removed_result(m: &MemberRemovedResult) -> Result<(), Fault>
     Ok(())
 }
 
-/// The broker's checks on a `Disconnect`; a reason other than `leave` or `unlink` reads as `leave`.
+/// The broker's checks on a `Disconnect`; any well-formed code other than `leave` or `unlink`
+/// reads as `leave`, and a `reason` that is not a well-formed code (an empty one included) is
+/// malformed (Appendix A: "string, code").
 pub fn check_disconnect(m: &Disconnect) -> Result<(), Fault> {
     request_id(&m.request_id, "malformed request_id in Disconnect")?;
-    if !is_code_or_empty(&m.reason) {
+    if !is_code(&m.reason) {
         return Err(proto("Disconnect.reason is not a code"));
     }
     Ok(())
@@ -765,19 +767,29 @@ pub fn check_node_names_result(m: &NodeNamesResult) -> Result<(), Fault> {
     {
         return Err(proto("malformed NodeNamesResult"));
     }
-    // `entries` only with `names_recorded`, `recorded_seq` only with `names_stale` (else 0); an
-    // unknown result code is shown, so its other fields are not judged.
+    // `recorded_seq` only with `names_stale` (else 0); an unknown result code is shown, so its
+    // other fields are not judged. `entries` sent with a result other than `names_recorded` are
+    // ignored, not a fault (Appendix A): see [`names_result_entries`].
     let known = matches!(
         m.result.as_str(),
         "names_recorded" | "names_refused" | "names_stale" | "store_unavailable"
     );
-    if known
-        && ((m.result != "names_recorded" && !m.entries.is_empty())
-            || (m.result != "names_stale" && m.recorded_seq != 0))
-    {
+    if known && m.result != "names_stale" && m.recorded_seq != 0 {
         return Err(proto("NodeNamesResult carries a field its result does not"));
     }
     Ok(())
+}
+
+/// The entries of a `NodeNamesResult` that count: only a `names_recorded` answer has any, and
+/// entries sent with another result are ignored, never acted on (Appendix A). Whatever applies a
+/// result to the node's state reads the entries through this function.
+#[must_use]
+pub fn names_result_entries(m: &NodeNamesResult) -> &[NodeNameResult] {
+    if m.result == "names_recorded" {
+        &m.entries
+    } else {
+        &[]
+    }
 }
 
 /// Checks any T36.5 frame; `Ok` for every other body.
