@@ -681,6 +681,13 @@ impl Relay {
         }
     }
 
+    /// Abandons the stream after the response headers: drops the response body, so the HTTP/2
+    /// client writes `RST_STREAM(CANCEL)` (§2.2), and the caller's half with it.
+    pub fn reset(&mut self) {
+        self.body = None;
+        self.tx = None;
+    }
+
     /// Ends the caller's half cleanly (an empty `DATA` with `END_STREAM`).
     pub fn finish(&mut self) {
         self.tx = None;

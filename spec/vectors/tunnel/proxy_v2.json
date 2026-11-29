@@ -209,6 +209,31 @@
       "suffix": "wrendns.net"
     },
     {
+      "adr": "ADR-1117 p68",
+      "description": "V8. V7 as the broker writes it, a whole header: the authority, the correlation ID 00 01 ... 0f and the marks with no bit set, 73 bytes. Accepted as V7 is (UI budget, HTTPS acceptor).",
+      "direction": "down",
+      "expect": "accept",
+      "expect_production": "relay_header_refused:special",
+      "frame": "PROXY v2 header",
+      "header_hex": "0d0a0d0a000d0a515549540a21110039cb007107c633640ac93a01bb0200134578616d706c652e5772656e444e532e6e6574050010000102030405060708090a0b0c0d0e0fe0000100",
+      "id": "proxy_v2/v8_whole_header",
+      "parsed": {
+        "authority": "Example.WrenDNS.net",
+        "class": {
+          "acceptor": "https",
+          "budget": "ui"
+        },
+        "destination": "198.51.100.10:443",
+        "from_tunnel_address": false,
+        "marks": 0,
+        "source": "203.0.113.7:51514",
+        "unique_id_hex": "000102030405060708090a0b0c0d0e0f"
+      },
+      "slug": "example",
+      "spec": "14.1",
+      "suffix": "wrendns.net"
+    },
+    {
       "adr": null,
       "description": "A TLV type that is not in the table is skipped, as the node's PROXY reader skips it.",
       "direction": "down",

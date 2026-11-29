@@ -7,16 +7,24 @@
 
 use prost::Message;
 
-/// The tunnel's top-level frame: one `oneof`, tags 1 to 7 for T36.4 (§2.4).
+/// The tunnel's top-level frame: one `oneof`, tags 1 to 7 for T36.4 and 16 to 26 for T36.5's
+/// feature group `identity-v1` (§2.4, §4.5).
 #[derive(Clone, PartialEq, Message)]
 pub struct TunnelFrame {
-    #[prost(oneof = "tunnel_frame::Body", tags = "1, 2, 3, 4, 5, 6, 7")]
+    #[prost(
+        oneof = "tunnel_frame::Body",
+        tags = "1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26"
+    )]
     pub body: Option<tunnel_frame::Body>,
 }
 
 /// The variants of [`TunnelFrame`].
 pub mod tunnel_frame {
-    use super::{BlobDone, BlobOffer, BrokerHello, Close, Heartbeat, HeartbeatAck, NodeHello};
+    use super::{
+        BlobDone, BlobOffer, BrokerHello, Close, CloudCert, CloudCertRenew, Disconnect, Heartbeat,
+        HeartbeatAck, MemberCertRequest, MemberRemoved, MemberRemovedResult, MoveSlugConfirm,
+        MoveSlugRequest, MoveSlugResult, NodeHello, NodeNames, NodeNamesResult,
+    };
 
     /// The `oneof body` of spec/14 §2.4.
     #[derive(Clone, PartialEq, prost::Oneof)]
@@ -35,6 +43,28 @@ pub mod tunnel_frame {
         BlobOffer(BlobOffer),
         #[prost(message, tag = "7")]
         BlobDone(BlobDone),
+        #[prost(message, tag = "16")]
+        MemberCertRequest(MemberCertRequest),
+        #[prost(message, tag = "17")]
+        CloudCertRenew(CloudCertRenew),
+        #[prost(message, tag = "18")]
+        CloudCert(CloudCert),
+        #[prost(message, tag = "19")]
+        MemberRemoved(MemberRemoved),
+        #[prost(message, tag = "20")]
+        MemberRemovedResult(MemberRemovedResult),
+        #[prost(message, tag = "21")]
+        Disconnect(Disconnect),
+        #[prost(message, tag = "22")]
+        MoveSlugRequest(MoveSlugRequest),
+        #[prost(message, tag = "23")]
+        MoveSlugConfirm(MoveSlugConfirm),
+        #[prost(message, tag = "24")]
+        MoveSlugResult(MoveSlugResult),
+        #[prost(message, tag = "25")]
+        NodeNames(NodeNames),
+        #[prost(message, tag = "26")]
+        NodeNamesResult(NodeNamesResult),
     }
 }
 
@@ -225,13 +255,14 @@ pub mod reason {
     pub const RENEW_PENDING: &str = "renew_pending";
 }
 
-/// The `BlobDone.reason` codes of §2.5 / §11: the only labels the failed-blob counter takes.
-pub const BLOB_REASONS: [&str; 9] = [
+/// The eight `BlobDone.reason` codes of §2.5 / §11: the only labels the failed-blob counter takes.
+/// `blob_unknown` and `blob_offer_streams` are response headers only, so a `BlobDone` that carries
+/// either is counted as `unknown` (ADR-1117 p68).
+pub const BLOB_REASONS: [&str; 8] = [
     "blob_limit",
     "blob_expired",
     "blob_kind_unknown",
     "blob_too_large",
-    "blob_unknown",
     "blob_size_mismatch",
     "blob_hash_mismatch",
     "blob_invalid",
@@ -405,6 +436,368 @@ pub fn check_heartbeat_ack(a: &HeartbeatAck) -> Result<(), Fault> {
     Ok(())
 }
 
+// ---- T36.5's frames: the feature group identity-v1 (§4.5, Appendix A) ------------------------
+
+/// The feature group of tags 16 to 31 (§3, §4.5).
+pub const IDENTITY_V1: &str = "identity-v1";
+
+/// A countersignature (§4): the exact bytes of `CountersignSigned` and an Ed25519 signature.
+#[derive(Clone, PartialEq, Message)]
+pub struct Countersign {
+    #[prost(bytes = "vec", tag = "1")]
+    pub signed: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub sig: Vec<u8>,
+}
+
+/// Up, from the primary: a new member's CSR with the primary's countersignature (tag 16).
+#[derive(Clone, PartialEq, Message)]
+pub struct MemberCertRequest {
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub csr: Vec<u8>,
+    #[prost(message, optional, tag = "3")]
+    pub countersign: Option<Countersign>,
+    #[prost(string, tag = "4")]
+    pub node_name: String,
+}
+
+/// Up: renewal of a cloud certificate (tag 17).
+#[derive(Clone, PartialEq, Message)]
+pub struct CloudCertRenew {
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub csr: Vec<u8>,
+    #[prost(message, optional, tag = "3")]
+    pub countersign: Option<Countersign>,
+}
+
+/// Down: the answer to a certificate request, a chain or a refusal (tag 18).
+#[derive(Clone, PartialEq, Message)]
+pub struct CloudCert {
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub node_id: Vec<u8>,
+    #[prost(bytes = "vec", repeated, tag = "3")]
+    pub certificate_chain: Vec<Vec<u8>>,
+    #[prost(string, tag = "4")]
+    pub refusal: String,
+}
+
+/// Up, from the primary: a member removed from the registry (tag 19).
+#[derive(Clone, PartialEq, Message)]
+pub struct MemberRemoved {
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub node_id: Vec<u8>,
+}
+
+/// Down: the answer to `MemberRemoved` (tag 20).
+#[derive(Clone, PartialEq, Message)]
+pub struct MemberRemovedResult {
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub node_id: Vec<u8>,
+    #[prost(string, tag = "3")]
+    pub result: String,
+}
+
+/// Up: the node gives up its cloud key (tag 21); there is no answer frame.
+#[derive(Clone, PartialEq, Message)]
+pub struct Disconnect {
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    #[prost(string, tag = "2")]
+    pub reason: String,
+}
+
+/// Down: the broker's notice of a standing Move slug (tag 22).
+#[derive(Clone, PartialEq, Message)]
+pub struct MoveSlugRequest {
+    #[prost(bytes = "vec", tag = "1")]
+    pub move_id: Vec<u8>,
+    #[prost(string, tag = "2")]
+    pub slug: String,
+    #[prost(bytes = "vec", tag = "3")]
+    pub target_cluster_id: Vec<u8>,
+    #[prost(string, tag = "4")]
+    pub target_cluster_name: String,
+    #[prost(uint32, tag = "5")]
+    pub expires_in_s: u32,
+}
+
+/// The node admin's answer to a Move slug (`MoveSlugConfirm.decision`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub enum MoveSlugDecision {
+    Unspecified = 0,
+    Confirm = 1,
+    Decline = 2,
+}
+
+/// Up: a node admin's confirm or decline (tag 23).
+#[derive(Clone, PartialEq, Message)]
+pub struct MoveSlugConfirm {
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub move_id: Vec<u8>,
+    #[prost(string, tag = "3")]
+    pub slug: String,
+    #[prost(bytes = "vec", tag = "4")]
+    pub target_cluster_id: Vec<u8>,
+    #[prost(enumeration = "MoveSlugDecision", tag = "5")]
+    pub decision: i32,
+}
+
+/// Down: the answer to `MoveSlugConfirm` (tag 24).
+#[derive(Clone, PartialEq, Message)]
+pub struct MoveSlugResult {
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub move_id: Vec<u8>,
+    #[prost(string, tag = "3")]
+    pub result: String,
+}
+
+/// One entry of `NodeNames`: a member's ID and its name.
+#[derive(Clone, PartialEq, Message)]
+pub struct NodeName {
+    #[prost(bytes = "vec", tag = "1")]
+    pub node_id: Vec<u8>,
+    #[prost(string, tag = "2")]
+    pub name: String,
+}
+
+/// Up, from the primary: the name of every full member (tag 25).
+#[derive(Clone, PartialEq, Message)]
+pub struct NodeNames {
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    #[prost(message, repeated, tag = "2")]
+    pub entries: Vec<NodeName>,
+    #[prost(uint64, tag = "3")]
+    pub seq: u64,
+}
+
+/// One entry of `NodeNamesResult`.
+#[derive(Clone, PartialEq, Message)]
+pub struct NodeNameResult {
+    #[prost(bytes = "vec", tag = "1")]
+    pub node_id: Vec<u8>,
+    #[prost(string, tag = "2")]
+    pub result: String,
+}
+
+/// Down: the answer to `NodeNames` (tag 26).
+#[derive(Clone, PartialEq, Message)]
+pub struct NodeNamesResult {
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    #[prost(string, tag = "2")]
+    pub result: String,
+    #[prost(message, repeated, tag = "3")]
+    pub entries: Vec<NodeNameResult>,
+    #[prost(uint64, tag = "4")]
+    pub recorded_seq: u64,
+}
+
+/// A Request ID (§4.5): 16 bytes, not all zero.
+fn request_id(b: &[u8], what: &'static str) -> Result<(), Fault> {
+    if is_id(b, 16) {
+        Ok(())
+    } else {
+        Err(proto(what))
+    }
+}
+
+fn csr_ok(c: &[u8]) -> bool {
+    (1..=4096).contains(&c.len())
+}
+
+/// `Countersign.signed` is at most 1 KiB (Appendix A); its content and the length of `sig` are
+/// judged by `countersign_refused`, never here.
+fn countersign_ok(c: Option<&Countersign>) -> bool {
+    c.is_none_or(|c| c.signed.len() <= 1024)
+}
+
+/// The broker's checks on a `MemberCertRequest` (Appendix A). The countersignature's `signed`
+/// content and the length of its `sig` are judged by `countersign_refused`, never here; the length
+/// of `signed` is a field length like any other.
+pub fn check_member_cert_request(m: &MemberCertRequest) -> Result<(), Fault> {
+    request_id(&m.request_id, "malformed request_id in MemberCertRequest")?;
+    if !csr_ok(&m.csr)
+        || m.countersign.is_none()
+        || !countersign_ok(m.countersign.as_ref())
+        || m.node_name.len() > 63
+    {
+        return Err(proto("malformed MemberCertRequest"));
+    }
+    Ok(())
+}
+
+/// The broker's checks on a `CloudCertRenew` (Appendix A).
+pub fn check_cloud_cert_renew(m: &CloudCertRenew) -> Result<(), Fault> {
+    request_id(&m.request_id, "malformed request_id in CloudCertRenew")?;
+    if !csr_ok(&m.csr) || !countersign_ok(m.countersign.as_ref()) {
+        return Err(proto("malformed CloudCertRenew"));
+    }
+    Ok(())
+}
+
+/// The node's checks on a `CloudCert` (Appendix A): a chain or a refusal, never both or neither.
+pub fn check_cloud_cert(m: &CloudCert) -> Result<(), Fault> {
+    request_id(&m.request_id, "malformed request_id in CloudCert")?;
+    let chain = !m.certificate_chain.is_empty();
+    if chain == !m.refusal.is_empty() {
+        return Err(proto(
+            "CloudCert needs a chain or a refusal, not both or neither",
+        ));
+    }
+    if chain {
+        if !(2..=4).contains(&m.certificate_chain.len())
+            || m.certificate_chain.iter().any(|c| c.len() > 16 * 1024)
+            || !is_id(&m.node_id, 8)
+        {
+            return Err(proto("malformed chain in CloudCert"));
+        }
+    } else if !is_code(&m.refusal) || (!m.node_id.is_empty() && !is_id(&m.node_id, 8)) {
+        return Err(proto("malformed refusal in CloudCert"));
+    }
+    Ok(())
+}
+
+/// The broker's checks on a `MemberRemoved` (Appendix A).
+pub fn check_member_removed(m: &MemberRemoved) -> Result<(), Fault> {
+    request_id(&m.request_id, "malformed request_id in MemberRemoved")?;
+    if !is_id(&m.node_id, 8) {
+        return Err(proto("malformed node_id in MemberRemoved"));
+    }
+    Ok(())
+}
+
+/// The node's checks on a `MemberRemovedResult`; an unknown code is shown, never acted on.
+pub fn check_member_removed_result(m: &MemberRemovedResult) -> Result<(), Fault> {
+    request_id(&m.request_id, "malformed request_id in MemberRemovedResult")?;
+    if !is_id(&m.node_id, 8) || !is_code(&m.result) {
+        return Err(proto("malformed MemberRemovedResult"));
+    }
+    Ok(())
+}
+
+/// The broker's checks on a `Disconnect`; a reason other than `leave` or `unlink` reads as `leave`.
+pub fn check_disconnect(m: &Disconnect) -> Result<(), Fault> {
+    request_id(&m.request_id, "malformed request_id in Disconnect")?;
+    if !is_code_or_empty(&m.reason) {
+        return Err(proto("Disconnect.reason is not a code"));
+    }
+    Ok(())
+}
+
+/// The node's checks on a `MoveSlugRequest` (Appendix A). Whether the slug is the node's own is
+/// the caller's (a notice for another slug is ignored and counted, not a fault).
+pub fn check_move_slug_request(m: &MoveSlugRequest) -> Result<(), Fault> {
+    if !is_id(&m.move_id, 16)
+        || !(6..=32).contains(&m.slug.len())
+        || !is_id(&m.target_cluster_id, 8)
+        || m.target_cluster_name.len() > 64
+        || !(1..=86_400).contains(&m.expires_in_s)
+    {
+        return Err(proto("malformed MoveSlugRequest"));
+    }
+    Ok(())
+}
+
+/// The broker's checks on a `MoveSlugConfirm` (Appendix A): `decision` is 1 or 2.
+pub fn check_move_slug_confirm(m: &MoveSlugConfirm) -> Result<(), Fault> {
+    request_id(&m.request_id, "malformed request_id in MoveSlugConfirm")?;
+    if !is_id(&m.move_id, 16)
+        || !(6..=32).contains(&m.slug.len())
+        || !is_id(&m.target_cluster_id, 8)
+        || !matches!(m.decision, 1 | 2)
+    {
+        return Err(proto("malformed MoveSlugConfirm"));
+    }
+    Ok(())
+}
+
+/// The node's checks on a `MoveSlugResult` (Appendix A).
+pub fn check_move_slug_result(m: &MoveSlugResult) -> Result<(), Fault> {
+    request_id(&m.request_id, "malformed request_id in MoveSlugResult")?;
+    if !is_id(&m.move_id, 16) || !is_code(&m.result) {
+        return Err(proto("malformed MoveSlugResult"));
+    }
+    Ok(())
+}
+
+/// The broker's checks on `NodeNames` (Appendix A): 1 to 64 entries, no node ID twice, a name of
+/// at most 63 bytes (its content is judged by `name_invalid`, never here), `seq` at least 1.
+pub fn check_node_names(m: &NodeNames) -> Result<(), Fault> {
+    request_id(&m.request_id, "malformed request_id in NodeNames")?;
+    if !(1..=64).contains(&m.entries.len()) || m.seq == 0 {
+        return Err(proto("malformed NodeNames"));
+    }
+    for (i, e) in m.entries.iter().enumerate() {
+        if !is_id(&e.node_id, 8)
+            || e.name.len() > 63
+            || m.entries[..i].iter().any(|p| p.node_id == e.node_id)
+        {
+            return Err(proto("malformed entry in NodeNames"));
+        }
+    }
+    Ok(())
+}
+
+/// The node's checks on a `NodeNamesResult` (Appendix A); an unknown code is shown, never acted on.
+pub fn check_node_names_result(m: &NodeNamesResult) -> Result<(), Fault> {
+    request_id(&m.request_id, "malformed request_id in NodeNamesResult")?;
+    if !is_code(&m.result)
+        || m.entries.len() > 64
+        || m.entries
+            .iter()
+            .any(|e| !is_id(&e.node_id, 8) || !is_code(&e.result))
+    {
+        return Err(proto("malformed NodeNamesResult"));
+    }
+    // `entries` only with `names_recorded`, `recorded_seq` only with `names_stale` (else 0); an
+    // unknown result code is shown, so its other fields are not judged.
+    let known = matches!(
+        m.result.as_str(),
+        "names_recorded" | "names_refused" | "names_stale" | "store_unavailable"
+    );
+    if known
+        && ((m.result != "names_recorded" && !m.entries.is_empty())
+            || (m.result != "names_stale" && m.recorded_seq != 0))
+    {
+        return Err(proto("NodeNamesResult carries a field its result does not"));
+    }
+    Ok(())
+}
+
+/// Checks any T36.5 frame; `Ok` for every other body.
+pub fn check_identity_frame(b: &Body) -> Result<(), Fault> {
+    match b {
+        Body::MemberCertRequest(m) => check_member_cert_request(m),
+        Body::CloudCertRenew(m) => check_cloud_cert_renew(m),
+        Body::CloudCert(m) => check_cloud_cert(m),
+        Body::MemberRemoved(m) => check_member_removed(m),
+        Body::MemberRemovedResult(m) => check_member_removed_result(m),
+        Body::Disconnect(m) => check_disconnect(m),
+        Body::MoveSlugRequest(m) => check_move_slug_request(m),
+        Body::MoveSlugConfirm(m) => check_move_slug_confirm(m),
+        Body::MoveSlugResult(m) => check_move_slug_result(m),
+        Body::NodeNames(m) => check_node_names(m),
+        Body::NodeNamesResult(m) => check_node_names_result(m),
+        _ => Ok(()),
+    }
+}
+
 /// The direction of a frame: who may send it (§6.3 "Dir").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dir {
@@ -418,8 +811,21 @@ impl Body {
     #[must_use]
     pub fn dir(&self) -> Dir {
         match self {
-            Body::NodeHello(_) | Body::Heartbeat(_) => Dir::Up,
-            Body::BrokerHello(_) | Body::HeartbeatAck(_) => Dir::Down,
+            Body::NodeHello(_)
+            | Body::Heartbeat(_)
+            | Body::MemberCertRequest(_)
+            | Body::CloudCertRenew(_)
+            | Body::MemberRemoved(_)
+            | Body::Disconnect(_)
+            | Body::MoveSlugConfirm(_)
+            | Body::NodeNames(_) => Dir::Up,
+            Body::BrokerHello(_)
+            | Body::HeartbeatAck(_)
+            | Body::CloudCert(_)
+            | Body::MemberRemovedResult(_)
+            | Body::MoveSlugRequest(_)
+            | Body::MoveSlugResult(_)
+            | Body::NodeNamesResult(_) => Dir::Down,
             Body::Close(_) | Body::BlobOffer(_) | Body::BlobDone(_) => Dir::Both,
         }
     }

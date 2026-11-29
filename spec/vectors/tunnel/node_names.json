@@ -1,0 +1,1636 @@
+{
+  "description": "T36.5's node-name frames, tags 25 and 26, feature group identity-v1 (spec/14 section 4.5, Appendix A).",
+  "format": 1,
+  "frame": "NodeNames, NodeNamesResult",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A well-formed NodeNames: the node sends it.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "name": "kitchen",
+            "node_id": "0101010101010101"
+          },
+          {
+            "name": "",
+            "node_id": "0202020202020202"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "00000038ca01350a100f0e0d0c0b0a0908070605040302010012130a08010101010101010112076b69746368656e120a0a0802020202020202021801",
+      "id": "node_names/node_names_accepted",
+      "payload_hex": "ca01350a100f0e0d0c0b0a0908070605040302010012130a08010101010101010112076b69746368656e120a0a0802020202020202021801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "NodeNames with an unknown field number appended: skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "name": "kitchen",
+            "node_id": "0101010101010101"
+          },
+          {
+            "name": "",
+            "node_id": "0202020202020202"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "0000003eca013b0a100f0e0d0c0b0a0908070605040302010012130a08010101010101010112076b69746368656e120a0a08020202020202020218019a0603010203",
+      "id": "node_names/node_names_unknown_field_appended",
+      "payload_hex": "ca013b0a100f0e0d0c0b0a0908070605040302010012130a08010101010101010112076b69746368656e120a0a08020202020202020218019a0603010203",
+      "spec": "4.5",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "64 entries are the most.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "name": "n",
+            "node_id": "0101010101010101"
+          },
+          {
+            "name": "n",
+            "node_id": "0202020202020202"
+          },
+          {
+            "name": "n",
+            "node_id": "0303030303030303"
+          },
+          {
+            "name": "n",
+            "node_id": "0404040404040404"
+          },
+          {
+            "name": "n",
+            "node_id": "0505050505050505"
+          },
+          {
+            "name": "n",
+            "node_id": "0606060606060606"
+          },
+          {
+            "name": "n",
+            "node_id": "0707070707070707"
+          },
+          {
+            "name": "n",
+            "node_id": "0808080808080808"
+          },
+          {
+            "name": "n",
+            "node_id": "0909090909090909"
+          },
+          {
+            "name": "n",
+            "node_id": "0a0a0a0a0a0a0a0a"
+          },
+          {
+            "name": "n",
+            "node_id": "0b0b0b0b0b0b0b0b"
+          },
+          {
+            "name": "n",
+            "node_id": "0c0c0c0c0c0c0c0c"
+          },
+          {
+            "name": "n",
+            "node_id": "0d0d0d0d0d0d0d0d"
+          },
+          {
+            "name": "n",
+            "node_id": "0e0e0e0e0e0e0e0e"
+          },
+          {
+            "name": "n",
+            "node_id": "0f0f0f0f0f0f0f0f"
+          },
+          {
+            "name": "n",
+            "node_id": "1010101010101010"
+          },
+          {
+            "name": "n",
+            "node_id": "1111111111111111"
+          },
+          {
+            "name": "n",
+            "node_id": "1212121212121212"
+          },
+          {
+            "name": "n",
+            "node_id": "1313131313131313"
+          },
+          {
+            "name": "n",
+            "node_id": "1414141414141414"
+          },
+          {
+            "name": "n",
+            "node_id": "1515151515151515"
+          },
+          {
+            "name": "n",
+            "node_id": "1616161616161616"
+          },
+          {
+            "name": "n",
+            "node_id": "1717171717171717"
+          },
+          {
+            "name": "n",
+            "node_id": "1818181818181818"
+          },
+          {
+            "name": "n",
+            "node_id": "1919191919191919"
+          },
+          {
+            "name": "n",
+            "node_id": "1a1a1a1a1a1a1a1a"
+          },
+          {
+            "name": "n",
+            "node_id": "1b1b1b1b1b1b1b1b"
+          },
+          {
+            "name": "n",
+            "node_id": "1c1c1c1c1c1c1c1c"
+          },
+          {
+            "name": "n",
+            "node_id": "1d1d1d1d1d1d1d1d"
+          },
+          {
+            "name": "n",
+            "node_id": "1e1e1e1e1e1e1e1e"
+          },
+          {
+            "name": "n",
+            "node_id": "1f1f1f1f1f1f1f1f"
+          },
+          {
+            "name": "n",
+            "node_id": "2020202020202020"
+          },
+          {
+            "name": "n",
+            "node_id": "2121212121212121"
+          },
+          {
+            "name": "n",
+            "node_id": "2222222222222222"
+          },
+          {
+            "name": "n",
+            "node_id": "2323232323232323"
+          },
+          {
+            "name": "n",
+            "node_id": "2424242424242424"
+          },
+          {
+            "name": "n",
+            "node_id": "2525252525252525"
+          },
+          {
+            "name": "n",
+            "node_id": "2626262626262626"
+          },
+          {
+            "name": "n",
+            "node_id": "2727272727272727"
+          },
+          {
+            "name": "n",
+            "node_id": "2828282828282828"
+          },
+          {
+            "name": "n",
+            "node_id": "2929292929292929"
+          },
+          {
+            "name": "n",
+            "node_id": "2a2a2a2a2a2a2a2a"
+          },
+          {
+            "name": "n",
+            "node_id": "2b2b2b2b2b2b2b2b"
+          },
+          {
+            "name": "n",
+            "node_id": "2c2c2c2c2c2c2c2c"
+          },
+          {
+            "name": "n",
+            "node_id": "2d2d2d2d2d2d2d2d"
+          },
+          {
+            "name": "n",
+            "node_id": "2e2e2e2e2e2e2e2e"
+          },
+          {
+            "name": "n",
+            "node_id": "2f2f2f2f2f2f2f2f"
+          },
+          {
+            "name": "n",
+            "node_id": "3030303030303030"
+          },
+          {
+            "name": "n",
+            "node_id": "3131313131313131"
+          },
+          {
+            "name": "n",
+            "node_id": "3232323232323232"
+          },
+          {
+            "name": "n",
+            "node_id": "3333333333333333"
+          },
+          {
+            "name": "n",
+            "node_id": "3434343434343434"
+          },
+          {
+            "name": "n",
+            "node_id": "3535353535353535"
+          },
+          {
+            "name": "n",
+            "node_id": "3636363636363636"
+          },
+          {
+            "name": "n",
+            "node_id": "3737373737373737"
+          },
+          {
+            "name": "n",
+            "node_id": "3838383838383838"
+          },
+          {
+            "name": "n",
+            "node_id": "3939393939393939"
+          },
+          {
+            "name": "n",
+            "node_id": "3a3a3a3a3a3a3a3a"
+          },
+          {
+            "name": "n",
+            "node_id": "3b3b3b3b3b3b3b3b"
+          },
+          {
+            "name": "n",
+            "node_id": "3c3c3c3c3c3c3c3c"
+          },
+          {
+            "name": "n",
+            "node_id": "3d3d3d3d3d3d3d3d"
+          },
+          {
+            "name": "n",
+            "node_id": "3e3e3e3e3e3e3e3e"
+          },
+          {
+            "name": "n",
+            "node_id": "3f3f3f3f3f3f3f3f"
+          },
+          {
+            "name": "n",
+            "node_id": "4040404040404040"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "000003d8ca01d4070a100f0e0d0c0b0a09080706050403020100120d0a08010101010101010112016e120d0a08020202020202020212016e120d0a08030303030303030312016e120d0a08040404040404040412016e120d0a08050505050505050512016e120d0a08060606060606060612016e120d0a08070707070707070712016e120d0a08080808080808080812016e120d0a08090909090909090912016e120d0a080a0a0a0a0a0a0a0a12016e120d0a080b0b0b0b0b0b0b0b12016e120d0a080c0c0c0c0c0c0c0c12016e120d0a080d0d0d0d0d0d0d0d12016e120d0a080e0e0e0e0e0e0e0e12016e120d0a080f0f0f0f0f0f0f0f12016e120d0a08101010101010101012016e120d0a08111111111111111112016e120d0a08121212121212121212016e120d0a08131313131313131312016e120d0a08141414141414141412016e120d0a08151515151515151512016e120d0a08161616161616161612016e120d0a08171717171717171712016e120d0a08181818181818181812016e120d0a08191919191919191912016e120d0a081a1a1a1a1a1a1a1a12016e120d0a081b1b1b1b1b1b1b1b12016e120d0a081c1c1c1c1c1c1c1c12016e120d0a081d1d1d1d1d1d1d1d12016e120d0a081e1e1e1e1e1e1e1e12016e120d0a081f1f1f1f1f1f1f1f12016e120d0a08202020202020202012016e120d0a08212121212121212112016e120d0a08222222222222222212016e120d0a08232323232323232312016e120d0a08242424242424242412016e120d0a08252525252525252512016e120d0a08262626262626262612016e120d0a08272727272727272712016e120d0a08282828282828282812016e120d0a08292929292929292912016e120d0a082a2a2a2a2a2a2a2a12016e120d0a082b2b2b2b2b2b2b2b12016e120d0a082c2c2c2c2c2c2c2c12016e120d0a082d2d2d2d2d2d2d2d12016e120d0a082e2e2e2e2e2e2e2e12016e120d0a082f2f2f2f2f2f2f2f12016e120d0a08303030303030303012016e120d0a08313131313131313112016e120d0a08323232323232323212016e120d0a08333333333333333312016e120d0a08343434343434343412016e120d0a08353535353535353512016e120d0a08363636363636363612016e120d0a08373737373737373712016e120d0a08383838383838383812016e120d0a08393939393939393912016e120d0a083a3a3a3a3a3a3a3a12016e120d0a083b3b3b3b3b3b3b3b12016e120d0a083c3c3c3c3c3c3c3c12016e120d0a083d3d3d3d3d3d3d3d12016e120d0a083e3e3e3e3e3e3e3e12016e120d0a083f3f3f3f3f3f3f3f12016e120d0a08404040404040404012016e1801",
+      "id": "node_names/node_names_64_entries",
+      "payload_hex": "ca01d4070a100f0e0d0c0b0a09080706050403020100120d0a08010101010101010112016e120d0a08020202020202020212016e120d0a08030303030303030312016e120d0a08040404040404040412016e120d0a08050505050505050512016e120d0a08060606060606060612016e120d0a08070707070707070712016e120d0a08080808080808080812016e120d0a08090909090909090912016e120d0a080a0a0a0a0a0a0a0a12016e120d0a080b0b0b0b0b0b0b0b12016e120d0a080c0c0c0c0c0c0c0c12016e120d0a080d0d0d0d0d0d0d0d12016e120d0a080e0e0e0e0e0e0e0e12016e120d0a080f0f0f0f0f0f0f0f12016e120d0a08101010101010101012016e120d0a08111111111111111112016e120d0a08121212121212121212016e120d0a08131313131313131312016e120d0a08141414141414141412016e120d0a08151515151515151512016e120d0a08161616161616161612016e120d0a08171717171717171712016e120d0a08181818181818181812016e120d0a08191919191919191912016e120d0a081a1a1a1a1a1a1a1a12016e120d0a081b1b1b1b1b1b1b1b12016e120d0a081c1c1c1c1c1c1c1c12016e120d0a081d1d1d1d1d1d1d1d12016e120d0a081e1e1e1e1e1e1e1e12016e120d0a081f1f1f1f1f1f1f1f12016e120d0a08202020202020202012016e120d0a08212121212121212112016e120d0a08222222222222222212016e120d0a08232323232323232312016e120d0a08242424242424242412016e120d0a08252525252525252512016e120d0a08262626262626262612016e120d0a08272727272727272712016e120d0a08282828282828282812016e120d0a08292929292929292912016e120d0a082a2a2a2a2a2a2a2a12016e120d0a082b2b2b2b2b2b2b2b12016e120d0a082c2c2c2c2c2c2c2c12016e120d0a082d2d2d2d2d2d2d2d12016e120d0a082e2e2e2e2e2e2e2e12016e120d0a082f2f2f2f2f2f2f2f12016e120d0a08303030303030303012016e120d0a08313131313131313112016e120d0a08323232323232323212016e120d0a08333333333333333312016e120d0a08343434343434343412016e120d0a08353535353535353512016e120d0a08363636363636363612016e120d0a08373737373737373712016e120d0a08383838383838383812016e120d0a08393939393939393912016e120d0a083a3a3a3a3a3a3a3a12016e120d0a083b3b3b3b3b3b3b3b12016e120d0a083c3c3c3c3c3c3c3c12016e120d0a083d3d3d3d3d3d3d3d12016e120d0a083e3e3e3e3e3e3e3e12016e120d0a083f3f3f3f3f3f3f3f12016e120d0a08404040404040404012016e1801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "entries is 1 to 64.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "00000017ca01140a100f0e0d0c0b0a090807060504030201001801",
+      "id": "node_names/node_names_entries_empty",
+      "payload_hex": "ca01140a100f0e0d0c0b0a090807060504030201001801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "65 entries are out of range.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "name": "n",
+            "node_id": "0101010101010101"
+          },
+          {
+            "name": "n",
+            "node_id": "0202020202020202"
+          },
+          {
+            "name": "n",
+            "node_id": "0303030303030303"
+          },
+          {
+            "name": "n",
+            "node_id": "0404040404040404"
+          },
+          {
+            "name": "n",
+            "node_id": "0505050505050505"
+          },
+          {
+            "name": "n",
+            "node_id": "0606060606060606"
+          },
+          {
+            "name": "n",
+            "node_id": "0707070707070707"
+          },
+          {
+            "name": "n",
+            "node_id": "0808080808080808"
+          },
+          {
+            "name": "n",
+            "node_id": "0909090909090909"
+          },
+          {
+            "name": "n",
+            "node_id": "0a0a0a0a0a0a0a0a"
+          },
+          {
+            "name": "n",
+            "node_id": "0b0b0b0b0b0b0b0b"
+          },
+          {
+            "name": "n",
+            "node_id": "0c0c0c0c0c0c0c0c"
+          },
+          {
+            "name": "n",
+            "node_id": "0d0d0d0d0d0d0d0d"
+          },
+          {
+            "name": "n",
+            "node_id": "0e0e0e0e0e0e0e0e"
+          },
+          {
+            "name": "n",
+            "node_id": "0f0f0f0f0f0f0f0f"
+          },
+          {
+            "name": "n",
+            "node_id": "1010101010101010"
+          },
+          {
+            "name": "n",
+            "node_id": "1111111111111111"
+          },
+          {
+            "name": "n",
+            "node_id": "1212121212121212"
+          },
+          {
+            "name": "n",
+            "node_id": "1313131313131313"
+          },
+          {
+            "name": "n",
+            "node_id": "1414141414141414"
+          },
+          {
+            "name": "n",
+            "node_id": "1515151515151515"
+          },
+          {
+            "name": "n",
+            "node_id": "1616161616161616"
+          },
+          {
+            "name": "n",
+            "node_id": "1717171717171717"
+          },
+          {
+            "name": "n",
+            "node_id": "1818181818181818"
+          },
+          {
+            "name": "n",
+            "node_id": "1919191919191919"
+          },
+          {
+            "name": "n",
+            "node_id": "1a1a1a1a1a1a1a1a"
+          },
+          {
+            "name": "n",
+            "node_id": "1b1b1b1b1b1b1b1b"
+          },
+          {
+            "name": "n",
+            "node_id": "1c1c1c1c1c1c1c1c"
+          },
+          {
+            "name": "n",
+            "node_id": "1d1d1d1d1d1d1d1d"
+          },
+          {
+            "name": "n",
+            "node_id": "1e1e1e1e1e1e1e1e"
+          },
+          {
+            "name": "n",
+            "node_id": "1f1f1f1f1f1f1f1f"
+          },
+          {
+            "name": "n",
+            "node_id": "2020202020202020"
+          },
+          {
+            "name": "n",
+            "node_id": "2121212121212121"
+          },
+          {
+            "name": "n",
+            "node_id": "2222222222222222"
+          },
+          {
+            "name": "n",
+            "node_id": "2323232323232323"
+          },
+          {
+            "name": "n",
+            "node_id": "2424242424242424"
+          },
+          {
+            "name": "n",
+            "node_id": "2525252525252525"
+          },
+          {
+            "name": "n",
+            "node_id": "2626262626262626"
+          },
+          {
+            "name": "n",
+            "node_id": "2727272727272727"
+          },
+          {
+            "name": "n",
+            "node_id": "2828282828282828"
+          },
+          {
+            "name": "n",
+            "node_id": "2929292929292929"
+          },
+          {
+            "name": "n",
+            "node_id": "2a2a2a2a2a2a2a2a"
+          },
+          {
+            "name": "n",
+            "node_id": "2b2b2b2b2b2b2b2b"
+          },
+          {
+            "name": "n",
+            "node_id": "2c2c2c2c2c2c2c2c"
+          },
+          {
+            "name": "n",
+            "node_id": "2d2d2d2d2d2d2d2d"
+          },
+          {
+            "name": "n",
+            "node_id": "2e2e2e2e2e2e2e2e"
+          },
+          {
+            "name": "n",
+            "node_id": "2f2f2f2f2f2f2f2f"
+          },
+          {
+            "name": "n",
+            "node_id": "3030303030303030"
+          },
+          {
+            "name": "n",
+            "node_id": "3131313131313131"
+          },
+          {
+            "name": "n",
+            "node_id": "3232323232323232"
+          },
+          {
+            "name": "n",
+            "node_id": "3333333333333333"
+          },
+          {
+            "name": "n",
+            "node_id": "3434343434343434"
+          },
+          {
+            "name": "n",
+            "node_id": "3535353535353535"
+          },
+          {
+            "name": "n",
+            "node_id": "3636363636363636"
+          },
+          {
+            "name": "n",
+            "node_id": "3737373737373737"
+          },
+          {
+            "name": "n",
+            "node_id": "3838383838383838"
+          },
+          {
+            "name": "n",
+            "node_id": "3939393939393939"
+          },
+          {
+            "name": "n",
+            "node_id": "3a3a3a3a3a3a3a3a"
+          },
+          {
+            "name": "n",
+            "node_id": "3b3b3b3b3b3b3b3b"
+          },
+          {
+            "name": "n",
+            "node_id": "3c3c3c3c3c3c3c3c"
+          },
+          {
+            "name": "n",
+            "node_id": "3d3d3d3d3d3d3d3d"
+          },
+          {
+            "name": "n",
+            "node_id": "3e3e3e3e3e3e3e3e"
+          },
+          {
+            "name": "n",
+            "node_id": "3f3f3f3f3f3f3f3f"
+          },
+          {
+            "name": "n",
+            "node_id": "4040404040404040"
+          },
+          {
+            "name": "n",
+            "node_id": "4141414141414141"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "000003e7ca01e3070a100f0e0d0c0b0a09080706050403020100120d0a08010101010101010112016e120d0a08020202020202020212016e120d0a08030303030303030312016e120d0a08040404040404040412016e120d0a08050505050505050512016e120d0a08060606060606060612016e120d0a08070707070707070712016e120d0a08080808080808080812016e120d0a08090909090909090912016e120d0a080a0a0a0a0a0a0a0a12016e120d0a080b0b0b0b0b0b0b0b12016e120d0a080c0c0c0c0c0c0c0c12016e120d0a080d0d0d0d0d0d0d0d12016e120d0a080e0e0e0e0e0e0e0e12016e120d0a080f0f0f0f0f0f0f0f12016e120d0a08101010101010101012016e120d0a08111111111111111112016e120d0a08121212121212121212016e120d0a08131313131313131312016e120d0a08141414141414141412016e120d0a08151515151515151512016e120d0a08161616161616161612016e120d0a08171717171717171712016e120d0a08181818181818181812016e120d0a08191919191919191912016e120d0a081a1a1a1a1a1a1a1a12016e120d0a081b1b1b1b1b1b1b1b12016e120d0a081c1c1c1c1c1c1c1c12016e120d0a081d1d1d1d1d1d1d1d12016e120d0a081e1e1e1e1e1e1e1e12016e120d0a081f1f1f1f1f1f1f1f12016e120d0a08202020202020202012016e120d0a08212121212121212112016e120d0a08222222222222222212016e120d0a08232323232323232312016e120d0a08242424242424242412016e120d0a08252525252525252512016e120d0a08262626262626262612016e120d0a08272727272727272712016e120d0a08282828282828282812016e120d0a08292929292929292912016e120d0a082a2a2a2a2a2a2a2a12016e120d0a082b2b2b2b2b2b2b2b12016e120d0a082c2c2c2c2c2c2c2c12016e120d0a082d2d2d2d2d2d2d2d12016e120d0a082e2e2e2e2e2e2e2e12016e120d0a082f2f2f2f2f2f2f2f12016e120d0a08303030303030303012016e120d0a08313131313131313112016e120d0a08323232323232323212016e120d0a08333333333333333312016e120d0a08343434343434343412016e120d0a08353535353535353512016e120d0a08363636363636363612016e120d0a08373737373737373712016e120d0a08383838383838383812016e120d0a08393939393939393912016e120d0a083a3a3a3a3a3a3a3a12016e120d0a083b3b3b3b3b3b3b3b12016e120d0a083c3c3c3c3c3c3c3c12016e120d0a083d3d3d3d3d3d3d3d12016e120d0a083e3e3e3e3e3e3e3e12016e120d0a083f3f3f3f3f3f3f3f12016e120d0a08404040404040404012016e120d0a08414141414141414112016e1801",
+      "id": "node_names/node_names_65_entries",
+      "payload_hex": "ca01e3070a100f0e0d0c0b0a09080706050403020100120d0a08010101010101010112016e120d0a08020202020202020212016e120d0a08030303030303030312016e120d0a08040404040404040412016e120d0a08050505050505050512016e120d0a08060606060606060612016e120d0a08070707070707070712016e120d0a08080808080808080812016e120d0a08090909090909090912016e120d0a080a0a0a0a0a0a0a0a12016e120d0a080b0b0b0b0b0b0b0b12016e120d0a080c0c0c0c0c0c0c0c12016e120d0a080d0d0d0d0d0d0d0d12016e120d0a080e0e0e0e0e0e0e0e12016e120d0a080f0f0f0f0f0f0f0f12016e120d0a08101010101010101012016e120d0a08111111111111111112016e120d0a08121212121212121212016e120d0a08131313131313131312016e120d0a08141414141414141412016e120d0a08151515151515151512016e120d0a08161616161616161612016e120d0a08171717171717171712016e120d0a08181818181818181812016e120d0a08191919191919191912016e120d0a081a1a1a1a1a1a1a1a12016e120d0a081b1b1b1b1b1b1b1b12016e120d0a081c1c1c1c1c1c1c1c12016e120d0a081d1d1d1d1d1d1d1d12016e120d0a081e1e1e1e1e1e1e1e12016e120d0a081f1f1f1f1f1f1f1f12016e120d0a08202020202020202012016e120d0a08212121212121212112016e120d0a08222222222222222212016e120d0a08232323232323232312016e120d0a08242424242424242412016e120d0a08252525252525252512016e120d0a08262626262626262612016e120d0a08272727272727272712016e120d0a08282828282828282812016e120d0a08292929292929292912016e120d0a082a2a2a2a2a2a2a2a12016e120d0a082b2b2b2b2b2b2b2b12016e120d0a082c2c2c2c2c2c2c2c12016e120d0a082d2d2d2d2d2d2d2d12016e120d0a082e2e2e2e2e2e2e2e12016e120d0a082f2f2f2f2f2f2f2f12016e120d0a08303030303030303012016e120d0a08313131313131313112016e120d0a08323232323232323212016e120d0a08333333333333333312016e120d0a08343434343434343412016e120d0a08353535353535353512016e120d0a08363636363636363612016e120d0a08373737373737373712016e120d0a08383838383838383812016e120d0a08393939393939393912016e120d0a083a3a3a3a3a3a3a3a12016e120d0a083b3b3b3b3b3b3b3b12016e120d0a083c3c3c3c3c3c3c3c12016e120d0a083d3d3d3d3d3d3d3d12016e120d0a083e3e3e3e3e3e3e3e12016e120d0a083f3f3f3f3f3f3f3f12016e120d0a08404040404040404012016e120d0a08414141414141414112016e1801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A node ID twice is malformed.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "name": "a",
+            "node_id": "0101010101010101"
+          },
+          {
+            "name": "b",
+            "node_id": "0101010101010101"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "00000035ca01320a100f0e0d0c0b0a09080706050403020100120d0a080101010101010101120161120d0a0801010101010101011201621801",
+      "id": "node_names/node_names_node_id_twice",
+      "payload_hex": "ca01320a100f0e0d0c0b0a09080706050403020100120d0a080101010101010101120161120d0a0801010101010101011201621801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "An entry's node_id is an ID, not all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "name": "a",
+            "node_id": "0000000000000000"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "00000026ca01230a100f0e0d0c0b0a09080706050403020100120d0a0800000000000000001201611801",
+      "id": "node_names/node_names_entry_node_id_zero",
+      "payload_hex": "ca01230a100f0e0d0c0b0a09080706050403020100120d0a0800000000000000001201611801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A name of 63 bytes is within the limit; its content is judged by name_invalid.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "node_id": "0101010101010101"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "00000064ca01610a100f0e0d0c0b0a09080706050403020100124b0a080101010101010101123f6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611801",
+      "id": "node_names/node_names_name_63_bytes",
+      "payload_hex": "ca01610a100f0e0d0c0b0a09080706050403020100124b0a080101010101010101123f6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A name that is not a valid host label is judged by name_invalid, never a tunnel close.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "name": "Not A Label!",
+            "node_id": "0101010101010101"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "00000031ca012e0a100f0e0d0c0b0a0908070605040302010012180a080101010101010101120c4e6f742041204c6162656c211801",
+      "id": "node_names/node_names_name_not_a_hostname",
+      "payload_hex": "ca012e0a100f0e0d0c0b0a0908070605040302010012180a080101010101010101120c4e6f742041204c6162656c211801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A name over 63 bytes is malformed, never truncated.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "node_id": "0101010101010101"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "00000065ca01620a100f0e0d0c0b0a09080706050403020100124c0a0801010101010101011240616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611801",
+      "id": "node_names/node_names_name_64_bytes",
+      "payload_hex": "ca01620a100f0e0d0c0b0a09080706050403020100124c0a0801010101010101011240616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "seq is at least 1.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "name": "kitchen",
+            "node_id": "0101010101010101"
+          },
+          {
+            "name": "",
+            "node_id": "0202020202020202"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "NodeNames",
+      "framed_hex": "00000036ca01330a100f0e0d0c0b0a0908070605040302010012130a08010101010101010112076b69746368656e120a0a080202020202020202",
+      "id": "node_names/node_names_seq_0",
+      "payload_hex": "ca01330a100f0e0d0c0b0a0908070605040302010012130a08010101010101010112076b69746368656e120a0a080202020202020202",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "request_id must not be all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "name": "kitchen",
+            "node_id": "0101010101010101"
+          },
+          {
+            "name": "",
+            "node_id": "0202020202020202"
+          }
+        ],
+        "request_id": "00000000000000000000000000000000",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "00000038ca01350a100000000000000000000000000000000012130a08010101010101010112076b69746368656e120a0a0802020202020202021801",
+      "id": "node_names/node_names_request_id_zero",
+      "payload_hex": "ca01350a100000000000000000000000000000000012130a08010101010101010112076b69746368656e120a0a0802020202020202021801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "NodeNames in the wrong direction (§2.4 \"Framing faults\"): NodeNames is a node-to-broker or broker-to-node frame only.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "name": "kitchen",
+            "node_id": "0101010101010101"
+          },
+          {
+            "name": "",
+            "node_id": "0202020202020202"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 1
+      },
+      "frame": "NodeNames",
+      "framed_hex": "00000038ca01350a100f0e0d0c0b0a0908070605040302010012130a08010101010101010112076b69746368656e120a0a0802020202020202021801",
+      "id": "node_names/node_names_wrong_direction",
+      "payload_hex": "ca01350a100f0e0d0c0b0a0908070605040302010012130a08010101010101010112076b69746368656e120a0a0802020202020202021801",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A well-formed NodeNamesResult: the broker sends it.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0202020202020202",
+            "result": "name_invalid"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_recorded"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "00000059d201560a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c6964",
+      "id": "node_names/node_names_result_accepted",
+      "payload_hex": "d201560a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c6964",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "NodeNamesResult with an unknown field number appended: skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0202020202020202",
+            "result": "name_invalid"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_recorded"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "0000005fd2015c0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c69649a0603010203",
+      "id": "node_names/node_names_result_unknown_field_appended",
+      "payload_hex": "d2015c0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c69649a0603010203",
+      "spec": "4.5",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "names_stale carries the recorded_seq.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "recorded_seq": 7,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_stale"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "00000024d201210a100f0e0d0c0b0a09080706050403020100120b6e616d65735f7374616c652007",
+      "id": "node_names/node_names_result_names_stale",
+      "payload_hex": "d201210a100f0e0d0c0b0a09080706050403020100120b6e616d65735f7374616c652007",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "entries come only with names_recorded.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_refused"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "0000003ed2013b0a100f0e0d0c0b0a09080706050403020100120d6e616d65735f726566757365641a180a080101010101010101120c6e616d655f6170706c696564",
+      "id": "node_names/node_names_result_names_refused_with_entries",
+      "payload_hex": "d2013b0a100f0e0d0c0b0a09080706050403020100120d6e616d65735f726566757365641a180a080101010101010101120c6e616d655f6170706c696564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "recorded_seq comes only with names_stale (else 0).",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0202020202020202",
+            "result": "name_invalid"
+          }
+        ],
+        "recorded_seq": 7,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_recorded"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "0000005bd201580a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c69642007",
+      "id": "node_names/node_names_result_names_recorded_with_recorded_seq",
+      "payload_hex": "d201580a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c69642007",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "entries come only with names_recorded.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          }
+        ],
+        "recorded_seq": 7,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_stale"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "0000003ed2013b0a100f0e0d0c0b0a09080706050403020100120b6e616d65735f7374616c651a180a080101010101010101120c6e616d655f6170706c6965642007",
+      "id": "node_names/node_names_result_names_stale_with_entries",
+      "payload_hex": "d2013b0a100f0e0d0c0b0a09080706050403020100120b6e616d65735f7374616c651a180a080101010101010101120c6e616d655f6170706c6965642007",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "names_refused has no entries.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_refused"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "00000024d201210a100f0e0d0c0b0a09080706050403020100120d6e616d65735f72656675736564",
+      "id": "node_names/node_names_result_names_refused",
+      "payload_hex": "d201210a100f0e0d0c0b0a09080706050403020100120d6e616d65735f72656675736564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "An unknown result is shown and not acted on; the set is re-sent 10 minutes later.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_new_thing"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "00000026d201230a100f0e0d0c0b0a09080706050403020100120f6e616d65735f6e65775f7468696e67",
+      "id": "node_names/node_names_result_unknown_result_code",
+      "payload_hex": "d201230a100f0e0d0c0b0a09080706050403020100120f6e616d65735f6e65775f7468696e67",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "An unknown entry result is shown as unknown.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_new_thing"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_recorded"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "00000041d2013e0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a1a0a080101010101010101120e6e616d655f6e65775f7468696e67",
+      "id": "node_names/node_names_result_unknown_entry_code",
+      "payload_hex": "d2013e0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a1a0a080101010101010101120e6e616d655f6e65775f7468696e67",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "result is a code and not empty.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0202020202020202",
+            "result": "name_invalid"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "00000049d201460a100f0e0d0c0b0a090807060504030201001a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c6964",
+      "id": "node_names/node_names_result_result_empty",
+      "payload_hex": "d201460a100f0e0d0c0b0a090807060504030201001a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c6964",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "An entry's node_id is 8 bytes.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "01010101010101",
+            "result": "name_applied"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_recorded"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "0000003ed2013b0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a170a0701010101010101120c6e616d655f6170706c696564",
+      "id": "node_names/node_names_result_entry_node_id_7_bytes",
+      "payload_hex": "d2013b0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a170a0701010101010101120c6e616d655f6170706c696564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "An entry's result is a code.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "Name Applied"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_recorded"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "0000003fd2013c0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c4e616d65204170706c696564",
+      "id": "node_names/node_names_result_entry_result_not_a_code",
+      "payload_hex": "d2013c0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c4e616d65204170706c696564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "64 entries are the most.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0202020202020202",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0303030303030303",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0404040404040404",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0505050505050505",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0606060606060606",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0707070707070707",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0808080808080808",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0909090909090909",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0a0a0a0a0a0a0a0a",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0b0b0b0b0b0b0b0b",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0c0c0c0c0c0c0c0c",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0d0d0d0d0d0d0d0d",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0e0e0e0e0e0e0e0e",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0f0f0f0f0f0f0f0f",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1010101010101010",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1111111111111111",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1212121212121212",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1313131313131313",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1414141414141414",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1515151515151515",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1616161616161616",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1717171717171717",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1818181818181818",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1919191919191919",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1a1a1a1a1a1a1a1a",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1b1b1b1b1b1b1b1b",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1c1c1c1c1c1c1c1c",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1d1d1d1d1d1d1d1d",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1e1e1e1e1e1e1e1e",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1f1f1f1f1f1f1f1f",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2020202020202020",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2121212121212121",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2222222222222222",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2323232323232323",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2424242424242424",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2525252525252525",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2626262626262626",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2727272727272727",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2828282828282828",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2929292929292929",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2a2a2a2a2a2a2a2a",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2b2b2b2b2b2b2b2b",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2c2c2c2c2c2c2c2c",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2d2d2d2d2d2d2d2d",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2e2e2e2e2e2e2e2e",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2f2f2f2f2f2f2f2f",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3030303030303030",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3131313131313131",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3232323232323232",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3333333333333333",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3434343434343434",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3535353535353535",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3636363636363636",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3737373737373737",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3838383838383838",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3939393939393939",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3a3a3a3a3a3a3a3a",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3b3b3b3b3b3b3b3b",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3c3c3c3c3c3c3c3c",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3d3d3d3d3d3d3d3d",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3e3e3e3e3e3e3e3e",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3f3f3f3f3f3f3f3f",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "4040404040404040",
+            "result": "name_applied"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_recorded"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "000006a6d201a20d0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f6170706c6965641a180a080303030303030303120c6e616d655f6170706c6965641a180a080404040404040404120c6e616d655f6170706c6965641a180a080505050505050505120c6e616d655f6170706c6965641a180a080606060606060606120c6e616d655f6170706c6965641a180a080707070707070707120c6e616d655f6170706c6965641a180a080808080808080808120c6e616d655f6170706c6965641a180a080909090909090909120c6e616d655f6170706c6965641a180a080a0a0a0a0a0a0a0a120c6e616d655f6170706c6965641a180a080b0b0b0b0b0b0b0b120c6e616d655f6170706c6965641a180a080c0c0c0c0c0c0c0c120c6e616d655f6170706c6965641a180a080d0d0d0d0d0d0d0d120c6e616d655f6170706c6965641a180a080e0e0e0e0e0e0e0e120c6e616d655f6170706c6965641a180a080f0f0f0f0f0f0f0f120c6e616d655f6170706c6965641a180a081010101010101010120c6e616d655f6170706c6965641a180a081111111111111111120c6e616d655f6170706c6965641a180a081212121212121212120c6e616d655f6170706c6965641a180a081313131313131313120c6e616d655f6170706c6965641a180a081414141414141414120c6e616d655f6170706c6965641a180a081515151515151515120c6e616d655f6170706c6965641a180a081616161616161616120c6e616d655f6170706c6965641a180a081717171717171717120c6e616d655f6170706c6965641a180a081818181818181818120c6e616d655f6170706c6965641a180a081919191919191919120c6e616d655f6170706c6965641a180a081a1a1a1a1a1a1a1a120c6e616d655f6170706c6965641a180a081b1b1b1b1b1b1b1b120c6e616d655f6170706c6965641a180a081c1c1c1c1c1c1c1c120c6e616d655f6170706c6965641a180a081d1d1d1d1d1d1d1d120c6e616d655f6170706c6965641a180a081e1e1e1e1e1e1e1e120c6e616d655f6170706c6965641a180a081f1f1f1f1f1f1f1f120c6e616d655f6170706c6965641a180a082020202020202020120c6e616d655f6170706c6965641a180a082121212121212121120c6e616d655f6170706c6965641a180a082222222222222222120c6e616d655f6170706c6965641a180a082323232323232323120c6e616d655f6170706c6965641a180a082424242424242424120c6e616d655f6170706c6965641a180a082525252525252525120c6e616d655f6170706c6965641a180a082626262626262626120c6e616d655f6170706c6965641a180a082727272727272727120c6e616d655f6170706c6965641a180a082828282828282828120c6e616d655f6170706c6965641a180a082929292929292929120c6e616d655f6170706c6965641a180a082a2a2a2a2a2a2a2a120c6e616d655f6170706c6965641a180a082b2b2b2b2b2b2b2b120c6e616d655f6170706c6965641a180a082c2c2c2c2c2c2c2c120c6e616d655f6170706c6965641a180a082d2d2d2d2d2d2d2d120c6e616d655f6170706c6965641a180a082e2e2e2e2e2e2e2e120c6e616d655f6170706c6965641a180a082f2f2f2f2f2f2f2f120c6e616d655f6170706c6965641a180a083030303030303030120c6e616d655f6170706c6965641a180a083131313131313131120c6e616d655f6170706c6965641a180a083232323232323232120c6e616d655f6170706c6965641a180a083333333333333333120c6e616d655f6170706c6965641a180a083434343434343434120c6e616d655f6170706c6965641a180a083535353535353535120c6e616d655f6170706c6965641a180a083636363636363636120c6e616d655f6170706c6965641a180a083737373737373737120c6e616d655f6170706c6965641a180a083838383838383838120c6e616d655f6170706c6965641a180a083939393939393939120c6e616d655f6170706c6965641a180a083a3a3a3a3a3a3a3a120c6e616d655f6170706c6965641a180a083b3b3b3b3b3b3b3b120c6e616d655f6170706c6965641a180a083c3c3c3c3c3c3c3c120c6e616d655f6170706c6965641a180a083d3d3d3d3d3d3d3d120c6e616d655f6170706c6965641a180a083e3e3e3e3e3e3e3e120c6e616d655f6170706c6965641a180a083f3f3f3f3f3f3f3f120c6e616d655f6170706c6965641a180a084040404040404040120c6e616d655f6170706c696564",
+      "id": "node_names/node_names_result_64_entries",
+      "payload_hex": "d201a20d0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f6170706c6965641a180a080303030303030303120c6e616d655f6170706c6965641a180a080404040404040404120c6e616d655f6170706c6965641a180a080505050505050505120c6e616d655f6170706c6965641a180a080606060606060606120c6e616d655f6170706c6965641a180a080707070707070707120c6e616d655f6170706c6965641a180a080808080808080808120c6e616d655f6170706c6965641a180a080909090909090909120c6e616d655f6170706c6965641a180a080a0a0a0a0a0a0a0a120c6e616d655f6170706c6965641a180a080b0b0b0b0b0b0b0b120c6e616d655f6170706c6965641a180a080c0c0c0c0c0c0c0c120c6e616d655f6170706c6965641a180a080d0d0d0d0d0d0d0d120c6e616d655f6170706c6965641a180a080e0e0e0e0e0e0e0e120c6e616d655f6170706c6965641a180a080f0f0f0f0f0f0f0f120c6e616d655f6170706c6965641a180a081010101010101010120c6e616d655f6170706c6965641a180a081111111111111111120c6e616d655f6170706c6965641a180a081212121212121212120c6e616d655f6170706c6965641a180a081313131313131313120c6e616d655f6170706c6965641a180a081414141414141414120c6e616d655f6170706c6965641a180a081515151515151515120c6e616d655f6170706c6965641a180a081616161616161616120c6e616d655f6170706c6965641a180a081717171717171717120c6e616d655f6170706c6965641a180a081818181818181818120c6e616d655f6170706c6965641a180a081919191919191919120c6e616d655f6170706c6965641a180a081a1a1a1a1a1a1a1a120c6e616d655f6170706c6965641a180a081b1b1b1b1b1b1b1b120c6e616d655f6170706c6965641a180a081c1c1c1c1c1c1c1c120c6e616d655f6170706c6965641a180a081d1d1d1d1d1d1d1d120c6e616d655f6170706c6965641a180a081e1e1e1e1e1e1e1e120c6e616d655f6170706c6965641a180a081f1f1f1f1f1f1f1f120c6e616d655f6170706c6965641a180a082020202020202020120c6e616d655f6170706c6965641a180a082121212121212121120c6e616d655f6170706c6965641a180a082222222222222222120c6e616d655f6170706c6965641a180a082323232323232323120c6e616d655f6170706c6965641a180a082424242424242424120c6e616d655f6170706c6965641a180a082525252525252525120c6e616d655f6170706c6965641a180a082626262626262626120c6e616d655f6170706c6965641a180a082727272727272727120c6e616d655f6170706c6965641a180a082828282828282828120c6e616d655f6170706c6965641a180a082929292929292929120c6e616d655f6170706c6965641a180a082a2a2a2a2a2a2a2a120c6e616d655f6170706c6965641a180a082b2b2b2b2b2b2b2b120c6e616d655f6170706c6965641a180a082c2c2c2c2c2c2c2c120c6e616d655f6170706c6965641a180a082d2d2d2d2d2d2d2d120c6e616d655f6170706c6965641a180a082e2e2e2e2e2e2e2e120c6e616d655f6170706c6965641a180a082f2f2f2f2f2f2f2f120c6e616d655f6170706c6965641a180a083030303030303030120c6e616d655f6170706c6965641a180a083131313131313131120c6e616d655f6170706c6965641a180a083232323232323232120c6e616d655f6170706c6965641a180a083333333333333333120c6e616d655f6170706c6965641a180a083434343434343434120c6e616d655f6170706c6965641a180a083535353535353535120c6e616d655f6170706c6965641a180a083636363636363636120c6e616d655f6170706c6965641a180a083737373737373737120c6e616d655f6170706c6965641a180a083838383838383838120c6e616d655f6170706c6965641a180a083939393939393939120c6e616d655f6170706c6965641a180a083a3a3a3a3a3a3a3a120c6e616d655f6170706c6965641a180a083b3b3b3b3b3b3b3b120c6e616d655f6170706c6965641a180a083c3c3c3c3c3c3c3c120c6e616d655f6170706c6965641a180a083d3d3d3d3d3d3d3d120c6e616d655f6170706c6965641a180a083e3e3e3e3e3e3e3e120c6e616d655f6170706c6965641a180a083f3f3f3f3f3f3f3f120c6e616d655f6170706c6965641a180a084040404040404040120c6e616d655f6170706c696564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "65 entries are out of range.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0202020202020202",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0303030303030303",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0404040404040404",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0505050505050505",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0606060606060606",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0707070707070707",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0808080808080808",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0909090909090909",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0a0a0a0a0a0a0a0a",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0b0b0b0b0b0b0b0b",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0c0c0c0c0c0c0c0c",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0d0d0d0d0d0d0d0d",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0e0e0e0e0e0e0e0e",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0f0f0f0f0f0f0f0f",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1010101010101010",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1111111111111111",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1212121212121212",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1313131313131313",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1414141414141414",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1515151515151515",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1616161616161616",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1717171717171717",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1818181818181818",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1919191919191919",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1a1a1a1a1a1a1a1a",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1b1b1b1b1b1b1b1b",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1c1c1c1c1c1c1c1c",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1d1d1d1d1d1d1d1d",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1e1e1e1e1e1e1e1e",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "1f1f1f1f1f1f1f1f",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2020202020202020",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2121212121212121",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2222222222222222",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2323232323232323",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2424242424242424",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2525252525252525",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2626262626262626",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2727272727272727",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2828282828282828",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2929292929292929",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2a2a2a2a2a2a2a2a",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2b2b2b2b2b2b2b2b",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2c2c2c2c2c2c2c2c",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2d2d2d2d2d2d2d2d",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2e2e2e2e2e2e2e2e",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "2f2f2f2f2f2f2f2f",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3030303030303030",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3131313131313131",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3232323232323232",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3333333333333333",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3434343434343434",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3535353535353535",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3636363636363636",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3737373737373737",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3838383838383838",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3939393939393939",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3a3a3a3a3a3a3a3a",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3b3b3b3b3b3b3b3b",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3c3c3c3c3c3c3c3c",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3d3d3d3d3d3d3d3d",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3e3e3e3e3e3e3e3e",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "3f3f3f3f3f3f3f3f",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "4040404040404040",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "4141414141414141",
+            "result": "name_applied"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_recorded"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "000006c0d201bc0d0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f6170706c6965641a180a080303030303030303120c6e616d655f6170706c6965641a180a080404040404040404120c6e616d655f6170706c6965641a180a080505050505050505120c6e616d655f6170706c6965641a180a080606060606060606120c6e616d655f6170706c6965641a180a080707070707070707120c6e616d655f6170706c6965641a180a080808080808080808120c6e616d655f6170706c6965641a180a080909090909090909120c6e616d655f6170706c6965641a180a080a0a0a0a0a0a0a0a120c6e616d655f6170706c6965641a180a080b0b0b0b0b0b0b0b120c6e616d655f6170706c6965641a180a080c0c0c0c0c0c0c0c120c6e616d655f6170706c6965641a180a080d0d0d0d0d0d0d0d120c6e616d655f6170706c6965641a180a080e0e0e0e0e0e0e0e120c6e616d655f6170706c6965641a180a080f0f0f0f0f0f0f0f120c6e616d655f6170706c6965641a180a081010101010101010120c6e616d655f6170706c6965641a180a081111111111111111120c6e616d655f6170706c6965641a180a081212121212121212120c6e616d655f6170706c6965641a180a081313131313131313120c6e616d655f6170706c6965641a180a081414141414141414120c6e616d655f6170706c6965641a180a081515151515151515120c6e616d655f6170706c6965641a180a081616161616161616120c6e616d655f6170706c6965641a180a081717171717171717120c6e616d655f6170706c6965641a180a081818181818181818120c6e616d655f6170706c6965641a180a081919191919191919120c6e616d655f6170706c6965641a180a081a1a1a1a1a1a1a1a120c6e616d655f6170706c6965641a180a081b1b1b1b1b1b1b1b120c6e616d655f6170706c6965641a180a081c1c1c1c1c1c1c1c120c6e616d655f6170706c6965641a180a081d1d1d1d1d1d1d1d120c6e616d655f6170706c6965641a180a081e1e1e1e1e1e1e1e120c6e616d655f6170706c6965641a180a081f1f1f1f1f1f1f1f120c6e616d655f6170706c6965641a180a082020202020202020120c6e616d655f6170706c6965641a180a082121212121212121120c6e616d655f6170706c6965641a180a082222222222222222120c6e616d655f6170706c6965641a180a082323232323232323120c6e616d655f6170706c6965641a180a082424242424242424120c6e616d655f6170706c6965641a180a082525252525252525120c6e616d655f6170706c6965641a180a082626262626262626120c6e616d655f6170706c6965641a180a082727272727272727120c6e616d655f6170706c6965641a180a082828282828282828120c6e616d655f6170706c6965641a180a082929292929292929120c6e616d655f6170706c6965641a180a082a2a2a2a2a2a2a2a120c6e616d655f6170706c6965641a180a082b2b2b2b2b2b2b2b120c6e616d655f6170706c6965641a180a082c2c2c2c2c2c2c2c120c6e616d655f6170706c6965641a180a082d2d2d2d2d2d2d2d120c6e616d655f6170706c6965641a180a082e2e2e2e2e2e2e2e120c6e616d655f6170706c6965641a180a082f2f2f2f2f2f2f2f120c6e616d655f6170706c6965641a180a083030303030303030120c6e616d655f6170706c6965641a180a083131313131313131120c6e616d655f6170706c6965641a180a083232323232323232120c6e616d655f6170706c6965641a180a083333333333333333120c6e616d655f6170706c6965641a180a083434343434343434120c6e616d655f6170706c6965641a180a083535353535353535120c6e616d655f6170706c6965641a180a083636363636363636120c6e616d655f6170706c6965641a180a083737373737373737120c6e616d655f6170706c6965641a180a083838383838383838120c6e616d655f6170706c6965641a180a083939393939393939120c6e616d655f6170706c6965641a180a083a3a3a3a3a3a3a3a120c6e616d655f6170706c6965641a180a083b3b3b3b3b3b3b3b120c6e616d655f6170706c6965641a180a083c3c3c3c3c3c3c3c120c6e616d655f6170706c6965641a180a083d3d3d3d3d3d3d3d120c6e616d655f6170706c6965641a180a083e3e3e3e3e3e3e3e120c6e616d655f6170706c6965641a180a083f3f3f3f3f3f3f3f120c6e616d655f6170706c6965641a180a084040404040404040120c6e616d655f6170706c6965641a180a084141414141414141120c6e616d655f6170706c696564",
+      "id": "node_names/node_names_result_65_entries",
+      "payload_hex": "d201bc0d0a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f6170706c6965641a180a080303030303030303120c6e616d655f6170706c6965641a180a080404040404040404120c6e616d655f6170706c6965641a180a080505050505050505120c6e616d655f6170706c6965641a180a080606060606060606120c6e616d655f6170706c6965641a180a080707070707070707120c6e616d655f6170706c6965641a180a080808080808080808120c6e616d655f6170706c6965641a180a080909090909090909120c6e616d655f6170706c6965641a180a080a0a0a0a0a0a0a0a120c6e616d655f6170706c6965641a180a080b0b0b0b0b0b0b0b120c6e616d655f6170706c6965641a180a080c0c0c0c0c0c0c0c120c6e616d655f6170706c6965641a180a080d0d0d0d0d0d0d0d120c6e616d655f6170706c6965641a180a080e0e0e0e0e0e0e0e120c6e616d655f6170706c6965641a180a080f0f0f0f0f0f0f0f120c6e616d655f6170706c6965641a180a081010101010101010120c6e616d655f6170706c6965641a180a081111111111111111120c6e616d655f6170706c6965641a180a081212121212121212120c6e616d655f6170706c6965641a180a081313131313131313120c6e616d655f6170706c6965641a180a081414141414141414120c6e616d655f6170706c6965641a180a081515151515151515120c6e616d655f6170706c6965641a180a081616161616161616120c6e616d655f6170706c6965641a180a081717171717171717120c6e616d655f6170706c6965641a180a081818181818181818120c6e616d655f6170706c6965641a180a081919191919191919120c6e616d655f6170706c6965641a180a081a1a1a1a1a1a1a1a120c6e616d655f6170706c6965641a180a081b1b1b1b1b1b1b1b120c6e616d655f6170706c6965641a180a081c1c1c1c1c1c1c1c120c6e616d655f6170706c6965641a180a081d1d1d1d1d1d1d1d120c6e616d655f6170706c6965641a180a081e1e1e1e1e1e1e1e120c6e616d655f6170706c6965641a180a081f1f1f1f1f1f1f1f120c6e616d655f6170706c6965641a180a082020202020202020120c6e616d655f6170706c6965641a180a082121212121212121120c6e616d655f6170706c6965641a180a082222222222222222120c6e616d655f6170706c6965641a180a082323232323232323120c6e616d655f6170706c6965641a180a082424242424242424120c6e616d655f6170706c6965641a180a082525252525252525120c6e616d655f6170706c6965641a180a082626262626262626120c6e616d655f6170706c6965641a180a082727272727272727120c6e616d655f6170706c6965641a180a082828282828282828120c6e616d655f6170706c6965641a180a082929292929292929120c6e616d655f6170706c6965641a180a082a2a2a2a2a2a2a2a120c6e616d655f6170706c6965641a180a082b2b2b2b2b2b2b2b120c6e616d655f6170706c6965641a180a082c2c2c2c2c2c2c2c120c6e616d655f6170706c6965641a180a082d2d2d2d2d2d2d2d120c6e616d655f6170706c6965641a180a082e2e2e2e2e2e2e2e120c6e616d655f6170706c6965641a180a082f2f2f2f2f2f2f2f120c6e616d655f6170706c6965641a180a083030303030303030120c6e616d655f6170706c6965641a180a083131313131313131120c6e616d655f6170706c6965641a180a083232323232323232120c6e616d655f6170706c6965641a180a083333333333333333120c6e616d655f6170706c6965641a180a083434343434343434120c6e616d655f6170706c6965641a180a083535353535353535120c6e616d655f6170706c6965641a180a083636363636363636120c6e616d655f6170706c6965641a180a083737373737373737120c6e616d655f6170706c6965641a180a083838383838383838120c6e616d655f6170706c6965641a180a083939393939393939120c6e616d655f6170706c6965641a180a083a3a3a3a3a3a3a3a120c6e616d655f6170706c6965641a180a083b3b3b3b3b3b3b3b120c6e616d655f6170706c6965641a180a083c3c3c3c3c3c3c3c120c6e616d655f6170706c6965641a180a083d3d3d3d3d3d3d3d120c6e616d655f6170706c6965641a180a083e3e3e3e3e3e3e3e120c6e616d655f6170706c6965641a180a083f3f3f3f3f3f3f3f120c6e616d655f6170706c6965641a180a084040404040404040120c6e616d655f6170706c6965641a180a084141414141414141120c6e616d655f6170706c696564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "NodeNamesResult in the wrong direction (§2.4 \"Framing faults\"): NodeNamesResult is a node-to-broker or broker-to-node frame only.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "node_id": "0101010101010101",
+            "result": "name_applied"
+          },
+          {
+            "node_id": "0202020202020202",
+            "result": "name_invalid"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "names_recorded"
+      },
+      "frame": "NodeNamesResult",
+      "framed_hex": "00000059d201560a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c6964",
+      "id": "node_names/node_names_result_wrong_direction",
+      "payload_hex": "d201560a100f0e0d0c0b0a09080706050403020100120e6e616d65735f7265636f726465641a180a080101010101010101120c6e616d655f6170706c6965641a180a080202020202020202120c6e616d655f696e76616c6964",
+      "spec": "4.5"
+    }
+  ]
+}

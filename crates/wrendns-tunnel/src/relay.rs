@@ -303,6 +303,19 @@ pub fn classify(
     slug: &str,
     suffix: &str,
 ) -> Result<Class, Refusal> {
+    classify_named(authority, dst_port, slug, suffix, None)
+}
+
+/// Like [`classify`], with this node's own name (§6.1, ADR-1117 p61): a `<node>.<slug>.<suffix>`
+/// label is served only when it is that name (ASCII case-folded); with no valid name, or another
+/// node's, it is `unknown_name`. The node has no name until T36.5's behaviour sets one.
+pub fn classify_named(
+    authority: &str,
+    dst_port: u16,
+    slug: &str,
+    suffix: &str,
+    own_name: Option<&str>,
+) -> Result<Class, Refusal> {
     let acceptor = match dst_port {
         853 => Acceptor::Dot,
         443 => Acceptor::Https,
@@ -329,7 +342,9 @@ pub fn classify(
     } else if prefix
         .strip_suffix(slug.as_str())
         .and_then(|p| p.strip_suffix('.'))
-        .is_some_and(one_label)
+        .is_some_and(|l| {
+            one_label(l) && own_name.is_some_and(|n| !n.is_empty() && n.eq_ignore_ascii_case(l))
+        })
     {
         (Budget::Ui, false)
     } else {
@@ -762,7 +777,31 @@ mod tests {
     fn cld_901_classification_by_name() {
         let c = |n| classify(n, 443, "example", "wrendns.net");
         assert_eq!(c("example.wrendns.net").unwrap().budget, Budget::Ui);
-        assert_eq!(c("pi1.example.wrendns.net").unwrap().budget, Budget::Ui);
+        // A node label is served only for this node's own name (ADR-1117 p61): the node has none.
+        assert_eq!(c("pi1.example.wrendns.net"), Err(Refusal::UnknownName));
+        let named = |n, own| classify_named(n, 443, "example", "wrendns.net", own);
+        let ui = |r: Result<Class, Refusal>| r.map(|c| c.budget);
+        assert_eq!(
+            ui(named("pi1.example.wrendns.net", Some("pi1"))),
+            Ok(Budget::Ui)
+        );
+        assert_eq!(
+            ui(named("PI1.Example.wrendns.net", Some("pi1"))),
+            Ok(Budget::Ui)
+        );
+        assert_eq!(
+            ui(named("pi2.example.wrendns.net", Some("pi1"))),
+            Err(Refusal::UnknownName)
+        );
+        assert_eq!(
+            ui(named("pi1.example.wrendns.net", None)),
+            Err(Refusal::UnknownName)
+        );
+        assert_eq!(
+            ui(named("pi1.example.wrendns.net", Some(""))),
+            Err(Refusal::UnknownName)
+        );
+        assert_eq!(ui(named("example.wrendns.net", None)), Ok(Budget::Ui));
         assert_eq!(c("example-dns.wrendns.net").unwrap().budget, Budget::Dns);
         assert_eq!(c("other.wrendns.net"), Err(Refusal::UnknownName));
         assert_eq!(c("a.b.example.wrendns.net"), Err(Refusal::UnknownName));

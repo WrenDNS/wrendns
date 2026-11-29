@@ -1,0 +1,317 @@
+{
+  "description": "T36.5's member removal and disconnect frames, tags 19 to 21, feature group identity-v1 (spec/14 section 4.5, 9, Appendix A).",
+  "format": 1,
+  "frame": "MemberRemoved, MemberRemovedResult, Disconnect",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A well-formed MemberRemoved: the node sends it.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "node_id": "0011223344556677",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "MemberRemoved",
+      "framed_hex": "0000001f9a011c0a100f0e0d0c0b0a0908070605040302010012080011223344556677",
+      "id": "member_removed/member_removed_accepted",
+      "payload_hex": "9a011c0a100f0e0d0c0b0a0908070605040302010012080011223344556677",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "MemberRemoved with an unknown field number appended: skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "node_id": "0011223344556677",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "MemberRemoved",
+      "framed_hex": "000000259a01220a100f0e0d0c0b0a09080706050403020100120800112233445566779a0603010203",
+      "id": "member_removed/member_removed_unknown_field_appended",
+      "payload_hex": "9a01220a100f0e0d0c0b0a09080706050403020100120800112233445566779a0603010203",
+      "spec": "4.5",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "node_id is an ID, not all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "node_id": "0000000000000000",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "MemberRemoved",
+      "framed_hex": "0000001f9a011c0a100f0e0d0c0b0a0908070605040302010012080000000000000000",
+      "id": "member_removed/member_removed_node_id_zero",
+      "payload_hex": "9a011c0a100f0e0d0c0b0a0908070605040302010012080000000000000000",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "request_id must not be all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "node_id": "0011223344556677",
+        "request_id": "00000000000000000000000000000000"
+      },
+      "frame": "MemberRemoved",
+      "framed_hex": "0000001f9a011c0a100000000000000000000000000000000012080011223344556677",
+      "id": "member_removed/member_removed_request_id_zero",
+      "payload_hex": "9a011c0a100000000000000000000000000000000012080011223344556677",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "MemberRemoved in the wrong direction (§2.4 \"Framing faults\"): MemberRemoved is a node-to-broker or broker-to-node frame only.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "node_id": "0011223344556677",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "MemberRemoved",
+      "framed_hex": "0000001f9a011c0a100f0e0d0c0b0a0908070605040302010012080011223344556677",
+      "id": "member_removed/member_removed_wrong_direction",
+      "payload_hex": "9a011c0a100f0e0d0c0b0a0908070605040302010012080011223344556677",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A well-formed MemberRemovedResult: the broker sends it.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "node_id": "0011223344556677",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "removal_applied"
+      },
+      "frame": "MemberRemovedResult",
+      "framed_hex": "00000030a2012d0a100f0e0d0c0b0a09080706050403020100120800112233445566771a0f72656d6f76616c5f6170706c696564",
+      "id": "member_removed/member_removed_result_accepted",
+      "payload_hex": "a2012d0a100f0e0d0c0b0a09080706050403020100120800112233445566771a0f72656d6f76616c5f6170706c696564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "MemberRemovedResult with an unknown field number appended: skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "node_id": "0011223344556677",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "removal_applied"
+      },
+      "frame": "MemberRemovedResult",
+      "framed_hex": "00000036a201330a100f0e0d0c0b0a09080706050403020100120800112233445566771a0f72656d6f76616c5f6170706c6965649a0603010203",
+      "id": "member_removed/member_removed_result_unknown_field_appended",
+      "payload_hex": "a201330a100f0e0d0c0b0a09080706050403020100120800112233445566771a0f72656d6f76616c5f6170706c6965649a0603010203",
+      "spec": "4.5",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "removal_held is a result code.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "node_id": "0011223344556677",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "removal_held"
+      },
+      "frame": "MemberRemovedResult",
+      "framed_hex": "0000002da2012a0a100f0e0d0c0b0a09080706050403020100120800112233445566771a0c72656d6f76616c5f68656c64",
+      "id": "member_removed/member_removed_result_removal_held",
+      "payload_hex": "a2012a0a100f0e0d0c0b0a09080706050403020100120800112233445566771a0c72656d6f76616c5f68656c64",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "An unknown result code is shown as unknown and not acted on.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "node_id": "0011223344556677",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "removal_new_thing"
+      },
+      "frame": "MemberRemovedResult",
+      "framed_hex": "00000032a2012f0a100f0e0d0c0b0a09080706050403020100120800112233445566771a1172656d6f76616c5f6e65775f7468696e67",
+      "id": "member_removed/member_removed_result_unknown_code",
+      "payload_hex": "a2012f0a100f0e0d0c0b0a09080706050403020100120800112233445566771a1172656d6f76616c5f6e65775f7468696e67",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "result is a code and not empty.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "node_id": "0011223344556677",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "MemberRemovedResult",
+      "framed_hex": "0000001fa2011c0a100f0e0d0c0b0a0908070605040302010012080011223344556677",
+      "id": "member_removed/member_removed_result_result_empty",
+      "payload_hex": "a2011c0a100f0e0d0c0b0a0908070605040302010012080011223344556677",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "node_id is 8 bytes.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "node_id": "fefefefefefefe",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "removal_applied"
+      },
+      "frame": "MemberRemovedResult",
+      "framed_hex": "0000002fa2012c0a100f0e0d0c0b0a090807060504030201001207fefefefefefefe1a0f72656d6f76616c5f6170706c696564",
+      "id": "member_removed/member_removed_result_node_id_7_bytes",
+      "payload_hex": "a2012c0a100f0e0d0c0b0a090807060504030201001207fefefefefefefe1a0f72656d6f76616c5f6170706c696564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "MemberRemovedResult in the wrong direction (§2.4 \"Framing faults\"): MemberRemovedResult is a node-to-broker or broker-to-node frame only.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "node_id": "0011223344556677",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "removal_applied"
+      },
+      "frame": "MemberRemovedResult",
+      "framed_hex": "00000030a2012d0a100f0e0d0c0b0a09080706050403020100120800112233445566771a0f72656d6f76616c5f6170706c696564",
+      "id": "member_removed/member_removed_result_wrong_direction",
+      "payload_hex": "a2012d0a100f0e0d0c0b0a09080706050403020100120800112233445566771a0f72656d6f76616c5f6170706c696564",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "A well-formed Disconnect: the node sends it.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "reason": "leave",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "Disconnect",
+      "framed_hex": "0000001caa01190a100f0e0d0c0b0a0908070605040302010012056c65617665",
+      "id": "member_removed/disconnect_accepted",
+      "payload_hex": "aa01190a100f0e0d0c0b0a0908070605040302010012056c65617665",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "Disconnect with an unknown field number appended: skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "reason": "leave",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "Disconnect",
+      "framed_hex": "00000022aa011f0a100f0e0d0c0b0a0908070605040302010012056c656176659a0603010203",
+      "id": "member_removed/disconnect_unknown_field_appended",
+      "payload_hex": "aa011f0a100f0e0d0c0b0a0908070605040302010012056c656176659a0603010203",
+      "spec": "4.5",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "reason unlink.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "reason": "unlink",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "Disconnect",
+      "framed_hex": "0000001daa011a0a100f0e0d0c0b0a090807060504030201001206756e6c696e6b",
+      "id": "member_removed/disconnect_unlink",
+      "payload_hex": "aa011a0a100f0e0d0c0b0a090807060504030201001206756e6c696e6b",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "Any other code is read as leave, for the event log only.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "reason": "something_else",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "Disconnect",
+      "framed_hex": "00000025aa01220a100f0e0d0c0b0a09080706050403020100120e736f6d657468696e675f656c7365",
+      "id": "member_removed/disconnect_other_code_reads_as_leave",
+      "payload_hex": "aa01220a100f0e0d0c0b0a09080706050403020100120e736f6d657468696e675f656c7365",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "An empty reason reads as leave.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "Disconnect",
+      "framed_hex": "00000015aa01120a100f0e0d0c0b0a09080706050403020100",
+      "id": "member_removed/disconnect_reason_empty",
+      "payload_hex": "aa01120a100f0e0d0c0b0a09080706050403020100",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "reason is a lowercase snake_case code.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "reason": "Leave Now",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "Disconnect",
+      "framed_hex": "00000020aa011d0a100f0e0d0c0b0a0908070605040302010012094c65617665204e6f77",
+      "id": "member_removed/disconnect_reason_not_a_code",
+      "payload_hex": "aa011d0a100f0e0d0c0b0a0908070605040302010012094c65617665204e6f77",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "request_id must not be all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "reason": "leave",
+        "request_id": "00000000000000000000000000000000"
+      },
+      "frame": "Disconnect",
+      "framed_hex": "0000001caa01190a100000000000000000000000000000000012056c65617665",
+      "id": "member_removed/disconnect_request_id_zero",
+      "payload_hex": "aa01190a100000000000000000000000000000000012056c65617665",
+      "spec": "4.5"
+    },
+    {
+      "adr": "ADR-1120 p2",
+      "description": "Disconnect in the wrong direction (§2.4 \"Framing faults\"): Disconnect is a node-to-broker or broker-to-node frame only.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "reason": "leave",
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "Disconnect",
+      "framed_hex": "0000001caa01190a100f0e0d0c0b0a0908070605040302010012056c65617665",
+      "id": "member_removed/disconnect_wrong_direction",
+      "payload_hex": "aa01190a100f0e0d0c0b0a0908070605040302010012056c65617665",
+      "spec": "4.5"
+    }
+  ]
+}

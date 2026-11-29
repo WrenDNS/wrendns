@@ -344,6 +344,10 @@ fn cld_901_vector_bytes_in_the_spec_text_are_identical() {
             "**V5. IPv4 with all three TLVs of §2.3.**",
         ),
         ("proxy_v2/v7_mixed_case_sni", "**V7. A mixed-case SNI**"),
+        (
+            "proxy_v2/v8_whole_header",
+            "**V8. V7 as the broker writes it, a whole header**",
+        ),
     ] {
         assert_eq!(
             header(id),
