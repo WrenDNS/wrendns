@@ -3004,7 +3004,7 @@ impl Backend for ApiBackend {
             return None;
         }
         let now = crate::pipeline::unix_now();
-        let window = self.src.pipeline.telemetry.map_window(now)?;
+        let mut window = self.src.pipeline.telemetry.map_window(now)?;
         let upstreams = self
             .upstreams()
             .into_iter()
@@ -3035,6 +3035,18 @@ impl Backend for ApiBackend {
         } else {
             Vec::new()
         };
+        // REQ: OBS-902 (ADR-1122 section 2) — the window's answer prefixes, cut from the first
+        // A or AAAA address of each answer sent (never the address; none at privacy level 3).
+        // (Moved out of the window, so a part carries them once.)
+        let answers = std::mem::take(&mut window.answers)
+            .into_iter()
+            .map(|a| wrendns_api::map::AnswerPrefix {
+                addr: a.addr,
+                weighted: u64::from(a.c.weighted),
+                sampled: u64::from(a.c.sampled),
+                slow: u64::from(a.c.slow),
+            })
+            .collect();
         Some(wrendns_api::map::MapPart {
             node: crate::http::node_name(&cfg),
             window,
@@ -3043,10 +3055,9 @@ impl Backend for ApiBackend {
             reasons,
             groups: cfg.group.iter().map(|g| g.name.to_string()).collect(),
             anomalous,
-            // REQ: OBS-902 (ADR-970) - the answer address isn't recorded (the ring record would
-            // grow), so the world view has upstream markers only.
-            answers_recorded: false,
-            answers: Vec::new(),
+            // REQ: OBS-902 (ADR-1122 section 1) - the answer address is recorded now.
+            answers_recorded: true,
+            answers,
         })
     }
 
@@ -9759,6 +9770,7 @@ mod top_range_tests {
                 answers: 1,
             },
             Name::from_wire(b"\x07example\x03com\x00"),
+            wrendns_telemetry::event::Answer::NONE,
         )
     }
 

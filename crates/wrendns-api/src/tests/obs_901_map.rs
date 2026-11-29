@@ -49,6 +49,7 @@ pub(super) fn part(node: &str) -> MapPart {
             }],
             other: Counts::default(),
             recent: Vec::new(),
+            answers: Vec::new(),
         },
         upstreams: vec![PartUpstream {
             id: 1,

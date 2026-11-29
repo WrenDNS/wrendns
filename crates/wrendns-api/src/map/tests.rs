@@ -331,6 +331,7 @@ fn part(node: &str, entries: Vec<Entry>) -> MapPart {
             entries,
             other: Counts::default(),
             recent: Vec::new(),
+            answers: Vec::new(),
         },
         upstreams: vec![
             PartUpstream {

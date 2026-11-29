@@ -22,7 +22,7 @@ use std::time::Instant;
 use parking_lot::Mutex;
 use wrendns_proto::{NameBuf, Query};
 
-pub use entry::{Client, Uncacheable};
+pub use entry::{ANSWER_V6, Client, Uncacheable, answer_span};
 pub use singleflight::{Flight, FlightGuard, Singleflight};
 
 /// One cached answer, as [`Cache::inspect`] reports it.
@@ -304,6 +304,10 @@ pub enum Lookup {
     Hit {
         len: usize,
         prefetch: bool,
+        /// REQ: OBS-902 — where the RDATA of the first A or AAAA of the answer written to `out`
+        /// starts, with [`ANSWER_V6`] set for an AAAA ([`answer_span`] splits it; 0: none). Valid
+        /// for the bytes just written: the caller clears it for any change it makes to them.
+        answer_at: u16,
     },
     /// Expired but still within the serve-stale window: resolve upstream, and fall back to
     /// [`Cache::get_stale`] if that fails or is too slow (DNS-007).
@@ -418,7 +422,11 @@ impl Cache {
                         e.prefetch_signaled = true;
                     }
                     match entry::write(e, client, now, None, out) {
-                        Some(len) => Lookup::Hit { len, prefetch },
+                        Some(len) => Lookup::Hit {
+                            len,
+                            prefetch,
+                            answer_at: e.answer_at,
+                        },
                         None => Lookup::Miss,
                     }
                 // REQ: DNS-007 — an expired SERVFAIL is a miss, never a stale answer: serving it
@@ -453,6 +461,20 @@ impl Cache {
         now: Instant,
         out: &mut [u8],
     ) -> Option<usize> {
+        self.get_stale_answer(key, qname, client, now, out)
+            .map(|(len, _)| len)
+    }
+
+    /// [`Self::get_stale`] with the offset of the first A or AAAA address, as [`Lookup::Hit`]
+    /// carries it (REQ: OBS-902).
+    pub fn get_stale_answer(
+        &self,
+        key: &CacheKey,
+        qname: &NameBuf,
+        client: &Client<'_>,
+        now: Instant,
+        out: &mut [u8],
+    ) -> Option<(usize, u16)> {
         if !self.policy.serve_stale {
             return None;
         }
@@ -468,7 +490,7 @@ impl Cache {
         }
         let len = entry::write(e, client, now, Some(self.policy.stale_answer_ttl), out)?;
         shard.stats.stale_served += 1;
-        Some(len)
+        Some((len, e.answer_at))
     }
 
     /// Caches `resp` (an upstream answer to `q`) if it is cacheable. Replaces any entry with
@@ -507,9 +529,21 @@ impl Cache {
         client: &Client<'_>,
         out: &mut [u8],
     ) -> Option<usize> {
+        Self::render_answer(q, resp, client, out).map(|(len, _)| len)
+    }
+
+    /// [`Self::render`] with the offset of the first A or AAAA address of the answer written
+    /// (0: none), as [`Lookup::Hit`] carries it (REQ: OBS-902).
+    pub fn render_answer(
+        q: &Query<'_>,
+        resp: &[u8],
+        client: &Client<'_>,
+        out: &mut [u8],
+    ) -> Option<(usize, u16)> {
         let now = Instant::now();
         let e = entry::prepare(q, resp, None, now).ok()?;
-        entry::write(&e, client, now, None, out)
+        let len = entry::write(&e, client, now, None, out)?;
+        Some((len, e.answer_at))
     }
 
     /// REQ: DNS-006 (T6.13) — every cached answer for `name` (any type, view, or DO/CD

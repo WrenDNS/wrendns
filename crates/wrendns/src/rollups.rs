@@ -393,10 +393,12 @@ mod tests {
         agg.record(&seen(Record::Query(
             query(hour + 5, Status::Blocked),
             Name::from_wire(ADS),
+            wrendns_telemetry::event::Answer::NONE,
         )));
         agg.record(&seen(Record::Query(
             query(hour + 3_600_000_000, Status::Cached),
             Name::from_wire(b"\x03new\x07example\x00"),
+            wrendns_telemetry::event::Answer::NONE,
         )));
         agg
     }

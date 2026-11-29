@@ -411,11 +411,11 @@ fn obs_901_record_sizes_are_pinned() {
     assert_eq!(size_of::<QueryEvent>(), SIZE_QUERY_EVENT);
     assert_eq!(size_of::<Record>(), SIZE_RECORD);
     assert_eq!(size_of::<Name>(), 256);
-    assert_eq!(crate::event::MAX_RECORD, 316);
+    assert_eq!(crate::event::MAX_RECORD, 333);
 }
 
 const SIZE_QUERY_EVENT: usize = 64;
-const SIZE_RECORD: usize = 320;
+const SIZE_RECORD: usize = 344;
 
 /// Events through the hub reach the sampler after the privacy level; turning the map off drops
 /// the state.
@@ -514,7 +514,16 @@ fn throughput_ab(clients: u64, settings: Settings) {
                 let c = rng.next() % clients;
                 e.client_ip[13] = u8::try_from((c >> 8) & 0xff).unwrap_or(0);
                 e.client_ip[14] = u8::try_from(c & 0xff).unwrap_or(0);
-                hub.emit_query(&e, name);
+                // REQ: OBS-902 — each event carries the first address of its answer (1,000
+                // prefixes: past the 256 a slot keeps), as a node's events do now.
+                let p = rng.next() % 1_000;
+                let addr = [
+                    198,
+                    51,
+                    u8::try_from(p >> 8).unwrap_or(0),
+                    u8::try_from(p & 0xff).unwrap_or(0),
+                ];
+                hub.emit_query_answer(&e, name, &addr);
             }
             let t = Instant::now();
             let n = hub.drain_once(&mut d);
@@ -567,4 +576,148 @@ fn obs_901_new_sampler_ignores_earlier_ring_drops() {
     let w = s.window(1_700_000_000);
     assert_eq!(w.dropped, 0);
     assert!(w.entries.iter().all(|e| e.c.weighted < 100));
+}
+
+fn answer(ip: &str) -> crate::event::Answer {
+    match ip.parse::<std::net::IpAddr>().unwrap() {
+        std::net::IpAddr::V4(v) => crate::event::Answer::from_bytes(&v.octets()),
+        std::net::IpAddr::V6(v) => crate::event::Answer::from_bytes(&v.octets()),
+    }
+}
+
+/// REQ: OBS-902 (ADR-1122 section 2) — the sampler keeps each answer as its prefix, a /24 for
+/// IPv4 and a /48 for IPv6, summed over the window, whatever the privacy level below 3; never the
+/// address itself; the lookups with no address add none.
+#[test]
+fn obs_902_sampler_keeps_answer_prefixes() {
+    let t = 1_700_000_000_000_000;
+    let mut s = Sampler::new(Settings::default(), 0);
+    for i in 0..30u8 {
+        s.offer_answer(
+            &ev(t + u64::from(i), 7, Status::Cached, 0, 20),
+            &answer(&format!("198.51.100.{i}")),
+        );
+    }
+    for i in 0..10u16 {
+        s.offer_answer(
+            &ev(t + 100 + u64::from(i), 7, Status::Forwarded, 1, 20),
+            &answer(&format!("2001:db8:aaaa:{i}::1")),
+        );
+    }
+    s.offer(&ev(t + 200, 7, Status::Cached, 0, 20));
+    let w = s.window(1_700_000_000);
+    let by: std::collections::BTreeMap<_, _> =
+        w.answers.iter().map(|a| (a.addr, a.c.weighted)).collect();
+    assert_eq!(by[&"198.51.100.0".parse::<std::net::IpAddr>().unwrap()], 30);
+    assert_eq!(
+        by[&"2001:db8:aaaa::".parse::<std::net::IpAddr>().unwrap()],
+        10
+    );
+    assert_eq!(by.len(), 2, "{by:?}");
+    // Ranked by weight; the lookup that had no address is not in them.
+    assert!(w.answers[0].c.weighted >= w.answers[1].c.weighted);
+    assert!(w.answers.iter().all(|a| a.c.sampled == a.c.weighted));
+    // An IPv4-mapped IPv6 answer is the IPv4 prefix.
+    s.offer_answer(
+        &ev(t + 300, 7, Status::Cached, 0, 20),
+        &answer("::ffff:198.51.100.9"),
+    );
+    let w = s.window(1_700_000_000);
+    let v4 = w.answers.iter().find(|a| a.addr.is_ipv4()).unwrap();
+    assert_eq!(v4.c.weighted, 31);
+}
+
+/// REQ: OBS-902 (ADR-1122 section 2) — at most `PREFIXES_PER_SLOT` prefixes a slot, inside the
+/// sampler's byte cap; a slot that comes round again gives its rows back.
+#[test]
+fn obs_902_sampler_answer_prefixes_are_bounded() {
+    let t = 1_700_000_000_000_000;
+    let mut s = Sampler::new(
+        Settings {
+            event_rate: 2_000,
+            ..Settings::default()
+        },
+        0,
+    );
+    for i in 0..400u32 {
+        let ip = format!("198.{}.{}.1", 18 + i / 256, i % 256);
+        s.offer_answer(
+            &ev(t + u64::from(i), 7, Status::Cached, 0, 20),
+            &answer(&ip),
+        );
+    }
+    let w = s.window(1_700_000_000);
+    assert_eq!(w.answers.len(), PREFIXES_PER_SLOT);
+    assert!(s.entry_bytes() <= MAX_BYTES);
+    // A row is what `PREFIX_BYTES` says: 12 slots of 256 rows are 120 KiB at the cap.
+    assert_eq!(std::mem::size_of::<(PrefixKey, Counts)>(), PREFIX_BYTES);
+    assert_eq!(SLOTS * PREFIXES_PER_SLOT * PREFIX_BYTES, 122_880);
+    // A prefix already held keeps counting once the table is full.
+    for _ in 0..5 {
+        s.offer_answer(
+            &ev(t + 5_000, 7, Status::Cached, 0, 20),
+            &answer("198.18.0.200"),
+        );
+    }
+    let w = s.window(1_700_000_000);
+    assert_eq!(
+        w.answers[0].addr,
+        "198.18.0.0".parse::<std::net::IpAddr>().unwrap()
+    );
+    assert_eq!(w.answers[0].c.weighted, 6);
+    let later = t + 61_000_000;
+    s.offer_answer(&ev(later, 7, Status::Cached, 0, 20), &answer("203.0.113.5"));
+    let w = s.window(1_700_000_061);
+    assert_eq!(w.answers.len(), 1, "the old window is gone");
+}
+
+/// REQ: OBS-902 (ADR-1122 section 2) — what the sampler keeps of an answer at each privacy level
+/// through the hub: the prefix (never the address) at 0, 1 and 2, nothing at 3, and nothing
+/// already kept survives a rise to 3.
+#[test]
+fn obs_902_answer_privacy_levels() {
+    let hub = crate::Hub::new(1 << 16);
+    hub.set_map(Some(Settings::default()));
+    let mut d = hub.drainer();
+    let name = Name::from_wire(b"\x07example\x03com\x00");
+    let t = 1_700_000_000_000_000u64;
+    for level in 0..3u8 {
+        hub.set_privacy(level);
+        let third = 100 + level;
+        hub.emit_query_answer(
+            &ev(t + u64::from(level), 7, Status::Forwarded, 1, 20),
+            name.as_wire(),
+            &[198, 51, third, 77],
+        );
+        hub.drain_once(&mut d);
+        let w = hub.map_window(1_700_000_000).unwrap();
+        let wanted: std::net::IpAddr = format!("198.51.{third}.0").parse().unwrap();
+        assert!(
+            w.answers.iter().any(|a| a.addr == wanted),
+            "level {level}: the prefix is kept: {:?}",
+            w.answers
+        );
+        assert!(
+            w.answers.iter().all(|a| match a.addr {
+                std::net::IpAddr::V4(v) => v.octets()[3] == 0,
+                std::net::IpAddr::V6(v) => v.octets()[6..] == [0; 10],
+            }),
+            "never a whole address"
+        );
+    }
+    hub.set_privacy(3);
+    assert!(
+        hub.map_window(1_700_000_000).unwrap().answers.is_empty(),
+        "a rise to level 3 purges what was kept"
+    );
+    hub.emit_query_answer(
+        &ev(t + 50, 7, Status::Forwarded, 1, 20),
+        name.as_wire(),
+        &[203, 0, 113, 5],
+    );
+    hub.drain_once(&mut d);
+    assert!(
+        hub.map_window(1_700_000_000).unwrap().answers.is_empty(),
+        "level 3 keeps no answer"
+    );
 }

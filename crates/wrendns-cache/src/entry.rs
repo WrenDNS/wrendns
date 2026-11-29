@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use wrendns_proto::{
-    EdnsOut, FlagBit, HEADER_LEN, NameBuf, Query, append_opt, header, patch_ttls_packed, rcode,
-    read_name, records, set_ttls, set_ttls_packed, summarize,
+    EdnsOut, FlagBit, HEADER_LEN, NameBuf, Query, Section, append_opt, header, patch_ttls_packed,
+    rcode, read_name, records, rtype, set_ttls, set_ttls_packed, summarize,
 };
 
 use crate::CachePolicy;
@@ -28,12 +28,43 @@ pub(crate) struct Entry {
     name_len: u16,
     /// End of the question section (start of answers), within the answer.
     pub(crate) question_end: u16,
+    /// REQ: OBS-902 (ADR-1122 section 1) — where the RDATA of the first A or AAAA record of the
+    /// answer section starts in `wire()`, with [`ANSWER_V6`] set for an AAAA record (0: none, or
+    /// the question is not an A or AAAA, or the offset does not fit in 15 bits). The answer is
+    /// written over the same offsets, so a hit hands it on with no parse. In the struct's
+    /// padding: `size_of::<Entry>()` stays 40 (a test pins it).
+    pub(crate) answer_at: u16,
     /// When the entry was stored: tenths of a second since [`epoch`].
     inserted: u32,
     /// Seconds the entry is fresh for.
     pub(crate) ttl: u32,
     pub(crate) hits: u32,
     pub(crate) prefetch_signaled: bool,
+}
+
+/// REQ: OBS-902 — set in an `answer_at` value whose address is an IPv6 one (16 bytes, else 4).
+pub const ANSWER_V6: u16 = 0x8000;
+
+/// REQ: OBS-902 — where an `answer_at` value points and how long the address is: the offset of
+/// its first byte and 4 or 16.
+#[inline]
+pub const fn answer_span(at: u16) -> (usize, usize) {
+    // 4 << 0 = 4, 4 << 2 = 16: no branch on the query path.
+    ((at & !ANSWER_V6) as usize, 4usize << ((at >> 15) * 2))
+}
+
+/// The value of `Entry::answer_at` for a record of this type and data offset (0 if it does not fit).
+fn answer_value(rtype_: u16, rdata_off: usize) -> u16 {
+    match u16::try_from(rdata_off) {
+        Ok(off) if off != 0 && off < ANSWER_V6 => {
+            if rtype_ == rtype::AAAA {
+                off | ANSWER_V6
+            } else {
+                off
+            }
+        }
+        _ => 0,
+    }
 }
 
 /// The reference point for `Entry::inserted`. Set a month back where the clock allows, so an
@@ -61,11 +92,13 @@ pub(crate) fn expires(e: &Entry) -> u32 {
 
 impl Entry {
     /// Packs the parts into one allocation. `None` if a part is too large to describe.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         name: &[u8],
         wire: &[u8],
         offsets: &[u16],
         question_end: u16,
+        answer_at: u16,
         inserted: u32,
         ttl: u32,
         hits: u32,
@@ -81,6 +114,7 @@ impl Entry {
             offsets: u16::try_from(offsets.len()).ok()?,
             name_len: u16::try_from(name.len()).ok()?,
             question_end,
+            answer_at,
             inserted,
             ttl,
             hits,
@@ -101,7 +135,23 @@ impl Entry {
         hits: u32,
     ) -> Option<Self> {
         let inserted = tenths(now).checked_sub(age_secs.checked_mul(10)?)?;
-        Self::new(name, wire, offsets, question_end, inserted, ttl, hits)
+        // The offset is not stored on disk: found again, for the question's type, as `prepare` does.
+        let q_end = usize::from(question_end);
+        let qtype = q_end
+            .checked_sub(4)
+            .and_then(|at| wire.get(at..at + 2))
+            .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+        let answer_at = first_answer(wire, qtype).unwrap_or(0);
+        Self::new(
+            name,
+            wire,
+            offsets,
+            question_end,
+            answer_at,
+            inserted,
+            ttl,
+            hits,
+        )
     }
 
     fn name_start(&self) -> usize {
@@ -152,6 +202,25 @@ impl Entry {
     pub(crate) fn elapsed_secs(&self, now: Instant) -> u32 {
         tenths(now).saturating_sub(self.inserted) / 10
     }
+}
+
+/// REQ: OBS-902 — the `answer_at` value for the first A or AAAA record of the answer section of
+/// `msg` (which answers a question of type `qtype`), when the question is an A or AAAA and the
+/// record's length is that of its type; `None` otherwise (ADR-1122 section 1: the other types
+/// record none, and `ipv4hint` and `ipv6hint` are not answers).
+pub(crate) fn first_answer(msg: &[u8], qtype: u16) -> Option<u16> {
+    if qtype != rtype::A && qtype != rtype::AAAA {
+        return None;
+    }
+    for r in records(msg).ok()?.flatten() {
+        if r.section != Section::Answer {
+            break;
+        }
+        if (r.rtype == rtype::A && r.rdlen == 4) || (r.rtype == rtype::AAAA && r.rdlen == 16) {
+            return Some(answer_value(r.rtype, r.rdata_off)).filter(|v| *v != 0);
+        }
+    }
+    None
 }
 
 /// Why a response was not cached.
@@ -255,6 +324,15 @@ fn finish(
     let mut offsets = Vec::new();
     let mut ttls = Vec::new();
     let mut seen_opt = false;
+    // REQ: OBS-902 — the record the answer address is in: an A (4 bytes) for an A question, an
+    // AAAA (16, and `ANSWER_V6` in the value) for an AAAA one; for any other question no record
+    // matches (a length no record has).
+    let (want_len, want_v6) = match q.qtype {
+        rtype::A => (4, 0),
+        rtype::AAAA => (16, ANSWER_V6),
+        _ => (u16::MAX, 0),
+    };
+    let mut answer_at = 0u16;
     for r in records(resp).map_err(|_| Uncacheable::Malformed)? {
         let r = r.map_err(|_| Uncacheable::Malformed)?;
         if seen_opt {
@@ -266,6 +344,17 @@ fn finish(
             continue;
         }
         end = r.rdata_off + usize::from(r.rdlen);
+        // REQ: OBS-902 — noted in the walk that finds the TTLs: the first A or AAAA of the
+        // answer section (the other sections' addresses are not the answer).
+        if r.rtype == q.qtype
+            && r.rdlen == want_len
+            && answer_at == 0
+            && r.section == Section::Answer
+            && let Ok(off) = u16::try_from(r.rdata_off)
+            && off < ANSWER_V6
+        {
+            answer_at = off | want_v6;
+        }
         offsets.push(u16::try_from(r.ttl_off).map_err(|_| Uncacheable::Malformed)?);
         ttls.push(r.ttl);
     }
@@ -274,6 +363,7 @@ fn finish(
         &resp[..end],
         &offsets,
         u16::try_from(question_end).map_err(|_| Uncacheable::Malformed)?,
+        answer_at,
         tenths(now),
         ttl,
         0,
@@ -289,6 +379,16 @@ fn finish(
         set_ttls(wire, &[off], clamped);
     }
     Ok(entry)
+}
+
+#[cfg(test)]
+mod size {
+    /// REQ: OBS-902 (ADR-1122 section 1) — `answer_at` sits in the padding: a cached answer costs
+    /// no more memory than before.
+    #[test]
+    fn obs_902_entry_size_is_pinned() {
+        assert_eq!(std::mem::size_of::<super::Entry>(), 40);
+    }
 }
 
 /// Client-specific parts of a response built from the cache.

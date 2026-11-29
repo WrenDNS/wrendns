@@ -208,7 +208,7 @@ pub(crate) struct AnomalySink {
 
 impl Sink for AnomalySink {
     fn record(&mut self, r: &Record) {
-        if let Record::Query(e, name) = r {
+        if let Record::Query(e, name, _) = r {
             // REQ: OBS-031 — microseconds: the rhythm counts gaps in milliseconds.
             self.shared
                 .lock()

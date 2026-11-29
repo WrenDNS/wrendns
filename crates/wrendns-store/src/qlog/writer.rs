@@ -293,7 +293,7 @@ impl Drop for Builder {
 
 impl wrendns_telemetry::ring::Sink for Builder {
     fn record(&mut self, r: &wrendns_telemetry::event::Record) {
-        if let wrendns_telemetry::event::Record::Query(ev, name) = r {
+        if let wrendns_telemetry::event::Record::Query(ev, name, _) = r {
             self.push(ev, name.as_wire());
         }
     }

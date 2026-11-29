@@ -1401,19 +1401,20 @@ impl Pipeline {
         req: &[u8],
         d: &Dns64,
         transport: Transport,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<(Vec<u8>, [u8; 4])> {
         let a = self.lookup_internal(Self::a_query(req)?, &d.groups).await?;
         let mut out = vec![0u8; MAX_RESPONSE];
-        let len = self.synthesize_aaaa(req, &a, d.prefix, &d.exclude, &mut out)?;
+        let (len, v4) = self.synthesize_aaaa(req, &a, d.prefix, &d.exclude, &mut out)?;
         let q = parse_query(req).ok()?;
         let len = self.finish(&q, &mut out, len, transport);
         out.truncate(len);
-        Some(out)
+        Some((out, v4))
     }
 
     /// RFC 6147 §5.1.7: the CNAMEs and A records of `a` (the A answer) as an answer to `req`
     /// (the AAAA query), each A turned into `prefix` + the IPv4 address. `None` if there's no
-    /// A record to use.
+    /// A record to use. Also returns the IPv4 address of the first synthesized record (REQ:
+    /// OBS-902: the address recorded for a synthesized answer).
     fn synthesize_aaaa(
         &self,
         req: &[u8],
@@ -1421,7 +1422,7 @@ impl Pipeline {
         prefix: std::net::Ipv6Addr,
         exclude: &[Cidr],
         out: &mut [u8],
-    ) -> Option<usize> {
+    ) -> Option<(usize, [u8; 4])> {
         let q = parse_query(req).ok()?;
         let recs: Vec<wrendns_proto::Record> = records(a)
             .ok()?
@@ -1441,6 +1442,7 @@ impl Pipeline {
         }
         let mut b = ResponseBuilder::new(&q, out, rcode::NOERROR).ok()?;
         let p = prefix.octets();
+        let mut first_v4 = None;
         for r in &recs {
             let mut owner = NameBuf::default();
             wrendns_proto::read_name(a, r.name_off, &mut owner).ok()?;
@@ -1454,10 +1456,15 @@ impl Pipeline {
                 v6[..12].copy_from_slice(&p[..12]);
                 v6[12..].copy_from_slice(r.rdata(a));
                 b.answer_rdata(Some(&owner), rtype::AAAA, r.ttl, &v6).ok()?;
+                if first_v4.is_none() {
+                    first_v4 = r.rdata(a).first_chunk::<4>().copied();
+                }
             }
         }
-        b.finish(response_edns(&q, self.settings.edns_payload, None))
-            .ok()
+        let len = b
+            .finish(response_edns(&q, self.settings.edns_payload, None))
+            .ok()?;
+        Some((len, first_v4?))
     }
 
     /// REQ: DNS-016 (T9.10) — `resp` (an AAAA answer) without its excluded AAAA records,
@@ -1515,7 +1522,7 @@ impl Pipeline {
         out: &mut [u8],
         len: usize,
         start: Instant,
-        oc: Outcome,
+        oc: &mut Outcome,
     ) -> Response {
         let a_req = Self::a_query(req);
         if let Some(Internal::Hit(a)) = a_req
@@ -1523,24 +1530,32 @@ impl Pipeline {
             .and_then(|r| self.cached_internal(r, &d.groups))
         {
             let mut tmp = vec![0u8; MAX_RESPONSE];
-            if let Some(n) = self.synthesize_aaaa(req, &a, d.prefix, &d.exclude, &mut tmp)
+            if let Some((n, v4)) = self.synthesize_aaaa(req, &a, d.prefix, &d.exclude, &mut tmp)
                 && n <= out.len()
             {
                 out[..n].copy_from_slice(&tmp[..n]);
+                // REQ: OBS-902 — the address recorded is the IPv4 one the synthesis used.
+                oc.answer_at = SYNTH_ANSWER;
+                oc.synth = v4;
                 return Response::Ready(self.finish(q, out, n, meta.transport));
             }
             return Response::Ready(self.finish(q, out, len, meta.transport));
         }
         let this = Arc::clone(self);
         let req = req.to_vec();
+        let mut oc = *oc;
         let mut original = out[..len].to_vec();
         let (transport, peer) = (meta.transport, meta.peer.ip());
         Response::Deferred(Box::pin(async move {
             let waited = Instant::now();
             let q = parse_query(&req).ok()?;
-            let bytes = if let Some(b) = this.dns64_synthesize(&req, &d, transport).await {
+            let bytes = if let Some((b, v4)) = this.dns64_synthesize(&req, &d, transport).await {
+                oc.answer_at = SYNTH_ANSWER;
+                oc.synth = v4;
                 b
             } else {
+                // The cached answer as it was, with no address in it (a CNAME chain at most).
+                oc.answer_at = 0;
                 let n = original.len();
                 original.resize(MAX_RESPONSE.max(n), 0);
                 let n = this.finish(&q, &mut original, n, transport);
@@ -2028,15 +2043,22 @@ impl Pipeline {
                     groups: groups.to_vec(),
                 });
         match self.cache.get(&key, &q.qname, &client, start, out) {
-            Lookup::Hit { len, prefetch } => {
+            Lookup::Hit {
+                len,
+                prefetch,
+                answer_at,
+            } => {
                 if prefetch {
                     self.prefetch(req, key, sel.view);
                 }
                 oc.status = Status::Cached;
+                oc.answer_at = answer_at;
                 let len = match self.cname_block(&q, who, out, len) {
                     Some((blocked, rule)) => {
                         oc.status = Status::Blocked;
                         oc.rule = Some(rule);
+                        // The block answer replaced the message: no address (ADR-1122).
+                        oc.answer_at = 0;
                         blocked
                     }
                     None => len,
@@ -2048,6 +2070,8 @@ impl Pipeline {
                 {
                     // REQ: DNS-016 (T9.10) — real AAAA records left after the exclusions.
                     out[..n.len()].copy_from_slice(&n);
+                    // The message was rebuilt: no address recorded (ADR-1122 section 1).
+                    oc.answer_at = 0;
                     return Response::Ready(self.finish(&q, out, n.len(), meta.transport));
                 }
                 if let Some(d) = dns64
@@ -2063,7 +2087,7 @@ impl Pipeline {
                         out,
                         len,
                         start,
-                        *oc,
+                        oc,
                     );
                 }
                 Response::Ready(self.finish(&q, out, len, meta.transport))
@@ -2081,9 +2105,13 @@ impl Pipeline {
                     Some((ede::STALE_ANSWER, "")),
                 );
                 let stale = Client::from_query(&q, edns);
-                let Some(len) = self.cache.get_stale(&key, &q.qname, &stale, start, out) else {
+                let Some((len, answer_at)) = self
+                    .cache
+                    .get_stale_answer(&key, &q.qname, &stale, start, out)
+                else {
                     return self.defer(req, meta, key, sel.view, true, start, *oc, who, None);
                 };
+                oc.answer_at = answer_at;
                 // Overloaded (no permit for the refresh): still answered, as `stale`.
                 oc.status = if self.prefetch(req, key, sel.view) {
                     Status::Refreshed
@@ -2094,6 +2122,7 @@ impl Pipeline {
                     Some((blocked, rule)) => {
                         oc.status = Status::Blocked;
                         oc.rule = Some(rule);
+                        oc.answer_at = 0;
                         blocked
                     }
                     None => len,
@@ -2464,9 +2493,12 @@ impl Pipeline {
             let mut answer = Arc::clone(&this)
                 .resolve_for_client(req.clone(), key, view, stale_ok, transport)
                 .await
-                .map(|(bytes, status, upstream)| {
+                .map(|(bytes, status, upstream, answer_at)| {
                     // REQ: OBS-001 (review 04-07) — the upstream that answered.
                     oc.upstream = upstream;
+                    // REQ: OBS-902 — the address's offset, which a blocked answer (the status
+                    // below) and the DNS64 rewrites that follow drop.
+                    oc.answer_at = answer_at;
                     this.deferred_cname_block(&req, who, transport, bytes, status)
                 });
             // REQ: DNS-016 (T7.21) — no AAAA: made from the name's A records.
@@ -2474,12 +2506,15 @@ impl Pipeline {
                 && let Some((bytes, _, None)) = &mut answer
             {
                 if needs_dns64(bytes, &d.exclude) {
-                    if let Some(synth) = this.dns64_synthesize(&req, d, transport).await {
+                    if let Some((synth, v4)) = this.dns64_synthesize(&req, d, transport).await {
                         *bytes = synth;
+                        oc.answer_at = SYNTH_ANSWER;
+                        oc.synth = v4;
                     }
                 } else if let Some(filtered) = this.dns64_filter(&req, bytes, &d.exclude) {
                     // REQ: DNS-016 (T9.10) — excluded AAAA records dropped.
                     *bytes = filtered;
+                    oc.answer_at = 0;
                 }
             }
             let t_upstream = waited.elapsed();
@@ -2493,6 +2528,14 @@ impl Pipeline {
                 None => (Status::Dropped, None),
             };
             oc.status = status;
+            // REQ: OBS-902 (ADR-1122 section 1) — the address is recorded only for an answer that
+            // stays `Forwarded`, `Stale` or `Refreshed` (a blocked or SERVFAIL one has none).
+            if !matches!(
+                status,
+                Status::Forwarded | Status::Stale | Status::Refreshed
+            ) {
+                oc.answer_at = 0;
+            }
             this.metrics
                 .record(proto(transport), status, rcode, oc.qtype, start.elapsed());
             let resp = answer.as_ref().map(|(bytes, _, _)| bytes.as_slice());
@@ -2519,7 +2562,7 @@ impl Pipeline {
         view: u16,
         stale_ok: bool,
         transport: Transport,
-    ) -> Option<(Vec<u8>, Status, u16)> {
+    ) -> Option<(Vec<u8>, Status, u16, u16)> {
         let q = parse_query(&req).ok()?;
         // REQ: NFR-002 (T10.2) — the client's response buffer is allocated once the answer is
         // in, sized to it. Allocated here, a 64 KiB buffer per query waiting upstream added up
@@ -2539,7 +2582,7 @@ impl Pipeline {
                     &mut full(),
                     transport,
                 )
-                .map(|(b, s)| (b, s, 0));
+                .map(|(b, s, a)| (b, s, 0, a));
         };
         // Run the resolution as its own task so that, if we give up waiting and serve stale,
         // it still completes and refreshes the cache (RFC 8767 §5).
@@ -2560,7 +2603,7 @@ impl Pipeline {
                 _ => None,
             }
         };
-        let fallen = |r: Option<(Vec<u8>, Status)>| r.map(|(b, s)| (b, s, 0));
+        let fallen = |r: Option<(Vec<u8>, Status, u16)>| r.map(|(b, s, a)| (b, s, 0, a));
         match answer {
             // REQ: DNS-011 — validation failed: SERVFAIL with EDE 6 (or why: T9.8), never a
             // stale answer.
@@ -2583,11 +2626,11 @@ impl Pipeline {
                     Client::from_query(&q, response_edns(&q, self.settings.edns_payload, ede));
                 // The answer plus our OPT (with room for an EDE and its text).
                 let mut out = vec![0u8; (resp.len() + 512).min(MAX_RESPONSE)];
-                match Cache::render(&q, &resp, &client, &mut out) {
-                    Some(len) => {
+                match Cache::render_answer(&q, &resp, &client, &mut out) {
+                    Some((len, answer_at)) => {
                         let len = self.finish(&q, &mut out, len, transport);
                         out.truncate(len);
-                        Some((out, Status::Forwarded, upstream))
+                        Some((out, Status::Forwarded, upstream, answer_at))
                     }
                     None => fallen(self.fallback(
                         &q,
@@ -2614,13 +2657,13 @@ impl Pipeline {
                     &mut full(),
                     transport,
                 )
-                .map(|(b, s)| {
+                .map(|(b, s, a)| {
                     let s = if s == Status::Stale {
                         Status::Refreshed
                     } else {
                         s
                     };
-                    (b, s, 0)
+                    (b, s, 0, a)
                 }),
             None => fallen(self.fallback(
                 &q,
@@ -2782,14 +2825,19 @@ impl Pipeline {
         text: &str,
         out: &mut Vec<u8>,
         transport: Transport,
-    ) -> Option<(Vec<u8>, Status)> {
+    ) -> Option<(Vec<u8>, Status, u16)> {
         let mut len = None;
+        let mut answer_at = 0;
         if stale_ok {
             let edns = response_edns(q, self.settings.edns_payload, Some((ede::STALE_ANSWER, "")));
             let client = Client::from_query(q, edns);
-            len = self
-                .cache
-                .get_stale(&key, &q.qname, &client, Instant::now(), out);
+            if let Some((l, at)) =
+                self.cache
+                    .get_stale_answer(&key, &q.qname, &client, Instant::now(), out)
+            {
+                len = Some(l);
+                answer_at = at;
+            }
         }
         let status = if len.is_some() {
             Status::Stale
@@ -2808,7 +2856,7 @@ impl Pipeline {
         };
         let len = self.finish(q, out, len, transport);
         out.truncate(len);
-        Some((std::mem::take(out), status))
+        Some((std::mem::take(out), status, answer_at))
     }
 
     /// Refreshes a hot entry in the background before it expires (DNS-008), or an expired one
@@ -2865,6 +2913,41 @@ pub(crate) struct Outcome {
     pub(crate) rule: Option<Rule>,
     /// REQ: OBS-001 (review 04-07) — the upstream that answered a forwarded query (0: none).
     pub(crate) upstream: u16,
+    /// REQ: OBS-902 (ADR-1122 section 1) — where the RDATA of the first A or AAAA record of the
+    /// answer sent starts, with `wrendns_cache::ANSWER_V6` set for an AAAA (0: none;
+    /// [`SYNTH_ANSWER`]: the IPv4 address in `synth`). Set where the answer is written;
+    /// [`answer_bytes`] checks it against the final message when the event is recorded.
+    pub(crate) answer_at: u16,
+    /// The IPv4 address a DNS64 synthesis used (read when `answer_at` is [`SYNTH_ANSWER`]).
+    pub(crate) synth: [u8; 4],
+}
+
+/// REQ: OBS-902 — `Outcome::answer_at` for a DNS64-synthesized answer, whose recorded address is
+/// the IPv4 one it was made from (ADR-1122 section 1). An offset of 1 is inside the header, so it
+/// is never a real one.
+const SYNTH_ANSWER: u16 = 1;
+
+/// REQ: OBS-902 (ADR-1122 section 1) — the address bytes of the answer to record for `oc`: the
+/// first A or AAAA of `resp` as it was sent, or none. `oc.answer_at` is set only where the status
+/// stays `Cached`, `Forwarded`, `Stale` or `Refreshed` and no rewrite ran (a blocked or rebuilt
+/// answer clears it where the status changes), so what is left to check here is the message as it
+/// was sent: TC clear (a truncated answer has no records) and the offset, with the length its type
+/// gives, inside it. Two branches on the way: none or synthesized, and valid.
+#[inline(always)]
+#[allow(clippy::inline_always)] // measured: the UDP path's instruction count (spec/10, T26.7)
+fn answer_bytes<'a>(resp: Option<&'a [u8]>, oc: &'a Outcome) -> &'a [u8] {
+    if oc.answer_at <= SYNTH_ANSWER {
+        return if oc.answer_at == 0 { &[] } else { &oc.synth };
+    }
+    let (at, len) = wrendns_cache::answer_span(oc.answer_at);
+    let r = resp.unwrap_or(&[]);
+    // TC set: the records were dropped (and the offset may now be past the new end). An empty
+    // `r` (nothing was sent) reads as TC set.
+    let flags = r.get(2).copied().unwrap_or(0x02);
+    if (flags & 0x02 != 0) | (at + len > r.len()) {
+        return &[];
+    }
+    &r[at..at + len]
 }
 
 fn rule_of(a: &wrendns_filter::matcher::Attribution, allow: bool) -> Rule {
@@ -2973,7 +3056,8 @@ impl Pipeline {
             resp_size: resp.map_or(0, |r| u16::try_from(r.len()).unwrap_or(u16::MAX)),
             answers: u16::from_be_bytes([hdr(6), hdr(7)]),
         };
-        self.telemetry.emit_query(&ev, name);
+        self.telemetry
+            .emit_query_answer(&ev, name, answer_bytes(resp, oc));
         // REQ: OBS-007 — a sampled copy of both messages for dnstap, when it's on.
         if let Some(tap) = self.dnstap.get() {
             tap.offer(peer, transport, req, resp, ev.ts_us);
@@ -3125,6 +3209,8 @@ impl Handler {
             group: 0,
             rule: None,
             upstream: 0,
+            answer_at: 0,
+            synth: [0; 4],
         };
         let resp = self
             .0
@@ -5235,7 +5321,7 @@ groups = ["kids"]
         let queries: Vec<_> = got
             .iter()
             .filter_map(|r| match r {
-                Record::Query(e, n) => Some((*e, n.dotted())),
+                Record::Query(e, n, _) => Some((*e, n.dotted())),
                 Record::Upstream(_) => None,
             })
             .collect();
@@ -5262,6 +5348,347 @@ groups = ["kids"]
         );
         assert_eq!((hit.qtype, hit.qclass, hit.client_ref), (rtype::AAAA, 1, 0));
         assert!(hit.resp_size > 0 && hit.flags & 0x8000 != 0, "QR set");
+    }
+
+    /// The answer address each query since the last call recorded, in order: what the sampler and
+    /// the query log are given (REQ: OBS-902).
+    fn answers_logged(d: &mut wrendns_telemetry::ring::Drainer) -> Vec<Option<std::net::IpAddr>> {
+        use wrendns_telemetry::event::Record;
+        let mut got = Vec::new();
+        d.drain(|r| got.push(r));
+        got.iter()
+            .filter_map(|r| match r {
+                Record::Query(_, _, a) => Some(a.ip()),
+                Record::Upstream(_) => None,
+            })
+            .collect()
+    }
+
+    /// One query through the handler with a response buffer of `room` bytes, from `peer`; the
+    /// answer address its event recorded.
+    fn recorded(
+        p: &Arc<Pipeline>,
+        d: &mut wrendns_telemetry::ring::Drainer,
+        peer: &str,
+        name: &str,
+        qtype: u16,
+        edns: bool,
+        room: usize,
+    ) -> Option<std::net::IpAddr> {
+        let meta = RequestMeta {
+            peer: format!("{peer}:1000").parse().unwrap(),
+            local: None,
+            transport: Transport::Udp,
+            client_id: None,
+            gated: false,
+        };
+        let mut out = vec![0u8; room];
+        assert!(matches!(
+            Handler(Arc::clone(p)).handle(&query(name, qtype, edns), &meta, &mut out),
+            Response::Ready(_)
+        ));
+        let got = answers_logged(d);
+        assert_eq!(got.len(), 1, "one event per query: {got:?}");
+        got[0]
+    }
+
+    /// Caches an answer for `qname`: a CNAME to `target` when given, then these addresses.
+    fn cache_chain(p: &Pipeline, qname: &str, qtype: u16, target: Option<&str>, ips: &[&str]) {
+        let req = query(qname, qtype, false);
+        let q = parse_query(&req).unwrap();
+        let mut out = [0u8; 2048];
+        let mut b = ResponseBuilder::new(&q, &mut out, rcode::NOERROR).unwrap();
+        if let Some(t) = target {
+            b.answer_cname(300, &NameBuf::from_presentation(t).unwrap())
+                .unwrap();
+        }
+        for ip in ips {
+            match ip.parse::<std::net::IpAddr>().unwrap() {
+                std::net::IpAddr::V4(v4) => b.answer_a(300, v4).unwrap(),
+                std::net::IpAddr::V6(v6) => b.answer_aaaa(300, v6).unwrap(),
+            };
+        }
+        let len = b.finish(None).unwrap();
+        let view = p
+            .current()
+            .router
+            .select(&Question::from_query(&q), &["default"])
+            .unwrap()
+            .view;
+        p.cache
+            .insert(&p.key(&q, view), &q, &out[..len], Instant::now())
+            .unwrap();
+    }
+
+    /// REQ: OBS-902 (ADR-1122 section 1) — the address of the answer a client was sent, on a
+    /// cache hit: the first A or AAAA after a CNAME chain with several records, and none for a
+    /// blocked (CNAME target, answer address), truncated (UDP limit, a buffer too small),
+    /// rewritten (a DNS64 filter) or non-address answer; the IPv4 address a DNS64 synthesis used.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one pipeline, one case after another
+    fn obs_902_answer_address_hit_and_miss() {
+        let ip = |s: &str| Some(s.parse::<std::net::IpAddr>().unwrap());
+        let cfg = format!(
+            "{UPSTREAM}[[list]]\nname = \"ads\"\nrules = [\"||x^\"]\n\
+             [[group]]\nname = \"default\"\nblock_answer_ips = [\"203.0.113.0/24\"]\n\
+             [[group]]\nname = \"v6\"\nnetworks = [\"192.168.20.0/24\"]\ndns64 = true\ndns64_exclude = [\"2001:db8:bad::/48\"]\n"
+        );
+        let p = pipeline_with(&cfg, "||tracker.ads.example.com^\n");
+        let mut d = p.telemetry.drainer();
+        // A plain answer, and one through a CNAME chain with several records: the first is it.
+        cache_a(&p, "plain.example", Ipv4Addr::new(192, 0, 2, 50));
+        cache_chain(
+            &p,
+            "chain.example",
+            rtype::A,
+            Some("edge.example.net"),
+            &["198.51.100.1", "198.51.100.2", "198.51.100.3"],
+        );
+        cache_chain(
+            &p,
+            "six.example",
+            rtype::AAAA,
+            Some("edge.example.net"),
+            &["2001:db8::1", "2001:db8::2"],
+        );
+        assert_eq!(
+            recorded(
+                &p,
+                &mut d,
+                "10.0.0.5",
+                "plain.example",
+                rtype::A,
+                true,
+                4096
+            ),
+            ip("192.0.2.50")
+        );
+        assert_eq!(
+            recorded(
+                &p,
+                &mut d,
+                "10.0.0.5",
+                "chain.example",
+                rtype::A,
+                true,
+                4096
+            ),
+            ip("198.51.100.1")
+        );
+        assert_eq!(
+            recorded(
+                &p,
+                &mut d,
+                "10.0.0.5",
+                "six.example",
+                rtype::AAAA,
+                false,
+                4096
+            ),
+            ip("2001:db8::1")
+        );
+        // A CNAME target on a list: the block answer replaces it.
+        cache_chain(
+            &p,
+            "www.example.com",
+            rtype::A,
+            Some("tracker.ads.example.com"),
+            &["203.0.113.77"],
+        );
+        assert_eq!(
+            recorded(
+                &p,
+                &mut d,
+                "10.0.0.5",
+                "www.example.com",
+                rtype::A,
+                true,
+                4096
+            ),
+            None,
+            "a blocked CNAME target"
+        );
+        // An address the group refuses.
+        cache_a(&p, "bad.example", Ipv4Addr::new(203, 0, 113, 9));
+        assert_eq!(
+            recorded(&p, &mut d, "10.0.0.5", "bad.example", rtype::A, true, 4096),
+            None,
+            "an answer address on the group's block list"
+        );
+        // Truncation: past the UDP limit of a client with no EDNS (512), and into a buffer
+        // smaller than the cached answer.
+        let many: Vec<String> = (1..=40).map(|i| format!("198.51.100.{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        cache_chain(&p, "big.example", rtype::A, None, &many);
+        assert_eq!(
+            recorded(&p, &mut d, "10.0.0.5", "big.example", rtype::A, false, 4096),
+            None,
+            "truncated for UDP"
+        );
+        assert_eq!(
+            recorded(&p, &mut d, "10.0.0.5", "big.example", rtype::A, true, 300),
+            None,
+            "a buffer too small for the answer"
+        );
+        assert_eq!(
+            recorded(&p, &mut d, "10.0.0.5", "big.example", rtype::A, true, 4096),
+            ip("198.51.100.1"),
+            "the same answer with room is recorded"
+        );
+        // Not an address question, and no address in the answer.
+        cache_records(&p, "mx.example", rtype::MX, &[(rtype::MX, vec![0, 10, 0])]);
+        assert_eq!(
+            recorded(&p, &mut d, "10.0.0.5", "mx.example", rtype::MX, true, 4096),
+            None
+        );
+        // HTTPS with an ipv4hint (SvcPriority 1, target ".", key 4 = ipv4hint 192.0.2.1).
+        cache_records(
+            &p,
+            "svc.example",
+            65,
+            &[(65, vec![0, 1, 0, 0, 4, 0, 4, 192, 0, 2, 1])],
+        );
+        assert_eq!(
+            recorded(&p, &mut d, "10.0.0.5", "svc.example", 65, true, 4096),
+            None,
+            "a hint is not the answer"
+        );
+        cache_answer(&p, "nodata.example", rtype::A, None);
+        assert_eq!(
+            recorded(
+                &p,
+                &mut d,
+                "10.0.0.5",
+                "nodata.example",
+                rtype::A,
+                true,
+                4096
+            ),
+            None,
+            "NODATA"
+        );
+        // DNS64: the real AAAA records left after the exclusions are rewritten (none recorded),
+        // and an answer synthesized from an A record records that IPv4 address.
+        cache_records(
+            &p,
+            "mixed.example",
+            rtype::AAAA,
+            &[
+                (rtype::AAAA, v6("2001:db8:bad::1")),
+                (rtype::AAAA, v6("2001:db8::9")),
+            ],
+        );
+        assert_eq!(
+            recorded(
+                &p,
+                &mut d,
+                "192.168.20.5",
+                "mixed.example",
+                rtype::AAAA,
+                true,
+                4096
+            ),
+            None,
+            "a DNS64 filter rebuilt the message"
+        );
+        cache_answer(&p, "v4only.example", rtype::AAAA, None);
+        cache_answer(&p, "v4only.example", rtype::A, ip("192.0.2.33"));
+        assert_eq!(
+            recorded(
+                &p,
+                &mut d,
+                "192.168.20.5",
+                "v4only.example",
+                rtype::AAAA,
+                true,
+                4096
+            ),
+            ip("192.0.2.33"),
+            "the IPv4 address the synthesis used"
+        );
+        // A client of another group sees the real AAAA of a name with both.
+        cache_chain(&p, "dual.example", rtype::AAAA, None, &["2001:db8::7"]);
+        assert_eq!(
+            recorded(
+                &p,
+                &mut d,
+                "10.0.0.5",
+                "dual.example",
+                rtype::AAAA,
+                true,
+                4096
+            ),
+            ip("2001:db8::7")
+        );
+    }
+
+    /// REQ: OBS-902 — on a miss the address is the first A of the answer the upstream gave, as
+    /// sent: with a CNAME chain and several records, and none for a blocked answer.
+    #[tokio::test]
+    async fn obs_902_answer_address_on_a_miss() {
+        let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = s.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut b = [0u8; 512];
+            while let Ok((n, from)) = s.recv_from(&mut b).await {
+                let q = parse_query(&b[..n]).unwrap();
+                let mut out = [0u8; 512];
+                let mut r = ResponseBuilder::new(&q, &mut out, rcode::NOERROR).unwrap();
+                r.answer_cname(60, &NameBuf::from_presentation("edge.example.net").unwrap())
+                    .unwrap();
+                r.answer_a(60, Ipv4Addr::new(198, 51, 100, 8)).unwrap();
+                r.answer_a(60, Ipv4Addr::new(198, 51, 100, 9)).unwrap();
+                let len = r.finish(None).unwrap();
+                let _ = s.send_to(&out[..len], from).await;
+            }
+        });
+        let cfg = format!(
+            "[[upstream]]\nname = \"u\"\nurl = \"udp://{addr}\"\n\
+             [[upstream_group]]\nname = \"default\"\nmembers = [\"u\"]\n"
+        );
+        let p = pipeline_with(&cfg, "||edge.example.net^\n");
+        let meta = RequestMeta {
+            peer: "10.0.0.9:1000".parse().unwrap(),
+            local: None,
+            transport: Transport::Udp,
+            client_id: None,
+            gated: false,
+        };
+        let mut out = [0u8; 4096];
+        let mut d = p.telemetry.drainer();
+        // The chain ends in a listed name: blocked, no address.
+        let blocked = query("a.example.org", rtype::A, true);
+        let Response::Deferred(f) = Handler(Arc::clone(&p)).handle(&blocked, &meta, &mut out)
+        else {
+            panic!("a miss goes upstream");
+        };
+        assert!(f.await.is_some());
+        assert_eq!(answers_logged(&mut d), [None]);
+        // Without the list: forwarded, and the first A of the chain is recorded (hit and miss).
+        let p = pipeline_with(&cfg, "||nothing.example^\n");
+        let mut d = p.telemetry.drainer();
+        let req = query("a.example.org", rtype::A, true);
+        let Response::Deferred(f) = Handler(Arc::clone(&p)).handle(&req, &meta, &mut out) else {
+            panic!("a miss goes upstream");
+        };
+        let sent = f.await.unwrap();
+        let first = records(&sent)
+            .unwrap()
+            .flatten()
+            .find(|r| r.rtype == rtype::A)
+            .map(|r| r.rdata(&sent).to_vec())
+            .unwrap();
+        assert_eq!(first, [198, 51, 100, 8]);
+        assert_eq!(
+            answers_logged(&mut d),
+            [Some("198.51.100.8".parse().unwrap())]
+        );
+        let hit = Handler(Arc::clone(&p)).handle(&req, &meta, &mut out);
+        assert!(matches!(hit, Response::Ready(_)));
+        assert_eq!(
+            answers_logged(&mut d),
+            [Some("198.51.100.8".parse().unwrap())]
+        );
     }
 
     /// REQ: OBS-001 (review 04-07) — a forwarded query's event names the upstream that answered,
@@ -5315,7 +5742,7 @@ groups = ["kids"]
         let forwarded: Vec<_> = events
             .iter()
             .filter_map(|r| match r {
-                Record::Query(e, _) => Some(*e),
+                Record::Query(e, _, _) => Some(*e),
                 Record::Upstream(_) => None,
             })
             .collect();
@@ -5768,7 +6195,7 @@ groups = ["kids"]
         let statuses = |p: &Arc<Pipeline>| {
             let mut v = Vec::new();
             p.telemetry.drainer().drain(|r| {
-                if let Record::Query(e, _) = r {
+                if let Record::Query(e, _, _) = r {
                     v.push(e.status);
                 }
             });
@@ -5861,7 +6288,7 @@ members = [\"u\"]
     fn query_statuses(p: &Arc<Pipeline>) -> Vec<Status> {
         let mut v = Vec::new();
         p.telemetry.drainer().drain(|r| {
-            if let wrendns_telemetry::event::Record::Query(e, _) = r {
+            if let wrendns_telemetry::event::Record::Query(e, _, _) = r {
                 v.push(e.status);
             }
         });
@@ -5997,13 +6424,25 @@ members = [\"u\"]
             answers: 1,
         };
         let name = wrendns_telemetry::event::Name::from_wire(wire.as_wire());
-        sink.record(&wrendns_telemetry::event::Record::Query(ev, name));
+        sink.record(&wrendns_telemetry::event::Record::Query(
+            ev,
+            name,
+            wrendns_telemetry::event::Answer::NONE,
+        ));
         let other = wrendns_telemetry::event::Name::from_wire(
             NameBuf::from_presentation("www.example").unwrap().as_wire(),
         );
-        sink.record(&wrendns_telemetry::event::Record::Query(ev, other));
+        sink.record(&wrendns_telemetry::event::Record::Query(
+            ev,
+            other,
+            wrendns_telemetry::event::Answer::NONE,
+        ));
         ev.status = Status::Blocked;
-        sink.record(&wrendns_telemetry::event::Record::Query(ev, name));
+        sink.record(&wrendns_telemetry::event::Record::Query(
+            ev,
+            name,
+            wrendns_telemetry::event::Answer::NONE,
+        ));
         let v = shadow.lists_view(&["candidate".into()]);
         assert_eq!((v[0].hits, v[0].devices), (1, 1));
         assert_eq!(v[0].top_names[0].name, "shop.example");
@@ -6956,6 +7395,8 @@ value = "10.50.5.100"
                 group: 0,
                 rule: None,
                 upstream: 0,
+                answer_at: 0,
+                synth: [0; 4],
             };
             let req = raw.unwrap_or(&buf[..len]);
             let _ = p.handle_sync(req, &meta, false, &mut out, Instant::now(), &mut oc);
@@ -7497,6 +7938,8 @@ mod relayed_tests {
             group: 0,
             rule: None,
             upstream: 0,
+            answer_at: 0,
+            synth: [0; 4],
         };
         let _ = p.handle_sync(&query(), &m.m, m.relayed, &mut out, Instant::now(), &mut oc);
         (oc.status, oc.client_ref, oc.group)
@@ -7599,7 +8042,7 @@ mod relayed_tests {
         }
         let mut rows = Vec::new();
         p.telemetry.drainer().drain(|r| {
-            if let Record::Query(e, _) = r {
+            if let Record::Query(e, _, _) = r {
                 rows.push(e);
             }
         });
@@ -7631,6 +8074,16 @@ mod relayed_tests {
     async fn measure_handle_cost() {
         const N: u32 = 200_000;
         let (p, _) = node().await;
+        // REQ: OBS-902 (T26.7) — `COUNT_LISTS=1`: a filter is loaded, so `cname_block` walks the
+        // answer's records on every hit, as it does on a node with lists (the source of the
+        // answer address the design counted as the alternative to `Entry::answer_at`).
+        if std::env::var("COUNT_LISTS").is_ok() {
+            super::tests::install_filter(
+                &p,
+                "||ads.example^\n",
+                wrendns_filter::matcher::Lookup::Indexed,
+            );
+        }
         let handler = Handler(Arc::clone(&p));
         let req = query();
         let mut out = [0u8; 4096];
@@ -7685,5 +8138,63 @@ mod relayed_tests {
             best = best.min(started.elapsed() / N);
         }
         println!("handle_relayed(), cache hit, relayed path: {best:?} per query (best of 9 x {N})");
+    }
+
+    /// REQ: OBS-902 (ADR-1122 section 1, T26.7) — the miss path's twin of `measure_handle_cost`:
+    /// what a query costs that the cache has not got, answered by the stub upstream of this
+    /// module's `node()` (a distinct name each time, so every query is a miss and an insert).
+    /// Callgrind counts everything the thread does, the stub upstream, the sockets and tokio
+    /// included, so the base is large (recorded in spec/10, T26.7); the number to compare between
+    /// two trees is the difference. Count it as `measure_handle_cost` is counted:
+    /// `COUNT_N=2000` and `COUNT_N=6000` under `valgrind --tool=callgrind`, the difference of the
+    /// `I refs` totals divided by 4000 (the names are built in the test: the same in both trees).
+    /// Time: `cargo test --release -p wrendns --bin wrendns measure_miss_cost -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "a measurement, run by hand"]
+    async fn measure_miss_cost() {
+        let (p, _) = node().await;
+        let handler = Handler(Arc::clone(&p));
+        let mut out = [0u8; 4096];
+        let udp = RequestMeta {
+            peer: INSIDE.parse().unwrap(),
+            local: None,
+            transport: Transport::Udp,
+            client_id: None,
+            gated: false,
+        };
+        let mut buf = [0u8; 512];
+        let mut miss = |i: u64, handler: &Handler, out: &mut [u8]| {
+            let n = NameBuf::from_presentation(&format!("m{i}.example.org")).unwrap();
+            let len =
+                build_query(&mut buf, 9, &n, rtype::A, 1, true, Some(EdnsOut::new(1232))).unwrap();
+            let req = buf[..len].to_vec();
+            let reply = handler.handle(&req, &udp, out);
+            async move {
+                let Response::Deferred(f) = reply else {
+                    panic!("a distinct name is a miss");
+                };
+                assert!(f.await.is_some());
+            }
+        };
+        // Warm up: the thread's event ring, the upstream's socket, the allocator's pools.
+        for i in 0..200 {
+            miss(1_000_000 + i, &handler, &mut out).await;
+        }
+        if let Ok(n) = std::env::var("COUNT_N") {
+            let n: u64 = n.parse().unwrap();
+            for i in 0..n {
+                miss(i, &handler, &mut out).await;
+            }
+            return;
+        }
+        let mut best = Duration::MAX;
+        for round in 0..5u64 {
+            let started = Instant::now();
+            for i in 0..5_000u64 {
+                miss(round * 5_000 + i, &handler, &mut out).await;
+            }
+            best = best.min(started.elapsed() / 5_000);
+        }
+        println!("handle(), cache miss, stub upstream: {best:?} per query (best of 5 x 5000)");
     }
 }

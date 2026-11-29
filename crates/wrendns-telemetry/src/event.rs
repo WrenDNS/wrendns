@@ -1,8 +1,10 @@
 //! `QueryEvent` and `UpstreamEvent` (OBS-001), and their ring record encoding.
 //!
-//! A record is `len: u16 | kind: u8 | fields | name`, little-endian. Query records carry the
+//! A record is `len: u16 | kind: u8 | fields | name | answer`, little-endian. Query records carry the
 //! full wire-format qname (lowercased), so long names (the interesting ones for DGA and
-//! anomaly detection) are never truncated; a typical record is ~85 bytes (ADR-026).
+//! anomaly detection) are never truncated; a typical record is ~90 bytes (ADR-026). REQ: OBS-902
+//! (ADR-1122 section 1) — the fixed part ends with a tag byte (0, 4 or 16) and the answer address
+//! of that many bytes follows the name.
 
 use std::fmt::Write as _;
 
@@ -10,12 +12,12 @@ use crate::{Proto, Status};
 
 /// Longest wire-format name (RFC 1035 §2.3.4).
 pub const MAX_NAME: usize = 255;
-/// Fixed part of a query record, including the length and kind bytes.
-const QUERY_HEADER: usize = 61;
+/// Fixed part of a query record, including the length and kind bytes and the answer's tag byte.
+const QUERY_HEADER: usize = 62;
 /// Size of an upstream record.
 const UPSTREAM_LEN: usize = 19;
-/// Largest record.
-pub const MAX_RECORD: usize = QUERY_HEADER + MAX_NAME;
+/// Largest record: the fixed part, the longest name and an IPv6 answer address.
+pub const MAX_RECORD: usize = QUERY_HEADER + MAX_NAME + 16;
 
 const KIND_QUERY: u8 = 1;
 const KIND_UPSTREAM: u8 = 2;
@@ -144,7 +146,7 @@ impl Record {
     /// REQ: OBS-020 — one of WrenDNS's own listener probes: counted in the metrics like
     /// any query, but kept out of the query log, analytics, and exports.
     pub fn is_probe(&self) -> bool {
-        matches!(self, Self::Query(_, n) if n.as_wire() == PROBE_NAME || n.as_wire() == LEGACY_PROBE_NAME)
+        matches!(self, Self::Query(_, n, _) if n.as_wire() == PROBE_NAME || n.as_wire() == LEGACY_PROBE_NAME)
     }
 }
 
@@ -153,8 +155,57 @@ impl Record {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Record {
-    Query(QueryEvent, Name),
+    /// A client transaction, its qname, and the first A or AAAA address of the answer sent.
+    Query(QueryEvent, Name, Answer),
     Upstream(UpstreamEvent),
+}
+
+/// REQ: OBS-902 (ADR-1122 section 1) — the first A or AAAA address of the answer a client was
+/// sent, inline (the record's decoded form only; `QueryEvent` stays 64 bytes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// 0 (none), 4 or 16.
+    len: u8,
+    addr: [u8; 16],
+}
+
+impl Answer {
+    /// No address recorded.
+    pub const NONE: Self = Self {
+        len: 0,
+        addr: [0; 16],
+    };
+
+    /// The address in `bytes` (4 or 16 bytes), else none.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        let mut a = Self::NONE;
+        if bytes.len() == 4 || bytes.len() == 16 {
+            a.addr[..bytes.len()].copy_from_slice(bytes);
+            a.len = u8::try_from(bytes.len()).unwrap_or(0);
+        }
+        a
+    }
+
+    /// The address bytes (4 or 16), or an empty slice.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.addr[..usize::from(self.len)]
+    }
+
+    pub const fn is_none(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The address as an `IpAddr`.
+    pub fn ip(&self) -> Option<std::net::IpAddr> {
+        match self.len {
+            4 => Some(
+                std::net::Ipv4Addr::new(self.addr[0], self.addr[1], self.addr[2], self.addr[3])
+                    .into(),
+            ),
+            16 => Some(std::net::Ipv6Addr::from(self.addr).into()),
+            _ => None,
+        }
+    }
 }
 
 /// A wire-format name, inline.
@@ -241,13 +292,15 @@ pub fn hidden_name_with(key: Option<&[u8; 32]>, name: &[u8]) -> Box<[u8]> {
 /// above, and no client address at 2 and above. Upstream events carry neither.
 pub fn private(r: &Record, level: u8) -> Record {
     match r {
-        Record::Query(e, name) if level >= 1 => {
+        Record::Query(e, name, answer) if level >= 1 => {
             let mut e = *e;
             if level >= 2 {
                 e.client_ip = [0; 16];
                 e.client_ref = 0;
             }
-            Record::Query(e, Name::from_wire(&hidden_name(name.as_wire())))
+            // REQ: OBS-902 (ADR-1122 section 2) — the analytics keep the answer as they keep the
+            // name: the map cuts prefixes from it and never shows it whole at level 1 and above.
+            Record::Query(e, Name::from_wire(&hidden_name(name.as_wire())), *answer)
         }
         other => *other,
     }
@@ -371,10 +424,20 @@ pub fn question(msg: &[u8]) -> (&[u8], u16) {
     (&q[..n], if n == 0 { 0 } else { class })
 }
 
-/// Encodes a query record into `buf`, lowercasing `name`. Returns the record length.
-pub fn encode_query(ev: &QueryEvent, name: &[u8], buf: &mut [u8; MAX_RECORD]) -> usize {
+/// Encodes a query record into `buf`, lowercasing `name`, with the answer address (`answer`: 4 or
+/// 16 bytes, else none) after it. Returns the record length.
+pub fn encode_query(
+    ev: &QueryEvent,
+    name: &[u8],
+    answer: &[u8],
+    buf: &mut [u8; MAX_RECORD],
+) -> usize {
     let n = name_len(name);
-    let len = QUERY_HEADER + n;
+    let tag = match answer.len() {
+        l @ (4 | 16) => l,
+        _ => 0,
+    };
+    let len = QUERY_HEADER + n + tag;
     let mut w = Writer { buf, pos: 0 };
     w.u16(u16::try_from(len).unwrap_or(u16::MAX));
     w.u8(KIND_QUERY);
@@ -400,9 +463,22 @@ pub fn encode_query(ev: &QueryEvent, name: &[u8], buf: &mut [u8; MAX_RECORD]) ->
     w.u16(ev.resp_size);
     w.u16(ev.answers);
     w.u8(u8::try_from(n).unwrap_or(0));
+    w.u8(u8::try_from(tag).unwrap_or(0));
     debug_assert_eq!(w.pos, QUERY_HEADER);
-    for (d, s) in w.buf[QUERY_HEADER..len].iter_mut().zip(&name[..n]) {
+    for (d, s) in w.buf[QUERY_HEADER..QUERY_HEADER + n]
+        .iter_mut()
+        .zip(&name[..n])
+    {
         *d = s.to_ascii_lowercase();
+    }
+    // The address: four bytes, and eight more for an IPv6 one (fixed-size copies, no call to
+    // `memcpy`, and two branches for an IPv4 answer on the query path).
+    if let Some((head, rest)) = answer.split_first_chunk::<4>().filter(|_| tag != 0) {
+        let at = QUERY_HEADER + n;
+        w.buf[at..at + 4].copy_from_slice(head);
+        if tag == 16 {
+            w.buf[at + 4..at + 16].copy_from_slice(rest);
+        }
     }
     len
 }
@@ -456,7 +532,12 @@ pub(crate) fn decode(buf: &[u8]) -> Option<Record> {
             let resp_size = r.u16()?;
             let answers = r.u16()?;
             let n = usize::from(r.u8()?);
+            let tag = usize::from(r.u8()?);
+            if tag != 0 && tag != 4 && tag != 16 {
+                return None;
+            }
             let wire = r.bytes(n)?;
+            let answer = Answer::from_bytes(r.bytes(tag)?);
             let mut name = Name::default();
             name.bytes[..n].copy_from_slice(wire);
             name.len = u8::try_from(n).ok()?;
@@ -481,6 +562,7 @@ pub(crate) fn decode(buf: &[u8]) -> Option<Record> {
                     answers,
                 },
                 name,
+                answer,
             ))
         }
         KIND_UPSTREAM => Some(Record::Upstream(UpstreamEvent {

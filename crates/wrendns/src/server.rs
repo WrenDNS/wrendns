@@ -2813,7 +2813,7 @@ mod tests {
     // nothing set, is no filter at all; a bad entry is refused by validation.
     #[test]
     fn obs_903_log_exclusions_from_config() {
-        use wrendns_telemetry::event::{Name, Record};
+        use wrendns_telemetry::event::{Answer, Name, Record};
         let parse = |t: &str| toml::from_str::<Config>(t).unwrap();
         let q = |ip: &str, client_ref: u32, name: &str| {
             let ip: std::net::IpAddr = ip.parse().unwrap();
@@ -2841,7 +2841,7 @@ mod tests {
                 answers: 0,
             };
             let wire = NameBuf::from_presentation(name).unwrap();
-            Record::Query(ev, Name::from_wire(wire.as_wire()))
+            Record::Query(ev, Name::from_wire(wire.as_wire()), Answer::NONE)
         };
         assert!(log_exclusions_with(&Config::default(), &[]).is_none());
         let cfg = parse(

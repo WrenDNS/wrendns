@@ -598,7 +598,7 @@ impl EventSinks {
 
 impl Sink for EventSinks {
     fn record(&mut self, r: &Record) {
-        let Record::Query(e, name) = r else { return };
+        let Record::Query(e, name, _) = r else { return };
         let wanted = |o: &Out| o.statuses.is_empty() || o.statuses.contains(&e.status);
         if !self.outs.iter().any(wanted) {
             return;

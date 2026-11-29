@@ -264,7 +264,8 @@ mod tests {
         assert!(
             matches!(
                 after.get(&key, &q.qname, &client, now, &mut out),
-                crate::Lookup::Hit { .. }
+                // REQ: OBS-902 — the answer's offset is found again, not stored.
+                crate::Lookup::Hit { answer_at, .. } if answer_at != 0
             ),
             "served after reload"
         );
