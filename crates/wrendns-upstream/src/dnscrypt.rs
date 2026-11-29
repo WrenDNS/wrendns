@@ -14,14 +14,15 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crypto_box::aead::AeadInPlace;
-#[allow(deprecated)] // generic-array 0.14, through crypto_box 0.9 (aead 0.5)
-use crypto_box::aead::generic_array::GenericArray;
-use crypto_box::{ChaChaBox, PublicKey, SalsaBox, SecretKey};
+#[allow(deprecated)] // generic-array 0.14, through crypto_secretbox 0.1 (aead 0.5)
+use crypto_secretbox::aead::generic_array::GenericArray;
+use crypto_secretbox::{AeadInPlace, Kdf, KeyInit, XChaCha20Poly1305, XSalsa20Poly1305};
 use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use wrendns_proto::{NameBuf, rtype};
+use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::Zeroizing;
 
 use crate::upstream::ExchangeError;
 
@@ -292,19 +293,55 @@ fn unpad(mut v: Vec<u8>) -> Option<Vec<u8>> {
     Some(v)
 }
 
-/// The box for a certificate's construction.
-enum Box2 {
-    Salsa(SalsaBox),
-    ChaCha(ChaChaBox),
+/// The client's (or, in tests, the resolver's) X25519 secret key. It is wiped on drop.
+///
+/// REQ: UPS-003 (NFR-005) — X25519 on `x25519-dalek` 3 (`curve25519-dalek` 5.1), not the
+/// `crypto_box` crate, whose `curve25519-dalek` 4.1.3 has no fix for RUSTSEC-2026-0620.
+struct SecretKey(StaticSecret);
+
+impl SecretKey {
+    fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(StaticSecret::from(bytes))
+    }
+
+    /// A fresh key from the operating system's random source.
+    fn generate() -> Result<Self, getrandom::Error> {
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *bytes)?;
+        Ok(Self::from_bytes(*bytes))
+    }
+
+    fn public_key(&self) -> [u8; 32] {
+        PublicKey::from(&self.0).to_bytes()
+    }
 }
 
-#[allow(deprecated)] // generic-array 0.14, through crypto_box 0.9 (aead 0.5)
+/// The box for a certificate's construction: libsodium's `crypto_box_beforenm` key (the
+/// X25519 shared secret through `HSalsa20`, or `HChaCha20`, with an all-zero input), then a
+/// `crypto_secretbox`. The key is wiped when the box is dropped.
+enum Box2 {
+    Salsa(XSalsa20Poly1305),
+    ChaCha(XChaCha20Poly1305),
+}
+
+#[allow(deprecated)] // generic-array 0.14, through crypto_secretbox 0.1 (aead 0.5)
 impl Box2 {
+    /// A peer key of low order gives an all-zero shared secret, and the box is built from
+    /// it all the same: this is what `crypto_box` 0.9 did (it never checked). Not changed
+    /// here.
     fn new(c: Construction, their: &[u8; 32], ours: &SecretKey) -> Self {
-        let pk = PublicKey::from(*their);
+        let shared = ours.0.diffie_hellman(&PublicKey::from(*their));
+        let shared_key = GenericArray::from_slice(shared.as_bytes());
+        let zero = GenericArray::default();
         match c {
-            Construction::XSalsa20Poly1305 => Self::Salsa(SalsaBox::new(&pk, ours)),
-            Construction::XChaCha20Poly1305 => Self::ChaCha(ChaChaBox::new(&pk, ours)),
+            Construction::XSalsa20Poly1305 => {
+                let key = Zeroizing::new(XSalsa20Poly1305::kdf(shared_key, &zero));
+                Self::Salsa(XSalsa20Poly1305::new(&key))
+            }
+            Construction::XChaCha20Poly1305 => {
+                let key = Zeroizing::new(XChaCha20Poly1305::kdf(shared_key, &zero));
+                Self::ChaCha(XChaCha20Poly1305::new(&key))
+            }
         }
     }
 
@@ -367,8 +404,10 @@ impl DnsCrypt {
             .map_err(|_| "the stamp's provider key isn't a valid Ed25519 key".to_owned())?;
         let name = NameBuf::from_presentation(provider_name)
             .map_err(|_| format!("provider name `{provider_name}`"))?;
-        let secret = SecretKey::generate(&mut crypto_box::aead::OsRng);
-        let public = *secret.public_key().as_bytes();
+        let secret = SecretKey::generate().map_err(|_| {
+            "the operating system gave no random bytes for the DNSCrypt key".to_owned()
+        })?;
+        let public = secret.public_key();
         Ok(Self {
             addr,
             relay,
@@ -605,13 +644,12 @@ fn txt_records(msg: &[u8]) -> Vec<Vec<u8>> {
 /// A test resolver's side of the protocol (tests here and in `tests/`).
 #[doc(hidden)]
 pub mod server {
-    use super::{Box2, CERT_MAGIC, Construction, RESOLVER_MAGIC, pad, unpad};
-    use crypto_box::SecretKey;
+    use super::{Box2, CERT_MAGIC, Construction, RESOLVER_MAGIC, SecretKey, pad, unpad};
     use ed25519_dalek::Signer;
 
     /// A resolver key pair and its signed certificate.
     pub struct TestResolver {
-        pub secret: SecretKey,
+        secret: SecretKey,
         pub provider: ed25519_dalek::SigningKey,
         pub cert: Vec<u8>,
         pub client_magic: [u8; 8],
@@ -627,7 +665,7 @@ pub mod server {
     impl TestResolver {
         /// `xchacha`: es-version 2, else 1.
         pub fn new(xchacha: bool) -> Self {
-            let secret = SecretKey::generate(&mut crypto_box::aead::OsRng);
+            let secret = SecretKey::from_bytes(rand::random());
             let provider = ed25519_dalek::SigningKey::from_bytes(&rand::random());
             let construction = if xchacha {
                 Construction::XChaCha20Poly1305
@@ -637,7 +675,7 @@ pub mod server {
             let client_magic: [u8; 8] = rand::random();
             let now = super::unix_now();
             let mut signed = Vec::new();
-            signed.extend_from_slice(secret.public_key().as_bytes());
+            signed.extend_from_slice(&secret.public_key());
             signed.extend_from_slice(&client_magic);
             signed.extend_from_slice(&7u32.to_be_bytes());
             signed.extend_from_slice(&(now - 60).to_be_bytes());
@@ -806,5 +844,256 @@ mod tests {
             parse_cert(&r.cert, &vk, unix_now() + 2 * 86_400).is_none(),
             "expired"
         );
+    }
+
+    // Known answers captured from the `crypto_box` 0.9.1 implementation this code replaced
+    // (secret keys and nonces fixed; the message of length n is byte i = 3i + 5 mod 256).
+    struct Known {
+        secret: &'static str,
+        public: &'static str,
+        peer_secret: &'static str,
+        peer_public: &'static str,
+        nonce: &'static str,
+        /// (is `XChaCha20`, message length, tag then ciphertext)
+        sealed: &'static [(bool, usize, &'static str)],
+    }
+
+    const KNOWN: &[Known] = &[
+        Known {
+            secret: "1211111111111111111111111111111111111111111111111111111111111111",
+            public: "7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13",
+            peer_secret: "222222222222222222222222222222222222222222222222222222222222221f",
+            peer_public: "468c513e65c1a9535b1ef586af6391f241f6537127837daf3c1af0dd88081e45",
+            nonce: "11181f262d343b424950575e656c737a81888f969da4abb2",
+            sealed: &[
+                (false, 0, "50fd2f3d4ee1830f06a6853495689345"),
+                (false, 1, "55a87d65130624590d20a0496156972570"),
+                (
+                    false,
+                    256,
+                    concat!(
+                        "fc4b78ea4142f14e229d1c89f9670f9b701b43f6764c6474ee043eead5ed",
+                        "d7296476de117841550ab732ee022f234d7ef48f883f20ed9304b8878fa6",
+                        "2079daecaca7fe403ce462af3e527854fe98fa621036173910e482d5114d",
+                        "0abb937b911e6555c5babcb812222c1b47337e2e4caa31865f470091837a",
+                        "7d2db647265e781cd1f1a8d5680428fa631609cf8c2c79006ee49e143697",
+                        "c135d3269348485c0e90466145cef0d69dd796e4bcaa8b5318735651a830",
+                        "b06e239536677dd9f663c2a24939785295981f898ad0595d6ff488d33417",
+                        "0a30406d5d89842c3a88b5746e4441dc26d98b1d7c8db1b52f4fa1d32736",
+                        "a28d7bd00d5ebe264a941d4c0b23ca6a09f9912b11681998eb979d369e63",
+                        "d56f"
+                    ),
+                ),
+                (true, 0, "c5344b78c74c20cb2873d7712e3d4d49"),
+                (true, 1, "c59bff450f7ee8843aca70efc27c113790"),
+                (
+                    true,
+                    256,
+                    concat!(
+                        "f86c98883502f8d7fcdaf678f6792bbe9015ea3e0e99a476e0d1d250deeb",
+                        "45e7a30d8652844f641e98255069f9b056f99b5fce121602fc7b0b5e469c",
+                        "1aad463ae781effdfae16f99b7accac3afd922d8bb408bf4fb0218e85f18",
+                        "9ae6c5802aafa666cc580170eb842fed9c4911ecde61b95d310373a08b8b",
+                        "0b63ec2a40bb5183afbf28bb4316784c56caa4bad3f952e5e2b18d070eb3",
+                        "e7657d2290d486a29874a233cd740455eea3f5e8fdf15567513baf7fe053",
+                        "0f0bd43acfe2a0f295aa6f64bfccedce437b7ed5de38aad859af0278172a",
+                        "bf01feb6b24e934d94dcbf91984eb625be750788e44a5b65e13f85415dc9",
+                        "32890ac9e04cb58c76960ed89f8be0c305a254a4db8825df0b957afc78e7",
+                        "eea8"
+                    ),
+                ),
+            ],
+        },
+        Known {
+            secret: "7877777777777777777777777777777777777777777777777777777777777777",
+            public: "f2e1eb14421ec9d7639e5402497c789953a7c8b3077fbd10460e352a1dfb150c",
+            peer_secret: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a2",
+            peer_public: "36fe3d00b99c8427f41c926b4863daf37a7eba19c98baa45cae74b2eac75db56",
+            nonce: "777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a1118",
+            sealed: &[
+                (false, 0, "10347b7d640c8e2f825274350ec6169b"),
+                (false, 1, "ec4be55b224fcd264c1412b230e4920843"),
+                (
+                    false,
+                    256,
+                    concat!(
+                        "7241c9679a5aed0061590ae3a476e10a435b415c8499441672fe08352da1",
+                        "d49249e6d246073117bd806eac9cb229cf7e05582801a817dd3450c01f41",
+                        "40382e3f08a2d558477e03e0f4ea821bdc410dc0e66a430221b828505782",
+                        "319111b358821af10664d529923504d071c1a281204342f8dfca18540e60",
+                        "48e282e5d6f20df5f365bcfbe3dc3bb24f914bb2a5ac797181e989c62291",
+                        "d9b6f5e20f76170b6a9fe507854cffba23d90ff307cec3a5775530ee15d1",
+                        "86a73a62fd98a1beb8b7f650d57dcf9f77706ee7eb1b35649302e94b38f5",
+                        "c7acf4d20e9be6396471c48533a8e142e0622f9f25307ab34be746a7e0d9",
+                        "3f525e0bc79e0f6510b1549014dfd2d62e00d2166285e8048eb305442bfc",
+                        "f009"
+                    ),
+                ),
+                (true, 0, "48d3843563336c3dabc504aa045c6ac9"),
+                (true, 1, "eb0894636cf9638ee0969e094e6dbff33f"),
+                (
+                    true,
+                    256,
+                    concat!(
+                        "2dc28597bbf50e4f3bbe2353f3132e4f3f3b90855c5da24e01f882ec49f0",
+                        "0903631ab58afdd5cfda03940a3bec6912c8752ace05e85692fc24b241f1",
+                        "c0e90d8098077127038e617e22da536b21551cd097143be2c776f9c5d677",
+                        "19c90a1e21e89283aef43ee5ef1d4804589b762f993e29341415cbbff609",
+                        "66ddbd3a042890942691bd76944ea8c52e08e443838ed5a33f9a8e47776b",
+                        "0780fb9c490a92689b95089f70f40dd79e559eab246790ad3e805a4c3825",
+                        "47a370b6341d8737190132219b7d645a6b94da991c67b35e9c3d77ac13aa",
+                        "2cd409ee7bb5078959c79e3d721c6ad113df640bc0cad1190d56fd830ae4",
+                        "d903823fdcc09cfaa0f5b65cf83c3d2d9ad3c339bdc09ee93efd0a7e8fec",
+                        "a787"
+                    ),
+                ),
+            ],
+        },
+    ];
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len() / 2)
+            .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn arr32(s: &str) -> [u8; 32] {
+        unhex(s).try_into().unwrap()
+    }
+
+    fn arr24(s: &str) -> [u8; 24] {
+        unhex(s).try_into().unwrap()
+    }
+
+    fn construction(xchacha: bool) -> Construction {
+        if xchacha {
+            Construction::XChaCha20Poly1305
+        } else {
+            Construction::XSalsa20Poly1305
+        }
+    }
+
+    fn known_message(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| {
+                u8::try_from(i & 0xff)
+                    .unwrap()
+                    .wrapping_mul(3)
+                    .wrapping_add(5)
+            })
+            .collect()
+    }
+
+    /// REQ: UPS-003 — the public key derived from a fixed secret is the one `crypto_box` gave.
+    #[test]
+    fn ups_003_box_public_key_known_answers() {
+        for k in KNOWN {
+            assert_eq!(
+                SecretKey::from_bytes(arr32(k.secret)).public_key(),
+                arr32(k.public)
+            );
+            assert_eq!(
+                SecretKey::from_bytes(arr32(k.peer_secret)).public_key(),
+                arr32(k.peer_public)
+            );
+        }
+    }
+
+    /// REQ: UPS-003 — sealed output equals `crypto_box` 0.9.1's byte for byte (both
+    /// constructions, empty, one-byte and padded-query lengths), and both sides open it.
+    #[test]
+    fn ups_003_box_known_answers_seal_and_open() {
+        for k in KNOWN {
+            let ours = SecretKey::from_bytes(arr32(k.secret));
+            let theirs = SecretKey::from_bytes(arr32(k.peer_secret));
+            let nonce = arr24(k.nonce);
+            for (xchacha, len, sealed) in k.sealed {
+                let c = construction(*xchacha);
+                let mine = Box2::new(c, &arr32(k.peer_public), &ours);
+                let msg = known_message(*len);
+                let got = mine.seal(&nonce, msg.clone()).unwrap();
+                assert_eq!(got, unhex(sealed), "xchacha={xchacha} len={len}");
+                assert_eq!(got.len(), TAG + len);
+                assert_eq!(mine.open(&nonce, &got).unwrap(), msg);
+                let peer = Box2::new(c, &arr32(k.public), &theirs);
+                assert_eq!(peer.open(&nonce, &got).unwrap(), msg);
+            }
+        }
+    }
+
+    /// REQ: UPS-003 — a tampered tag or ciphertext, a wrong nonce, a wrong key and a short
+    /// input all fail to open.
+    #[test]
+    fn ups_003_box_rejects_tampered_input() {
+        let k = &KNOWN[0];
+        let ours = SecretKey::from_bytes(arr32(k.secret));
+        let nonce = arr24(k.nonce);
+        for xchacha in [false, true] {
+            let b = Box2::new(construction(xchacha), &arr32(k.peer_public), &ours);
+            let sealed = b.seal(&nonce, known_message(40)).unwrap();
+            assert!(b.open(&nonce, &sealed).is_some());
+            let mut bad_tag = sealed.clone();
+            bad_tag[0] ^= 1;
+            assert!(b.open(&nonce, &bad_tag).is_none());
+            let mut bad_ct = sealed.clone();
+            bad_ct[TAG + 3] ^= 0x80;
+            assert!(b.open(&nonce, &bad_ct).is_none());
+            let mut other = nonce;
+            other[23] ^= 1;
+            assert!(b.open(&other, &sealed).is_none());
+            assert!(b.open(&nonce, &sealed[..TAG - 1]).is_none());
+            assert!(b.open(&nonce, &[]).is_none());
+            let stranger = SecretKey::from_bytes([9u8; 32]);
+            let wrong = Box2::new(construction(xchacha), &arr32(k.peer_public), &stranger);
+            assert!(wrong.open(&nonce, &sealed).is_none());
+        }
+    }
+
+    /// REQ: UPS-003 — vectors that do not come from this repository: the `crypto_box` crate's
+    /// own test vectors (adapted there from PHP Sodium Compat, checked against libsodium),
+    /// Alice to Bob for both constructions.
+    #[test]
+    fn ups_003_box_published_vectors() {
+        const ALICE_SECRET: &str =
+            "68f208412d8dd5db9d0c6d18512e86f0ec75665ab841372d57b042b27ef89d4c";
+        const ALICE_PUBLIC: &str =
+            "ac3a70ba35df3c3fae427a7c72021d68f2c1e044040b75f17313c0c8b5d4241d";
+        const BOB_SECRET: &str = "b581fb5ae182a16f603f39270d4e3b95bc008310b727a11dd4e784a0044d461b";
+        const BOB_PUBLIC: &str = "e8980c86e032f1eb2975052e8d65bddd15c3b59641174ec9678a53789d92c754";
+        const NONCE: &str = "69696ee955b62b73cd62bda875fc73d68219e0036b7a0b37";
+        const PLAINTEXT: &str = concat!(
+            "be075fc53c81f2d5cf141316ebeb0c7b5228c52a4c62cbd44b66849b64244ffc",
+            "e5ecbaaf33bd751a1ac728d45e6c61296cdc3c01233561f41db66cce314adb31",
+            "0e3be8250c46f06dceea3a7fa1348057e2f6556ad6b1318a024a838f21af1fde",
+            "048977eb48f59ffd4924ca1c60902e52f0a089bc76897040e082f93776384864",
+            "5e0705"
+        );
+        const XSALSA: &str = concat!(
+            "c03f27d188ef650cd12936913137bb17ed4c98c2648939e2e1d2e855470a7b8c",
+            "632cabfd5ab3b3c2d313dc8c9ecf5da173e1f9c318cdef1dced6d2519e695085",
+            "e6b5c401a2bd5331442986c7076d412625497c4cb2fd94c6f103961033b2c930",
+            "d7e82e0341f29d3879bd6ab9d881ea3a1f365d634e653c6e171aac7fc1e76934",
+            "d23be6f04a54010808dbf0f9bd30f63b68d026"
+        );
+        const XCHACHA: &str = concat!(
+            "0cd5ed093de698c8e410d0d451df2f5283057376b947b9b7392b956e5d675f30",
+            "9218acce8cf85f6cf6a9e2e09ef8c5b0f97c661ee21b1b3418be566692634056",
+            "a92b4034d5d0cf14c52420a488b7f0da0c5740dfc6b85397d3a8f679e84303e8",
+            "d3f8b048abdb2dd79183b0a62683a1bc2a527fc9b82c5ffac4a684bcfeadfdcd",
+            "28930b2dbe597f4716a658ccfca5b44049e06c"
+        );
+        let alice = SecretKey::from_bytes(arr32(ALICE_SECRET));
+        let bob = SecretKey::from_bytes(arr32(BOB_SECRET));
+        assert_eq!(alice.public_key(), arr32(ALICE_PUBLIC));
+        assert_eq!(bob.public_key(), arr32(BOB_PUBLIC));
+        let nonce = arr24(NONCE);
+        for (xchacha, expected) in [(false, XSALSA), (true, XCHACHA)] {
+            let c = construction(xchacha);
+            let to_bob = Box2::new(c, &arr32(BOB_PUBLIC), &alice);
+            let sealed = to_bob.seal(&nonce, unhex(PLAINTEXT)).unwrap();
+            assert_eq!(sealed, unhex(expected), "xchacha={xchacha}");
+            let at_bob = Box2::new(c, &arr32(ALICE_PUBLIC), &bob);
+            assert_eq!(at_bob.open(&nonce, &sealed).unwrap(), unhex(PLAINTEXT));
+        }
     }
 }
