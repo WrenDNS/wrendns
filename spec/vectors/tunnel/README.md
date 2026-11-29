@@ -32,7 +32,7 @@ One file per frame type (or per kind of input), each holding an array of vectors
 | `proxy_v2.json` | PROXY v2 headers V1 to V8 and their variants (section 14.1) |
 | `proxy_sanity.json` | the caller-address table of section 14.2 |
 
-Every frame type of the tunnel's first task (tags 1 to 7) and of T36.5's feature group `identity-v1` (tags 16 to 26, the four files above; 108 vectors) has, besides its ordinary vectors, one with an **unknown field number appended** (it must be skipped: `expect` is `accept`) and at least one with **a field out of its range** (refused as the specification says).
+Every frame type of the tunnel's first task (tags 1 to 7) and of T36.5's feature group `identity-v1` (tags 16 to 26, the four files above; 116 vectors) has, besides its ordinary vectors, one with an **unknown field number appended** (it must be skipped: `expect` is `accept`) and at least one with **a field out of its range** (refused as the specification says).
 
 ## The format
 

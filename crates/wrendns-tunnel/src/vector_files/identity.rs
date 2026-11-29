@@ -264,9 +264,9 @@ fn member_file() -> Value {
                     "Any other code is read as leave, for the event log only.",
                     with(dc.clone(), "reason", json!("something_else")),
                 ),
-                good(
+                bad(
                     "reason_empty",
-                    "An empty reason reads as leave.",
+                    "reason is a code and an empty string is not one: malformed (only a well-formed code other than leave or unlink reads as leave).",
                     without(dc.clone(), "reason"),
                 ),
                 bad(
@@ -461,9 +461,9 @@ fn names_file() -> Value {
             base: nnr.clone(),
             more: vec![
                 good("names_stale", "names_stale carries the recorded_seq.", json!({"request_id": RID, "result": "names_stale", "recorded_seq": 7})),
-                bad("names_refused_with_entries", "entries come only with names_recorded.", with(json!({"request_id": RID, "result": "names_refused"}), "entries", json!([{"node_id": hex8(1), "result": "name_applied"}]))),
+                good("names_refused_with_entries", "entries come only with names_recorded; entries sent with another result are ignored, not a fault.", with(json!({"request_id": RID, "result": "names_refused"}), "entries", json!([{"node_id": hex8(1), "result": "name_applied"}]))),
                 bad("names_recorded_with_recorded_seq", "recorded_seq comes only with names_stale (else 0).", with(nnr.clone(), "recorded_seq", json!(7))),
-                bad("names_stale_with_entries", "entries come only with names_recorded.", with(json!({"request_id": RID, "result": "names_stale", "recorded_seq": 7}), "entries", json!([{"node_id": hex8(1), "result": "name_applied"}]))),
+                good("names_stale_with_entries", "entries come only with names_recorded; entries sent with another result are ignored, not a fault.", with(json!({"request_id": RID, "result": "names_stale", "recorded_seq": 7}), "entries", json!([{"node_id": hex8(1), "result": "name_applied"}]))),
                 good("names_refused", "names_refused has no entries.", json!({"request_id": RID, "result": "names_refused"})),
                 good("unknown_result_code", "An unknown result is shown and not acted on; the set is re-sent 10 minutes later.", json!({"request_id": RID, "result": "names_new_thing"})),
                 good("unknown_entry_code", "An unknown entry result is shown as unknown.", with(nnr.clone(), "entries", json!([{"node_id": hex8(1), "result": "name_new_thing"}]))),
