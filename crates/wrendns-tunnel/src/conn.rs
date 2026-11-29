@@ -44,6 +44,10 @@ pub struct Timeouts {
     pub blob_free: Duration,
     pub blob_stall: Duration,
     pub put_hold: Duration,
+    /// How long a stream that finds its class budget full waits for a place to be freed by a
+    /// `RST_STREAM` the connection has read but whose stream task has not yet run (§2.2 "After a
+    /// reset", C14). A refusal with no reset in flight costs this wait and nothing else.
+    pub reset_grace: Duration,
     /// How long dialling stops after a removal or an expired certificate (§8.2: a day).
     pub stopped_retry: Duration,
     /// Tests only: the longest backoff wait.
@@ -73,6 +77,7 @@ impl Timeouts {
             blob_free: Duration::from_secs(360),
             blob_stall: Duration::from_secs(30),
             put_hold: Duration::from_secs(1),
+            reset_grace: Duration::from_millis(25),
             stopped_retry: Duration::from_secs(24 * 3600),
             backoff_cap: None,
             reset_after: crate::backoff::RESET_AFTER,
@@ -271,11 +276,37 @@ impl BlobSink for NoBlobs {
     }
 }
 
-/// Holds a place in a stream budget for as long as it lives.
+/// Holds a place in a stream budget until it is released, by [`SlotHandle::release`] when the
+/// node reads the stream's `RST_STREAM` (§2.2, C14) or when the guard is dropped.
 #[derive(Debug)]
 pub(crate) struct StreamGuard {
+    slot: Arc<Slot>,
+}
+
+#[derive(Debug)]
+struct Slot {
     status: Arc<Status>,
     which: GaugeKind,
+    held: std::sync::atomic::AtomicBool,
+}
+
+impl Slot {
+    fn release(&self) {
+        if self.held.swap(false, Ordering::AcqRel) {
+            StreamGuard::gauge(&self.status, self.which).fetch_sub(1, Ordering::AcqRel);
+            self.status.budget_freed.notify_waiters();
+        }
+    }
+}
+
+/// Frees a budget place early; the place is counted out once, whoever frees it first.
+#[derive(Debug, Clone)]
+pub(crate) struct SlotHandle(Arc<Slot>);
+
+impl SlotHandle {
+    pub(crate) fn release(&self) {
+        self.0.release();
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -303,15 +334,46 @@ impl StreamGuard {
             return None;
         }
         Some(Self {
-            status: Arc::clone(status),
-            which: k,
+            slot: Arc::new(Slot {
+                status: Arc::clone(status),
+                which: k,
+                held: std::sync::atomic::AtomicBool::new(true),
+            }),
         })
+    }
+
+    /// A handle that frees the place before the guard is dropped.
+    pub(crate) fn handle(&self) -> SlotHandle {
+        SlotHandle(Arc::clone(&self.slot))
+    }
+
+    /// Like [`Self::take`], but when the budget is full waits up to `grace` for a place that a
+    /// reset the connection has already read is about to free (C14): the wire order is "reset,
+    /// then the next stream", and the stream task that notices the reset may run after this one.
+    pub(crate) async fn take_after_resets(
+        status: &Arc<Status>,
+        k: GaugeKind,
+        limit: u64,
+        grace: Duration,
+    ) -> Option<Self> {
+        let deadline = tokio::time::Instant::now() + grace;
+        loop {
+            let freed = status.budget_freed.notified();
+            tokio::pin!(freed);
+            freed.as_mut().enable();
+            if let Some(g) = Self::take(status, k, limit) {
+                return Some(g);
+            }
+            if tokio::time::timeout_at(deadline, freed).await.is_err() {
+                return Self::take(status, k, limit);
+            }
+        }
     }
 }
 
 impl Drop for StreamGuard {
     fn drop(&mut self) {
-        Self::gauge(&self.status, self.which).fetch_sub(1, Ordering::AcqRel);
+        self.slot.release();
     }
 }
 

@@ -70,7 +70,7 @@ async fn cld_901_relayed_ui_stream_moves_a_megabyte_through_small_windows() {
     let mut f = Fixture::new().await;
     let (mut conn, _ctl, _) = up(&mut f).await;
     let mut r = conn
-        .relay(hdr(CALLER, 443, "pi1.Example.wrendns.net", &[]), &[])
+        .relay(hdr(CALLER, 443, "Example.wrendns.net", &[]), &[])
         .await;
     assert_eq!(r.status, 200);
     let s = f.streams.recv().await.unwrap();

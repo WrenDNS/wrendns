@@ -263,8 +263,8 @@ impl PinSet {
         })
     }
 
-    /// Writes the file atomically (temporary file, then rename), mode 0600 on Unix.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+    /// The file's JSON form, as [`PinSet::save`] writes it.
+    pub fn to_json(&self) -> std::io::Result<Vec<u8>> {
         let f = PinFile {
             current_spki: hex(self.current.spki()),
             backup_spki: self
@@ -287,22 +287,43 @@ impl PinSet {
                 .collect(),
             seq: self.last_seq,
         };
-        let json = serde_json::to_vec_pretty(&f).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
+        serde_json::to_vec_pretty(&f).map_err(std::io::Error::other)
+    }
+
+    /// Writes the file atomically (a new, uniquely named temporary file, owner-only on Unix from
+    /// the first byte, then rename and a directory sync).
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        use std::io::Write as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let json = self.to_json()?;
+        let tmp = path.with_extension(format!(
+            "tmp.{}.{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
         {
-            use std::io::Write as _;
-            let mut o = std::fs::OpenOptions::new();
-            o.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                o.mode(0o600);
-            }
-            let mut file = o.open(&tmp)?;
-            file.write_all(&json)?;
-            file.sync_all()?;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            o.mode(0o600);
         }
-        std::fs::rename(&tmp, path)
+        let written = o.open(&tmp).and_then(|mut file| {
+            file.write_all(&json)?;
+            file.sync_all()
+        });
+        if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        #[cfg(unix)]
+        if let Some(parent) = path.parent()
+            && let Ok(d) = std::fs::File::open(parent)
+        {
+            let _ = d.sync_all();
+        }
+        Ok(())
     }
 
     /// The keys a broker chain may be anchored at right now: the current key, the backup, and the
@@ -613,19 +634,47 @@ pub fn client_config(
     Ok(c)
 }
 
-/// Reads the node's cloud certificate chain and key from PEM files.
+/// The node's cloud certificate file, `<data_dir>/cloud/cloud-cert.json` (ADR-1120 point 3): the
+/// format number and the chain as base64 of DER, the leaf first. The wrendns binary writes it and
+/// this reader loads it, so the two meet in one test there.
+#[derive(serde::Deserialize)]
+struct CertFile {
+    format: u32,
+    chain: Vec<String>,
+}
+
+/// The one format number of the certificate file.
+pub const CERT_FILE_FORMAT: u32 = 1;
+
+/// Reads the node's cloud certificate chain from `cloud-cert.json` and its key from `cloud-key.der`
+/// (a PKCS#8 document), the files the node's identity module writes (spec/14 §4.4, ADR-1120
+/// point 3). REQ: CLD-902.
 pub fn load_identity(
-    cert_pem: &Path,
-    key_pem: &Path,
+    cert_json: &Path,
+    key_der: &Path,
 ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>), String> {
-    use rustls::pki_types::pem::PemObject as _;
-    let chain: Vec<_> = CertificateDer::pem_file_iter(cert_pem)
-        .map_err(|e| e.to_string())?
-        .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())?;
-    if chain.is_empty() {
-        return Err("no certificate in the file".into());
+    use base64::Engine as _;
+    let raw = std::fs::read(cert_json).map_err(|e| e.to_string())?;
+    let f: CertFile = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    if f.format != CERT_FILE_FORMAT {
+        return Err("unknown certificate file format".into());
     }
-    let key = PrivateKeyDer::from_pem_file(key_pem).map_err(|e| e.to_string())?;
-    Ok((chain, key))
+    if f.chain.is_empty() || f.chain.len() > 4 {
+        return Err("the chain has no certificate or too many".into());
+    }
+    let chain = f
+        .chain
+        .iter()
+        .map(|c| {
+            base64::engine::general_purpose::STANDARD
+                .decode(c)
+                .map(CertificateDer::from)
+                .map_err(|_| "a certificate is not base64".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let key = std::fs::read(key_der).map_err(|e| e.to_string())?;
+    Ok((
+        chain,
+        PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(key)),
+    ))
 }

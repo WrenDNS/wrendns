@@ -177,6 +177,8 @@ pub struct Status {
     last_ack: Mutex<std::time::Instant>,
     /// The counters.
     pub metrics: Metrics,
+    /// Woken when a stream budget place is freed (`conn::StreamGuard`).
+    pub(crate) budget_freed: tokio::sync::Notify,
 }
 
 impl Default for Status {
@@ -202,6 +204,7 @@ impl Status {
                 attempts: 0,
             }),
             metrics: Metrics::default(),
+            budget_freed: tokio::sync::Notify::new(),
             last_ack: Mutex::new(std::time::Instant::now()),
         }
     }
