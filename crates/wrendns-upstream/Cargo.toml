@@ -32,8 +32,13 @@ wrendns-net = { version = "1.1.0", path = "../wrendns-net" }
 wrendns-config = { version = "1.1.0", path = "../wrendns-config" }
 wrendns-proto = { version = "1.1.0", path = "../wrendns-proto" }
 # REQ: UPS-003 (T7.24) — DNSCrypt: libsodium's crypto_box (X25519 with XSalsa20- or
-# XChaCha20-Poly1305) and Ed25519 certificates; ed25519-dalek is already in the tree.
-crypto_box = { version = "0.9.1", features = ["chacha20"] }
+# XChaCha20-Poly1305) and Ed25519 certificates; ed25519-dalek is already in the tree. The box
+# is built here from x25519-dalek and crypto_secretbox: the `crypto_box` crate pins
+# curve25519-dalek 4.1.3 (RUSTSEC-2026-0620, no fix in 4.x). getrandom and zeroize are in the tree.
+crypto_secretbox = { version = "0.1.1", default-features = false, features = ["salsa20", "chacha20"] }
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+getrandom = "0.4"
+zeroize = "1"
 ed25519-dalek = "3.0.0"
 # REQ: UPS-011 (T7.16) — SHA-256 for SPKI pins (already in the tree via rustls).
 ring = "0.17.14"
