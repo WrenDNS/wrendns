@@ -1128,6 +1128,17 @@ fn obs_003_answer_only_for_a_and_aaaa() {
     b.answer_cname(300, &cname_target).unwrap();
     let len = b.finish(None).unwrap();
     cache.insert(&key(&qc), &qc, &out[..len], t0).unwrap();
+    // ANY (255) whose answer holds an A record: none is recorded for the type.
+    let any = query_bytes("any.example.com", 255, None, 9);
+    let qa = parse_query(&any).unwrap();
+    cache
+        .insert(
+            &key(&qa),
+            &qa,
+            &upstream_records(&qa, &[(rtype::A, vec![192, 0, 2, 1])]),
+            t0,
+        )
+        .unwrap();
     let https_hint = vec![0, 1, 0, 0, 4, 0, 4, 192, 0, 2, 1];
     let others: [(&str, u16, Vec<u8>); 4] = [
         ("svc.example.com", 65, https_hint.clone()),
@@ -1135,7 +1146,7 @@ fn obs_003_answer_only_for_a_and_aaaa() {
         ("mx.example.com", rtype::MX, vec![0, 10, 0]),
         ("txt.example.com", rtype::TXT, vec![2, b'h', b'i']),
     ];
-    let mut all = vec![qn, qx, qc];
+    let mut all = vec![qn, qx, qc, qa];
     let mut keep = Vec::new();
     for (name, qtype, rdata) in &others {
         keep.push((query_bytes(name, *qtype, None, 9), *qtype, rdata.clone()));

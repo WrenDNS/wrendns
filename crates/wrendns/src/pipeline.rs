@@ -2937,7 +2937,14 @@ const SYNTH_ANSWER: u16 = 1;
 #[allow(clippy::inline_always)] // measured: the UDP path's instruction count (spec/10, T26.7)
 fn answer_bytes<'a>(resp: Option<&'a [u8]>, oc: &'a Outcome) -> &'a [u8] {
     if oc.answer_at <= SYNTH_ANSWER {
-        return if oc.answer_at == 0 { &[] } else { &oc.synth };
+        // A synthesized answer records its IPv4 address only when the message sent is whole:
+        // `finish` may have set TC and dropped the records (an empty `resp` reads as TC set).
+        let sent_whole = resp.is_some_and(|r| r.get(2).is_some_and(|f| f & 0x02 == 0));
+        return if oc.answer_at == 0 || !sent_whole {
+            &[]
+        } else {
+            &oc.synth
+        };
     }
     let (at, len) = wrendns_cache::answer_span(oc.answer_at);
     let r = resp.unwrap_or(&[]);
@@ -5606,6 +5613,22 @@ groups = ["kids"]
             ip("192.0.2.33"),
             "the IPv4 address the synthesis used"
         );
+        // A synthesized answer that is truncated for UDP records none.
+        cache_answer(&p, "v4many.example", rtype::AAAA, None);
+        cache_chain(&p, "v4many.example", rtype::A, None, &many);
+        assert_eq!(
+            recorded(
+                &p,
+                &mut d,
+                "192.168.20.5",
+                "v4many.example",
+                rtype::AAAA,
+                false,
+                4096
+            ),
+            None,
+            "a truncated DNS64 synthesis"
+        );
         // A client of another group sees the real AAAA of a name with both.
         cache_chain(&p, "dual.example", rtype::AAAA, None, &["2001:db8::7"]);
         assert_eq!(
@@ -8146,8 +8169,9 @@ mod relayed_tests {
     /// Callgrind counts everything the thread does, the stub upstream, the sockets and tokio
     /// included, so the base is large (recorded in spec/10, T26.7); the number to compare between
     /// two trees is the difference. Count it as `measure_handle_cost` is counted:
-    /// `COUNT_N=2000` and `COUNT_N=6000` under `valgrind --tool=callgrind`, the difference of the
-    /// `I refs` totals divided by 4000 (the names are built in the test: the same in both trees).
+    /// `COUNT_N=1000` and `COUNT_N=3000` under `valgrind --tool=callgrind`, the difference of the
+    /// `I refs` totals divided by 2000 (the names are built in the test, of one length whatever
+    /// the index, so the two counts cost the same per query: the same in both trees).
     /// Time: `cargo test --release -p wrendns --bin wrendns measure_miss_cost -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore = "a measurement, run by hand"]
@@ -8164,7 +8188,7 @@ mod relayed_tests {
         };
         let mut buf = [0u8; 512];
         let mut miss = |i: u64, handler: &Handler, out: &mut [u8]| {
-            let n = NameBuf::from_presentation(&format!("m{i}.example.org")).unwrap();
+            let n = NameBuf::from_presentation(&format!("m{i:09}.example.org")).unwrap();
             let len =
                 build_query(&mut buf, 9, &n, rtype::A, 1, true, Some(EdnsOut::new(1232))).unwrap();
             let req = buf[..len].to_vec();

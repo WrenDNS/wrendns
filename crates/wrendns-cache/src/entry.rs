@@ -216,7 +216,9 @@ pub(crate) fn first_answer(msg: &[u8], qtype: u16) -> Option<u16> {
         if r.section != Section::Answer {
             break;
         }
-        if (r.rtype == rtype::A && r.rdlen == 4) || (r.rtype == rtype::AAAA && r.rdlen == 16) {
+        if r.rtype == qtype
+            && ((qtype == rtype::A && r.rdlen == 4) || (qtype == rtype::AAAA && r.rdlen == 16))
+        {
             return Some(answer_value(r.rtype, r.rdata_off)).filter(|v| *v != 0);
         }
     }
