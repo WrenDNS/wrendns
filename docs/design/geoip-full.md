@@ -39,7 +39,8 @@ Every statement about today's code below was checked on `origin/main` at `90e42e
 
 ### The cluster channel
 
-- A replica fetches blobs over `/cluster/v1/blob/<hash>` and collects each body in memory up to `MAX_BLOB` = 256 MiB (`crates/wrendns-cluster/src/net.rs:835` and `:2399-2403`). It cannot carry a several-GB file without a new streaming path.
+- A replica fetches blobs over `/cluster/v1/blob/<hash>` and collects each body in memory up to `MAX_BLOB` = 256 MiB (`crates/wrendns-cluster/src/net.rs:835` and `:2399-2403`). It cannot carry a several-GB file as it is.
+- Ship mode already moves files over the cluster channel in pieces: `CHUNK` = 512 KiB under the 1 MiB frame limit, a whole file of at most `MAX_SEGMENT` = 256 MiB, written to a `.part` on the receiver and checked by its BLAKE3 hash before it is kept (`crates/wrendns/src/ship.rs:33-35`, `:226` and the hash check after it). A peer copy of a GeoIP file starts from this, with a larger total and resume.
 
 ## 2. Formats and sources
 
@@ -53,7 +54,7 @@ Every statement about today's code below was checked on `origin/main` at `90e42e
 | Who publishes it | DB-IP Lite (country, city, ASN), MaxMind GeoLite2 and GeoIP2, IPinfo; IP2Location to be checked | DB-IP, IP2Location, MaxMind (CSV editions) |
 | Size bound | the format's 32-bit data pointers: about 4 GiB of data section (to be checked against the specification) | our own cap |
 
-**Recommendation:** read MMDB directly for every database beyond the default country file, and do not build CSVs larger than the country file. A city or commercial CSV would need a disk-based sort on the node to stay inside the memory gates, which is a large piece of work for a file that the same providers also publish as MMDB. The country CSV path stays as it is in version 1 (it is proven, and 5.9 MB). Retiring it in favour of DB-IP's country MMDB is a later choice (question 6).
+**Recommendation:** read MMDB directly for every database beyond the default country file, and do not build CSVs larger than the country file. A city or commercial CSV would need a disk-based sort on the node to stay inside the memory gates, which is a large piece of work for a file that the same providers also publish as MMDB. The country CSV path stays as it is in version 1 (it is proven, and 5.9 MB). Retiring it in favour of DB-IP's country MMDB is a later choice, not asked now (section 9).
 
 ### The MMDB format (what must be checked)
 
@@ -69,14 +70,17 @@ From the MaxMind DB File Format Specification, version 2.0. I am sure of the ove
 
 **Recommendation: a small reader in this repository**, about 700 to 900 lines with tests, in `crates/wrendns/src/geoip/mmdb.rs`. It reads by position through the same `read_at` helper as `.ttgeo`, so nothing is mapped and the file is never on the heap.
 
-**Why not an existing crate.** The candidate is `maxminddb`. To my knowledge it is ISC-licensed, depends on `serde`, `ipnetwork`, `log` and a few small crates, and its `Reader` works over a contiguous byte slice (`AsRef<[u8]>`). It gets one either by reading the whole file into the heap (`Reader::open_readfile`) or through its optional `mmap` feature (`memmap2`, an `unsafe` map). The first breaks the memory gate for any file above a few MiB. The second puts the touched pages into the resident set (section 3) and needs `unsafe` outside `wrendns-net` (AGENTS rule 7, NFR-003). I could not verify whether a recent release accepts a positional reader; the design does not depend on it. I could not verify its exact image cost either; with `ipnetwork` it would be a new crate plus the decoder, likely 100 to 200 KiB uncompressed. Other crates (`geoip2`, `maxmind-db-rs` style forks) were not checked and need a `cargo-deny` run if one is proposed. Our own reader adds no dependency and no decision about a licence.
+**Why not an existing crate.** The candidate is `maxminddb`. To my knowledge it is ISC-licensed, depends on `serde`, `ipnetwork`, `log` and a few small crates, and its `Reader` works over a contiguous byte slice (`AsRef<[u8]>`). It gets one either by reading the whole file into the heap (`Reader::open_readfile`) or through its optional `mmap` feature (`memmap2`, an `unsafe` map). The first puts the whole file on the heap, which breaks the memory gate for any file above a few MiB. The second does not use up the Pi's memory: mapped pages are page cache and the kernel can reclaim them. But they count in VmRSS, which is what the gate measures (`bench/bench.py`), so a busy database fails the gate as measured. It also needs `unsafe` outside `wrendns-net` (AGENTS rule 7, NFR-003).
+
+**What our own reader costs.** About 800 lines of new parser for untrusted input, in place of a widely used crate. It needs its fuzz target in CI (10 minutes a run), a golden test per record size, and maintenance when the format gains a minor version. A parser bug gives a wrong or missing location, not a crash, because of the checks below; that is the risk we take on. I could not verify whether a recent release accepts a positional reader; the design does not depend on it. I could not verify its exact image cost either; with `ipnetwork` it would be a new crate plus the decoder, likely 100 to 200 KiB uncompressed. Other crates (`geoip2`, `maxmind-db-rs` style forks) were not checked and need a `cargo-deny` run if one is proposed. Our own reader adds no dependency and no decision about a licence.
 
 **What the reader must validate**, so a hostile or corrupt file cannot crash the node, loop or read out of bounds:
 
 1. **At open.** The marker is found within the window. The metadata map decodes inside its own bytes. `record_size` is 24, 28 or 32. `ip_version` is 4 or 6. `binary_format_major_version` is 2. The tree size computed in `u64` (`node_count * record_size / 4`) plus 16 is at most the offset of the metadata marker. The data section is then the bytes between, and is not empty. The file length is at most the `max_size` setting.
+   The metadata map is decoded with the metadata's start as the base for its pointers (check). The data-section types 12 (data-cache container) and 13 (end marker) are refused there and in the data section.
 2. **A full tree pass at install** (not at each open): read the tree in order in 64 KiB pieces and check every record is `< node_count`, `== node_count`, or points inside the data section. This is one sequential read of the tree. For a tree of 50 MB it takes a few seconds on a Pi (estimate; T26.10 measures it). A file that fails is refused before it replaces the database in use.
-3. **At each lookup.** At most 128 steps for IPv6 and 32 after the IPv4 start node; every step reads 6, 7 or 8 bytes from a computed offset that the open checks keep inside the tree.
-4. **At each decode.** Every offset and length is checked against the data section's end before a read. Sizes are computed in `u64` with checked arithmetic. Nesting depth is at most 8. At most 64 pointers are followed for one record, and a pointer to a pointer is refused. A map has at most 512 entries and an array 512 elements; a string kept is at most 256 bytes and must be valid UTF-8 (a longer one is cut at a character boundary). Only the keys we use are decoded; the rest are skipped by size. Any failure gives "no location" for that address and a counter, never a panic (`unwrap` and `expect` are not used, AGENTS rule 7).
+3. **At each lookup.** At most 128 steps for IPv6 and 32 after the IPv4 start node; every step reads 6, 7 or 8 bytes from a computed offset that the open checks keep inside the tree. With 28-bit records a node is 7 bytes and the middle byte is split: its high nibble is the top of the left record and its low nibble the top of the right record (check). The walk to the IPv4 start node at open may reach "no data" or a data record before 96 bits; then every IPv4 address has that answer, and the reader keeps it instead of a node.
+4. **At each decode.** Every offset and length is checked against the data section's end before a read. Sizes are computed in `u64` with checked arithmetic. Nesting depth is at most 8. At most 64 pointers are followed for one record, and a pointer to a pointer is refused. A map has at most 512 entries and an array 512 elements; a string kept is at most 256 bytes and must be valid UTF-8 (a longer one is cut at a character boundary). Fixed-size types must have their exact or largest sizes: a double 8 bytes, a float 4, a uint16 at most 2, a uint32 at most 4, an int32 at most 4, a uint64 at most 8, a uint128 at most 16. A boolean has no payload; its value is the size field, which must be 0 or 1. Only the keys we use are decoded; the rest are skipped by size. Any failure gives "no location" for that address and a counter, never a panic (`unwrap` and `expect` are not used, AGENTS rule 7).
 5. **A fuzz target** `fuzz/fuzz_targets/mmdb.rs` (beside `qlog_segment.rs` and the others) feeds random files and random lookups, and asserts no panic and no read past the end.
 
 **Which fields are read.** The MaxMind-compatible keys: `country.iso_code`, `subdivisions[0].iso_code` and `subdivisions[0].names.en`, `city.names.en`, `location.latitude`, `location.longitude`, `location.accuracy_radius`, `autonomous_system_number`, `autonomous_system_organization`. DB-IP's Lite MMDB files are said to use these keys; T26.10 checks them against the real files (I could not open the files here). The language is `en` in version 1.
@@ -88,8 +92,8 @@ From the MaxMind DB File Format Specification, version 2.0. I am sure of the ove
 | DB-IP IP to Country Lite (default, today) | CSV gz, 4.6 MB | none | CC BY 4.0: "IP geolocation by DB-IP.com" with the licence link (already in `docs/third-party-notices.md:63`, the GeoIP card and the world view's footer) | kept |
 | DB-IP IP to City Lite | MMDB gz, 60 MB | none | CC BY 4.0, the same attribution | 1 |
 | DB-IP IP to ASN Lite (network owner) | MMDB gz (size to check; its CSV is 7 MB) | none | CC BY 4.0, the same attribution | 1 |
-| MaxMind GeoLite2 or GeoIP2, with an account | MMDB in `.tar.gz` | account ID and licence key | GeoLite2: MaxMind's end-user licence, attribution "This product includes GeoLite2 data created by MaxMind, available from https://www.maxmind.com", and the duty to replace or delete old copies (check the current terms). GeoIP2: the admin's own contract | 1 (question 3) |
-| A file the admin uploads or places on disk | MMDB, plain or gzipped | none | the admin's own terms; the product shows the file's `database_type`, `description.en` and build date, and an attribution text the admin types | 1 |
+| MaxMind GeoLite2 or GeoIP2, with an account | MMDB in `.tar.gz` | account ID and licence key | GeoLite2: MaxMind's end-user licence, attribution "This product includes GeoLite2 data created by MaxMind, available from https://www.maxmind.com", and the duty to replace or delete old copies within a set period (check the current terms, the product's current name, since MaxMind has renamed its free line, and the attribution text). So for a MaxMind edition the `.prev` is deleted once the new file has served for 7 days, or sooner if the terms set a shorter period, whatever `keep_previous` says. GeoIP2: the admin's own contract | 1 (question 5) |
+| A file the admin uploads or places on disk | MMDB, plain or gzipped | none | the admin's own terms; the product shows the file's `database_type`, `description.en` and build date, and an attribution text the admin types. A placed file (`path`) is copied into `dir` through the same checks as a download; the node never reads the admin's path in place, so changing that file later does nothing until the admin installs it again | 1 |
 | Any other HTTPS URL | MMDB or the country CSV | optional header token | the admin's terms, as above | 1 |
 
 **Account keys** go in the encrypted secret store (OPS-014): the setting holds `license_key_ref`, the name of a stored secret, the same pattern as `webhook_secret_ref` (`crates/wrendns-config/src/schema.rs:404-406`). The key is never written to the TOML, the audit log, the support package or a status message. A locked store means no licensed download (`secrets_locked` in the status); DNS is not affected.
@@ -101,14 +105,25 @@ From the MaxMind DB File Format Specification, version 2.0. I am sure of the ove
 ### The download
 
 1. **Size first.** "Check" (in the card) and every scheduled update start with a `HEAD` request, or the first response's `Content-Length` when `HEAD` is refused. The card shows the size, the free space on the database's disk and the space the install will need, before anything is written. A size above `max_size` is refused (`too_large`, with both numbers). A scheduled update goes ahead on its own only when the size is within 30 % of the database in use; otherwise it waits for an admin's "Download".
-2. **Free space.** `statvfs` on the GeoIP directory (through `rustix`, already in the tree via `tempfile`, used by `wrendns-cluster`; it is safe code). Needed space = compressed size + an inflated estimate (3 times the compressed size for gzip until the real size is known) + the database in use when `keep_previous` keeps it, plus `min_free`. A shortfall is refused before the download as `no_space`, with the numbers.
-3. **To disk, resumable.** The body goes through `get_into` to `<dir>/<edition>.part` in 64 KiB pieces, with a small `<edition>.part.json` (URL, ETag or Last-Modified, length, bytes received). A restart or a dropped link sends `Range: bytes=N-` with `If-Range` set to the validator. A `206` appends; a `200` starts again. The shared client has no range request today; T26.9 adds it to `wrendns-filter`'s client (a header and a `206` case).
+2. **Free space.** `statvfs` on the GeoIP directory on Unix (through `rustix`, already in the tree via `tempfile` and used by `wrendns-cluster`, safe code; its `fs` feature is added). On Windows, which `ttgeo.rs:635` supports for lookups, the free-space check is skipped and the card says "free space not checked"; a full disk then fails the write and the old database stays. Needed space = compressed size + an inflated estimate + the database in use when `keep_previous` keeps it, plus `min_free`. The estimate before the download is 3 times the compressed size for an MMDB and 8 times for a CSV (the country CSV inflates 7 times, 4.6 MB to 32.5 MB). Once the download is complete, the gzip trailer's `ISIZE` gives the real size modulo 4 GiB: a value below the compressed size, or 0, means the file is 4 GiB or more, and the estimate stands. A shortfall is refused before the download as `no_space`, with the numbers.
+3. **To disk, resumable.** The body goes through `get_into` to `<dir>/<edition>.part` in 64 KiB pieces, with a small `<edition>.part.json` (URL, ETag or Last-Modified, length, bytes received). The `.part` is `fsync`ed before `.part.json` records a new count (every 8 MiB and at the end). On resume the node takes the smaller of the file's length and the recorded count, cuts the file to it, and sends `Range: bytes=N-` with `If-Range` set to the validator. A `206` appends; a `200` starts again. A plain MMDB with no digest has no CRC, so the format checks of step 5 are its only check; that is stated in the card ("not signed by the source"). The shared client has no range request today; T26.9 adds it to `wrendns-filter`'s client (a header and a `206` case).
 4. **Time limits.** The 120 s total becomes an idle limit (no bytes for 60 s) and a total limit that grows with the size (`10 min + 1 min per 100 MiB`, at most 6 h). A failure backs off as today.
 5. **Verification.** A digest where the source offers one (MaxMind's `.sha256`; a pinned `sha256` for a fixed mirror), computed while the bytes stream (`ring`, in the tree). Then the gzip CRC, then the format checks: for MMDB the open checks and the tree pass of section 2; for the CSV, today's checks. A new database whose node count (MMDB) or row count (CSV) differs by more than 30 % from the one it replaces is refused, as today.
 6. **Inflate as a stream to disk.** The `.part` is inflated with `miniz_oxide`'s streaming state (already used, `ttgeo.rs:415`) to `<edition>.mmdb.tmp`: a 32 KiB window, 64 KiB in and out buffers. The `.part` is deleted once the inflated file passes its checks. A tar member is streamed the same way.
-7. **Atomic swap.** `fsync` the new file, rename the old one to `.prev` (when kept), rename the new one in, `fsync` the directory, then open the new reader and swap the `Arc` that lookups use (as `ttgeo::publish` does today). A lookup already running keeps the old open file to its end.
+7. **Atomic swap.** `fsync` the new file. When `.prev` is kept, hard-link the current file to `.prev` first (the current name still holds the old file). Then rename the new file over the current name, which replaces it in one step, and `fsync` the directory. A power loss at any point leaves either the old file or the new one under the current name, never neither. Then open the new reader and swap the `Arc` that lookups use (as `ttgeo::publish` does today). A lookup already running keeps the old open file to its end.
 
-The memory of the whole download and install is a few hundred KiB, whatever the size. Today's build peaks at +35 MiB for the country file (ADR-1008 (h)). T26.9 moves the country CSV onto the same disk path (body to disk first); its rows still go to the heap for the build, which is unchanged and bounded.
+The heap memory of the whole download and install is a few hundred KiB, whatever the size. Today's build peaks at +35 MiB for the country file (ADR-1008 (h)). T26.9 moves the country CSV onto the same disk path (body to disk first). This is rework, not a move: `read_gzip_csv` takes the whole body as a slice (`ttgeo.rs:414`) and the pinned digest is computed over it (`mod.rs:627`); both change to read from the `.part` through `Read`. The CSV's rows still go to the heap for the build, which is unchanged and bounded.
+
+### The page cache during an install
+
+The heap stays small, but every byte written and the tree pass's reads go through the page cache. On a Pi with 1 GB of memory, writing 4 GB pushes out the node's own code pages and the query log's hot pages, and builds up dirty pages that the kernel then writes back in a burst. The query log's `fsync` and any DNS worker that takes a major fault would then stall behind it. In Kubernetes the cache is charged to the pod's cgroup (the chart's limit is 512Mi, `deploy/helm/wrendns/values.yaml:233`), so the pod reclaims all through the install. The install therefore:
+
+- writes in 64 KiB pieces at a capped rate (`[map.geoip] write_rate`, default 8 MiB/s, a field in the Limits group), and after every 8 MiB calls `sync_file_range` on Linux for that range, then `posix_fadvise(DONTNEED)` on it, so dirty and clean pages of the `.part` and `.tmp` leave the cache as it goes (both through `rustix`, safe code; elsewhere only the rate cap applies);
+- reads the tree pass with `posix_fadvise(SEQUENTIAL)` and drops each 8 MiB behind it with `DONTNEED`;
+- runs on a blocking thread at low I/O priority where the system allows it (the idle class of `ioprio_set` on Linux, if a safe binding exists, check; otherwise the rate cap alone);
+- never runs while the node is starting or while a list compile runs.
+
+T26.9 and T26.10 measure DNS p99 latency and major faults during a 1 GiB install on a Pi 4 and in a 512Mi pod, against the same load without the install (section 8 and the tasks' ACs).
 
 ### Lookups: positional reads, not a memory map
 
@@ -149,9 +164,12 @@ Under `[map.geoip]`, admin-only like the rest of the section (ADR-959 section 2)
 | Setting | Default | Range | Control |
 |---|---|---|---|
 | `max_size` | 2 GiB | 16 MiB to 4 GiB | a size field, with the file's size shown beside it after "Check" |
-| `min_free` | 1 GiB | 0 to 64 GiB | a size field, with the free space shown |
-| `keep_previous` | `auto` (on up to 256 MiB) | `auto`, `always`, `never` | a choice |
+| `min_free` | empty: the larger of 64 MiB and 10 % of the space the install needs | 0 to 64 GiB, or empty | a size field, with the free space and the computed value shown |
+| `keep_previous` | `auto` (on up to 256 MiB) | `auto`, `always`, `never` | a choice (a MaxMind edition's `.prev` is deleted after 7 days in every case, section 2) |
 | `dir` | `<data_dir>/geoip` | an absolute path the node can write | a path field, checked when saved (exists, writable, free space shown) |
+| `write_rate` | 8 MiB/s | 1 MiB/s to 1 GiB/s | a rate field (section 3, the page cache) |
+
+**The data directory is shared.** The query log lives in the same data directory, and its `retention_bytes` defaults to 2 GiB (`crates/wrendns-config/src/schema.rs:3236`). The Helm chart's default volume is 2Gi (`deploy/helm/wrendns/values.yaml:219`). A fixed `min_free` of 1 GiB would refuse even today's 4.6 MB country update once the log passed about 1 GiB, a regression. With the scaled default, the country update needs about 64 MiB free plus 40 MB. When the log has filled the volume, the update is still refused as `no_space` and the card says the query log holds the space and links to its retention setting; the database in use stays. A city or larger edition needs the volume raised: the chart's values file and `docs/running.md` say so beside `persistence.size`, and the card shows the space the edition needs before it is turned on. A 2 GiB `max_size` cannot fit on the chart's default volume; the card says so rather than starting.
 
 ## 4. Clusters
 
@@ -165,7 +183,7 @@ Under `[map.geoip]`, admin-only like the rest of the section (ADR-959 section 2)
 
 Today's design is already the third column: resolver pods never fetch, and every UI-serving full member fetches (ADR-959 section 2). The answers are located on the node that serves the request (`federated.rs:2544`), so a resolver without a database loses nothing.
 
-**Recommendation:** keep "each UI-serving node downloads its own copy" for version 1 (T26.9 to T26.11). Add "take it from a peer" as T26.13, after version 1, for an uploaded or placed file and for sites where only one node may reach the internet. It streams from a peer that has the file, to disk, with range resume and the receiver's own checks.
+**Recommendation:** keep "each UI-serving node downloads its own copy" for version 1 (T26.9 to T26.11). Add "take it from a peer" as T26.13, after version 1, for an uploaded or placed file and for sites where only one node may reach the internet. It streams from a peer that has the file, to disk, with range resume and the receiver's own checks. It starts from ship mode's chunked transfer (`ship.rs`: 512 KiB pieces under the 1 MiB frame limit, a `.part` on the receiver, a hash check before the file is kept); what is new is a total above `MAX_SEGMENT` (256 MiB), resume from an offset after a restart, and the GeoIP checks on the receiver.
 
 **What a node without the database answers.** The world view says `geoip_missing` on that node, as today. A query-log page read on it carries the answer addresses but no `location`, with `locationUnavailable: "geoip_missing"`. Behind a load balancer two UI nodes can hold different months; every `location` names its database (`location.db`) so a reader can tell.
 
@@ -175,7 +193,7 @@ This is the prerequisite that the world view lacks today. It is designed so that
 
 ### What is carried
 
-- **One address per lookup:** the first A or AAAA in the answer section, or none (blocked, NXDOMAIN, NODATA, a CNAME chain with no address, a local answer, a refused query). `answers` keeps the count. Issue 202 asks for "the resolved addresses, or a located field"; one address covers "where did this device's lookups point" and keeps the size bounded. More than one is question 5.
+- **One address per lookup:** the first A or AAAA in the answer section, or none (blocked, NXDOMAIN, NODATA, a CNAME chain with no address, a local answer, a refused query). `answers` keeps the count. Issue 202 asks for "the answer records, or at least the resolved addresses", to match a lookup to a later connection. One address answers "where did this device's lookups point" for most names. It serves connection matching only partly: CDN and round-robin answers often carry several A or AAAA records, and the client may connect to any of them, so a match fails whenever it used another one. Up to 4 addresses costs a count byte plus up to 64 bytes in the ring record (a typical A answer with 4 addresses: about 85 to about 102 bytes), up to 4 dictionary ids per log row, and 17 bytes per distinct address in the log's dictionary as now. The number is question 4.
 - **Not in `QueryEvent`.** The address travels beside the event, as the name does: `encode_query(ev, name, answer, buf)`. `QueryEvent` stays 64 bytes, so the worker's stack value and every copy of it do not grow.
 - **In the ring record:** one tag byte (0 none, 4, 16) and the bytes. The fixed part goes from 61 to 62 bytes. A typical record goes from about 85 to about 90 bytes for an A answer (+6 %), to about 102 for an AAAA answer, and to 86 with none. ADR-970's fixed 17 bytes were +20 % on every record. Each worker ring holds about 5 % fewer events for A-heavy traffic.
 - **In `Record`** (the aggregator's decoded form only): an inline `Answer { len: u8, addr: [u8; 16] }`. `Record` goes from 320 bytes to between 336 and 344 bytes (alignment decides; the pinned test records the new value). `MAX_RECORD` goes from 316 to 333.
@@ -186,19 +204,34 @@ This is the prerequisite that the world view lacks today. It is designed so that
 - **Cache hit.** `entry::write` copies the stored answer into `out`. The hit returns `answer_at` moved by the same amount, and the worker copies 4 or 16 bytes from `out`, which is already in the CPU's cache. No parse on a hit, as T26.1 step 1 proposed.
 - **Answers that are not cached** (an upstream answer the cache refuses, a stale answer): the same scan as `prepare`, over at most the first 8 records, on the async completion. That path already waits on the network.
 
+**When the noted offset is no longer true.** The offset is valid only for the bytes `entry::write` (or the miss path) put in `out`. The pipeline can change `out` after that, and each case clears the address:
+
+| Path after the answer is written | What changes | Address recorded |
+|---|---|---|
+| `entry::write` with `out` too small | a TC answer with the question only | none |
+| `cname_block` (`pipeline.rs:2036`): a CNAME target blocked, or an answer address refused by the group's answer filter (FLT-015) | the block answer replaces the message; the status becomes `Blocked` | none |
+| `dns64_filter` (`pipeline.rs:2043-2051`): real AAAA left after the exclusions | the message is rebuilt | none in version 1 |
+| `dns64_after_cache` (`pipeline.rs:2053-2066`): AAAA synthesized from an A answer | new AAAA records | the IPv4 address the synthesis used, taken where it already reads the A record (off the hit path) |
+| `finish` → `truncate_for_udp` (`crates/wrendns-proto/src/writer.rs:291-316`) | every record dropped, OPT moved to the question's end, TC set | none |
+
+The rule, in one place before the event is sent: the address is kept only when the status is still `Cached`, `Forwarded`, `Stale` or `Refreshed`, no rewrite step ran, TC is clear in the final header, and `answer_at` plus 4 or 16 is at most the final length. That is one status compare, one flag test and one length compare, inside the counted gate. A blocked query therefore records none by the status check, not by a special case.
+
+**The option not taken.** `cname_block` already walks every answer record on the hit path whenever a filter, a quick rule or an answer filter is loaded (`pipeline.rs:2287-2298`), so it could note the first address in that walk with no extra parse. It is not chosen: it returns early when none of those is loaded, so the address would then still need `answer_at`, and two sources of the same value are harder to keep right. T26.7 counts both and records the numbers; if the walk is cheaper on the bench corpus with lists loaded, the design switches and says so.
+
 ### Where the location is found: at read time
 
 **Recommendation: at read time.** The worker records the address only; the aggregator, the sampler and the log writer do no GeoIP work. Reasons: (1) the hot path and the log writer stay free of file reads; (2) the log stores 16 bytes or fewer per row instead of a country, a city and an owner; (3) a newer database places old rows again, and a node without the database still records the address so it can be placed later; (4) a privacy rise that hides addresses also hides every location, because there is nothing else stored. The cost is that a row read after a database update shows where the address is now, not where it was at the time; `location.db` says which database placed it.
 
 ### The live map (world view)
 
-- The sampler on the aggregator thread (ADR-970 section 2) adds, per 5 s slot, a flat table of answer prefixes (a /24 for IPv4, a /48 for IPv6, as `prefix_of` does, `map.rs:1613`) with weighted, sampled and slow counts: at most 256 rows per slot, like the device keys. Twelve slots of 256 rows of about 40 bytes is about 120 KiB at the cap.
+- The sampler on the aggregator thread (ADR-970 section 2) adds, per 5 s slot, a flat table of answer prefixes (a /24 for IPv4, a /48 for IPv6, as `prefix_of` does, `map.rs:1613`) with weighted, sampled and slow counts: at most 256 rows per slot (the device keys allow 1,024, `KEYS_PER_SLOT`, `crates/wrendns-telemetry/src/map.rs:44`; 256 matches the world answer's `MAX_PREFIXES`). Twelve slots of 256 rows of about 40 bytes is about 120 KiB at the cap. The table counts inside the sampler's existing 1 MiB cap (`MAX_BYTES`, `map.rs:48`), not on top of it: when the cap is reached, new prefixes count under `other` as new device keys do. The prefix table's own bound of 120 KiB leaves device keys at least 904 KiB of the cap.
 - The node's part sets `answers_recorded: true` and fills `answers` (`api_backend.rs:3047`). `map::world` already merges them across nodes and locates them on the answering node; the arcs, countries and table of T26.5 then work as built and tested against mocked answers.
 
 ### The query log
 
 - The writer adds an **answer dictionary** section, like the client dictionary, and an `AnswerId` column: a varint per row, 0 for none. Addresses repeat a lot (CDNs), so most rows cost one or two bytes before zstd, and the dictionary costs 17 bytes per distinct address per block. Estimate: 2 to 6 bytes more per row after compression, to be measured on the bench corpus in T26.7. With the default `retention_bytes` of 2 GiB (`schema.rs:3236`), the log then keeps a few percent fewer rows.
 - The segment `VERSION` goes to 2. A reader takes both versions; a version 1 segment has no answers. `fuzz/fuzz_targets/qlog_segment.rs` covers the new section.
+- **Ship mode during a rolling upgrade.** A resolver pod in ship mode sends closed segments unchanged to a full member (`crates/wrendns/src/ship.rs:1-17`). The receiver checks only the BLAKE3 hash and stores the file, so it accepts a version 2 file; but an older reader refuses any version but its own (`crates/wrendns-store/src/qlog/format.rs:266`) and its search skips the segment (`search.rs:509-510`). The rows would be invisible on that primary until it upgrades. So the shipper writes version 1 (no answer section) until the target reports it reads version 2: a capability flag in the cluster's version exchange (CLU-010), checked before each segment is closed. Rows written in version 1 for this reason have no answer, which the UI shows as for an older row.
 - The stored `Row` gains `answer: Option<IpAddr>`; the API row gains `answer` (section 6).
 
 ### Privacy: the settings that suppress it
@@ -209,18 +242,20 @@ This is the prerequisite that the world view lacks today. It is designed so that
 | `[qlog] privacy_level` 1 (domains hidden) | not stored in the log: an address often names the site. The map keeps the /24 or /48 prefix, never the full address |
 | `[qlog] privacy_level` 2 (domains and clients hidden) | as level 1 |
 | `[qlog] privacy_level` 3 (aggregates only) | not kept anywhere, as the world view already does (`map.rs:1717`) |
-| `[qlog] record_answers = false` (new, default `true`) | not stored in the log at any level; the map is unaffected |
+| `[qlog] record_answers` (new; its default after an upgrade is question 2) | `false`: not stored in the log at any level; the map is unaffected |
 | `[map] enabled = false` | no prefixes kept |
 | Excluded clients and the probe name | not logged, as today |
 
-A rise in the privacy level does not rewrite old segments (the existing rule for names and clients); the read path applies the current level, so a row written at level 0 and read at level 1 shows no `answer` and no `location`. The support package treats `answer` like `client` (redacted). The new toggle is a switch in the Query log settings card.
+**Today the level is applied only when a row is written.** The writer hashes names at level 1 and zeroes clients at level 2 (`crates/wrendns-store/src/qlog/writer.rs:189-205`); neither `search.rs` nor the query API applies the current level, so a row written at level 0 still shows its full name after a rise to level 1. A rise does not rewrite old segments. The answer column follows the same rule as names and clients, written or not by the level at write time, so a row's fields stay consistent. A read-time filter that hides old rows' names, clients and answers after a rise would be new work for all three fields together; it is not in version 1 and is listed as Open in ADR-1122.
+
+**Today no node stores destination addresses.** Turning this on changes what an existing install keeps: where each device's lookups point, for the log's retention. That is why its default after an upgrade is the owner's choice (question 2). The support package treats `answer` like `client` (redacted). The new toggle is a switch in the Query log settings card.
 
 ### How it is measured, and what happens if it does not fit
 
-- **Method:** the one T36.4 used. `valgrind --tool=callgrind` on a release test binary of each tree, the ignored test `measure_handle_cost` (`crates/wrendns/src/pipeline.rs:7631`) with `COUNT_N=100000` and `COUNT_N=300000`, the difference divided by 200,000. Base today: about 4,000 instructions per query. T26.7 adds a miss-path twin (`measure_miss_cost`, a stub upstream) so both paths are counted. Also: branches and D1 misses per query, `obs_901_record_sizes_are_pinned` updated, aggregator throughput within the 5 % band of the 7-run A/B (as ADR-970), `bench/ab_hot.py`, and RSS under the Pi profile.
+- **Method:** the one T36.4 used. `valgrind --tool=callgrind` on a release test binary of each tree, the ignored test `measure_handle_cost` (`crates/wrendns/src/pipeline.rs:7631`) with `COUNT_N=100000` and `COUNT_N=300000`, the difference divided by 200,000. Base today: about 4,000 instructions per query on the hit path. T26.7 adds a miss-path twin (`measure_miss_cost`, a stub upstream) so both paths are counted. Its base is much larger, because callgrind also counts the stub upstream, tokio and the sockets; T26.7 records it. Also: branches and D1 misses per query, reported for base and change, `obs_901_record_sizes_are_pinned` updated, aggregator throughput within the 5 % band of the 7-run A/B (as ADR-970), `bench/ab_hot.py`, and RSS under the Pi profile.
 - **Expected:** on a hit, one `u16` returned, one compare, a 4- or 16-byte copy and one tag byte: about 10 to 25 instructions, +0.3 to +0.6 %. On a miss, the offset is noted inside a walk that already runs.
-- **Gate:** at most +1.0 % instructions per query on the hit path and the miss path each, no rise in branch or data-cache misses. The +0.9 % of T36.4 was accepted as a stated exception; this gate is question 2.
-- **If it does not fit:** (a) record on misses only, and let the aggregator fill hit events from a bounded table of the last address per name and type (4,096 rows, about 200 KiB, on the aggregator thread): the hit path then costs nothing, and a hit whose name has left the table has no address; (b) if the miss path alone is over the gate too, the feature stays off and `/map/world` keeps `address_not_recorded`, recorded as Open with the counts.
+- **Gate:** at most +40 instructions per query on the hit path and on the miss path each, in absolute instructions (40 is 1.0 % of the hit path's base; a percentage of the miss path's larger base would be a far looser limit). Branch and D1 misses are reported; a rise of more than 0.5 per query on either is treated as a failure unless it is shown to be noise across the 7 runs. The +0.9 % of T36.4 was accepted as a stated exception; this gate is part of question 1.
+- **If it does not fit:** (a) record on misses only, and let the aggregator fill hit events from a bounded table of the last address per view, name and type (4,096 rows, about 200 KiB, on the aggregator thread; keyed by view because the cache key includes it, so a hit is never filled with another view's address; a group with its own upstreams counts as part of the view key where the cache key holds it). The hit path then costs nothing. The cost is coverage: with 4,096 rows against a cache of tens of thousands of entries, most long-tail hits get no address, so the world view leans toward names that were missed recently and toward popular names. T26.7 measures the fill rate on the bench corpus and the world view shows it ("addresses on N % of answers"); (b) if the miss path alone is over the gate too, the feature stays off and `/map/world` keeps `address_not_recorded`, recorded as Open with the counts.
 
 ## 6. What the product shows
 
@@ -243,6 +278,15 @@ A rise in the privacy level does not rewrite old segments (the existing rule for
 
 **Page:** `locationUnavailable`: `geoip_off`, `geoip_missing`, `privacy` or `budget` (some rows past the 250 ms or 1,000-address budget carry no location). `locate=true` needs the same scopes as the page (`analytics:read` and `querylog:read`).
 
+**The stream and concurrent requests.** `/api/v1/queries/stream` has no request boundary, and at a few thousand queries a second locating every row would be about 10 reads per row on a 4-core Pi, beside the DNS workers. So:
+
+- a located stream keeps a per-stream table of the last 1,024 addresses and their locations, and looks up only addresses not in it;
+- it locates at most 200 new addresses a second; rows past that carry `locationUnavailable: "budget"` on the row and the next row with that address is located;
+- all locate work on a node, pages and streams together, goes through one semaphore of 2 permits (one on a node with 2 cores or fewer); a page that waits more than 250 ms for a permit answers with `budget` for every row; each permit holds one page set of at most 256 KiB, so the memory bound is 512 KiB;
+- the at most 16 streams per node (`crates/wrendns-api/src/lib.rs:2437`) still apply.
+
+T26.12 measures DNS p99 latency on a Pi 4 with a located stream open under load, against the same load with no stream.
+
 **World view** (`GET /api/v1/map/world`): with a city database, each region gains `cities` (at most 16 per country: name, lat, lon, weighted); with a network-owner database, a top-level `owners` list (at most 16: `asn`, `name`, `weighted`, `slow`). The arcs stay by country in version 1; a city database adds dots at city coordinates.
 
 **GeoIP status** (`GET /api/v1/map/geoip`): one entry per database (`edition`: `country`, `city`, `network_owner`) with today's fields plus `format` (`csv`, `mmdb`), `databaseType`, `buildDate`, `sizeBytes`, `freeBytes`, `downloadedBytes` (while running), `attribution`.
@@ -259,7 +303,8 @@ A rise in the privacy level does not rewrite old segments (the existing rule for
 | `[map.geoip] url` (per edition, for `url`) | GeoIP card: URL fields (today's `source_url` is the country one) | admin |
 | `[map.geoip] path` (per edition, for `file`) and `PUT /api/v1/map/geoip/file?edition=` (upload, streamed to disk, `max_size`) | GeoIP card: a path field and an Upload button with progress | admin |
 | `[map.geoip] attribution` (for `url` and `file`) | GeoIP card: a text field, shown in the world view's footer | admin |
-| `[map.geoip] max_size`, `min_free`, `keep_previous`, `dir` | GeoIP card: Limits (section 3) | admin |
+| `[map.geoip] max_size`, `min_free`, `keep_previous`, `dir`, `write_rate` | GeoIP card: Limits (section 3) | admin |
+| `[upstream] own_fetches_bypass_lists` (only if the owner picks question 3's option (b)) | Settings → Upstreams: a switch | admin |
 | "Check" (`POST /api/v1/map/geoip/check`) and "Download" | GeoIP card: buttons; the size and the space are shown before Download | admin |
 | `[qlog] record_answers` | Query log settings: a switch | admin (privacy setting, as `privacy_level`) |
 | `?locate=true` | Query log page: a "Where answers point" toggle, and a Destination column (address, country code, city and owner on hover) | viewer reads |
@@ -272,13 +317,15 @@ The MCP query-log tool gains `locate`; the GeoIP status read tool shows the edit
 **The fix.** One resolver for every outgoing fetch the node makes itself, `NodeResolver` in `crates/wrendns`, used in place of `SystemResolver` and `ListResolver` in the 19 files of section 1 and in `rfc2136.rs`. Its order:
 
 1. the global `bootstrap` servers, when set (UPS-009);
-2. the system's name servers minus our own listen addresses (`Bootstrap::system`, as `ListResolver` does);
-3. when that leaves nothing (the resolver points at this node), the node's configured upstreams, asked directly through `wrendns-upstream` with no filter and no policy, the way a cache miss reaches them;
+2. the node's configured upstreams, whenever at least one is configured, asked directly through `wrendns-upstream` with no filter and no policy, the way a cache miss reaches them;
+3. when no upstream is configured or all have failed, the system's name servers minus our own listen addresses (`Bootstrap::system`, as `ListResolver` does);
 4. only then the OS resolver, as today's last resort.
 
-Step 3 is the change: a node resolving through itself no longer sees its own block lists for its own fetches. It cannot loop: the fetch is an HTTP client, not a forwarder, as `lists.rs:31-34` already argues.
+Step 2 is the change, and it comes before the system's servers on purpose. On the deployments issue 207 is about, `/etc/resolv.conf` often points at a peer node, the cluster's address, a local stub (`127.0.0.53`) that forwards to the node, or CoreDNS that forwards to WrenDNS. None of these is one of our own listen addresses, so "the system's servers minus our listeners" would still reach a WrenDNS with the same block lists, and a later step would never run. Asking the upstreams first avoids that without having to recognise each case. It cannot loop: the fetch is an HTTP client, not a forwarder, as `lists.rs:31-34` already argues. A node whose upstreams are unreachable but whose system resolver works still resolves, through step 3.
 
-**The error that names the cause**, for the cases that still reach our own listener (step 4) or an upstream that blocks: after a failed fetch, the node asks its filter snapshot about the host (the `explain` match, off the DNS path). When it is blocked by our own lists, or the name resolved to one of the node's own addresses or the block answer, the status code is `blocked_by_own_list` and the message names the list. `error_code` (`mod.rs:660`) and the list downloader's status gain the code; the GeoIP card, the Lists page and the log show it with an "Allow this name" action (an allow rule through the existing path; operator role, audited). A test blocks the fake source's name with a list and checks both the fix (the fetch succeeds through step 3) and the code (with step 3 disabled).
+**This is a policy change.** Some admins block on purpose hosts the node itself contacts: update checks (`updates.rs`, `selfupdate.rs`), OTLP or sink endpoints, provider APIs. Issue 207 offers "one or both" remedies (the bypass, and an error that names the block). Whether the bypass applies to every own fetch, follows a setting, or is left out in favour of the named error alone is question 3. If a setting is chosen, it covers every caller listed in section 1 and `rfc2136.rs` alike, so an admin who blocks a host on purpose turns the bypass off and gets `blocked_by_own_list` instead.
+
+**The error that names the cause**, for the cases that still reach our own listener (step 4) or an upstream that blocks: after a failed fetch, the node asks its filter snapshot about the host (the `explain` match, off the DNS path). When it is blocked by our own lists, or the name resolved to one of the node's own addresses or the block answer, the status code is `blocked_by_own_list` and the message names the list. `error_code` (`mod.rs:660`) and the list downloader's status gain the code; the GeoIP card, the Lists page and the log show it with an "Allow this name" action (an allow rule through the existing path; operator role, audited). A test blocks the fake source's name with a list and checks both the fix (the fetch succeeds through step 2) and the code (with the bypass off). A second test points the resolver configuration at a peer node with the same lists, and a third at a forwarding stub on loopback; both fetches must succeed through step 2.
 
 ## 8. Cost
 
@@ -287,7 +334,7 @@ Step 3 is the change: a node resolving through itself no longer sees its own blo
 | Image | no new crate. Our MMDB reader, tar reader, range request and disk check: about +100 to +150 KiB uncompressed, about +50 to +70 KiB compressed (estimate; the country feature added about 98 KiB compressed, ADR-1008). UI: about +8 to +12 KiB gzipped (the card, the query-log column, the world layers). Gate: 25 MiB per architecture (ADR-916). |
 | Resident memory, no database | the answer address: about +120 KiB at the map's cap (the prefix table) and a few KiB of larger records on the aggregator; the rings' bytes are fixed, so they hold a few percent fewer events instead of growing |
 | Resident memory, with a database | the open reader: metadata and the IPv4 start node, a few KiB per edition; a request's page set: at most 256 KiB, freed at the end; the download: a few hundred KiB. Today's build peak (+35 MiB) remains for the country CSV only |
-| Page cache | as much of the file as is read often; reclaimable; not in VmRSS (section 3) |
+| Page cache | as much of the file as is read often; reclaimable; not in VmRSS (section 3). During an install: bounded by the write rate and dropped behind each 8 MiB (section 3, the page cache); DNS p99 and major faults during a 1 GiB install are measured in T26.9 and T26.10 |
 | Disk | country 5.9 MB (today); city about 130 MB plus `.prev` (estimate); several-GB editions as in section 3 |
 | Query log | about 2 to 6 bytes per row (estimate, measured in T26.7) |
 | Time on a Pi | city: under a minute to download and install at 100 Mbit/s; 4 GB: 10 to 20 min; no build step for MMDB |
@@ -308,34 +355,36 @@ Step 3 is the change: a node resolving through itself no longer sees its own blo
 
 ## 9. Decisions for the owner
 
-1. **Record the lookup's answer address on every query, if it costs at most about 1 % more work per query?**
-   Options: (a) yes, behind the counted gate, with the fallbacks of section 5; (b) only when the world view or the query-log column is turned on; (c) no.
-   **Recommendation: (a).** Without it the world view never works and the XDR cannot ask where a device's lookups pointed. The design adds about 5 bytes to a typical event and is measured before it is accepted.
+1. **Record the lookup's answer address, and under what limit on the work per query?**
+   Options: (a) on every answered query, at most +40 instructions per query on the hit and miss paths each; (b) the same limit, but only while the map or the query log's answer column is on (one more flag test on a value already in the state snapshot; since the map is on by default, a default install behaves as (a)); (c) on misses only, with the per-view table filling hits (the hit path pays nothing, most long-tail hits get no address); (d) no.
+   **Recommendation: (a).** Without it the world view never works and the XDR cannot ask where a device's lookups pointed; it is measured before it is accepted, and (c) is the fallback if it does not fit. (b) saves only nodes that turn both off, at the price of one more test and one more case to keep right.
 
-2. **How much extra work per query may this add?**
-   Options: (a) at most +1.0 % instructions on the hit and miss paths each; (b) at most +0.5 %; (c) zero, so only the "misses only" fallback is allowed.
-   **Recommendation: (a).** It is the size of the exception you accepted for relayed streams. If it does not fit, the misses-only fallback costs the hit path nothing.
+2. **What should an upgraded node do about storing answer addresses in the query log?**
+   Options: (a) store them, like a new install; (b) new installs store them, upgraded nodes do not until an admin turns `record_answers` on, with a notice on the Query log page; (c) off everywhere until an admin turns it on.
+   **Recommendation: (b).** Today no node stores where devices' lookups point, so an upgrade should not change that without the admin; new installs get the feature. The world view's in-memory prefixes are not affected by this choice.
 
-3. **Which fuller databases does version 1 support?**
+3. **Should the node's own fetches skip its own block lists?**
+   Options: (a) always, for every own fetch; (b) yes by default, with a switch (`[upstream] own_fetches_bypass_lists`) for admins who block a host the node contacts on purpose; (c) no, only name the block (`blocked_by_own_list`) with an "Allow this name" action.
+   **Recommendation: (b).** It fixes issue 207 for everyone by default and leaves admins a way to keep an intended block. Either way the named error is built.
+
+4. **How many answer addresses per query-log row?**
+   Options: (a) the first address only, about 5 bytes per event; (b) up to 4, a count byte plus up to 64 bytes per event, about 17 more on a typical 4-address answer; (c) all of them.
+   **Recommendation: (a) in version 1.** It keeps the hit path to one offset and one copy inside the gate, but the XDR's connection matching misses whenever the client used another of a CDN's or round-robin's addresses. (b) can follow once (a)'s counts are known; it needs up to 4 offsets noted at insert and copied on each hit.
+
+5. **Which fuller databases does version 1 support?**
    Options: (a) DB-IP's free City and ASN files plus any MMDB file by URL or upload; (b) as (a) plus MaxMind with your account key; (c) only DB-IP's free files.
-   **Recommendation: (b).** MaxMind is the most common source of full commercial databases, and the key is kept in the encrypted secret store. Its licence terms are shown and re-checked at each release.
+   **Recommendation: (b).** MaxMind is the most common source of full commercial databases, and the key is kept in the encrypted secret store. Its licence terms are shown, re-checked at each release, and its old copies are deleted on its schedule.
 
-4. **Read the MMDB format with our own small reader, or add a library?**
-   Options: (a) our own reader, reading the file from disk as needed; (b) the `maxminddb` library.
-   **Recommendation: (a).** The library needs the whole file in memory or a memory map, which breaks the memory limits on a Pi. Our reader is about 800 lines, adds no dependency and is fuzz-tested.
-
-5. **How many answer addresses per query-log row?**
-   Options: (a) the first address only; (b) up to 4; (c) all of them.
-   **Recommendation: (a).** One address answers "where did this lookup point" and costs about 5 bytes. More can be added later if a reader needs them.
-
-6. **Keep today's country file (a CSV the node converts) next to the new MMDB files?**
-   Options: (a) keep it as the default in version 1; (b) switch the default to DB-IP's country file in MMDB form, one code path.
-   **Recommendation: (a).** It works today and needs no new download. Switching later removes the converter once the MMDB path has run for a release.
-
-7. **Where do cluster nodes get the database?**
-   Options: (a) each node that serves the UI downloads its own copy; (b) one node downloads and the others copy it from that node.
-   **Recommendation: (a) now, (b) later.** It needs no new cluster code and each node stays independent. Copying from a peer comes after version 1, for uploaded files and sites where only one node can reach the internet.
-
-8. **What is the largest database the product supports?**
+6. **What is the largest database the product supports?**
    Options: (a) 4 GB per file, the format's practical limit, tested nightly; (b) 1 GB; (c) no limit.
-   **Recommendation: (a), with a default limit of 2 GB that you can raise.** It covers full commercial databases and is tested. The size and free space are shown before any download starts.
+   **Recommendation: (a), with a default limit of 2 GB that you can raise.** It covers full commercial databases and is tested; the size and free space are shown before any download. The chart's default 2Gi volume holds the country and city files, not a 2 GB one, and the card says so.
+
+7. **Read the MMDB format with our own reader, or add a library?**
+   Options: (a) our own reader, reading the file from disk as needed: about 800 lines of parser for untrusted input, a fuzz target in CI and its upkeep; (b) the `maxminddb` library: widely used, but it needs the whole file on the heap or a memory map whose pages count in VmRSS and fail the memory gate as measured, and the map needs `unsafe`.
+   **Recommendation: (a).** It keeps the gates and the `unsafe` rule without exceptions. The checks in section 2 limit a parser bug to a wrong location, not a crash.
+
+8. **Where do cluster nodes get the database?**
+   Options: (a) each node that serves the UI downloads its own copy; (b) one node downloads and the others copy it from that node.
+   **Recommendation: (a) now, (b) later.** It needs no new cluster code and each node stays independent. Copying from a peer comes after version 1 and starts from ship mode's chunked transfer.
+
+**Not asked now:** keeping today's country CSV as the default beside the MMDB files. The design keeps it in version 1; switching the default to DB-IP's country MMDB is a later choice, once the MMDB path has run for a release.
