@@ -439,7 +439,7 @@ The MCP tools of ADR-1005 §10 move to a companion MCP endpoint with the same na
 
 ### 7.4 How the node's UI links to it
 
-The node bundle carries no CMDB page. With `[cmdb_feed] companion_url` set, the navigation's **Devices → CMDB** entry is a link that opens the companion in a new tab, and a device panel with a CMDB hint links to `<companion_url>/ci/<uid>`. Without it the entry is not shown. The node's Settings → CMDB companion card pairs a companion (makes the token with the two scopes and the signing key, shows the last pull and the health reason) and has its help topic and Playwright test.
+The node bundle carries no CMDB page. With `[cmdb_feed] companion_url` set, the navigation's **Devices → CMDB** entry is a link that opens the companion in a new tab, and a device panel with a CMDB hint links to `<companion_url>/ci/<uid>`. Without it the entry is not shown. *(Note 2026-11-28: the owner approved replacing this new-tab link with the companion mechanism of ADR-1121, Proposed, `docs/design/companion-plugins.md`; once that record is accepted, `companion_url` becomes the registry entry `cmdb` and the link becomes a pane inside the shell.)* The node's Settings → CMDB companion card pairs a companion (makes the token with the two scopes and the signing key, shows the last pull and the health reason) and has its help topic and Playwright test.
 
 ## 8. Packaging and limits
 

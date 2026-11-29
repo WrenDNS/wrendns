@@ -256,9 +256,9 @@
     },
     {
       "adr": "ADR-1120 p2",
-      "description": "An empty reason reads as leave.",
+      "description": "reason is a code and an empty string is not one: malformed (only a well-formed code other than leave or unlink reads as leave).",
       "direction": "up",
-      "expect": "accept",
+      "expect": "close:protocol_error",
       "fields": {
         "request_id": "0f0e0d0c0b0a09080706050403020100"
       },
