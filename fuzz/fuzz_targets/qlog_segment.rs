@@ -8,7 +8,9 @@
 //! - 2: structure-aware: the bytes describe query events (some with an answer address, ADR-1122
 //!   section 2), which are encoded into a valid segment of version 2 or version 1 with the real
 //!   writer; it must read back every row. Then trailing bytes are applied as XOR mutations,
-//!   checksums repaired, and the result read again.
+//!   checksums repaired, and the result read again. A version 2 block header holds a 2 KiB bloom and a
+//!   version 1 header a 1 KiB one (ADR-1122 section 6), so mutations of a header must be refused or
+//!   read at the length of its own version, never at the other's.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

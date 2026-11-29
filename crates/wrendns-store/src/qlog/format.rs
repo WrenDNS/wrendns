@@ -39,9 +39,23 @@ pub const VERSION_1: u16 = 1;
 pub const HEADER_LEN: usize = 32;
 const BLOCK_MAGIC: &[u8; 4] = b"VQBK";
 const FOOTER_MAGIC: &[u8; 4] = b"VQFT";
-/// Bloom filter bits per block (1 KiB).
-pub const BLOOM_BITS: usize = 8192;
+/// Bloom filter bits per block of version 1 (1 KiB).
+pub const BLOOM_BITS_V1: usize = 8192;
+/// Bloom filter bits per block of version 2 (2 KiB, ADR-1122 section 6): the block holds the answer
+/// keys as well as the name and client keys, so it has twice the bits to keep its false-positive
+/// rate where version 1's was.
+pub const BLOOM_BITS: usize = 16384;
+const BLOOM_BYTES_V1: usize = BLOOM_BITS_V1 / 8;
 const BLOOM_BYTES: usize = BLOOM_BITS / 8;
+
+/// The block bloom's size in bytes in a segment of `version`.
+pub const fn bloom_bytes(version: u16) -> usize {
+    if version >= VERSION {
+        BLOOM_BYTES
+    } else {
+        BLOOM_BYTES_V1
+    }
+}
 /// Rows per block at most (`spec/06` §4).
 pub const MAX_ROWS: usize = 8192;
 /// Largest body a reader accepts (guards against corrupt lengths before allocating).
@@ -164,7 +178,7 @@ pub const ANSWER_DICT_SECTION: usize = SECTIONS - 1;
 
 /// Fixed block header size of version 1.
 pub const BLOCK_HEADER: usize =
-    4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + SECTIONS_V1 * (4 + 8) + BLOOM_BYTES;
+    4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + SECTIONS_V1 * (4 + 8) + BLOOM_BYTES_V1;
 /// Fixed block header size of version 2 (`new_answers`, two more sections).
 pub const BLOCK_HEADER_V2: usize =
     4 + 4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + SECTIONS * (4 + 8) + BLOOM_BYTES;
@@ -214,7 +228,8 @@ pub struct BlockHeader {
     /// Per section: compressed length and xxh3 checksum of the frame. A version 1 block has
     /// [`SECTIONS_V1`] of them (the rest stay empty).
     pub sections: [(u32, [u8; 8]); SECTIONS],
-    pub bloom: Box<[u8; BLOOM_BYTES]>,
+    /// [`bloom_bytes`] of `version` bytes.
+    pub bloom: Box<[u8]>,
 }
 
 impl BlockHeader {
@@ -232,7 +247,7 @@ impl BlockHeader {
             rcode_mask: 0,
             max_total_us: 0,
             sections: [(0, [0; 8]); SECTIONS],
-            bloom: Box::new([0; BLOOM_BYTES]),
+            bloom: vec![0; bloom_bytes(version)].into_boxed_slice(),
         }
     }
 
@@ -279,7 +294,7 @@ impl BlockHeader {
         for s in &mut h.sections[..sections_in(version)] {
             *s = (r.u32()?, r.take(8)?.try_into().ok()?);
         }
-        h.bloom = Box::new(r.take(BLOOM_BYTES)?.try_into().ok()?);
+        h.bloom = r.take(bloom_bytes(version))?.to_vec().into_boxed_slice();
         let total: u64 = h.sections.iter().map(|(l, _)| u64::from(*l)).sum();
         let sane = usize::try_from(h.body_len).is_ok_and(|n| n <= MAX_BODY)
             && total == u64::from(h.body_len)
@@ -300,13 +315,13 @@ impl BlockHeader {
     /// content hashes, not dictionary IDs, so a search can rule a block out before reading any
     /// dictionary.
     pub fn bloom_insert(&mut self, key: u64) {
-        for bit in bloom_bits(key) {
+        for bit in bloom_bits(key, self.bloom.len() * 8) {
             self.bloom[bit / 8] |= 1 << (bit % 8);
         }
     }
 
     pub fn bloom_may_contain(&self, key: u64) -> bool {
-        bloom_bits(key)
+        bloom_bits(key, self.bloom.len() * 8)
             .iter()
             .all(|&bit| self.bloom[bit / 8] & (1 << (bit % 8)) != 0)
     }
@@ -327,14 +342,15 @@ pub fn answer_key(ip: &[u8; 16]) -> u64 {
     xxhash_rust::xxh3::xxh3_64_with_seed(ip, 0x616E_7377)
 }
 
-/// Three bit positions from a key (re-mixed, so name and client keys spread alike).
-fn bloom_bits(key: u64) -> [usize; 3] {
+/// Three bit positions from a key (re-mixed, so name and client keys spread alike) in a bloom of
+/// `bits` bits (a power of two, at most 2^21 so the three 21-bit windows are independent).
+fn bloom_bits(key: u64, bits: usize) -> [usize; 3] {
     let mut z = key;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^= z >> 31;
-    let m = BLOOM_BITS as u64 - 1;
-    #[allow(clippy::cast_possible_truncation)] // masked to 13 bits
+    let m = bits as u64 - 1;
+    #[allow(clippy::cast_possible_truncation)] // masked to at most 14 bits
     [
         (z & m) as usize,
         ((z >> 21) & m) as usize,

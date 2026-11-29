@@ -1053,6 +1053,137 @@ fn obs_003_qlog_answer_filter_reads_few_blocks() {
     );
 }
 
+// REQ: OBS-003 (ADR-1122 section 6, maintainer decision) - a version 2 block carries a 16,384-bit
+// bloom and a version 1 block keeps 8,192 bits (both read); the header sizes are pinned, and on a
+// corpus with many distinct names, clients and answers in a block (which is where the size of the
+// bloom shows) a rare name, a rare client and a rare answer read few blocks. The figures go to the
+// roadmap's Built note: run with `--nocapture`.
+#[test]
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)] // report figures; one corpus
+fn obs_003_qlog_v2_bloom_is_16384_bits() {
+    assert_eq!(format::bloom_bytes(format::VERSION_1), 1024);
+    assert_eq!(format::bloom_bytes(format::VERSION), 2048);
+    assert_eq!(
+        format::block_header_len(format::VERSION_1),
+        format::BLOCK_HEADER
+    );
+    assert_eq!(
+        format::BLOCK_HEADER_V2,
+        format::BLOCK_HEADER + 4 + (format::SECTIONS - format::SECTIONS_V1) * 12 + 1024
+    );
+    // The corpus: 8 blocks of 8,192 rows; each block has about 1,400 names and 700 answers of its
+    // own (so the blocks differ, as the hours of a real log do) and the same 200 clients; one row
+    // has a name, a client and an answer nothing else has.
+    let mix = |i: u64| i.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33;
+    let answer = |block: u64, i: u64| -> [u8; 16] {
+        let k = block * 700 + mix(i) % 700;
+        std::net::Ipv4Addr::new(
+            10,
+            u8::try_from(k / 65_536).unwrap(),
+            u8::try_from(k / 256 % 256).unwrap(),
+            u8::try_from(k % 256).unwrap(),
+        )
+        .to_ipv6_mapped()
+        .octets()
+    };
+    let rare_answer = std::net::Ipv4Addr::new(203, 0, 113, 99)
+        .to_ipv6_mapped()
+        .octets();
+    let rows: Vec<(QueryEvent, Vec<u8>, Option<[u8; 16]>)> = (0..65_536u64)
+        .map(|i| {
+            let rare = i == 31_337;
+            let block = i / 8192;
+            let name = if rare {
+                "rare.example".to_owned()
+            } else {
+                format!("n{}.example", block * 1500 + mix(i + 7) % 1500)
+            };
+            let client = if rare {
+                250
+            } else {
+                u8::try_from(mix(i + 11) % 200).unwrap() + 1
+            };
+            (
+                ev(base_hour() * HOUR_US + i, client, Status::Forwarded, 5),
+                wire(&name),
+                Some(if rare { rare_answer } else { answer(block, i) }),
+            )
+        })
+        .collect();
+    for version in [format::VERSION_1, format::VERSION] {
+        let tmp = tempfile::tempdir().unwrap();
+        let seg = super::writer::encode_in_memory_with(&rows, base_hour(), version).unwrap();
+        let path = segment_path(tmp.path(), base_hour(), 0, 0);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &seg).unwrap();
+        let by = |f: Filter| search(tmp.path(), &f, 10, None).unwrap();
+        let by_name = by(Filter {
+            name: Some(NameMatch::Exact("rare.example".into())),
+            ..Filter::default()
+        });
+        let by_client = by(Filter {
+            client_ip: Some(ip(250)),
+            ..Filter::default()
+        });
+        let by_answer = by(Filter {
+            answer_any: vec![rare_answer],
+            ..Filter::default()
+        });
+        assert_eq!(by_name.rows.len(), 1);
+        assert_eq!(by_client.rows.len(), 1);
+        assert_eq!(
+            by_answer.rows.len(),
+            usize::from(version >= format::VERSION)
+        );
+        // The bloom's false-positive rate itself: 4,000 keys of each kind no row has, against
+        // every block (the search above skips an absent key before it reads a block).
+        let sg = crate::qlog::reader::Segment::open(&path).unwrap();
+        let blocks = sg.blocks.len();
+        let rate = |key: &dyn Fn(u64) -> u64| {
+            let hits = (0..4_000u64)
+                .map(|k| {
+                    sg.blocks
+                        .iter()
+                        .filter(|(_, h)| h.bloom_may_contain(key(k)))
+                        .count()
+                })
+                .sum::<usize>();
+            100.0 * hits as f64 / (4_000 * blocks) as f64
+        };
+        let fp_name = rate(&|k| format::name_key(&wire(&format!("absent{k}.example"))));
+        let fp_client = rate(&|k| {
+            let mut a = [0u8; 16];
+            a[8..].copy_from_slice(&(k + 1).to_le_bytes());
+            format::client_key(&a)
+        });
+        let fp_answer = rate(&|k| {
+            let a = std::net::Ipv4Addr::new(
+                203,
+                0,
+                114 + u8::try_from(k / 256 % 100).unwrap(),
+                u8::try_from(k % 256).unwrap(),
+            );
+            format::answer_key(&a.to_ipv6_mapped().octets())
+        });
+        eprintln!(
+            "v{version}: blocks read of {}: rare name {}, rare client {}, rare answer {}; \
+             false positives (% of probes): name {fp_name:.2}, client {fp_client:.2}, answer {fp_answer:.2}; \
+             {:.3} bytes per row ({} bytes, {} rows)",
+            by_name.stats.blocks_total,
+            by_name.stats.blocks_read,
+            by_client.stats.blocks_read,
+            by_answer.stats.blocks_read,
+            seg.len() as f64 / rows.len() as f64,
+            seg.len(),
+            rows.len()
+        );
+        if version >= format::VERSION {
+            assert!(by_answer.stats.blocks_read < by_answer.stats.blocks_total);
+            assert!(fp_answer < 15.0 && fp_client < 15.0);
+        }
+    }
+}
+
 // REQ: OBS-003, OBS-902 (ADR-1122 section 2) — applied when the row is written, as for names and
 // clients: level 1 and above keep no answer, `record_answers` off keeps none at any level (and takes
 // effect on the next row while running), level 0 with it on keeps them.
