@@ -5019,6 +5019,7 @@ impl Backend for ApiBackend {
     }
 
     // REQ: API-002, API-010 — devices named through the API (ADR-040).
+    #[allow(clippy::too_many_lines)] // plan, dry run, store, apply: one path
     fn write_client(&self, w: ClientWrite) -> BoxFuture<Result<ClientChange, Problem>> {
         if let Some(p) = self.replica_read_only() {
             return Box::pin(async move { Err(p) });
@@ -5030,7 +5031,8 @@ impl Backend for ApiBackend {
             return Box::pin(async move { Err(p) });
         }
         let src = Arc::clone(&self.src);
-        Box::pin(async move {
+        let dry_run = w.dry_run;
+        let work: BoxFuture<Result<ClientChange, Problem>> = Box::pin(async move {
             // REQ: API-002, API-010 (ADR-040) — one change at a time: the plan below is
             // checked against what the store then changes, and the result is applied before
             // the next write looks (two writes planned on the same snapshot could each be
@@ -5127,7 +5129,8 @@ impl Backend for ApiBackend {
                 ));
             }
             Ok(change(true, version))
-        })
+        });
+        detach_write(dry_run, work)
     }
 
     fn upstreams(&self) -> Vec<UpstreamInfo> {
@@ -8208,7 +8211,8 @@ impl ApiBackend {
         w: ManagedWrite,
     ) -> BoxFuture<Result<ConfigChange, Problem>> {
         let src = Arc::clone(&self.src);
-        Box::pin(async move {
+        let dry_run = w.dry_run;
+        let work: BoxFuture<Result<ConfigChange, Problem>> = Box::pin(async move {
             // REQ: API-002, API-010 (ADR-040) — one change at a time: the plan below is
             // checked against what the store then changes, and the result is applied before
             // the next write looks (two writes planned on the same snapshot could each be
@@ -8373,8 +8377,27 @@ impl ApiBackend {
                 );
             }
             Ok(change(true, version))
-        })
+        });
+        detach_write(dry_run, work)
     }
+}
+
+/// REQ: CLU-013 - runs a configuration write to its end (commit, reload, answer, the write lock
+/// released) whether or not the client is still connected: a request future that is dropped
+/// mid-write would otherwise release the lock before the reload, or leave a committed change
+/// with no reload. A dry run stores nothing and is cancelled with its request.
+pub(crate) fn detach_write<T: Send + 'static>(
+    dry_run: bool,
+    work: BoxFuture<Result<T, Problem>>,
+) -> BoxFuture<Result<T, Problem>> {
+    if dry_run {
+        return work;
+    }
+    Box::pin(async move {
+        tokio::spawn(work)
+            .await
+            .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
+    })
 }
 
 /// REQ: OBS-033 — the change about to be applied came from `by` and is configuration
