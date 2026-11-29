@@ -725,6 +725,65 @@ async fn cld_904_a_kind_without_code_says_so() {
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
+/// Ends the process-wide start-up hold when a test ends, however it ends.
+struct ClearHold;
+impl Drop for ClearHold {
+    fn drop(&mut self) {
+        crate::upgrade_gate::HOLD.clear();
+    }
+}
+
+/// REQ: CLD-904 - the start-up hold is one per process, so a test that reads the routes while another
+/// test holds it saw 409 for a name that exists nowhere. A name that is in no build is 404 whatever
+/// hold stands; a name the held build has is 409 (the hold keeps it out). The test takes the turn
+/// and sets the hold itself, so it does not depend on which test runs beside it.
+#[tokio::test]
+async fn cld_904_an_unknown_name_is_404_while_a_hold_stands() {
+    use wrendns_cluster::gate::Feature;
+    let _turn = GATE.lock().await;
+    let _clear = ClearHold;
+    let h = harness("");
+    store_secret(&h).await;
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/dns-providers/nocode-held",
+            Some(&provider_body("nocode-held")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    h.src.unheld.store(Some(h.src.config.load_full()));
+    for held in [
+        vec![Feature::DnsProviders],
+        vec![Feature::DnsProviderDelegation],
+        vec![Feature::DnsProviders, Feature::DnsProviderDelegation],
+    ] {
+        crate::upgrade_gate::HOLD.begin_with(&held);
+        for action in ["test", "verify", "records"] {
+            let method = if action == "records" { "GET" } else { "POST" };
+            let (s, _, v) = h
+                .call(
+                    method,
+                    &format!("/api/v1/dns-providers/nope/{action}"),
+                    None,
+                )
+                .await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{action} {held:?}: {v}");
+        }
+        let (s, _, v) = h
+            .call("POST", "/api/v1/dns-providers/nocode-held/test", None)
+            .await;
+        if held.contains(&Feature::DnsProviders) {
+            assert_eq!(s, StatusCode::CONFLICT, "{held:?}: {v}");
+            assert!(v.to_string().contains("held out"), "{v}");
+        } else {
+            // Only delegated entries are held out by the delegation hold; this one is not.
+            assert_eq!(s, StatusCode::OK, "{held:?}: {v}");
+        }
+        crate::upgrade_gate::HOLD.clear();
+    }
+}
+
 /// The records and adopt routes: the zone with who owns each set; an adopt (type checked, name in the
 /// zone) puts a record in the ledger; an operator, a viewer and an agent are refused.
 #[tokio::test]

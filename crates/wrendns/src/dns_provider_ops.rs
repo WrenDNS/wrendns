@@ -61,14 +61,35 @@ fn scope_model(s: &Scope) -> DnsProviderScope {
 
 /// The entry `name`, as the node serves it (404 when there is none, 409 while the start-up hold keeps
 /// it out).
+///
+/// The hold answers 409 only for a name the held build has (`unheld` is the build the hold took the
+/// entries out of): a name that is in no build is 404 whatever hold stands, so a mistyped name never
+/// reads as "held".
 fn find(src: &Sources, name: &str) -> Result<DnsProviderConfig, Problem> {
     let held = crate::upgrade_gate::HOLD.held_features();
-    if held.contains(&wrendns_cluster::gate::Feature::DnsProviders) {
-        return Err(Problem::new(
-            Code::Conflict,
-            "DNS providers are held out until every cluster member knows them",
-        )
-        .hint("See the health panel for the member the hold is waiting for."));
+    if !held.is_empty() {
+        let unheld = src.unheld.load();
+        let kept = unheld
+            .as_deref()
+            .and_then(|c| c.dns_provider.iter().find(|p| p.name.as_str() == name));
+        if let Some(kept) = kept {
+            if held.contains(&wrendns_cluster::gate::Feature::DnsProviders) {
+                return Err(Problem::new(
+                    Code::Conflict,
+                    "DNS providers are held out until every cluster member knows them",
+                )
+                .hint("See the health panel for the member the hold is waiting for."));
+            }
+            if kept.is_delegated()
+                && held.contains(&wrendns_cluster::gate::Feature::DnsProviderDelegation)
+            {
+                return Err(Problem::new(
+                    Code::Conflict,
+                    "delegated DNS providers are held out until every cluster member knows them",
+                )
+                .hint("See the health panel for the member the hold is waiting for."));
+            }
+        }
     }
     src.config
         .load()
@@ -76,17 +97,7 @@ fn find(src: &Sources, name: &str) -> Result<DnsProviderConfig, Problem> {
         .iter()
         .find(|p| p.name.as_str() == name)
         .cloned()
-        .ok_or_else(|| {
-            if held.contains(&wrendns_cluster::gate::Feature::DnsProviderDelegation) {
-                Problem::new(
-                    Code::Conflict,
-                    "delegated DNS providers are held out until every cluster member knows them",
-                )
-                .hint("See the health panel for the member the hold is waiting for.")
-            } else {
-                Problem::not_found(format!("no DNS provider `{name}`"))
-            }
-        })
+        .ok_or_else(|| Problem::not_found(format!("no DNS provider `{name}`")))
 }
 
 /// The provider for an entry, with its credential read from the stored secrets.
