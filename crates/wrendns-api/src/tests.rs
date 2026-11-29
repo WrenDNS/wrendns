@@ -5960,11 +5960,12 @@ async fn obs_003_qlog_answer_filter_list() {
         format!("answer={}", ok(101)),
     ] {
         let (s, _, v) = send(&app, get(&q)).await;
-        // 400 `invalid_parameter`, as a bad `client` is (the roadmap text says 422; see the note under T26.7).
+        // 400 `invalid_parameter`, as a bad `client` is (the maintainer decision of 2026-11-29; see the note under T26.7).
         assert_eq!(s, StatusCode::BAD_REQUEST, "{q}: {v}");
         assert!(
             v["detail"].as_str().is_some_and(|d| d.contains("`answer`")),
             "{q}: {v}"
         );
+        assert_eq!(v["code"], "invalid_parameter", "{q}: {v}");
     }
 }

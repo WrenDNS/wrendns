@@ -1063,6 +1063,22 @@ fn obs_003_qlog_answer_filter_reads_few_blocks() {
 fn obs_003_qlog_v2_bloom_is_16384_bits() {
     assert_eq!(format::bloom_bytes(format::VERSION_1), 1024);
     assert_eq!(format::bloom_bytes(format::VERSION), 2048);
+    // The absolute on-disk sizes: version 1's is the size origin/main's writer made (21 sections,
+    // a 1 KiB bloom), and its columns are, in order, the 19 that writer had; a change to either
+    // would break reading segments already on disk and shipping to older receivers.
+    assert_eq!(format::BLOCK_HEADER, 1324);
+    assert_eq!(format::BLOCK_HEADER_V2, 2376);
+    assert_eq!(format::SECTIONS_V1, 21);
+    {
+        use format::Col::*;
+        assert_eq!(
+            format::COLUMNS_V1,
+            [
+                Ts, NameId, ClientId, ClientRef, Group, Qtype, Qclass, Rcode, Status, Proto, Flags,
+                RuleList, RuleKind, Upstream, Attempts, TotalUs, UpstreamUs, RespSize, Answers
+            ]
+        );
+    }
     assert_eq!(
         format::block_header_len(format::VERSION_1),
         format::BLOCK_HEADER

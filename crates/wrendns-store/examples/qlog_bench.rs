@@ -237,6 +237,26 @@ fn suite(dir: &Path, threads: usize) {
             1000,
         ),
         (
+            "rare client (Zipf tail, .48)",
+            Filter {
+                client_ip: Some(ip(48)),
+                ..Filter::default()
+            },
+            1_000_000,
+        ),
+        (
+            "rare answer (a tail site's address)",
+            Filter {
+                answer_any: vec![
+                    std::net::Ipv4Addr::from(0x6440_0000 + 15_000 * 4)
+                        .to_ipv6_mapped()
+                        .octets(),
+                ],
+                ..Filter::default()
+            },
+            1000,
+        ),
+        (
             "substring rare (dictionary scan)",
             Filter {
                 name: Some(NameMatch::Substring("eedle.exa".into())),

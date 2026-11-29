@@ -65,7 +65,7 @@ A custom, append-only columnar segment format optimized for "filter by time, cli
     - run-length encoding for status/qtype/rcode/upstream
     - frame-of-reference for latencies
   - then zstd level 3 per column chunk
-  - **block index** (min/max ts, per-column min/max, a 1 KiB bloom filter over qname_id and client_ref)
+  - **block index** (min/max ts, per-column min/max, a bloom filter: version 1 has 1 KiB over qname_id and client_ref; version 2 has 2 KiB over those and the answer addresses, ADR-1122 section 6)
   - **segment dictionary** (qname strings, client keys) + footer
 - **Write path:** the aggregator builds the current block in memory and flushes when it has 8192 rows or is 10 s old. An fsync on each flush is configurable. **SD-card friendly:** ~1 write per 10 s, sequential. The in-progress block is not durable; a crash loses ≤ 10 s of *detail* (rollups are flushed every minute). This is a documented trade-off.
 - **Search:**
