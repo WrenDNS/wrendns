@@ -1484,6 +1484,6 @@ Tags 16 to 26 of `TunnelFrame` (§2.4), the feature group `identity-v1` (§4.5);
 | 1 | `request_id` | Request ID | the `NodeNames` it answers |
 | 2 | `result` | string, code | `names_recorded`, `names_refused`, `names_stale` or `store_unavailable` (§4.5, §11); an unknown code is shown and not acted on: the set is re-sent 10 minutes later |
 | 3 | `entries` | repeated `NodeNameResult`, at most 64, only with `names_recorded`; entries sent with another result are ignored, not a fault | one per entry of the request |
-| 4 | `recorded_seq` | uint64, only with `names_stale` (else 0) | the `seq` of the latest set the broker applied for the cluster; the primary's next set takes a `seq` above it (§4.5) [ADR-1120 p10] |
+| 4 | `recorded_seq` | uint64, only with `names_stale` (else 0); a non-zero value with another result is a field out of its range and a malformed frame (`Close{protocol_error}`) | the `seq` of the latest set the broker applied for the cluster; the primary's next set takes a `seq` above it (§4.5) [ADR-1120 p10] |
 
 **`NodeNameResult`**: 1 `node_id` (bytes (8), ID: an entry of the request), 2 `result` (string, code: `name_applied`, `name_invalid`, `name_reserved`, `name_taken`, `name_unknown` or `name_removed` [ADR-1117 p70]; an unknown code is shown as "unknown (<code>)").
