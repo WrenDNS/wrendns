@@ -9562,6 +9562,20 @@ event_rate = 300
                 serde_json::json!({ "geoip": { "source_url": "https://mirror.lan/x.gz#frag" } }),
                 "map.geoip.source_url",
             ),
+            // REQ: OBS-902 - the node reads the country CSV, gzipped: other formats and the
+            // provider's city and ASN files are refused when saved.
+            (
+                serde_json::json!({ "geoip": { "source_url": "https://download.db-ip.com/free/dbip-city-lite-2026-11.mmdb.gz" } }),
+                "map.geoip.source_url",
+            ),
+            (
+                serde_json::json!({ "geoip": { "source_url": "https://download.db-ip.com/free/dbip-city-lite-2026-11.csv.gz" } }),
+                "map.geoip.source_url",
+            ),
+            (
+                serde_json::json!({ "geoip": { "source_url": "https://mirror.lan/geo.csv" } }),
+                "map.geoip.source_url",
+            ),
             (
                 serde_json::json!({ "geoip": { "sha256": "abc" } }),
                 "map.geoip.sha256",

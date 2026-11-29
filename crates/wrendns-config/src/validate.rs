@@ -3225,6 +3225,13 @@ fn map_geoip(g: &crate::MapGeoipConfig, r: &mut Report<'_>) {
                 "map.geoip.source_url",
                 "an https:// URL with a host, no credentials and no query string",
             );
+        } else if let Some(why) = geoip_unsupported_file(u) {
+            r.err(
+                "map.geoip.source_url",
+                format!(
+                    "the country-level CSV, gzipped (a file like dbip-country-lite-2026-11.csv.gz); {why}"
+                ),
+            );
         }
     }
     if let Some(d) = &g.sha256
@@ -3240,6 +3247,36 @@ fn map_geoip(g: &crate::MapGeoipConfig, r: &mut Report<'_>) {
             "a two-letter country code such as NL",
         );
     }
+}
+
+/// REQ: OBS-902 - why the file named by a GeoIP source URL cannot be read, or `None`. The node
+/// reads one format: the country-level CSV (`start,end,CC` rows), gzipped. This looks at the
+/// file name only (the URL path's last segment, lower-cased), so a mirror may name its file as it
+/// likes, but a name that says another format or database is refused when the setting is saved:
+/// `.mmdb` (`MaxMind` format) and other archives, an uncompressed `.csv`, and the provider's city
+/// and ASN files (`-city-`, `-asn-` in the name), which have more columns than the country file.
+#[allow(clippy::case_sensitive_file_extension_comparisons)] // the name is lower-cased above
+fn geoip_unsupported_file(url: &str) -> Option<&'static str> {
+    let path = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .map_or("", |(_, p)| p);
+    let name = path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    if name.contains(".mmdb") {
+        return Some("a .mmdb (MaxMind format) file is not supported");
+    }
+    for ext in [".zip", ".tar.gz", ".tgz", ".bz2", ".xz", ".zst", ".7z"] {
+        if name.ends_with(ext) {
+            return Some("an archive is not supported");
+        }
+    }
+    if name.ends_with(".csv") {
+        return Some("an uncompressed .csv is not supported, the file must be gzipped");
+    }
+    if name.contains("-city-") || name.contains("-asn-") {
+        return Some("the city and ASN files are not supported, only the country file");
+    }
+    None
 }
 
 /// The longest `[api] public_url` (what a receiving member keeps of an announced address).
