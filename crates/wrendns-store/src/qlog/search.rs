@@ -569,6 +569,7 @@ fn id_sets(d: &Dictionary, plan: &Plan<'_>, dotted: &mut Vec<u8>) -> (IdSet, IdS
 }
 
 /// Searches one segment; returns true when the page is full.
+#[allow(clippy::too_many_lines)] // the predicates, then the blocks, step by step
 fn search_segment(
     seg: &mut Segment,
     id: SegmentId,

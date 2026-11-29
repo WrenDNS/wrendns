@@ -684,7 +684,7 @@ pub struct QueryParams {
     pub client_not: Option<bool>,
     /// REQ: OBS-003, OBS-902 (T26.7, ADR-1122) — the address an answer pointed at: one address, or
     /// several, comma-separated (at most 100 values and 256 addresses; a value that is not an address
-    /// is a 422 naming `answer`). A row matches when its `answer` is any of them, in the form the
+    /// is a 400 naming `answer`, as for `client`). A row matches when its `answer` is any of them, in the form the
     /// field has (`192.0.2.7`, `2001:db8::1`; no zone, no brackets). Answers it can match are
     /// those the node recorded (`recordAnswers` in `/system/info`): rows written before the
     /// feature, at a privacy level above 0 or with `[telemetry.qlog] record_answers` off hold none.

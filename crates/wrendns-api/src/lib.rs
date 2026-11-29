@@ -2679,7 +2679,7 @@ async fn queries(
     if p.name_match.is_some_and(|m| m != NameMatch::Substring) && p.name.is_none() {
         return Err(Problem::invalid("`match` needs `name`"));
     }
-    // REQ: OBS-003 (T26.7) - a bad `answer` is a 422 naming it, before any node is asked.
+    // REQ: OBS-003 (T26.7) - a bad `answer` is a 400 naming it, before any node is asked.
     parse_answer_filter(p.answer.as_deref())?;
     check_negations(&[
         ("nameNot", p.name_not, "name", p.name.is_some()),
@@ -2728,7 +2728,7 @@ pub const MAX_ANSWER_TOKENS: usize = 100;
 /// REQ: OBS-003 (T26.7, ADR-1122 section 1) — the addresses a `GET /queries` `answer` filter lists
 /// (comma-separated, spaces around a value and empty values dropped, as for `client`), each in the form
 /// of the field: an IPv4 or IPv6 address with no zone and no brackets. At most [`MAX_ANSWER_TOKENS`]
-/// values; a value that is not an address, or too many values, is a 422 naming `answer`. An address
+/// values; a value that is not an address, or too many values, is a 400 naming `answer`, as for `client`. An address
 /// given as IPv4-mapped IPv6 is the IPv4 one.
 ///
 /// # Errors

@@ -466,8 +466,8 @@ fn segment_version(path: &Path) -> u16 {
     std::fs::File::open(path)
         .and_then(|mut f| f.read_exact(&mut head))
         .ok()
-        .filter(|_| &head[..4] == wrendns_store::qlog::format::SEGMENT_MAGIC)
-        .map_or(0, |_| u16::from_le_bytes([head[4], head[5]]))
+        .filter(|()| &head[..4] == wrendns_store::qlog::format::SEGMENT_MAGIC)
+        .map_or(0, |()| u16::from_le_bytes([head[4], head[5]]))
 }
 
 /// The shipper: until `stop`, delivers closed parts of `qlog` to the target. `writer` is the
@@ -727,11 +727,11 @@ mod tests {
         assert_eq!(page.rows.len(), 1, "the row is readable at the receiver");
         assert_eq!(page.rows[0].answer, None, "a version 1 part has no answer");
         // A target that reads version 2: the next part is version 2 and ships; to an old one it waits.
-        let (_keep2, dir2) = shipped_part(reads_v2(&new));
-        let p2 = list_segments(&dir2).unwrap().remove(0).1;
+        let (_second, v2_dir) = shipped_part(reads_v2(&new));
+        let p2 = list_segments(&v2_dir).unwrap().remove(0).1;
         assert_eq!(segment_version(&p2), 2);
         let page =
-            wrendns_store::qlog::search(&dir2, &wrendns_store::qlog::Filter::default(), 10, None)
+            wrendns_store::qlog::search(&v2_dir, &wrendns_store::qlog::Filter::default(), 10, None)
                 .unwrap();
         assert_eq!(
             page.rows[0].answer.map(wrendns_telemetry::agg::client_text),

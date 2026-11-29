@@ -12116,6 +12116,15 @@
             }
           },
           {
+            "name": "answer",
+            "in": "query",
+            "description": "REQ: OBS-003, OBS-902 (T26.7, ADR-1122) — the address an answer pointed at: one address, or\nseveral, comma-separated (at most 100 values and 256 addresses; a value that is not an address\nis a 400 naming `answer`, as for `client`). A row matches when its `answer` is any of them, in the form the\nfield has (`192.0.2.7`, `2001:db8::1`; no zone, no brackets). Answers it can match are\nthose the node recorded (`recordAnswers` in `/system/info`): rows written before the\nfeature, at a privacy level above 0 or with `[telemetry.qlog] record_answers` off hold none.\nThrough an index, as `client` is: a rare address reads few blocks of the window.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "status",
             "in": "query",
             "description": "Statuses, comma-separated (`blocked,forwarded`).",
@@ -15551,6 +15560,52 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SystemInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/notices/{id}/dismiss": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Dismiss a one-time notice.",
+        "description": "An admin's own session dismisses the notice `query_log_answers` (the Query log page's notice that\nrows now keep the address each answer pointed at, with a link to `[telemetry.qlog]\nrecord_answers`). The dismissal is stored on the node, for that admin; `answersNotice` in\n`/system/info` is then absent. It is not a setting and not an MCP tool.",
+        "operationId": "system_notice_dismiss",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "`query_log_answers`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Dismissed."
+          },
+          "403": {
+            "description": "Not an admin's own session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such notice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -33145,6 +33200,13 @@
           "answers"
         ],
         "properties": {
+          "answer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: OBS-003, OBS-902 (T26.7, ADR-1122) — the address the answer pointed at: the first A or\nAAAA record of the answer as it was sent, after the CNAME chain, as plain text in the form of\n`client` (no zone, no brackets; an IPv4-mapped IPv6 address shown as IPv4). Only for A and AAAA\nquestions. Absent when the answer had no address (a blocked, truncated, NODATA, NXDOMAIN or\nrewritten answer, a question of another type), for a row written before the feature, at a\nprivacy level above 0, or with `[telemetry.qlog] record_answers` off (`recordAnswers` in\n`/system/info` says whether rows being written now carry one)."
+          },
           "answers": {
             "type": "integer",
             "format": "int32",
@@ -35776,6 +35838,10 @@
             },
             "description": "REQ: UPS-013 (T24.31, ADR-997) — this node's own interface addresses (loopback and\nlink-local left out), which an upstream's `source` can name. They differ per node."
           },
+          "answersNotice": {
+            "type": "boolean",
+            "description": "REQ: OBS-902 (T26.7, ADR-1122 section 2) — an admin's own session only: the one-time notice on\nthe Query log page, that rows now keep the address each answer pointed at, has not been\ndismissed by this admin yet. `POST /api/v1/system/notices/query_log_answers/dismiss` dismisses it."
+          },
           "api": {
             "oneOf": [
               {
@@ -35860,6 +35926,10 @@
           "queryLog": {
             "type": "boolean",
             "description": "Whether the per-query log is being written."
+          },
+          "recordAnswers": {
+            "type": "boolean",
+            "description": "REQ: OBS-003, OBS-902 (T26.7, ADR-1122 section 1) — whether rows written now carry the address\nthe answer pointed at (`answer`): the log is on, `[telemetry.qlog] record_answers` is on and\nthe privacy level is 0. When false, a row without `answer` says nothing about the answer. A\nnode from before the field omits it, so a reader treats it as absent. It says nothing about\nrows older than the feature."
           },
           "role": {
             "type": "string",

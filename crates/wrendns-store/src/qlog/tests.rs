@@ -917,11 +917,11 @@ fn obs_003_qlog_reads_version_1() {
         answer_any: vec![answer_of(3).unwrap()],
         ..Filter::default()
     };
-    assert!(all(tmp.path(), &by_answer).is_empty());
+    assert_eq!(all(tmp.path(), &by_answer).len(), 0);
     assert_eq!(super::reader::read_all(&seg).unwrap().1, 9_000);
     // The same file with the footer cut off is read by walking the blocks.
     std::fs::write(&path, &seg[..seg.len() - 30]).unwrap();
-    assert!(!all(tmp.path(), &Filter::default()).is_empty());
+    assert_ne!(all(tmp.path(), &Filter::default()).len(), 0);
     // A ship-mode writer: version 1 until the target reads version 2, then version 2.
     let dir = tempfile::tempdir().unwrap();
     let mut s = settings(dir.path(), 0);
@@ -1001,7 +1001,7 @@ fn obs_003_qlog_answer_filter() {
         ..Filter::default()
     };
     let got = all(tmp.path(), &f);
-    assert!(!got.is_empty());
+    assert_ne!(got.len(), 0);
     assert!(
         got.iter()
             .all(|r| r.name == "n7.example" && r.answer == Some(v4))

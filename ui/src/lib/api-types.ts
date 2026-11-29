@@ -5028,6 +5028,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/notices/{id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss a one-time notice.
+         * @description An admin's own session dismisses the notice `query_log_answers` (the Query log page's notice that
+         *     rows now keep the address each answer pointed at, with a link to `[telemetry.qlog]
+         *     record_answers`). The dismissal is stored on the node, for that admin; `answersNotice` in
+         *     `/system/info` is then absent. It is not a setting and not an MCP tool.
+         */
+        post: operations["system_notice_dismiss"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/probes": {
         parameters: {
             query?: never;
@@ -12378,6 +12401,16 @@ export interface components {
         };
         /** @description One logged query. */
         QueryRow: {
+            /**
+             * @description REQ: OBS-003, OBS-902 (T26.7, ADR-1122) — the address the answer pointed at: the first A or
+             *     AAAA record of the answer as it was sent, after the CNAME chain, as plain text in the form of
+             *     `client` (no zone, no brackets; an IPv4-mapped IPv6 address shown as IPv4). Only for A and AAAA
+             *     questions. Absent when the answer had no address (a blocked, truncated, NODATA, NXDOMAIN or
+             *     rewritten answer, a question of another type), for a row written before the feature, at a
+             *     privacy level above 0, or with `[telemetry.qlog] record_answers` off (`recordAnswers` in
+             *     `/system/info` says whether rows being written now carry one).
+             */
+            answer?: string | null;
             /** Format: int32 */
             answers: number;
             /** @description Client address. */
@@ -13483,6 +13516,12 @@ export interface components {
              *     link-local left out), which an upstream's `source` can name. They differ per node.
              */
             addresses: components["schemas"]["NodeAddress"][];
+            /**
+             * @description REQ: OBS-902 (T26.7, ADR-1122 section 2) — an admin's own session only: the one-time notice on
+             *     the Query log page, that rows now keep the address each answer pointed at, has not been
+             *     dismissed by this admin yet. `POST /api/v1/system/notices/query_log_answers/dismiss` dismisses it.
+             */
+            answersNotice?: boolean;
             api?: components["schemas"]["ApiInfo"] | null;
             /** @description Exactly which build this is (ADR-046). */
             build: components["schemas"]["BuildInfo"];
@@ -13510,6 +13549,14 @@ export interface components {
             node: string;
             /** @description Whether the per-query log is being written. */
             queryLog: boolean;
+            /**
+             * @description REQ: OBS-003, OBS-902 (T26.7, ADR-1122 section 1) — whether rows written now carry the address
+             *     the answer pointed at (`answer`): the log is on, `[telemetry.qlog] record_answers` is on and
+             *     the privacy level is 0. When false, a row without `answer` says nothing about the answer. A
+             *     node from before the field omits it, so a reader treats it as absent. It says nothing about
+             *     rows older than the feature.
+             */
+            recordAnswers?: boolean;
             /** @description Process role: `all`, `resolver`, or `controller`. */
             role: string;
             /** @description When the process started (RFC 3339). */
@@ -23376,6 +23423,16 @@ export interface operations {
                 client?: string;
                 /** @description Keep the rows from every client except `client` (all of them, when several). Needs `client`. Default: false. */
                 clientNot?: boolean;
+                /**
+                 * @description REQ: OBS-003, OBS-902 (T26.7, ADR-1122) — the address an answer pointed at: one address, or
+                 *     several, comma-separated (at most 100 values and 256 addresses; a value that is not an address
+                 *     is a 422 naming `answer`). A row matches when its `answer` is any of them, in the form the
+                 *     field has (`192.0.2.7`, `2001:db8::1`; no zone, no brackets). Answers it can match are
+                 *     those the node recorded (`recordAnswers` in `/system/info`): rows written before the
+                 *     feature, at a privacy level above 0 or with `[telemetry.qlog] record_answers` off hold none.
+                 *     Through an index, as `client` is: a rare address reads few blocks of the window.
+                 */
+                answer?: string;
                 /** @description Statuses, comma-separated (`blocked,forwarded`). */
                 status?: string;
                 /**
@@ -25710,6 +25767,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemInfo"];
+                };
+            };
+        };
+    };
+    system_notice_dismiss: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `query_log_answers`. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Dismissed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an admin's own session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such notice. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };

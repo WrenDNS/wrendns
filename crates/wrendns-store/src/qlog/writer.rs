@@ -557,6 +557,10 @@ fn finish(open: &mut Option<Open>, fsync: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// A row for [`encode_in_memory_with`]: the event, its wire-format name and its answer address
+/// (v4-mapped).
+pub type AnswerRow = (QueryEvent, Vec<u8>, Option<[u8; 16]>);
+
 /// A complete segment (header, blocks, footer) in memory, with the same encoding as the
 /// writer thread. For tests and the fuzzer's structure-aware mode; no threads, no files.
 pub fn encode_in_memory(rows: &[(QueryEvent, Vec<u8>)], hour: u64) -> io::Result<Vec<u8>> {
@@ -567,11 +571,7 @@ pub fn encode_in_memory(rows: &[(QueryEvent, Vec<u8>)], hour: u64) -> io::Result
 
 /// [`encode_in_memory`] with each row's answer address (v4-mapped), in segment `version`
 /// ([`VERSION`] or [`VERSION_1`], which keeps no answers).
-pub fn encode_in_memory_with(
-    rows: &[(QueryEvent, Vec<u8>, Option<[u8; 16]>)],
-    hour: u64,
-    version: u16,
-) -> io::Result<Vec<u8>> {
+pub fn encode_in_memory_with(rows: &[AnswerRow], hour: u64, version: u16) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     SegmentHeader {
         version,

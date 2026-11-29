@@ -354,6 +354,23 @@ impl Backend for Fake {
             ),
         ]
     }
+    fn answers_notice_pending(&self, admin: &str) -> bool {
+        !self
+            .seen
+            .lock()
+            .unwrap()
+            .contains(&format!("dismissed query_log_answers {admin}"))
+    }
+    fn dismiss_notice(&self, id: &str, admin: &str) -> Result<(), Problem> {
+        if id != "query_log_answers" {
+            return Err(Problem::not_found(format!("no notice `{id}`")));
+        }
+        self.seen
+            .lock()
+            .unwrap()
+            .push(format!("dismissed {id} {admin}"));
+        Ok(())
+    }
     fn system_info(&self) -> SystemInfo {
         SystemInfo {
             version: "0.1.0".into(),
@@ -2243,7 +2260,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 208 with API-902's GET /guarded/nodes/{node}/api (T27.14g0).
     // 209 with CLD-904's /dns-providers/{name}/verify (T36.10b step b5).
     // 210 with API-904's POST /guarded/pending/{id}/confirm-relay (T27.14g).
-    assert_eq!(paths.len(), 210);
+    // 211 with OBS-902's POST /system/notices/{id}/dismiss (T26.7 stage B).
+    assert_eq!(paths.len(), 211);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -5841,4 +5859,112 @@ async fn api_902_listener_paths_limits_and_options_are_for_admins_only() {
     let (s, _, v) = send(&app, req).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(v["listenerAccess"][0].get("tlsCert").is_none(), "{v}");
+}
+
+/// REQ: OBS-902 (T26.7, ADR-1122 section 2) - the one-time notice on the Query log page: an admin's
+/// own session sees `answersNotice` in `system/info` until it dismisses it (per admin, so another
+/// admin still sees it); a viewer and an operator never see it, and cannot dismiss it (403); an
+/// unknown notice is a 404.
+#[tokio::test]
+async fn obs_902_answers_notice_is_an_admins_and_dismissed_once() {
+    let (app, _) = app();
+    let info = |cookie: String| {
+        Request::get("/api/v1/system/info")
+            .header("cookie", cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let dismiss = |cookie: &str, csrf: &str, id: &str| {
+        with_session(
+            cookie,
+            csrf,
+            "POST",
+            &format!("/api/v1/system/notices/{id}/dismiss"),
+            serde_json::json!({}),
+        )
+    };
+    let (s, _, v) = send(&app, info(app.cookie.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["answersNotice"], true, "{v}");
+    for (name, role) in [
+        ("olive4", auth::Role::Operator),
+        ("vic4", auth::Role::Viewer),
+    ] {
+        let u = app
+            .auth
+            .create_user(name, "a long enough password", role, false, NOW)
+            .unwrap();
+        let (cookie, csrf) = app.session_for(&u);
+        let (s, _, v) = send(&app, info(cookie.clone())).await;
+        assert_eq!(s, StatusCode::OK, "{name}: {v}");
+        assert!(v.get("answersNotice").is_none(), "{name}: {v}");
+        let (s, _, v) = send(&app, dismiss(&cookie, &csrf, "query_log_answers")).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{name}: {v}");
+    }
+    let (s, _, v) = send(&app, dismiss(&app.cookie, &app.csrf, "no_such_notice")).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    let (s, _, v) = send(&app, dismiss(&app.cookie, &app.csrf, "query_log_answers")).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let (_, _, v) = send(&app, info(app.cookie.clone())).await;
+    assert!(v.get("answersNotice").is_none(), "gone once dismissed: {v}");
+    // Another admin's own notice is still to be shown.
+    let other = app
+        .auth
+        .create_user(
+            "otto4",
+            "a long enough password",
+            auth::Role::Admin,
+            false,
+            NOW,
+        )
+        .unwrap();
+    let (cookie, _) = app.session_for(&other);
+    let (_, _, v) = send(&app, info(cookie)).await;
+    assert_eq!(v["answersNotice"], true, "{v}");
+}
+
+/// REQ: OBS-003 (T26.7, ADR-1122 section 1) - `answer` lists addresses as `client` does: a list, spaces
+/// and empty values dropped, at most 100 values, an IPv4-mapped IPv6 address is the IPv4 one, and a value
+/// that is not an address (or has a zone or brackets) or the 101st is a 400 `invalid_parameter` naming `answer` (as for `client`).
+#[tokio::test]
+async fn obs_003_qlog_answer_filter_list() {
+    let (app, _) = app();
+    let get = |q: &str| {
+        Request::get(format!("/api/v1/queries?{q}"))
+            .header("cookie", app.cookie.clone())
+            .body(Body::empty())
+            .unwrap()
+    };
+    // `n` distinct addresses.
+    let ok = |n: usize| {
+        (0..n)
+            .map(|i| format!("10.0.{}.{}", i / 250, i % 250 + 1))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    for q in [
+        "answer=192.0.2.7".to_owned(),
+        "answer=192.0.2.7,2001:db8::1".to_owned(),
+        "answer=%20192.0.2.7%20,,2001:db8::1,".to_owned(),
+        "answer=::ffff:192.0.2.7".to_owned(),
+        format!("answer={}", ok(100)),
+    ] {
+        let (s, _, v) = send(&app, get(&q)).await;
+        assert_eq!(s, StatusCode::OK, "{q}: {v}");
+    }
+    for q in [
+        "answer=nope".to_owned(),
+        "answer=192.0.2.7,example.com".to_owned(),
+        "answer=fe80::1%25eth0".to_owned(),
+        "answer=[2001:db8::1]".to_owned(),
+        format!("answer={}", ok(101)),
+    ] {
+        let (s, _, v) = send(&app, get(&q)).await;
+        // 400 `invalid_parameter`, as a bad `client` is (the roadmap text says 422; see the note under T26.7).
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{q}: {v}");
+        assert!(
+            v["detail"].as_str().is_some_and(|d| d.contains("`answer`")),
+            "{q}: {v}"
+        );
+    }
 }

@@ -5363,6 +5363,40 @@ test('obs_003 operator cannot change privacy level', async () => {
   }
 });
 
+// REQ: OBS-003, OBS-902 (T26.7, ADR-1122 section 2) — the Query log store card has the switch for the
+// address each answer pointed at (on by default, after an upgrade too): an admin turns it off, the row
+// says so, the stored entry has it off and the page's system information stops reporting it, and the
+// revert brings the file's value back.
+test('obs_003 admin turns off keeping answer addresses', async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/#/queries');
+  await page.reload();
+  await page.getByTestId('tuning-qlog').locator('summary').click();
+  const row = page.getByTestId('editor-qlog_settings').getByTestId('entry-row');
+  await expect(row).toContainText('Privacy level');
+  await expect(row).not.toContainText('answer addresses not kept');
+  const info = async () => (await (await page.request.get('/api/v1/system/info')).json()) as { recordAnswers?: boolean };
+  expect((await info()).recordAnswers).toBe(true);
+  try {
+    await row.getByRole('button', { name: 'Edit' }).click();
+    const sw = page.getByRole('switch', { name: 'Keep the address each answer pointed at' });
+    await expect(sw).toBeChecked();
+    await sw.uncheck();
+    await page.getByRole('button', { name: 'Check', exact: true }).click();
+    await page.getByRole('button', { name: 'Apply' }).click();
+    await expect(row).toContainText('answer addresses not kept');
+    await expect(row).toContainText('overrides the file');
+    const entry = (await (await page.request.get('/api/v1/config/entries?kind=qlog_settings')).json()).items[0];
+    expect(entry.definition.record_answers).toBe(false);
+    await expect.poll(async () => (await info()).recordAnswers).toBe(false);
+  } finally {
+    const revert = row.getByRole('button', { name: 'Revert to the file' });
+    if (await revert.count()) await revert.click();
+  }
+  await expect(row).not.toContainText('answer addresses not kept');
+  await expect.poll(async () => (await info()).recordAnswers).toBe(true);
+});
+
 // REQ: OBS-020 (T27.5, API-901) — the form refuses a probe timeout the server would refuse (a timeout
 // of whole seconds at or above the interval) before it asks the server, and says why.
 test('obs_020 form refuses a timeout longer than the interval', async () => {
