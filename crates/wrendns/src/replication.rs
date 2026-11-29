@@ -1705,21 +1705,19 @@ impl Primary {
         let sources = Arc::clone(&self.sources);
         let gate = if self.emergency || self.ro.pinned.is_some() {
             None
+        } else if let Ok(g) = sources.config_writes.try_lock() {
+            self.gate_since = None;
+            Some(g)
         } else {
-            if let Ok(g) = sources.config_writes.try_lock() {
-                self.gate_since = None;
-                Some(g)
-            } else {
-                let since = *self.gate_since.get_or_insert_with(std::time::Instant::now);
-                if since.elapsed() < WRITE_GATE_MAX {
-                    self.tick(epoch).await;
-                    return true;
-                }
-                warn!(
-                    "cluster: a configuration write has held the publish gate for over {WRITE_GATE_MAX:?}; publishing anyway"
-                );
-                None
+            let since = *self.gate_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() < WRITE_GATE_MAX {
+                self.tick(epoch).await;
+                return true;
             }
+            warn!(
+                "cluster: a configuration write has held the publish gate for over {WRITE_GATE_MAX:?}; publishing anyway"
+            );
+            None
         };
         match self.gather().await {
             Gather::Ready(g) => self.publish(epoch, &g),
