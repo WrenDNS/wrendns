@@ -1024,12 +1024,15 @@ pub(crate) struct LinkLog {
     /// Each linked peer's instance, from its Hello (moved into the drop when the link ends).
     pub(crate) instance: HashMap<String, String>,
     pub(crate) drops: HashMap<String, VecDeque<LinkDrop>>,
+    /// Peers one of whose streams was lost while another stayed up, since the last drop counted.
+    pub(crate) lost: std::collections::HashSet<String>,
 }
 
 impl LinkLog {
     /// `peer` lost its last stream at `at`.
     pub(crate) fn dropped(&mut self, peer: &str, at: std::time::Instant) {
         let instance = self.instance.remove(peer).unwrap_or_default();
+        self.lost.remove(peer);
         let q = self.drops.entry(peer.to_owned()).or_default();
         q.push_back(LinkDrop {
             at,
@@ -1049,6 +1052,10 @@ impl LinkLog {
     /// `peer` said Hello as process `instance`: its unsettled drops are settled (the same
     /// process) or forgotten (another one).
     pub(crate) fn hello(&mut self, peer: &str, instance: &str) {
+        // Another process: a loss seen on an old stream was that process going away.
+        if self.instance.get(peer).is_some_and(|i| i != instance) {
+            self.lost.remove(peer);
+        }
         self.instance.insert(peer.to_owned(), instance.to_owned());
         if let Some(q) = self.drops.get_mut(peer) {
             q.retain_mut(|d| {
@@ -1065,6 +1072,7 @@ impl LinkLog {
     }
 
     pub(crate) fn forget(&mut self, peer: &str) {
+        self.lost.remove(peer);
         self.instance.remove(peer);
         self.drops.remove(peer);
     }
@@ -3133,19 +3141,38 @@ impl Drop for StreamCount {
             }
             last
         };
+        // REQ: CLU-005 (T24.38, ADR-1018) — a link either side ended on purpose (a main link
+        // moved to another node, or back to the primary) is not a link that drops.
+        let deliberate = self.peer_left || self.switch.as_ref().is_some_and(|s| s.is_fired());
         if !last {
+            // A loss of one stream is remembered: it counts when the peer's last stream ends,
+            // whatever the reason of that end.
+            if !deliberate {
+                cluster
+                    .link_drops
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .lost
+                    .insert(id);
+            }
             return;
         }
+        if !deliberate
+            || cluster
+                .link_drops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .lost
+                .contains(&id)
+        {
+            cluster.note_link_drop(&id);
+        }
+        // Marked disconnected after the drop is recorded, so whoever sees the peer gone sees
+        // the record too.
         if let Some(m) = members.get_mut(&id) {
             m.connected = false;
         }
         drop(members);
-        // REQ: CLU-005 (T24.38, ADR-1018) — a link either side ended on purpose (a main link
-        // moved to another node, or back to the primary) is not a link that drops.
-        let deliberate = self.peer_left || self.switch.as_ref().is_some_and(|s| s.is_fired());
-        if !deliberate {
-            cluster.note_link_drop(&id);
-        }
         cluster.event("disconnected", &id, std::mem::take(&mut self.why));
     }
 }
@@ -3163,20 +3190,40 @@ async fn read_loop(
         let frame = frame.map_err(|e| e.to_string())?;
         if let Ok(data) = frame.into_data() {
             buf.extend_from_slice(&data);
-            for f in wire::decode_all(&mut buf)? {
-                // REQ: CLU-005 (T24.38, ADR-1018) — only a peer that said Hello can announce it.
-                if matches!(f.body, Some(Body::Leaving(_))) {
-                    count.peer_left = peer.is_some();
-                    continue;
-                }
-                cluster.on_frame(peer, f, via, echo)?;
-                if let Some(p) = peer.as_deref() {
-                    count.count(p);
-                }
+            if handle_frames(cluster, &mut buf, peer, via, echo, count)? {
+                return Ok(());
             }
         }
     }
     Ok(())
+}
+
+/// Applies the frames complete in `buf`. True when the stream is over: its peer (which said
+/// Hello, so it is counted) sent `Leaving`, ending the stream on purpose; nothing after that
+/// frame is read, so the flag can't outlive the stream's use. Before a Hello it is ignored.
+/// REQ: CLU-005 (T24.38, ADR-1018).
+fn handle_frames(
+    cluster: &Arc<Cluster>,
+    buf: &mut Vec<u8>,
+    peer: &mut Option<String>,
+    via: &'static str,
+    echo: &EchoSlot,
+    count: &mut StreamCount,
+) -> Result<bool, String> {
+    for f in wire::decode_all(buf)? {
+        if matches!(f.body, Some(Body::Leaving(_))) {
+            if count.counted.is_some() {
+                count.peer_left = true;
+                return Ok(true);
+            }
+            continue;
+        }
+        cluster.on_frame(peer, f, via, echo)?;
+        if let Some(p) = peer.as_deref() {
+            count.count(p);
+        }
+    }
+    Ok(false)
 }
 
 /// A stream's entry in the outbox, removed when the stream ends (or its task is dropped).
@@ -3435,7 +3482,7 @@ async fn handle(
             let (tx, body) = Channel::<Bytes>::new(16);
             let c = Arc::clone(&cluster);
             let echo = EchoSlot::default();
-            tokio::spawn(write_frames(
+            let writer = tokio::spawn(write_frames(
                 Arc::clone(&cluster),
                 tx,
                 Arc::clone(&echo),
@@ -3455,6 +3502,9 @@ async fn handle(
                 {
                     debug!(peer = %id, "cluster stream ended: {e}");
                 }
+                // REQ: CLU-005 (T24.38, ADR-1018) — the response closes with the request, so a
+                // peer that said `Leaving` sees its stream end at once.
+                writer.abort();
             });
             Response::new(http_body_util::Either::Right(body))
         }
@@ -3949,7 +3999,7 @@ async fn stream_once(
     let (tx, body) = Channel::<Bytes>::new(16);
     let echo = EchoSlot::default();
     let bye = Arc::new(Notify::new());
-    let mut writer = tokio::spawn(write_frames(
+    let writer = tokio::spawn(write_frames(
         Arc::clone(&cluster),
         tx,
         Arc::clone(&echo),
@@ -3987,15 +4037,19 @@ async fn stream_once(
     let linked_at = std::time::Instant::now();
     let node_for_log = server_id.clone();
     let mut switched = false;
+    // REQ: CLU-005 (T24.38, ADR-1018) — the reader runs as its own task, so a switch can leave
+    // it (and the response body) alive while `Leaving` is delivered; the guard ends it with
+    // this future otherwise.
+    let mut reader = {
+        let (c, echo, sw) = (Arc::clone(&cluster), Arc::clone(&echo), Arc::clone(&switch));
+        let body = r.into_body();
+        tokio::spawn(
+            async move { read_frames(&c, body, server_id, "outbound", &echo, Some(sw)).await },
+        )
+    };
+    let mut guard = EndTasks(vec![reader.abort_handle(), writer.abort_handle()]);
     let result = tokio::select! {
-        done = read_frames(
-            &cluster,
-            r.into_body(),
-            server_id,
-            "outbound",
-            &echo,
-            Some(Arc::clone(&switch)),
-        ) => done,
+        done = &mut reader => done.unwrap_or_else(|e| Err(e.to_string())),
         () = switch.notify.notified() => { switched = true; Ok(()) },
         () = test_sever(&cluster, main) => Err("test: the link was cut".to_owned()),
     };
@@ -4015,13 +4069,14 @@ async fn stream_once(
             "cluster: the main link ended"
         );
     }
-    // REQ: CLU-005 (T24.38, ADR-1018) — a switch tells the peer it is on purpose (its writer
-    // sends `Leaving` and returns; bounded, so a stuck peer can't hold the dial loop).
+    // REQ: CLU-005 (T24.38, ADR-1018) — a switch tells the peer it is on purpose: the writer
+    // sends `Leaving`, the peer ends the stream, and the reader sees that. A detached task
+    // waits for it (at most a second) so the dial loop is not held up, then ends both.
     if switched {
+        guard.0.clear();
         bye.notify_one();
-        let _ = tokio::time::timeout(Duration::from_secs(1), &mut writer).await;
+        tokio::spawn(finish_switched(writer, reader));
     }
-    writer.abort();
     // REQ: CLU-005 (T24.38) — only the main link owns the main-link record: a voter-mesh
     // stream to the same URL ending must not clear it.
     if main {
@@ -4032,6 +4087,32 @@ async fn stream_once(
             .take_if(|l| l.url == url);
     }
     result
+}
+
+/// Waits (at most a second) for a switched stream's writer to send `Leaving` and for the peer to
+/// end the stream, then ends both tasks.
+async fn finish_switched(
+    mut writer: tokio::task::JoinHandle<()>,
+    mut reader: tokio::task::JoinHandle<Result<(), String>>,
+) {
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        let _ = (&mut writer).await;
+        let _ = (&mut reader).await;
+    })
+    .await;
+    writer.abort();
+    reader.abort();
+}
+
+/// Ends the tasks of a stream when its owner is dropped (a finished task ignores it).
+struct EndTasks(Vec<tokio::task::AbortHandle>);
+
+impl Drop for EndTasks {
+    fn drop(&mut self) {
+        for t in &self.0 {
+            t.abort();
+        }
+    }
 }
 
 /// Test hook: resolves when the test cuts this node's main link.
