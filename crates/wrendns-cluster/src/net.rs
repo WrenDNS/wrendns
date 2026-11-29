@@ -979,6 +979,26 @@ pub(crate) fn peer_health(members: &[Member], now_ms: u64) -> Vec<crate::wire::P
         .collect()
 }
 
+/// REQ: CLU-005 (T24.38, ADR-1018) — how the dial loop ends a main link on purpose (it found a
+/// better node to be attached to). The flag is set before the wake-up, so the stream's guard
+/// sees a deliberate end however the stream's futures are dropped.
+#[derive(Debug, Default)]
+pub(crate) struct Switch {
+    notify: Notify,
+    fired: std::sync::atomic::AtomicBool,
+}
+
+impl Switch {
+    pub(crate) fn fire(&self) {
+        self.fired.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.notify.notify_one();
+    }
+
+    pub(crate) fn is_fired(&self) -> bool {
+        self.fired.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// REQ: CLU-005 (T24.38, ADR-1018) — one end of a peer's last stream.
 #[derive(Debug, Clone)]
 pub(crate) struct LinkDrop {
@@ -3009,7 +3029,8 @@ impl Cluster {
                     sig: m.sig,
                 })));
             }
-            None => {}
+            // `Leaving` is taken by the stream reader before a frame gets here.
+            None | Some(Body::Leaving(_)) => {}
         }
         Ok(())
     }
@@ -3022,11 +3043,13 @@ async fn read_frames(
     mut peer: Option<String>,
     via: &'static str,
     echo: &EchoSlot,
+    switch: Option<Arc<Switch>>,
 ) -> Result<(), String> {
     // REQ: CLU-001, CLU-005 (T24.38, ADR-1018) — the guard ends this stream's part in the peer's
     // connected state wherever the stream stops, even when the caller drops this future (a
     // replica moving back to the primary leaves its stream to another replica that way).
     let mut count = StreamCount::new(cluster);
+    count.switch = switch;
     let result = read_loop(cluster, body, &mut peer, via, echo, &mut count).await;
     count.why = result
         .as_ref()
@@ -3042,6 +3065,10 @@ struct StreamCount {
     cluster: Arc<Cluster>,
     counted: Option<String>,
     why: String,
+    /// REQ: CLU-005 (T24.38, ADR-1018) — this node ends the stream on purpose (a switch).
+    switch: Option<Arc<Switch>>,
+    /// The peer said `Leaving`: it ends the stream on purpose.
+    peer_left: bool,
 }
 
 impl StreamCount {
@@ -3052,6 +3079,8 @@ impl StreamCount {
             cluster: Arc::clone(cluster),
             counted: None,
             why: "stream closed".to_owned(),
+            switch: None,
+            peer_left: false,
         }
     }
 
@@ -3111,7 +3140,12 @@ impl Drop for StreamCount {
             m.connected = false;
         }
         drop(members);
-        cluster.note_link_drop(&id);
+        // REQ: CLU-005 (T24.38, ADR-1018) — a link either side ended on purpose (a main link
+        // moved to another node, or back to the primary) is not a link that drops.
+        let deliberate = self.peer_left || self.switch.as_ref().is_some_and(|s| s.is_fired());
+        if !deliberate {
+            cluster.note_link_drop(&id);
+        }
         cluster.event("disconnected", &id, std::mem::take(&mut self.why));
     }
 }
@@ -3130,6 +3164,11 @@ async fn read_loop(
         if let Ok(data) = frame.into_data() {
             buf.extend_from_slice(&data);
             for f in wire::decode_all(&mut buf)? {
+                // REQ: CLU-005 (T24.38, ADR-1018) — only a peer that said Hello can announce it.
+                if matches!(f.body, Some(Body::Leaving(_))) {
+                    count.peer_left = peer.is_some();
+                    continue;
+                }
                 cluster.on_frame(peer, f, via, echo)?;
                 if let Some(p) = peer.as_deref() {
                     count.count(p);
@@ -3169,6 +3208,7 @@ async fn write_frames(
     mut tx: http_body_util::channel::Sender<Bytes>,
     echo: EchoSlot,
     peer: Option<String>,
+    bye: Arc<Notify>,
 ) {
     if tx
         .send_data(Bytes::from(wire::encode(&cluster.hello())))
@@ -3260,6 +3300,11 @@ async fn write_frames(
                     continue;
                 }
                 Some(f) = outbox.recv() => f,
+                // REQ: CLU-005 (T24.38, ADR-1018) — the stream ends on purpose: say so, last.
+                () = bye.notified() => {
+                    let _ = tx.send_data(Bytes::from(wire::encode(&leaving_frame()))).await;
+                    return;
+                }
             }
         };
         if tx
@@ -3269,6 +3314,12 @@ async fn write_frames(
         {
             return;
         }
+    }
+}
+
+fn leaving_frame() -> Frame {
+    Frame {
+        body: Some(Body::Leaving(crate::wire::Leaving {})),
     }
 }
 
@@ -3389,10 +3440,18 @@ async fn handle(
                 tx,
                 Arc::clone(&echo),
                 Some(id.clone()),
+                Arc::new(Notify::new()),
             ));
             tokio::spawn(async move {
-                if let Err(e) =
-                    read_frames(&c, req.into_body(), Some(id.clone()), "inbound", &echo).await
+                if let Err(e) = read_frames(
+                    &c,
+                    req.into_body(),
+                    Some(id.clone()),
+                    "inbound",
+                    &echo,
+                    None,
+                )
+                .await
                 {
                     debug!(peer = %id, "cluster stream ended: {e}");
                 }
@@ -3707,7 +3766,7 @@ pub async fn mesh(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>) {
                 for url in &n.advertise {
                     tokio::select! {
                         _ = stop.changed() => break,
-                        r = stream_once(Arc::clone(&c), url, Arc::clone(&cfg), false, Arc::new(Notify::new())) => {
+                        r = stream_once(Arc::clone(&c), url, Arc::clone(&cfg), false, Arc::new(Switch::default())) => {
                             if let Err(e) = r {
                                 debug!(%url, "voter stream: {e}");
                             }
@@ -3758,7 +3817,7 @@ pub async fn dial(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>) {
             // REQ: CLU-001 (GitHub issue #4) — a stream to a node that isn't the primary (the
             // primary's URLs failed, a replica answered) is not the end of the search: while
             // it's open, look for the primary now and then, and move back when it answers.
-            let switch = Arc::new(Notify::new());
+            let switch = Arc::new(Switch::default());
             let stream = stream_once(
                 Arc::clone(&cluster),
                 &url,
@@ -3776,7 +3835,7 @@ pub async fn dial(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>) {
                     r = &mut stream => break r,
                     () = &mut back, if !asked => {
                         asked = true;
-                        switch.notify_one();
+                        switch.fire();
                     }
                 }
             };
@@ -3866,7 +3925,7 @@ async fn stream_once(
     url: &str,
     cfg: Arc<ClientConfig>,
     main: bool,
-    switch: Arc<Notify>,
+    switch: Arc<Switch>,
 ) -> Result<(), String> {
     if main {
         cluster
@@ -3889,11 +3948,13 @@ async fn stream_once(
     tokio::spawn(conn);
     let (tx, body) = Channel::<Bytes>::new(16);
     let echo = EchoSlot::default();
-    let writer = tokio::spawn(write_frames(
+    let bye = Arc::new(Notify::new());
+    let mut writer = tokio::spawn(write_frames(
         Arc::clone(&cluster),
         tx,
         Arc::clone(&echo),
         server_id.clone(),
+        Arc::clone(&bye),
     ));
     let r = send
         .send_request(
@@ -3927,8 +3988,15 @@ async fn stream_once(
     let node_for_log = server_id.clone();
     let mut switched = false;
     let result = tokio::select! {
-        done = read_frames(&cluster, r.into_body(), server_id, "outbound", &echo) => done,
-        () = switch.notified() => { switched = true; Ok(()) },
+        done = read_frames(
+            &cluster,
+            r.into_body(),
+            server_id,
+            "outbound",
+            &echo,
+            Some(Arc::clone(&switch)),
+        ) => done,
+        () = switch.notify.notified() => { switched = true; Ok(()) },
         () = test_sever(&cluster, main) => Err("test: the link was cut".to_owned()),
     };
     // REQ: CLU-005 (T24.38, ADR-1018) — the end of a main link is said at info level with how
@@ -3946,6 +4014,12 @@ async fn stream_once(
             reason = result.as_ref().err().map_or("stream closed", String::as_str),
             "cluster: the main link ended"
         );
+    }
+    // REQ: CLU-005 (T24.38, ADR-1018) — a switch tells the peer it is on purpose (its writer
+    // sends `Leaving` and returns; bounded, so a stuck peer can't hold the dial loop).
+    if switched {
+        bye.notify_one();
+        let _ = tokio::time::timeout(Duration::from_secs(1), &mut writer).await;
     }
     writer.abort();
     // REQ: CLU-005 (T24.38) — only the main link owns the main-link record: a voter-mesh

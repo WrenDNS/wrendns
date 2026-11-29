@@ -1536,7 +1536,7 @@ async fn replica_with_a_dead_primary_url(start: Start) {
             let cfg = client_config(&c.identity.reload()).unwrap();
             let (c2, r_url) = (Arc::clone(&c), format!("https://{r_addr}"));
             tokio::spawn(async move {
-                let _ = stream_once(c2, &r_url, cfg, true, Arc::new(Notify::new())).await;
+                let _ = stream_once(c2, &r_url, cfg, true, Arc::new(Switch::default())).await;
             });
         }
         c
@@ -3250,6 +3250,86 @@ mod voters_linked {
         drop(up);
         let _restarted = t24_38_link(&c, "peer", "next-proc");
         assert_eq!(c.link_drops(Duration::from_secs(600))["peer"].0, 3);
+    }
+
+    // REQ: CLU-005 (T24.38, ADR-1018) - a link this node ends on purpose (a main link moved to
+    // the primary, or away from a fallback node) is not a drop; one that ends any other way is.
+    #[test]
+    fn clu_005_t24_38_a_switch_this_node_makes_records_no_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = t24_38_cluster(dir.path());
+        for _ in 0..3 {
+            let mut link = t24_38_link(&c, "peer", "same-proc");
+            let switch = Arc::new(Switch::default());
+            link.switch = Some(Arc::clone(&switch));
+            switch.fire();
+            drop(link);
+        }
+        assert_eq!(c.link_drops(Duration::from_secs(600)).len(), 0);
+        // A stream that carries a switch which never fired ends as a loss.
+        let mut link = t24_38_link(&c, "peer", "same-proc");
+        link.switch = Some(Arc::new(Switch::default()));
+        drop(link);
+        assert_eq!(c.link_drops(Duration::from_secs(600))["peer"].0, 1);
+    }
+
+    // REQ: CLU-005 (T24.38, ADR-1018) - a peer that says `Leaving` before its stream ends (it
+    // switched its main link) is not a drop; the same end without it (a crash, a timeout, a
+    // reset) is. Three such ends within the window still reach the count the check reads.
+    #[test]
+    fn clu_005_t24_38_a_peer_that_said_leaving_records_no_drop_and_a_loss_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = t24_38_cluster(dir.path());
+        let mut left = t24_38_link(&c, "peer", "same-proc");
+        left.peer_left = true;
+        drop(left);
+        assert_eq!(c.link_drops(Duration::from_secs(600)).len(), 0);
+        for n in 1..=3 {
+            drop(t24_38_link(&c, "peer", "same-proc"));
+            assert_eq!(c.link_drops(Duration::from_secs(600))["peer"].0, n);
+        }
+        // A later end on purpose adds nothing.
+        let mut left = t24_38_link(&c, "peer", "same-proc");
+        left.peer_left = true;
+        drop(left);
+        assert_eq!(c.link_drops(Duration::from_secs(600))["peer"].0, 3);
+    }
+
+    // REQ: CLU-005 (T24.38, ADR-1018) - a peer restarted three times, each time linking first to
+    // this node and then switching its main link elsewhere, leaves the count at zero.
+    #[test]
+    fn clu_005_t24_38_three_restarts_each_followed_by_a_switch_count_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = t24_38_cluster(dir.path());
+        for i in 0..3 {
+            let mut link = t24_38_link(&c, "peer", &format!("proc-{i}"));
+            link.peer_left = true;
+            drop(link);
+            assert_eq!(c.link_drops(Duration::from_secs(600)).len(), 0);
+        }
+        assert_eq!(c.link_drops(Duration::from_secs(600)).len(), 0);
+    }
+
+    // REQ: CLU-005 (T24.38, ADR-1018) - `Leaving` round-trips on the wire, and a build that does
+    // not know field 7 reads the frame with no body (so it counts the end as before).
+    #[test]
+    fn clu_005_t24_38_leaving_frame_round_trips_and_is_skipped_by_an_older_peer() {
+        #[derive(Clone, PartialEq, prost::Oneof)]
+        enum OldBody {
+            #[prost(message, tag = "1")]
+            Hello(wire::Hello),
+        }
+        #[derive(Clone, PartialEq, prost::Message)]
+        struct OldFrame {
+            #[prost(oneof = "OldBody", tags = "1")]
+            body: Option<OldBody>,
+        }
+        let bytes = wire::encode(&leaving_frame());
+        let mut buf = bytes.clone();
+        let frames = wire::decode_all(&mut buf).unwrap();
+        assert!(matches!(frames[0].body, Some(Body::Leaving(_))));
+        let old = <OldFrame as prost::Message>::decode(&bytes[4..]).unwrap();
+        assert!(old.body.is_none());
     }
 }
 
