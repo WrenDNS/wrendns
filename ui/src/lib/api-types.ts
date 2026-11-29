@@ -3625,8 +3625,9 @@ export interface paths {
          *     for each upstream: on its country, or `anycast: true` for a well-known public anycast resolver
          *     (no single place), or `unplaced` with the reason (`private_address`, `no_country`, `host_name`). `available: false` with a `reason` when
          *     answers can't be placed: `geoip_off` or `geoip_missing` (the GeoIP database, `GET
-         *     /map/geoip`), `address_not_recorded` (the lookup's answer address isn't kept yet, ADR-970: the
-         *     upstream `markers` are then where the upstreams are, not where answers point) or `privacy`
+         *     /map/geoip`), `address_not_recorded` (a node of an older version, which does not record the
+         *     first A or AAAA address of each answer, ADR-1122: the upstream `markers` are then where the
+         *     upstreams are, not where answers point) or `privacy`
          *     (level 3 keeps nothing per event). `unlocated` counts the answers with no place: failed,
          *     blocked and local ones, and prefixes with no country. Countries come from the database of the
          *     node that answers.
@@ -11435,7 +11436,8 @@ export interface components {
              * @description True when answers are placed (`regions`). False when they can't be: `reason` says why
              *     (`geoip_off`, `geoip_missing`, `address_not_recorded` or `privacy`). With
              *     `address_not_recorded` the upstream `markers` are still there: they are where the
-             *     upstreams are, not where answers point (the lookup's answer address isn't kept: ADR-970).
+             *     upstreams are, not where answers point (a node of an older version, which does not record
+             *     the lookup's answer address: ADR-1122).
              */
             available: boolean;
             /** @description The country arcs start from (`[map.geoip] home_country`); unset: "Your network". */

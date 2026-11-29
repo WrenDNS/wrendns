@@ -10463,7 +10463,7 @@
           "map"
         ],
         "summary": "Where answers point (world view).",
-        "description": "Countries with the rate, count and slow share of the answers that point there, and a marker\nfor each upstream: on its country, or `anycast: true` for a well-known public anycast resolver\n(no single place), or `unplaced` with the reason (`private_address`, `no_country`, `host_name`). `available: false` with a `reason` when\nanswers can't be placed: `geoip_off` or `geoip_missing` (the GeoIP database, `GET\n/map/geoip`), `address_not_recorded` (the lookup's answer address isn't kept yet, ADR-970: the\nupstream `markers` are then where the upstreams are, not where answers point) or `privacy`\n(level 3 keeps nothing per event). `unlocated` counts the answers with no place: failed,\nblocked and local ones, and prefixes with no country. Countries come from the database of the\nnode that answers.",
+        "description": "Countries with the rate, count and slow share of the answers that point there, and a marker\nfor each upstream: on its country, or `anycast: true` for a well-known public anycast resolver\n(no single place), or `unplaced` with the reason (`private_address`, `no_country`, `host_name`). `available: false` with a `reason` when\nanswers can't be placed: `geoip_off` or `geoip_missing` (the GeoIP database, `GET\n/map/geoip`), `address_not_recorded` (a node of an older version, which does not record the\nfirst A or AAAA address of each answer, ADR-1122: the upstream `markers` are then where the\nupstreams are, not where answers point) or `privacy`\n(level 3 keeps nothing per event). `unlocated` counts the answers with no place: failed,\nblocked and local ones, and prefixes with no country. Countries come from the database of the\nnode that answers.",
         "operationId": "get_world",
         "parameters": [
           {
@@ -30937,7 +30937,7 @@
         "properties": {
           "available": {
             "type": "boolean",
-            "description": "True when answers are placed (`regions`). False when they can't be: `reason` says why\n(`geoip_off`, `geoip_missing`, `address_not_recorded` or `privacy`). With\n`address_not_recorded` the upstream `markers` are still there: they are where the\nupstreams are, not where answers point (the lookup's answer address isn't kept: ADR-970)."
+            "description": "True when answers are placed (`regions`). False when they can't be: `reason` says why\n(`geoip_off`, `geoip_missing`, `address_not_recorded` or `privacy`). With\n`address_not_recorded` the upstream `markers` are still there: they are where the\nupstreams are, not where answers point (a node of an older version, which does not record\nthe lookup's answer address: ADR-1122)."
           },
           "homeCountry": {
             "type": [

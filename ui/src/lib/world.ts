@@ -245,7 +245,7 @@ export function whyUnavailable(reason: string | null | undefined): Why | null {
       return {
         code: reason,
         title: "Answer addresses aren't recorded",
-        body: "WrenDNS doesn't keep the address each answer points at (it would make every query-log record bigger on the DNS path), so arcs can't be drawn yet. The upstreams' own locations are shown instead.",
+        body: "This node does not record the address each answer points at (a node of an older version does not), so arcs can't be drawn for it. The upstreams' own locations are shown instead.",
         admin: false,
       };
     case 'privacy':
