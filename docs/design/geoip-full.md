@@ -1,6 +1,8 @@
 # Full-featured GeoIP: MMDB, large files, the answer address and located query-log rows — design
 
-Status: design only, Proposed in ADR-1122, tasks T26.7 to T26.13 in `spec/10`. It answers issues 202 (located query-log rows), 207 (the node's own fetches caught by its own block lists) and 208 (a full-featured database that may be several GB). The owner's direction (2026-11-29): "the DB for the GeoIP database may be several GB, depending on the options selected. Let's assume we get a full featured GeoIP database", and, after a cluster refused the provider's city file in MMDB form: "we need to be able to support the mmdb and larger file sizes". The questions the owner has to decide are at the end.
+Status: design only; decided by the owner on 2026-11-29 and Accepted in ADR-1122, tasks T26.7 to T26.13 in `spec/10`. It answers issues 202 (located query-log rows), 207 (the node's own fetches caught by its own block lists) and 208 (a full-featured database that may be several GB). The owner's direction (2026-11-29): "the DB for the GeoIP database may be several GB, depending on the options selected. Let's assume we get a full featured GeoIP database", and, after a cluster refused the provider's city file in MMDB form: "we need to be able to support the mmdb and larger file sizes". The owner's decisions are at the end (section 9).
+
+**What the owner decided (2026-11-29), in short.** Record the answer address on every answered query, under the +40 instruction gate (1). An upgraded node stores answer addresses in the query log like a new install, with a release note and a one-time notice (2; this differs from the recommendation). The node's own fetches bypass its own block lists by default, with a switch (3). One address per row in version 1 (4). Version 1 supports the provider's free City and network-owner files, any MMDB by URL or upload, and MaxMind with an account key (5). Files up to 4 GB, default limit 2 GB (6). Our own MMDB reader (7). Each UI-serving node downloads its own copy; copying from a peer comes later (8). Section 9 has the detail.
 
 Every statement about today's code below was checked on `origin/main` at `90e42e33`. Line numbers are from that commit.
 
@@ -193,7 +195,7 @@ This is the prerequisite that the world view lacks today. It is designed so that
 
 ### What is carried
 
-- **One address per lookup:** the first A or AAAA in the answer section, or none (blocked, NXDOMAIN, NODATA, a CNAME chain with no address, a local answer, a refused query). `answers` keeps the count. Issue 202 asks for "the answer records, or at least the resolved addresses", to match a lookup to a later connection. One address answers "where did this device's lookups point" for most names. It serves connection matching only partly: CDN and round-robin answers often carry several A or AAAA records, and the client may connect to any of them, so a match fails whenever it used another one. Up to 4 addresses costs a count byte plus up to 64 bytes in the ring record (a typical A answer with 4 addresses: about 85 to about 102 bytes), up to 4 dictionary ids per log row, and 17 bytes per distinct address in the log's dictionary as now. The number is question 4.
+- **One address per lookup:** the first A or AAAA in the answer section, or none (blocked, NXDOMAIN, NODATA, a CNAME chain with no address, a local answer, a refused query). `answers` keeps the count. Issue 202 asks for "the answer records, or at least the resolved addresses", to match a lookup to a later connection. One address answers "where did this device's lookups point" for most names. It serves connection matching only partly: CDN and round-robin answers often carry several A or AAAA records, and the client may connect to any of them, so a match fails whenever it used another one. Up to 4 addresses costs a count byte plus up to 64 bytes in the ring record (a typical A answer with 4 addresses: about 85 to about 102 bytes), up to 4 dictionary ids per log row, and 17 bytes per distinct address in the log's dictionary as now. The number is decided: one address in version 1 (section 9, question 4).
 - **Not in `QueryEvent`.** The address travels beside the event, as the name does: `encode_query(ev, name, answer, buf)`. `QueryEvent` stays 64 bytes, so the worker's stack value and every copy of it do not grow.
 - **In the ring record:** one tag byte (0 none, 4, 16) and the bytes. The fixed part goes from 61 to 62 bytes. A typical record goes from about 85 to about 90 bytes for an A answer (+6 %), to about 102 for an AAAA answer, and to 86 with none. ADR-970's fixed 17 bytes were +20 % on every record. Each worker ring holds about 5 % fewer events for A-heavy traffic.
 - **In `Record`** (the aggregator's decoded form only): an inline `Answer { len: u8, addr: [u8; 16] }`. `Record` goes from 320 bytes to between 336 and 344 bytes (alignment decides; the pinned test records the new value). `MAX_RECORD` goes from 316 to 333.
@@ -242,19 +244,19 @@ The rule, in one place before the event is sent: the address is kept only when t
 | `[qlog] privacy_level` 1 (domains hidden) | not stored in the log: an address often names the site. The map keeps the /24 or /48 prefix, never the full address |
 | `[qlog] privacy_level` 2 (domains and clients hidden) | as level 1 |
 | `[qlog] privacy_level` 3 (aggregates only) | not kept anywhere, as the world view already does (`map.rs:1717`) |
-| `[qlog] record_answers` (new; its default after an upgrade is question 2) | `false`: not stored in the log at any level; the map is unaffected |
+| `[qlog] record_answers` (new; default `true`, on a new install and after an upgrade: owner decision, question 2) | `false`: not stored in the log at any level; the map is unaffected |
 | `[map] enabled = false` | no prefixes kept |
 | Excluded clients and the probe name | not logged, as today |
 
 **Today the level is applied only when a row is written.** The writer hashes names at level 1 and zeroes clients at level 2 (`crates/wrendns-store/src/qlog/writer.rs:189-205`); neither `search.rs` nor the query API applies the current level, so a row written at level 0 still shows its full name after a rise to level 1. A rise does not rewrite old segments. The answer column follows the same rule as names and clients, written or not by the level at write time, so a row's fields stay consistent. A read-time filter that hides old rows' names, clients and answers after a rise would be new work for all three fields together; it is not in version 1 and is listed as Open in ADR-1122.
 
-**Today no node stores destination addresses.** Turning this on changes what an existing install keeps: where each device's lookups point, for the log's retention. That is why its default after an upgrade is the owner's choice (question 2). The support package treats `answer` like `client` (redacted). The new toggle is a switch in the Query log settings card.
+**Today no node stores destination addresses.** Turning this on changes what an existing install keeps: where each device's lookups point, for the log's retention. The owner decided (question 2) that an upgraded node stores them like a new install: `record_answers` defaults to `true` after an upgrade and on a new install, the release notes name the change, and the Query log page shows a one-time notice to admins with a link to the switch. The privacy levels above still suppress it. The support package treats `answer` like `client` (redacted). The new toggle is a switch in the Query log settings card.
 
 ### How it is measured, and what happens if it does not fit
 
 - **Method:** the one T36.4 used. `valgrind --tool=callgrind` on a release test binary of each tree, the ignored test `measure_handle_cost` (`crates/wrendns/src/pipeline.rs:7631`) with `COUNT_N=100000` and `COUNT_N=300000`, the difference divided by 200,000. Base today: about 4,000 instructions per query on the hit path. T26.7 adds a miss-path twin (`measure_miss_cost`, a stub upstream) so both paths are counted. Its base is much larger, because callgrind also counts the stub upstream, tokio and the sockets; T26.7 records it. Also: branches and D1 misses per query, reported for base and change, `obs_901_record_sizes_are_pinned` updated, aggregator throughput within the 5 % band of the 7-run A/B (as ADR-970), `bench/ab_hot.py`, and RSS under the Pi profile.
 - **Expected:** on a hit, one `u16` returned, one compare, a 4- or 16-byte copy and one tag byte: about 10 to 25 instructions, +0.3 to +0.6 %. On a miss, the offset is noted inside a walk that already runs.
-- **Gate:** at most +40 instructions per query on the hit path and on the miss path each, in absolute instructions (40 is 1.0 % of the hit path's base; a percentage of the miss path's larger base would be a far looser limit). Branch and D1 misses are reported; a rise of more than 0.5 per query on either is treated as a failure unless it is shown to be noise across the 7 runs. The +0.9 % of T36.4 was accepted as a stated exception; this gate is part of question 1.
+- **Gate:** at most +40 instructions per query on the hit path and on the miss path each, in absolute instructions (40 is 1.0 % of the hit path's base; a percentage of the miss path's larger base would be a far looser limit). Branch and D1 misses are reported; a rise of more than 0.5 per query on either is treated as a failure unless it is shown to be noise across the 7 runs. The +0.9 % of T36.4 was accepted as a stated exception; this gate is the owner's decision on question 1.
 - **If it does not fit:** (a) record on misses only, and let the aggregator fill hit events from a bounded table of the last address per view, name and type (4,096 rows, about 200 KiB, on the aggregator thread; keyed by view because the cache key includes it, so a hit is never filled with another view's address; a group with its own upstreams counts as part of the view key where the cache key holds it). The hit path then costs nothing. The cost is coverage: with 4,096 rows against a cache of tens of thousands of entries, most long-tail hits get no address, so the world view leans toward names that were missed recently and toward popular names. T26.7 measures the fill rate on the bench corpus and the world view shows it ("addresses on N % of answers"); (b) if the miss path alone is over the gate too, the feature stays off and `/map/world` keeps `address_not_recorded`, recorded as Open with the counts.
 
 ## 6. What the product shows
@@ -265,7 +267,7 @@ The rule, in one place before the event is sent: the address is kept only when t
 
 | Field | Type | When absent |
 |---|---|---|
-| `answer` | string, an IPv4 or IPv6 address | no address in the answer; privacy; `record_answers` off; a row older than the feature |
+| `answer` | string, one plain textual address for both families: no zone, no brackets, an IPv4-mapped IPv6 address shown as IPv4; the same form as `client` (`wrendns_telemetry::agg::client_text`, `crates/wrendns-telemetry/src/agg.rs:1366`, used for `client` in `crates/wrendns/src/api_backend.rs:692`) | no address in the answer; privacy; `record_answers` off; a row older than the feature |
 | `location` | object, only with `?locate=true` | no `answer`; no database on the node that serves the request; the address has no entry; the request's lookup budget ran out |
 | `location.country` | string, ISO 3166-1 alpha-2 | the database has no country for it |
 | `location.region` | string | country-only database, or none in the file |
@@ -291,6 +293,8 @@ T26.12 measures DNS p99 latency on a Pi 4 with a located stream open under load,
 
 **GeoIP status** (`GET /api/v1/map/geoip`): one entry per database (`edition`: `country`, `city`, `network_owner`) with today's fields plus `format` (`csv`, `mmdb`), `databaseType`, `buildDate`, `sizeBytes`, `freeBytes`, `downloadedBytes` (while running), `attribution`.
 
+**A filter by answer address** (`GET /api/v1/queries?answer=<address>`, beside `client` and `name`; the MCP query-log tool gains it too) answers "which rows pointed at this address in this window", so a tool can ask "who looked up something that pointed at this address" without keeping its own copy of the log. Cost with today's format, checked in `crates/wrendns-store/src/qlog/search.rs`: the client filter is resolved against the segment's dictionary and then against each block's bloom filter of content hashes, so only blocks that may hold the client are read, and then one column is filtered. The answer filter can use the same path, because the answer dictionary and the `AnswerId` column above have the same shape as the client's. That needs the writer to add each row's answer address to the block bloom, the way it adds clients; it is a small change inside the version 2 format (a few more bloom bits per distinct address in a block). So it is an indexed lookup, not a scan of the window, at the cost the client filter has. Without the bloom key it would scan the `AnswerId` column of every block in the window. A bloom can say "maybe" for a block that does not hold the address, so a block is read and filtered exactly; the result is exact. The filter takes the address in the form of the `answer` field and matches that form. It is the same task as the field (T26.7), because the bloom key is written with the column and cannot be added to written segments afterwards. Its acceptance test measures blocks read for a rare address against a full scan.
+
 **Issue 202's forward cursor** is not designed here. Its only contact with these fields: `answer` is stored, so it is stable under any cursor; `location` is computed at read time, so the same row read twice can differ after a database update, and `location.db` says why.
 
 ### New settings and their UI controls
@@ -304,7 +308,7 @@ T26.12 measures DNS p99 latency on a Pi 4 with a located stream open under load,
 | `[map.geoip] path` (per edition, for `file`) and `PUT /api/v1/map/geoip/file?edition=` (upload, streamed to disk, `max_size`) | GeoIP card: a path field and an Upload button with progress | admin |
 | `[map.geoip] attribution` (for `url` and `file`) | GeoIP card: a text field, shown in the world view's footer | admin |
 | `[map.geoip] max_size`, `min_free`, `keep_previous`, `dir`, `write_rate` | GeoIP card: Limits (section 3) | admin |
-| `[upstream] own_fetches_bypass_lists` (only if the owner picks question 3's option (b)) | Settings → Upstreams: a switch | admin |
+| `[upstream] own_fetches_bypass_lists` (owner decision, question 3: default on) | Settings → Upstreams: a switch | admin |
 | "Check" (`POST /api/v1/map/geoip/check`) and "Download" | GeoIP card: buttons; the size and the space are shown before Download | admin |
 | `[qlog] record_answers` | Query log settings: a switch | admin (privacy setting, as `privacy_level`) |
 | `?locate=true` | Query log page: a "Where answers point" toggle, and a Destination column (address, country code, city and owner on hover) | viewer reads |
@@ -323,7 +327,7 @@ The MCP query-log tool gains `locate`; the GeoIP status read tool shows the edit
 
 Step 2 is the change, and it comes before the system's servers on purpose. On the deployments issue 207 is about, `/etc/resolv.conf` often points at a peer node, the cluster's address, a local stub (`127.0.0.53`) that forwards to the node, or CoreDNS that forwards to WrenDNS. None of these is one of our own listen addresses, so "the system's servers minus our listeners" would still reach a WrenDNS with the same block lists, and a later step would never run. Asking the upstreams first avoids that without having to recognise each case. It cannot loop: the fetch is an HTTP client, not a forwarder, as `lists.rs:31-34` already argues. A node whose upstreams are unreachable but whose system resolver works still resolves, through step 3.
 
-**This is a policy change.** Some admins block on purpose hosts the node itself contacts: update checks (`updates.rs`, `selfupdate.rs`), OTLP or sink endpoints, provider APIs. Issue 207 offers "one or both" remedies (the bypass, and an error that names the block). Whether the bypass applies to every own fetch, follows a setting, or is left out in favour of the named error alone is question 3. If a setting is chosen, it covers every caller listed in section 1 and `rfc2136.rs` alike, so an admin who blocks a host on purpose turns the bypass off and gets `blocked_by_own_list` instead.
+**This is a policy change.** Some admins block on purpose hosts the node itself contacts: update checks (`updates.rs`, `selfupdate.rs`), OTLP or sink endpoints, provider APIs. Issue 207 offers "one or both" remedies (the bypass, and an error that names the block). The owner decided (question 3) that the bypass is on by default and follows a setting, `[upstream] own_fetches_bypass_lists`, with a UI control; the named error is built either way. If a setting is chosen, it covers every caller listed in section 1 and `rfc2136.rs` alike, so an admin who blocks a host on purpose turns the bypass off and gets `blocked_by_own_list` instead.
 
 **The error that names the cause**, for the cases that still reach our own listener (step 4) or an upstream that blocks: after a failed fetch, the node asks its filter snapshot about the host (the `explain` match, off the DNS path). When it is blocked by our own lists, or the name resolved to one of the node's own addresses or the block answer, the status code is `blocked_by_own_list` and the message names the list. `error_code` (`mod.rs:660`) and the list downloader's status gain the code; the GeoIP card, the Lists page and the log show it with an "Allow this name" action (an allow rule through the existing path; operator role, audited). A test blocks the fake source's name with a list and checks both the fix (the fetch succeeds through step 2) and the code (with the bypass off). A second test points the resolver configuration at a peer node with the same lists, and a third at a forwarding stub on loopback; both fetches must succeed through step 2.
 
@@ -353,38 +357,49 @@ Step 2 is the change, and it comes before the system's servers on purpose. On th
 6. **T26.12** the located fields in the query log, the world view's cities and owners, the API, the MCP tools and the UI.
 7. **T26.13** (after version 1) taking the database from a peer.
 
-## 9. Decisions for the owner
+## 9. Decisions taken by the owner (2026-11-29)
+
+The owner decided all eight questions on 2026-11-29. Seven follow the recommendation. Question 2 does not: the owner chose option (a), so an upgraded node stores answer addresses in the query log like a new install, and the body, ADR-1122 and the tasks follow that choice. Each question keeps its text and options below; the chosen option is marked and the others say "not chosen".
 
 1. **Record the lookup's answer address, and under what limit on the work per query?**
-   Options: (a) on every answered query, at most +40 instructions per query on the hit and miss paths each; (b) the same limit, but only while the map or the query log's answer column is on (one more flag test on a value already in the state snapshot; since the map is on by default, a default install behaves as (a)); (c) on misses only, with the per-view table filling hits (the hit path pays nothing, most long-tail hits get no address); (d) no.
-   **Recommendation: (a).** Without it the world view never works and the XDR cannot ask where a device's lookups pointed; it is measured before it is accepted, and (c) is the fallback if it does not fit. (b) saves only nodes that turn both off, at the price of one more test and one more case to keep right.
+   - (a) on every answered query, at most +40 instructions per query on the hit and miss paths each. **Chosen.** The fallback stays as designed: if it does not fit, record on misses only (section 5).
+   - (b) the same limit, but only while the map or the query log's answer column is on. Not chosen.
+   - (c) on misses only, with the per-view table filling hits. Not chosen, except as the fallback above.
+   - (d) no. Not chosen.
 
 2. **What should an upgraded node do about storing answer addresses in the query log?**
-   Options: (a) store them, like a new install; (b) new installs store them, upgraded nodes do not until an admin turns `record_answers` on, with a notice on the Query log page; (c) off everywhere until an admin turns it on.
-   **Recommendation: (b).** Today no node stores where devices' lookups point, so an upgrade should not change that without the admin; new installs get the feature. The world view's in-memory prefixes are not affected by this choice.
+   - (a) store them, like a new install. **Chosen (owner decision, 2026-11-29). This differs from the recommendation**, which was (b).
+   - (b) new installs store them, upgraded nodes do not until an admin turns `record_answers` on, with a notice on the Query log page. Not chosen. This was the recommendation: today no node stores where devices' lookups point, so an upgrade should not change that without the admin.
+   - (c) off everywhere until an admin turns it on. Not chosen.
+
+   What follows from the choice: after an upgrade a node stores answer addresses as a new install does. `[qlog] record_answers` defaults to `true` on new installs and after an upgrade. The privacy rules in section 5 still suppress it (privacy level 1 or above, and `record_answers = false`). The release notes name the change. The Query log page shows a notice once, to admins, saying that answer addresses are now stored and where to turn them off. The world view's in-memory prefixes are not affected by this choice.
 
 3. **Should the node's own fetches skip its own block lists?**
-   Options: (a) always, for every own fetch; (b) yes by default, with a switch (`[upstream] own_fetches_bypass_lists`) for admins who block a host the node contacts on purpose; (c) no, only name the block (`blocked_by_own_list`) with an "Allow this name" action.
-   **Recommendation: (b).** It fixes issue 207 for everyone by default and leaves admins a way to keep an intended block. Either way the named error is built.
+   - (a) always, for every own fetch. Not chosen.
+   - (b) yes by default, with a switch (`[upstream] own_fetches_bypass_lists`) for admins who block a host the node contacts on purpose. **Chosen.** The switch has a UI control. The named error `blocked_by_own_list` is built either way.
+   - (c) no, only name the block with an "Allow this name" action. Not chosen.
 
 4. **How many answer addresses per query-log row?**
-   Options: (a) the first address only, about 5 bytes per event; (b) up to 4, a count byte plus up to 64 bytes per event, about 17 more on a typical 4-address answer; (c) all of them.
-   **Recommendation: (a) in version 1.** It keeps the hit path to one offset and one copy inside the gate, but the XDR's connection matching misses whenever the client used another of a CDN's or round-robin's addresses. (b) can follow once (a)'s counts are known; it needs up to 4 offsets noted at insert and copied on each hit.
+   - (a) the first address only, about 5 bytes per event. **Chosen** for version 1. Up to four may follow later.
+   - (b) up to 4, a count byte plus up to 64 bytes per event. Not chosen (later).
+   - (c) all of them. Not chosen.
 
 5. **Which fuller databases does version 1 support?**
-   Options: (a) DB-IP's free City and ASN files plus any MMDB file by URL or upload; (b) as (a) plus MaxMind with your account key; (c) only DB-IP's free files.
-   **Recommendation: (b).** MaxMind is the most common source of full commercial databases, and the key is kept in the encrypted secret store. Its licence terms are shown, re-checked at each release, and its old copies are deleted on its schedule.
+   - (a) DB-IP's free City and ASN files plus any MMDB file by URL or upload. Not chosen on its own.
+   - (b) as (a) plus MaxMind with your account key. **Chosen.** The provider's free City and network-owner files, any MMDB file by URL or upload, and MaxMind with the account key in the encrypted secret store.
+   - (c) only DB-IP's free files. Not chosen.
 
 6. **What is the largest database the product supports?**
-   Options: (a) 4 GB per file, the format's practical limit, tested nightly; (b) 1 GB; (c) no limit.
-   **Recommendation: (a), with a default limit of 2 GB that you can raise.** It covers full commercial databases and is tested; the size and free space are shown before any download. The chart's default 2Gi volume holds the country and city files, not a 2 GB one, and the card says so.
+   - (a) 4 GB per file, the format's practical limit, tested nightly. **Chosen**, with a default limit of 2 GB that an admin can raise.
+   - (b) 1 GB. Not chosen.
+   - (c) no limit. Not chosen.
 
 7. **Read the MMDB format with our own reader, or add a library?**
-   Options: (a) our own reader, reading the file from disk as needed: about 800 lines of parser for untrusted input, a fuzz target in CI and its upkeep; (b) the `maxminddb` library: widely used, but it needs the whole file on the heap or a memory map whose pages count in VmRSS and fail the memory gate as measured, and the map needs `unsafe`.
-   **Recommendation: (a).** It keeps the gates and the `unsafe` rule without exceptions. The checks in section 2 limit a parser bug to a wrong location, not a crash.
+   - (a) our own reader, reading the file from disk as needed, fuzz-tested. **Chosen.** No library and no memory map.
+   - (b) the `maxminddb` library. Not chosen.
 
 8. **Where do cluster nodes get the database?**
-   Options: (a) each node that serves the UI downloads its own copy; (b) one node downloads and the others copy it from that node.
-   **Recommendation: (a) now, (b) later.** It needs no new cluster code and each node stays independent. Copying from a peer comes after version 1 and starts from ship mode's chunked transfer.
+   - (a) each node that serves the UI downloads its own copy. **Chosen** for version 1.
+   - (b) one node downloads and the others copy it from that node. **Chosen for later** (T26.13, after version 1).
 
 **Not asked now:** keeping today's country CSV as the default beside the MMDB files. The design keeps it in version 1; switching the default to DB-IP's country MMDB is a later choice, once the MMDB path has run for a release.
