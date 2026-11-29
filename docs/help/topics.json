@@ -24,6 +24,16 @@
       "docs": "query-log"
     },
     {
+      "id": "query-log-answer",
+      "title": "See where a lookup led",
+      "term": "Destination (answer address)",
+      "summary": "For an A or AAAA lookup the log keeps the first address the answer carried, shown in the Destination column; type an address (or several, comma-separated) in the Destination filter to find every lookup that pointed there.",
+      "when": "You want to know who looked up something that led to an address, such as a server you have come to distrust.",
+      "example": "Filter Destination for 93.184.216.34 to list every device that was sent there, whatever name it asked for.",
+      "caution": "Only A and AAAA lookups that were answered with an address have one (HTTPS and other types show a dash, so do blocked and empty answers). It is empty when the query log's privacy level is above 0 or the switch in the Query log settings is off, and for rows written before it was kept. The live view does not show it.",
+      "docs": "query-log"
+    },
+    {
       "id": "traffic-map",
       "title": "See what your network is reaching",
       "term": "Traffic map",
