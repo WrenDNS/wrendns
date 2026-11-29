@@ -4136,8 +4136,8 @@ export interface paths {
         /**
          * Search the query log.
          * @description Newest first. Filters combine with AND: name (substring by default; `match=exact|suffix|
-         *     glob|regex`), client, status, query type, response code, upstream, minimum latency, and
-         *     time range. Pass `nextCursor` back as `cursor` for older rows. Example:
+         *     glob|regex`), client, the address an answer pointed at (`answer`), status, query type,
+         *     response code, upstream, minimum latency, and time range. Pass `nextCursor` back as `cursor` for older rows. Example:
          *     `GET /api/v1/queries?name=doubleclick&status=blocked&from=-1h&limit=50`. To keep what a
          *     filter does NOT match, add `nameNot`, `clientNot`, `statusNot`, `qtypeNot`, or `rcodeNot`
          *     (`=true`): `?name=doubleclick&nameNot=true&from=-1h` is every query in the last hour whose
@@ -23425,7 +23425,7 @@ export interface operations {
                 clientNot?: boolean;
                 /**
                  * @description REQ: OBS-003, OBS-902 (T26.7, ADR-1122) — the address an answer pointed at: one address, or
-                 *     several, comma-separated (at most 100 values and 256 addresses; a value that is not an address
+                 *     several, comma-separated (at most 100 values; a value that is not an address
                  *     is a 400 naming `answer`, as for `client`). A row matches when its `answer` is any of them, in the form the
                  *     field has (`192.0.2.7`, `2001:db8::1`; no zone, no brackets). Answers it can match are
                  *     those the node recorded (`recordAnswers` in `/system/info`): rows written before the

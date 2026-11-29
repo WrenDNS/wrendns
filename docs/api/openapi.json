@@ -12067,7 +12067,7 @@
           "queries"
         ],
         "summary": "Search the query log.",
-        "description": "Newest first. Filters combine with AND: name (substring by default; `match=exact|suffix|\nglob|regex`), client, status, query type, response code, upstream, minimum latency, and\ntime range. Pass `nextCursor` back as `cursor` for older rows. Example:\n`GET /api/v1/queries?name=doubleclick&status=blocked&from=-1h&limit=50`. To keep what a\nfilter does NOT match, add `nameNot`, `clientNot`, `statusNot`, `qtypeNot`, or `rcodeNot`\n(`=true`): `?name=doubleclick&nameNot=true&from=-1h` is every query in the last hour whose\nname does not contain `doubleclick`. A negated search reads every block the time range and\nthe other filters leave, so give a time range or another filter on a long log.",
+        "description": "Newest first. Filters combine with AND: name (substring by default; `match=exact|suffix|\nglob|regex`), client, the address an answer pointed at (`answer`), status, query type,\nresponse code, upstream, minimum latency, and time range. Pass `nextCursor` back as `cursor` for older rows. Example:\n`GET /api/v1/queries?name=doubleclick&status=blocked&from=-1h&limit=50`. To keep what a\nfilter does NOT match, add `nameNot`, `clientNot`, `statusNot`, `qtypeNot`, or `rcodeNot`\n(`=true`): `?name=doubleclick&nameNot=true&from=-1h` is every query in the last hour whose\nname does not contain `doubleclick`. A negated search reads every block the time range and\nthe other filters leave, so give a time range or another filter on a long log.",
         "operationId": "queries",
         "parameters": [
           {
@@ -12118,7 +12118,7 @@
           {
             "name": "answer",
             "in": "query",
-            "description": "REQ: OBS-003, OBS-902 (T26.7, ADR-1122) — the address an answer pointed at: one address, or\nseveral, comma-separated (at most 100 values and 256 addresses; a value that is not an address\nis a 400 naming `answer`, as for `client`). A row matches when its `answer` is any of them, in the form the\nfield has (`192.0.2.7`, `2001:db8::1`; no zone, no brackets). Answers it can match are\nthose the node recorded (`recordAnswers` in `/system/info`): rows written before the\nfeature, at a privacy level above 0 or with `[telemetry.qlog] record_answers` off hold none.\nThrough an index, as `client` is: a rare address reads few blocks of the window.",
+            "description": "REQ: OBS-003, OBS-902 (T26.7, ADR-1122) — the address an answer pointed at: one address, or\nseveral, comma-separated (at most 100 values; a value that is not an address\nis a 400 naming `answer`, as for `client`). A row matches when its `answer` is any of them, in the form the\nfield has (`192.0.2.7`, `2001:db8::1`; no zone, no brackets). Answers it can match are\nthose the node recorded (`recordAnswers` in `/system/info`): rows written before the\nfeature, at a privacy level above 0 or with `[telemetry.qlog] record_answers` off hold none.\nThrough an index, as `client` is: a rare address reads few blocks of the window.",
             "required": false,
             "schema": {
               "type": "string"

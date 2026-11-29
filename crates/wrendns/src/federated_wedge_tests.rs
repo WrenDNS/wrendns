@@ -1241,3 +1241,64 @@ fn cld_919_a_replica_without_its_primary_refuses_an_adopt() {
     assert_eq!(status, 503);
     assert_eq!(rows, 0, "no ledger row on the replica");
 }
+
+/// REQ: OBS-003, OBS-902, CLU-002 (T26.7, ADR-1122 section 6) - a cluster-wide search with `answer`
+/// goes only to the peers that announce the query-log answers feature: an older peer drops the
+/// unknown key and would answer its newest rows unfiltered, which would show as matches. Such a peer
+/// is asked nothing, is named in `missingNodes` and gives no rows; a peer that announces the feature
+/// is asked, and a search without `answer` asks every peer as before.
+#[test]
+fn obs_003_answer_search_skips_peers_that_do_not_announce_the_feature() {
+    let asked_by = |features: Option<Vec<String>>, answer: Option<&str>| {
+        let answer = answer.map(str::to_owned);
+        finish_within(move || {
+            let rt = multi_thread_runtime(2);
+            let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (replica, primary, stop, dirs) = rt.block_on(replica_of_announcing(
+                counting_handler("queries", Arc::clone(&count), true),
+                features,
+            ));
+            let h = rt.block_on(async { harness_in("", Some(Arc::clone(&replica))) });
+            let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+                src: Arc::clone(&h.src),
+            });
+            let shared: Shared = Arc::new(crate::federated::Federated::new(
+                local,
+                Arc::clone(&replica),
+            ));
+            let (rows, missing) = rt.block_on(async {
+                let b = wrendns_api::request_backend(&shared);
+                tokio::spawn(async move {
+                    let p = wrendns_api::model::QueryParams {
+                        answer,
+                        ..Default::default()
+                    };
+                    let page = b.queries(&p, 0, 0, 100);
+                    let rows = page.map_or(0, |p| p.items.len());
+                    (rows, b.missing_nodes())
+                })
+                .await
+                .unwrap()
+            });
+            let _ = stop.send(true);
+            rt.shutdown_background();
+            drop((h, replica, primary, dirs));
+            (
+                count.load(std::sync::atomic::Ordering::SeqCst),
+                rows,
+                missing,
+            )
+        })
+    };
+    // An older peer (no features announced): not asked, named, no rows.
+    let (asked, rows, missing) = asked_by(Some(Vec::new()), Some("192.0.2.7"));
+    assert_eq!(asked, 0, "an older peer is not sent the answer filter");
+    assert_eq!(rows, 0);
+    assert_eq!(missing.len(), 1, "the older peer is named: {missing:?}");
+    // The same peer, asked with no answer filter: asked as before.
+    let (asked, _, _) = asked_by(Some(Vec::new()), None);
+    assert_eq!(asked, 1);
+    // A peer of this build announces the feature: asked.
+    let (asked, _, _) = asked_by(None, Some("192.0.2.7"));
+    assert_eq!(asked, 1);
+}

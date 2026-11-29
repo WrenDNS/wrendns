@@ -683,7 +683,7 @@ pub struct QueryParams {
     /// Keep the rows from every client except `client` (all of them, when several). Needs `client`. Default: false.
     pub client_not: Option<bool>,
     /// REQ: OBS-003, OBS-902 (T26.7, ADR-1122) — the address an answer pointed at: one address, or
-    /// several, comma-separated (at most 100 values and 256 addresses; a value that is not an address
+    /// several, comma-separated (at most 100 values; a value that is not an address
     /// is a 400 naming `answer`, as for `client`). A row matches when its `answer` is any of them, in the form the
     /// field has (`192.0.2.7`, `2001:db8::1`; no zone, no brackets). Answers it can match are
     /// those the node recorded (`recordAnswers` in `/system/info`): rows written before the
@@ -732,17 +732,14 @@ impl QueryParams {
     /// as a read that an older node doesn't know (it would ignore the flags and answer rows
     /// that were not negated).
     pub fn negates(&self) -> bool {
-        // REQ: OBS-003 (T26.7) — `answer` is a filter an older node ignores (it would answer every
-        // row), so it goes the same way: as a read the older node reports as unsupported.
-        self.answer.is_some()
-            || [
-                self.name_not,
-                self.client_not,
-                self.status_not,
-                self.qtype_not,
-                self.rcode_not,
-            ]
-            .contains(&Some(true))
+        [
+            self.name_not,
+            self.client_not,
+            self.status_not,
+            self.qtype_not,
+            self.rcode_not,
+        ]
+        .contains(&Some(true))
     }
 }
 

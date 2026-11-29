@@ -1539,6 +1539,9 @@ impl Pipeline {
                 oc.synth = v4;
                 return Response::Ready(self.finish(q, out, n, meta.transport));
             }
+            // Synthesis failed: the cached message goes out unchanged, and the offset of its first
+            // address may point at an AAAA the exclusions took out, so none is recorded.
+            oc.answer_at = 0;
             return Response::Ready(self.finish(q, out, len, meta.transport));
         }
         let this = Arc::clone(self);
@@ -1550,11 +1553,15 @@ impl Pipeline {
             let waited = Instant::now();
             let q = parse_query(&req).ok()?;
             let bytes = if let Some((b, v4)) = this.dns64_synthesize(&req, &d, transport).await {
-                oc.answer_at = SYNTH_ANSWER;
-                oc.synth = v4;
+                // A rewritten answer (safe search, a name rewrite) records no address.
+                if !oc.no_answer {
+                    oc.answer_at = SYNTH_ANSWER;
+                    oc.synth = v4;
+                }
                 b
             } else {
-                // The cached answer as it was, with no address in it (a CNAME chain at most).
+                // The cached message as it was; its first address may be one the exclusions
+                // took out, so none is recorded.
                 oc.answer_at = 0;
                 let n = original.len();
                 original.resize(MAX_RESPONSE.max(n), 0);
@@ -1778,6 +1785,10 @@ impl Pipeline {
         let Ok(tq) = parse_query(&treq) else {
             return self.simple(q, out, rcode::SERVFAIL, None, meta);
         };
+        // REQ: OBS-902 (ADR-1122 section 1) — the answer is rebuilt for the original name, so it
+        // records no address: not the target's cached offset (the Ready arm clears it) and not
+        // what the deferred target query would record in its own event (the flag).
+        oc.no_answer = true;
         let orig = req.to_vec();
         let target = *target;
         let transport = meta.transport;
@@ -1786,6 +1797,7 @@ impl Pipeline {
             .filter(|s| *s == Special::PrivatePtr);
         match self.resolve_or_defer(&treq, &tq, special, groups, who, meta, out, start, oc) {
             Response::Ready(n) => {
+                oc.answer_at = 0;
                 let resp = out[..n].to_vec();
                 match self.safe_search_answer(&orig, &target, &resp, out) {
                     Some(len) => Response::Ready(self.finish(q, out, len, transport)),
@@ -2533,7 +2545,8 @@ impl Pipeline {
             if !matches!(
                 status,
                 Status::Forwarded | Status::Stale | Status::Refreshed
-            ) {
+            ) || oc.no_answer
+            {
                 oc.answer_at = 0;
             }
             this.metrics
@@ -2920,6 +2933,9 @@ pub(crate) struct Outcome {
     pub(crate) answer_at: u16,
     /// The IPv4 address a DNS64 synthesis used (read when `answer_at` is [`SYNTH_ANSWER`]).
     pub(crate) synth: [u8; 4],
+    /// REQ: OBS-902 (ADR-1122 section 1) — the answer is rebuilt for another name (safe search, a
+    /// name rewrite): the query that resolves the target records no address.
+    pub(crate) no_answer: bool,
 }
 
 /// REQ: OBS-902 — `Outcome::answer_at` for a DNS64-synthesized answer, whose recorded address is
@@ -3218,6 +3234,7 @@ impl Handler {
             upstream: 0,
             answer_at: 0,
             synth: [0; 4],
+            no_answer: false,
         };
         let resp = self
             .0
@@ -5645,6 +5662,146 @@ groups = ["kids"]
         );
     }
 
+    /// REQ: OBS-902 (ADR-1122 section 1) — an answer rebuilt for the asked name (a group's name
+    /// rewrite, a list's `$dnsrewrite` CNAME, a safe-search name) records no address, whether the
+    /// target's answer came from the cache (the offset is the target's message's, not the sent
+    /// one's), or, for a DNS64 client, was synthesized.
+    #[test]
+    fn obs_902_rewritten_answer_on_a_hit_records_no_address() {
+        let ip = |s: &str| Some(s.parse::<std::net::IpAddr>().unwrap());
+        let cfg = format!(
+            "{UPSTREAM}[[group]]\nname = \"default\"\nsafe_search = true\n\
+             [[group.rewrite]]\ndomain = \"tv.example\"\nanswer = \"cdn.example\"\n\
+             [[group]]\nname = \"v6\"\nnetworks = [\"192.168.20.0/24\"]\ndns64 = true\n\
+             [[group.rewrite]]\ndomain = \"tv.example\"\nanswer = \"cdn.example\"\n"
+        );
+        let p = pipeline_with(&cfg, "||cn.example^$dnsrewrite=target.example\n");
+        let mut d = p.telemetry.drainer();
+        for (name, ipv4) in [
+            ("cdn.example", Ipv4Addr::new(198, 51, 100, 1)),
+            ("target.example", Ipv4Addr::new(198, 51, 100, 2)),
+            ("forcesafesearch.google.com", Ipv4Addr::new(198, 51, 100, 3)),
+        ] {
+            cache_a(&p, name, ipv4);
+        }
+        // The target itself, asked directly, is recorded (the cache's offset is right).
+        assert_eq!(
+            recorded(&p, &mut d, "10.0.0.5", "cdn.example", rtype::A, true, 4096),
+            ip("198.51.100.1")
+        );
+        for name in ["tv.example", "cn.example", "www.google.com"] {
+            assert_eq!(
+                recorded(&p, &mut d, "10.0.0.5", name, rtype::A, true, 4096),
+                None,
+                "{name}: a rewritten answer"
+            );
+        }
+        // A DNS64 client: the target's synthesized answer is the target's too.
+        cache_answer(&p, "cdn.example", rtype::AAAA, None);
+        assert_eq!(
+            recorded(
+                &p,
+                &mut d,
+                "192.168.20.5",
+                "tv.example",
+                rtype::AAAA,
+                true,
+                4096
+            ),
+            None,
+            "a rewritten DNS64 answer"
+        );
+    }
+
+    /// REQ: OBS-902 (ADR-1122 section 1) — the same on a miss: the query that resolves the
+    /// target records no address when the answer sent is for another name.
+    #[tokio::test]
+    async fn obs_902_rewritten_answer_on_a_miss_records_no_address() {
+        let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = s.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut b = [0u8; 512];
+            while let Ok((n, from)) = s.recv_from(&mut b).await {
+                let q = parse_query(&b[..n]).unwrap();
+                let mut out = [0u8; 512];
+                let mut r = ResponseBuilder::new(&q, &mut out, rcode::NOERROR).unwrap();
+                r.answer_a(60, Ipv4Addr::new(198, 51, 100, 8)).unwrap();
+                let len = r.finish(None).unwrap();
+                let _ = s.send_to(&out[..len], from).await;
+            }
+        });
+        let cfg = format!(
+            "[[upstream]]\nname = \"u\"\nurl = \"udp://{addr}\"\n\
+             [[upstream_group]]\nname = \"default\"\nmembers = [\"u\"]\n\
+             [[group]]\nname = \"default\"\nsafe_search = true\n\
+             [[group.rewrite]]\ndomain = \"tv.example\"\nanswer = \"cdn.example\"\n\
+             [[group]]\nname = \"v6\"\nnetworks = [\"192.168.20.0/24\"]\ndns64 = true\n\
+             [[group.rewrite]]\ndomain = \"tv.example\"\nanswer = \"cdn.example\"\n"
+        );
+        let p = pipeline_with(&cfg, "||cn.example^$dnsrewrite=target.example\n");
+        let mut d = p.telemetry.drainer();
+        let mut out = [0u8; 4096];
+        for (peer, name, qtype) in [
+            ("10.0.0.9", "tv.example", rtype::A),
+            ("10.0.0.9", "cn.example", rtype::A),
+            ("10.0.0.9", "www.google.com", rtype::A),
+            ("192.168.20.9", "tv.example", rtype::AAAA),
+        ] {
+            let meta = RequestMeta {
+                peer: format!("{peer}:1000").parse().unwrap(),
+                local: None,
+                transport: Transport::Udp,
+                client_id: None,
+                gated: false,
+            };
+            let Response::Deferred(f) =
+                Handler(Arc::clone(&p)).handle(&query(name, qtype, true), &meta, &mut out)
+            else {
+                panic!("{name}: a miss goes upstream");
+            };
+            assert!(f.await.is_some(), "{name}");
+            let got = answers_logged(&mut d);
+            assert!(
+                !got.is_empty() && got.iter().all(Option::is_none),
+                "{name}: a rewritten answer records no address: {got:?}"
+            );
+        }
+    }
+
+    /// REQ: OBS-902 (ADR-1122 section 1) — DNS64 is needed but the synthesis fails (no A record
+    /// to make it from): the cached message goes out as it is, with no address recorded, as the
+    /// deferred branch does (the AAAA it holds may be one the exclusions took out).
+    #[test]
+    fn obs_902_failed_dns64_synthesis_records_no_address() {
+        let cfg = format!(
+            "{UPSTREAM}[[group]]\nname = \"v6\"\nnetworks = [\"192.168.20.0/24\"]\n\
+             dns64 = true\ndns64_exclude = [\"2001:db8:bad::/48\"]\n"
+        );
+        let p = pipeline_with(&cfg, "||nothing.example^\n");
+        let mut d = p.telemetry.drainer();
+        // Only an excluded AAAA is cached, and the A is cached with no address: nothing to
+        // synthesize from, and the filter has no real record left to keep.
+        cache_records(
+            &p,
+            "only-bad.example",
+            rtype::AAAA,
+            &[(rtype::AAAA, v6("2001:db8:bad::1"))],
+        );
+        cache_answer(&p, "only-bad.example", rtype::A, None);
+        assert_eq!(
+            recorded(
+                &p,
+                &mut d,
+                "192.168.20.5",
+                "only-bad.example",
+                rtype::AAAA,
+                true,
+                4096
+            ),
+            None
+        );
+    }
+
     /// REQ: OBS-902 — on a miss the address is the first A of the answer the upstream gave, as
     /// sent: with a CNAME chain and several records, and none for a blocked answer.
     #[tokio::test]
@@ -7420,6 +7577,7 @@ value = "10.50.5.100"
                 upstream: 0,
                 answer_at: 0,
                 synth: [0; 4],
+                no_answer: false,
             };
             let req = raw.unwrap_or(&buf[..len]);
             let _ = p.handle_sync(req, &meta, false, &mut out, Instant::now(), &mut oc);
@@ -7963,6 +8121,7 @@ mod relayed_tests {
             upstream: 0,
             answer_at: 0,
             synth: [0; 4],
+            no_answer: false,
         };
         let _ = p.handle_sync(&query(), &m.m, m.relayed, &mut out, Instant::now(), &mut oc);
         (oc.status, oc.client_ref, oc.group)

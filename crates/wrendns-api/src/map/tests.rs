@@ -1199,8 +1199,9 @@ fn obs_902_world_excludes_private_levels() {
 }
 
 /// REQ: OBS-902 (T26.5) - without a database the view says why: off, or missing; and it asks the
-/// database nothing it cannot answer. While the answer address isn't recorded (ADR-970) it says
-/// `address_not_recorded` and still has the upstream markers.
+/// database nothing it cannot answer. For a node that does not record the answer address (since
+/// ADR-1122 only a node of an older version) it says `address_not_recorded` and still has the
+/// upstream markers.
 #[test]
 fn obs_902_world_states_and_markers() {
     let mut parts = world_parts(vec![vec![]]);

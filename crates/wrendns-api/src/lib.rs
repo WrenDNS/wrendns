@@ -2661,8 +2661,8 @@ fn listed(v: Option<&String>) -> bool {
 /// Search the query log.
 ///
 /// Newest first. Filters combine with AND: name (substring by default; `match=exact|suffix|
-/// glob|regex`), client, status, query type, response code, upstream, minimum latency, and
-/// time range. Pass `nextCursor` back as `cursor` for older rows. Example:
+/// glob|regex`), client, the address an answer pointed at (`answer`), status, query type,
+/// response code, upstream, minimum latency, and time range. Pass `nextCursor` back as `cursor` for older rows. Example:
 /// `GET /api/v1/queries?name=doubleclick&status=blocked&from=-1h&limit=50`. To keep what a
 /// filter does NOT match, add `nameNot`, `clientNot`, `statusNot`, `qtypeNot`, or `rcodeNot`
 /// (`=true`): `?name=doubleclick&nameNot=true&from=-1h` is every query in the last hour whose

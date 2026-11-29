@@ -402,9 +402,10 @@ fn obs_901_window_round_trips_as_json() {
 }
 
 /// REQ: OBS-901 (T26.2 step 1, ADR-958 section 3) — the ring record's sizes, pinned. The answer
-/// address (a 17-byte `Option<Addr>` in `QueryEvent`) was measured against them and not added
-/// (ADR-970): it would grow every query record on the workers' hot path by 17 bytes, and the
-/// ADR ships it only if the record does not grow.
+/// address is recorded since ADR-1122: it is not a field of `QueryEvent` (a 17-byte `Option<Addr>`
+/// there would grow every query record on the workers' hot path, ADR-970) but follows the name in
+/// the encoded record, so `MAX_RECORD` grew and `QueryEvent` did not. A node that does not record
+/// it is one of an older version.
 #[test]
 fn obs_901_record_sizes_are_pinned() {
     use std::mem::size_of;

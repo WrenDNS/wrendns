@@ -275,6 +275,8 @@
       .then((i) => {
         recordAnswers = i.recordAnswers ?? true;
         if (notice) answersNotice = i.answersNotice === true;
+        // The notice says rows now keep the address: not once the switch is off.
+        if (!recordAnswers) answersNotice = false;
       })
       .catch(() => {});
   }

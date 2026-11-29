@@ -309,7 +309,8 @@ test('obs_003 query log says why answers are missing', async () => {
   await page.route('**/api/v1/system/info', async (route) => {
     const r = await route.fetch();
     const body = await r.json();
-    await route.fulfill({ response: r, json: { ...body, recordAnswers: false } });
+    // The one-time notice is pending too: it must not show beside the note that answers are not kept.
+    await route.fulfill({ response: r, json: { ...body, recordAnswers: false, answersNotice: true } });
   });
   try {
     await page.reload();
@@ -317,6 +318,7 @@ test('obs_003 query log says why answers are missing', async () => {
     await expect(msg).toBeVisible({ timeout: 10_000 });
     await expect(msg).toContainText('not keeping answer addresses');
     await expect(msg).toContainText('privacy level');
+    await expect(page.getByTestId('answers-notice')).toHaveCount(0);
   } finally {
     await page.unroute('**/api/v1/system/info');
   }
