@@ -3441,6 +3441,7 @@ dependencies = [
  "wrendns-store",
  "wrendns-support",
  "wrendns-telemetry",
+ "wrendns-tunnel",
  "wrendns-upstream",
  "x509-parser",
  "zeroize",
@@ -3689,6 +3690,7 @@ dependencies = [
 name = "wrendns-tunnel"
 version = "1.1.0"
 dependencies = [
+ "base64",
  "bytes",
  "h2",
  "http",

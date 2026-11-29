@@ -869,6 +869,27 @@ impl ClientTable {
         }
     }
 
+    /// REQ: CLD-901 (T36.4, spec/14 §12.2) — identifies the sender of a query that came over a relayed
+    /// stream: by the client ID it carries and by nothing else. The address is the cloud's claim,
+    /// so no IP, CIDR, MAC, workload, router name or network group applies; a stream with no known
+    /// client ID is `default`. Allocation-free, like [`Self::identify`].
+    pub fn identify_relayed(&self, client_id: Option<&str>) -> Identity {
+        if let Some(id) = client_id
+            && let Some(&c) = self.by_id.get(id)
+        {
+            return Identity {
+                client: Some(c),
+                source: IdSource::ClientId,
+                net: None,
+            };
+        }
+        Identity {
+            client: None,
+            source: IdSource::Default,
+            net: None,
+        }
+    }
+
     /// REQ: FLT-006, API-010 (T24.30, ADR-996) — the key `ident` (from [`Self::identify`] with the
     /// same inputs) matched on, and where its group came from. Off the query path: it allocates.
     /// The inputs must be the ones given to `identify`, so the answer can't name another key.
@@ -1200,6 +1221,44 @@ trust_edns_mac_from = ["192.168.1.1/32"]
 
     // REQ: FLT-006 (T24.24, ADR-973) — a group's network takes a device before a router name
     // does; a device in no network is the name's.
+    // REQ: CLD-901 (T36.4, spec/14 §12.2) — a relayed stream is identified by its client ID and
+    // nothing else: the address it reports (an IP, a CIDR, a network, a MAC in the neighbor table)
+    // never matches, whatever the table holds for it.
+    #[test]
+    fn cld_901_relayed_identity_is_the_client_id_alone() {
+        let t = table();
+        let n = Neighbors::default();
+        let id = |i: Identity| {
+            (
+                t.client(i).map_or("-".into(), |c| c.name.to_string()),
+                i.source,
+            )
+        };
+        // The key still identifies, with no network group attached.
+        let by_id = t.identify_relayed(Some("kids-tablet"));
+        assert_eq!(id(by_id), ("tablet".into(), IdSource::ClientId));
+        assert_eq!(by_id.net, None);
+        // No key or an unknown key: the default identity, though the same address on a socket is
+        // the TV (an IP rule) or the printer.
+        assert_eq!(
+            id(t.identify_relayed(None)),
+            ("-".into(), IdSource::Default)
+        );
+        assert_eq!(
+            id(t.identify_relayed(Some("nobody"))),
+            ("-".into(), IdSource::Default)
+        );
+        assert_eq!(
+            who(&t, "192.168.1.30", None, None, &n),
+            ("tv".into(), IdSource::Ip),
+            "the same address, on a socket, is the TV"
+        );
+        assert_eq!(
+            who(&t, "10.5.5.5", None, None, &n),
+            ("printer".into(), IdSource::Ip)
+        );
+    }
+
     #[test]
     fn flt_006_group_network_beats_router_name() {
         let cfg: Config = wrendns_config::Loader::new()

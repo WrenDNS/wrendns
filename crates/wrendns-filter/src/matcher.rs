@@ -81,6 +81,10 @@ pub struct ClientCtx<'a> {
     pub name: Option<&'a str>,
     /// The DoH/DoT client ID, if the query carried one.
     pub client_id: Option<&'a str>,
+    /// REQ: CLD-901 (T36.4) — the query came over a relayed stream: `ip` is only what the relay
+    /// reported, so no `$client` rule naming an IP or a network matches it. Only a device name
+    /// or a client ID can.
+    pub relayed: bool,
 }
 
 /// Precedence tier (`spec/05` §1), best first.
@@ -311,8 +315,8 @@ impl ClientPred {
     }
     fn matches(&self, c: &ClientCtx<'_>) -> bool {
         match self {
-            Self::Ip(ip) => *ip == c.ip,
-            Self::Net(n) => n.contains(c.ip),
+            Self::Ip(ip) => !c.relayed && *ip == c.ip,
+            Self::Net(n) => !c.relayed && n.contains(c.ip),
             Self::Name(n) => [c.name, c.client_id]
                 .into_iter()
                 .flatten()

@@ -438,7 +438,7 @@ fn spans(t: &Traced, n: &Names<'_>) -> Vec<Value> {
             "endTimeUnixNano": end_ns.to_string(),
             "attributes": [
                 attr("wrendns.upstream", upstream),
-                attr_int("wrendns.attempts", u64::from(e.attempts)),
+                attr_int("wrendns.attempts", u64::from(e.attempts_made())),
             ],
         }));
     }

@@ -386,6 +386,8 @@ impl Sink for ShadowSink {
                         .and_then(|i| f.clients.clients().get(usize::try_from(i).ok()?))
                         .map(|c| &*c.name),
                     client_id: None,
+                    // REQ: CLD-901 — a relayed row's address is the cloud's claim.
+                    relayed: e.relayed(),
                 };
                 if let Decision::Block(a) =
                     f.matcher

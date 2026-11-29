@@ -268,9 +268,13 @@ async fn cld_901_a_removal_during_the_drain_still_removes() {
     assert_eq!(state(&f), State::Stopped);
 }
 
-// REQ: CLD-901 (§7.1) — the node's send buffer per stream is its class's figure, not more: a stream
-// whose reader (the broker) takes nothing holds at most the budget (DNS 16 KiB, UI 256 KiB) plus
-// the one chunk HTTP/2 itself holds, and the inbound pipe is 16 KiB for every class.
+// REQ: CLD-901 (§7.1) — the node's send buffer per stream is its class's figure, not more, and
+// the inbound pipe is 16 KiB for every class. What a writer can hand over before it blocks is
+// that figure (the pipe, the read chunk and the one-deep response channel) plus what HTTP/2 has
+// taken from the node: the chunk `hyper` holds while it waits for window, the chunk `h2` has
+// part-sent, and the stream window the broker granted. For DNS that is 16 KiB + 2 x 4 KiB +
+// 2 KiB; which of the last three are full when the writer blocks depends on scheduling, so the
+// test bounds the sum and does not expect a fixed figure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cld_901_bytes_held_per_stream_are_the_figure_of_its_class() {
     assert_eq!(crate::streams::INBOUND_CAP, 16 * 1024);
@@ -281,7 +285,11 @@ async fn cld_901_bytes_held_per_stream_are_the_figure_of_its_class() {
     .await;
     let (mut conn, _ctl, _) = up(&mut f).await;
     for (port, name, limit) in [
-        (853u16, "example-dns.wrendns.net", 16 * 1024 + 8 * 1024),
+        (
+            853u16,
+            "example-dns.wrendns.net",
+            16 * 1024 + 2 * 4096 + 2048,
+        ),
         (443u16, "example.wrendns.net", 256 * 1024),
     ] {
         let r = conn.relay(hdr(port, name), &[]).await;

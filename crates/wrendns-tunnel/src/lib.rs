@@ -59,6 +59,7 @@ pub mod backoff;
 pub mod client;
 pub mod conn;
 pub mod frame;
+mod pipe_body;
 pub mod proto;
 pub mod relay;
 mod special;
@@ -81,6 +82,8 @@ mod tests_fix;
 mod tests_inbound;
 #[cfg(test)]
 mod tests_relay;
+#[cfg(test)]
+mod tests_reset;
 #[cfg(test)]
 mod tests_session;
 #[cfg(test)]

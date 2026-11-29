@@ -1032,13 +1032,17 @@ impl Aggregates {
         match r {
             Record::Query(e, name) => {
                 self.exported.add_query(e);
-                self.recent.add(e.client_ip, ts_s);
-                self.last_hour.add(e.client_ip, ts_s);
-                self.count_workload(e, ts_s);
-                // REQ: CLU-014 — one hash update; the window only while a drill runs.
-                self.seen.add(e.client_ip, ts_s);
-                if let Some(w) = &mut self.window {
-                    w.add(e);
+                // REQ: CLD-901 — a relayed query's address is the cloud's claim: the tables of
+                // devices on this network (identification, the drill's targets) leave it out.
+                if !e.relayed() {
+                    self.recent.add(e.client_ip, ts_s);
+                    self.last_hour.add(e.client_ip, ts_s);
+                    self.count_workload(e, ts_s);
+                    // REQ: CLU-014 — one hash update; the window only while a drill runs.
+                    self.seen.add(e.client_ip, ts_s);
+                    if let Some(w) = &mut self.window {
+                        w.add(e);
+                    }
                 }
                 let slow_us = self.slo_latency_us;
                 if let Some(c) = self.seconds.at(ts_s) {
