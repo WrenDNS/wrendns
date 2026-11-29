@@ -403,3 +403,45 @@ async fn obs_902_geoip_delete_bumps_generation() {
     let _ = g.delete();
     assert_ne!(g.inner().generation, before);
 }
+
+/// REQ: OBS-902 - a body of another format is reported as `unsupported_format`, not as
+/// `malformed_row` or `corrupt_download`, and the hint names the supported source. The bodies are
+/// under every size cap: a raw `MaxMind` database, a gzipped one, and a zip. The old database is kept.
+#[tokio::test]
+async fn obs_902_geoip_other_formats_report_unsupported_format() {
+    // A MaxMind-format file: binary data with NUL bytes (the tree), then the metadata marker.
+    let mut mmdb: Vec<u8> = (0..4096u32).flat_map(u32::to_le_bytes).collect();
+    mmdb.extend_from_slice(b"\xab\xcd\xefMaxMind.com");
+    let s = source().await;
+    s.set("/raw.mmdb", Reply::Body(mmdb.clone()));
+    s.set("/gz.mmdb.gz", Reply::Body(gzip(&mmdb)));
+    s.set(
+        "/x.zip",
+        Reply::Body(b"PK\x03\x04 and more bytes here".to_vec()),
+    );
+    s.set("/good.csv.gz", Reply::Body(gzip(csv().as_bytes())));
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let mut cfg = config(dir.path(), Some(format!("{}/good.csv.gz", s.url)), true);
+    g.tick(&cfg, NOW).await;
+    assert_eq!(g.status(&cfg.map.geoip, NOW).state, State::Ready);
+    let mut now = NOW + 40 * 86_400;
+    for name in ["raw.mmdb", "gz.mmdb.gz", "x.zip"] {
+        cfg.map.geoip.source_url = Some(SafeString::new(format!("{}/{name}", s.url)).unwrap());
+        g.tick(&cfg, now).await;
+        let st = g.status(&cfg.map.geoip, now);
+        assert_eq!(
+            st.last_error.as_deref(),
+            Some("unsupported_format"),
+            "{name}"
+        );
+        now += 100;
+    }
+    let h = hint("unsupported_format", &Limits::PRODUCTION);
+    assert!(h.contains("country-level CSV"), "{h}");
+    let h = hint("too_large", &Limits::PRODUCTION);
+    assert!(
+        h.contains("32 MiB") && h.contains("96 MiB") && h.contains("country-level"),
+        "{h}"
+    );
+}

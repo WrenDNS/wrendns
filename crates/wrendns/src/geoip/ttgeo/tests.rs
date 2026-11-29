@@ -298,7 +298,7 @@ fn obs_902_geoip_gzip_checks() {
             1 << 20
         )
         .unwrap_err(),
-        Reject::Corrupt
+        Reject::UnsupportedFormat
     );
     // Over the inflated limit (a small limit stands in for 96 MiB).
     assert_eq!(
@@ -582,4 +582,45 @@ fn obs_902_geoip_tables_are_sized_exactly() {
     assert_eq!(t.v4.len(), 3, "gap, one merged range, gap");
     assert_eq!(t.v4.capacity(), t.v4.len());
     assert_eq!(t.v6.capacity(), t.v6.len());
+}
+
+/// REQ: OBS-902 - the publisher's current country file (2026-11: 732,796 rows, 362,998 IPv4 and
+/// 369,798 IPv6, 32.5 MB inflated) builds under the production limits. A file of that shape is
+/// generated here (no network, no fixture): every row is its own range with a gap before it and
+/// alternating countries, so nothing merges, the worst case for the table sizes. It guards the
+/// production caps against falling below what the real default file needs.
+#[test]
+fn obs_902_geoip_real_file_shape_builds_under_production_limits() {
+    let l = Limits::PRODUCTION;
+    let mut c = Collector::with_limits(l.max_rows, l.max_rows_v6);
+    let ccs = ["AU", "CN", "US", "NL", "DE", "FR", "JP", "BR", "IN", "ZA"];
+    let (n4, n6) = (362_998u32, 369_798u32);
+    for i in 0..n4 {
+        let a = IpAddr::from((i * 8 + 0x0100_0000).to_be_bytes());
+        let b = IpAddr::from((i * 8 + 3 + 0x0100_0000).to_be_bytes());
+        c.push_line(&format!("{a},{b},{}", ccs[(i % 10) as usize]))
+            .unwrap();
+    }
+    for i in 0..n6 {
+        let a = Ipv6Addr::from((0x2001_0000u128 << 96) + (u128::from(i) << 80));
+        let b = Ipv6Addr::from((0x2001_0000u128 << 96) + (u128::from(i) << 80) + (1u128 << 70));
+        c.push_line(&format!("{a},{b},{}", ccs[(i % 10) as usize]))
+            .unwrap();
+    }
+    assert_eq!(c.rows(), u64::from(n4 + n6));
+    // 150 countries are needed: add one row for each of the others.
+    for k in 0..150u8 {
+        let cc = [b'A' + k / 26, b'A' + k % 26];
+        let a = Ipv6Addr::from((0x2a00_0000u128 << 96) + (u128::from(k) << 80));
+        c.push_line(&format!(
+            "{a},{a},{}",
+            std::str::from_utf8(&cc).unwrap_or("ZZ")
+        ))
+        .unwrap();
+    }
+    let t = c.finish(&l, None).unwrap();
+    // Every row a record plus its gap rows: at most 2 per source row, 6 and 10 bytes each, which
+    // is below the 16 MiB file cap (about 12 MB here; the real file merges, 5.9 MB).
+    assert!(t.file_len() < MAX_FILE, "{} bytes", t.file_len());
+    assert!(t.v4.len() >= 362_998 && t.v6.len() >= 369_798);
 }

@@ -17,10 +17,12 @@
     VIEW_H,
     VIEW_W,
     countryName,
+    groupUpstreams,
     landPath,
     place,
     placeMarkers,
     summary,
+    UNPLACED_WORDS,
     upstreamsOnly,
     whyUnavailable,
     type World,
@@ -95,7 +97,15 @@
     raw ? { ...raw, regions: raw.regions.filter((r) => !healthFilter || r.health === healthFilter) } : null,
   );
   const placed = $derived(w ? place(w, { maxAnimated: animatedBudget(cores) }) : null);
-  const markers = $derived(w && showUpstreams ? placeMarkers(w.markers.filter((m) => !healthFilter || m.health === healthFilter)) : []);
+  // The upstreams in three groups (on a country, anycast, not placed); one point per country.
+  const groups = $derived(groupUpstreams(w && showUpstreams ? w.markers.filter((m) => !healthFilter || m.health === healthFilter) : []));
+  const markers = $derived(placed ? placeMarkers(groups, placed.arcs.map((a) => a.cc)) : []);
+  const anyUpstreams = $derived(groups.countries.length + groups.anycast.length + groups.unplaced.length > 0);
+  let activeCc = $state('');
+  // Text on the map keeps the page's type size whatever the width the drawing is scaled to.
+  let svgWidth = $state(VIEW_W);
+  const k = $derived(VIEW_W / Math.max(svgWidth, 1));
+  const settingsHref = href('/settings', { tab: 'queries' });
   const why = $derived(raw ? whyUnavailable(raw.reason) : null);
   const onlyUpstreams = $derived(raw ? upstreamsOnly(raw) : false);
   const motion = $derived(!reduced && !userPaused && !hidden);
@@ -172,10 +182,11 @@
           <p class="notice small" data-testid="world-upstream-only">Upstream locations, not where answers point.</p>
         {/if}
         {#if !tableView}
+          <div class="worldgrid">
           <figure class="worldfig" role="group" aria-label="World view" aria-describedby="world-summary" data-testid="world-figure" data-motion={motion ? 'on' : 'off'}>
             <figcaption id="world-summary" class="small muted" data-testid="world-summary">{summary(w, placed)} Switch to the table for the same data as text.</figcaption>
             <div class="worldscroll">
-              <svg viewBox="0 0 {VIEW_W} {VIEW_H}" class:paused={!motion} class:still={reduced} focusable="false">
+              <svg viewBox="0 0 {VIEW_W} {VIEW_H}" class:paused={!motion} class:still={reduced} focusable="false" bind:clientWidth={svgWidth} style:--k={k}>
                 <path class="land" d={land} />
                 <g class="arcs">
                   {#each placed.arcs as a (a.id)}
@@ -195,10 +206,12 @@
                     {#if reduced}<text class="ratelabel" x={a.mx} y={a.my - 3} text-anchor="middle" data-testid="rate-label">{rate(a.region.qps)}</text>{/if}
                   {/each}
                 </g>
-                <g class="home" transform="translate({placed.home.x} {placed.home.y})" data-testid="world-home">
-                  <circle r="5" />
-                  <text x="-9" y="4" text-anchor="end">{placed.home.label}</text>
-                </g>
+                {#if placed.home.set}
+                  <g class="home" transform="translate({placed.home.x} {placed.home.y})" data-testid="world-home">
+                    <circle r="5" />
+                    <text x="-9" y="4" text-anchor="end">{placed.home.label}</text>
+                  </g>
+                {/if}
                 <g class="countries">
                   {#each placed.arcs as a (a.id)}
                     <g class="end {a.region.health}" transform="translate({a.x} {a.y})" data-country={a.cc} data-health={a.region.health} role="img" aria-label="{countryName(a.cc)}: {HEALTH_SHORT[a.region.health]}, {rate(a.region.qps)}">
@@ -207,15 +220,84 @@
                     </g>
                   {/each}
                   {#each markers as m (m.id)}
-                    <g class="marker {m.health}" transform="translate({m.x} {m.y})" data-marker={m.name} role="img" aria-label="Upstream {m.name} in {countryName(m.cc)}: {HEALTH_SHORT[m.health]}">
+                    <!-- One point per country: the count here, the names in the list beside the map. -->
+                    <g
+                      class="marker {m.health}"
+                      class:active={activeCc === m.cc}
+                      transform="translate({m.x} {m.y})"
+                      data-marker={m.cc}
+                      data-count={m.count}
+                      role="img"
+                      aria-label="{m.count} {m.count === 1 ? 'upstream' : 'upstreams'} in {countryName(m.cc)}, worst state {HEALTH_SHORT[m.health]}: {m.names.join(', ')}"
+                      onmouseenter={() => (activeCc = m.cc)}
+                      onmouseleave={() => (activeCc = '')}
+                    >
                       <path class="diamond" d="M0 -6L6 0L0 6L-6 0z" />
-                      <text x="9" y="4" class="mk">{m.name}</text>
+                      <text x="-9" y="4" text-anchor="end" class="mk" data-testid="marker-label">{m.cc}{m.count > 1 ? ` ×${m.count}` : ''}</text>
                     </g>
                   {/each}
                 </g>
               </svg>
             </div>
           </figure>
+          <aside class="side" aria-label="Upstreams and your network" data-testid="world-side">
+            <section class="sidegroup" data-testid="world-home-item" aria-labelledby="side-home">
+              <h2 id="side-home">Your network</h2>
+              {#if placed.home.set}
+                <p class="small muted">Arcs start in {placed.home.label.replace(' (home)', '')}.</p>
+              {:else}
+                <p class="small muted" data-testid="world-home-note">No location is set, so it is not drawn on the map; the arcs come in from the bottom edge.</p>
+                {#if can('admin')}
+                  <a class="pill-link" href={settingsHref} data-testid="world-set-location">Set your location</a>
+                {:else}
+                  <p class="small muted" data-testid="world-ask-admin-location">An admin can set it in Settings, Query handling, GeoIP.</p>
+                {/if}
+              {/if}
+            </section>
+            {#if groups.countries.length}
+              <section class="sidegroup" data-testid="world-group-countries" aria-labelledby="side-countries">
+                <h2 id="side-countries">On a country ({groups.countries.reduce((n, c) => n + c.items.length, 0)})</h2>
+                <ul class="plain">
+                  {#each groups.countries as c (c.cc)}
+                    <li data-country-row={c.cc} class:active={activeCc === c.cc}>
+                      <button type="button" class="rowbtn" aria-pressed={activeCc === c.cc} onclick={() => (activeCc = activeCc === c.cc ? '' : c.cc)}>
+                        {countryName(c.cc)} <span class="muted">({c.items.length})</span>
+                      </button>
+                      <ul class="plain names">
+                        {#each c.items as m (m.name)}
+                          <li data-upstream-row={m.name}>{m.name} <span class="muted">{rate(m.qps)}, {HEALTH_WORDS[m.health]}</span></li>
+                        {/each}
+                      </ul>
+                    </li>
+                  {/each}
+                </ul>
+              </section>
+            {/if}
+            {#if groups.anycast.length}
+              <section class="sidegroup" data-testid="world-group-anycast" aria-labelledby="side-anycast">
+                <h2 id="side-anycast">Anycast (no single location) ({groups.anycast.length})</h2>
+                <ul class="plain">
+                  {#each groups.anycast as m (m.name)}
+                    <li data-anycast-row={m.name}>{m.name} <span class="muted">{rate(m.qps)}, {HEALTH_WORDS[m.health]}</span></li>
+                  {/each}
+                </ul>
+              </section>
+            {/if}
+            {#if groups.unplaced.length}
+              <section class="sidegroup" data-testid="world-group-unplaced" aria-labelledby="side-unplaced">
+                <h2 id="side-unplaced">Not placed ({groups.unplaced.length})</h2>
+                <ul class="plain">
+                  {#each groups.unplaced as u (u.marker.name)}
+                    <li data-unplaced-row={u.marker.name}>{u.marker.name} <span class="muted">{rate(u.marker.qps)}, {HEALTH_WORDS[u.marker.health]}. {u.why}.</span></li>
+                  {/each}
+                </ul>
+              </section>
+            {/if}
+            {#if !anyUpstreams}
+              <p class="small muted">No upstreams to list.</p>
+            {/if}
+          </aside>
+          </div>
         {:else}
           <div data-testid="world-table">
             <h2 class="tabletitle">Where answers point</h2>
@@ -241,7 +323,7 @@
                   <thead><tr><th scope="col">Upstream</th><th scope="col">Country</th><th scope="col" class="num">Per second</th><th scope="col">State</th></tr></thead>
                   <tbody>
                     {#each w.markers as m (m.name)}
-                      <tr data-marker-row={m.name}><td>{m.name}</td><td>{m.cc ? countryName(m.cc) : ''}</td><td class="num">{rate(m.qps)}</td><td>{HEALTH_WORDS[m.health]}</td></tr>
+                      <tr data-marker-row={m.name}><td>{m.name}</td><td>{m.anycast ? 'Anycast (no single location)' : m.cc && m.cc !== 'ZZ' ? countryName(m.cc) : `Not placed: ${(UNPLACED_WORDS[m.unplaced ?? 'no_country'] ?? 'no place').toLowerCase()}`}</td><td class="num">{rate(m.qps)}</td><td>{HEALTH_WORDS[m.health]}</td></tr>
                     {/each}
                   </tbody>
                 </table>
@@ -257,9 +339,7 @@
           <span>Wider, denser pulses mean more lookups a second; a region's colour comes from the share of slow answers. {Math.round(raw.windowSecs)}-second window.</span>
         </p>
         <p class="small" data-testid="world-unlocated">
-          <b>{num(raw.unlocated.count)}</b>{total > 0 ? ` of ${num(total)}` : ''} lookups have no location: failed, blocked and local answers, answers at privacy level 3, and addresses with no country.
-          {#if raw.unplacedUpstreams > 0}{num(raw.unplacedUpstreams)} {raw.unplacedUpstreams === 1 ? 'upstream has' : 'upstreams have'} no place on the map (a host name, or an address with no country).{/if}
-        </p>
+          <b>{num(raw.unlocated.count)}</b>{total > 0 ? ` of ${num(total)}` : ''} lookups have no location: failed, blocked and local answers, answers at privacy level 3, and addresses with no country.        </p>
         {#if placed.unplaced.length}
           <p class="small muted" data-testid="world-unplaced">Not drawn (no point for the code): {placed.unplaced.map((r) => r.cc).join(', ')}. They are in the table.</p>
         {/if}
@@ -285,6 +365,64 @@
   }
   .worldfig {
     margin: 0;
+    min-width: 0;
+  }
+  .worldgrid {
+    display: grid;
+    gap: var(--gap, 16px);
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  @media (min-width: 1100px) {
+    .worldgrid {
+      grid-template-columns: minmax(0, 1fr) 300px;
+    }
+  }
+  .side {
+    min-width: 0;
+    border-top: 1px solid var(--surface-2);
+    padding-top: 8px;
+  }
+  @media (min-width: 1100px) {
+    .side {
+      border-top: 0;
+      border-inline-start: 1px solid var(--border);
+      padding: 0 0 0 14px;
+    }
+  }
+  .sidegroup {
+    margin-bottom: 14px;
+  }
+  .sidegroup h2 {
+    font-size: 14px;
+    margin: 0 0 6px;
+  }
+  .plain {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .plain > li {
+    padding: 3px 0;
+  }
+  .plain > li.active {
+    background: var(--surface-2);
+  }
+  .names {
+    padding-left: 14px;
+  }
+  .rowbtn {
+    font: inherit;
+    font-weight: 600;
+    background: none;
+    border: 0;
+    padding: 2px 4px;
+    margin-left: -4px;
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
   }
   .worldfig figcaption {
     margin-bottom: 6px;
@@ -342,12 +480,14 @@
       animation: none;
     }
   }
+  /* The drawing is scaled to the page's width; --k undoes that for text, so a label is the page's
+     label size (not a size that grows with the window) and its halo keeps the same width. */
   .ratelabel {
-    font-size: 12px;
+    font-size: calc(var(--type-label-size) * var(--k, 1));
     fill: var(--text);
     paint-order: stroke;
     stroke: var(--surface);
-    stroke-width: 3px;
+    stroke-width: calc(3px * var(--k, 1));
   }
   .home circle {
     fill: var(--surface);
@@ -357,12 +497,15 @@
   .home text,
   .cc,
   .mk {
-    font-size: 11px;
+    font-size: calc(var(--type-label-size) * var(--k, 1));
     font-weight: 600;
     fill: var(--text);
     paint-order: stroke;
     stroke: var(--surface);
-    stroke-width: 3px;
+    stroke-width: calc(3px * var(--k, 1));
+  }
+  .marker.active .diamond {
+    stroke-width: 3;
   }
   .mk {
     font-weight: 500;

@@ -85,6 +85,9 @@ pub(crate) enum Reject {
     Corrupt,
     TooLarge,
     DigestMismatch,
+    /// Not a gzip file, or a gzip file whose text is binary (a MaxMind-format `.mmdb`, a
+    /// database of another kind): not the country-level CSV this node reads.
+    UnsupportedFormat,
 }
 
 impl Reject {
@@ -99,6 +102,7 @@ impl Reject {
             Self::Corrupt => "corrupt_download",
             Self::TooLarge => "too_large",
             Self::DigestMismatch => "digest_mismatch",
+            Self::UnsupportedFormat => "unsupported_format",
         }
     }
 }
@@ -415,6 +419,11 @@ pub(crate) fn read_gzip_csv(data: &[u8], c: &mut Collector, max_out: u64) -> Res
     use miniz_oxide::inflate::stream::{InflateState, inflate};
     use miniz_oxide::{DataFormat, MZFlush, MZStatus};
 
+    // REQ: OBS-902 - a body that does not start with the gzip magic is another format (a raw
+    // `.mmdb`, a zip, an HTML page), not a damaged country CSV.
+    if data.len() >= 2 && (data[0] != 0x1f || data[1] != 0x8b) {
+        return Err(Reject::UnsupportedFormat);
+    }
     let body_start = gzip_header_len(data).ok_or(Reject::Corrupt)?;
     if data.len() < body_start + 8 {
         return Err(Reject::Corrupt);
@@ -432,6 +441,11 @@ pub(crate) fn read_gzip_csv(data: &[u8], c: &mut Collector, max_out: u64) -> Res
         pos += r.bytes_consumed;
         let chunk = &out[..r.bytes_written];
         crc.update(chunk);
+        // REQ: OBS-902 - the first text of a CSV has no NUL byte; a MaxMind database (`.mmdb`,
+        // gzipped) opens with binary data, so say "not the expected format", not "malformed".
+        if total == 0 && chunk.contains(&0) {
+            return Err(Reject::UnsupportedFormat);
+        }
         total += chunk.len() as u64;
         if total > max_out {
             return Err(Reject::TooLarge);

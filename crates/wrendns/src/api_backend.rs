@@ -3011,6 +3011,7 @@ impl Backend for ApiBackend {
             .map(|u| wrendns_api::map::PartUpstream {
                 id: u.id,
                 ip: endpoint_ip(&u.endpoint),
+                host: endpoint_host(&u.endpoint),
                 name: u.name,
                 breaker: u.breaker,
                 groups: u.groups,
@@ -5177,13 +5178,26 @@ impl Backend for ApiBackend {
 /// REQ: OBS-902 (T26.5) - the address in an upstream's endpoint (`udp://1.1.1.1:53`,
 /// `https://[2606:4700::1111]:443/dns-query`) when it is an IP literal; a host name has none.
 fn endpoint_ip(endpoint: &str) -> Option<IpAddr> {
+    endpoint_authority_host(endpoint)?.parse().ok()
+}
+
+/// REQ: OBS-902 - the host name in an upstream's endpoint when it is a name, not an IP literal.
+fn endpoint_host(endpoint: &str) -> Option<String> {
+    let host = endpoint_authority_host(endpoint)?;
+    if host.parse::<IpAddr>().is_ok() {
+        None
+    } else {
+        Some(host.to_owned())
+    }
+}
+
+fn endpoint_authority_host(endpoint: &str) -> Option<&str> {
     let rest = endpoint.split_once("://")?.1;
     let authority = rest.split('/').next()?;
-    let host = match authority.strip_prefix('[') {
+    Some(match authority.strip_prefix('[') {
         Some(v6) => v6.split_once(']')?.0,
         None => authority.rsplit_once(':').map_or(authority, |(h, _)| h),
-    };
-    host.parse().ok()
+    })
 }
 
 /// REQ: UPS-006, OBS-011 — the health tracker's per-kind counts (in `Outcome::FAILURES` order)
@@ -9560,6 +9574,20 @@ event_rate = 300
             ),
             (
                 serde_json::json!({ "geoip": { "source_url": "https://mirror.lan/x.gz#frag" } }),
+                "map.geoip.source_url",
+            ),
+            // REQ: OBS-902 - the node reads the country CSV, gzipped: other formats and the
+            // provider's city and ASN files are refused when saved.
+            (
+                serde_json::json!({ "geoip": { "source_url": "https://download.db-ip.com/free/dbip-city-lite-2026-11.mmdb.gz" } }),
+                "map.geoip.source_url",
+            ),
+            (
+                serde_json::json!({ "geoip": { "source_url": "https://download.db-ip.com/free/dbip-city-lite-2026-11.csv.gz" } }),
+                "map.geoip.source_url",
+            ),
+            (
+                serde_json::json!({ "geoip": { "source_url": "https://mirror.lan/geo.csv" } }),
                 "map.geoip.source_url",
             ),
             (
