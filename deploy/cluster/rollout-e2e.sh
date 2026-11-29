@@ -226,7 +226,25 @@ for _ in $(seq 120); do [ "$(status 'd["stage"]')" = pinned ] && break; sleep 0.
 [ "$(status 'd["stage"]')" = pinned ] || fail "the guard didn't pin: $(cat "$E/out.json")"
 took=$(( $(date +%s) - t_bad ))
 [ "$took" -lt 20 ] || fail "the guard pinned after $took s, not before the 20 s bake ended"
-[ "$(status 'd["pinned"]["to"]')" = "$S4" ] || fail "pinned to the wrong version: $(cat "$E/out.json")"
+# The cluster ends pinned to the version that was stable before the bad change. A node-managed row
+# the change writes (the upstream's) can reach the publisher a tick before the reloaded
+# configuration does, and then it publishes one stable version with the old shared configuration
+# first (the log shows two versions at the change); the guard pins to the newest stable version at
+# the start of the bake. So: S4 itself, or a stable version published after it and before the bad
+# one (nothing between them baked, failed or was pinned).
+TO=$(status 'd["pinned"]["to"]')
+api GET /cluster/versions >/dev/null
+python3 - "$E/out.json" "$S4" "$TO" "$BAD" <<'PY' || fail "pinned to the wrong version ($TO; stable before the change was $S4, the bad one $BAD): $(cat "$E/out.json")"
+import json, sys
+def n(v):  # "epoch.seq" -> (epoch, seq)
+    e, s = v.split('.'); return int(e), int(s)
+items = json.load(open(sys.argv[1]))['items']
+s4, to, bad = n(sys.argv[2]), n(sys.argv[3]), n(sys.argv[4])
+if not (s4 <= to < bad):
+    sys.exit(1)
+between = [i for i in items if s4 < n(i['version']) <= to]
+sys.exit(0 if all(i['outcome'] == 'stable' for i in between) else 1)
+PY
 [ "$(status 'd["pinned"]["by"]')" = "the guard" ] || fail "not pinned by the guard"
 echo "  pinned: $(status 'd["pinned"]["reason"]')"
 wait_answer 25602 y.up.test 10.9.9.9 15 || fail "the canary doesn't serve the good version again"
