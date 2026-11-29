@@ -460,6 +460,24 @@ fn may_ship(version: u16, reads_v2: Option<bool>) -> bool {
     version < wrendns_store::qlog::format::VERSION || reads_v2 == Some(true)
 }
 
+/// REQ: CLU-010 (ADR-1122 section 2) — what the writer is told about its target: `Some(true)` when
+/// the log stays on this node (the target is this node, or the primary with no other target: the
+/// local reader reads version 2), the target's announcement when it is another node, and `None`
+/// with no target (the last answer stands). `local` is "ship mode without a target, on the primary".
+fn decide_reads_v2(
+    target: Option<&str>,
+    me: &str,
+    local: bool,
+    target_v2: impl Fn(&str) -> bool,
+) -> Option<bool> {
+    match target {
+        Some(t) if t == me => Some(true),
+        Some(t) => Some(target_v2(t)),
+        None if local => Some(true),
+        None => None,
+    }
+}
+
 /// The version of the segment file at `path` (0 when it can't be read).
 fn segment_version(path: &Path) -> u16 {
     let mut head = [0u8; 6];
@@ -471,7 +489,7 @@ fn segment_version(path: &Path) -> u16 {
 }
 
 /// The shipper: until `stop`, delivers closed parts of `qlog` to the target. `writer` is the
-/// query-log writer's counters: it keeps writing version 1 until the target reads version 2.
+/// query-log writer's counters: it keeps writing version 1 until the target reads version 2 (or the log stays on this node).
 pub(crate) async fn run(
     cluster: Arc<Cluster>,
     qlog: PathBuf,
@@ -492,10 +510,9 @@ pub(crate) async fn run(
         let tgt = target(&cluster, to.as_deref());
         // REQ: CLU-010 (ADR-1122 section 2) — the next part is written in version 2 once the
         // target reads it; with no target known the last answer stands (version 1 at the start).
-        let reads_v2 = tgt
-            .as_deref()
-            .filter(|t| *t != me)
-            .map(|t| target_reads_v2(&cluster, t));
+        let local = to.is_none() && cluster.is_primary();
+        let reads_v2 =
+            decide_reads_v2(tgt.as_deref(), &me, local, |t| target_reads_v2(&cluster, t));
         if let (Some(w), Some(v2)) = (&writer, reads_v2) {
             w.target_reads_v2.store(v2, Ordering::Relaxed);
         }
@@ -519,8 +536,9 @@ pub(crate) async fn run(
                     // A part written in version 2 (before the target changed to an older build)
                     // waits: an older receiver would store it and not be able to read it.
                     if !may_ship(segment_version(&path), reads_v2) {
+                        // The parts behind it (version 1 ones written after the switch) still go.
                         debug!("query log part {id:?} waits: its target does not read version 2");
-                        break;
+                        continue;
                     }
                     match ship_one(&cluster, &t, id, &path).await {
                         Ok(n) => {
@@ -744,6 +762,55 @@ mod tests {
         );
         assert!(!may_ship(2, None), "nor with no target to ask");
         assert!(may_ship(1, None) && may_ship(1, Some(false)));
+    }
+
+    // REQ: CLU-010 (ADR-1122 section 2) - what the writer is told: a target announcing nothing keeps
+    // version 1, an upgraded one gets version 2, a target that changes mid-stream follows, and a log
+    // that stays here (the primary with no other target, or a target that is this node) is read by
+    // this build, so it is version 2. A refused version 2 part does not hold the version 1 parts
+    // behind it.
+    #[test]
+    fn clu_010_decide_reads_v2() {
+        let old: Vec<String> = Vec::new();
+        let new = wrendns_cluster::gate::own_features();
+        let member = |t: &str| match t {
+            "k8s-a" => reads_v2(&new),
+            _ => reads_v2(&old),
+        };
+        assert_eq!(
+            decide_reads_v2(Some("k8s-a"), "pi-01", false, member),
+            Some(true)
+        );
+        assert_eq!(
+            decide_reads_v2(Some("pi-02"), "pi-01", false, member),
+            Some(false)
+        );
+        // Failover from an upgraded primary to one not yet upgraded: the answer follows.
+        assert_eq!(
+            decide_reads_v2(Some("pi-02"), "pi-01", false, member),
+            Some(false)
+        );
+        assert_eq!(
+            decide_reads_v2(Some("pi-01"), "pi-01", false, member),
+            Some(true),
+            "self"
+        );
+        assert_eq!(
+            decide_reads_v2(None, "pi-01", true, member),
+            Some(true),
+            "primary"
+        );
+        assert_eq!(
+            decide_reads_v2(None, "pi-01", false, member),
+            None,
+            "no target: unchanged"
+        );
+        // The parts a pass ships, in order, to an old target: version 2 waits, the rest go.
+        let shipped: Vec<u16> = [1u16, 2, 1, 1]
+            .into_iter()
+            .filter(|v| may_ship(*v, Some(false)))
+            .collect();
+        assert_eq!(shipped, vec![1, 1, 1]);
     }
 
     // REQ: CLU-007 (T10.7) — a sender can't fill the disk with unfinished segments (a few in

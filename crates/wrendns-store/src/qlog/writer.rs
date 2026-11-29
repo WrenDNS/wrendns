@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -80,6 +80,10 @@ pub struct Stats {
     /// REQ: OBS-902 (ADR-1122 section 2) — whether rows keep their answer address now
     /// (`[telemetry.qlog] record_answers`; the privacy level is applied as well).
     pub record_answers: AtomicBool,
+    /// REQ: OBS-003, OBS-902 (ADR-1122 section 2) — the privacy level now (`[telemetry.qlog]
+    /// privacy_level`), applied to each row as it is written; a change starts a new part, so no
+    /// dictionary entry made at the old level outlives it.
+    pub privacy: AtomicU8,
     /// REQ: CLU-010 (ADR-1122 section 2) — whether the segments may be written in version 2: always
     /// outside ship mode; in ship mode once the target announces `qlog_answers`. A part is
     /// version 1 until then, and the next part after the change starts in the new version.
@@ -141,6 +145,8 @@ pub struct Builder {
     answers: HashMap<[u8; 16], (u32, u64)>,
     /// The version of the open part.
     version: u16,
+    /// The privacy level the open part was started at.
+    privacy_seen: u8,
     rows: Vec<RowIn>,
     new_names: Vec<Box<[u8]>>,
     new_clients: Vec<[u8; 16]>,
@@ -158,9 +164,11 @@ impl Builder {
         stats
             .record_answers
             .store(settings.record_answers, Ordering::Relaxed);
+        stats.privacy.store(settings.privacy, Ordering::Relaxed);
         stats
             .target_reads_v2
             .store(!settings.ship, Ordering::Relaxed);
+        let privacy_seen = settings.privacy;
         let (tx, rx) = mpsc::sync_channel(QUEUE);
         let (tx, thread) = if settings.privacy >= 3 {
             (None, None)
@@ -181,6 +189,7 @@ impl Builder {
             clients: HashMap::new(),
             answers: HashMap::new(),
             version: VERSION,
+            privacy_seen,
             rows: Vec::with_capacity(MAX_ROWS),
             new_names: Vec::new(),
             new_clients: Vec::new(),
@@ -243,7 +252,12 @@ impl Builder {
             self.rotate(h);
         }
         let mut ev = *ev;
-        let privacy = self.settings.privacy;
+        let privacy = self.stats.privacy.load(Ordering::Relaxed);
+        if privacy != self.privacy_seen {
+            self.privacy_seen = privacy;
+            let h = self.key.map_or(hour, |k| k.hour);
+            self.rotate(h);
+        }
         if privacy >= 2 {
             ev.client_ip = [0; 16];
             ev.client_ref = 0;

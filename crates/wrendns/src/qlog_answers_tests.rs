@@ -231,6 +231,48 @@ async fn clu_010_record_answers_off_waits_for_every_members_build() {
     crate::upgrade_gate::forget_held();
 }
 
+// REQ: OBS-902, CLU-010 (T26.7, ADR-1122 section 2) - a file that sets `record_answers` (the documented
+// sample sets it true) does not make a save of another field fail with `set_by_file`: the entry keeps the
+// file's value. The same file with `false` names the key in every entry, so the write is gated even when
+// the request leaves it out.
+#[tokio::test(flavor = "multi_thread")]
+async fn obs_902_file_set_record_answers_does_not_block_saves() {
+    use crate::credential_tests::{harness_in, older_primary_and_replica_features};
+    use serde_json::json;
+    const URL: &str = "/api/v1/qlog-settings/default";
+    let _turn = crate::secrets_api_tests::GATE.lock().await;
+    let h = harness_in("[telemetry.qlog]\nrecord_answers = true\n", None);
+    let (s, _, v) = h
+        .call("PUT", URL, Some(&json!({ "retention_days": 14 })))
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{v}");
+    let stored = crate::managed::entries(h.auth.state())
+        .telemetry_qlog
+        .expect("the entry is stored");
+    assert_eq!(stored["retention_days"], 14, "{stored}");
+    // Changing the key the file owns is still refused.
+    let (s, _, v) = h
+        .call("PUT", URL, Some(&json!({ "record_answers": false })))
+        .await;
+    assert_eq!(s, axum::http::StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "set_by_file", "{v}");
+    // The file says false and a member does not announce the feature: a save that leaves the field
+    // out would store an entry naming it, so it waits.
+    let (_replica, old) = older_primary_and_replica_features("1.1.0", None, Some(Vec::new())).await;
+    crate::guarded::set_this_node("pi-a");
+    let h = harness_in(
+        "[telemetry.qlog]\nrecord_answers = false\n",
+        Some(Arc::clone(&old.primary)),
+    );
+    let (s, _, v) = h
+        .call("PUT", URL, Some(&json!({ "retention_days": 14 })))
+        .await;
+    assert_eq!(s, axum::http::StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "upgrade_required", "{v}");
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}
+
 // REQ: OBS-003, OBS-902 (ADR-1122 sections 1 and 6) - the text form of `answer` is the one of `client`
 // (the same function): IPv4 as dotted decimal, IPv6 without zone or brackets, an IPv4-mapped IPv6 answer
 // shown as IPv4; and the filter, through a real backend's query log, finds the rows by any of those forms

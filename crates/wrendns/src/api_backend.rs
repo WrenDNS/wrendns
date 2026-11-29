@@ -6872,7 +6872,16 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
             if w.body
                 .as_ref()
                 .and_then(|b| b.get("record_answers"))
-                .is_some_and(|v| v == &serde_json::Value::Bool(false)) =>
+                .is_some_and(|v| v == &serde_json::Value::Bool(false))
+                // `prepare` copies a key the files set into the stored entry, so the entry names
+                // it however the request was written.
+                || (w.body.is_some()
+                    && src
+                        .file_config
+                        .load_full()
+                        .file_set
+                        .iter()
+                        .any(|k| k == "telemetry.qlog.record_answers")) =>
         {
             Some(wrendns_cluster::gate::Feature::QlogAnswers)
         }

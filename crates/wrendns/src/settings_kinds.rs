@@ -568,6 +568,7 @@ pub(crate) fn prepare(
     if kind == ManagedKind::TelemetryQlog
         && stored.get("record_answers") == Some(&Value::Bool(true))
         && file.get("record_answers") != Some(&Value::Bool(false))
+        && !file_set(kind, own, "record_answers")
         && let Value::Object(o) = &mut stored
     {
         o.remove("record_answers");
@@ -946,8 +947,8 @@ pub(crate) fn impact(kind: ManagedKind, put: bool) -> String {
         (ManagedKind::UpstreamCheck, false) => "The config file's second-opinion settings (or none: off) apply again within a few seconds.".into(),
         (ManagedKind::TelemetryAnomaly, true) => "Applies on every node within a few seconds, with no restart. Findings already recorded stay as they are.".into(),
         (ManagedKind::TelemetryAnomaly, false) => "The config file's anomaly settings (or the defaults) apply again on every node within a few seconds.".into(),
-        (ManagedKind::TelemetryQlog, true) => "The privacy level applies on every node within a few seconds. Turning the log on or off, its retention and its flush and fsync settings take effect after a restart of the node.".into(),
-        (ManagedKind::TelemetryQlog, false) => "The config file's query log settings (or the defaults) apply again: the privacy level within a few seconds, the rest after a restart.".into(),
+        (ManagedKind::TelemetryQlog, true) => "The privacy level and the answer address switch apply on every node within a few seconds. Turning the log on or off, its retention and its flush and fsync settings take effect after a restart of the node.".into(),
+        (ManagedKind::TelemetryQlog, false) => "The config file's query log settings (or the defaults) apply again: the privacy level and the answer address switch within a few seconds, the rest after a restart.".into(),
         (ManagedKind::TelemetryMetrics, true) => "Applies on every node within a few seconds, with no restart: per-client series appear or go, up to the cap.".into(),
         (ManagedKind::TelemetryMetrics, false) => "The config file's per-client settings (or off) apply again within a few seconds.".into(),
         // REQ: OBS-007, API-905 (T40.13, ADR-1107) - the tap and its writer start once, when the node

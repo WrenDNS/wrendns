@@ -899,6 +899,7 @@ fn telemetry_at_start(t: &wrendns_config::TelemetryConfig) -> wrendns_config::Te
     t.metrics.per_client = false;
     t.metrics.per_client_cap = 0;
     t.qlog.privacy_level = 0;
+    t.qlog.record_answers = true;
     t
 }
 
@@ -2211,6 +2212,10 @@ async fn reload(
     // REQ: OBS-902 (T26.7, ADR-1122 section 2) - the log's copy of the answer address follows the
     // setting from the next row.
     if let Some(q) = &sources.qlog {
+        q.privacy.store(
+            new.telemetry.qlog.privacy_level,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         q.record_answers.store(
             new.telemetry.qlog.record_answers,
             std::sync::atomic::Ordering::Relaxed,
@@ -3064,6 +3069,18 @@ trusted_proxies = [\"10.0.0.0/8\", \"192.0.2.7\"]
         .await;
         assert!(ok);
         assert!(auth.trusted_proxies().is_empty());
+    }
+
+    /// REQ: OBS-902 (T26.7) - a live change of `record_answers` applies on a reload, so it is not
+    /// reported as waiting for a restart.
+    #[test]
+    fn obs_902_record_answers_is_not_restart_only() {
+        let old = Config::default();
+        let mut new = old.clone();
+        new.telemetry.qlog.record_answers = false;
+        assert_eq!(restart_only_changes(&old, &new), Vec::<&str>::new());
+        new.telemetry.qlog.retention_days += 1;
+        assert_eq!(restart_only_changes(&old, &new), vec!["[telemetry]"]);
     }
 
     /// REQ: DSC-908 (ADR-1096 point 5, ADR-1104 point 5) - `reload` itself, not only the check it

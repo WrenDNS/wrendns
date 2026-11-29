@@ -2139,7 +2139,11 @@ async fn system_info(State(b): State<Shared>, ext: axum::http::Extensions) -> Js
         info.api = None;
     } else if let Some(p) = ext.get::<auth::Principal>() {
         // REQ: OBS-902 (T26.7, ADR-1122 section 2) - the one-time notice is an admin's own.
-        info.answers_notice = b.answers_notice_pending(&p.username);
+        // The lookup reads the state store: off the async task, as the dismissal is.
+        let (b, name) = (Arc::clone(&b), p.username.clone());
+        info.answers_notice = blocking(move || Ok(b.answers_notice_pending(&name)))
+            .await
+            .unwrap_or(false);
     }
     Json(info)
 }

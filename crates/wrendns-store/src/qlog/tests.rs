@@ -1088,3 +1088,29 @@ fn obs_003_qlog_answer_privacy() {
     let first = rows.iter().find(|r| r.ts_us % HOUR_US == 0).unwrap();
     assert!(first.answer.is_some());
 }
+
+// REQ: OBS-003, OBS-902 (ADR-1122 section 2) — the privacy level is applied when the row is written,
+// so a level raised while running hides the names and keeps no answer from the next row, and a name
+// already in the dictionary at level 0 is not reused in clear.
+#[test]
+fn obs_003_qlog_privacy_raised_while_running() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut b = Builder::spawn(settings(tmp.path(), 0)).unwrap();
+    let stats = b.stats();
+    let at = |i| ev(base_hour() * HOUR_US + i, 1, Status::Forwarded, 5);
+    b.push_answer(&at(0), &wire("a.example"), answer_of(3));
+    stats.privacy.store(1, Relaxed);
+    b.push_answer(&at(1), &wire("a.example"), answer_of(3));
+    drop(b);
+    let rows = all(tmp.path(), &Filter::default());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.iter().filter(|r| r.answer.is_some()).count(), 1);
+    let late = rows.iter().find(|r| r.ts_us % HOUR_US == 1).unwrap();
+    assert_eq!(late.answer, None, "no answer after the level is raised");
+    let early = rows.iter().find(|r| r.ts_us % HOUR_US == 0).unwrap();
+    assert_ne!(
+        late.name, early.name,
+        "the name is hidden after the level is raised"
+    );
+}
