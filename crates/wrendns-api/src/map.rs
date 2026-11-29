@@ -255,6 +255,10 @@ pub struct PartUpstream {
     /// view places it with the GeoIP database (OBS-902, ADR-959).
     #[serde(default)]
     pub ip: Option<IpAddr>,
+    /// The host name of the endpoint when it is a name, not an IP literal (OBS-902: a name of a
+    /// well-known anycast service is not placed on a country either).
+    #[serde(default)]
+    pub host: Option<String>,
     /// REQ: OBS-901 (fork #25) — the upstream groups it is a member of (ADR-1012).
     #[serde(default)]
     pub groups: Vec<String>,
@@ -1553,9 +1557,20 @@ pub struct WorldRegion {
 #[serde(rename_all = "camelCase")]
 pub struct WorldMarker {
     pub name: String,
+    /// The country the upstream's address is in. Absent when it has no single place: a
+    /// well-known anycast service (`anycast`) or an upstream with no place (`unplaced`).
     pub cc: Option<String>,
     pub qps: f64,
     pub health: MapHealth,
+    /// True for a well-known public anycast resolver (answered from many sites, so it has no
+    /// single country). Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anycast: bool,
+    /// Why an upstream with no country is not on the map: `private_address`, `no_country`
+    /// (not in the database) or `host_name` (a name, not an address). Absent for placed and
+    /// anycast upstreams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unplaced: Option<String>,
 }
 
 /// Answers that have no place on the map, and why.
@@ -1584,7 +1599,8 @@ pub struct MapWorld {
     pub home_country: Option<String>,
     pub regions: Vec<WorldRegion>,
     pub markers: Vec<WorldMarker>,
-    /// Upstreams with no place on the map (a host name, or an address with no country).
+    /// Upstreams that are neither on a country nor anycast (a host name, a private address, or
+    /// an address with no country): the markers with `unplaced` set.
     pub unplaced_upstreams: u64,
     pub unlocated: WorldUnlocated,
 }
@@ -1636,6 +1652,7 @@ fn total_weighted(parts: &MapParts) -> u64 {
 #[derive(Default)]
 struct WorldUp {
     ip: Option<IpAddr>,
+    host: Option<String>,
     breaker: Option<Breaker>,
     agg: Agg,
 }
@@ -1734,6 +1751,9 @@ pub fn world(
         for u in &p.upstreams {
             let e = ups.entry(u.name.clone()).or_default();
             e.ip = e.ip.or(u.ip);
+            if e.host.is_none() {
+                e.host.clone_from(&u.host);
+            }
             let b = Breaker::parse(&u.breaker);
             e.breaker = Some(e.breaker.map_or(b, |x| x.max(b)));
             for en in &p.window.entries {
@@ -1764,28 +1784,41 @@ pub fn world(
             .map(|c| c.to_ascii_uppercase())
     };
 
-    // Markers: one per upstream that has a country.
+    // Markers: one per upstream. A well-known anycast resolver has no single country; a private
+    // address, a name, or an address the database doesn't know is "not placed", with the reason.
     let mut markers = Vec::new();
     let mut unplaced = 0u64;
-    for (k, name) in up_names.iter().enumerate() {
-        let u = &ups[name];
-        if let Some(cc) = cc_of(ranked.len() + k) {
-            let facts = Facts {
-                breaker: u.breaker.unwrap_or(Breaker::Closed),
-                ..Facts::default()
-            };
-            let (health, _) = classify(&u.agg, th, Scope::Upstream, &facts);
-            markers.push(WorldMarker {
-                name: display_label(name),
-                cc: Some(cc),
-                qps: rate(u.agg.weighted, secs),
-                health,
-            });
-        } else {
+    for (name, u) in &ups {
+        let (cc, anycast, why) = match u.ip {
+            Some(ip) if anycast::is_anycast_addr(ip) => (None, true, None),
+            Some(ip) if anycast::is_private_addr(ip) => (None, false, Some("private_address")),
+            Some(_) => {
+                let k = up_names.iter().position(|n| n == name).unwrap_or(0);
+                match cc_of(ranked.len() + k).filter(|c| real_country(c)) {
+                    Some(cc) => (Some(cc), false, None),
+                    None => (None, false, Some("no_country")),
+                }
+            }
+            None if u.host.as_deref().is_some_and(anycast::is_anycast_host) => (None, true, None),
+            None => (None, false, Some("host_name")),
+        };
+        if why.is_some() {
             unplaced += 1;
         }
+        let facts = Facts {
+            breaker: u.breaker.unwrap_or(Breaker::Closed),
+            ..Facts::default()
+        };
+        let (health, _) = classify(&u.agg, th, Scope::Upstream, &facts);
+        markers.push(WorldMarker {
+            name: display_label(name),
+            cc,
+            qps: rate(u.agg.weighted, secs),
+            health,
+            anycast,
+            unplaced: why.map(str::to_owned),
+        });
     }
-    unplaced += (ups.len() - up_names.len()) as u64;
 
     if privacy >= 3 {
         let mut w = base(false, Some("privacy"), geo.home);
@@ -1841,6 +1874,11 @@ pub fn world(
     }
 }
 
+/// A country code a map can show: two letters, and not the databases' "unknown" codes.
+fn real_country(cc: &str) -> bool {
+    cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_uppercase()) && !matches!(cc, "ZZ" | "XX")
+}
+
 /// A rate from an estimate and a window.
 #[allow(clippy::cast_precision_loss)] // counts are far below 2^52
 fn rate(count: u64, secs: f64) -> f64 {
@@ -1869,6 +1907,8 @@ pub fn merged_totals(parts: &MapParts) -> BTreeMap<(ClientKey, AnswerKind, Strin
     }
     out
 }
+
+pub mod anycast;
 
 #[cfg(test)]
 mod tests;

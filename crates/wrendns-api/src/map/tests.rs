@@ -1225,9 +1225,12 @@ fn obs_902_world_states_and_markers() {
     let w = world(&parts, &th(), 0, None, &geo(TABLE));
     assert!(!w.available);
     assert_eq!(w.reason.as_deref(), Some("address_not_recorded"));
-    assert_eq!(w.markers.len(), 1, "{:?}", w.markers);
-    assert_eq!(w.markers[0].name, "quad9");
-    assert_eq!(w.markers[0].cc.as_deref(), Some("US"));
+    assert_eq!(w.markers.len(), 2, "{:?}", w.markers);
+    let by_name = |w: &MapWorld, n: &str| w.markers.iter().find(|m| m.name == n).cloned().unwrap();
+    assert_eq!(by_name(&w, "quad9").cc.as_deref(), Some("US"));
+    let local = by_name(&w, "cloudflare");
+    assert_eq!(local.cc, None);
+    assert_eq!(local.unplaced.as_deref(), Some("private_address"));
     assert_eq!(
         w.unplaced_upstreams, 1,
         "the private address has no country"
@@ -1238,7 +1241,113 @@ fn obs_902_world_states_and_markers() {
     // An open breaker makes the marker red.
     parts.parts[0].upstreams[0].breaker = "open".into();
     let w = world(&parts, &th(), 0, None, &geo(TABLE));
-    assert_eq!(w.markers[0].health, MapHealth::Red);
+    let q = w.markers.iter().find(|m| m.name == "quad9").unwrap();
+    assert_eq!(q.health, MapHealth::Red);
+}
+
+/// REQ: OBS-902 - the markers of a mixed set of upstreams: placed ones carry a country, an
+/// anycast resolver (by address or by name) is marked and has no country even when the database
+/// gives one, an unknown code (ZZ), a private address and a plain host name are "not placed"
+/// with the reason, and `unplaced_upstreams` counts exactly those.
+#[test]
+fn obs_902_world_markers_anycast_and_unplaced() {
+    let mut parts = world_parts(vec![vec![]]);
+    parts.parts[0].answers_recorded = false;
+    let mk = |id: u16, name: &str, ip: Option<&str>, host: Option<&str>| PartUpstream {
+        id,
+        name: name.into(),
+        breaker: "closed".into(),
+        ip: ip.map(|i| i.parse().unwrap()),
+        host: host.map(str::to_owned),
+        ..PartUpstream::default()
+    };
+    parts.parts[0].upstreams = vec![
+        mk(1, "resolver-a", Some("1.1.1.1"), None),
+        mk(2, "resolver-b", Some("1.0.0.1"), None),
+        mk(3, "resolver-c", Some("2606:4700:4700::1111"), None),
+        mk(4, "resolver-d", None, Some("dns.google")),
+        mk(5, "resolver-e", Some("93.184.216.34"), None),
+        mk(6, "resolver-f", Some("93.184.216.35"), None),
+        mk(7, "resolver-g", Some("185.60.216.35"), None),
+        mk(8, "zone-a", Some("192.168.1.53"), None),
+        mk(9, "zone-b", Some("fd00::53"), None),
+        mk(10, "resolver-h", Some("203.0.113.9"), None),
+        mk(11, "resolver-i", None, Some("dns.example.net")),
+    ];
+    // The database says Australia for the anycast address (as the registry's country) and ZZ
+    // for a documentation range.
+    let table: &'static [(&str, &str)] = &[
+        ("1.1.1.0", "AU"),
+        ("93.184.216.0", "US"),
+        ("185.60.216.0", "IE"),
+        ("203.0.113.0", "ZZ"),
+    ];
+    let w = world(&parts, &th(), 0, None, &geo(table));
+    let get = |n: &str| w.markers.iter().find(|m| m.name == n).unwrap();
+    for n in ["resolver-a", "resolver-b", "resolver-c", "resolver-d"] {
+        assert!(get(n).anycast, "{n}");
+        assert_eq!((get(n).cc.clone(), get(n).unplaced.clone()), (None, None));
+    }
+    assert_eq!(get("resolver-e").cc.as_deref(), Some("US"));
+    assert_eq!(get("resolver-f").cc.as_deref(), Some("US"));
+    assert_eq!(get("resolver-g").cc.as_deref(), Some("IE"));
+    assert!(!get("resolver-e").anycast && get("resolver-e").unplaced.is_none());
+    assert_eq!(get("zone-a").unplaced.as_deref(), Some("private_address"));
+    assert_eq!(get("zone-b").unplaced.as_deref(), Some("private_address"));
+    assert_eq!(get("resolver-h").unplaced.as_deref(), Some("no_country"));
+    assert_eq!(get("resolver-h").cc, None, "ZZ is not a country");
+    assert_eq!(get("resolver-i").unplaced.as_deref(), Some("host_name"));
+    assert_eq!(w.markers.len(), 11);
+    assert_eq!(w.unplaced_upstreams, 4);
+    // Grouped by country: two in the US, one in Ireland.
+    let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+    for m in &w.markers {
+        if let Some(cc) = &m.cc {
+            *by.entry(cc.as_str()).or_default() += 1;
+        }
+    }
+    assert_eq!(by, BTreeMap::from([("IE", 1), ("US", 2)]));
+    // The JSON leaves out what is false or absent (additive for older readers).
+    let j = serde_json::to_value(get("resolver-e")).unwrap();
+    assert!(j.get("anycast").is_none() && j.get("unplaced").is_none());
+    let j = serde_json::to_value(get("resolver-a")).unwrap();
+    assert_eq!(j["anycast"], true);
+}
+
+/// REQ: OBS-902 - the anycast table parses (no typo), knows both families, and the address
+/// classes are right.
+#[test]
+fn obs_902_anycast_table() {
+    use super::anycast::{ADDRESSES, HOSTS, is_anycast_addr, is_anycast_host, is_private_addr};
+    for a in ADDRESSES {
+        assert!(a.parse::<IpAddr>().is_ok(), "{a}");
+    }
+    assert!(ADDRESSES.iter().any(|a| a.contains(':')));
+    assert!(ADDRESSES.iter().any(|a| a.contains('.')));
+    for h in HOSTS {
+        assert_eq!(*h, h.to_ascii_lowercase());
+    }
+    assert!(is_anycast_addr("1.1.1.1".parse().unwrap()));
+    assert!(is_anycast_addr("2001:4860:4860::8888".parse().unwrap()));
+    assert!(!is_anycast_addr("1.1.1.2".parse().unwrap()));
+    assert!(is_anycast_host("DNS.Google."));
+    assert!(!is_anycast_host("dns.example.net"));
+    for p in [
+        "10.1.2.3",
+        "192.168.0.1",
+        "172.16.0.9",
+        "127.0.0.1",
+        "169.254.1.1",
+        "100.64.0.1",
+        "::1",
+        "fd12::1",
+        "fe80::1",
+    ] {
+        assert!(is_private_addr(p.parse().unwrap()), "{p}");
+    }
+    for p in ["93.184.216.34", "100.128.0.1", "2606:4700::1111"] {
+        assert!(!is_private_addr(p.parse().unwrap()), "{p}");
+    }
 }
 
 /// REQ: OBS-902 (T26.5) - `node` narrows the world view to one node's prefixes and upstreams.

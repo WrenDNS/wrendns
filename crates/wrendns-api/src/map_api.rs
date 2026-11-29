@@ -252,7 +252,8 @@ pub(crate) async fn map_stream(
 /// Where answers point (world view).
 ///
 /// Countries with the rate, count and slow share of the answers that point there, and a marker
-/// for each upstream whose address has a country. `available: false` with a `reason` when
+/// for each upstream: on its country, or `anycast: true` for a well-known public anycast resolver
+/// (no single place), or `unplaced` with the reason (`private_address`, `no_country`, `host_name`). `available: false` with a `reason` when
 /// answers can't be placed: `geoip_off` or `geoip_missing` (the GeoIP database, `GET
 /// /map/geoip`), `address_not_recorded` (the lookup's answer address isn't kept yet, ADR-970: the
 /// upstream `markers` are then where the upstreams are, not where answers point) or `privacy`
