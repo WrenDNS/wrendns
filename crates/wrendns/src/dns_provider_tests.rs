@@ -44,6 +44,9 @@ fn gone(text: &str) {
 /// entry starts in dry run and reads as not used yet.
 #[tokio::test]
 async fn cld_904_a_dns_provider_is_created_read_replaced_and_removed() {
+    // The start-up hold is one value for the whole process, and this test reads the list as a node
+    // with no hold shows it, so it takes its turn with the tests that set one.
+    let _turn = GATE.lock().await;
     let h = harness("");
     store_secret(&h, "cf").await;
     let (s, _, v) = h
