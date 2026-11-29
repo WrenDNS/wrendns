@@ -1,14 +1,18 @@
 # Companion pages in the WrenDNS shell — design
 
-Status: design only, Proposed 2026-11-28 (ADR-1121), **fifth version, the one the owner decides from**. Nothing here is built, and no node code is written before the owner accepts this design. The choice of embedding is the owner's (section 12, Q1 and Q2). Requirement ID API-906 is reserved for the new row (free on `main` on 2026-11-28; recheck when the row is written). GitHub issues #197 (an extension model) and #195 (HomeXDR) describe the need.
+Status: design only, Proposed 2026-11-28 (ADR-1121), **fifth version; the owner decided its ten questions on 2026-11-29** (section 12). Nothing here is built.
 
-**The recommendation changed in this version.** The fourth version recommended B4, the node passing companion pages through under its own address in a sandboxed frame. This version recommends **A at home**: the shell frames the companion's own HTTPS origin, a name under the cluster's home domain with a browser-trusted certificate, and opens a new tab (C) wherever that name cannot be framed. The pass-through stays fully designed (section 8) as the way to reach a companion **away from home** through the cloud relay; whether and when to build it is the owner's choice (Q2). Three new inputs moved the recommendation:
+**Decided on 2026-11-29.** The owner took the recommendation in every question. Companions are framed from their own trusted name at home, with the new tab as the fallback (Q1). Remote use is not in version 1: the menu says "Available at home", and the pass-through of section 8 is stage 2, built after tests on real Safari (Q2). Licences carry the cluster's cloud tenant (Q6). **What stays open:** ADR-1121 stays Proposed. The owner accepts it only after the browser tests on real Safari on macOS and iOS are done (task T31.19 is that gate), and no node code is written before then. Everything else in the design stands as written.
+
+Requirement ID API-906 is reserved for the new row (free on `main` on 2026-11-28; recheck when the row is written). GitHub issues #197 (an extension model) and #195 (HomeXDR) describe the need.
+
+**The recommendation changed in this version.** The fourth version recommended B4, the node passing companion pages through under its own address in a sandboxed frame. This version recommends **A at home**: the shell frames the companion's own HTTPS origin, a name under the cluster's home domain with a browser-trusted certificate, and opens a new tab (C) wherever that name cannot be framed. The pass-through stays fully designed (section 8) as the way to reach a companion **away from home** through the cloud relay; the owner decided on 2026-11-29 that it is stage 2 and not in version 1 (Q2). Three new inputs moved the recommendation:
 
 1. **Measured browser behaviour** (2026-11-28, Playwright 1.65 on Chromium 158, Firefox 159 and WebKit 27.2). Under the pass-through, WebKit refuses every path change in the sandboxed frame, blocks the frame's own fetches under `connect-src 'self'`, attaches the node's session cookie to the frame's requests, and makes the node's own page wait behind six slow frame requests. Firefox lets an escaped popup navigate the node's tab when COOP is absent. The WebKit rows come from Playwright's WebKit build for Windows, not Safari; Safari on macOS and iOS is still to be measured. Sections 4.2 and 5.
 2. **The XDR companion team's 44 findings** on the fourth version, two of them hard limits of the pass-through (collected files up to 100 MiB against a 64 MiB answer cap; about eight endpoints that take longer than 15 s to answer). Each is handled in section 14.
 3. **The owner's statements and decisions** since the fourth version (section 2): free companions work on a node that is not linked to the cloud and licensed ones need the link (decided); companions use the same naming and certificate method as the node (decided, and done at home for the XDR, which now has its own trusted name under the home domain); registering a companion should create its DNS record automatically; and one name should reach a companion at home and away.
 
-The owner's earlier leaning towards the pass-through was formed before companions had trusted names of their own and before the measurements. It is not a recorded decision, so it is put to him again (Q1).
+The owner's earlier leaning towards the pass-through was formed before companions had trusted names of their own and before the measurements. It was not a recorded decision, so it was put to him again, and on 2026-11-29 he chose A at home (Q1).
 
 ## 1. The need
 
@@ -32,19 +36,19 @@ After the measurements the XDR team added (section 14 holds the full list): Safa
 **Binding (2026-11-28):**
 
 1. Design now. Node code only after the owner accepts the design.
-2. The embedding and trust choice is the owner's. This design compares the options with their risks and puts the choice to him with a recommendation.
+2. The embedding and trust choice is the owner's. This design compared the options with their risks and put the choice to him with a recommendation; he decided on 2026-11-29 (section 12).
 3. One mechanism for all companions. The CMDB companion is its first user, and ADR-1118's new-tab nav link is replaced by it. This amends an accepted record; the owner approved that amendment on 2026-11-28. ADR-1118 carries only a dated note.
 4. An admin registers any companion by its address, in a guarded step. The contract is public so third parties can build to it. WrenDNS vets and lists nothing.
 5. **Free companions work on a node that is not linked to the cloud; licensed companions require the cloud link.** (Owner decision 2026-11-28, in the session.) So a licensed companion is never enabled from an uploaded licence file on an unlinked node; the fourth version's file path is withdrawn (section 8.18).
 6. **Companions use the same naming and certificate method as the node.** (Owner decision 2026-11-28, through the question tool.) A companion has its own name under the cluster's home domain, answered as a local record by the cluster, and its own browser-trusted certificate for that one name, served on port 443. At home this is done for the XDR: it runs its own ACME client with a DNS credential limited to its own name's challenge record, and the cluster answers its name. The CMDB companion follows the same method.
 
-**The owner's statements to confirm (put to him in section 12):**
+**The owner's statements, confirmed in his decisions of 2026-11-29 (section 12):**
 
-- **"Integrating them should automatically create the DNS records."** Read as: when an admin registers a companion, the node creates the companion's local record (a name pattern under the cluster's home domain, a clash rule, shown as managed and not hand-editable, updated with the address, removed on unregistration), as part of the admin's guarded step, so the companion still never writes node configuration. Section 7.3; Q3.
-- **"WrenDNS was going to resolve the address both locally and externally to the same record. This is in line with the cloud console idea."** Read as: one name for a companion that works at home and away. Section 4.6 states the options and what each costs the cloud; Q2.
+- **"Integrating them should automatically create the DNS records."** Read as: when an admin registers a companion, the node creates the companion's local record (a name pattern under the cluster's home domain, a clash rule, shown as managed and not hand-editable, updated with the address, removed on unregistration), as part of the admin's guarded step, so the companion still never writes node configuration. Section 7.3; Q3 (decided: yes).
+- **"WrenDNS was going to resolve the address both locally and externally to the same record. This is in line with the cloud console idea."** Read as: one name for a companion that works at home and away. Section 4.6 states the options and what each costs the cloud; Q2 (decided: home only in version 1, the pass-through as stage 2).
 - **"User + tenant token".** The owner asked whether a user and a token could sign each request instead of a random value in the path, then said he meant a user and tenant token. Read as: the node's signed statement to a companion carries the cloud **tenant ID** beside the user, role and permissions when the cluster is linked; the cloud-signed entitlement is per tenant and companion; the companion checks that the tenant on each request is the one it is licensed for. On the browser-to-node leg of the pass-through a short-lived URL value stays necessary, bound to the user's node session and tenant. Sections 8.3.1, 8.5 and 8.18.
 
-**The owner's earlier leaning (not a recorded decision):** "the node passes companion pages through under its own address. The actual companions would themselves have their own IP, or local management outside of the integration." It was formed before companions had trusted names of their own and before the browsers were measured.
+**The owner's earlier leaning (not a recorded decision, and replaced by his decision of 2026-11-29, Q1):** "the node passes companion pages through under its own address. The actual companions would themselves have their own IP, or local management outside of the integration." It was formed before companions had trusted names of their own and before the browsers were measured.
 
 **Project rules that bind the design:** the image-size gate (25 MiB per architecture, ADR-916), the memory gates (32 and 128 MiB RSS, ADR-1031) and the UI bundle budget (512 KiB gzipped, `ui/scripts/postbuild.mjs`) are hard; every config and API item ships with its UI control; a change that weakens a security setting goes through the guarded path (ADR-914, ADR-956); nothing a companion does may delay or break DNS (CLU-004, `spec/02` §8); the UI is served by every node of a cluster, and also through the cloud relay under other names (ADR-1116, `spec/14`).
 
@@ -164,7 +168,7 @@ A companion at `xdr.home.example.net` and a node at `pi-01.home.example.net` sha
 
 **What it buys.** The full experience at home, and a companion page away from home with no new cloud work and no internet exposure of the companion's own sign-in.
 
-**When.** The recommendation of section 6 is H **in stages**: A and C now, and B4 for remote use only when the owner asks for remote use and after real Safari has been measured (Q2). Building A first loses nothing for B4: the registry, the keys, the claims, health, theme and the contract's common part are shared.
+**When.** The recommendation of section 6 is H **in stages**: A and C now, and B4 for remote use only when the owner asks for remote use and after real Safari has been measured (Q2, decided 2026-11-29). Building A first loses nothing for B4: the registry, the keys, the claims, health, theme and the contract's common part are shared.
 
 ### 4.6 One name at home and away
 
@@ -180,7 +184,7 @@ The owner wants one name for a companion that works at home and away, "in line w
 | **R3. A managed cloud name** (`<companion>.<location>.<slug>-dev.<suffix>`, paid, `docs/design/hosted.md`) | A cloud name for the companion | The managed name exists; new work is the helper issuing for a key the companion holds, renewals, CT, and a relay route as in R2 | As R2; and it is cross-site with the node's hosted names, so in a frame Safari blocks the companion's cookie |
 | **R4. The owner exposes the companion himself** (a port forward) | The companion's name, publicly | Nothing from WrenDNS | The companion faces the internet with no gate. Not supported. |
 
-**Plainly:** reaching a companion away from home through the node's name (R1) costs the cloud nothing and keeps the companion behind the node; one name everywhere (R2) needs a new relay route in `spec/14` and puts the companion's own sign-in on the internet. The recommendation (Q2) is: home only in version 1; R1 as the second stage when the owner wants remote use; R2 recorded as a need for the cloud team, not designed here.
+**Plainly:** reaching a companion away from home through the node's name (R1) costs the cloud nothing and keeps the companion behind the node; one name everywhere (R2) needs a new relay route in `spec/14` and puts the companion's own sign-in on the internet. The owner's decision (Q2, 2026-11-29) is: home only in version 1; R1 as the second stage when the owner wants remote use; R2 recorded as a need for the cloud team, not designed here.
 
 ## 5. Browser behaviour: what is measured and what is still to test
 
@@ -238,9 +242,9 @@ The owner wants one name for a companion that works at home and away, "in line w
 | BT-A7 | A same-site `fetch` from the companion's origin to the node's `/api/v1` with the node's cookie is refused by the gate; a cookie set by the companion with `Domain=example.net` named `wrendns_session` is ignored by the node, and cannot be named `__Host-…` | A | SS | High in Chromium and Firefox (measured `__Host-` rules); medium in Safari |
 | BT-A8 | A flood of cookies set by the companion for the shared domain gives the node's 431 page with the steps to clear them | A | SS | High |
 
-## 6. Recommendation (the owner's to accept or overturn)
+## 6. Recommendation (accepted by the owner on 2026-11-29: Q1, Q2)
 
-**Recommended: A at home, with C as its fallback, now. The pass-through (B4) for remote use as a second stage, when the owner wants remote use and after real Safari has been measured.** In the terms of section 4, that is H built in stages. This moves the recommendation away from the fourth version's B4.
+**Recommended, and decided by the owner on 2026-11-29: A at home, with C as its fallback, now. The pass-through (B4) for remote use as a second stage, when the owner wants remote use (not in version 1) and after real Safari has been measured.** In the terms of section 4, that is H built in stages. This moves the recommendation away from the fourth version's B4.
 
 **Why, in plain words.**
 
@@ -316,7 +320,7 @@ Answers the owner's statement "integrating them should automatically create the 
 4. **A provider that covers the zone** of the home domain, with a credential that may write `_acme-challenge.<name>` (the card prints the exact grant).
 5. Audit actions `companion.certificate_issued`, and no change to DNS answering (CLU-004).
 
-About 200 lines of Rust on top of CLD-903. Task T31.30, built only if Q3 says so and after T36.10d.
+About 200 lines of Rust on top of CLD-903. Task T31.30 is not in version 1: the owner chose the companion's own certificate for now (Q3), and T31.30 waits for T36.10d.
 
 **Never:** the node issuing a key for the companion, or a location's wildcard certificate handed to a companion. Either would let one party serve the other's names.
 
@@ -424,9 +428,9 @@ The common part of section 8.15 (manifest, health, revocation hint, roles, keys,
 - A companion's own API and MCP stay at its own address, with its own tokens (the XDR needs this for its local runner). This is outside the integration and allowed.
 - The node never forwards a node token to a companion. For a companion that wants to accept node tokens from agents, `POST /api/v1/companions/self/introspect` (its token) answers `active: true` only for a node token whose **only** scope is `companion:<id>:<max role>`; such a token is refused everywhere on the node (section 8.12), so a companion that receives one can do nothing with it at the node. This replaces ADR-1118 point 8's `GET /api/v1/auth/me` check, under which a companion received a full node token (Q8).
 
-## 8. The pass-through (B4): for remote use, or everywhere if the owner chooses it
+## 8. The pass-through (B4): STAGE 2, for remote use; not in version 1
 
-Under the recommendation this section is **stage 2**: built only when the owner wants companions reachable away from home through the relay (Q2), and then used for relayed shells, while A serves the home. Its subsections 8.2 (record fields and the guarded step), 8.5 (claims and keys), 8.8 (health), 8.11 (theme), 8.13 (roles), 8.15 (the common contract) and 8.18 (licences) are shared with A and are built in stage 1. This version applies the measurements (section 4.2) and the XDR team's findings (section 14) to every B4 rule.
+**Stage 2, not version 1.** The owner decided on 2026-11-29 (Q2) that remote use is not in version 1 and that this section is built as a second stage, through the cloud relay, after tests on real Safari. Everything below stays as the design for that stage. This section is stage 2: built when the owner wants companions reachable away from home through the relay, and then used for relayed shells, while A serves the home. Its subsections 8.2 (record fields and the guarded step), 8.5 (claims and keys), 8.8 (health), 8.11 (theme), 8.13 (roles), 8.15 (the common contract) and 8.18 (licences) are shared with A and are built in stage 1. This version applies the measurements (section 4.2) and the XDR team's findings (section 14) to every B4 rule.
 
 ### 8.1 Overview
 
@@ -471,7 +475,7 @@ The shell's `frame-src` stays `'self'`, which is exactly what B4 needs. With no 
 
 Generated, never typed: the companion token (shown once), `created_by` and `created_at`. The cluster also keeps one `registry_id` (16 random bytes, made with the first entry), which names the issuer of every assertion (section 8.5).
 
-**Upstream transport.** Recommended rule (Q10): HTTPS with a pin where the companion offers it; plain HTTP accepted as a weakening, with the preview saying "Traffic between the nodes and this companion is not encrypted. Anyone on that network path can read it and act as the people using it." Since the owner's decision that companions use the node's naming and certificate method, a companion normally has a trusted certificate for its own name, and `webpki` by that name is the default; plain HTTP stays for a companion that has none yet, and a companion on the same machine reached over loopback has no network path at all.
+**Upstream transport.** Rule decided by the owner (Q10): HTTPS with a pin where the companion offers it; plain HTTP accepted as a weakening, with the preview saying "Traffic between the nodes and this companion is not encrypted. Anyone on that network path can read it and act as the people using it." Since the owner's decision that companions use the node's naming and certificate method, a companion normally has a trusted certificate for its own name, and `webpki` by that name is the default; plain HTTP stays for a companion that has none yet, and a companion on the same machine reached over loopback has no network path at all.
 
 **The companion's own console.** The owner's model keeps it outside the integration, at the companion's own address. If that address is a node's host (same IP or name, any port), every browser that visits it sends the node's session cookie to it, because cookies ignore ports. The node cannot stop a direct visit. So the preview warns when the upstream host equals a node host, and the contract says the companion's own console listens on another address or name, or on loopback only (section 8.15).
 
@@ -483,7 +487,7 @@ Generated, never typed: the companion token (shown once), `created_by` and `crea
 
 The row is `Row { id: "companions", label: "Companion pages", paths: &["companion"], mode: Mode::Immediate, proof: None, weakens: companion_widened, test_only: false }`.
 
-**It is cluster-wide, which ADR-956 point 5 does not allow today.** Point 5 makes every guarded setting node-local, with `cluster-git` as the one cluster-wide setting, held by the primary. A registry that differed per node would give different menus and different trust on each node, so this row is previewed and confirmed on the node the admin uses and written through the primary (409 `primary_unreachable` if the primary is out of reach, as for any shared write). This needs the owner's amendment of point 5 (Q7), with `cluster-git` as the precedent. If the owner refuses, the registry becomes per node, and every node needs its own registration.
+**It is cluster-wide, which ADR-956 point 5 does not allow today.** Point 5 makes every guarded setting node-local, with `cluster-git` as the one cluster-wide setting, held by the primary. A registry that differed per node would give different menus and different trust on each node, so this row is previewed and confirmed on the node the admin uses and written through the primary (409 `primary_unreachable` if the primary is out of reach, as for any shared write). The owner approved this amendment of point 5 on 2026-11-29 (Q7), with `cluster-git` as the precedent; it takes effect when ADR-1121 is accepted.
 
 `companion_widened(old, new)` is true when an entry is added; when `upstream` changes; when `tls_pin` is removed or changed to any other value, or the scheme goes to `http`; when `blocked_paths` loses an item; when `allow_relay` turns on; when `claims`, `scopes` or `request_headers` gain an item; when `min_role` is lowered; or when `enabled` turns on. Weakening means a red mark and a sign-in within the last 10 minutes. Removing an entry, disabling it, renaming its label, moving it to another section and editing `pages` never weaken anything and are ordinary admin writes.
 
@@ -934,7 +938,7 @@ Items 1 to 3, 5, 10, 12, 13 and 15 to 22 are common to A and B4; items 4, 6 to 9
 9. **The root's public keys for companions.** A licensed companion verifies the statement and the key manifest itself, so it needs the offline root's public keys (today they ship only with each node release) and the manifest's format: publish them for companion authors, with how a root rotation reaches companions.
 10. **The entitlement stream in the timestamp statement**, so that a node can prove it has seen the latest entitlement sequence (above).
 
-**Cost on the node.** About 120 lines of Rust, reusing T36.18's envelope and manifest code; about 0.5 KiB of bundle for the card's licence lines; no new dependency; no RSS worth counting (a few statements of under 1 KiB). Built in T31.21 if the owner accepts Q6, and only once T36.18 exists; until then licensed companions cannot be enabled, and free ones are not affected.
+**Cost on the node.** About 120 lines of Rust, reusing T36.18's envelope and manifest code; about 0.5 KiB of bundle for the card's licence lines; no new dependency; no RSS worth counting (a few statements of under 1 KiB). Built in T31.21 (the owner decided Q6 on 2026-11-29), and only once T36.18 exists; until then licensed companions cannot be enabled, and free ones are not affected.
 
 ## 9. Option C, and the new tab as A's fallback
 
@@ -972,78 +976,78 @@ When ADR-1121 is accepted (under A; stage 2 adds B4 where marked):
 - If Q8 is accepted, ADR-1118 point 8's `/auth/me` check of agents' node tokens is replaced by the companion's own tokens and the limited introspection of section 7.13.
 - T31.9 and T31.11 carry a dated note: their signing-key and companion-grant parts wait for ADR-1121 and follow it once accepted.
 
-## 12. Decisions for the owner
+## 12. Decisions taken by the owner (2026-11-29)
 
-Ordered by importance. Each has one recommendation. Already decided and not asked again: design first and build after acceptance; one mechanism for all companions, the CMDB companion first, ADR-1118's new-tab link replaced; an admin registers any companion in a guarded step against a public contract; free companions work without the cloud link and licensed ones need it (2026-11-28); companions use the node's naming and certificate method (2026-11-28).
+The owner decided all ten questions on 2026-11-29. In each, the chosen option is marked **Chosen**; the others are kept and marked **Not chosen**. Every chosen option is (a). ADR-1121 stays Proposed until the browser tests on real Safari on macOS and iOS are done. Already decided before and not asked again: design first and build after acceptance; one mechanism for all companions, the CMDB companion first, ADR-1118's new-tab link replaced; an admin registers any companion in a guarded step against a public contract; free companions work without the cloud link and licensed ones need it (2026-11-28); companions use the node's naming and certificate method (2026-11-28).
 
 **Q1. How should companion pages appear inside WrenDNS at home?**
-- (a) In a frame from the companion's own trusted name under the home domain, and in a new tab where that is not possible. **Recommended.**
-- (b) Passed through the node in a sandboxed frame, everywhere (B4).
-- (c) Both now: the frame at home and the pass-through away (H).
-- (d) A new tab only.
+- (a) In a frame from the companion's own trusted name under the home domain, and in a new tab where that is not possible. **Chosen (owner, 2026-11-29).**
+- (b) Passed through the node in a sandboxed frame, everywhere (B4). **Not chosen.**
+- (c) Both now: the frame at home and the pass-through away (H). **Not chosen.**
+- (d) A new tab only. **Not chosen.**
 
 *Why:* it works in Safari, which the family uses, and the companion keeps its normal sign-in, links, storage and downloads. It is less code on the node, and if something fails there is still a separate site between the companion and WrenDNS.
 
 **Q2. Should companions be reachable away from home?**
-- (a) Not in version 1: the menu says "Available at home". Add the pass-through through the cloud relay as a second stage when you want it, after real Safari tests. **Recommended.**
-- (b) Build the pass-through for remote use now, Chromium and Firefox first.
-- (c) Ask the cloud team for a route that serves the companion's own name away from home too, so one name works everywhere.
-- (d) Never.
+- (a) Not in version 1: the menu says "Available at home". Add the pass-through through the cloud relay as a second stage when you want it, after real Safari tests. **Chosen (owner, 2026-11-29).**
+- (b) Build the pass-through for remote use now, Chromium and Firefox first. **Not chosen.**
+- (c) Ask the cloud team for a route that serves the companion's own name away from home too, so one name works everywhere. **Not chosen.**
+- (d) Never. **Not chosen.**
 
 *Why:* the remote pass-through costs about 1,400 more lines and makes companions route differently through it, and nothing is lost by building it second. One name everywhere needs a new relay route in the cloud protocol and puts the companion's own sign-in page on the internet.
 
 **Q3. Should registering a companion create its DNS name automatically?**
-- (a) Yes: the node creates `<companion>.<location>.<domain>` as a managed local record in the same guarded step, refuses a name that is taken, keeps it in step with the address and removes it with the companion. The companion gets its certificate itself for now; once WrenDNS's own certificate issuer exists, the node can also get the certificate for the companion's own key. **Recommended.**
-- (b) Yes, and build the certificate step in this milestone (it waits for the node's issuer).
-- (c) No: the admin adds names by hand.
+- (a) Yes: the node creates `<companion>.<location>.<domain>` as a managed local record in the same guarded step, refuses a name that is taken, keeps it in step with the address and removes it with the companion. The companion gets its certificate itself for now; once WrenDNS's own certificate issuer exists, the node can also get the certificate for the companion's own key. **Chosen (owner, 2026-11-29).**
+- (b) Yes, and build the certificate step in this milestone (it waits for the node's issuer). **Not chosen.**
+- (c) No: the admin adds names by hand. **Not chosen.**
 
 *Why:* it is what you asked for, and the companion still never writes WrenDNS settings. The companion's private key never leaves the companion, so no WrenDNS node can pose as it.
 
 **Q4. Accept the WrenDNS changes that a companion under the home domain makes necessary?**
-- (a) Yes: the sign-in cookie renamed with the `__Host-` prefix on HTTPS (everyone signs in again once), duplicate sign-in cookies refused, browser requests from other sites and sibling names refused on the API, and COOP on WrenDNS pages. **Recommended.**
-- (b) No.
+- (a) Yes: the sign-in cookie renamed with the `__Host-` prefix on HTTPS (everyone signs in again once), duplicate sign-in cookies refused, browser requests from other sites and sibling names refused on the API, and COOP on WrenDNS pages. **Chosen (owner, 2026-11-29).**
+- (b) No. **Not chosen.**
 
 *Why:* a companion on a sibling name can set cookies that WrenDNS receives and can send requests that carry WrenDNS's cookie. These four controls stop both; without them the frame is not safe.
 
 **Q5. How should WrenDNS hand the signed-in user to a framed companion?**
-- (a) A one-minute signed ticket, posted by the WrenDNS page only to the companion's exact address and tied to a value from the companion's own server; the companion then makes its own session, which ends no later than the WrenDNS session. **Recommended.**
-- (b) The same ticket in the frame's web address.
+- (a) A one-minute signed ticket, posted by the WrenDNS page only to the companion's exact address and tied to a value from the companion's own server; the companion then makes its own session, which ends no later than the WrenDNS session. **Chosen (owner, 2026-11-29).**
+- (b) The same ticket in the frame's web address. **Not chosen.**
 
 *Why:* a posted message reaches only the companion's page and is written to no log. A web address ends up in logs and in history.
 
 **Q6. Licences and the tenant.**
-- (a) Every ticket and assertion carries the cluster's cloud tenant when it is linked. The cloud signs each licence for one tenant and one companion; the node fetches licences over the tunnel once a day, never per request; it allows 7 days of billing grace and 30 days of offline grace at most; after that the menu says "Licence ended" and the companion's data is kept. **Recommended.**
-- (b) No check on the node; the licensed companion enforces its licence alone.
+- (a) Every ticket and assertion carries the cluster's cloud tenant when it is linked. The cloud signs each licence for one tenant and one companion; the node fetches licences over the tunnel once a day, never per request; it allows 7 days of billing grace and 30 days of offline grace at most; after that the menu says "Licence ended" and the companion's data is kept. **Chosen (owner, 2026-11-29).**
+- (b) No check on the node; the licensed companion enforces its licence alone. **Not chosen.**
 
 *Why:* a licence then cannot be reused by another tenant, and no page waits on the cloud. Free companions on unlinked nodes are not affected, as you decided.
 
 **Q7. Register companions once for the whole cluster?** (amends ADR-956 point 5)
-- (a) Previewed on one node and applied on every node through the primary, as `cluster-git` will be. **Recommended.**
-- (b) Register on each node separately.
+- (a) Previewed on one node and applied on every node through the primary, as `cluster-git` will be. **Chosen (owner, 2026-11-29).**
+- (b) Register on each node separately. **Not chosen.**
 
 *Why:* otherwise each node would show a different menu and trust different companions.
 
 **Q8. May a companion ever receive a full WrenDNS token?**
-- (a) No. A companion's own clients use the companion's own tokens at its address; a companion that accepts WrenDNS tokens may check only tokens limited to that one companion. **Recommended.** (Replaces ADR-1118 point 8's check.)
-- (b) Keep ADR-1118 as it is, where a companion receives full WrenDNS tokens from agents.
+- (a) No. A companion's own clients use the companion's own tokens at its address; a companion that accepts WrenDNS tokens may check only tokens limited to that one companion. **Chosen (owner, 2026-11-29).** (Replaces ADR-1118 point 8's check.)
+- (b) Keep ADR-1118 as it is, where a companion receives full WrenDNS tokens from agents. **Not chosen.**
 
 *Why:* a compromised companion could replay a full token against WrenDNS. A token limited to one companion is useless anywhere else.
 
 **Q9. Signing keys.**
-- (a) One key per node, published with the member list; after a member is removed, the companion accepts a new list only from a majority of the members it knows. **Recommended.**
-- (b) One key copied to every node.
+- (a) One key per node, published with the member list; after a member is removed, the companion accepts a new list only from a majority of the members it knows. **Chosen (owner, 2026-11-29).**
+- (b) One key copied to every node. **Not chosen.**
 
 *Why:* every copy of a private key widens who can sign. A removed node then cannot speak for the others.
 
 **Q10. Accept the proposed limits and defaults?**
-- (a) Accept: 16 companions with 16 menu pages each; tickets valid 60 s; companion sessions at most 12 hours and never past the WrenDNS session; companions told the user ID, name, role, permissions and tenant (email only if the admin adds it; the address only if added, except through the pass-through, where it is on by default); the menu section the companion asks for, which the admin can change; remote use off per companion until an admin turns it on; HTTPS to companions checked by their name (plain HTTP only behind the pass-through, named as a weakening). For the pass-through, if it is built: passes renewed while in use up to 8 hours, 6 requests at a time per page at the node, 24 per companion and 32 per node, answers up to 128 MiB, 30 s to wait for an answer by default and up to 120 s per companion, at most 4 requests at a time from a companion page, and no WebSocket in version 1. **Recommended.**
-- (b) Change some of them.
+- (a) Accept: 16 companions with 16 menu pages each; tickets valid 60 s; companion sessions at most 12 hours and never past the WrenDNS session; companions told the user ID, name, role, permissions and tenant (email only if the admin adds it; the address only if added, except through the pass-through, where it is on by default); the menu section the companion asks for, which the admin can change; remote use off per companion until an admin turns it on; HTTPS to companions checked by their name (plain HTTP only behind the pass-through, named as a weakening). For the pass-through, if it is built: passes renewed while in use up to 8 hours, 6 requests at a time per page at the node, 24 per companion and 32 per node, answers up to 128 MiB, 30 s to wait for an answer by default and up to 120 s per companion, at most 4 requests at a time from a companion page, and no WebSocket in version 1. **Chosen (owner, 2026-11-29).**
+- (b) Change some of them. **Not chosen.**
 
 *Why:* the numbers come from the XDR's real needs and the measured browser limits. They bound what one companion can cost a Pi-sized node.
 
 ## 13. Tasks
 
-T31.18 to T31.30 in `spec/10-roadmap-and-tasks.md`, milestone M31. Stage 1 (T31.18 to T31.25) builds A with its new-tab fallback; stage 2 (T31.26 to T31.29) builds B4 for the relay only if Q2 asks for it; T31.30 is the certificate step of section 7.4, only if Q3 asks for it and after T36.10d. None starts before T31.18 records the owner's answers; if Q1 is not A, T31.18 rewrites the tasks for the chosen option before any of them starts.
+T31.18 to T31.30 in `spec/10-roadmap-and-tasks.md`, milestone M31, ordered for the owner's decisions of 2026-11-29. **Version 1** (stage 1, T31.18 to T31.25) builds A with its new-tab fallback, registration with the managed record, the ticket handoff, the node controls, the licence check and the CMDB companion as first user. **T31.19 is the gate and comes first:** the browser tests on real Safari on macOS and iOS and the A-specific tests must pass before any node code (T31.20 onward) and before ADR-1121 is accepted. **Stage 2** (T31.26 to T31.29) builds B4 for remote use through the relay; it is not in version 1 (Q2). T31.30 is the certificate step of section 7.4; it is not in version 1 (Q3: the companion's own certificate for now) and waits for T36.10d.
 
 ## 14. The XDR team's findings, item by item
 
