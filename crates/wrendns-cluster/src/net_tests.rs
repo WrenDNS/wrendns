@@ -1536,7 +1536,7 @@ async fn replica_with_a_dead_primary_url(start: Start) {
             let cfg = client_config(&c.identity.reload()).unwrap();
             let (c2, r_url) = (Arc::clone(&c), format!("https://{r_addr}"));
             tokio::spawn(async move {
-                let _ = stream_once(c2, &r_url, cfg, true, Arc::new(Notify::new())).await;
+                let _ = stream_once(c2, &r_url, cfg, true, Arc::new(Switch::default())).await;
             });
         }
         c
@@ -1590,6 +1590,22 @@ async fn replica_with_a_dead_primary_url(start: Start) {
         )
         .await;
         assert!(replica.main_link_to_primary());
+        // REQ: CLU-005 (T24.38, ADR-1018) - the move back is on purpose: neither the replica nor
+        // the fallback peer it left records a link drop. The peer's record is read once it sees
+        // the stream gone (the drop is recorded before that is shown).
+        let (pe, rid) = (Arc::clone(&peer), replica.identity.meta.node_id.clone());
+        wait_until(
+            "the fallback peer sees the replica's stream end",
+            move || !pe.members().iter().any(|m| m.node_id == rid && m.connected),
+        )
+        .await;
+        let window = Duration::from_secs(600);
+        assert!(replica.link_drops(window).is_empty(), "replica drops");
+        assert!(
+            peer.link_drops(window).is_empty(),
+            "peer drops: {:?}",
+            peer.link_drops(window)
+        );
         let _primary = c;
     }
     assert_eq!(replica.connected_primary(), Some(p_url));
@@ -3250,6 +3266,155 @@ mod voters_linked {
         drop(up);
         let _restarted = t24_38_link(&c, "peer", "next-proc");
         assert_eq!(c.link_drops(Duration::from_secs(600))["peer"].0, 3);
+    }
+
+    // REQ: CLU-005 (T24.38, ADR-1018) - a link this node ends on purpose (a main link moved to
+    // the primary, or away from a fallback node) is not a drop; one that ends any other way is.
+    #[test]
+    fn clu_005_t24_38_a_switch_this_node_makes_records_no_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = t24_38_cluster(dir.path());
+        for _ in 0..3 {
+            let mut link = t24_38_link(&c, "peer", "same-proc");
+            let switch = Arc::new(Switch::default());
+            link.switch = Some(Arc::clone(&switch));
+            switch.fire();
+            drop(link);
+        }
+        assert_eq!(c.link_drops(Duration::from_secs(600)).len(), 0);
+        // A stream that carries a switch which never fired ends as a loss.
+        let mut link = t24_38_link(&c, "peer", "same-proc");
+        link.switch = Some(Arc::new(Switch::default()));
+        drop(link);
+        assert_eq!(c.link_drops(Duration::from_secs(600))["peer"].0, 1);
+    }
+
+    // REQ: CLU-005 (T24.38, ADR-1018) - a peer that says `Leaving` before its stream ends (it
+    // switched its main link) is not a drop; the same end without it (a crash, a timeout, a
+    // reset) is. Three such ends within the window still reach the count the check reads.
+    #[test]
+    fn clu_005_t24_38_a_peer_that_said_leaving_records_no_drop_and_a_loss_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = t24_38_cluster(dir.path());
+        let mut left = t24_38_link(&c, "peer", "same-proc");
+        left.peer_left = true;
+        drop(left);
+        assert_eq!(c.link_drops(Duration::from_secs(600)).len(), 0);
+        for n in 1..=3 {
+            drop(t24_38_link(&c, "peer", "same-proc"));
+            assert_eq!(c.link_drops(Duration::from_secs(600))["peer"].0, n);
+        }
+        // A later end on purpose adds nothing.
+        let mut left = t24_38_link(&c, "peer", "same-proc");
+        left.peer_left = true;
+        drop(left);
+        assert_eq!(c.link_drops(Duration::from_secs(600))["peer"].0, 3);
+    }
+
+    // REQ: CLU-005 (T24.38, ADR-1018) - a peer restarted three times, each time linking first to
+    // this node and then switching its main link elsewhere, leaves the count at zero.
+    #[test]
+    fn clu_005_t24_38_three_restarts_each_followed_by_a_switch_count_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = t24_38_cluster(dir.path());
+        for i in 0..3 {
+            let mut link = t24_38_link(&c, "peer", &format!("proc-{i}"));
+            link.peer_left = true;
+            drop(link);
+            assert_eq!(c.link_drops(Duration::from_secs(600)).len(), 0);
+        }
+        assert_eq!(c.link_drops(Duration::from_secs(600)).len(), 0);
+    }
+
+    fn t24_38_frames(frames: &[Frame]) -> Vec<u8> {
+        frames.iter().flat_map(wire::encode).collect()
+    }
+
+    // REQ: CLU-005 (T24.38, ADR-1018) - `Leaving` before a Hello is ignored (the stream goes on,
+    // nothing is flagged); after a Hello it ends the stream, and nothing after it is processed.
+    #[test]
+    fn clu_005_t24_38_leaving_needs_a_hello_and_ends_the_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = t24_38_cluster(dir.path());
+        let hello = |instance: &str| Frame {
+            body: Some(Body::Hello(Hello {
+                protocol: PROTOCOL,
+                cluster_id: c.identity.meta.cluster_id.clone(),
+                node_id: "peer".into(),
+                instance: instance.into(),
+                ..Hello::default()
+            })),
+        };
+        // The certificate names the peer before any Hello: that is not enough.
+        let mut peer = Some("peer".to_owned());
+        let mut count = StreamCount::new(&c);
+        let mut buf = t24_38_frames(&[leaving_frame()]);
+        let ended = handle_frames(
+            &c,
+            &mut buf,
+            &mut peer,
+            "inbound",
+            &EchoSlot::default(),
+            &mut count,
+        )
+        .unwrap();
+        assert!(!ended && !count.peer_left);
+        // Hello, Leaving, then a Hello from another process: the last is never applied.
+        let mut buf = t24_38_frames(&[hello("a"), leaving_frame(), hello("b")]);
+        let ended = handle_frames(
+            &c,
+            &mut buf,
+            &mut peer,
+            "inbound",
+            &EchoSlot::default(),
+            &mut count,
+        )
+        .unwrap();
+        assert!(ended && count.peer_left);
+        assert_eq!(c.link_drops.lock().unwrap().instance["peer"], "a");
+        drop(count);
+        assert_eq!(c.link_drops(Duration::from_secs(600)).len(), 0);
+    }
+
+    // REQ: CLU-005 (T24.38, ADR-1018) - a loss of one of a peer's streams while another stays up
+    // is remembered: when the last one ends on purpose, the one drop still counts.
+    #[test]
+    fn clu_005_t24_38_a_loss_on_one_stream_counts_when_the_last_ends_on_purpose() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = t24_38_cluster(dir.path());
+        let mut kept = t24_38_link(&c, "peer", "same-proc");
+        drop(t24_38_link(&c, "peer", "same-proc"));
+        assert_eq!(c.link_drops(Duration::from_secs(600)).len(), 0);
+        kept.peer_left = true;
+        drop(kept);
+        assert_eq!(c.link_drops(Duration::from_secs(600))["peer"].0, 1);
+        // Remembered once: a later purposeful end alone counts nothing more.
+        let mut again = t24_38_link(&c, "peer", "same-proc");
+        again.peer_left = true;
+        drop(again);
+        assert_eq!(c.link_drops(Duration::from_secs(600))["peer"].0, 1);
+    }
+
+    // REQ: CLU-005 (T24.38, ADR-1018) - `Leaving` round-trips on the wire, and a build that does
+    // not know field 7 reads the frame with no body (so it counts the end as before).
+    #[test]
+    fn clu_005_t24_38_leaving_frame_round_trips_and_is_skipped_by_an_older_peer() {
+        #[derive(Clone, PartialEq, prost::Oneof)]
+        enum OldBody {
+            #[prost(message, tag = "1")]
+            Hello(wire::Hello),
+        }
+        #[derive(Clone, PartialEq, prost::Message)]
+        struct OldFrame {
+            #[prost(oneof = "OldBody", tags = "1")]
+            body: Option<OldBody>,
+        }
+        let bytes = wire::encode(&leaving_frame());
+        let mut buf = bytes.clone();
+        let frames = wire::decode_all(&mut buf).unwrap();
+        assert!(matches!(frames[0].body, Some(Body::Leaving(_))));
+        let old = <OldFrame as prost::Message>::decode(&bytes[4..]).unwrap();
+        assert!(old.body.is_none());
     }
 }
 

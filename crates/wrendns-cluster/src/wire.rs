@@ -353,10 +353,17 @@ pub struct ManifestMsg {
     pub sig: Vec<u8>,
 }
 
+/// REQ: CLU-005 (T24.38, ADR-1018) - the last frame of a stream that its sender ends on purpose
+/// (it moves its main link to another node, or back to the primary): the receiver does not
+/// count the end as a link drop. A crash, a timeout or a broken connection cannot send it. An
+/// older peer skips it (prost ignores the unknown field) and counts the end as it always did.
+#[derive(Clone, PartialEq, Message)]
+pub struct Leaving {}
+
 /// One message on a stream.
 #[derive(Clone, PartialEq, Message)]
 pub struct Frame {
-    #[prost(oneof = "Body", tags = "1, 2, 3, 4, 5, 6")]
+    #[prost(oneof = "Body", tags = "1, 2, 3, 4, 5, 6, 7")]
     pub body: Option<Body>,
 }
 
@@ -376,6 +383,8 @@ pub enum Body {
     RpcRequest(RpcRequest),
     #[prost(message, tag = "6")]
     RpcResponse(RpcResponse),
+    #[prost(message, tag = "7")]
+    Leaving(Leaving),
 }
 
 /// A frame with its length prefix.

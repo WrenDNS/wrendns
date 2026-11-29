@@ -783,6 +783,8 @@ fn failover_check(f: &wrendns_api::model::ClusterFailover) -> wrendns_api::model
 /// REQ: CLU-005 (T24.38, ADR-1018) — a voter's link that drops this many times within
 /// [`UNSTABLE_WINDOW`] is reported as reached only some of the time. A restart of either node
 /// (a rolling upgrade) is not a drop: the peer comes back as another process (`Hello.instance`).
+/// Nor is a main link that either side moved on purpose (`Leaving`, `Switch`): the count is of
+/// unexpected losses of a link to a peer that stayed up.
 const UNSTABLE_DROPS: u32 = 3;
 const UNSTABLE_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
 
