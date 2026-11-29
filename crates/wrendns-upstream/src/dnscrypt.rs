@@ -293,7 +293,8 @@ fn unpad(mut v: Vec<u8>) -> Option<Vec<u8>> {
     Some(v)
 }
 
-/// The client's (or, in tests, the resolver's) X25519 secret key. It is wiped on drop.
+/// The client's (or, in tests, the resolver's) X25519 secret key. It is wiped on drop; copies
+/// of the 32 bytes made by value while it is built, or inside the library per query, are not.
 ///
 /// REQ: UPS-003 (NFR-005) — X25519 on `x25519-dalek` 3 (`curve25519-dalek` 5.1), not the
 /// `crypto_box` crate, whose `curve25519-dalek` 4.1.3 has no fix for RUSTSEC-2026-0620.
@@ -308,7 +309,7 @@ impl SecretKey {
     fn generate() -> Result<Self, getrandom::Error> {
         let mut bytes = Zeroizing::new([0u8; 32]);
         getrandom::fill(&mut *bytes)?;
-        Ok(Self::from_bytes(*bytes))
+        Ok(Self(StaticSecret::from(*bytes)))
     }
 
     fn public_key(&self) -> [u8; 32] {
@@ -1184,10 +1185,21 @@ mod tests {
     /// whatever our secret is (owner decision 2026-11-29, as libsodium).
     #[test]
     fn ups_003_box_rejects_low_order_peer_key() {
-        const LOW_ORDER: [&str; 3] = [
+        // RFC 7748 section 6.1 and libsodium's blocklist, with the forms whose top bit is set
+        // (the bit X25519 ignores) and the values at or above p.
+        const LOW_ORDER: [&str; 12] = [
             "0000000000000000000000000000000000000000000000000000000000000000",
             "0100000000000000000000000000000000000000000000000000000000000000",
             "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "0000000000000000000000000000000000000000000000000000000000000080",
+            "0100000000000000000000000000000000000000000000000000000000000080",
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b880",
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f11d7",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
         ];
         for peer in LOW_ORDER {
             for secret in [[0x12u8; 32], [0x78u8; 32], [0xa5u8; 32]] {
@@ -1202,6 +1214,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// REQ: UPS-003 — a key with a torsion component that is not of low order is accepted and
+    /// gives the same secret as the torsion-free key (the clamped scalar is a multiple of 8),
+    /// as with libsodium.
+    #[test]
+    fn ups_003_box_accepts_torsion_component_key() {
+        use curve25519_dalek::constants::EIGHT_TORSION;
+        use curve25519_dalek::edwards::EdwardsPoint;
+        let k = [0x5au8; 32];
+        let honest = EdwardsPoint::mul_base_clamped(k);
+        let honest_u = honest.to_montgomery().to_bytes();
+        assert_eq!(honest_u, SecretKey::from_bytes(k).public_key());
+        let ours = SecretKey::from_bytes([0x21u8; 32]);
+        let nonce = [7u8; 24];
+        let mut tried = 0;
+        for t in &EIGHT_TORSION[1..] {
+            let mixed = (honest + t).to_montgomery().to_bytes();
+            if mixed == honest_u {
+                continue;
+            }
+            tried += 1;
+            for c in [
+                Construction::XSalsa20Poly1305,
+                Construction::XChaCha20Poly1305,
+            ] {
+                let plain = Box2::new(c, &honest_u, &ours).unwrap();
+                let with_t = Box2::new(c, &mixed, &ours)
+                    .expect("a key with a torsion component is accepted");
+                let sealed = plain.seal(&nonce, b"hello".to_vec()).unwrap();
+                assert_eq!(with_t.open(&nonce, &sealed).unwrap(), b"hello");
+            }
+        }
+        assert!(tried > 0);
     }
 
     /// REQ: UPS-003 — a certificate whose key is of low order is skipped like an invalid one:
