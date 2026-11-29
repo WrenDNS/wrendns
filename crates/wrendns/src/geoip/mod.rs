@@ -491,6 +491,7 @@ impl GeoIp {
             Err(code) => {
                 warn!(
                     code,
+                    hint = hint(&code, &self.opts.limits),
                     "geoip: the download was not accepted; the old database is kept"
                 );
                 i.failures = i.failures.saturating_add(1);
@@ -654,6 +655,30 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
         out
     })
+}
+
+/// What a failure code means for the admin, with the limits in effect. The source must be the
+/// publisher's country-level CSV (`dbip-country-lite-YYYY-MM.csv.gz`): the city and ASN files and
+/// MaxMind-format (`.mmdb`) files are other databases this node does not read.
+pub(crate) fn hint(code: &str, l: &Limits) -> String {
+    const MIB: u64 = 1024 * 1024;
+    let country =
+        "the source must be the country-level CSV, gzipped (dbip-country-lite-YYYY-MM.csv.gz)";
+    match code {
+        "too_large" => format!(
+            "the file is larger than the limit ({} MiB compressed, {} MiB uncompressed, {} rows); {country}",
+            l.max_download / MIB,
+            l.max_inflated / MIB,
+            l.max_rows
+        ),
+        "unsupported_format" => {
+            format!("the file is not a gzip CSV of start,end,country rows; {country}")
+        }
+        "malformed_row" | "too_few_countries" | "missing_family" => {
+            format!("the file's rows are not the expected shape; {country}")
+        }
+        _ => String::new(),
+    }
 }
 
 /// A failure of the HTTP client as a stable code (never a response body).
