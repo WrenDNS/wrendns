@@ -502,7 +502,7 @@ impl Cache {
         resp: &[u8],
         now: Instant,
     ) -> Result<(), Uncacheable> {
-        let prepared = entry::prepare(q, resp, Some(&self.policy), now);
+        let prepared = entry::prepare(q, resp, &self.policy, now);
         let mut guard = self.shard(key).lock();
         let shard = &mut *guard;
         match prepared {
@@ -540,10 +540,7 @@ impl Cache {
         client: &Client<'_>,
         out: &mut [u8],
     ) -> Option<(usize, u16)> {
-        let now = Instant::now();
-        let e = entry::prepare(q, resp, None, now).ok()?;
-        let len = entry::write(&e, client, now, None, out)?;
-        Some((len, e.answer_at))
+        entry::render(q, resp, client, out)
     }
 
     /// REQ: DNS-006 (T6.13) — every cached answer for `name` (any type, view, or DO/CD

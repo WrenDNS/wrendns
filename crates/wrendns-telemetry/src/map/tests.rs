@@ -538,10 +538,14 @@ fn throughput_ab(clients: u64, settings: Settings) {
     };
     let (mut off, mut on) = (Vec::new(), Vec::new());
     let _ = run(false); // warm the allocator and the caches
-    for _ in 0..7 {
+    // REQ: OBS-901 — `AB_RUNS=1` runs one off and one on measurement and prints them raw, so a
+    // caller can alternate two builds process by process (the default is the 7 runs).
+    let runs: usize = std::env::var("AB_RUNS").map_or(7, |n| n.parse().unwrap_or(7));
+    for _ in 0..runs {
         off.push(run(false));
         on.push(run(true));
     }
+    println!("RAW off {off:?} on {on:?}");
     let median = |v: &mut Vec<f64>| {
         v.sort_by(f64::total_cmp);
         v[v.len() / 2]

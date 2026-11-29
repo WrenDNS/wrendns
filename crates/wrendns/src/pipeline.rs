@@ -8087,11 +8087,14 @@ mod relayed_tests {
     /// Time (noisy: two builds differ by a few percent from code layout alone):
     /// `cargo test --release -p wrendns --bin wrendns measure_handle_cost -- --ignored --nocapture`.
     ///
-    /// Count (exact and repeatable; the way to compare two trees): run the same test binary under
-    /// `valgrind --tool=callgrind` with `COUNT_N=100000` and again with `COUNT_N=300000`, and
-    /// divide the difference of the two `I refs` totals by 200000 for the instructions per query;
-    /// `COUNT_PATH=relayed` counts the relayed entry instead. Build both trees the same way
-    /// (release profile) and compare the numbers.
+    /// Count (exact and repeatable; the way to compare two trees): `scripts/callgrind-per-query.sh
+    /// BIN measure_handle_cost 2000 6000 7` runs the test binary under `valgrind --tool=callgrind
+    /// --cache-sim=yes --branch-sim=yes` with `COUNT_N=2000` and with `COUNT_N=6000`, seven times,
+    /// and divides the difference of the two totals by 4000: the instructions, branches,
+    /// mispredicted branches and D1 misses per query, the median of the 7 runs last. `COUNT_LISTS=1`
+    /// loads a filter; `COUNT_PATH=relayed` counts the relayed entry instead. Build both trees the
+    /// same way (release profile, the same flags: the mispredicted-branch count moves by whole
+    /// units with the layout of the code, see T26.7 in spec/10) and compare the medians.
     #[tokio::test]
     #[ignore = "a measurement, run by hand"]
     async fn measure_handle_cost() {
@@ -8167,11 +8170,15 @@ mod relayed_tests {
     /// what a query costs that the cache has not got, answered by the stub upstream of this
     /// module's `node()` (a distinct name each time, so every query is a miss and an insert).
     /// Callgrind counts everything the thread does, the stub upstream, the sockets and tokio
-    /// included, so the base is large (recorded in spec/10, T26.7); the number to compare between
-    /// two trees is the difference. Count it as `measure_handle_cost` is counted:
-    /// `COUNT_N=1000` and `COUNT_N=3000` under `valgrind --tool=callgrind`, the difference of the
-    /// `I refs` totals divided by 2000 (the names are built in the test, of one length whatever
-    /// the index, so the two counts cost the same per query: the same in both trees).
+    /// included, so the base is large (recorded in spec/10, T26.7) and the number to compare
+    /// between two trees is the difference. ONE method, the one the gate is read by:
+    /// `scripts/callgrind-per-query.sh BIN measure_miss_cost 1000 3000 7` runs the test binary
+    /// under `valgrind --tool=callgrind --cache-sim=yes --branch-sim=yes` with `COUNT_N=1000` and
+    /// with `COUNT_N=3000` (the names are built in the test, of one length whatever the index, so
+    /// the two counts cost the same per query), seven times, and divides the difference of the two
+    /// totals by 2000: instructions, branches, mispredicted branches and D1 misses per miss, the
+    /// median of the 7 runs last (the runs of one build spread by about 0.15% in instructions:
+    /// tokio's timers and the stub's socket are not exactly the same every run).
     /// Time: `cargo test --release -p wrendns --bin wrendns measure_miss_cost -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore = "a measurement, run by hand"]

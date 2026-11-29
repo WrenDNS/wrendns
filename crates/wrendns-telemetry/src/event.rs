@@ -186,6 +186,20 @@ impl Answer {
         a
     }
 
+    /// An IPv4 address.
+    #[inline]
+    pub fn v4(b: [u8; 4]) -> Self {
+        let mut addr = [0; 16];
+        addr[..4].copy_from_slice(&b);
+        Self { len: 4, addr }
+    }
+
+    /// An IPv6 address.
+    #[inline]
+    pub fn v6(b: [u8; 16]) -> Self {
+        Self { len: 16, addr: b }
+    }
+
     /// The address bytes (4 or 16), or an empty slice.
     pub fn as_bytes(&self) -> &[u8] {
         &self.addr[..usize::from(self.len)]
@@ -553,7 +567,13 @@ pub(crate) fn decode(buf: &[u8]) -> Option<Record> {
                 return None;
             }
             let wire = r.bytes(n)?;
-            let answer = Answer::from_bytes(r.bytes(tag)?);
+            // REQ: OBS-902, OBS-901 — a fixed-size copy by tag (no variable-length `memcpy`
+            // on the aggregator's decode, which every event passes, the sampler on or off).
+            let answer = match tag {
+                0 => Answer::NONE,
+                4 => Answer::v4(r.bytes(4)?.try_into().ok()?),
+                _ => Answer::v6(r.bytes(16)?.try_into().ok()?),
+            };
             let mut name = Name::default();
             name.bytes[..n].copy_from_slice(wire);
             name.len = u8::try_from(n).ok()?;

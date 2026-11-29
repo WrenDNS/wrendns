@@ -1176,12 +1176,71 @@ fn obs_003_answer_only_for_a_and_aaaa() {
     }
 }
 
+/// REQ: OBS-902, DNS-006 (ADR-1122 section 1) — the render of a miss builds no entry, and writes
+/// what an entry written on a hit does, with the upstream's own TTLs: the same bytes as a hit
+/// for the answer inserted a moment before (TTLs inside the cache's bounds), the TTLs unclamped
+/// where they are outside them, TC with the question only when `out` is too small, an answer
+/// that is no answer to the question refused.
+#[test]
+fn obs_902_render_is_what_a_hit_writes_with_the_upstream_ttls() {
+    let t0 = Instant::now();
+    for (edns, ttls) in [
+        (Some(EdnsOut::new(1232)), vec![300u32, 120]),
+        (None, vec![300]),
+        (Some(EdnsOut::new(512)), vec![60, 60, 60]),
+    ] {
+        let msg = query_bytes("WwW.Example.org", rtype::A, edns, 0x1234);
+        let q = parse_query(&msg).unwrap();
+        let client = Client::from_query(&q, edns);
+        let upstream = upstream_a(&q, &ttls);
+        let cache = Cache::new(CachePolicy::default());
+        cache.insert(&key(&q), &q, &upstream, t0).unwrap();
+        let mut hit = [0u8; 1500];
+        let Lookup::Hit { len: hl, .. } = cache.get(&key(&q), &q.qname, &client, t0, &mut hit)
+        else {
+            panic!("hit");
+        };
+        let mut rendered = [0u8; 1500];
+        let (rl, _) = Cache::render_answer(&q, &upstream, &client, &mut rendered).unwrap();
+        assert_eq!(&rendered[..rl], &hit[..hl], "edns {edns:?}, ttls {ttls:?}");
+    }
+    // TTLs outside the cache's bounds reach the client as the upstream sent them.
+    let msg = query_bytes("odd.example.org", rtype::A, Some(EdnsOut::new(1232)), 9);
+    let q = parse_query(&msg).unwrap();
+    let client = Client::from_query(&q, Some(EdnsOut::new(1232)));
+    let upstream = upstream_a(&q, &[7, 9_000_000]);
+    let mut out = [0u8; 1500];
+    let (len, _) = Cache::render_answer(&q, &upstream, &client, &mut out).unwrap();
+    assert_eq!(answer_ttls(&out[..len]), vec![7, 9_000_000]);
+    let s = summarize(&out[..len]).unwrap();
+    assert_eq!((s.header.ancount, s.header.arcount), (2, 1));
+    assert_eq!(s.header.id, 9);
+    // A negative answer renders too (it is cacheable, but a REFUSED one is not: it renders).
+    let neg = upstream_negative(&q, rcode::REFUSED, None);
+    let (len, at) = Cache::render_answer(&q, &neg, &client, &mut out).unwrap();
+    assert_eq!(at, 0);
+    assert_eq!(summarize(&out[..len]).unwrap().rcode, rcode::REFUSED);
+    // Too small for the answer: truncated, the question and the client's OPT only.
+    let mut tiny = vec![0u8; q.question_end + 11 + 8];
+    // (The offset is the answer's as it came; the pipeline drops it when TC is set.)
+    let (len, _) = Cache::render_answer(&q, &upstream, &client, &mut tiny).unwrap();
+    let s = summarize(&tiny[..len]).unwrap();
+    assert!(s.header.flags.tc());
+    assert_eq!((s.header.ancount, s.header.arcount), (0, 1));
+    // Not an answer to this question.
+    let other = query_bytes("other.example.org", rtype::A, None, 1);
+    let qo = parse_query(&other).unwrap();
+    assert!(Cache::render_answer(&qo, &upstream, &client, &mut out).is_none());
+}
+
 /// REQ: OBS-902, NFR-001 (ADR-1122 section 1) — a measurement tool, not a gate: what the cache
 /// does for a miss that the answer address touches, with no sockets and no runtime: the insert
-/// (`prepare` with the policy) and the render for the client (`prepare` with none, then the
-/// write), once per iteration. Count it with `COUNT_N=2000` and `COUNT_N=6000` under
-/// `valgrind --tool=callgrind` on a release test binary, the difference of the `I refs` totals
-/// divided by 4000: the instructions per miss, comparable between two trees (REQ: NFR-001).
+/// (one `prepare` under the policy, making the entry) and the render for the client (one walk of
+/// the answer, no entry), once per iteration. Count it by the same method as the end-to-end miss
+/// (`measure_miss_cost` in the `wrendns` binary): `scripts/callgrind-per-query.sh BIN
+/// measure_miss_cache_cost 2000 6000 7` on a release test binary (`COUNT_N=2000` and `6000` under
+/// callgrind with cache and branch simulation, the difference of the totals divided by 4000, the
+/// median of 7 runs): the instructions per miss, comparable between two trees (REQ: NFR-001).
 /// Time: `cargo test --release -p wrendns-cache --test cache measure_miss_cache_cost -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, run by hand"]
