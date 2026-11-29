@@ -439,7 +439,7 @@ The common part of section 8.15 (manifest, health, revocation hint, roles, keys,
 
 This part is the version 1 contract in one place. A companion author builds from it, with the schemas and test vectors that T31.23 publishes from it. It was completed on 2026-11-29 after the first companion implementer read the earlier text and listed 33 points where a shape or an order of steps was missing (section 14.1).
 
-**Precedence.** For version 1, this part wins where sections 7.1 to 7.13, 8 or 9 say something different. Section 8 stays the design of stage 2. Rules marked **(proposed P1)** to **(proposed P5)** are new rules of consequence. They are written here so a companion can be built against them, and they wait for the owner's confirmation in ADR-1121. If the owner changes one, this part changes before T31.20 starts.
+**Precedence.** For version 1, this part wins where sections 7.1 to 7.13, 8 or 9 say something different. Section 8 stays the design of stage 2. Rules marked **(proposed P1)** to **(proposed P5)** were proposed on 2026-11-29 and confirmed by the owner the same day (ADR-1121 points P1 to P5); the marks are kept so each rule can be traced to its point.
 
 **Words.** *MUST* and *MUST NOT* are duties; *SHOULD* is a strong default; *MAY* is a free choice. "The shell" is the WrenDNS page in the browser. "The node" is a WrenDNS member. "The frame" is the companion's document inside the pane. "The companion's server" is the program behind the companion's own HTTPS name. "A ticket-made session" is a companion session minted from a ticket; "a local session" is one the companion made from its own sign-in.
 
