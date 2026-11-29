@@ -34,7 +34,7 @@ use crate::rollout;
 
 /// How often the primary looks for a changed configuration or snapshot.
 const PUBLISH_EVERY: Duration = Duration::from_millis(500);
-/// How long a configuration write in flight holds the publisher back at most (CLU-013).
+/// How long the publisher waits for a configuration write in flight, at most (CLU-013).
 const WRITE_GATE_MAX: Duration = Duration::from_secs(30);
 pub(crate) const APPLIED: &str = "applied.json";
 const PUBLISHED: &str = "published.json";
@@ -1225,8 +1225,9 @@ struct Primary {
     last_failure: Option<rollout::Failure>,
     counts: std::collections::BTreeMap<String, u64>,
     canaries_offline_since: Option<u64>,
-    /// Since when a configuration write in flight has held the publisher back.
-    gate_since: Option<std::time::Instant>,
+    /// When the warning for a write that held the publish gate too long was logged (once per
+    /// episode: cleared when the pass next gets the lock).
+    gate_warned: Option<std::time::Instant>,
 }
 
 impl Primary {
@@ -1302,7 +1303,7 @@ impl Primary {
             last_failure: None,
             counts: std::collections::BTreeMap::new(),
             canaries_offline_since: None,
-            gate_since: None,
+            gate_warned: None,
         })
     }
 
@@ -1697,27 +1698,37 @@ impl Primary {
         // REQ: CLU-013 - a configuration write commits its rows to `state.db` and only then
         // reloads the live configuration, all under `config_writes`. A pass in between would
         // read the new rows next to the old live configuration and publish them as a stable
-        // version, with no bake. So the pass takes the same lock for its gather and publish: a
-        // write in flight means no publish now, the next pass (500 ms) sees both halves. The
-        // lock is released when the write ends, with a failed reload too (then the stored rows
-        // are published as they are). A write that holds it past `WRITE_GATE_MAX` stops
-        // holding the publisher back. An emergency or pinned primary reads no live state.
+        // version, with no bake. So the pass takes the same lock for its gather and publish.
+        // The lock is a FIFO queue, so a pass that finds a write in flight waits in line (after
+        // running the rollout tick, so bake and guard timing don't wait) and gets the lock right
+        // after the write holding it, however many writes follow. The wait is bounded by
+        // `WRITE_GATE_MAX`: a write stuck that long stops holding the publisher back, and the
+        // pass then publishes without the gate (one warning per episode). A write whose reload
+        // fails ends too, and the stored rows are then published as they are: next to the live
+        // configuration that did not take them, in a version that goes to every node without a
+        // bake (the node is really in "saved but not applied"; a promoted primary adopts the
+        // rows). An emergency or pinned primary reads no live state and doesn't wait.
         let sources = Arc::clone(&self.sources);
         let gate = if self.emergency || self.ro.pinned.is_some() {
             None
         } else if let Ok(g) = sources.config_writes.try_lock() {
-            self.gate_since = None;
+            self.gate_warned = None;
             Some(g)
         } else {
-            let since = *self.gate_since.get_or_insert_with(std::time::Instant::now);
-            if since.elapsed() < WRITE_GATE_MAX {
-                self.tick(epoch).await;
-                return true;
+            self.tick(epoch).await;
+            if let Ok(g) = tokio::time::timeout(WRITE_GATE_MAX, sources.config_writes.lock()).await
+            {
+                self.gate_warned = None;
+                Some(g)
+            } else {
+                if self.gate_warned.is_none() {
+                    self.gate_warned = Some(std::time::Instant::now());
+                    warn!(
+                        "cluster: a configuration write has held the publish gate for over {WRITE_GATE_MAX:?}; publishing anyway"
+                    );
+                }
+                None
             }
-            warn!(
-                "cluster: a configuration write has held the publish gate for over {WRITE_GATE_MAX:?}; publishing anyway"
-            );
-            None
         };
         match self.gather().await {
             Gather::Ready(g) => self.publish(epoch, &g),
@@ -2735,9 +2746,9 @@ device_domain = \"home.arpa\"
     }
 
     /// REQ: CLU-003, CLU-013 - a stored change and the live configuration that applies it go out as
-    /// one version: while a configuration write holds the write gate (committed to `state.db`, the
-    /// reload not yet done), the publisher publishes nothing, so no version carries the new rows
-    /// next to the old live configuration.
+    /// one version: while a configuration write holds the write lock (committed to `state.db`, the
+    /// reload not yet done), the publisher waits for it, so no version carries the new rows next
+    /// to the old live configuration. The pass publishes once the write has ended.
     #[tokio::test]
     async fn clu_013_no_publish_between_a_stored_change_and_its_reload() {
         let _turn = crate::secrets_api_tests::GATE.lock().await;
@@ -2751,8 +2762,8 @@ device_domain = \"home.arpa\"
         let mut p = Primary::open(Arc::clone(&new.primary), Arc::clone(&h.src), false).unwrap();
         let (_, epoch) = new.primary.role();
         assert!(p.pass(epoch).await);
-        let (stable, seq) = (p.stable, p.last.seq);
-        // A write has committed its row and waits for the reload: the gate is held.
+        let seq = p.last.seq;
+        // A write has committed its row and waits for the reload: the lock is held.
         let write = h.src.config_writes.lock().await;
         let state = Arc::clone(h.auth.state());
         let before = state.config_version().unwrap();
@@ -2768,19 +2779,227 @@ device_domain = \"home.arpa\"
             )
             .unwrap();
         assert!(state.config_version().unwrap() > before);
-        assert!(p.pass(epoch).await);
-        assert_eq!(
-            (p.stable, p.last.seq),
-            (stable, seq),
-            "nothing is published between the commit and the reload"
+        let started = std::time::Instant::now();
+        let (ok, ()) = tokio::join!(p.pass(epoch), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(write);
+        });
+        assert!(ok);
+        assert!(
+            started.elapsed() >= Duration::from_millis(300),
+            "the pass waited for the write to end"
         );
-        // The reload is done and the gate open: the change and the live configuration go out.
-        drop(write);
+        assert_eq!(
+            p.last.seq,
+            seq + 1,
+            "the change is published once, after the write"
+        );
+        let _ = new.stop.send(true);
+    }
+
+    /// REQ: CLU-013 - a write that holds the lock for over `WRITE_GATE_MAX` stops holding the
+    /// publisher back: the pass then publishes without the lock, and goes on.
+    #[tokio::test(start_paused = true)]
+    async fn clu_013_a_stuck_write_holds_the_publisher_back_for_a_bounded_time() {
+        let _turn = crate::secrets_api_tests::GATE.lock().await;
+        let new = crate::secrets_api_tests::pair("1.1.0", "1.1.0").await;
+        let h = crate::credential_tests::harness_in(
+            "[local]
+device_domain = \"home.arpa\"
+",
+            Some(Arc::clone(&new.primary)),
+        );
+        let mut p = Primary::open(Arc::clone(&new.primary), Arc::clone(&h.src), false).unwrap();
+        let (_, epoch) = new.primary.role();
         assert!(p.pass(epoch).await);
+        let seq = p.last.seq;
+        let _stuck = h.src.config_writes.lock().await;
+        h.auth
+            .state()
+            .put_managed(
+                crate::managed::LOCATION,
+                "lab",
+                r#"{"networks":["198.51.100.0/24"]}"#,
+                None,
+                None,
+                1,
+                "test",
+            )
+            .unwrap();
+        let t0 = tokio::time::Instant::now();
+        assert!(p.pass(epoch).await);
+        assert!(t0.elapsed() >= WRITE_GATE_MAX, "it waited the whole bound");
+        assert!(p.gate_warned.is_some(), "and said so once");
+        assert!(p.last.seq > seq, "then it published without the lock");
+        let _ = new.stop.send(true);
+    }
+
+    /// REQ: CLU-003, CLU-013 - through the real write path: a PUT that changes a stored row is
+    /// published together with the live configuration that applies it, as one version, while the
+    /// publisher passes run all the time (no version carries the new rows next to the old live
+    /// configuration), and the write lock is held until the reload answers.
+    #[tokio::test]
+    async fn clu_013_a_write_through_the_api_goes_out_as_one_version() {
+        let _turn = crate::secrets_api_tests::GATE.lock().await;
+        let new = crate::secrets_api_tests::pair("1.1.0", "1.1.0").await;
+        let h = crate::credential_tests::harness_in(
+            "[local]
+device_domain = \"home.arpa\"
+",
+            Some(Arc::clone(&new.primary)),
+        );
+        let mut p = Primary::open(Arc::clone(&new.primary), Arc::clone(&h.src), false).unwrap();
+        let (_, epoch) = new.primary.role();
+        assert!(p.pass(epoch).await);
+        let (seq, config, rows) = (
+            p.last.seq,
+            p.last.config.clone(),
+            p.last.node_managed.clone(),
+        );
+        let body = serde_json::json!({"networks": ["198.51.100.0/24"]});
+        let write = h.call("PUT", "/api/v1/locations/lab", Some(&body));
+        tokio::pin!(write);
+        let mut answer = None;
+        let mut versions = Vec::new();
+        let mut after = 0;
+        while after < 20 {
+            if answer.is_none() {
+                tokio::select! {
+                    r = &mut write => answer = Some(r),
+                    () = tokio::task::yield_now() => {}
+                }
+            } else {
+                after += 1;
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let before = p.last.seq;
+            assert!(p.pass(epoch).await);
+            if p.last.seq != before {
+                versions.push((p.last.config.clone(), p.last.node_managed.clone()));
+            }
+        }
+        let (status, _, v) = answer.unwrap();
+        assert_eq!(status, axum::http::StatusCode::OK, "{v}");
+        assert_eq!(
+            versions.len(),
+            1,
+            "the stored change and its reload are one version: {versions:?}"
+        );
+        assert!(
+            versions[0].0 != config && versions[0].1 != rows,
+            "that version carries the new rows and the new live configuration"
+        );
+        assert!(p.last.seq > seq);
+        let _ = new.stop.send(true);
+    }
+
+    /// REQ: CLU-013 - a write whose client goes away (the request future is dropped as soon as
+    /// the write holds the lock) still runs to its end: committed, reloaded, the lock released.
+    /// A smoke test of the detached path: the cut-off in the middle of the commit's blocking task
+    /// (the case `detach_write` closes) depends on timing and is not forced here.
+    #[tokio::test]
+    async fn clu_013_a_write_runs_to_its_end_when_the_client_goes_away() {
+        let _turn = crate::secrets_api_tests::GATE.lock().await;
+        let new = crate::secrets_api_tests::pair("1.1.0", "1.1.0").await;
+        let h = crate::credential_tests::harness_in(
+            "[local]
+device_domain = \"home.arpa\"
+",
+            Some(Arc::clone(&new.primary)),
+        );
+        let body = serde_json::json!({"networks": ["198.51.100.0/24"]});
+        // The client leaves the moment the write has taken the lock.
+        {
+            let request = h.call("PUT", "/api/v1/locations/lab", Some(&body));
+            tokio::pin!(request);
+            let held = async {
+                while h.src.config_writes.try_lock().is_ok() {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::select! {
+                _ = &mut request => panic!("the write answered before the client left"),
+                () = held => {}
+            }
+        }
+        let mut applied = false;
+        for _ in 0..100 {
+            if h.src.config.load().location.len() == 1 && h.src.config_writes.try_lock().is_ok() {
+                applied = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            applied,
+            "the change was committed and reloaded all the same"
+        );
+        let _ = new.stop.send(true);
+    }
+
+    /// REQ: CLU-013 - the publisher queues for the write lock (the lock is FIFO) instead of
+    /// polling it: a write that starts after the publisher is waiting goes behind it, so
+    /// back-to-back writes cannot starve the pass. The pass publishes right after the write in
+    /// flight, before the later one.
+    #[tokio::test]
+    async fn clu_013_the_publisher_queues_ahead_of_later_writes() {
+        let _turn = crate::secrets_api_tests::GATE.lock().await;
+        let new = crate::secrets_api_tests::pair("1.1.0", "1.1.0").await;
+        let h = crate::credential_tests::harness_in(
+            "[local]
+device_domain = \"home.arpa\"
+",
+            Some(Arc::clone(&new.primary)),
+        );
+        let mut p = Primary::open(Arc::clone(&new.primary), Arc::clone(&h.src), false).unwrap();
+        let (_, epoch) = new.primary.role();
+        assert!(p.pass(epoch).await);
+        let seq = p.last.seq;
+        let src = Arc::clone(&h.src);
+        let first = src.config_writes.lock().await;
+        h.auth
+            .state()
+            .put_managed(
+                crate::managed::LOCATION,
+                "lab",
+                r#"{"networks":["198.51.100.0/24"]}"#,
+                None,
+                None,
+                1,
+                "test",
+            )
+            .unwrap();
+        let later_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&later_started);
+        let writers = async {
+            // The pass is waiting by now; a later write queues behind it and holds the lock long.
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let src2 = Arc::clone(&src);
+            let later = tokio::spawn(async move {
+                let _held = src2.config_writes.lock().await;
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+            });
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            drop(first);
+            later.await.unwrap();
+        };
+        let pass = async {
+            let started = std::time::Instant::now();
+            let ok = p.pass(epoch).await;
+            (ok, started.elapsed())
+        };
+        let ((ok, took), ()) = tokio::join!(pass, writers);
+        assert!(ok);
+        assert!(
+            took < Duration::from_millis(1000),
+            "the pass did not wait for the later write"
+        );
         assert!(
             p.last.seq > seq,
-            "the change is published once the gate opens"
+            "it published right after the write in flight"
         );
+        assert!(later_started.load(std::sync::atomic::Ordering::SeqCst));
         let _ = new.stop.send(true);
     }
 

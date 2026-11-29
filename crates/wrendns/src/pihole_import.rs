@@ -1030,6 +1030,14 @@ pub(crate) fn commit(
 /// When the change is stored but the reload fails, the answer says so with `applied: false` and
 /// the stored version, so the caller can audit the change (the API turns that answer into a 500).
 pub(crate) async fn apply(src: Arc<Sources>, id: String, by: String) -> Result<Value, Problem> {
+    // REQ: CLU-013 - to its end, with the write lock held until the reload answers, whether or
+    // not the client stays connected.
+    tokio::spawn(apply_stored(src, id, by))
+        .await
+        .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
+}
+
+async fn apply_stored(src: Arc<Sources>, id: String, by: String) -> Result<Value, Problem> {
     let at = now();
     let plan = take(&id, at, &by).ok_or_else(|| {
         Problem::not_found(
