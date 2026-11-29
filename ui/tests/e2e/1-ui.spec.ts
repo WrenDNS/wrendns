@@ -260,6 +260,10 @@ test('obs_003 query log filters by answer address', async () => {
   await page.getByTestId('answer-filter').fill('198.51.100.9');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.getByText('No queries match.')).toBeVisible({ timeout: 10_000 });
+  // Clear drops the address filter too.
+  await page.getByRole('button', { name: 'Clear', exact: true }).click();
+  await expect(page).not.toHaveURL(/answer=/);
+  await expect(page.getByTestId('answer-filter')).toHaveValue('');
   // Clicking an address in a row filters by it.
   await page.goto('/#/queries?name=dest.cache.e2e.test');
   await page.getByTestId('answer-cell').first().getByRole('link', { name: '192.0.2.7' }).click();
@@ -280,6 +284,11 @@ test('obs_003 admin sees the answer-address notice once and can turn it off', as
   await page.getByTestId('answers-notice-switch').click();
   await expect(page.getByTestId('tuning-qlog')).toHaveJSProperty('open', true);
   await expect(page.getByTestId('editor-qlog_settings')).toBeVisible({ timeout: 10_000 });
+  // The switch the link leads to is in the card's editor.
+  await page.getByTestId('editor-qlog_settings').getByTestId('entry-row').getByRole('button', { name: 'Edit' }).click();
+  await expect(page.getByRole('switch', { name: 'Keep the address each answer pointed at' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toBeHidden();
   const dismissed = page.waitForResponse((r) => r.url().includes('/system/notices/query_log_answers/dismiss') && r.request().method() === 'POST');
   await page.getByTestId('answers-notice-dismiss').click();
   expect((await dismissed).status()).toBe(204);
@@ -5484,6 +5493,10 @@ test('obs_003 admin turns off keeping answer addresses', async () => {
     const entry = (await (await page.request.get('/api/v1/config/entries?kind=qlog_settings')).json()).items[0];
     expect(entry.definition.record_answers).toBe(false);
     await expect.poll(async () => (await info()).recordAnswers).toBe(false);
+    // Closing the card makes the page read the state again: it says why Destination is empty.
+    await page.getByTestId('tuning-qlog').locator('summary').click();
+    await expect(page.getByTestId('answers-missing')).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('tuning-qlog').locator('summary').click();
   } finally {
     const revert = row.getByRole('button', { name: 'Revert to the file' });
     if (await revert.count()) await revert.click();

@@ -243,6 +243,7 @@
     from = '-24h';
     minLatency = '';
     group = '';
+    answerQ = '';
     search();
   }
 
@@ -268,15 +269,20 @@
   // one-time notice to an admin (the server sends `answersNotice` to an admin's own session only).
   let recordAnswers = $state(true);
   let answersNotice = $state(false);
-  $effect(() => {
+  function readInfo(notice: boolean) {
     api
       .info()
       .then((i) => {
         recordAnswers = i.recordAnswers ?? true;
-        answersNotice = i.answersNotice === true;
+        if (notice) answersNotice = i.answersNotice === true;
       })
       .catch(() => {});
-  });
+  }
+  $effect(() => readInfo(true));
+  // The switch lives in the settings card on this page: read the state again when the card is closed.
+  function settingsClosed() {
+    readInfo(false);
+  }
   async function dismissAnswersNotice() {
     answersNotice = false;
     try {
@@ -299,7 +305,7 @@
   <div class="page-head">
     <h1>Query log<HelpButton id="query-log" /></h1>
     <!-- REQ: OBS-003 (T27.5, ADR-1007) — the store, its retention and its privacy level: an admin's. -->
-    <TuningSettings which="qlog" />
+    <TuningSettings which="qlog" onclose={settingsClosed} />
     <span class="switch-track live-toggle">
       <label class="switch"><input type="checkbox" role="switch" bind:checked={live} />Live</label>
       <HelpButton id="live-view" />
@@ -316,9 +322,12 @@
   {/if}
   {#if !recordAnswers}
     <p class="muted small" data-testid="answers-missing">
-      Destination is empty because this node is not keeping answer addresses: the query log's privacy level is above 0, or the switch "Keep the address each answer pointed at" is off. Rows written earlier keep what they recorded.
+      Destination is empty because this node is not keeping answer addresses: the query log is off, its privacy level is above 0, or the switch "Keep the address each answer pointed at" is off. Rows written earlier keep what they recorded.
       <HelpButton id="query-log-answer" />
     </p>
+  {/if}
+  {#if live}
+    <p class="muted small" data-testid="live-no-destination">The live view does not carry destinations; the Destination column fills in the stored log.</p>
   {/if}
   {#if liveIgnores}
     <div class="notice warn small">The live view ignores the Rcode, Since, Group, and Destination filters; it shows new queries as they happen.</div>
