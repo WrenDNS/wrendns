@@ -6932,6 +6932,7 @@ The broker team's planning (points 59 to 68). Its plans for the session, the sta
 **Consequences:** the node loses about 8,000 lines, an estimated 0.2 to 0.5 MiB gzipped and up to 7 MiB RSS when the CMDB is on, and gains a feed of an estimated 1,500 to 2,000 lines with a 2 MiB ring only while a companion is paired. A second image and binary in each release. New scopes `cmdb:observe`, `cmdb:writeback` and `ops:cmdb_export`. M31 is revised: T31.8 to T31.17 replace T31.3 to T31.7 on acceptance; T31.1 and T31.2 stay done. Requirement rows DSC-918 (the observation interface), DSC-919 (the node's device registry), DSC-920 (identity and matching) and DSC-921 (review and quarantine) are reserved and written by T31.8.
 **Test plan:** `dsc_918_*` (schema round trip, the normalisation tables, the ring's bound, the 410 and snapshot path, the previous schema version), `dsc_919_*` (the ID migration keeps the CI id, IDs survive a rename and the CMDB's removal, the quiet-device alert with no companion, write-back never reaches DNS), `dsc_920_*` (each matching step, the MAC strength table, class compatibility, an address never links, a rebuild gives the same crosswalk, any order gives the same links), `dsc_921_*` (keyless records to review, caps, expiry, quarantine actions), the companion's size and memory gates, and the three-node check of the feed across a failover.
 **Open (owner):** none. The thirteen questions of `docs/design/cmdb-companion.md` section 11 are decided (2026-11-28); the owner may overturn any before T31.9 starts.
+**Note (2026-11-28, amendment approved by the owner):** once ADR-1121 is accepted, the new-tab nav link of point 8 ("a configured companion is a link") and of `docs/design/cmdb-companion.md` §7.4 is replaced by ADR-1121's companion mechanism, with the CMDB companion as its first entry. Until then this record stands as written.
 
 ## ADR-1119 — The tunnel client's reading of the spec where it left a choice open (Proposed 2026-11-28; CLD-901; T36.4; builds `spec/14`)
 
@@ -6999,3 +7000,99 @@ The broker team's planning (points 59 to 68). Its plans for the session, the sta
 **Alternatives rejected:** the plan's assumed PEM chain and pin formats (two decoders, against S1); a down frame telling a linked cluster which members need a new key (linking again already carries it, and an unsigned frame that makes members drop their keys would let the broker defeat Undo removal); a Move slug confirmation only from the confirmed lease holder (ADR-1048 point 4 asks for a node of the cluster, and the move already needs a tenant admin; a `pending` member is refused); following a redirect to the same host (nothing in S1 needs one); keeping a primary's removals node-local (a failover would drop them); `cloud_binding` as a configuration kind or a node-managed kind of ADR-968 (an emergency primary publishes nothing new, a Git source and a pin refuse API writes, and every answer would publish a version); replicating the relay opt-ins (they are guarded settings, node-local under ADR-956 point 5); reading the enrolment token from the configuration or the UI (it would reach logs and backups).
 
 **Open (owner):** none. The frame that carries node names (point 10), put back after two checks, was decided by the owner on 2026-11-28: the dedicated `NodeNames` frame from the primary. The choices this record had reported for the owner (who confirms a move, the cloud state outside the configuration, Link on an emergency primary, the token file) are decided (point 12), and the service team confirmed point 1's strict readings (16 nodes in all, `xn--` anywhere, the 300 s `notBefore` margin among them). The removals replicated in `cloud_binding`, a decline ending a move and no `needs_new_key` frame on the tunnel follow from the records and were agreed by the service team. This record stays Proposed until the broker team has read the diff that adds points 10 to 12.
+
+## ADR-1121 — Companion pages inside the WrenDNS shell: one registry of companions, an isolated frame from each companion's own origin with a new tab as the fallback, and the companion grant generalised (Proposed 2026-11-28; owner decisions 2026-11-28; reserved API-906, API-902, CLU-004, CLU-010, API-005; M31, T31.18 to T31.25; design `docs/design/companion-plugins.md`; amends ADR-1118's new-tab link on acceptance, approved by the owner on 2026-11-28; follows ADR-1116 and ADR-1118)
+
+**Context:** the owner wants companion products that run as separate programs (first the CMDB companion of ADR-1118, then an XDR, later third parties) to show their pages inside the WrenDNS interface with the WrenDNS menu still visible (GitHub #197, #195). The owner decided on 2026-11-28: design first and no node code before acceptance; the embedding and trust choice is put to the owner with a recommendation; one mechanism for every companion, with the CMDB companion as its first user and ADR-1118's new-tab link replaced; an admin registers any companion by its address in a guarded step, against a public contract, and WrenDNS vets and lists nothing. Today the node's CSP is a constant with no `frame-src`, `frame-ancestors 'none'` and `X-Frame-Options: DENY` (`crates/wrendns-api/src/ui.rs`); the sidebar is one hard-coded array (`ui/src/App.svelte`); the session cookie is `SameSite=Strict` and host-only, and cookies are not isolated by port; the UI bundle is 489.6 of 512 KiB gzipped (measured 2026-11-28); no guarded row covers shared configuration yet; no private key is replicated between members (OPS-014). The design compares three ways to show a page: (A) an isolated frame from the companion's own origin, allowed by the node's CSP for registered companions only; (B) the node proxying the companion under a path of its own origin, in a plain frame (B1) or in a sandboxed frame without `allow-same-origin` plus a CSP `sandbox` header (B2); (C) a link that opens a new tab.
+**Decision:**
+1. **The embedding is the owner's decision (open).** Recommended: **A, with C as the automatic fallback inside the same entry; B rejected.** Under A a hostile companion can draw anything in its own pane and learn who opens it, and can do nothing else to the node or the user's session: the same-origin policy keeps the node's DOM, cookies, CSRF token, confirm tokens and storage out of its reach, it cannot navigate the WrenDNS tab, and the node cannot be framed. B1 gives companion script the node's origin, which is a full takeover of the viewing user's session. B2 is safe only while the node's proxy strips the right headers on every path; it also breaks storage for ordinary single-page apps, puts an HTTP proxy in the DNS process, and would expose companions to the internet through the relay. C alone leaves the WrenDNS menu behind. If the owner picks C or B2, the design's sections marked **[if C]** and **[if B]** apply in place of the frame parts below.
+2. **One registry.** `[[companion]]` in shared configuration, at most 16 entries, replicated to every member through the primary; node-local overrides cannot add or change entries. Fields: `id` (`^[a-z][a-z0-9-]{1,31}$`), `origin` (scheme, host and port only), `label` (at most 32 characters, text only, never a node page's label), `icon` (a node icon name, never an image the companion supplies), `section`, `pages` (at most 8 `{id, label, path}`), `presentation` (`frame` or `tab`), `min_role`, `claims`, `scopes`, `allow_relay`, `callback`, `enabled`. In a mixed cluster the first write waits until every member announces the `companions` feature in its Hello (CLU-010).
+3. **Registration is guarded.** The row `companions` (`immediate`) is the first guarded row over shared configuration: previewed and confirmed on the admin's node, written through the primary. These are weakenings (a red mark and a sign-in within 10 minutes): adding an entry, changing its origin, turning on `frame`, `allow_relay` or `enabled`, adding a claim or a scope, and lowering `min_role`. Removing, disabling, relabelling or moving an entry is not. The preview states what the companion will learn and receive. Agents, MCP and relayed streams (without the node's relay opt-in) are refused, as for every guarded path. The node may fetch the companion's manifest once for the preview (GET, no redirects, 2 s, 16 KiB).
+4. **The same host is refused** *(owner decision; recommended)*. A companion is refused, at registration and by the shell at run time, when its host name equals a member's announced or public host, an `[api] listen` host or a relay name. The reason: the browser sends the node's session cookie to every port of the same host (RFC 6265 §8.5). The install guide gives a companion on the same machine its own name, which WrenDNS can serve itself.
+5. **HTTPS** *(owner decision; recommended)*. A companion origin is HTTPS. An HTTP origin is accepted only when every node origin is HTTP too, only as `presentation = "tab"`, and as a weakening.
+6. **The node's headers.** With no enabled frame-mode companion the CSP is exactly today's string. Otherwise `frame-src` is added with the exact registered origins, built at each configuration apply into a prebuilt value behind an `ArcSwap`. `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy` and `nosniff` never change.
+7. **The shell.** The route `#/c/<id>/<path>` draws one generic pane:
+   - a strip the frame cannot cover: label, origin, state and "Open in new tab";
+   - an `<iframe>` with `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"`, `allow="clipboard-write"` and `referrerpolicy="no-referrer"`, without `allow-top-navigation*` or `allow-modals`.
+
+   Menu entries come from `GET /api/v1/companions` and are added after the built-in pages of their section. The path is resolved against the registered origin and must stay on it (at most 1,024 bytes). The shell falls back to the new tab in four cases: an HTTP companion under an HTTPS shell; a shell origin the companion does not list; a relay origin without `allow_relay`; 10 s without a `hello`.
+8. **The messages** (`wrendns.companion/1`). The frame sends `hello`, which the shell checks by `event.source` and the registered origin. The shell answers with `init` and transfers a `MessageChannel` port. On that port: `request_grant`, `grant`, `navigated`, `route`, `theme`, `open_node` and `signed_out`. `open_node` takes a closed list (query log, clients, device), never a settings, guarded, confirm, cluster, user or token page. Each message is at most 8 KiB; unknown types are dropped and counted. The shell mirrors `navigated` into its hash with `replaceState`, so the address bar is a deep link.
+9. **The companion grant v1.** `POST /api/v1/companions/{id}/grant {nonce}`: same origin, interactive sessions only, 10 a minute per session and companion, refused on a relayed stream unless `allow_relay`. The answer is a compact JWS with `alg` `EdDSA` and `typ` `wrendns-companion-grant+jwt`. Claims:
+   - `iss`, `aud` (`wrendns-companion:<id>`), `cor`, `shell`, `node`, `via`;
+   - `sub` (`user:<user_id>`), and `name` and `email` only as `claims` allows;
+   - `role` (the node role), `perms` (ADR-1049), `amr`, `auth_time`, `sid` (a per-companion hash of the session);
+   - `nonce`, `iat`, `exp` (at most 60 s after `iat`) and `jti`.
+
+   The companion checks the signature, issuer, audience, origin, time (10 s leeway), that `jti` is used once, the nonce and, in a frame, the shell origin. An embedded companion session lasts at most 15 minutes and is renewed from new grants. The tab flow sends the browser to the shell route `#/c/<id>/launch`, which calls the same endpoint and returns the grant in the fragment of the registered callback. There is no GET that mints a grant.
+10. **Keys per node** *(owner decision; recommended over one key per companion copied to every member)*. Each member signs with its own Ed25519 grant key, kept in its secret store; no private key is copied between members. Members announce their public keys, and any node serves the cluster's JWKS to a companion's token at `GET /api/v1/companions/self/keys`. Keys rotate every 90 days and on demand; a new key is announced 24 hours before use and an old one kept 24 hours after. The companion refreshes hourly and on an unknown `kid`, over HTTPS only. A removed member's keys leave the set at once.
+11. **The companion token.** Made at registration and bound to the companion, with `companion:self` and the entry's `scopes` (no write scope in v1). The node's API refuses it everywhere except its own `self` routes and the feeds its scopes name.
+12. **Agents of a companion** *(owner decision; recommended)* use tokens with the audience `companion:<id>`, which the node's own API refuses. The companion checks them at `POST /api/v1/companions/self/introspect`. On acceptance this amends ADR-1118 point 8, where agents' node tokens are checked with `GET /api/v1/auth/me`.
+13. **Roles.** The node sends node roles only: `viewer`, `operator` or `admin`, with `perms` for a custom role. The companion maps them with a published default table (for the XDR, operator maps to analyst) and never maps higher. `min_role` hides an entry and refuses its grant.
+14. **DNS never waits on a companion.** While a companion is enabled, each node probes its `/.well-known/wrendns-companion/v1/health` every 30 s from one task on the management runtime (2 s, 1 KiB, no redirects, no cookies). A failing companion changes its menu state and a metric. It never changes DNS, readiness or a node health reason. Menu states: available, degraded, unavailable, on your network only, new tab only.
+15. **The relay.** Off per companion by default. `allow_relay` is a weakening: it adds the relay names to the shell origins and lets grants carry `via: "relay"`. A relay-carried companion name is left to a later broker item.
+16. **Theme tokens.** `init` and `theme` carry the scheme and the resolved values of a frozen list of `--brand-*`, `--type-*`, `--space-*` and `--radius-*` tokens from `ui/src/brand.css`. Within contract 1, names are only added.
+17. **The public contract v1** (`docs/companions/contract-v1.md`) covers:
+   - the manifest and health endpoints under `/.well-known/wrendns-companion/v1/`;
+   - the headers a companion must send: `frame-ancestors` with the shell origins, a referrer policy, and cookies only as `__Host-`, `Secure`, `SameSite=None`, `Partitioned`;
+   - the headers it must not send: `X-Frame-Options`, a cookie with `Domain`, a `frame-ancestors` wider than the shell origins;
+   - the messages, the grant checks, the role table and the refreshes.
+
+   A reference helper of about 2 KiB and a conformance stub go with it; neither is in the node's bundle. Contract majors are supported side by side for at least one release.
+18. **The CMDB companion is the first entry.** `[cmdb_feed] companion_url` is replaced by `[[companion]] id = "cmdb"` (section `Devices`, icon `cmdb`, `scopes = ["cmdb:observe"]`). The new-tab link of ADR-1118 point 8 and `docs/design/cmdb-companion.md` §7.4 becomes the pane. T31.9's pairing, T31.11's sign-in and T31.13's link step use this record.
+19. **Hardening in the same milestone** *(owner decision; recommended)*:
+   - a Fetch Metadata gate on `/api/v1` that refuses `same-site` and `cross-site` browser requests, except top-level GET navigations;
+   - `Cross-Origin-Resource-Policy: same-origin` on `/api/v1`;
+   - `Cross-Origin-Opener-Policy: same-origin` on UI documents;
+   - the session cookie renamed `__Host-wrendns_session` on HTTPS, which signs everyone out once.
+20. **Left out of v1:**
+   - option B, and any companion traffic through the node;
+   - write scopes and companion actions on the node (#195's response path needs its own record);
+   - companion cards on node pages;
+   - pairwise user IDs (no secret shared by all members exists);
+   - a back-channel sign-out;
+   - height messages and companion notifications;
+   - per-node registrations;
+   - companion-supplied icons;
+   - any listing of companions.
+**Owner decisions still open (2026-11-28):**
+- Q1: the embedding (point 1).
+- Q2: HTTPS (point 5).
+- Q3: the relay default (point 15).
+- Q4: per-node keys (point 10).
+- Q5: agent tokens (point 12).
+- Q6: the same-host refusal (point 4).
+- Q7: the claims released by default (user ID, name, role, permissions; email opt-in).
+- Q8: the hardening (point 19).
+- Q9: menu placement (the manifest's section, with an admin override).
+- Q10: the limits (16 companions, 8 pages).
+- Q11: the 15-minute embedded session.
+- Q12: the frame permissions (point 7).
+
+Each has a recommendation in section 9 of the design.
+**Alternatives rejected:**
+- B1: companion script gets a full session takeover.
+- B2: its safety rests on header stripping in the node; companion storage breaks; it puts a proxy in the DNS process; companions become reachable from the internet through the relay.
+- C alone: no menu around the page.
+- One private grant key per companion, copied to every member: no such replication exists, and it would be new risk.
+- Companion-supplied icons: an image the node would serve.
+- Grants delivered by a GET or a cookie: cross-site rules and replay.
+**Consequences:**
+- The node gains an estimated 1,600 lines of production Rust and 1,000 of tests.
+- No new dependency: `ring`, `arc-swap`, the hyper client and the JOSE code are in the tree.
+- Under 0.1 MiB of image. Under 64 KiB of RSS with 16 companions, none with no companion.
+- An estimated 4 to 6 KiB of the UI budget (22.4 KiB left); the CMDB page leaving the node frees 11.7 KiB.
+- A third party can build a companion from the public contract alone.
+- Remote users through the cloud relay see LAN-only companions as "on your network only".
+- New requirement row API-906 (reserved, written by T31.18), new scope `companion:self`, new audit actions `companion.registered`, `companion.changed` and `companion.removed`, and a new metric `wrendns_companion_up`.
+**Test plan:** the `api_906_*` tests:
+- the CSP equals today's string with no companion, and lists only exact registered origins otherwise (a property test: no wildcard, scheme-only source or quote);
+- each weakening case of point 3, and each case that is not one;
+- the same-host refusal and the HTTPS rule;
+- the grant's claims, lifetime and refusals (token, display, role, relay, rate);
+- the companion-side checks against the conformance stub: wrong `aud`, wrong `cor`, expired, reused `jti`, wrong nonce, unknown `kid`;
+- key rotation and member removal;
+- the token refused outside its routes, and introspection;
+- a stalling companion changes no DNS p99 (`make bench-smoke`).
+
+Playwright: menu entries and states, a deep link three levels down, `navigated` mirrored into the hash, Back, the fallbacks (HTTP companion, unlisted origin, no `hello`), theme changes, sign-out and the Companions card. The three-node check: a frame and a grant from each member, and grants while the primary is down.
+**Open (owner):** Q1 to Q12 above.
