@@ -326,9 +326,12 @@ enum Box2 {
 
 #[allow(deprecated)] // generic-array 0.14, through crypto_secretbox 0.1 (aead 0.5)
 impl Box2 {
-    /// A peer key of low order gives an all-zero shared secret, and the box is built from
-    /// it all the same: this is what `crypto_box` 0.9 did (it never checked). Not changed
-    /// here.
+    /// A peer key of low order gives an all-zero shared secret (`x25519-dalek` multiplies by
+    /// the RFC 7748 clamped scalar, a multiple of 8), and the box is built from it all the
+    /// same. `crypto_box` 0.9 did not do this: it multiplied by the unclamped scalar reduced
+    /// modulo the group order, so a low-order peer key gave a low-order point that depended
+    /// on the secret. The new result is the RFC 7748 one. Whether to reject such a key
+    /// (`SharedSecret::was_contributory`) is an owner decision, still open.
     fn new(c: Construction, their: &[u8; 32], ours: &SecretKey) -> Self {
         let shared = ours.0.diffie_hellman(&PublicKey::from(*their));
         let shared_key = GenericArray::from_slice(shared.as_bytes());
@@ -1050,7 +1053,7 @@ mod tests {
     }
 
     /// REQ: UPS-003 — vectors that do not come from this repository: the `crypto_box` crate's
-    /// own test vectors (adapted there from PHP Sodium Compat, checked against libsodium),
+    /// own test vectors (adapted there from PHP Sodium Compat, adapted there from PHP Sodium Compat),
     /// Alice to Bob for both constructions.
     #[test]
     fn ups_003_box_published_vectors() {
@@ -1094,6 +1097,85 @@ mod tests {
             assert_eq!(sealed, unhex(expected), "xchacha={xchacha}");
             let at_bob = Box2::new(c, &arr32(ALICE_PUBLIC), &bob);
             assert_eq!(at_bob.open(&nonce, &sealed).unwrap(), unhex(PLAINTEXT));
+        }
+    }
+
+    /// REQ: UPS-003 — the `NaCl` paper's `crypto_box` example (Alice and Bob of "Cryptography
+    /// in `NaCl`", section 10), copied from the registry: the keys and shared secret from
+    /// `x25519-dalek` 3 `tests/x25519_tests.rs` (`rfc7748_diffie_hellman`), the precomputed
+    /// key, nonce, plaintext and ciphertext from `crypto_secretbox` 0.1.1 `tests/lib.rs`
+    /// (`NaCl`'s `tests/secretbox.c`).
+    #[test]
+    fn ups_003_box_nacl_paper_vector() {
+        const ALICE_SECRET: &str =
+            "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
+        const BOB_PUBLIC: &str = "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f";
+        const BOB_SECRET: &str = "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb";
+        const ALICE_PUBLIC: &str =
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
+        const SHARED: &str = "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742";
+        const FIRST_KEY: &str = "1b27556473e985d462cd51197a9a46c76009549eac6474f206c4ee0844f68389";
+        const NONCE: &str = "69696ee955b62b73cd62bda875fc73d68219e0036b7a0b37";
+        const PLAINTEXT: &str = concat!(
+            "be075fc53c81f2d5cf141316ebeb0c7b5228c52a4c62cbd44b66849b64244ffc",
+            "e5ecbaaf33bd751a1ac728d45e6c61296cdc3c01233561f41db66cce314adb31",
+            "0e3be8250c46f06dceea3a7fa1348057e2f6556ad6b1318a024a838f21af1fde",
+            "048977eb48f59ffd4924ca1c60902e52f0a089bc76897040e082f93776384864",
+            "5e0705"
+        );
+        const CIPHERTEXT: &str = concat!(
+            "f3ffc7703f9400e52a7dfb4b3d3305d98e993b9f48681273c29650ba32fc76ce",
+            "48332ea7164d96a4476fb8c531a1186ac0dfc17c98dce87b4da7f011ec48c972",
+            "71d2c20f9b928fe2270d6fb863d51738b48eeee314a7cc8ab932164548e526ae",
+            "90224368517acfeabd6bb3732bc0e9da99832b61ca01b6de56244a9e88d5f9b3",
+            "7973f622a43d14a6599b1f654cb45a74e355a5"
+        );
+        let alice = SecretKey::from_bytes(arr32(ALICE_SECRET));
+        let bob = SecretKey::from_bytes(arr32(BOB_SECRET));
+        assert_eq!(alice.public_key(), arr32(ALICE_PUBLIC));
+        assert_eq!(bob.public_key(), arr32(BOB_PUBLIC));
+        let shared = alice.0.diffie_hellman(&PublicKey::from(arr32(BOB_PUBLIC)));
+        assert_eq!(shared.as_bytes(), &arr32(SHARED));
+        // The HSalsa20 step on its own: the precomputed key is the paper's first key.
+        #[allow(deprecated)] // generic-array 0.14, through crypto_secretbox 0.1 (aead 0.5)
+        let first = XSalsa20Poly1305::kdf(
+            GenericArray::from_slice(shared.as_bytes()),
+            &GenericArray::default(),
+        );
+        assert_eq!(&first[..], &arr32(FIRST_KEY)[..]);
+        let nonce = arr24(NONCE);
+        let to_bob = Box2::new(Construction::XSalsa20Poly1305, &arr32(BOB_PUBLIC), &alice);
+        let sealed = to_bob.seal(&nonce, unhex(PLAINTEXT)).unwrap();
+        assert_eq!(sealed, unhex(CIPHERTEXT));
+        let at_bob = Box2::new(Construction::XSalsa20Poly1305, &arr32(ALICE_PUBLIC), &bob);
+        assert_eq!(at_bob.open(&nonce, &sealed).unwrap(), unhex(PLAINTEXT));
+    }
+
+    /// REQ: UPS-003 — pins the low-order peer key behaviour: the shared secret is all zero
+    /// whatever our secret is, so the box is the one keyed from the all-zero secret. Not
+    /// rejected (owner decision open); this test changes if that decision is taken.
+    #[test]
+    fn ups_003_box_low_order_peer_gives_zero_secret_box() {
+        const LOW_ORDER: [&str; 3] = [
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        ];
+        let nonce = [7u8; 24];
+        #[allow(deprecated)] // generic-array 0.14, through crypto_secretbox 0.1 (aead 0.5)
+        let zero_key = XSalsa20Poly1305::kdf(&GenericArray::default(), &GenericArray::default());
+        let expected = Box2::Salsa(XSalsa20Poly1305::new(&zero_key))
+            .seal(&nonce, b"low order".to_vec())
+            .unwrap();
+        for peer in LOW_ORDER {
+            for secret in [[0x12u8; 32], [0x78u8; 32], [0xa5u8; 32]] {
+                let b = Box2::new(
+                    Construction::XSalsa20Poly1305,
+                    &arr32(peer),
+                    &SecretKey::from_bytes(secret),
+                );
+                assert_eq!(b.seal(&nonce, b"low order".to_vec()).unwrap(), expected);
+            }
         }
     }
 }
