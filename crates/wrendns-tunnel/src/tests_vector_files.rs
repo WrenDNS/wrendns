@@ -470,3 +470,75 @@ fn cld_901_vector_bytes_in_the_spec_text_are_identical() {
         }
     }
 }
+
+// REQ: CLD-901 (§14) — the README states how many vectors the identity-v1 files hold, and the
+// number is the real one (the four files of tags 16 to 26).
+#[test]
+fn cld_901_readme_states_the_identity_v1_vector_count() {
+    let real: usize = files()
+        .iter()
+        .filter(|(n, _)| {
+            [
+                "cloud_cert.json",
+                "member_removed.json",
+                "move_slug.json",
+                "node_names.json",
+            ]
+            .contains(&n.as_str())
+        })
+        .map(|(_, f)| vectors_of(f).len())
+        .sum();
+    let readme = read_file("README.md");
+    let stated = readme
+        .split("; ")
+        .filter_map(|s| s.split_once(" vectors)").map(|(n, _)| n))
+        .find_map(|n| n.parse::<usize>().ok())
+        .expect("README states the identity-v1 vector count as `; N vectors)`");
+    assert_eq!(
+        stated, real,
+        "README.md states {stated} vectors, the files hold {real}"
+    );
+}
+
+// REQ: CLD-902 (Appendix A) — `NodeNamesResult.entries` sent with a result other than
+// `names_recorded` are ignored, not a fault; an empty `Disconnect.reason` is malformed.
+#[test]
+fn cld_902_stray_entries_are_ignored_and_empty_disconnect_reason_is_malformed() {
+    use crate::proto::{
+        Disconnect, NodeNameResult, NodeNamesResult, check_disconnect, check_node_names_result,
+        names_result_entries,
+    };
+    let entry = NodeNameResult {
+        node_id: vec![1; 8],
+        result: "name_applied".into(),
+    };
+    for result in [
+        "names_refused",
+        "names_stale",
+        "store_unavailable",
+        "names_new",
+    ] {
+        let m = NodeNamesResult {
+            request_id: vec![7; 16],
+            result: result.into(),
+            entries: vec![entry.clone()],
+            recorded_seq: 0,
+        };
+        assert!(check_node_names_result(&m).is_ok(), "{result}");
+        assert!(names_result_entries(&m).is_empty(), "{result}");
+    }
+    let m = NodeNamesResult {
+        request_id: vec![7; 16],
+        result: "names_recorded".into(),
+        entries: vec![entry],
+        recorded_seq: 0,
+    };
+    assert_eq!(names_result_entries(&m).len(), 1);
+    let mut d = Disconnect {
+        request_id: vec![7; 16],
+        reason: String::new(),
+    };
+    assert!(check_disconnect(&d).is_err());
+    d.reason = "something_else".into();
+    assert!(check_disconnect(&d).is_ok());
+}

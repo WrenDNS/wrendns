@@ -873,9 +873,9 @@
     },
     {
       "adr": "ADR-1120 p2",
-      "description": "entries come only with names_recorded.",
+      "description": "entries come only with names_recorded; entries sent with another result are ignored, not a fault.",
       "direction": "down",
-      "expect": "close:protocol_error",
+      "expect": "accept",
       "fields": {
         "entries": [
           {
@@ -920,9 +920,9 @@
     },
     {
       "adr": "ADR-1120 p2",
-      "description": "entries come only with names_recorded.",
+      "description": "entries come only with names_recorded; entries sent with another result are ignored, not a fault.",
       "direction": "down",
-      "expect": "close:protocol_error",
+      "expect": "accept",
       "fields": {
         "entries": [
           {
