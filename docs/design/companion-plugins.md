@@ -1,6 +1,6 @@
 # Companion pages in the WrenDNS shell — design
 
-Status: design only, Proposed 2026-11-28 (ADR-1121), **fifth version; the owner decided its ten questions on 2026-11-29** (section 12). Nothing here is built.
+Status: design only, Proposed 2026-11-28 (ADR-1121), **fifth version; the owner decided its ten questions on 2026-11-29** (section 12). Nothing here is built. **The version 1 contract is complete enough to build against** since 2026-11-29: section 7.14 holds every endpoint, message, claim and sequence in one place, after the first companion implementer's review (section 14.1). Five new rules there (P1 to P5) wait for the owner's confirmation in ADR-1121.
 
 **Decided on 2026-11-29.** The owner took the recommendation in every question. Companions are framed from their own trusted name at home, with the new tab as the fallback (Q1). Remote use is not in version 1: the menu says "Available at home", and the pass-through of section 8 is stage 2, built after tests on real Safari (Q2). Licences carry the cluster's cloud tenant (Q6). **What stays open:** ADR-1121 stays Proposed. The owner accepts it only after the browser tests on real Safari on macOS and iOS are done (task T31.19 is that gate), and no node code is written before then. Everything else in the design stands as written.
 
@@ -103,8 +103,8 @@ B1 (the node's origin with no containment), B2 (B4's sandbox with identity from 
 | **What it cannot do** | Read the node's DOM, storage or in-memory CSRF token (another origin). Read the node's host-only cookie (not sent to another host). Act on the node's API as the user (gate, CSRF token, no CORS). Navigate the WrenDNS tab (sandbox without top navigation; no escape flag; COOP). Frame the node (`frame-ancestors 'none'`). Touch DNS. | Read the node's DOM, cookies or storage (opaque origin, measured). Read the node's API (no CORS; `Origin: null` refused; the gate). Plant a node cookie (no `document.cookie`, measured; `Set-Cookie` dropped). Navigate the WrenDNS tab (measured blocked for `top` and `parent`; COOP on HTTPS for popups). Touch DNS. | Both lists. | As A. |
 | **What must hold** | The same-origin policy between two hosts; HTTPS on both names; the same-site controls on the node (`__Host-` session cookie, the Fetch Metadata gate, the duplicate-cookie rule, COOP), which become mandatory (section 7.7). | The opaque sandbox; the seal on every answer under `/c/` (a construction, section 8.6); HTTPS on the shell for COOP and Fetch Metadata; the node's request gate (load-bearing in WebKit); the allow-lists and the pass binding. | Both sets. | The same-origin policy. |
 | **Cost to the node** | `frame-src` from the registry, the handoff ticket, the automatic record, the same-site controls, health, a pane. About 1,700 lines of Rust. No companion traffic. | A bounded proxy, the pass, the assertion, the allow-lists, the seal, a pane. About 3,100 lines of Rust; up to about 6 MiB RSS at full load. | Both: about 4,100 lines, two test matrices. | A link. |
-| **Cost to the companion** | `frame-ancestors` with the cluster's shell origins (from the registration, never from a request), `X-Frame-Options` dropped when registered, an embed mode without its own chrome, and accepting the node's handoff once per frame load to mint its own session. For the XDR: about 100 to 150 lines (its own estimate: small). | Work under a run-time prefix (a `<base>` written per request, about 165 call sites behind one wrapper), route by query or hash for WebKit, keep no browser state, verify a header on every request, write its CSP with the exact origin (WebKit blocks `connect-src 'self'`, measured), keep at most 4 requests in flight, split downloads over 128 MiB into ranges and slow work into start-and-poll. For the XDR: several hundred lines and a console whose deep links differ embedded and direct. | Both contracts. | Nothing new. |
-| **Tests** | A small matrix: same-site cookies and storage in the frame, path routing, popups under COOP, the handoff, frame-ancestors (section 5, BT-A1 to BT-A8). | The large matrix of section 5, now mostly measured, plus real Safari. | Both. | None. |
+| **Cost to the companion** | `frame-ancestors` with the cluster's shell origins (from the registration, never from a request), `X-Frame-Options` dropped when registered, an embed mode without its own chrome, and accepting the node's handoff once per frame load to mint its own session. For the XDR: about 1,900 to 2,200 lines of production code plus tests, and 250 to 350 lines in its console (the first implementer's estimate of 2026-11-29, section 7.12; the fourth version's "about 100 to 150 lines" counted only the frame headers and the embed layout). | Work under a run-time prefix (a `<base>` written per request, about 165 call sites behind one wrapper), route by query or hash for WebKit, keep no browser state, verify a header on every request, write its CSP with the exact origin (WebKit blocks `connect-src 'self'`, measured), keep at most 4 requests in flight, split downloads over 128 MiB into ranges and slow work into start-and-poll. For the XDR: several hundred lines and a console whose deep links differ embedded and direct. | Both contracts. | Nothing new. |
+| **Tests** | A small matrix: same-site cookies and storage in the frame, path routing, popups under COOP, the handoff, frame-ancestors (section 5, BT-A1 to BT-A11). | The large matrix of section 5, now mostly measured, plus real Safari. | Both. | None. |
 | **At home** | **Works now for the XDR** (trusted name done), and for any companion whose name the node creates (section 7.3) and that has a trusted certificate. The shell must be on its own home-domain HTTPS name: on an IP address or a `.local` name the frame is cross-site, the companion's cookie is not sent, and the pane opens a new tab instead. | Works once the node's UI is HTTPS (its self-signed certificate is enough by the standards); companions may stay on plain HTTP behind the node. | As A. | Works. |
 | **In a cluster** | Every node frames the same companion name; the companion lists every node's shell origin in `frame-ancestors`, from the registration. | Every node proxies; each needs a route to the companion; a browser must stay on one node behind a balancing proxy. | Both. | The same link on every node. |
 | **Away, through the relay** | Nothing to load: the companion's name is answered only at home. Shows "Available at home" (section 4.6 for the ways to change that). | **Works with nothing from the hosted service**: companion pages ride the node's relayed UI streams. Off per companion unless an admin turns it on. | B4's. | The link fails away from home. |
@@ -228,7 +228,7 @@ The owner wants one name for a companion that works at home and away, "in line w
 | BT23 | `pushState` and `replaceState` to another path, query and hash in the opaque frame, then Back | B4 | H, S | **Measured** (M1): WebKit refuses paths. Rerun on Safari |
 | BT24 | `'self'` in a passed-through document's `script-src`, `connect-src` and `base-uri` | B4 | S | **Measured** (M4): WebKit blocks `connect-src 'self'`. Rerun on Safari |
 | BT25 | The node's `script-src` against `/c/`, directly and after a redirect | B4 | S | **Measured** (M5): a redirect defeats a path |
-| BT26 | **Every measured row (M1 to M10) and BT-A1 to BT-A8 on real Safari, macOS and iOS** | A and B4 | H, S, SS, XS | Unmeasured. Required before node code |
+| BT26 | **Every measured row (M1 to M10) and BT-A1 to BT-A11 on real Safari, macOS and iOS** | A and B4 | H, S, SS, XS | Unmeasured. Required before node code |
 | BT27 | An immutable asset loaded twice under one pass is fetched from the node once | B4 | S | Unmeasured (XDR item 14) |
 | BT28 | SVG `url(#id)` references keep working under a `<base>` in the opaque frame | B4 | S | Unmeasured (XDR item 1) |
 | BT29 | `alert`, `confirm`, `prompt` and `print` do nothing in the frame; `dialog.showModal()` works | A and B4 | S | Expected (sandbox without `allow-modals`); unmeasured (XDR item 9) |
@@ -241,6 +241,9 @@ The owner wants one name for a companion that works at home and away, "in line w
 | BT-A6 | The handoff: the ticket posted with the companion's exact `targetOrigin` reaches only that origin; a frame navigated to another origin receives nothing | A | SS | High (the standard) |
 | BT-A7 | A same-site `fetch` from the companion's origin to the node's `/api/v1` with the node's cookie is refused by the gate; a cookie set by the companion with `Domain=example.net` named `wrendns_session` is ignored by the node, and cannot be named `__Host-…` | A | SS | High in Chromium and Firefox (measured `__Host-` rules); medium in Safari |
 | BT-A8 | A flood of cookies set by the companion for the shared domain gives the node's 431 page with the steps to clear them | A | SS | High |
+| BT-A9 | A document reached by a cross-site form `POST` (the companion's `callback`) sends its own `SameSite=Strict` cookie on a same-origin `fetch` | A, new tab | XS | High in Chromium and Firefox; medium in Safari |
+| BT-A10 | A page whose header policy is `no-referrer` and that sets `strict-origin` by `<meta name="referrer">` before a cross-site form `POST` sends its real `Origin`, not `null` | A, new tab | XS | Medium (the standard says yes; untested here) |
+| BT-A11 | A document load inside the frame carries `Sec-Fetch-Dest: iframe`; `postMessage` with a `targetOrigin` that does not match the parent delivers nothing | A | SS | High |
 
 ## 6. Recommendation (accepted by the owner on 2026-11-29: Q1, Q2)
 
@@ -295,7 +298,7 @@ The record fields and the guarded step are those of section 8.2, with these diff
 
 **What the preview says under A:**
 
-> XDR at https://xdr.home.example.net will be shown inside WrenDNS on every node, in a frame, when WrenDNS is opened by its home name over HTTPS. WrenDNS will create the local name xdr.home.example.net → 192.0.2.30 and keep it up to date. Everyone who opens it is identified to it once per page load: user ID, user name, role, permissions and this cluster's tenant. It can show anything in its pane. It is same-site with this cluster's names, so it could set cookies for home.example.net; WrenDNS's own sign-in cookie is protected against that. Its token can read nothing beyond its own entry and keys. It is not offered through WrenDNS Cloud.
+> XDR at https://xdr.home.example.net will be shown inside WrenDNS on every node, in a frame, when WrenDNS is opened by its home name over HTTPS. WrenDNS will create the local name xdr.home.example.net → 192.0.2.30 and keep it up to date. Everyone who opens it is identified to it once per page load: user ID, user name, role, permissions and this cluster's tenant. It can show anything in its pane. WrenDNS admins are XDR admins (its role table), and can do there what its admins can do. It is same-site with this cluster's names, so it could set cookies for home.example.net; WrenDNS's own sign-in cookie is protected against that. Its token can read nothing beyond its own entry and keys. It is not offered through WrenDNS Cloud.
 
 ### 7.3 The automatic name and record
 
@@ -304,13 +307,13 @@ Answers the owner's statement "integrating them should automatically create the 
 - **The name.** `<id>.<location>.<domain>` when the companion's `address` is on a location's network (DSC-909's pattern), else `<id>.<device_domain>`. For the XDR at home: `xdr.home.example.net`. The admin may type another label under the same parent (for example `security.home.example.net`); the name must stay under a domain the cluster answers. With neither a location nor `device_domain`, there is no home domain, and the card says so: the admin picks `own` and names the companion himself, or gives the cluster a home domain first.
 - **The clash rule.** Registration refuses a name that a configured record, a zone's record, a hosts-file name, another companion or a node already has, and says which; the admin chooses another label. A device name (DSC-909) that later composes the same label loses to the companion's record, and the Locations page lists the collision as it lists every collision.
 - **The record.** An A record (and AAAA for an IPv6 `address`), with a PTR as for device names. It is **written by the guarded step itself**, as part of the same configuration write, so the companion never writes node configuration and no second confirmation is needed. It replicates with the registry and every member answers it.
-- **Managed, not hand-editable.** The Names page shows it with "Managed by companion XDR" and no edit or delete control; `PUT` and `DELETE /api/v1/records/{name}` refuse it with 409 `managed_by_companion`. Changing the companion's `address` (a weakening, section 8.2) updates the record in the same write. Removing the companion removes the record in the same write. Disabling the companion keeps the record (the companion's own console still needs its name).
+- **Managed, not hand-editable.** The Names page shows it with "Managed by companion XDR" and no edit or delete control; `PUT` and `DELETE /api/v1/records/{name}` refuse it with 409 `managed_by_companion`. Changing the companion's `address` (a weakening, section 8.2) updates the record in the same write. Removing the companion removes the record in the same write. Disabling the companion keeps the record (the companion's own console still needs its name). Proposed P3 (section 7.14.12) adds two things: an ordinary record with the same name and address can be adopted instead of refused, and the removal preview warns that the companion's own clients may use the name and offers to keep it as an ordinary record.
 - **Only on the home network.** The record is local. It is never published publicly by this design (that would be R2 or R4 of section 4.6).
 - **Cost.** About 150 lines of Rust in the registry's validation and the records compiler; about 0.3 KiB of bundle for the Names page's managed mark.
 
 ### 7.4 The companion's certificate
 
-**Version 1: the companion gets its own**, as the XDR does today: its own ACME client, proving the name by DNS-01 with a DNS credential limited to that name's challenge record (at a DNS host that can scope a role to one record set, that role; at an RFC 2136 server, a TSIG key granted that one name). The node does nothing for it. The Companions card shows the certificate's issuer and days left from the health probe's TLS handshake, and warns 21 days before expiry.
+**Version 1: the companion gets its own**, as the XDR does today: its own ACME client, proving the name by DNS-01 with a DNS credential limited to that name's challenge record (at a DNS host that can scope a role to one record set, that role; at an RFC 2136 server, a TSIG key granted that one name). The node does nothing for it. The Companions card shows the certificate's issuer and days left from the health probe's TLS handshake, and warns when less than one third of the certificate's lifetime is left, or at the days an admin sets per companion (`cert_warn_days`, section 7.14.12). A fixed 21 days would warn all the time on a healthy short-lived certificate.
 
 **Later, the same guarded step can arrange it** (Q3), once the node's own certificate issuer exists (CLD-903, T36.10d). It would need:
 
@@ -344,9 +347,11 @@ About 200 lines of Rust on top of CLD-903. Task T31.30 is not in version 1: the 
 
 The XDR team asked how a one-time handoff works for an isolated frame, and whether the ticket should travel in the frame's URL or be posted by the parent page.
 
+**Section 7.14 has the exact version 1 shapes and order, and wins where this section differs.** In short, it changes three things below: the nonce comes from a same-origin `POST /.well-known/wrendns-companion/v1/pre-session`, not from the page's HTML; every later ticket (re-auth, step-up) has its own fresh nonce; and the new tab carries the ticket in a POST body, not in a URL fragment.
+
 **The flow.**
 
-1. The frame loads the companion's embed entry. The companion's server makes a **pre-session**: a random `nonce` (128 bits), kept server-side with a short `__Host-` cookie that names it (2 minutes), and puts the nonce in the page.
+1. The frame loads the companion's embed entry, a static page. Its script asks the companion's server for a **pre-session** with a same-origin `POST`: a random `nonce` (128 bits, 2 minutes, single use), kept server-side and tied to this browser by a short `__Host-` cookie (section 7.14.6).
 2. The embed page posts `hello {contract, nonce}` to its parent. The shell accepts it only when `event.source === frame.contentWindow` **and** `event.origin` equals the registered origin exactly (under A the frame's origin is not opaque, so the check is exact).
 3. The shell asks the node: `POST /api/v1/companions/{id}/ticket {"nonce"}` (same origin, session cookie, `X-CSRF-Token`, `Sec-Fetch-Site: same-origin`, HTTPS, interactive sessions only, `min_role`, a live entitlement for a licensed entry, 10 a minute per session and companion).
 4. The node answers a **ticket**: a compact JWS, `typ` `wrendns-companion-ticket+jwt`, signed with the node's own key (section 8.5's keys), with the claims of section 8.5 (`iss`, `aud`, `node`, `tenant` when linked, `sub`, `name`, `role`, `perms`, `amr`, `auth_time`, `sid`) plus `nonce`, `session_exp` (when the node session ends at the latest), `iat`, `exp` (`iat` + 60) and `jti`. No `htm` or `htu`.
@@ -362,11 +367,11 @@ The XDR team asked how a one-time handoff works for an isolated frame, and wheth
 - A message posted with an exact `targetOrigin` reaches only a document of that origin; a URL is fetched wherever the frame is pointed.
 - The nonce binds the ticket to the pre-session of this browser. A ticket stolen from anywhere cannot be used in another browser, which stops both theft and the reverse attack of signing a victim in to the attacker's account.
 
-The URL form is used only where there is no parent page: the new-tab flow (section 9), with the ticket in the **fragment** of the companion's registered callback (a fragment is never sent to a server or in a `Referer`).
+Where there is no parent page, in the new-tab flow (section 9), the ticket travels in the body of a form `POST` from the node's launch view to the companion's fixed `callback`, never in a URL. Only the nonce travels in a URL there (section 7.14.11).
 
-**Ending the companion's session.** On the node's sign-out the shell posts `signed_out`, and the companion ends the session tied to that `sid`. A node session that ends with no shell open (expiry, revocation, a password change) ends the companion's session at `session_exp` at the latest; a companion that wants it sooner polls `GET /api/v1/companions/self/ended-sessions?since=<cursor>` with its token, every minute at most, which lists ended `sid` values for its audience.
+**Ending the companion's session.** On the node's sign-out the shell posts `signed_out`, and the companion ends the session tied to that `sid`. A node session that ends with no shell open (expiry, revocation, a password change) ends the companion's session at `session_exp` at the latest, and sooner through `GET /api/v1/companions/self/ended-sessions?since=<cursor>` (its token), which lists ended `sid` values for its audience. In version 1 that poll is a duty, at least every 5 minutes and at most every minute, while the companion holds a ticket-made session (section 7.14.6).
 
-**Step-up for destructive actions** (XDR item 25; the same under B4). The frame posts `step_up {reason}` (at most 64 characters, shown as text). The shell shows the node's own re-authentication dialog outside the frame, naming the companion: password, and the second factor if the user has one. On success the node makes a new ticket (under B4, the next assertions) with a fresh `auth_time` and `amr`, and the shell posts it as `handoff`. The companion decides what it needs (for example `otp` in `amr` and `auth_time` within 5 minutes) and asks for no code itself. At most one prompt every 30 s per companion; a cancelled prompt answers `step_up_cancelled`.
+**Step-up for destructive actions** (XDR item 25; the same under B4). The frame posts `step_up {reason}` (at most 64 characters, shown as text). The shell shows the node's own re-authentication dialog outside the frame, naming the companion: password, and the second factor if the user has one. On success the node makes a new ticket (under B4, the next assertions) with a fresh `auth_time` and `amr`, and the shell posts it as `handoff`. The companion decides what it needs (for example `otp` in `amr` and `auth_time` within 5 minutes) and asks for no code itself. At most one prompt every 30 s per companion; a cancelled prompt answers `step_up_cancelled`. Section 7.14.6 adds the step-up's own nonce, the claims that say the node has just checked the user (`step_up_at`, `step_up_amr`), an optional `action` and `require_second_factor` (proposed P2).
 
 ### 7.7 The node's protections (mandatory under A)
 
@@ -383,7 +388,7 @@ These hold while any companion that is same-site with a shell origin is enabled.
 
 ### 7.8 Messages under A
 
-The protocol `wrendns.companion/1` of section 8.9, with these differences:
+The protocol `wrendns.companion/1` of section 8.9, with these differences. The full version 1 table, which documents send and receive each message, and the sequences are in sections 7.14.7 to 7.14.9; they win where this list is shorter.
 
 - The shell accepts a message only when `event.source === frame.contentWindow` and `event.origin` is the registered origin; it posts with that exact `targetOrigin`. The frame accepts messages only from `window.parent` with `event.origin` on its `frame-ancestors` list.
 - Added: `hello` carries `nonce`; shell → frame `handoff {ticket}`; frame → shell `step_up {reason}`; shell → frame `step_up_cancelled`.
@@ -393,7 +398,7 @@ The protocol `wrendns.companion/1` of section 8.9, with these differences:
 ### 7.9 Clusters
 
 - The registry and the managed record replicate; every member frames the same name.
-- **The companion's `frame-ancestors`** lists every member's HTTPS shell origins that are same-site with its name. It takes the list from `GET /api/v1/companions/self` (its token), refreshed hourly with the key set, **never from a request header**; a new member appears at the next refresh, and the card says so. The companion sends `frame-ancestors` and drops `X-Frame-Options` only while it is registered; a companion that is not registered keeps `frame-ancestors 'none'`.
+- **The companion's `frame-ancestors`** lists every member's HTTPS shell origins that are same-site with its name. It takes the list from `GET /api/v1/companions/self` (its token), refreshed hourly with the key set, **never from a request header**; a new member appears at the next refresh, and the card says so. The companion sends `frame-ancestors` and drops `X-Frame-Options` only while it is registered; a companion that is not registered keeps `frame-ancestors 'none'`. The answer's shape and the cases (first start, disabled, removed, unreachable, changed) are in sections 7.14.2 and 7.14.12; the node also sends the `revoke` hint when the list changes.
 - Each node signs tickets with its own key (section 8.5); the companion verifies a ticket from any member. A browser moved to another node simply gets its next ticket there. No stickiness is needed, because the node keeps no per-page state.
 
 ### 7.10 Away from home, and other cases that are not same-site
@@ -404,7 +409,7 @@ The protocol `wrendns.companion/1` of section 8.9, with these differences:
 
 ### 7.11 The contract under A
 
-The common part of section 8.15 (manifest, health, revocation hint, roles, keys, users keyed by (`tenant`, `iss`, `sub`), the licensed companion's own check), and:
+The common part of section 8.15 (manifest, health, revocation hint, roles, keys, users keyed by (`tenant`, `iss`, `sub`), or by (`iss`, `sub`) with the tenant checked if the owner confirms P4 of section 7.14.6, the licensed companion's own check, not in version 1), and the items below. Section 7.14.14 lists the whole version 1 build for a companion.
 
 1. Serve `/.well-known/wrendns-companion/v1/embed` and `/handoff` as in section 7.6, and verify the ticket with every check listed there.
 2. Send `frame-ancestors` with the cluster's shell origins from `GET /api/v1/companions/self`, never from a request; drop `X-Frame-Options` only while registered.
@@ -421,12 +426,491 @@ The common part of section 8.15 (manifest, health, revocation hint, roles, keys,
 | **UI bundle** | The pane, the handoff and the messages, about 1.5 KiB; the menu merge, under 1 KiB; the Companions card, about 2 KiB; the step-up dialog and the managed-name mark, about 0.7 KiB. **About 5 KiB** (not measured). 22.4 KiB are left today; the CMDB page leaving the node frees 11.6 KiB. |
 | **RSS** | Nothing with no companion. About 0.2 MiB with companions (the probe thread and one TLS client configuration). No proxy, so no load-dependent memory. |
 | **DNS path** | No change; companion traffic never reaches the node. |
-| **The companion** | For the XDR, by its own estimate: `frame-ancestors` from the registration and `X-Frame-Options` dropped (about 15 lines), the embed entry and the handoff (about 300 to 400 lines of Go for the verifier, reused under B4), an embed layout (30 to 50 lines), the messages (about 120 to 150 lines, or the reference helper). |
+| **The companion** | **An estimate from the first implementation** (the first companion implementer, 2026-11-29, a read-only review of its code, nothing built): **about 1,900 to 2,200 lines of production Go plus tests, and 250 to 350 lines in its console** for embed mode and the messages (about 450 with a settings tab for the registration), written again for each console framework. The server part splits into the handoff, session and identity work, about 1,300 to 1,500 lines and 900 to 1,000 of tests (the verifier with its `jti` cache, about 250; the key set and member list with the majority rule, about 250; storing the pairing bundle, about 120; the pre-session, embed and handoff routes, about 200; the session model with its source, `sid`, expiry, external identity and guards, about 300; the ended-sessions poll, about 100; step-up, about 40; actor naming, about 80; the new tab, about 100), and the frame, manifest, health and registration work, about 600 to 700 lines and 400 of tests. The fourth version's "300 to 400 lines" counted only the ticket verifier. This version's additions (the `pre-session`, `callback` and `end` routes, the local-session choice, the launch page) came after that estimate; this design adds about 150 to 250 lines for them (not measured). |
 
-### 7.13 Agents under A
+### 7.13 API clients under A
+
+"API clients" here are programs that call a companion's API (scripts, an MCP runner). A companion's endpoint-agent listeners are not API clients: they are never registered, probed, named in `upstream` or affected by any step of this section or of section 7.14.
 
 - A companion's own API and MCP stay at its own address, with its own tokens (the XDR needs this for its local runner). This is outside the integration and allowed.
-- The node never forwards a node token to a companion. For a companion that wants to accept node tokens from agents, `POST /api/v1/companions/self/introspect` (its token) answers `active: true` only for a node token whose **only** scope is `companion:<id>:<max role>`; such a token is refused everywhere on the node (section 8.12), so a companion that receives one can do nothing with it at the node. This replaces ADR-1118 point 8's `GET /api/v1/auth/me` check, under which a companion received a full node token (Q8).
+- The node never forwards a node token to a companion. For a companion that wants to accept node tokens from API clients, `POST /api/v1/companions/self/introspect` (its token) answers `active: true` only for a node token whose **only** scope is `companion:<id>:<max role>`; such a token is refused everywhere on the node (section 8.12), so a companion that receives one can do nothing with it at the node. This replaces ADR-1118 point 8's `GET /api/v1/auth/me` check, under which a companion received a full node token (Q8).
+
+### 7.14 The version 1 contract (normative)
+
+This part is the version 1 contract in one place. A companion author builds from it, with the schemas and test vectors that T31.23 publishes from it. It was completed on 2026-11-29 after the first companion implementer read the earlier text and listed 33 points where a shape or an order of steps was missing (section 14.1).
+
+**Precedence.** For version 1, this part wins where sections 7.1 to 7.13, 8 or 9 say something different. Section 8 stays the design of stage 2. Rules marked **(proposed P1)** to **(proposed P5)** are new rules of consequence. They are written here so a companion can be built against them, and they wait for the owner's confirmation in ADR-1121. If the owner changes one, this part changes before T31.20 starts.
+
+**Words.** *MUST* and *MUST NOT* are duties; *SHOULD* is a strong default; *MAY* is a free choice. "The shell" is the WrenDNS page in the browser. "The node" is a WrenDNS member. "The frame" is the companion's document inside the pane. "The companion's server" is the program behind the companion's own HTTPS name. "A ticket-made session" is a companion session minted from a ticket; "a local session" is one the companion made from its own sign-in.
+
+#### 7.14.1 Rules for every endpoint
+
+- **HTTPS only.** Every node endpoint below needs HTTPS, except where a row says otherwise. Every companion endpoint below answers only over HTTPS, except `manifest`, `health` and `revoke`, which the node probes over the registered upstream (HTTPS under A). On plain HTTP, the other companion endpoints answer 404.
+- **JSON.** Requests and answers are UTF-8 JSON objects with `Content-Type: application/json`, unless a row says otherwise. Unknown fields are ignored by both sides. A field marked optional may be absent; `null` means the same as absent.
+- **Errors.** Every error answer is `{"error": "<text for a person>", "code": "<code>"}`. The code is from the closed list of the row. A client acts on the code, never on the text.
+- **Times.** Inside a ticket and in `ended` entries: integer seconds since 1970 (NumericDate). Everywhere else: RFC 3339 strings in UTC.
+- **Identifiers.** A companion `id` matches `^[a-z][a-z0-9-]{1,31}$`. A node name matches `^[a-z0-9][a-z0-9-]{0,62}$`. A `nonce`, `jti` and `sid` are 22 characters of unpadded base64url (16 random bytes for `nonce` and `jti`). A `request_id` matches `^[A-Za-z0-9_-]{1,32}$`. An origin is `https://` plus a lower-case host plus `:port` only when the port is not 443, with no path and no trailing `/`.
+- **Same-origin calls to the companion.** `pre-session`, `handoff` and `end` MUST refuse a request whose `Origin` header is absent or is not the companion's own origin (403 `origin_refused`), and SHOULD refuse one whose `Sec-Fetch-Site` is present and is not `same-origin`. `callback` has its own rule (section 7.14.11).
+
+#### 7.14.2 Endpoints on the node
+
+| Method and path | Caller | Request | Answer (200 unless noted) | Error codes |
+|---|---|---|---|---|
+| `GET /api/v1/companions` | session, viewer and up | none | `{"companions": [Entry]}` | `unauthenticated` |
+| `POST /api/v1/companions/discover` | admin session, CSRF | `{"upstream": string, "address"?: [string]}` | `Discovery` | `bad_upstream`, `address_refused`, `companion_unreachable`, `bad_manifest` |
+| `POST /api/v1/guarded/companions` (preview and apply) | admin session, the guarded confirm | the existing guarded shape | the existing guarded shape | the existing guarded codes, `name_taken`, `primary_unreachable` |
+| `PATCH /api/v1/companions/{id}` | admin session, CSRF | any of `label`, `section`, `icon`, `pages`, `cert_warn_days`, and `enabled: false` | the entry | `bad_request`, `companion_not_found`, `weakening_needs_guarded` |
+| `DELETE /api/v1/companions/{id}?keep_record=<bool>` | admin session, CSRF | none | 204 | `companion_not_found` |
+| `POST /api/v1/companions/{id}/token` | admin session, CSRF | none | a new `Pairing` bundle | `companion_not_found` |
+| `POST /api/v1/companions/{id}/ticket` | session, CSRF, `Sec-Fetch-Site: same-origin` | `TicketRequest` | `TicketAnswer` | see below |
+| `GET /api/v1/companions/self` | companion token | none | `Self` | `token_invalid`, `token_rotated`, `companion_removed` (all 401) |
+| `GET /api/v1/companions/self/keys` | companion token | none | `Keys` | as `self` |
+| `GET /api/v1/companions/self/ended-sessions?since=<cursor>` | companion token | `since` optional | `Ended` | as `self`, 410 `cursor_expired` |
+| `POST /api/v1/companions/self/introspect` | companion token | `{"token": string}` | `{"active": false}` or `{"active": true, "sub": "token:<id>", "owner": "user:<id>", "name": string, "role": Role, "exp"?: int}` | as `self` |
+| `POST /api/v1/companions/self/token/rotated` | the old companion token, once | none | `{"token": string}` | as `self`, 409 `token_already_pulled` |
+| `GET /api/v1/companions/self/entitlement` | companion token | none | 404 `not_in_version_1` until T31.21's entitlement part (section 7.14.13) | as `self` |
+
+**The companion token** is refused on every node route that is not a `self` route above or a route its scopes name (section 8.12), with 403 `companion_token_refused`.
+
+**`Entry`** (one per enabled entry the user's role reaches): `{"id": string, "label": string, "icon": string, "section": string, "pages": [{"id": string, "label": string, "path": string}], "origin": Origin, "open": "frame" | "tab_signin" | "tab" | "home_only", "state": "available" | "degraded" | "unavailable" | "licence_ended", "reason": string?, "checkedAt": time?}`. The node computes `open` for the shell origin of this request (section 7.14.11). The shell never decides same-site itself, so it needs no Public Suffix List.
+
+**`Discovery`:** `{"status": int, "location"?: string, "manifest"?: Manifest, "manifest_errors": [string], "tls": {"verified_by_name": bool, "names": [string], "issuer": string, "not_before": time, "not_after": time, "leaf_spki_sha256": string, "ca_spki_sha256": string?}, "resolved": [string], "proposed_name": string?, "name_holder"?: {"kind": "record" | "zone" | "hosts" | "device" | "companion" | "node", "detail": string, "adoptable": bool}}`. Discovery connects to the typed `address` when one is given, with the proposed name as TLS server name and `Host` (section 7.14.12).
+
+**`TicketRequest`:** `{"nonce": string, "purpose": "signin" | "step_up", "reason"?: string, "action"?: string, "require_second_factor"?: bool, "reauth"?: {"password": string, "otp"?: string} | {"oidc_proof": string}}`. `reason`, `action`, `require_second_factor` and `reauth` are for `step_up` only. `reauth` carries what the node's own step-up dialog collected: the password and code of a local user, or for an OIDC user the one-time value (60 s, single use, same origin) that the node's own OIDC re-sign-in window hands back to the shell after a fresh provider sign-in with `prompt=login` and `max_age=0`.
+
+**`TicketAnswer`:** `{"ticket": string, "sid": string, "expires_at": int, "session_exp": int}`. The shell keeps `sid` for `signed_out`; it never reads the ticket.
+
+**Ticket refusals:**
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `bad_request`, `bad_nonce` | the body is wrong; the nonce is not 22 base64url characters |
+| 401 | `unauthenticated` | no node session |
+| 403 | the node's CSRF code, `cross_site_refused` | the existing checks |
+| 403 | `companion_needs_https` | the shell origin is not HTTPS |
+| 403 | `session_not_interactive` | an API token, HTTP Basic or a wall display |
+| 403 | `below_min_role` | the user's role is below `min_role` |
+| 403 | `companion_not_licensed`, `companion_needs_cloud_link` | section 8.18 |
+| 403 | `step_up_failed` | a wrong password or code (the dialog says so; it counts toward the node's sign-in lockout) |
+| 403 | `no_second_factor` | `require_second_factor` and the user has none |
+| 404 | `companion_not_found` | unknown or disabled |
+| 429 | `rate_limited` | more than 10 tickets a minute per session and companion; `Retry-After` set |
+| 429 | `step_up_too_soon` | a step-up within 30 s of the last one for this companion |
+| 503 | `secrets_locked` | the node cannot sign |
+
+**`Self`:**
+
+```json
+{
+  "schema": "wrendns.companion.self/1",
+  "contract": 1,
+  "companion_id": "xdr",
+  "issuer": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+  "node": "pi-01",
+  "enabled": true,
+  "upstream": "https://xdr.home.example.net",
+  "record": "managed",
+  "min_role": "viewer",
+  "claims": ["name"],
+  "scopes": ["companion:self", "dns:queries:read"],
+  "product": null,
+  "linked": false,
+  "frame_origins": ["https://pi-01.home.example.net", "https://pi-02.home.example.net"],
+  "launch_origins": ["https://pi-01.home.example.net", "https://pi-02.home.example.net", "https://192.0.2.11:8053", "https://pi-01.local:8053", "https://192.0.2.12:8053", "https://pi-02.local:8053"],
+  "time": "2026-11-29T10:00:00Z"
+}
+```
+
+`frame_origins` (at most 64) are every member's HTTPS shell origins that are same-site with `upstream`; the node has done the Public Suffix List check, so the companion needs none. `launch_origins` (at most 128) are every member's HTTPS shell origins of any kind, `frame_origins` included. `linked` says whether the cluster is linked to the cloud; the tenant itself is in tickets only. `product` is `null` in version 1 (section 7.14.13). The node answers the same list from every member.
+
+**`Ended`:** `{"node": string, "cursor": string, "more": bool, "ended": [{"sid": string, "at": int, "reason": "signed_out" | "expired" | "revoked" | "password_changed" | "role_changed" | "user_disabled" | "user_deleted"}]}`, at most 500 entries an answer, oldest first. Without `since`, it lists the last 24 hours. Each member keeps entries for 24 hours and answers for the sessions it holds. A cursor older than that gets 410 `cursor_expired`, and the companion calls again without `since`. That loses nothing, because a ticket-made session lasts at most 12 hours.
+
+`Keys` and `Pairing` are in section 7.14.5.
+
+#### 7.14.3 Endpoints on the companion
+
+All are under `/.well-known/wrendns-companion/v1/`. The paths are fixed by the contract, so the reference helper and the conformance stub can call them.
+
+| Method and path | Caller | Request | Answer | Error codes |
+|---|---|---|---|---|
+| `GET manifest` | the node's discovery | none | `Manifest` (section 7.14.12) | none: a wrong answer is the node's `bad_manifest` |
+| `GET health` | the node's probe | none | section 8.8; `reason` matches `^[a-z0-9_]{1,64}$` | none |
+| `POST revoke` | the node, empty body | none | 204, at once; the companion then refreshes (below) | none |
+| `GET embed?route=…&theme=…` | the shell's frame | section 7.14.7 | a static HTML page | none |
+| `GET launch?return=…&route=…` and the step-up fields | the shell's new tab | section 7.14.11 | a static HTML page | none |
+| `GET frame-origins` | the companion's own pages | none | `{"frame_origins": [Origin]}`, `Cache-Control: max-age=60` | none |
+| `POST pre-session` | the companion's own pages | `{"purpose": "signin" \| "step_up", "mode": "frame" \| "tab", "return"?: Origin, "route"?: string}` | `{"nonce": string, "expires_in": 120, "session": null \| {"source": "local" \| "wrendns", "name": string}}`, sets the pre-session cookie | `origin_refused`, `bad_return`, `bad_route`, `rate_limited`, `not_registered` |
+| `POST handoff` | the companion's own pages | `{"ticket": string, "replace_local"?: bool}` | `{"source": "wrendns", "name": string, "role": string, "expires_at": time, "route"?: string}`, sets the session cookie | section 7.14.10 |
+| `POST callback` | the node's launch view, form-encoded | `ticket=<jws>` | a static HTML page holding the ticket (section 7.14.11) | `origin_refused` (403, a small page) |
+| `POST end` | the companion's own pages | `{"sid": string}` | 204 whether or not a session ended | `origin_refused` |
+
+**`revoke` means "refresh now".** The node sends it when a member is removed (section 8.5) and when anything in `Self` changes. On it, at most once a minute, the companion fetches `self` and `keys` from every member on its current list.
+
+`return` and `route` are given to `pre-session` only when `mode` is `tab`. The companion checks `return` against its `launch_origins` (400 `bad_return`) and keeps `return` and `route` with the pre-session. So they never travel back through the node.
+
+#### 7.14.4 The ticket
+
+**Envelope.** A compact JWS (RFC 7515) of at most 4 KiB. The header is exactly `{"alg": "EdDSA", "typ": "wrendns-companion-ticket+jwt", "kid": "<kid>"}`. A header with any other member (`jku`, `x5u`, `jwk`, `crit` or any other) is refused.
+
+**Claims.**
+
+| Claim | Type | Present | Meaning | The companion checks |
+|---|---|---|---|---|
+| `iss` | string | always | `wrendns:reg:<registry_id>` | equals the bundle's `issuer` |
+| `aud` | string, not an array | always | `wrendns-companion:<id>` | equals its own `id`. It names the companion, not its origin; the origin is bound by the message's `targetOrigin` and by the nonce |
+| `node` | string | always | the signing member | the key named by `kid` belongs to this node, and the node is on its member list |
+| `via` | string | always | `lan` in version 1 | is `lan` |
+| `kind` | string | always | `user` | is `user` |
+| `tenant` | string, 1 to 64 of `[A-Za-z0-9._-]` | only when the cluster is linked | the cloud tenant ID, compared byte for byte | section 7.14.6 |
+| `sub` | string | always | `user:<user_id>`. The node never reuses a user ID, also after the user is deleted | part of the user key |
+| `name` | string, 1 to 64 characters | when `claims` holds `name` (the default) | the node's user name; unique at any moment; may change while `sub` stays | shown, never keyed |
+| `email` | string | when `claims` holds `email` | as the node holds it | shown, never keyed |
+| `role` | string | always | `viewer`, `operator` or `admin` | one of the three, and in its role table |
+| `perms` | array of strings `"<kind>:<verb>"` | always, empty for a built-in role | ADR-1049 permissions (section 8.13) | may be ignored |
+| `amr` | array of strings | always, not empty | how the node session was made: `pwd`, `otp`, `oidc`, `mfa` (RFC 8176 values) | as it needs |
+| `auth_time` | int | always | when the node session was made | not after `iat` + 10 |
+| `sid` | string | always | section 8.5's derivation | ties the companion session |
+| `session_exp` | int | always | the latest end of the node session | later than now |
+| `purpose` | string | always | `signin` or `step_up` | equals the pre-session's purpose |
+| `step_up_at` | int | when `purpose` is `step_up` | when the node's dialog checked the user | the companion's window (for example 5 minutes) |
+| `step_up_amr` | array of strings | when `purpose` is `step_up` | what that dialog checked: `["pwd"]`, `["pwd", "otp"]`, `["oidc"]` or `["oidc", "mfa"]` | for example, holds `otp` or `mfa` |
+| `step_up_action` | string, 1 to 64 printable ASCII | when the frame gave `action` | the opaque action the companion named | equals the action it is about to do |
+| `nonce` | string | always | the pre-session's nonce | section 7.14.6 |
+| `iat`, `exp` | int | always | `exp` = `iat` + 60 | below |
+| `jti` | string | always | single use | below |
+
+`cip` is never in a ticket: under A the companion sees the browser itself. Unknown claims are ignored. `mfa` appears in `amr` and `step_up_amr` for an OIDC user only when the provider's fresh ID token reports more than one factor.
+
+**The checks, in this order.** The first failure decides the code.
+
+1. Size, three base64url parts, and the exact header. Else `ticket_invalid`.
+2. `kid` is in the key set. If not, refresh the set once (at most once a minute), then check again. Else `ticket_key`.
+3. The key's `node` equals the `node` claim, and that node is on the member list. Else `ticket_key`.
+4. The Ed25519 signature verifies. Else `ticket_invalid`.
+5. `iss`, `aud`, `via`, `kind`, `role` and the claim types. Else `ticket_invalid`.
+6. Time, with **10 s of leeway on both sides**: `iat` ≤ now + 10, `exp` ≥ now − 10, `exp − iat` ≤ 60, `auth_time` ≤ `iat` + 10, `session_exp` > now. Else `ticket_time`.
+7. The local-session rule of section 7.14.6 (rule 4): 409 `local_session`, with nothing consumed.
+8. The nonce is a live pre-session of this browser (section 7.14.6), with the same `purpose`. The pre-session is consumed by this attempt whatever the result. Else `ticket_nonce`.
+9. `jti` has not been seen. Each `jti` is kept until `exp` + 10 s, at least 80 s. A companion with several instances shares the cache. Else `ticket_replayed`.
+10. The tenant rule of section 7.14.6. Else `ticket_tenant`.
+11. For `step_up`: a live ticket-made session of this browser with the same user key and `sid`. Else `ticket_subject`.
+
+**Replay.** A ticket works once (`jti`), for 60 s, for one companion (`aud`), in one browser (the nonce and its pre-session cookie), and only through the companion's own pages (the `Origin` rule). A ticket copied anywhere else is useless.
+
+**Clock skew.** The leeway is 10 s. The node's card warns at more than 5 s, from the health answer's `time`.
+
+#### 7.14.5 Keys, members, rotation and the pairing bundle
+
+**`Keys`** is a JWK Set (RFC 7517) with extra top-level members:
+
+```json
+{
+  "schema": "wrendns.companion.keys/1",
+  "node": "pi-01",
+  "keys": [
+    {"kty": "OKP", "crv": "Ed25519", "x": "…", "kid": "…", "alg": "EdDSA", "use": "sig", "node": "pi-01", "status": "current"},
+    {"kty": "OKP", "crv": "Ed25519", "x": "…", "kid": "…", "alg": "EdDSA", "use": "sig", "node": "pi-01", "status": "next"},
+    {"kty": "OKP", "crv": "Ed25519", "x": "…", "kid": "…", "alg": "EdDSA", "use": "sig", "node": "pi-02", "status": "current"}
+  ],
+  "members": [
+    {"node": "pi-01", "api": ["https://pi-01.home.example.net:8443"], "tls_pins": ["webpki"]},
+    {"node": "pi-02", "api": ["https://pi-02.home.example.net:8443"], "tls_pins": ["spki_sha256:…"]}
+  ],
+  "time": "2026-11-29T10:00:00Z"
+}
+```
+
+- `node` is the answering member. For the majority rule of section 8.5, an answer counts only if its `node` is in its own `members`. Two answers name the same list when their `members` are equal after sorting by `node`.
+- `kid` is the first 16 bytes, base64url, of SHA-256 of the raw public key. `status` is `current`, `next` (announced 24 hours before it signs) or `retiring` (kept 24 hours after its last use). **Any key in the set verifies a ticket**, whatever its `status`, if its `node` is a current member. `status` is for display.
+- Each member has at most 3 keys in the set, at most 32 members, at most 4 `api` addresses and 2 `tls_pins` each. A pin is `webpki` or `spki_sha256:` plus the base64url SHA-256 of the member's certificate key.
+- **Refresh:** every hour, on an unknown `kid` (at most once a minute), and on `revoke`. The companion calls only `api` addresses on its current member list, over the pins of that list. Rotation is every 90 days and on demand. A removed member's keys leave the set at once. At start, a companion that reaches no member uses its last stored set, else the bundle's.
+
+**The pairing bundle for version 1** (shown once after apply and offered as a file; rotating the token shows a new one):
+
+```json
+{
+  "schema": "wrendns.companion.pairing/1",
+  "contract": 1,
+  "companion_id": "xdr",
+  "issuer": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+  "token": "wdt_…",
+  "upstream": "https://xdr.home.example.net",
+  "members": [{"node": "pi-01", "api": ["https://pi-01.home.example.net:8443"], "tls_pins": ["webpki"]}],
+  "jwks": {"keys": [{"kty": "OKP", "crv": "Ed25519", "x": "…", "kid": "…", "alg": "EdDSA", "use": "sig", "node": "pi-01", "status": "current"}]},
+  "frame_origins": ["https://pi-01.home.example.net"],
+  "created_at": "2026-11-29T10:00:00Z"
+}
+```
+
+With `frame_origins` in the bundle the companion can be framed at once, before its first call to a node. Stage 2 adds `prefix_shape`; a version 1 companion ignores it. The bundle holds the token, so the companion MUST store it as a secret.
+
+#### 7.14.6 The pre-session, the session and the user
+
+**The pre-session.** `POST pre-session` makes a nonce of 16 random bytes and keeps, server-side: the nonce, its `purpose`, its `mode`, `return` and `route` for a tab, the browser binding, and an end 120 s later. It is single use. A nonce is live for this browser when its pre-session has not ended and its binding equals the request's binding cookie. **Every ticket, the first and every later one (re-auth, step-up, the new tab), is bound to a fresh pre-session made this way** **(proposed P2)**: the pre-session no longer exists only at the first load, so a later ticket has a value to bind to and a page that is not the companion's own cannot ask for one. The **browser binding** is a random 32-byte value in the cookie `__Host-wrendns_companion_pre` (`Secure`, `HttpOnly`, `Path=/`, `SameSite=Strict`, `Max-Age=600`), made when absent and refreshed on each call. Several pre-sessions may share one binding, so two panes or two tabs load at once without spoiling each other. Limits: at most 8 live pre-sessions per binding (the oldest goes), at most 60 calls a minute per client address (429 `rate_limited`), at most 10,000 in all (the oldest goes). A companion that is not registered answers 403 `not_registered`. The nonce is not a credential by itself, but the companion's pages MUST NOT log it, show it or send it anywhere except in `hello`, `reauth`, `step_up` and the launch URL of section 7.14.11.
+
+**One session per browser** **(proposed P1).** The companion's origin has one cookie jar, so the frame, a tab at the companion's own name and the new-tab fallback share one session. The rules:
+
+1. A companion keeps at most one session per browser. Its `source` is `local` (its own sign-in) or `wrendns` (a ticket).
+2. A valid ticket for another user key or another `sid` replaces a `wrendns` session at once, as section 7.6 already says.
+3. A valid ticket for the same user key and `sid` **updates** the live session in place and keeps its cookie, so requests in flight in other tabs keep working. It takes the new `name`, `role`, `perms`, `amr`, `auth_time` and `session_exp`. For `step_up` it also records `step_up_at`, `step_up_amr` and `step_up_action`.
+4. **A local session is never replaced silently.** When `pre-session` reports `source: "local"`, the embed or launch page shows, inside its own document: "You are signed in to <label> as <name>. Continue as <WrenDNS name> from WrenDNS?" with Continue and Cancel. Continue ends the local session and posts the ticket with `replace_local: true`. Cancel shows "Open <label> in a new tab" and nothing else. `handoff` without `replace_local` on a local session answers 409 `local_session` **before** it consumes the nonce or the `jti`, so the page can still ask.
+5. **A local sign-in** at the companion's own name replaces any session, a `wrendns` one included. It MUST stay available whenever no node is reachable. The companion's sign-in, password and second-factor pages MUST send `frame-ancestors 'none'`, so they never render in the pane.
+6. **An embedded document acts only with a `wrendns` session.** A frame document load (`Sec-Fetch-Dest: iframe`) that arrives with a local session gets the choice of rule 4 instead of the page. An embedded document that later finds a local session (a sign-in in another tab) shows the same choice.
+7. **A tab with a `wrendns` session** shows a mark that cannot be hidden: "Signed in through WrenDNS as <name>". Its own Sign out ends the companion session only and says "You are still signed in to WrenDNS". Routes that exist only for a local account (its own password, second-factor setup, recovery) refuse a `wrendns` session with 403 `local_account_only`.
+8. Identities from WrenDNS never count toward a companion rule that keeps a local admin (for example "the last admin cannot be removed").
+
+*Why rule 4 differs from the implementer's proposal.* The implementer proposed that a handoff always replaces a local session. But any web page can send the browser to a shell route `#/c/<id>/…`, and the shell then hands the browser's WrenDNS user over. Under the proposal, that link would silently switch a tab where the person works as a local admin to the WrenDNS user, and later actions there would be done and logged as someone else. The confirmation needs a click in the companion's own document, which no other page can make. The cost is one click, only in the rare browser that holds both kinds of session. The rest of the proposal is adopted.
+
+**What an attacker gets from these rules.** A hostile page cannot obtain a ticket (the ticket route needs the node session, the CSRF token and same-origin Fetch Metadata). It cannot deliver one either: `handoff` needs the companion's own `Origin` and the browser's pre-session cookie, and `callback` needs a launch origin. So it can at most start a handoff of the browser's own WrenDNS user, which rule 4 makes visible when a local session exists. A local sign-in in a tab gives the pane nothing the person did not already have, and rule 6 stops the pane from running as that local account. A compromised node page can already act as the user at the node, so it is outside these rules.
+
+**Session life.**
+
+- A ticket-made session ends at the earliest of: `session_exp` from the latest ticket; the companion's own maximum, counted from the session's first ticket (12 hours recommended; 8 hours for the CMDB companion); `signed_out`; an `ended` entry; the companion's own sign-out.
+- **The ended-sessions poll is a duty in version 1.** While a companion holds any ticket-made session, it calls `ended-sessions` on every member on its list at least every 5 minutes and at most every minute, with a cursor per member. An entry `{sid, at}` ends every session for that `sid` whose latest ticket has `iat` ≤ `at`. A later ticket for the same `sid` makes a new session.
+- **The node lists a `sid`** when the node session ends (sign-out, expiry, revocation, a password change), and also when the user's role or permissions change, or the user is disabled or deleted. In the last cases the node session itself may go on; the companion's ends, and the next frame load brings a ticket with the new role.
+- `expiring {seconds}` is a warning only. Nothing extends a session without a new ticket, and nothing extends the node session without a sign-in to the node.
+
+**The user key** **(proposed P4).** A companion keys a person from WrenDNS by (`iss`, `sub`). `iss` names one cluster's registry and `sub` one user in it, and the node never reuses a user ID, so the pair is stable. `tenant` is **checked, not keyed**: it is absent on an unlinked cluster and appears when the cluster links to the cloud, and keying on it would split one person into two users at that moment. The rule:
+
+- A companion records the tenant it last saw for each `iss`.
+- A ticket with a tenant where there was none (the cluster linked) is accepted, and the tenant is recorded.
+- A ticket without a tenant where one was recorded (the cluster unlinked), or with another tenant (linked to another tenant), is refused with `ticket_tenant` until an admin of the companion accepts the change in its own settings. This is because a change of tenant changes who pays for and owns the cluster.
+- In version 1 no companion is licensed (section 7.14.13), so this is the whole tenant check.
+
+This replaces "(`tenant`, `iss`, `sub`)" in sections 7.11, 8.5 and 8.15 once the owner confirms it. Until then a companion that also keys on the tenant is still correct, but it splits users when a home links.
+
+**Showing who did what.** A ticket's `name` may equal a local user's name in the companion. A companion MUST mark the source wherever it shows or stores an actor: for example "alice (WrenDNS)" in its pages, and `iss`, `sub` and `node` in its audit records. It MUST NOT link a WrenDNS identity to a local account by name. A sign-in audit record SHOULD carry `node` and `amr`.
+
+**Lasting objects.** Whether a WrenDNS `admin`, mapped to the companion's admin role, may create lasting local accounts or tokens in the companion is the companion's choice. Such objects outlive `session_exp`. The registration preview says so in every case: "WrenDNS admins are <label> admins (its role table), and can do there what its admins can do."
+
+**Step-up** **(proposed P2).**
+
+- The frame posts `step_up {reason, nonce, request_id, action?, require_second_factor?}` (section 7.14.8) with a nonce from a `step_up` pre-session.
+- The shell shows the node's own dialog outside the frame, naming the companion and the reason. For a local user it asks for the password and, if the user has one, the code. For an OIDC user it opens the node's own OIDC re-sign-in in a window, and the pane stays.
+- With `require_second_factor` and a user who has none, the node refuses at once with `no_second_factor`, and the dialog says where in WrenDNS to turn one on.
+- On success the ticket's `purpose` is `step_up`, with `step_up_at` and `step_up_amr`, and `step_up_action` when `action` was given. The companion updates the session (rule 3). It never mints a session from a step-up ticket (check 10).
+- **A step-up is not bound to one request unless the companion uses `action`.** Without `action` it raises the session for the companion's own window (2 to 5 minutes recommended). With `action` the companion accepts the step-up once, for that action, within its window. A companion that needs a second factor refuses when `step_up_amr` has neither `otp` nor `mfa`, and says: "This needs a second factor on your WrenDNS account."
+
+**Cookies on the companion.** On HTTPS the companion's session cookie MUST be `__Host-` prefixed, host-only, `Secure`, `HttpOnly`, `SameSite=Strict`. This holds for every session on HTTPS, local and ticket-made. A sibling name under the home domain could otherwise plant an unprefixed cookie, as section 4.4 says of the node. On HTTPS it MUST refuse its old unprefixed name, and a request with two session cookies MUST be refused and all of them cleared. A plain-HTTP listener of the companion keeps its own unprefixed name there and never runs any endpoint of this part.
+
+#### 7.14.7 The embed entry and the documents in the frame
+
+**The frame URL.** `https://<companion>/.well-known/wrendns-companion/v1/embed?route=<route>&theme=<scheme>`.
+
+| Parameter | Type and values | Rule |
+|---|---|---|
+| `route` | the companion-relative URL: path, then `?` and the query if any, then `#` and the fragment if any, encoded as one value with `encodeURIComponent` | required. Decoded, the path is at most 1,024 bytes, the query 2,048 and the fragment 256. The query's own bytes are kept, so a `%2F` inside it is sent as `%252F` |
+| `theme` | `light` or `dark` | optional; absent means the browser's own preference |
+
+There are no other parameters. Unknown ones are ignored. The whole frame URL is at most 8 KiB. Example: the shell route `#/c/xdr/search?q=a%2Fb#top` gives the companion URL `/search?q=a%2Fb#top`, and the frame loads `…/v1/embed?route=%2Fsearch%3Fq%3Da%252Fb%23top&theme=dark`.
+
+**The companion MUST check `route` before it moves there.** It decodes the value once and parses it with `new URL(route, location.origin)`. It accepts the result only if: the value starts with exactly one `/`; it has no `\` and no control character; the result's origin is its own; and the path is not under `/.well-known/wrendns-companion/`. Otherwise it opens its first page with a notice. Without this check, `route=//other.example.com` or `route=javascript:…` would make the embed path an open redirect on the companion's origin.
+
+**The embed entry is a static file** with no inline script. Its script is a file served from the companion's own origin (the reference helper, or the companion's own), so a companion with `script-src 'self'` needs no CSP change. Values reach the page by fetches, never by templating.
+
+**At top level** (`window.parent === window`), the embed entry makes no pre-session and moves to the checked route as a normal page.
+
+**Every document in the frame posts `hello`.** There are two kinds:
+
+- the **embed entry**, which posts `hello {contract, doc: "embed", nonce}` once it has a `signin` pre-session, or `hello {contract, doc: "embed"}` without a nonce while it shows the local-session choice of section 7.14.6;
+- an **application document** (the page at the route, a reload inside the frame, any full navigation inside the frame), which posts `hello {contract, doc: "app"}`, never with a nonce.
+
+**Where the frame posts.** Until it has received `init`, a document posts `hello` once for each origin in its `frame_origins` list (from `GET frame-origins`), with that origin as `targetOrigin`, so the nonce reaches only the parent whose origin matches. `"*"` is never used. The frame cannot learn its parent's origin otherwise: the frame has `referrerpolicy="no-referrer"`, and Firefox has no `location.ancestorOrigins`. After `init`, the document posts only to the origin `init` came from.
+
+**What the frame accepts.** A message whose `event.source` is `window.parent` and whose `event.origin` is on `frame_origins`, and after `init` equal to `init`'s origin. A document drops `handoff` unless it is waiting for a ticket with that `request_id` (`null` for the embed entry's first ticket).
+
+**Embed mode is decided per document.** A document is embedded when `window.parent !== window`. Only an allowed ancestor can frame it (`frame-ancestors`), so this signal cannot be forged. It MAY hide its chrome at once, before `init`, to avoid a flash. It MUST NOT decide embed mode from a URL value. Theme values from the shell are applied in memory; a companion MAY keep the scheme in `sessionStorage` for the first paint of the next document, and MUST NOT write it into the user's own lasting preference.
+
+**In embed mode** a `401` from the companion's own API leads to `reauth`, never to its own sign-in page. "Open in new tab" in the pane's strip opens the companion's own address at the last `navigated` route (`upstream` plus path, query and fragment), in the same browser and so with the same session (rule 7).
+
+#### 7.14.8 Messages
+
+Each message is a JSON object `{"wrendns": 1, "type": string, …}` of at most 8 KiB. Unknown types and larger messages are dropped and counted. **The shell** accepts a message only when `event.source === frame.contentWindow` and `event.origin` equals the registered origin exactly. It always posts with that exact origin as `targetOrigin`. **The shell** accepts no message but `hello` from a frame document until that document has posted `hello`. It learns that the document changed from the iframe element's `load` event.
+
+| Direction | Type | Sent by | Fields | Notes |
+|---|---|---|---|---|
+| frame → shell | `hello` | every document | `contract` int; `doc` `"embed"` or `"app"`; `nonce` string, embed entry only | starts the protocol for this document |
+| shell → frame | `init` | the shell, to every document that posted `hello` | `contract` int; `companion` string; `node` string; `via` `"lan"`; `route` `{path, query, fragment}`; `route_from` `"load"`, `"menu"` or `"frame"`; `theme` `{scheme, tokens}`; `locale` string | before `handoff` |
+| shell → frame | `handoff` | the shell | `ticket` string; `request_id` string or `null` | only after a nonce from this document |
+| shell → frame | `ticket_refused` | the shell | `request_id` string or `null`; `code` string; `retry_after` int, optional | the node refused the ticket, or the shell's own limit applies |
+| frame → shell | `handoff_failed` | the document that got `handoff` | `request_id` string or `null`; `code` string | the companion's server refused the ticket (section 7.14.9) |
+| frame → shell | `navigated` | application document | `path`, `query`, `fragment` strings; `title` string, at most 80 characters | rules of section 8.3; at most 10 a second |
+| shell → frame | `route` | the shell | `path`, `query`, `fragment`; `route_from` | the shell's hash changed to another route of this companion |
+| shell → frame | `theme` | the shell | `scheme`, `tokens` | section 8.11 |
+| frame → shell | `reauth` | application document, or the embed entry after the local-session choice | `nonce` string; `request_id` string | at most one a minute |
+| frame → shell | `step_up` | application document | `reason` string, at most 64 characters; `nonce` string; `request_id` string; `action` string, optional; `require_second_factor` bool, optional | at most one every 30 s |
+| shell → frame | `step_up_cancelled` | the shell | `request_id` | the user closed the dialog |
+| frame → shell | `open_node` | application document | `route` (`queries`, `clients` or `device`); `params` | section 8.9 |
+| shell → frame | `expiring` | the shell | `seconds` int | the node session ends soon |
+| shell → frame | `signed_out` | the shell | `sid` string | the frame calls `POST end {sid}` |
+
+`route_from` is `load` for the first application document after the embed entry when the route came with the page load or a hash change the shell did not make, `menu` when the user chose it in the menu, and `frame` for every later document of the same frame. Contract item 5 (a view only, for `load`) applies to `load`.
+
+**The current menu entry.** After `navigated`, the shell marks the companion's page whose `path` is the longest one that equals the navigated path or is a prefix of it at a `/` boundary. A page whose `path` is `/` matches only `/`. If none matches, the companion is marked and no page.
+
+#### 7.14.9 Sequences
+
+**S1. First load in the pane.**
+
+1. The shell sees `open: "frame"`, builds the frame URL (section 7.14.7) and draws the frame. It starts a 10 s timer.
+2. The embed entry fetches `frame-origins` and calls `pre-session {purpose: "signin", mode: "frame"}`. If `session.source` is `local`, it goes to S11.
+3. It posts `hello {doc: "embed", nonce}` to each frame origin. The first valid `hello` stops the timer.
+4. The shell posts `init`. It calls the ticket route `{nonce, purpose: "signin"}`.
+5. On success it posts `handoff {ticket, request_id: null}`. On a refusal it posts `ticket_refused` and replaces the frame with its own notice (section 7.14.10).
+6. The embed entry calls `handoff {ticket}`. On success it moves to the checked route with `location.replace`. On an error it posts `handoff_failed {code}` and shows the same words inside the frame.
+7. The application document posts `hello {doc: "app"}`. The shell posts `init` with `route_from: "load"` or `"menu"`.
+
+**S2. Navigation inside the frame.** A route change in the same document sends `navigated`. The shell mirrors it into its hash with `replaceState`, sets its title and marks the menu entry. A full navigation or a reload inside the frame fires the iframe's `load`. The new document posts `hello {doc: "app"}`, and the shell posts `init` with `route_from: "frame"`. No ticket is made, because the session cookie is still valid. If no `hello` comes within 10 s after a `load`, the strip says "This page of <label> does not talk to WrenDNS" and keeps the frame.
+
+**S3. A deep link.** A person opens `https://pi-01.home.example.net/#/c/xdr/alerts/4711?sev=high`. The shell checks the path and query (section 8.3) and does S1 with `route=/alerts/4711?sev=high`. The application document gets `route_from: "load"` and shows the view only.
+
+**S4. Re-auth.** The companion's API answers `401` to the frame (its session ended).
+
+1. The document calls `pre-session {purpose: "signin", mode: "frame"}`.
+2. It posts `reauth {nonce, request_id}`.
+3. The shell calls the ticket route. If it is within a minute of the last `reauth`, it posts `ticket_refused {code: "rate_limited", retry_after}` instead.
+4. The shell posts `handoff {ticket, request_id}`. The document calls `handoff` and retries its request. The frame is not reloaded.
+5. If the node session has ended too (`unauthenticated`), the shell posts `ticket_refused {code: "signed_out"}` and shows the node's sign-in. After the sign-in it draws the frame again at the last route (S1).
+
+**S5. Step-up.**
+
+1. The document calls `pre-session {purpose: "step_up", mode: "frame"}`.
+2. It posts `step_up {reason, nonce, request_id, action?, require_second_factor?}`.
+3. The shell shows its dialog. When the user confirms, the shell calls the ticket route with `purpose: "step_up"` and `reauth`.
+4. A wrong password stays in the dialog, which can be tried again. Closing the dialog posts `step_up_cancelled`. `no_second_factor`, `step_up_too_soon` and the other refusals post `ticket_refused`.
+5. On success the shell posts `handoff {ticket, request_id}`. The document calls `handoff`, which updates the session, and then does the action.
+
+**S6. Sign-out on the node.** The shell that signs out posts `signed_out {sid}` to its frame. The frame calls `POST end {sid}` and shows a signed-out notice. Other tabs and the new-tab fallback learn of it from `ended-sessions` within 5 minutes, or when their own requests get `401` and their `reauth` gets `signed_out`.
+
+**S7. Sign-out on the companion.** The companion's own Sign out ends its session only. In the pane it is not shown (embed mode drops the user menu). In a tab it says "You are still signed in to WrenDNS".
+
+**S8. The companion is unreachable.** No `hello` within 10 s of drawing the frame: the pane shows "<label> did not answer" with Reload and the reason from health. If the node changed `frame_origins` within the last hour and the companion has not called `self` since (the node sees its token's last use), the pane says instead: "<label> has not yet learned this address of WrenDNS. It checks every hour." The shell never retries by itself.
+
+**S9. The handoff fails.** The frame posts `handoff_failed {code}`, and the pane shows the words of section 7.14.10 in the strip with Reload. The shell does not retry by itself, because each retry would be one more ticket. The only automatic retry is the companion's own key refresh inside check 2.
+
+**S10. The new-tab fallback.** Section 7.14.11.
+
+**S11. A local session in the browser.** The embed entry posts `hello {doc: "embed"}` without a nonce. The shell posts `init`. The entry shows the choice of rule 4. On Continue it calls `pre-session`, posts `reauth {nonce, request_id}`, gets `handoff`, and calls `handoff {ticket, replace_local: true}`. On Cancel it shows "Open <label> in a new tab".
+
+#### 7.14.10 Failure codes and what the pane shows
+
+**From the companion's server** (`handoff` answers, and the frame's `handoff_failed`):
+
+| Code | Status | The pane's words |
+|---|---|---|
+| `ticket_invalid` | 400 | "<label> could not read the sign-in from WrenDNS." |
+| `ticket_key` | 401 | "<label> does not know this WrenDNS node's key yet. It checks every hour; an admin can give it a new pairing bundle." |
+| `ticket_time` | 401 | "The clocks of WrenDNS and <label> differ by more than 10 seconds." |
+| `ticket_nonce` | 401 | "The sign-in took too long, or another tab used it. Reload." |
+| `ticket_replayed` | 401 | "This sign-in was already used. Reload." |
+| `ticket_tenant` | 403 | "<label> belongs to another WrenDNS Cloud account, or its admin must accept the change." |
+| `ticket_subject` | 403 | "The step-up was for another sign-in. Reload." |
+| `not_licensed` | 403 | "<label> says it has no licence." |
+| `local_session` | 409 | (not shown: the choice of rule 4 is shown in the frame) |
+| `origin_refused` | 403 | "<label> refused a request from another page." |
+| `internal` | 500 | "<label> could not sign you in." |
+
+**From the node** (the ticket route, and `ticket_refused` to the frame): `signed_out` (the node's sign-in is shown), `rate_limited` ("Wait a minute, then reload"), `step_up_too_soon`, `no_second_factor` ("<label> needs a second factor. Turn one on in WrenDNS under your account"), `below_min_role` ("Your WrenDNS role does not reach <label>"), `companion_not_licensed` and `companion_needs_cloud_link` (section 8.18), `companion_not_found` (the menu entry goes away at the next refresh), `secrets_locked` ("WrenDNS cannot sign in to companions until its secret store is unlocked"). On the first load the shell replaces the frame with its notice. Later, the frame stays and the strip shows the words.
+
+#### 7.14.11 The new-tab fallback
+
+**When it is used.** The node sets `open` per entry for the shell origin of the request:
+
+| Shell origin | Companion | `open` | Ticket |
+|---|---|---|---|
+| HTTPS, same-site with the companion's name | a trusted HTTPS name | `frame` | by message (S1) |
+| HTTPS, by IP address, a `.local` name or another domain (in `launch_origins`) | a trusted HTTPS name | `tab_signin` | by form post (below) |
+| plain HTTP | any | `tab` | none; the companion's own sign-in |
+| any | no trusted name (plain HTTP, or a certificate browsers do not trust) | `tab` | none; the companion's own sign-in |
+| a relayed name | any | `home_only` | none; "Available at home" |
+
+The node never makes a ticket for a plain-HTTP shell, because tickets need HTTPS (section 7.7). A plain-HTTP shell or companion therefore never gets the handoff. This removes the contradiction in the earlier text.
+
+**The steps for `tab_signin`.** The example shell is `https://192.0.2.11:8053`.
+
+1. **The shell** opens, with `noopener` and `noreferrer`, `https://xdr.home.example.net/.well-known/wrendns-companion/v1/launch?return=https%3A%2F%2F192.0.2.11%3A8053&route=%2Falerts%2F4711`.
+2. **The companion's launch page** (a static file) checks `route` as in section 7.14.7. It calls `pre-session {purpose: "signin", mode: "tab", return, route}`. The server checks `return` against `launch_origins`, so the page cannot be used to send a browser to any other site. If `session.source` is `local`, the page shows the choice of rule 4 first. Then it moves, with `location.replace`, to `https://192.0.2.11:8053/#/c-launch/xdr?nonce=<nonce>`.
+3. **The shell** reads the nonce, removes it from the address bar at once with `replaceState`, and keeps it in memory. If there is no node session, it shows the node's sign-in. If that sign-in leaves the page (OIDC), the nonce is lost, and the shell offers "Open <label> again", which goes back to step 1. Signed in, it shows a node page: "Open <label> (https://xdr.home.example.net) as <name>" with one button.
+4. **On the click** the shell calls the ticket route `{nonce, purpose: "signin"}`. Then it submits a form, `POST https://xdr.home.example.net/.well-known/wrendns-companion/v1/callback`, form-encoded, with one field `ticket`, in the same tab. Before it submits, the launch view sets the document's referrer policy to `strict-origin`, so the browser sends `Origin: https://192.0.2.11:8053` (BT-A10). While any companion is enabled, the shell's CSP `form-action` lists the enabled companion origins beside `'self'`. With none, the CSP is byte-equal to today's.
+5. **The companion's `callback`** refuses an `Origin` that is absent, `null` or not on `launch_origins` (403 `origin_refused`). It answers a static HTML page with `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and `frame-ancestors 'none'`. The page holds the ticket in a data attribute and loads the helper as a file. It never logs the body.
+6. **The page** calls `handoff {ticket}` on its own origin. The pre-session cookie is sent, because this is a same-origin request from the companion's own document (BT-A9). The answer gives the stored `route`, and the page moves there with `location.replace`.
+
+**Step-up in the tab.** The companion's page sends the browser, on a click, to `launch` with `return` (kept with the session), `route`, `step_up=1`, `reason`, and optionally `action` and `second_factor=1`. The pre-session's purpose is `step_up`. The shell route is `#/c-launch/<id>?nonce=…&step_up=1&reason=…` with the same optional fields. The shell shows its step-up dialog instead of the button, and the rest is as above. **Re-auth in the tab:** when the session ends, the page shows "Your sign-in through WrenDNS ended" with "Sign in again through WrenDNS" (step 1, with the stored `return`) and the companion's own sign-in. **Sign-out:** no `signed_out` reaches a tab; the session ends at `session_exp`, by the `ended-sessions` poll, or by the companion's own Sign out. **Embed mode:** none; the tab shows the companion's full chrome, with the mark of rule 7.
+
+**Why a form post and not the URL fragment.** The earlier text put the ticket in the fragment of a callback URL. A fragment never reaches a server, but it does reach the tab's history and the browser's own history store until the page removes it, and a synced history copies it further. A POST body is written to no URL, no history and no access log. So the ticket in the fallback travels by POST, like the frame's message, and only the nonce travels in a URL. The nonce is useless without this browser's pre-session cookie and the node's signature, it is single use and it lasts 120 s. The node keeps it out of its own logs because it is in the fragment of the shell route. **(proposed P5)**
+
+#### 7.14.12 The manifest, the name and the certificate
+
+**The manifest** (`GET manifest`, at most 16 KiB):
+
+| Field | Type | Required | Rule |
+|---|---|---|---|
+| `schema` | string | yes | `wrendns.companion.manifest/1` |
+| `contract` | int | yes | the highest contract major it speaks; `1` |
+| `id` | string | yes | the companion `id` pattern; the proposed registry `id`, which the admin may change |
+| `name` | string | yes | 1 to 64 characters; the proposed `label` if it fits the label rule |
+| `version` | string | yes | 1 to 32 printable ASCII characters |
+| `publisher` | string | yes | 1 to 64 characters, shown as text |
+| `pages` | array | yes | 1 to 16 of `{"id": ^[a-z][a-z0-9-]{0,31}$, "label": the label rule of section 8.2, "path": a path of at most 256 bytes with the deep-link rules of section 8.3 and no query}` |
+| `section_hint` | string | no | one of the five sections |
+| `icon_hint` | string | no | a name from the icon list the contract publishes |
+| `roles` | object | no | `{"viewer", "operator", "admin"}` mapped to the companion's role names, shown in the preview; the node uses them for nothing else |
+| `product` | string | no | for a licensed companion; not used in version 1 (section 7.14.13) |
+| `request_headers`, `blocked_paths` | arrays | no | stage 2 only; a version 1 companion omits them |
+
+Unknown fields are ignored. A field that breaks its rule is dropped and listed in discovery's `manifest_errors`.
+
+**The order of steps for a managed name.**
+
+1. The admin types the `upstream` name and the `address`. Discovery shows the name and whether it is free.
+2. The admin gives the companion that name and its certificate (its own ACME client, section 7.4). DNS-01 does not need the local record.
+3. Discovery connects to the typed `address` with the name as TLS server name and `Host`, because the name does not resolve yet. It checks the certificate by that name.
+4. Apply writes the entry and the record together.
+
+**The node never tells a companion its name in version 1,** except as `upstream` in `self`. A companion SHOULD warn when `upstream` differs from the name it serves. The change preview for a new label says what the admin must redo on the companion first: its name settings, its certificate and any of its own clients that use the old name.
+
+**Adopting an existing record** **(proposed P3).** When the name is held by an ordinary configured record (not a zone record, a hosts-file name, a device name, another companion or a node), with only A or AAAA data equal to the companion's `address`, discovery marks it `adoptable`. The preview then offers "Use the existing record". The same guarded write turns it into the managed record, so the name never stops answering. Every other clash is refused as before.
+
+**Removal and the name** **(proposed P3).** Removing the companion still removes the managed record by default, as the owner decided (Q3). The removal preview says, before the admin confirms: "xdr.home.example.net will stop answering. <label>'s own clients may use this name." It offers "Keep the name as an ordinary record" (off by default), which is `DELETE …?keep_record=true`. Disabling keeps the record, as before.
+
+**`frame-ancestors` over time.** The companion sends `frame-ancestors` with `frame_origins` and drops `X-Frame-Options` while `self` says `enabled: true`. It refreshes `self` hourly and on `revoke`. The cases:
+
+- **First start:** it uses the bundle's `frame_origins`.
+- **Disabled** (`enabled: false`): `frame-ancestors 'none'`, and it ends every ticket-made session.
+- **Removed:** the node answers 401 `companion_removed` (it keeps a tombstone of removed companion tokens for 30 days). This differs from `token_rotated` and `token_invalid`. When a majority of the members it reaches says so, the companion sends `frame-ancestors 'none'`, ends every ticket-made session, stops polling and keeps its data.
+- **No member answers:** it keeps the last good `self`, keys and member list with no time limit, and keeps refreshing. A node that cannot be reached cannot frame it either.
+- **The list changed:** the node sends `revoke` at once, and the companion picks up the change within a minute. If the hint is lost, the change arrives within an hour, and the pane says so (S8).
+
+**The certificate warning.** The card warns when less than one third of the certificate's lifetime is left (`not_after` minus `not_before`). An admin may set `cert_warn_days` (1 to 60) per companion on the card instead. This is an ordinary write, not a weakening. A 90-day certificate renewed at 30 days left never warns; a 6-day certificate warns only when its renewal is late.
+
+**Health `reason`.** It matches `^[a-z0-9_]{1,64}$`. The node shows a known code in words and an unknown one as text.
+
+**API clients.** Section 7.13 is about a companion's API clients, not an XDR's endpoint agents. A companion's endpoint-agent listeners are never registered, probed, named in `upstream` or touched by any step of this part. The one indirect effect is the managed name, which such agents may use (P3).
+
+#### 7.14.13 Left out of the version 1 contract
+
+- **A licensed companion's own entitlement check.** The statement's format, the key manifest's format and the root keys for companions are needs for the cloud team (section 8.18, needs 2 and 9), and the node's own check waits for T36.18. So in version 1 a companion registers **without `product`**. The node refuses to enable an entry with `product` (`companion_needs_cloud_link` on an unlinked cluster, `companion_not_licensed` on a linked one) until T31.21's entitlement part is built. Contract item 15 starts when the formats are published; within contract 1 the fields are only added. When it starts, a ticket without `tenant` is refused by a licensed companion with `ticket_tenant`. Whether one build of a companion is free in one place and licensed in another is the publisher's business: the node enforces per entry, and the companion's own check is the enforcement.
+- The pass-through and everything in section 8 that is marked as B4's (stage 2).
+- An `action` bound by the node itself: the node passes `action` through and does not know what it means.
+
+#### 7.14.14 What the companion builds, in one list
+
+1. `manifest`, `health` and `revoke` (section 7.14.3), before any single-page fallback and without a redirect.
+2. `embed` and `launch` as static pages, `frame-origins`, `pre-session`, `handoff`, `callback` and `end`.
+3. The ticket checks of section 7.14.4 in order, the `jti` cache and the pre-session store.
+4. Key and member refresh with the majority rule, `self` hourly, `revoke`, and storing the pairing bundle as a secret.
+5. The session rules of section 7.14.6 (P1), the `__Host-` cookie and the duplicate-cookie rule, and the ended-sessions poll.
+6. Embed mode per document, the messages of section 7.14.8, `401` to `reauth`, and `step_up` where it needs a fresh check.
+7. `frame-ancestors` from `self` and the cases of section 7.14.12.
+8. The source mark on every actor from WrenDNS, and the user key of P4.
+
+#### 7.14.15 Browser behaviour this part relies on
+
+Each is a T31.19 test. If a result differs, this part changes before T31.20.
+
+- **BT-A9:** a document reached by a cross-site POST navigation (the callback) sends its own `SameSite=Strict` cookie on a same-origin `fetch`, in every engine and in Safari.
+- **BT-A10:** a page whose header policy is `no-referrer` and which sets `strict-origin` by a `<meta name="referrer">` before it submits sends a real `Origin` on a cross-site form POST, in every engine and in Safari. If an engine sends `null`, the callback cannot tell the node's form from another page's. The fallback then needs another binding (for example a user code shown on both pages) before T31.20.
+- **BT-A11:** a document load inside the frame carries `Sec-Fetch-Dest: iframe`, and `postMessage` with a `targetOrigin` that does not match the parent delivers nothing, in every engine and in Safari.
 
 ## 8. The pass-through (B4): STAGE 2, for remote use; not in version 1
 
@@ -503,7 +987,7 @@ The admin types the upstream. `POST /api/v1/companions/discover {"upstream"}` (a
 
 #### The pairing bundle
 
-After apply, the card shows the bundle once, and offers it as a file. It is JSON:
+After apply, the card shows the bundle once, and offers it as a file. **Version 1's bundle is the one of section 7.14.5** (with `upstream`, `members` and `frame_origins`, and no `prefix_shape`). Stage 2 adds `prefix_shape`. The fourth version's form, kept for reference, was:
 
 ```json
 {
@@ -610,7 +1094,7 @@ This is the answer to the owner's question for the node-to-companion leg (sectio
 6. `role` is one of the three node roles.
 7. The key named by `kid` belongs to the node named in `node`, and that node is in its current member list.
 
-A companion keys every user by (`tenant`, `iss`, `sub`) (the tenant empty on an unlinked cluster), never by `sub` alone, so a companion paired with two clusters, or with two tenants, cannot mix their users. Session state is keyed by `sid`; lasting preferences by that user key, because `sid` changes at each sign-in (XDR item 10). A failed time check answers with the distinct code `assertion_time`, so the pane can say "the clocks of WrenDNS and <label> differ" (XDR item 29). A failed check refuses the request and logs the reason without the assertion. A companion never logs the assertion or the pass.
+A companion keys every user by (`tenant`, `iss`, `sub`) (the tenant empty on an unlinked cluster), never by `sub` alone, so a companion paired with two clusters, or with two tenants, cannot mix their users. (Proposed P4 of section 7.14.6 changes this to (`iss`, `sub`) with the tenant checked, not keyed, so that a home that links to the cloud later does not split its users; it waits for the owner's confirmation.) Session state is keyed by `sid`; lasting preferences by that user key, because `sid` changes at each sign-in (XDR item 10). A failed time check answers with the distinct code `assertion_time`, so the pane can say "the clocks of WrenDNS and <label> differ" (XDR item 29). A failed check refuses the request and logs the reason without the assertion. A companion never logs the assertion or the pass.
 
 **When the node signs.** Immediately before it writes the request upstream, after any queue wait, and a new assertion for any resend on another connection; the same `jti` is never sent twice (XDR item 29). **Clock skew.** The health answer carries the companion's `time`; the Companions card shows a skew over 5 s as a warning, because over 10 s every request fails.
 
@@ -718,7 +1202,7 @@ The pane (`CompanionPane.svelte`, one for all companions) has a strip the frame 
 
 No `allow-same-origin` (the page stays opaque), no `allow-top-navigation*` (it cannot move the WrenDNS tab), no `allow-modals` (no fake browser dialogs), no device permissions. `allow-popups-to-escape-sandbox` lets a link to an outside site open normally; it is safe only because the shell sends COOP `same-origin` and the shell is a secure context, where COOP is honoured (section 8.10); measured: with it and no COOP, Firefox lets the escaped popup navigate the node's tab, and COOP on HTTPS stops that in all three (M7). So the flag is used only on HTTPS shells, which is the only place a pass exists; it is dropped if real Safari (BT26) shows COOP failing. Popups that keep the sandbox would break most outside sites the XDR links to (MITRE, NVD), so the flag stays where COOP holds (XDR item 12). The shell drops the frame, and ends the pass, when the user leaves the route.
 
-**Messages** (`wrendns.companion/1`). Each is a JSON object `{wrendns: 1, type, …}` of at most 8 KiB; unknown types and larger messages are dropped and counted. The shell accepts a message only when `event.source === frame.contentWindow`; `event.origin` is always `"null"`. The shell posts to the frame with `targetOrigin "*"`, so it never sends a secret: there are no grants and no passes in messages. The frame accepts a message only when `event.source === window.parent` and `event.origin === location.origin`.
+**Messages** (`wrendns.companion/1`). Under A, the table of section 7.14.8 applies instead of this one. Each is a JSON object `{wrendns: 1, type, …}` of at most 8 KiB; unknown types and larger messages are dropped and counted. The shell accepts a message only when `event.source === frame.contentWindow`; `event.origin` is always `"null"`. The shell posts to the frame with `targetOrigin "*"`, so it never sends a secret: there are no grants and no passes in messages. The frame accepts a message only when `event.source === window.parent` and `event.origin === location.origin`.
 
 | Direction | Type | Fields and rules |
 |---|---|---|
@@ -781,7 +1265,7 @@ No `allow-same-origin` (the page stays opaque), no `allow-top-navigation*` (it c
 
 ### 8.12 The companion token and API clients
 
-**The companion token** (the companion calling the node) is made at registration, belongs to the principal `companion:<id>` (role Operator) and carries `companion:self` and the entry's `scopes`. The node's API refuses it everywhere except: `GET /api/v1/companions/self` (its own entry and the issuer), `GET /api/v1/companions/self/keys`, `GET /api/v1/companions/self/entitlement`, `POST /api/v1/companions/self/token/rotated` (with the old token, once, after a member's removal, section 8.5), and the routes its scopes name (for the CMDB: `GET /api/v1/observations` and its siblings with `cmdb:observe`; `PUT /api/v1/devices/{id}/cmdb-hint` with `cmdb:writeback`; `GET /api/v1/cmdb/export` with `ops:cmdb_export`, as ADR-1118 and T31.10 and T31.11 have them). Adding a scope is a weakening.
+**The companion token** (the companion calling the node) is made at registration, belongs to the principal `companion:<id>` (role Operator) and carries `companion:self` and the entry's `scopes`. The node's API refuses it (403 `companion_token_refused`) everywhere except: `GET /api/v1/companions/self` (its own entry, the issuer and the shell origins), `GET /api/v1/companions/self/keys`, `GET /api/v1/companions/self/ended-sessions`, `POST /api/v1/companions/self/introspect`, `GET /api/v1/companions/self/entitlement` (404 in version 1, section 7.14.13), `POST /api/v1/companions/self/token/rotated` (with the old token, once, after a member's removal, section 8.5), and the routes its scopes name (for the CMDB: `GET /api/v1/observations` and its siblings with `cmdb:observe`; `PUT /api/v1/devices/{id}/cmdb-hint` with `cmdb:writeback`; `GET /api/v1/cmdb/export` with `ops:cmdb_export`, as ADR-1118 and T31.10 and T31.11 have them). Adding a scope is a weakening.
 
 **Under A there is no API-client path:** a companion's own clients use its own tokens at its own address (section 7.13). The rest of this paragraph is B4's. **API clients reach a companion through the node** (Q8, amends ADR-1118 point 8 if accepted). An API client calls `/c/<id>/a/<path>` with `Authorization: Bearer <node token>` whose scopes hold `companion:<id>:<max role>` (a new scope, in no default or wildcard grant, chosen on the Tokens page with its maximum role: `viewer` by default, `operator` or `admin`). The node checks the token with the existing verifier of the sign-in middleware (its lockouts and rate limits included; section 8.6), drops the header, and forwards with an assertion whose `kind` is `client`, `sub` is `token:<token_id>` and `role` is the lower of the token owner's role and the scope's maximum role. So a token made only to let a script read the XDR's alerts gets `viewer` there, even when its owner is an admin (review M5). Raising a token's maximum role is a change on the Tokens page that needs a recent sign-in. The companion never sees a node token, so a hostile companion cannot replay one against the node. A browser request (one with `Sec-Fetch-Site`) on the API-client path is refused, and so is a token without the scope. The API-client path follows `allow_relay` and the same limits; MCP through the node is not in version 1 (section 8.16); a companion's own MCP server stays at its own address with its own tokens (XDR items 22 and 34). This replaces ADR-1118's `GET /api/v1/auth/me` check and the first version's introspection route, which is gone.
 
@@ -814,7 +1298,7 @@ A companion never maps a node role to more than its table says, and the node nev
 
 Published as `docs/companions/contract-v1.md`, with JSON Schemas for the manifest, the health answer, the revocation hint, the messages, the assertion, the ticket and the pairing bundle, test vectors for the assertion and the ticket (a valid one and one for each failing check, XDR item 23), and a framework-neutral reference helper of about 2 KiB (`docs/companions/wrendns-companion.js`, not in the node's bundle) that does the handoff or reads the prefix, verifies messages and applies the theme. **The schemas, the token list and the helper are published as a draft with this design, before acceptance**, so the React and the Svelte consoles code against the same files (XDR item 7). Example names in the document are only `pi-01`, `pi-02`, `k8s-a`, `node-a` and `example.com` or `example.net` names; example addresses only from 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24. WrenDNS lists and vets nothing.
 
-Items 1 to 3, 5, 10, 12, 13 and 15 to 22 are common to A and B4; items 4, 6 to 9, 11 and 14 are B4's; A's own items are in section 7.11.
+Items 1, 2, 5, 10, 12, 13, 15 and 17 to 22 are common to A and B4; items 3, 4, 6 to 9, 11, 14 and 16 are B4's (items 3 and 16 concern requests that come through the node, which do not exist under A). Item 21's clause on the HTTP-to-HTTPS redirect does not apply to an HTTPS upstream, which every upstream is under A. Item 15 is not in version 1 (section 7.14.13). A's own items are in sections 7.11 and 7.14; the manifest's version 1 table is in section 7.14.12.
 
 **A companion serves, at its upstream root:**
 
@@ -944,7 +1428,7 @@ Items 1 to 3, 5, 10, 12, 13 and 15 to 22 are common to A and B4; items 4, 6 to 9
 
 The registry, the guarded row, health and the contract stay. The menu link opens the companion at its own address in a new tab. Under the recommendation this is what the menu does wherever A cannot frame: a shell on plain HTTP, on an IP address or a `.local` name, or a companion without a trusted name.
 
-**Signing in through the tab.** The shell opens `#/c-launch/<id>?path=…` in the new tab; the companion's launch page makes a pre-session and a nonce and sends the browser to the node's launch route with them; the node, with the user's session, makes the ticket of section 7.6 and returns to the companion's registered callback with the ticket in the URL **fragment** (never sent to a server or in a `Referer`); the companion's page posts it to its server, which checks it as in section 7.6 and mints its session. The companion's own address must not be a node's host (cookies, section 7.2).
+**Signing in through the tab** (the exact steps, URLs and fields are in section 7.14.11, which replaces this paragraph's earlier form). The shell opens the companion's fixed `launch` page in a new tab, with the shell's own origin as `return` and the route. The companion's page makes a pre-session, checks `return` against the node's `launch_origins`, and sends the browser to the shell route `#/c-launch/<id>` with the nonce. The shell, with the user's session, asks for the ticket on a click and submits it in the body of a form `POST` to the companion's fixed `callback`. The companion's page posts it to its own server, which checks it as in section 7.14.4 and mints its session. The ticket is in no URL. A tab is made with a ticket only for an HTTPS shell and a companion with a trusted name; a plain-HTTP shell, or a companion without a trusted name, opens the companion's own address and its own sign-in. The companion's own address must not be a node's host (cookies, section 7.2).
 
 ## 10. Risks
 
@@ -954,9 +1438,9 @@ The registry, the guarded row, health and the contract stay. The menu link opens
 2. **Same-site cookie planting and flooding.** Stopped from posing as the node's session by the `__Host-` cookie and the duplicate-cookie rule (section 7.7). A cookie flood can break the node's UI in one browser until the user clears the domain's cookies; the 431 page says how.
 3. **Same-site requests to the node's API.** Refused by the Fetch Metadata gate and the `Origin` check, and by the CSRF token and the absence of CORS. These are mandatory while a same-site companion is enabled. If the gate had a bug, writes would still need the CSRF token, which the companion cannot read.
 4. **Identity disclosure.** Everyone who opens a companion is identified to it once per frame load. By design; the preview says so.
-5. **The handoff.** A stolen ticket is useless without the pre-session of the browser it was made for (the nonce), lasts 60 s and works once.
+5. **The handoff.** A stolen ticket is useless without the pre-session of the browser it was made for (the nonce and its cookie), lasts 60 s and works once; only the companion's own pages can deliver it (section 7.14.4). A link to a shell route can start a handoff of the browser's own WrenDNS user, but it never replaces a local companion session without a click in the companion's own page (section 7.14.6, rule 4).
 6. **`frame-src` on every node page.** A future HTML-injection bug in the node could frame a registered companion on any node page. It is one the admin chose.
-7. **Certificates.** A companion whose certificate expires stops opening in the pane; the card warns 21 days ahead. The node never holds a companion's key.
+7. **Certificates.** A companion whose certificate expires stops opening in the pane; the card warns when a third of its lifetime is left, or at the admin's `cert_warn_days`. The node never holds a companion's key.
 8. **Safari.** The same-site cookie and storage behaviour is expected from the standards but unmeasured on real Safari (BT-A1, BT26). If Safari refuses the companion's cookie in a same-site frame, the companion keeps its session in memory from the handoff on each load, as the fourth version's A did.
 9. **A compromised member can sign tickets** for any user to any companion. Accepted: a member is already trusted with sessions; the removal rules of section 8.5 bound a removed one.
 10. **Licences.** A node built without the entitlement check opens a licensed companion; the companion's own check is the enforcement.
@@ -1101,6 +1585,50 @@ The XDR team read the fourth version with the XDR's code (44 items, each checked
 | 44 | A query-log read scope | Contract: `dns:queries:read` in the closed list, named in the preview | 8.2 |
 
 **Counts:** 31 contract lines (items 1, 3, 5 to 7, 10 to 12, 15 to 17, 19 to 27, 29, 31, 32, 35 to 39 and 42 to 44), 8 changed limits (items 4, 8, 13, 28, 30, 33, 40 and 41), 4 tests (items 2, 9, 14 and 18; items 2 and 18 are already measured), and 1 not in v1 (item 34). Under the recommendation, A removes the need for 21 of them (items 1 to 3, 5, 8, 10, 12 to 14, 17 to 20, 28, 30 to 33, 37, 40 and 41), because the companion's traffic does not cross the node; they stay in the contract for stage 2.
+
+### 14.1 The first companion implementer's findings on the version 1 contract (2026-11-29)
+
+The first companion implementer read the version 1 contract with its own code (33 items, each checked by a second reader). Nothing was impossible; seven items blocked building because a shape or an order of steps was missing. Each item now ends as a **contract** line in section 7.14, or as **not in v1** with the reason. Where the implementer proposed a rule, the table says whether it was adopted, improved or replaced.
+
+| # | Finding | Outcome | Where |
+|---|---|---|---|
+| 1 | A second ticket (re-auth, step-up) has no nonce to bind to | Contract: every ticket is bound to a fresh nonce from `POST pre-session`; `reauth` and `step_up` carry `nonce` and `request_id` (P2) | 7.14.3, 7.14.6, 7.14.8, S4, S5 |
+| 2 | One cookie jar for the frame and a direct tab | Contract, the proposal improved: one session per browser; a handoff replaces a WrenDNS session at once but a local session only after a click in the companion's own page; local sign-in always available and never framed; the pane never runs as a local account; the "signed in through WrenDNS" mark (P1) | 7.14.6 rules 1 to 8 |
+| 3 | The new-tab fallback has no URLs or fields | Contract: `launch`, the shell route `#/c-launch/<id>`, `callback`, every parameter, and step-up, re-auth and sign-out without a shell; the ticket by form post, not in a fragment (P5) | 7.14.11 |
+| 4 | The keys answer's member list, A's bundle, the token's route list | Contract: `Keys` with `node`, `members` and `status`; any key in the set verifies; the version 1 pairing bundle; the route list with `ended-sessions` and `introspect` | 7.14.2, 7.14.5, 8.12 |
+| 5 | Ticket claims: types, presence, time checks | Contract: the claim table, the checks in order, 10 s of leeway on both sides, the nonce's form, the `jti` cache's life; the audience names the companion and the origin is bound by `targetOrigin` and the nonce | 7.14.4 |
+| 6 | No message for a failed handoff | Contract: `handoff_failed {code}` with a closed list, the pane's words, no automatic retry | 7.14.8, 7.14.10, S9 |
+| 7 | The pre-session: nonce delivery, cookie, limits, two frames | Contract: the nonce by a same-origin `POST`, the binding cookie's attributes, 8 per browser, 60 a minute, several at once; the embed entry static, top-level behaviour, fixed bodies | 7.14.3, 7.14.6, 7.14.7 |
+| 8 | Session life: same `sid`, role changes, the poll | Contract: a same-`sid` ticket updates in place; the node lists a `sid` on a role or permission change, disable or delete; the poll is a duty; the `Ended` shape, cursor and 24 hours; `expiring` only warns | 7.14.2, 7.14.6 |
+| 9 | No local account for a WrenDNS user | Contract: identities from WrenDNS never count toward a last-admin rule; lasting accounts and tokens are the companion's choice and the preview says what an admin can do; the cost in 7.12 corrected | 7.14.6, 7.12 |
+| 10 | Name collisions in audit and ownership | Contract: mark the source wherever an actor is shown or stored; never link by name; the node never reuses a user ID | 7.14.4, 7.14.6 |
+| 11 | Step-up against a fresh second-factor rule | Contract: `step_up_at`, `step_up_amr`, the optional `action`, `require_second_factor` and `no_second_factor`, `request_id` echoed, `ticket_refused`; OIDC users re-sign in at the provider (P2) | 7.14.4, 7.14.6, S5 |
+| 12 | The companion's own cookie must become `__Host-` | Contract: `__Host-` for every HTTPS session, old name refused there, two cookies refused and cleared, the endpoints HTTPS only | 7.14.1, 7.14.6 |
+| 13 | The tenant appears when a home links | Contract: users keyed by (`iss`, `sub`); the tenant checked, recorded on link, a change accepted by the companion's admin; its format (P4) | 7.14.4, 7.14.6 |
+| 14 | A licensed companion cannot check its licence; no tenant when unlinked | **Not in v1:** the cloud formats do not exist yet, so version 1 companions register without `product` and the node refuses to enable one with it; the rule for a ticket without `tenant` is written for when it starts | 7.14.13 |
+| 15 | A `401` goes to the console's own sign-in | Contract: in embed mode a `401` leads to `reauth`; the helper is published early (T31.18) | 7.14.7 |
+| 16 | Message order across three documents | Contract, the proposal adopted: every document posts `hello`; with a nonce it gets `init` then `handoff`, without one `init` only; the iframe's `load` marks a new document; the first `hello` stops the timer; `route_from` in `init` | 7.14.7, 7.14.8, S1, S2 |
+| 17 | `reauth` and `step_up` without a nonce | As item 1; a rate-limited `reauth` gets `ticket_refused {rate_limited, retry_after}`; a step-up ticket updates the session and never makes one | 7.14.6, S4 |
+| 18 | The embed entry's parameters and `route` | Contract: `route` (path, query and fragment as one value) and `theme`, the limits, an example with a query and a fragment, the companion's check before it moves, top-level behaviour | 7.14.7 |
+| 19 | `GET self` has no shape; the bundle is B4's | Contract: `Self` with `frame_origins` and `launch_origins` filtered by the node, `upstream`, `enabled`; the version 1 bundle with `frame_origins`; the error codes a companion tells apart | 7.14.2, 7.14.5 |
+| 20 | When `frame-ancestors` widens and narrows | Contract: first start, disabled, removed (`companion_removed`, a 30-day tombstone), unreachable (last good list, no limit), changed (`revoke` sent; the pane's words if it is late) | 7.14.12, S8 |
+| 21 | No failure messages under A | As item 6, and `ticket_refused` for the node's refusals; on the first load the shell replaces the frame with its notice | 7.14.10 |
+| 22 | The `targetOrigin` for frame-to-shell messages | Contract: before `init`, `hello` once per frame origin with that exact origin, never `"*"`; after `init`, the origin of `init`; the list from `GET frame-origins` | 7.14.7 |
+| 23 | Embed mode per document; shared storage | Contract, the proposal adopted: per document from `window.parent`, chrome hidden before `init`, never from a URL value; theme in memory; "Open in new tab" opens the companion's own address | 7.14.7 |
+| 24 | Where the registration is kept; fixed headers | Contract: the helper is a file served from the companion's own origin and no inline script is needed; the cost in 7.12 corrected | 7.14.7, 7.12 |
+| 25 | The managed record against an existing name; removal | Contract: an identical ordinary record can be adopted; removal still removes the record by default (Q3) but the preview warns and offers to keep it (P3) | 7.14.12 |
+| 26 | The order of name, certificate and discovery | Contract: the four steps; discovery connects to the typed address with the name as server name; the node never tells a companion its name; the label-change preview | 7.14.2, 7.14.12 |
+| 27 | The fallback's contradictions | Contract: one table per case; no ticket for plain HTTP; `return` checked against `launch_origins`, so no open redirect; the cookie survives the round trip (BT-A9) | 7.14.11 |
+| 28 | The manifest's types; the common list | Contract: the manifest table; `request_headers` and `blocked_paths` are stage 2; items 3 and 16 of 8.15 moved to B4, and item 21's redirect clause does not apply to an HTTPS upstream | 7.14.12, 8.15 |
+| 29 | A second cookie name on a plain-HTTP listener | Contract: the `__Host-` rule covers every HTTPS session; a plain-HTTP listener keeps its own name and runs no endpoint of this part | 7.14.6 |
+| 30 | Health `reason` characters | Contract: `^[a-z0-9_]{1,64}$`, known codes in words, others as text | 7.14.3, 7.14.12 |
+| 31 | The fixed 21-day certificate warning | Contract: a third of the lifetime, or `cert_warn_days` per companion | 7.14.12, 7.4 |
+| 32 | "Agents" in 7.13 | Contract: 7.13 renamed "API clients under A"; endpoint-agent listeners untouched | 7.13, 7.14.12 |
+| 33 | Which menu entry is current | Contract, the proposal adopted: the longest matching page path at a `/` boundary; `/` matches only itself | 7.14.8 |
+
+**Counts:** 32 items written into the contract and 1 not in version 1 (item 14, whose tenant rule is written for when licensing starts). Three of the implementer's proposals were adopted as they were (items 16, 23 and 33), and one was improved (item 2: a local session is replaced only after a click).
+
+**The implementer's size estimate** is in section 7.12.
 
 ## 15. Earlier reviews (section numbers and questions as in the fourth version)
 
