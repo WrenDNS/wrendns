@@ -1334,7 +1334,7 @@ fn obs_902_anycast_table() {
     assert!(!is_anycast_host("dns.example.net"));
     for p in [
         "10.1.2.3",
-        "192.168.0.1",
+        "192.168.1.1",
         "172.16.0.9",
         "127.0.0.1",
         "169.254.1.1",
