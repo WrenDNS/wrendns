@@ -326,17 +326,21 @@ enum Box2 {
 
 #[allow(deprecated)] // generic-array 0.14, through crypto_secretbox 0.1 (aead 0.5)
 impl Box2 {
-    /// A peer key of low order gives an all-zero shared secret (`x25519-dalek` multiplies by
-    /// the RFC 7748 clamped scalar, a multiple of 8), and the box is built from it all the
-    /// same. `crypto_box` 0.9 did not do this: it multiplied by the unclamped scalar reduced
-    /// modulo the group order, so a low-order peer key gave a low-order point that depended
-    /// on the secret. The new result is the RFC 7748 one. Whether to reject such a key
-    /// (`SharedSecret::was_contributory`) is an owner decision, still open.
-    fn new(c: Construction, their: &[u8; 32], ours: &SecretKey) -> Self {
+    /// `None` when the peer key is of low order: the shared secret is then the same for every
+    /// secret key (all zero), and the box would protect nothing. libsodium's `crypto_box_beforenm`
+    /// refuses it too (`SharedSecret::was_contributory`; owner decision 2026-11-29, ADR-079).
+    /// An honest resolver or client never has such a key. The one remaining difference from the
+    /// `crypto_box` 0.9 library this replaced is the scalar: `x25519-dalek` multiplies by the
+    /// RFC 7748 clamped scalar, as libsodium does, where `crypto_box` 0.9 used the unclamped
+    /// scalar reduced modulo the group order. The two agree for every honest key.
+    fn new(c: Construction, their: &[u8; 32], ours: &SecretKey) -> Option<Self> {
         let shared = ours.0.diffie_hellman(&PublicKey::from(*their));
+        if !shared.was_contributory() {
+            return None;
+        }
         let shared_key = GenericArray::from_slice(shared.as_bytes());
         let zero = GenericArray::default();
-        match c {
+        Some(match c {
             Construction::XSalsa20Poly1305 => {
                 let key = Zeroizing::new(XSalsa20Poly1305::kdf(shared_key, &zero));
                 Self::Salsa(XSalsa20Poly1305::new(&key))
@@ -345,7 +349,7 @@ impl Box2 {
                 let key = Zeroizing::new(XChaCha20Poly1305::kdf(shared_key, &zero));
                 Self::ChaCha(XChaCha20Poly1305::new(&key))
             }
-        }
+        })
     }
 
     /// libsodium's `crypto_box_easy` layout: tag, then ciphertext.
@@ -448,11 +452,7 @@ impl DnsCrypt {
         )
         .await?;
         let now = unix_now();
-        let best = txt_records(&resp)
-            .iter()
-            .filter_map(|t| parse_cert(t, &self.provider, now))
-            .max_by_key(|c| (c.construction, c.serial))
-            .ok_or(ExchangeError::BadResponse)?;
+        let best = best_cert(&txt_records(&resp), &self.provider, now, &self.secret)?;
         *self.cert.lock() = Some(best.clone());
         Ok(best)
     }
@@ -468,7 +468,8 @@ impl DnsCrypt {
         let left = timeout
             .saturating_sub(started.elapsed())
             .max(Duration::from_millis(200));
-        let b = Box2::new(cert.construction, &cert.resolver_pk, &self.secret);
+        let b = Box2::new(cert.construction, &cert.resolver_pk, &self.secret)
+            .ok_or(ExchangeError::UnusableKey)?;
         let resp = self.round(&b, &cert, query, false, left).await?;
         if wrendns_proto::Header::parse(&resp).is_some_and(|h| h.flags.tc()) {
             return self.round(&b, &cert, query, true, left).await;
@@ -644,6 +645,30 @@ fn txt_records(msg: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The best certificate among the TXT records: the newest construction, then the highest serial,
+/// of those that validate and whose resolver key gives a usable box. A certificate with a
+/// low-order key is skipped like one that fails validation; with none left the error says the
+/// key is not usable (or `BadResponse` when no certificate validated at all).
+fn best_cert(
+    records: &[Vec<u8>],
+    provider: &ed25519_dalek::VerifyingKey,
+    now: u32,
+    ours: &SecretKey,
+) -> Result<Cert, ExchangeError> {
+    let mut valid = false;
+    let best = records
+        .iter()
+        .filter_map(|t| parse_cert(t, provider, now))
+        .inspect(|_| valid = true)
+        .filter(|c| Box2::new(c.construction, &c.resolver_pk, ours).is_some())
+        .max_by_key(|c| (c.construction, c.serial));
+    match best {
+        Some(c) => Ok(c),
+        None if valid => Err(ExchangeError::UnusableKey),
+        None => Err(ExchangeError::BadResponse),
+    }
+}
+
 /// A test resolver's side of the protocol (tests here and in `tests/`).
 #[doc(hidden)]
 pub mod server {
@@ -708,7 +733,7 @@ pub mod server {
             // The query nonce: the client's 12 bytes, then 12 zero bytes (DNSCrypt v2).
             let mut nonce = [0u8; 24];
             nonce[..12].copy_from_slice(&half);
-            let b = Box2::new(self.construction, &pk, &self.secret);
+            let b = Box2::new(self.construction, &pk, &self.secret)?;
             let q = unpad(b.open(&nonce, &packet[52..])?)?;
             Some((q, pk, half))
         }
@@ -719,7 +744,7 @@ pub mod server {
             let mut nonce = [0u8; 24];
             nonce[..12].copy_from_slice(half);
             nonce[12..].copy_from_slice(&rand::random::<[u8; 12]>());
-            let b = Box2::new(self.construction, pk, &self.secret);
+            let b = Box2::new(self.construction, pk, &self.secret)?;
             let sealed = b.seal(&nonce, pad(resp, 0))?;
             let mut out = RESOLVER_MAGIC.to_vec();
             out.extend_from_slice(&nonce);
@@ -732,6 +757,10 @@ pub mod server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn box2(c: Construction, their: &[u8; 32], ours: &SecretKey) -> Box2 {
+        Box2::new(c, their, ours).unwrap()
+    }
 
     /// REQ: UPS-003 — stamps: DNSCrypt (address, provider key, name), DoH, DoT.
     #[test]
@@ -1012,13 +1041,13 @@ mod tests {
             let nonce = arr24(k.nonce);
             for (xchacha, len, sealed) in k.sealed {
                 let c = construction(*xchacha);
-                let mine = Box2::new(c, &arr32(k.peer_public), &ours);
+                let mine = box2(c, &arr32(k.peer_public), &ours);
                 let msg = known_message(*len);
                 let got = mine.seal(&nonce, msg.clone()).unwrap();
                 assert_eq!(got, unhex(sealed), "xchacha={xchacha} len={len}");
                 assert_eq!(got.len(), TAG + len);
                 assert_eq!(mine.open(&nonce, &got).unwrap(), msg);
-                let peer = Box2::new(c, &arr32(k.public), &theirs);
+                let peer = box2(c, &arr32(k.public), &theirs);
                 assert_eq!(peer.open(&nonce, &got).unwrap(), msg);
             }
         }
@@ -1032,7 +1061,7 @@ mod tests {
         let ours = SecretKey::from_bytes(arr32(k.secret));
         let nonce = arr24(k.nonce);
         for xchacha in [false, true] {
-            let b = Box2::new(construction(xchacha), &arr32(k.peer_public), &ours);
+            let b = box2(construction(xchacha), &arr32(k.peer_public), &ours);
             let sealed = b.seal(&nonce, known_message(40)).unwrap();
             assert!(b.open(&nonce, &sealed).is_some());
             let mut bad_tag = sealed.clone();
@@ -1047,13 +1076,13 @@ mod tests {
             assert!(b.open(&nonce, &sealed[..TAG - 1]).is_none());
             assert!(b.open(&nonce, &[]).is_none());
             let stranger = SecretKey::from_bytes([9u8; 32]);
-            let wrong = Box2::new(construction(xchacha), &arr32(k.peer_public), &stranger);
+            let wrong = box2(construction(xchacha), &arr32(k.peer_public), &stranger);
             assert!(wrong.open(&nonce, &sealed).is_none());
         }
     }
 
     /// REQ: UPS-003 — vectors that do not come from this repository: the `crypto_box` crate's
-    /// own test vectors (adapted there from PHP Sodium Compat, adapted there from PHP Sodium Compat),
+    /// own test vectors (adapted there from PHP Sodium Compat),
     /// Alice to Bob for both constructions.
     #[test]
     fn ups_003_box_published_vectors() {
@@ -1092,10 +1121,10 @@ mod tests {
         let nonce = arr24(NONCE);
         for (xchacha, expected) in [(false, XSALSA), (true, XCHACHA)] {
             let c = construction(xchacha);
-            let to_bob = Box2::new(c, &arr32(BOB_PUBLIC), &alice);
+            let to_bob = box2(c, &arr32(BOB_PUBLIC), &alice);
             let sealed = to_bob.seal(&nonce, unhex(PLAINTEXT)).unwrap();
             assert_eq!(sealed, unhex(expected), "xchacha={xchacha}");
-            let at_bob = Box2::new(c, &arr32(ALICE_PUBLIC), &bob);
+            let at_bob = box2(c, &arr32(ALICE_PUBLIC), &bob);
             assert_eq!(at_bob.open(&nonce, &sealed).unwrap(), unhex(PLAINTEXT));
         }
     }
@@ -1144,38 +1173,76 @@ mod tests {
         );
         assert_eq!(&first[..], &arr32(FIRST_KEY)[..]);
         let nonce = arr24(NONCE);
-        let to_bob = Box2::new(Construction::XSalsa20Poly1305, &arr32(BOB_PUBLIC), &alice);
+        let to_bob = box2(Construction::XSalsa20Poly1305, &arr32(BOB_PUBLIC), &alice);
         let sealed = to_bob.seal(&nonce, unhex(PLAINTEXT)).unwrap();
         assert_eq!(sealed, unhex(CIPHERTEXT));
-        let at_bob = Box2::new(Construction::XSalsa20Poly1305, &arr32(ALICE_PUBLIC), &bob);
+        let at_bob = box2(Construction::XSalsa20Poly1305, &arr32(ALICE_PUBLIC), &bob);
         assert_eq!(at_bob.open(&nonce, &sealed).unwrap(), unhex(PLAINTEXT));
     }
 
-    /// REQ: UPS-003 — pins the low-order peer key behaviour: the shared secret is all zero
-    /// whatever our secret is, so the box is the one keyed from the all-zero secret. Not
-    /// rejected (owner decision open); this test changes if that decision is taken.
+    /// REQ: UPS-003 — a peer key of low order gives no box, for both constructions and
+    /// whatever our secret is (owner decision 2026-11-29, as libsodium).
     #[test]
-    fn ups_003_box_low_order_peer_gives_zero_secret_box() {
+    fn ups_003_box_rejects_low_order_peer_key() {
         const LOW_ORDER: [&str; 3] = [
             "0000000000000000000000000000000000000000000000000000000000000000",
             "0100000000000000000000000000000000000000000000000000000000000000",
             "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
         ];
-        let nonce = [7u8; 24];
-        #[allow(deprecated)] // generic-array 0.14, through crypto_secretbox 0.1 (aead 0.5)
-        let zero_key = XSalsa20Poly1305::kdf(&GenericArray::default(), &GenericArray::default());
-        let expected = Box2::Salsa(XSalsa20Poly1305::new(&zero_key))
-            .seal(&nonce, b"low order".to_vec())
-            .unwrap();
         for peer in LOW_ORDER {
             for secret in [[0x12u8; 32], [0x78u8; 32], [0xa5u8; 32]] {
-                let b = Box2::new(
+                for c in [
                     Construction::XSalsa20Poly1305,
-                    &arr32(peer),
-                    &SecretKey::from_bytes(secret),
-                );
-                assert_eq!(b.seal(&nonce, b"low order".to_vec()).unwrap(), expected);
+                    Construction::XChaCha20Poly1305,
+                ] {
+                    assert!(
+                        Box2::new(c, &arr32(peer), &SecretKey::from_bytes(secret)).is_none(),
+                        "{peer}"
+                    );
+                }
             }
         }
+    }
+
+    /// REQ: UPS-003 — a certificate whose key is of low order is skipped like an invalid one:
+    /// the next valid certificate is used; with none left the error names the key.
+    #[test]
+    fn ups_003_cert_with_low_order_key_is_not_used() {
+        use ed25519_dalek::Signer;
+        let provider = ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]);
+        let vk = provider.verifying_key();
+        let now = unix_now();
+        let make = |pk: [u8; 32], serial: u32| {
+            let mut signed = Vec::new();
+            signed.extend_from_slice(&pk);
+            signed.extend_from_slice(&[1u8; 8]);
+            signed.extend_from_slice(&serial.to_be_bytes());
+            signed.extend_from_slice(&(now - 60).to_be_bytes());
+            signed.extend_from_slice(&(now + 86_400).to_be_bytes());
+            let mut cert = CERT_MAGIC.to_vec();
+            cert.extend_from_slice(&(Construction::XChaCha20Poly1305 as u16).to_be_bytes());
+            cert.extend_from_slice(&0u16.to_be_bytes());
+            cert.extend_from_slice(&provider.sign(&signed).to_bytes());
+            cert.extend(signed);
+            cert
+        };
+        let ours = SecretKey::from_bytes([0x33u8; 32]);
+        let good_pk = SecretKey::from_bytes([0x44u8; 32]).public_key();
+        let low = make([0u8; 32], 9);
+        let good = make(good_pk, 3);
+        assert!(
+            parse_cert(&low, &vk, now).is_some(),
+            "the low one validates"
+        );
+        let c = best_cert(&[low.clone(), good], &vk, now, &ours).unwrap();
+        assert_eq!((c.serial, c.resolver_pk), (3, good_pk));
+        assert!(matches!(
+            best_cert(&[low], &vk, now, &ours),
+            Err(ExchangeError::UnusableKey)
+        ));
+        assert!(matches!(
+            best_cert(&[], &vk, now, &ours),
+            Err(ExchangeError::BadResponse)
+        ));
     }
 }
