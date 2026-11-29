@@ -34,6 +34,8 @@ use crate::rollout;
 
 /// How often the primary looks for a changed configuration or snapshot.
 const PUBLISH_EVERY: Duration = Duration::from_millis(500);
+/// How long a configuration write in flight holds the publisher back at most (CLU-013).
+const WRITE_GATE_MAX: Duration = Duration::from_secs(30);
 pub(crate) const APPLIED: &str = "applied.json";
 const PUBLISHED: &str = "published.json";
 
@@ -1223,6 +1225,8 @@ struct Primary {
     last_failure: Option<rollout::Failure>,
     counts: std::collections::BTreeMap<String, u64>,
     canaries_offline_since: Option<u64>,
+    /// Since when a configuration write in flight has held the publisher back.
+    gate_since: Option<std::time::Instant>,
 }
 
 impl Primary {
@@ -1298,6 +1302,7 @@ impl Primary {
             last_failure: None,
             counts: std::collections::BTreeMap::new(),
             canaries_offline_since: None,
+            gate_since: None,
         })
     }
 
@@ -1683,6 +1688,47 @@ impl Primary {
         }
         let refs: Vec<&BlobRef> = keep.iter().collect();
         store.retain(&refs);
+    }
+
+    /// One pass of the publisher at `epoch`: commands, gather, publish, tick. `false` when there
+    /// is never anything to publish (the loop ends).
+    async fn pass(&mut self, epoch: u64) -> bool {
+        self.commands(epoch).await;
+        // REQ: CLU-013 - a configuration write commits its rows to `state.db` and only then
+        // reloads the live configuration, all under `config_writes`. A pass in between would
+        // read the new rows next to the old live configuration and publish them as a stable
+        // version, with no bake. So the pass takes the same lock for its gather and publish: a
+        // write in flight means no publish now, the next pass (500 ms) sees both halves. The
+        // lock is released when the write ends, with a failed reload too (then the stored rows
+        // are published as they are). A write that holds it past `WRITE_GATE_MAX` stops
+        // holding the publisher back. An emergency or pinned primary reads no live state.
+        let sources = Arc::clone(&self.sources);
+        let gate = if self.emergency || self.ro.pinned.is_some() {
+            None
+        } else {
+            if let Ok(g) = sources.config_writes.try_lock() {
+                self.gate_since = None;
+                Some(g)
+            } else {
+                let since = *self.gate_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() < WRITE_GATE_MAX {
+                    self.tick(epoch).await;
+                    return true;
+                }
+                warn!(
+                    "cluster: a configuration write has held the publish gate for over {WRITE_GATE_MAX:?}; publishing anyway"
+                );
+                None
+            }
+        };
+        match self.gather().await {
+            Gather::Ready(g) => self.publish(epoch, &g),
+            Gather::Skip => {}
+            Gather::Stop => return false,
+        }
+        drop(gate);
+        self.tick(epoch).await;
+        true
     }
 
     /// Publishes `g` if anything changed: to the canaries first when a rollout applies, else
@@ -2493,13 +2539,9 @@ async fn publish_loop(
             }
             continue;
         }
-        p.commands(epoch).await;
-        match p.gather().await {
-            Gather::Ready(g) => p.publish(epoch, &g),
-            Gather::Skip => {}
-            Gather::Stop => return,
+        if !p.pass(epoch).await {
+            return;
         }
-        p.tick(epoch).await;
         tokio::select! {
             _ = stop.changed() => return,
             () = tokio::time::sleep(PUBLISH_EVERY) => {}
@@ -2690,6 +2732,56 @@ device_domain = \"home.arpa\"
         assert!(
             blob.iter().any(|e| e.kind == crate::managed::LOCATION),
             "{blob:?}"
+        );
+        let _ = new.stop.send(true);
+    }
+
+    /// REQ: CLU-003, CLU-013 - a stored change and the live configuration that applies it go out as
+    /// one version: while a configuration write holds the write gate (committed to `state.db`, the
+    /// reload not yet done), the publisher publishes nothing, so no version carries the new rows
+    /// next to the old live configuration.
+    #[tokio::test]
+    async fn clu_013_no_publish_between_a_stored_change_and_its_reload() {
+        let _turn = crate::secrets_api_tests::GATE.lock().await;
+        let new = crate::secrets_api_tests::pair("1.1.0", "1.1.0").await;
+        let h = crate::credential_tests::harness_in(
+            "[local]
+device_domain = \"home.arpa\"
+",
+            Some(Arc::clone(&new.primary)),
+        );
+        let mut p = Primary::open(Arc::clone(&new.primary), Arc::clone(&h.src), false).unwrap();
+        let (_, epoch) = new.primary.role();
+        assert!(p.pass(epoch).await);
+        let (stable, seq) = (p.stable, p.last.seq);
+        // A write has committed its row and waits for the reload: the gate is held.
+        let write = h.src.config_writes.lock().await;
+        let state = Arc::clone(h.auth.state());
+        let before = state.config_version().unwrap();
+        state
+            .put_managed(
+                crate::managed::LOCATION,
+                "lab",
+                r#"{"networks":["198.51.100.0/24"]}"#,
+                None,
+                None,
+                1,
+                "test",
+            )
+            .unwrap();
+        assert!(state.config_version().unwrap() > before);
+        assert!(p.pass(epoch).await);
+        assert_eq!(
+            (p.stable, p.last.seq),
+            (stable, seq),
+            "nothing is published between the commit and the reload"
+        );
+        // The reload is done and the gate open: the change and the live configuration go out.
+        drop(write);
+        assert!(p.pass(epoch).await);
+        assert!(
+            p.last.seq > seq,
+            "the change is published once the gate opens"
         );
         let _ = new.stop.send(true);
     }
