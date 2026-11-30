@@ -4,6 +4,9 @@
   // admin turns it on, sets the source, fetches now or deletes it. Nothing is downloaded until the
   // toggle is on, and the database is never bundled: each node that serves the console fetches its
   // own copy, once a day at most, in the background.
+  // REQ: OBS-902, NFR-001, API-901 (T26.9) - every download goes to disk: Check asks for the size and
+  // shows it with the free space before anything is written, Download takes it, and the limits
+  // (largest file, reserve, keeping the old file, folder, write rate) are fields of the card.
   import { api, ApiError, type S } from '../api';
   import { can } from '../session.svelte';
   import { poll } from '../poll';
@@ -14,7 +17,17 @@
   import { HOME_COUNTRY_LINK } from '../home-link';
 
   type Status = S['GeoipStatus'];
-  type Geo = { enabled?: boolean; source_url?: string | null; sha256?: string | null; home_country?: string | null };
+  type Geo = {
+    enabled?: boolean;
+    source_url?: string | null;
+    sha256?: string | null;
+    home_country?: string | null;
+    max_size?: string | number;
+    min_free?: string | number | null;
+    keep_previous?: string;
+    dir?: string | null;
+    write_rate?: string | number;
+  };
 
   // REQ: OBS-902, OBS-901 — `onsaved` tells the page the `[map]` entry changed, so the Network
   // map card beside this one (T26.6) re-reads it instead of saving a stale copy over `geoip`.
@@ -49,6 +62,8 @@
   }
   // Every 10 s, every 3 s while a download runs or is about to.
   const downloading = $derived(status?.state === 'downloading');
+  const gotBytes = $derived(status?.downloadedBytes ?? 0);
+  const ofBytes = $derived(status?.downloadTotalBytes ?? 0);
   const waiting = $derived(downloading || (status?.enabled === true && status.state === 'missing'));
   $effect(() => poll(load, waiting ? 3_000 : 10_000));
 
@@ -57,6 +72,12 @@
   let url = $state('');
   let sha = $state('');
   let home = $state('');
+  // REQ: OBS-902 (T26.9) - the limits, as text ("2GiB"); an empty reserve and folder mean the defaults.
+  let maxSize = $state('2GiB');
+  let minFree = $state('');
+  let keepPrev = $state('auto');
+  let dirPath = $state('');
+  let writeRate = $state('8MiB');
   let dirty = $state(false);
   let seeded = $state(false);
   // Seed the form from what is in effect, once, and again after a save or when nothing is being edited.
@@ -66,6 +87,11 @@
       url = current.source_url ?? '';
       sha = current.sha256 ?? '';
       home = current.home_country ?? '';
+      maxSize = String(current.max_size ?? '2GiB');
+      minFree = current.min_free == null ? '' : String(current.min_free);
+      keepPrev = current.keep_previous ?? 'auto';
+      dirPath = current.dir ?? '';
+      writeRate = String(current.write_rate ?? '8MiB');
       seeded = true;
     }
   });
@@ -102,15 +128,26 @@
     busy = true;
     notice = '';
     try {
-      const geoip: Geo = { enabled };
-      if (url.trim()) geoip.source_url = url.trim();
-      if (sha.trim()) geoip.sha256 = sha.trim().toLowerCase();
-      if (home.trim()) geoip.home_country = home.trim().toUpperCase();
       // The rest of `[map]` is re-read first: the Network map card may have changed the thresholds
       // since the last poll, and this write must not put the old ones back.
       const fresh = ((await api.geoipSettings()).definition as Record<string, unknown> | null) ?? {};
+      // Start from what is in effect, so a field this form does not show is kept as it is.
+      const geoip: Geo = { ...geoOf(fresh), enabled };
+      const setOrDrop = (key: 'source_url' | 'sha256' | 'home_country' | 'min_free' | 'dir', v: string) => {
+        if (v) geoip[key] = v;
+        else delete geoip[key];
+      };
+      setOrDrop('source_url', url.trim());
+      setOrDrop('sha256', sha.trim().toLowerCase());
+      setOrDrop('home_country', home.trim().toUpperCase());
+      setOrDrop('min_free', minFree.trim());
+      setOrDrop('dir', dirPath.trim());
+      if (maxSize.trim()) geoip.max_size = maxSize.trim();
+      if (writeRate.trim()) geoip.write_rate = writeRate.trim();
+      geoip.keep_previous = keepPrev;
       await api.putGeoipSettings({ ...fresh, geoip });
       dirty = false;
+      checked = null;
       onsaved?.();
       notice = enabled ? 'Saved. This node starts fetching the database in the background.' : 'Saved. Nothing is fetched while this is off.';
       error = null;
@@ -122,13 +159,30 @@
     }
   }
 
+  // REQ: OBS-902, API-901 (T26.9) - Check: the size the source announces and the space the install
+  // needs, before anything is written. Download is offered once a check says the install can go ahead.
+  let checked = $state<S['GeoipCheck'] | null>(null);
+  let checking = $state(false);
+  async function check() {
+    checking = true;
+    notice = '';
+    try {
+      checked = await api.geoipCheck();
+      error = null;
+    } catch (e) {
+      error = e;
+    } finally {
+      checking = false;
+    }
+  }
+
   async function updateNow() {
     busy = true;
     notice = '';
     try {
       status = await api.geoipUpdate();
       error = null;
-      notice = 'Fetching now. The state below follows it.';
+      notice = 'Downloading now. The state below follows it.';
     } catch (e) {
       error = e;
     } finally {
@@ -144,7 +198,7 @@
       status = await api.geoipDelete();
       confirmDelete = false;
       error = null;
-      notice = 'Deleted. The world view says the database is missing until an admin presses Update now.';
+      notice = 'Deleted. The world view says the database is missing until an admin presses Download.';
     } catch (e) {
       error = e;
     } finally {
@@ -165,11 +219,14 @@
     http_error: 'the source answered with an error',
     redirect_refused: 'the source redirected to plain HTTP, which is refused',
     too_many_redirects: 'the source redirected too many times',
-    too_large: 'the file is larger than the 32 MiB (compressed) or 96 MiB (uncompressed) limit; the source must be the country-level CSV (dbip-country-lite), not the city or ASN file',
+    too_large: 'the file is larger than the limit (the largest file below, or 96 MiB once unpacked)',
+    no_space: "the volume doesn't have room for the install",
+    needs_download: 'the new file is of another size than the last one, so it waits for you: press Download',
+    dir_unwritable: "this node can't write in the database folder",
     unsupported_format: 'the file is not a gzip CSV (a .mmdb or another database); the source must be the country-level CSV, gzipped',
     tls_failed: "the source's certificate or TLS handshake was not accepted",
     dns_failed: "the source's host name did not resolve",
-    timeout: 'the download took longer than 2 minutes',
+    timeout: 'no data arrived for 60 seconds, or the download took longer than its time limit (it resumes where it stopped)',
     corrupt_download: 'the file is truncated or its checksum is wrong',
     malformed_row: 'a row of the file is not start,end,country; the source must be the country-level CSV',
     overlapping_ranges: 'ranges in the file overlap',
@@ -185,7 +242,10 @@
     blocked_by_own_list: "one of this node's own block lists blocks the source's host",
   };
   const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '');
-  const size = (b: number) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MiB` : `${Math.max(1, Math.round(b / 1024))} KiB`);
+  const size = (b: number) =>
+    b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} GiB` : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MiB` : `${Math.max(1, Math.round(b / 1024))} KiB`;
+  const percent = (a: number, b: number) => (b > 0 ? Math.min(100, Math.floor((a / b) * 100)) : 0);
+  const KEEP_WORDS: Record<string, string> = { auto: 'keep it up to 256 MiB', always: 'always keep it', never: 'never keep it' };
 </script>
 
 <section class="card geoip" class:marked data-testid="geoip-card" aria-label="GeoIP database">
@@ -206,6 +266,14 @@
       {#if status.sourceMonth}<dt>Source month</dt><dd data-testid="geoip-month">{status.sourceMonth}{status.old ? ' (old: more than 90 days)' : ''}</dd>{/if}
       {#if status.updatedAt}<dt>Built here</dt><dd data-testid="geoip-updated">{when(status.updatedAt)}</dd>{/if}
       {#if status.sizeBytes > 0}<dt>On disk</dt><dd data-testid="geoip-size">{size(status.sizeBytes)}, {status.rows.toLocaleString()} rows</dd>{/if}
+      {#if status.state === 'downloading' && ofBytes > 0}
+        <dt>Downloaded</dt>
+        <dd data-testid="geoip-progress">{size(gotBytes)} of {size(ofBytes)} ({percent(gotBytes, ofBytes)}%)</dd>
+      {/if}
+      {#if status.enabled}
+        <dt>Free space</dt>
+        <dd data-testid="geoip-free">{status.freeChecked && status.freeBytes != null ? `${size(status.freeBytes)} on the volume of the database` : 'not checked on this system'}</dd>
+      {/if}
       {#if status.nextCheckAt && status.enabled}<dt>Next check</dt><dd data-testid="geoip-next">{when(status.nextCheckAt)}</dd>{/if}
       {#if status.lastError === 'blocked_by_own_list' && status.blockedHost && status.blockedList}
         <!-- REQ: UPS-009, OBS-902 (T26.8) — the download's host is blocked by one of this node's own lists. -->
@@ -213,11 +281,33 @@
         <dd class="warn-text" data-testid="geoip-error"><code>{status.lastError}</code>: <AllowOwnFetch host={status.blockedHost} list={status.blockedList} testid="geoip-own-block" /> The previous database, if there is one, is kept.</dd>
       {:else if status.lastError}
         <dt>Last error</dt>
-        <dd class="warn-text" data-testid="geoip-error"><code>{status.lastError}</code>: {ERROR_WORDS[status.lastError] ?? 'not accepted'}. The previous database, if there is one, is kept.</dd>
+        <dd class="warn-text" data-testid="geoip-error"><code>{status.lastError}</code>: {ERROR_WORDS[status.lastError] ?? 'not accepted'}.{#if status.lastErrorDetail} <span data-testid="geoip-error-detail">{status.lastErrorDetail}.</span>{/if} The previous database, if there is one, is kept.</dd>
       {/if}
     </dl>
   {:else if !error}
     <p class="muted small" data-testid="geoip-none">This node keeps no GeoIP database (a resolver node never fetches one).</p>
+  {/if}
+
+  {#if checked}
+    <!-- REQ: OBS-902, API-901 (T26.9) - what Check found: shown before anything is downloaded. -->
+    <dl class="sys" data-testid="geoip-check" data-ok={checked.ok}>
+      <dt>Download</dt>
+      <dd data-testid="geoip-check-size">{checked.sizeBytes != null ? size(checked.sizeBytes) : 'the source does not say how long the file is'}{checked.url ? ` from ${checked.url}` : ''}</dd>
+      {#if checked.needBytes != null}
+        <dt>Needs</dt>
+        <dd data-testid="geoip-check-need">{size(checked.needBytes)} free (the download, about {size(checked.inflatedEstimateBytes ?? 0)} unpacked, the old file if kept, and {size(checked.minFreeBytes ?? 0)} to keep free)</dd>
+      {/if}
+      <dt>Free</dt>
+      <dd data-testid="geoip-check-free">{checked.freeChecked && checked.freeBytes != null ? size(checked.freeBytes) : 'not checked on this system'} in {checked.dir}{checked.dirWritable ? '' : ' (this node cannot write there)'}</dd>
+      <dt>Largest file</dt>
+      <dd>{size(checked.maxSizeBytes)}</dd>
+      <dt>Verdict</dt>
+      {#if checked.ok}
+        <dd data-testid="geoip-check-verdict">The install can go ahead: press Download.</dd>
+      {:else}
+        <dd class="warn-text" data-testid="geoip-check-verdict"><code>{checked.code ?? 'failed'}</code>: {ERROR_WORDS[checked.code ?? ''] ?? 'the install would not be accepted'}.{#if checked.detail} {checked.detail}.{/if}</dd>
+      {/if}
+    </dl>
   {/if}
 
   {#if isAdmin && seeded}
@@ -242,6 +332,39 @@
           default source leave it empty. Without a URL, this month's file is fetched, or last month's if it isn't published yet. The checks guard
           against a truncated or tampered file, they don't prove who made it.
         </p>
+        <!-- REQ: OBS-902, NFR-001 (T26.9) - the limits of a download, each a setting under [map.geoip]. -->
+        <fieldset class="limits" data-testid="geoip-limits">
+          <legend>Limits <HelpButton id="geoip-limits" /></legend>
+          <label>
+            Largest file <span class="muted small">(16 MiB to 4 GiB)</span>
+            <input type="text" bind:value={maxSize} oninput={touch} data-testid="geoip-max-size" autocomplete="off" spellcheck="false" />
+            <span class="muted small">A file the source says is longer than this is refused before a byte is written.</span>
+          </label>
+          <label>
+            Space to keep free <span class="muted small">(0 to 64 GiB; empty: the larger of 64 MiB and a tenth of the install)</span>
+            <input type="text" bind:value={minFree} oninput={touch} placeholder="empty: scaled to the install" data-testid="geoip-min-free" autocomplete="off" spellcheck="false" />
+            <span class="muted small">What must stay free on the volume after an install. The query log shares the volume.</span>
+          </label>
+          <label>
+            Keep the old file
+            <select bind:value={keepPrev} onchange={touch} data-testid="geoip-keep-previous">
+              <option value="auto">Auto: up to 256 MiB</option>
+              <option value="always">Always</option>
+              <option value="never">Never</option>
+            </select>
+            <span class="muted small">The database in use stays as .prev while a new one is installed. It needs the space of both files.</span>
+          </label>
+          <label>
+            Folder <span class="muted small">(an absolute path; empty: geoip in the data directory)</span>
+            <input type="text" bind:value={dirPath} oninput={touch} placeholder="/var/lib/wrendns/geoip" data-testid="geoip-dir" autocomplete="off" spellcheck="false" />
+            <span class="muted small">Where the database and its download are kept; a Pi can keep them on a USB disk. Check shows whether it can be written.</span>
+          </label>
+          <label>
+            Write rate <span class="muted small">(1 MiB to 1 GiB, per second)</span>
+            <input type="text" bind:value={writeRate} oninput={touch} data-testid="geoip-write-rate" autocomplete="off" spellcheck="false" />
+            <span class="muted small">The most an install writes a second, so the disk and the page cache stay free for DNS.</span>
+          </label>
+        </fieldset>
       {/if}
       <label>
         Home country <span class="muted small">(optional: the World view starts its arcs here; two letters, for example NL)</span>
@@ -250,7 +373,8 @@
       <div class="row">
         <button type="submit" class="primary" disabled={busy || !dirty} data-testid="geoip-save">Save</button>
         {#if status}
-          <button type="button" disabled={busy || !status.enabled || status.state === 'downloading'} onclick={updateNow} data-testid="geoip-update">Update now</button>
+          <button type="button" disabled={busy || checking || !status.enabled || status.state === 'downloading' || dirty} onclick={check} data-testid="geoip-check-btn">Check size</button>
+          <button type="button" disabled={busy || !status.enabled || status.state === 'downloading' || !checked?.ok || dirty} onclick={updateNow} data-testid="geoip-update" title={checked?.ok ? '' : 'Check the size first'}>Download</button>
           {#if !confirmDelete}
             <button type="button" disabled={busy || status.sizeBytes === 0 || status.state === 'downloading'} onclick={() => (confirmDelete = true)} data-testid="geoip-delete">Delete database</button>
           {:else}
@@ -267,6 +391,10 @@
     <p class="small" data-testid="geoip-readonly">
       {current.enabled ? 'On' : 'Off'}{current.source_url ? `, source ${current.source_url}` : ''}{current.home_country ? `, home country ${current.home_country}` : ''}.
       Only an admin changes this, fetches the database or deletes it.
+    </p>
+    <p class="small" data-testid="geoip-limits-readonly">
+      Limits: largest file {current.max_size ?? '2GiB'}, space kept free {current.min_free ?? 'scaled to the install'}, old file: {KEEP_WORDS[current.keep_previous ?? 'auto'] ?? current.keep_previous},
+      folder {current.dir ?? 'geoip in the data directory'}, write rate {current.write_rate ?? '8MiB'} a second.
     </p>
   {/if}
   <p class="small muted" data-testid="geoip-attribution">
@@ -296,6 +424,16 @@
   }
   .geoform input[type='text'] {
     max-width: 38rem;
+  }
+  .limits {
+    display: grid;
+    gap: 10px;
+    border: 1px solid var(--border, currentColor);
+    border-radius: 6px;
+    padding: 10px 12px;
+  }
+  .limits legend {
+    padding: 0 6px;
   }
   .sys {
     display: grid;

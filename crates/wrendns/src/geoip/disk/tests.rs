@@ -149,9 +149,9 @@ fn obs_902_geoip_gate_words() {
     assert!(sched.judge(Some(12 * MIB), 0).is_ok(), "within 30 %");
     let e = sched.judge(Some(14 * MIB), 0).unwrap_err();
     assert_eq!(split_code(&e).0, "needs_download", "{e}");
-    // An unknown length reserves the whole limit.
+    // An unknown length has nothing to reserve against (the reserve is kept as the file arrives).
     let v = g.judge(None, 0).unwrap();
-    assert_eq!(v.need.download, 100 * MIB);
+    assert_eq!(v.need.download, 0);
 }
 
 /// REQ: OBS-902 (T26.9) - the gzip trailer's length is believed only when it can be: 0, or below
@@ -322,6 +322,47 @@ fn obs_902_geoip_part_restart_and_refusal() {
     .0;
     let e = small.begin(&info(11, 0)).unwrap_err();
     assert_eq!(split_code(&e).0, "too_large");
+}
+
+/// REQ: OBS-902, NFR-001 (T26.9) - a body that announced no length is stopped when the free space
+/// falls below the reserve, as `no_space`, with its count recorded so a retry can resume.
+#[test]
+fn obs_902_geoip_reserve_is_kept_while_the_body_arrives() {
+    let dir = tempfile::tempdir().unwrap();
+    let free = Arc::new(AtomicU64::new(GIB));
+    let mut g = gate(dir.path(), GIB, 1 << 40);
+    g.free = Some(Arc::clone(&free));
+    let (mut sink, _) = PartSink::open(
+        dir.path(),
+        "country",
+        "https://mirror.example/chunked.gz",
+        g,
+        1 << 30,
+        Arc::new(Progress::new()),
+    )
+    .unwrap();
+    let no_length = BodyInfo {
+        total: None,
+        ..info(0, 0)
+    };
+    sink.begin(&no_length).unwrap();
+    sink.reset().unwrap();
+    let piece = bytes(1024 * 1024);
+    for _ in 0..8 {
+        sink.chunk(&piece).unwrap();
+    }
+    // The volume fills up (something else wrote): the next checkpoint stops the body.
+    free.store(10 * MIB, Ordering::SeqCst);
+    let e = (0..16)
+        .find_map(|_| sink.chunk(&piece).err())
+        .expect("stopped");
+    assert_eq!(split_code(&e).0, "no_space", "{e}");
+    assert!(e.contains("below the 64.0 MiB that is kept"), "{e}");
+    sink.persist();
+    assert!(
+        meta_path(dir.path(), "country").exists(),
+        "the count is recorded"
+    );
 }
 
 /// REQ: OBS-902, NFR-001 (T26.9) - `Check` stops at the response head.

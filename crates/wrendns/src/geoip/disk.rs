@@ -230,8 +230,9 @@ impl Gate {
                 ),
             ));
         }
-        // A server that does not say how long the file is gets the whole limit reserved.
-        let whole = total.unwrap_or(self.max_size);
+        // A server that does not say how long the file is has nothing to reserve against: the
+        // reserve is kept as the file arrives (`PartSink::checkpoint`), and `max_size` still ends it.
+        let whole = total.unwrap_or(0);
         let n = need(
             self.kind,
             whole.saturating_sub(have),
@@ -587,8 +588,34 @@ impl PartSink {
         Ok(())
     }
 
-    /// Syncs the file, then records the new count, then lets the cache go.
+    /// The reserve is kept while the body arrives, whatever length was announced (a server that
+    /// announces none is judged only here): the download stops when less than it is free.
+    fn keep_reserve(&self) -> io::Result<()> {
+        let keep = self.gate.min_free.unwrap_or(MIN_RESERVE);
+        match free_of(&self.gate.dir, &self.gate.free) {
+            Some(f) if f < keep => Err(io::Error::other(coded(
+                "no_space",
+                &format!(
+                    "only {} is left free in {} while the download arrives, below the {} that is kept",
+                    human(f),
+                    self.gate.dir.display(),
+                    human(keep)
+                ),
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Every 8 MiB: the reserve is checked, then the file is synced, the new count recorded and
+    /// the cache let go.
     fn checkpoint(&mut self) -> io::Result<()> {
+        self.flush_buf()?;
+        self.keep_reserve()?;
+        self.record()
+    }
+
+    /// Syncs the file, then records the new count, then lets the cache go.
+    fn record(&mut self) -> io::Result<()> {
         self.flush_buf()?;
         self.file.sync_all()?;
         self.meta.count = self.len;
@@ -604,12 +631,12 @@ impl PartSink {
         if self.meta.etag.is_none() && self.meta.last_modified.is_none() && self.len == 0 {
             return;
         }
-        let _ = self.checkpoint();
+        let _ = self.record();
     }
 
     /// The body is whole: synced, recorded, and its SHA-256.
     pub(crate) fn finish(&mut self) -> io::Result<String> {
-        self.checkpoint()?;
+        self.record()?;
         let d = self.digest.clone().finish();
         Ok(super::hex(d.as_ref()))
     }
@@ -650,7 +677,15 @@ impl BodySink for PartSink {
     }
 
     fn chunk(&mut self, data: &[u8]) -> Result<(), String> {
-        let e = |e: io::Error| format!("cannot store the download: {e}");
+        // A refusal made here (the reserve) keeps its own code and words.
+        let e = |e: io::Error| {
+            let m = e.to_string();
+            if m.contains(SEP) {
+                m
+            } else {
+                format!("cannot store the download: {m}")
+            }
+        };
         self.digest.update(data);
         let mut rest = data;
         while !rest.is_empty() {
