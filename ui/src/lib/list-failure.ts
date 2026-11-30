@@ -25,10 +25,13 @@ export function suggestLimitMiB(limit: number, seen: number | null): number | nu
   return mib * MIB > limit ? mib : null;
 }
 
+/** The marker writes `%` and `)` of a list's name as `%25` and `%29` (the server's `Block::marker`). */
+const unescapeList = (s: string) => s.replace(/%29/g, ')').replace(/%25/g, '%');
+
 export function classifyListError(error: string | null | undefined): ListFailure | null {
   if (!error) return null;
   const blocked = /blocked_by_own_list\(([^,)]+), ([^)]*)\)/.exec(error);
-  if (blocked) return { kind: 'blocked_by_own_list', host: blocked[1], list: blocked[2] };
+  if (blocked) return { kind: 'blocked_by_own_list', host: blocked[1], list: unescapeList(blocked[2]) };
   const big = /larger than the (\d+)-byte limit/.exec(error);
   if (big) {
     const limit = Number(big[1]);

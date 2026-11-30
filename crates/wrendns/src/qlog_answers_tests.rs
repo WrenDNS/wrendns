@@ -351,3 +351,76 @@ fn obs_003_answer_text_form_matches_client() {
         assert!(e.detail.contains("`answer`"), "{bad}: {e:?}");
     }
 }
+
+// REQ: UPS-009, CLU-010 (T26.8, ADR-1130) - the first `own_fetches_bypass_lists = false` in the filter
+// settings waits for every member's build (`FilterConfig` refuses unknown fields, so an older member would
+// refuse the shared entry), a dry run too; on, or another field, is never held; a file that sets the key
+// makes every save of the entry wait, as `record_answers` does.
+#[tokio::test(flavor = "multi_thread")]
+async fn ups_009_own_fetch_switch_off_waits_for_every_members_build() {
+    use crate::credential_tests::{
+        harness_in, older_primary_and_replica, older_primary_and_replica_features,
+    };
+    use serde_json::json;
+    const URL: &str = "/api/v1/filter-settings/default";
+    let _turn = crate::secrets_api_tests::GATE.lock().await;
+    let (_replica, old) = older_primary_and_replica_features("1.1.0", None, Some(Vec::new())).await;
+    crate::guarded::set_this_node("pi-a");
+    let h = harness_in("", Some(Arc::clone(&old.primary)));
+    for target in [format!("{URL}?dryRun=true"), URL.to_owned()] {
+        let (s, _, v) = h
+            .call(
+                "PUT",
+                &target,
+                Some(&json!({ "own_fetches_bypass_lists": false })),
+            )
+            .await;
+        assert_eq!(s, axum::http::StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["code"], "upgrade_required", "{v}");
+    }
+    assert!(
+        crate::managed::entries(h.auth.state()).filter.is_none(),
+        "nothing is stored"
+    );
+    // On, with another field: not held.
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            URL,
+            Some(&json!({ "stale_after_days": 9, "own_fetches_bypass_lists": true })),
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{v}");
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+
+    // A file that sets the key (false) names it in every stored entry: a save without it waits.
+    let (_replica, old) = older_primary_and_replica_features("1.1.0", None, Some(Vec::new())).await;
+    crate::guarded::set_this_node("pi-a");
+    let h = harness_in(
+        "[filter]\nown_fetches_bypass_lists = false\n",
+        Some(Arc::clone(&old.primary)),
+    );
+    let (s, _, v) = h
+        .call("PUT", URL, Some(&json!({ "stale_after_days": 9 })))
+        .await;
+    assert_eq!(s, axum::http::StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "upgrade_required", "{v}");
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+
+    // Every member announces it: the write goes through.
+    let (_replica, new) = older_primary_and_replica("1.1.0").await;
+    crate::guarded::set_this_node("pi-a");
+    let h = harness_in("", Some(Arc::clone(&new.primary)));
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            URL,
+            Some(&json!({ "own_fetches_bypass_lists": false })),
+        )
+        .await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{v}");
+    let _ = new.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}

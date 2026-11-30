@@ -2,7 +2,7 @@
 //! One resolver for every fetch the node makes itself (T26.8, ADR-1122 section 7, issue 207).
 //!
 //! REQ: UPS-009, OBS-902, API-901 - the update check, the GeoIP download, the list downloader, the
-//! alert and sink endpoints, the provider and router clients and the RFC 2136 client all find the
+//! HTTP alert and sink endpoints, the SMTP server, the provider and router clients and the RFC 2136 client all find the
 //! address of their server through [`NodeResolver`]. The order, with `bypass` on (the default,
 //! `[filter] own_fetches_bypass_lists`):
 //!
@@ -17,6 +17,10 @@
 //! addresses) is not an address, and a failure is named: when the filter snapshot blocks the host
 //! the error says `blocked_by_own_list(host, list)` and the GeoIP card, the Lists page and the log
 //! show it with the action "Allow this name".
+//!
+//! Not through it (ADR-1130 consequences): the TCP and TLS syslog sink, the router certificate probe
+//! and the redirect probe connect with the OS resolver, as they reach names the admin's own network
+//! answers.
 //!
 //! The state is process-wide and set at start and at every reload ([`configure`]): a fetch
 //! never waits for the DNS path and the DNS path never waits for a fetch (AGENTS.md rule 5). A
@@ -69,6 +73,9 @@ pub(crate) struct State {
     listen: Vec<SocketAddr>,
     system: System,
     explain: Option<Explainer>,
+    /// What the OS resolver answers (tests: no real lookup).
+    #[cfg(test)]
+    os: Option<Vec<IpAddr>>,
 }
 
 impl State {
@@ -80,6 +87,8 @@ impl State {
             listen: Vec::new(),
             system: System::File(PathBuf::from("/etc/resolv.conf")),
             explain: None,
+            #[cfg(test)]
+            os: None,
         }
     }
 
@@ -91,6 +100,17 @@ impl State {
             #[cfg(test)]
             System::Fixed(v) => v.clone(),
         }
+    }
+
+    async fn os_lookup(&self, host: &str) -> Vec<IpAddr> {
+        #[cfg(test)]
+        if let Some(fixed) = &self.os {
+            return fixed.clone();
+        }
+        tokio::net::lookup_host((host, 0))
+            .await
+            .map(|a| a.map(|a| a.ip()).collect())
+            .unwrap_or_default()
     }
 
     /// Our own addresses, which a name must not resolve to: an unspecified address is a block
@@ -130,6 +150,8 @@ pub(crate) fn configure(cfg: &Config, pipeline: &Arc<Pipeline>) {
         listen: cfg.listen.iter().map(|l| l.addr).collect(),
         system: System::File(PathBuf::from("/etc/resolv.conf")),
         explain: Some(explain),
+        #[cfg(test)]
+        os: None,
     }));
 }
 
@@ -158,7 +180,9 @@ pub(crate) struct Block {
 impl Block {
     /// The marker a resolver error carries: `blocked_by_own_list(host, list)`.
     pub(crate) fn marker(&self) -> String {
-        format!("{BLOCKED_CODE}({}, {})", self.host, self.list)
+        // `%` and `)` in the list's name are escaped, so the marker ends at its own `)`.
+        let list = self.list.replace('%', "%25").replace(')', "%29");
+        format!("{BLOCKED_CODE}({}, {list})", self.host)
     }
 
     /// Reads the marker out of an error message.
@@ -169,7 +193,7 @@ impl Block {
         let (host, list) = rest[..end].split_once(", ")?;
         Some(Self {
             host: host.to_owned(),
-            list: list.to_owned(),
+            list: list.replace("%29", ")").replace("%25", "%"),
         })
     }
 }
@@ -244,7 +268,7 @@ async fn resolve(st: &State, host: &str) -> Result<Vec<IpAddr>, String> {
             }
         }
         // 2. The configured upstreams, directly.
-        let ips = keep(ask_upstreams(&st.upstreams, host).await);
+        let ips = ask_upstreams(st, host).await;
         if !ips.is_empty() {
             return Ok(ips);
         }
@@ -260,10 +284,7 @@ async fn resolve(st: &State, host: &str) -> Result<Vec<IpAddr>, String> {
         }
     }
     // 4. The OS resolver.
-    let os = tokio::net::lookup_host((host, 0))
-        .await
-        .map(|a| keep(a.map(|a| a.ip()).collect()))
-        .unwrap_or_default();
+    let os = keep(st.os_lookup(host).await);
     if !os.is_empty() {
         return Ok(os);
     }
@@ -281,26 +302,36 @@ async fn resolve(st: &State, host: &str) -> Result<Vec<IpAddr>, String> {
     }
 }
 
-/// Asks the configured upstreams in turn, A then AAAA, until one gives addresses.
-async fn ask_upstreams(upstreams: &[Arc<Upstream>], host: &str) -> Vec<IpAddr> {
+/// Asks the configured upstreams in turn (A and AAAA together) until one gives an address that is
+/// not a block answer: an upstream that filters and answers `0.0.0.0` does not end the search.
+async fn ask_upstreams(st: &State, host: &str) -> Vec<IpAddr> {
     let Ok(name) = wrendns_proto::NameBuf::from_presentation(host) else {
         return Vec::new();
     };
-    for u in upstreams {
-        let mut ips = Vec::new();
-        for qtype in [rtype::A, rtype::AAAA] {
-            let q = Question {
-                name,
-                qtype,
-                qclass: 1,
-                dnssec_ok: false,
-                checking_disabled: false,
-                client_subnet: 0,
-            };
-            if let Ok(resp) = u.exchange(&q, UPSTREAM_TIMEOUT).await {
-                ips.extend(addresses(&resp));
-            }
+    let ask = |u: &Arc<Upstream>, qtype: u16| {
+        let q = Question {
+            name,
+            qtype,
+            qclass: 1,
+            dnssec_ok: false,
+            checking_disabled: false,
+            client_subnet: 0,
+        };
+        let u = Arc::clone(u);
+        async move {
+            u.exchange(&q, UPSTREAM_TIMEOUT)
+                .await
+                .map(|r| addresses(&r))
+                .unwrap_or_default()
         }
+    };
+    for u in &st.upstreams {
+        let (a, aaaa) = tokio::join!(ask(u, rtype::A), ask(u, rtype::AAAA));
+        let ips: Vec<IpAddr> = a
+            .into_iter()
+            .chain(aaaa)
+            .filter(|ip| !st.is_block_answer(*ip))
+            .collect();
         if !ips.is_empty() {
             return ips;
         }

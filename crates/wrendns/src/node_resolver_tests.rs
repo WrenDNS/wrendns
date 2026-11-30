@@ -130,6 +130,7 @@ fn state(bypass: bool, upstream_at: Option<SocketAddr>, system: System) -> State
         listen: vec!["0.0.0.0:53".parse().unwrap()],
         system,
         explain: Some(blocking()),
+        os: Some(Vec::new()),
     }
 }
 
@@ -302,4 +303,43 @@ fn ups_009_no_client_is_built_on_the_os_resolver() {
         clients > 10,
         "the scan saw the client constructors ({clients})"
     );
+}
+
+/// REQ: UPS-009 (T26.8) - a list name with a parenthesis or a percent sign survives the marker.
+#[test]
+fn ups_009_marker_round_trips_a_parenthesis_in_the_list_name() {
+    for list in ["HaGeZi Pro (light)", "a, b", "100% (x)) %29", "plain"] {
+        let b = Block {
+            host: NAME.to_owned(),
+            list: list.to_owned(),
+        };
+        let msg = format!("{}: cannot resolve {NAME}: more (text)", b.marker());
+        assert_eq!(Block::parse(&msg), Some(b), "{msg}");
+    }
+}
+
+/// REQ: UPS-009 (T26.8) - the first configured upstream filters and answers a block address: the
+/// next one is asked, and the fetch does not fall to the system's servers.
+#[tokio::test]
+async fn ups_009_a_filtering_first_upstream_does_not_end_the_search() {
+    let (blocking_at, blocking_hits) = fake_dns(Ipv4Addr::UNSPECIFIED).await;
+    let (good_at, good_hits) = fake_dns(Ipv4Addr::LOCALHOST).await;
+    let (own, own_hits) = fake_dns(Ipv4Addr::UNSPECIFIED).await;
+    let mut st = state(true, Some(blocking_at), System::Fixed(vec![own]));
+    st.upstreams.push(upstream(good_at));
+    assert!(body_ok(fetch(st).await.expect("the fetch succeeds")));
+    assert!(blocking_hits.load(Ordering::SeqCst) > 0, "asked first");
+    assert!(good_hits.load(Ordering::SeqCst) > 0, "asked next");
+    assert_eq!(own_hits.load(Ordering::SeqCst), 0, "the system was not");
+}
+
+/// REQ: UPS-009 (T26.8) - the SMTP alert server is found through the node's resolver.
+#[test]
+fn ups_009_the_smtp_client_uses_the_node_resolver() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/smtp.rs"),
+    )
+    .unwrap();
+    assert!(text.contains("node_resolver::resolve_host"));
+    assert!(!text.contains("TcpStream::connect((server.host"));
 }

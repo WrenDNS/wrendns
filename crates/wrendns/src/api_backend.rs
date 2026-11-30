@@ -6885,6 +6885,23 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
         {
             Some(wrendns_cluster::gate::Feature::QlogAnswers)
         }
+        // REQ: UPS-009, CLU-010 (T26.8, ADR-1130) - likewise `own_fetches_bypass_lists = false`
+        // in the stored `[filter]` entry (`FilterConfig` refuses unknown fields); on is left out.
+        ManagedKind::Filter
+            if w.body
+                .as_ref()
+                .and_then(|b| b.get("own_fetches_bypass_lists"))
+                .is_some_and(|v| v == &serde_json::Value::Bool(false))
+                || (w.body.is_some()
+                    && src
+                        .file_config
+                        .load_full()
+                        .file_set
+                        .iter()
+                        .any(|k| k == "filter.own_fetches_bypass_lists")) =>
+        {
+            Some(wrendns_cluster::gate::Feature::OwnFetchBypass)
+        }
         _ => None,
     };
     if let Some(feature) = gated_feature
