@@ -98,6 +98,25 @@ fn ops_904_explicit_channel_wins_on_every_build() {
     }
 }
 
+// REQ: OPS-904 — `wrendns self-update --help` says that `--channel` defaults to the build's channel.
+#[test]
+fn ops_904_self_update_help_names_the_default() {
+    use clap::CommandFactory;
+    let mut root = crate::Cli::command();
+    let sub = root
+        .find_subcommand_mut("self-update")
+        .expect("self-update subcommand");
+    let channel = sub
+        .get_arguments()
+        .find(|a| a.get_id() == "channel")
+        .expect("channel argument");
+    let help = channel.get_help().expect("channel help text").to_string();
+    assert!(
+        help.contains("Without it, the channel this build was made from"),
+        "{help}"
+    );
+}
+
 /// The index URL a bare or flagged `self-update` on a build stamped `build` would fetch.
 fn index_base(build: &str, flag: Option<Channel>) -> String {
     base_url(&Options {
