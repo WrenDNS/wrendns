@@ -488,6 +488,7 @@
           "flush_interval_secs": 10,
           "fsync": false,
           "privacy_level": 0,
+          "record_answers": true,
           "retention_bytes": "2GiB",
           "retention_days": 30
         },
@@ -3849,6 +3850,11 @@
           "maximum": 255,
           "minimum": 0
         },
+        "record_answers": {
+          "description": "REQ: OBS-003, OBS-902 (T26.7, ADR-1122 section 2) — keep, with each A or AAAA lookup's row,\nthe address the answer pointed at (the first A or AAAA record sent). It is the log's own\ncopy: privacy levels 1 and above keep none at any setting, and the live map's address\nprefixes are not affected. Applies from the next row, without a restart. Default on, new\ninstalls and upgrades alike (owner decision, 2026-11-29): an upgraded node stores addresses\nlike a new one, the release notes name the change, and an admin sees a notice on the Query\nlog page with a link to this switch.",
+          "type": "boolean",
+          "default": true
+        },
         "retention_bytes": {
           "description": "Delete oldest segments beyond this total size.",
           "default": "2GiB",
@@ -5058,6 +5064,7 @@
             "flush_interval_secs": 10,
             "fsync": false,
             "privacy_level": 0,
+            "record_answers": true,
             "retention_bytes": "2GiB",
             "retention_days": 30
           }

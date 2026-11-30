@@ -344,7 +344,7 @@ impl ShadowSink {
 
 impl Sink for ShadowSink {
     fn record(&mut self, r: &Record) {
-        let Record::Query(e, name) = r else {
+        let Record::Query(e, name, _) = r else {
             return;
         };
         let guard = self.pipeline.filter.load();

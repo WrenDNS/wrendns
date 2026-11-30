@@ -64,9 +64,9 @@ fn obs_001_query_and_upstream_records_round_trip() {
     ev.t_upstream_us = 7;
     let mut buf = [0u8; MAX_RECORD];
     let name = wire("Ads.Example.COM");
-    let len = event::encode_query(&ev, &name, &mut buf);
+    let len = event::encode_query(&ev, &name, &[], &mut buf);
     assert_eq!(event::record_len(&buf), Some(len));
-    let Some(Record::Query(back, n)) = event::decode(&buf[..len]) else {
+    let Some(Record::Query(back, n, _)) = event::decode(&buf[..len]) else {
         panic!("query record");
     };
     assert_eq!(back, ev);
@@ -79,15 +79,15 @@ fn obs_001_query_and_upstream_records_round_trip() {
         "b".repeat(63),
         "c".repeat(60)
     );
-    let len = event::encode_query(&ev, &wire(&long), &mut buf);
-    let Some(Record::Query(_, n)) = event::decode(&buf[..len]) else {
+    let len = event::encode_query(&ev, &wire(&long), &[], &mut buf);
+    let Some(Record::Query(_, n, _)) = event::decode(&buf[..len]) else {
         panic!("long name");
     };
     assert_eq!(n.dotted(), long);
 
     // A malformed name is recorded as unknown, never read out of bounds.
-    let len = event::encode_query(&ev, &[5, b'a', b'b'], &mut buf);
-    let Some(Record::Query(_, n)) = event::decode(&buf[..len]) else {
+    let len = event::encode_query(&ev, &[5, b'a', b'b'], &[], &mut buf);
+    let Some(Record::Query(_, n, _)) = event::decode(&buf[..len]) else {
         panic!("malformed");
     };
     assert_eq!(n.as_wire(), b"");
@@ -177,7 +177,7 @@ fn obs_002_rings_carry_every_event_from_every_thread() {
         t.join().unwrap();
     }
     seen += drainer.drain(|r| {
-        if let Record::Query(e, n) = r {
+        if let Record::Query(e, n, _) = r {
             assert_eq!(n.dotted(), "x.example.com");
             per_thread[e.client_ref as usize] += 1;
         }
@@ -236,7 +236,7 @@ fn obs_002_a_full_ring_drops_whole_events_and_counts_them() {
     assert!(dropped > 900, "the ring is small: {dropped}");
     let mut got = 0u64;
     drainer.drain(|r| {
-        assert!(matches!(r, Record::Query(_, n) if n.dotted() == "y.example.com"));
+        assert!(matches!(r, Record::Query(_, n, _) if n.dotted() == "y.example.com"));
         got += 1;
     });
     assert_eq!(got, emitted, "no partial or corrupt records");
@@ -278,7 +278,7 @@ fn obs_004_aggregates_windows_top_k_and_latency() {
             e.status = Status::Forwarded;
             e.t_upstream_us = 5_000;
         }
-        agg.record(&Record::Query(e, decoded(name)));
+        agg.record(&Record::Query(e, decoded(name), crate::event::Answer::NONE));
     }
     agg.record(&Record::Upstream(UpstreamEvent {
         ts_us: t0 * 1_000_000,
@@ -337,6 +337,7 @@ fn obs_004_aggregates_windows_top_k_and_latency() {
     agg.record(&Record::Query(
         query(next, a, Status::Cached, 1),
         decoded("new.example"),
+        crate::event::Answer::NONE,
     ));
     assert_eq!(
         agg.top_names(TopKind::Domains, HourSel::Current, 10).len(),
@@ -350,9 +351,14 @@ fn obs_004_aggregates_windows_top_k_and_latency() {
 
 fn decoded(name: &str) -> event::Name {
     let mut buf = [0u8; MAX_RECORD];
-    let len = event::encode_query(&query(0, [0; 16], Status::Cached, 0), &wire(name), &mut buf);
+    let len = event::encode_query(
+        &query(0, [0; 16], Status::Cached, 0),
+        &wire(name),
+        &[],
+        &mut buf,
+    );
     match event::decode(&buf[..len]) {
-        Some(Record::Query(_, n)) => n,
+        Some(Record::Query(_, n, _)) => n,
         _ => unreachable!(),
     }
 }
@@ -636,23 +642,29 @@ fn obs_027_bad_answers_are_broken_down_and_only_they_reach_the_sketches() {
         agg.record(&Record::Query(
             query(t0 + i, b, Status::Cached, 80),
             name("ok.example"),
+            crate::event::Answer::NONE,
         ));
     }
     for i in 0..10 {
         let mut e = query(t0 + 2000 + i, a, Status::Refreshed, 90);
         e.rcode = Some(2);
-        agg.record(&Record::Query(e, name("247.73.85.170.in-addr.arpa")));
+        agg.record(&Record::Query(
+            e,
+            name("247.73.85.170.in-addr.arpa"),
+            crate::event::Answer::NONE,
+        ));
     }
     for (i, n) in ["x.example", "y.example", "z.example"].iter().enumerate() {
         let mut e = query(t0 + 3000 + i as u64, b, Status::Forwarded, 900);
         e.rcode = Some(2);
         e.upstream = 2;
-        agg.record(&Record::Query(e, name(n)));
+        agg.record(&Record::Query(e, name(n), crate::event::Answer::NONE));
     }
     for i in 0..2 {
         agg.record(&Record::Query(
             query(t0 + 4000 + i, b, Status::Forwarded, 400_000),
             name("slow.example"),
+            crate::event::Answer::NONE,
         ));
     }
     assert_eq!(
@@ -697,6 +709,7 @@ fn obs_027_bad_answers_are_broken_down_and_only_they_reach_the_sketches() {
     quiet.record(&Record::Query(
         query(t0, b, Status::Cached, 80),
         name("ok.example"),
+        crate::event::Answer::NONE,
     ));
     assert!(
         quiet.series(Resolution::Minute, 0, u64::MAX)[0]
@@ -718,13 +731,17 @@ fn obs_030_minutes_count_answers_per_latency_bucket() {
     let c = ipv4(192, 168, 1, 20);
     let name = crate::event::Name::from_wire(&wire("x.example"));
     for i in 0..900 {
-        agg.record(&Record::Query(query(t0 + i, c, Status::Cached, 40), name));
+        agg.record(&Record::Query(
+            query(t0 + i, c, Status::Cached, 40),
+            name,
+            crate::event::Answer::NONE,
+        ));
     }
     for (n, us) in [(90u64, 30_000u32), (10, 400_000)] {
         for i in 0..n {
             let mut e = query(t0 + 2000 + i, c, Status::Forwarded, us);
             e.upstream = 1;
-            agg.record(&Record::Query(e, name));
+            agg.record(&Record::Query(e, name, crate::event::Answer::NONE));
         }
     }
     let (_, m) = &agg.series(Resolution::Minute, 0, u64::MAX)[0];
@@ -777,7 +794,7 @@ fn obs_030_latency_rows_cost_under_50_ns_per_event() {
         agg.latency_hist = on;
         let t = Instant::now();
         for e in &events {
-            agg.record(&Record::Query(*e, name));
+            agg.record(&Record::Query(*e, name, crate::event::Answer::NONE));
         }
         t.elapsed()
     };
@@ -814,7 +831,7 @@ fn obs_032_minutes_count_the_flow_joints_exactly() {
             let mut e = query(ts, c, status, 900);
             ts += 1;
             (e.group, e.upstream, e.rcode) = (group, upstream, rcode);
-            agg.record(&Record::Query(e, name));
+            agg.record(&Record::Query(e, name, crate::event::Answer::NONE));
         }
     };
     add(500, 0, Status::Cached, 0, Some(0));
@@ -896,7 +913,7 @@ fn obs_032_flow_joints_cost_under_50_ns_per_event() {
         agg.flow_joints = on;
         let t = Instant::now();
         for e in &events {
-            agg.record(&Record::Query(*e, name));
+            agg.record(&Record::Query(*e, name, crate::event::Answer::NONE));
         }
         t.elapsed()
     };
@@ -926,9 +943,15 @@ fn flt_017_analytics_hold_unknown_addresses_briefly() {
     let (pod, lan) = (ipv4(10, 244, 0, 47), ipv4(192, 168, 1, 20));
     let key = crate::workload::key("jobs/cronjob/backup");
     let other = crate::workload::key("media/deploy/jellyfin");
-    let rec = |ts: u64, ip: [u8; 16]| Record::Query(query(ts, ip, Status::Cached, 5), name);
+    let rec = |ts: u64, ip: [u8; 16]| {
+        Record::Query(
+            query(ts, ip, Status::Cached, 5),
+            name,
+            crate::event::Answer::NONE,
+        )
+    };
     let client = |r: &Record| match r {
-        Record::Query(e, _) => (e.ts_us, e.client_ip),
+        Record::Query(e, _, _) => (e.ts_us, e.client_ip),
         Record::Upstream(_) => (0, [0; 16]),
     };
     let t0 = Instant::now();
@@ -1011,7 +1034,10 @@ fn obs_037_internal_names_have_their_own_list() {
             for j in 0..=i {
                 let mut e = query((t0 + j as u64) * 1_000_000, pod, Status::Forwarded, 100);
                 e.rcode = Some(*rcode);
-                agg.record_private(&Record::Query(e, decoded(name)), level);
+                agg.record_private(
+                    &Record::Query(e, decoded(name), crate::event::Answer::NONE),
+                    level,
+                );
             }
         }
         agg
@@ -1093,6 +1119,7 @@ fn api_005_record_and_replay_fill_the_last_hour() {
         agg.record(&Record::Query(
             query((hour_s + 120) * 1_000_000, b, Status::Cached, 1),
             decoded("b.example"),
+            crate::event::Answer::NONE,
         ));
     }
     let counts = crate::last_hour::rank(agg.last_hour_counts(hour_s + 180), 10);
@@ -1111,7 +1138,7 @@ struct Names(Arc<std::sync::Mutex<Vec<String>>>);
 
 impl crate::ring::Sink for Names {
     fn record(&mut self, r: &Record) {
-        if let Record::Query(e, n) = r {
+        if let Record::Query(e, n, _) = r {
             self.0
                 .lock()
                 .unwrap()
@@ -1216,3 +1243,55 @@ fn obs_020_legacy_probe_name_stays_out_of_the_analytics() {
     assert_eq!(names, ["other.invalid"]);
 }
 // rebrand:keep-end
+
+/// REQ: OBS-902 (ADR-1122 section 1) — the answer address rides after the name: a tag byte of the
+/// fixed part (0, 4 or 16) and that many bytes; the longest record (a 255-byte name and an IPv6
+/// address) is `MAX_RECORD`; a bad tag is refused.
+#[test]
+fn obs_902_answer_address_round_trips_in_the_record() {
+    let ev = query(1, ipv4(10, 0, 0, 1), Status::Cached, 5);
+    let mut buf = [0u8; MAX_RECORD];
+    let name = wire("www.example.com");
+    let none = event::encode_query(&ev, &name, &[], &mut buf);
+    let Some(Record::Query(_, _, a)) = event::decode(&buf[..none]) else {
+        panic!("no answer");
+    };
+    assert!(a.is_none() && a.ip().is_none());
+    let v4 = event::encode_query(&ev, &name, &[192, 0, 2, 7], &mut buf);
+    assert_eq!(v4, none + 4, "an IPv4 address is 4 bytes");
+    assert_eq!(event::record_len(&buf), Some(v4));
+    let Some(Record::Query(back, n, a)) = event::decode(&buf[..v4]) else {
+        panic!("v4");
+    };
+    assert_eq!((back, n.dotted().as_str()), (ev, "www.example.com"));
+    assert_eq!(a.ip(), Some("192.0.2.7".parse().unwrap()));
+    let six: std::net::Ipv6Addr = "2001:db8::7".parse().unwrap();
+    let v6 = event::encode_query(&ev, &name, &six.octets(), &mut buf);
+    assert_eq!(v6, none + 16);
+    let Some(Record::Query(_, _, a)) = event::decode(&buf[..v6]) else {
+        panic!("v6");
+    };
+    assert_eq!(a.ip(), Some(six.into()));
+    // Any other length is no address.
+    let odd = event::encode_query(&ev, &name, &[1, 2, 3], &mut buf);
+    assert_eq!(odd, none);
+    // The largest record.
+    let mut long = vec![63u8];
+    long.extend([b'a'; 63]);
+    long.push(63);
+    long.extend([b'b'; 63]);
+    long.push(63);
+    long.extend([b'c'; 63]);
+    long.push(61);
+    long.extend([b'd'; 61]);
+    long.push(0);
+    assert_eq!(long.len(), 255);
+    let big = event::encode_query(&ev, &long, &six.octets(), &mut buf);
+    assert_eq!(big, MAX_RECORD);
+    assert_eq!(MAX_RECORD, 333);
+    assert!(event::decode(&buf[..big]).is_some());
+    // A tag that is neither 0, 4 nor 16 is not a record.
+    let len = event::encode_query(&ev, &name, &[192, 0, 2, 7], &mut buf);
+    buf[61] = 7;
+    assert!(event::decode(&buf[..len]).is_none());
+}

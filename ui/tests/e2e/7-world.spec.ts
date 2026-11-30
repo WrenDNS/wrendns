@@ -1,8 +1,9 @@
 // REQ: OBS-902, NFR-001 (T26.4, T26.5, ADR-958, ADR-959, ADR-970) - the GeoIP database's card in
 // Settings and the world view. The GeoIP card runs against the real node and a fake HTTPS source
-// the harness trusts (`WRENDNS_GEOIP_TEST`, a debug build only); the world view's data is mocked
-// with `page.route` (the node records no answer address yet, ADR-970, and the e2e server has no
-// real traffic), and the pure parts are tested without a browser. These tests sign in as the admin
+// the harness trusts (`WRENDNS_GEOIP_TEST`, a debug build only); the world view's drawing is
+// tested with data mocked by `page.route`, and one test asks the node's own route after real
+// lookups (T26.7, ADR-1122: the node records the answer address). The pure parts are tested
+// without a browser. These tests sign in as the admin
 // `1-ui.spec.ts` created, so run the whole suite, not this file alone.
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { createServer, type Server } from 'node:https';
@@ -10,6 +11,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { BASE_URL, PORTS } from './ports';
+import { query } from './dns';
 import { HOME_COUNTRY_LINK } from '../../src/lib/home-link';
 import { arcPath, countryName, countryPoint, groupUpstreams, landPath, place, placeMarkers, project, upstreamsOnly, whyUnavailable, MAP_H, MAP_W, type World } from '../../src/lib/world';
 import { COUNTRY_DATA, GRID, LAND_MASK } from '../../src/lib/world-data';
@@ -21,10 +23,11 @@ const OPERATOR = { user: 'geo-operator', pass: 'geo operator long password' };
 const VIEWER = { user: 'worldviewer', pass: 'a viewer pass phrase 7' };
 
 // ---- The fake source: a gzip CSV with both families and four countries (the harness accepts a small one).
+// 192.0.2.0/24 is where the e2e node's stub upstream (`server.mjs`) points every answer.
 const CSV = [
   '1.0.0.0,1.0.0.255,AU',
   '8.8.8.0,8.8.8.255,US',
-  '93.184.216.0,93.184.216.255,US',
+  '192.0.2.0,192.0.2.255,IE',
   '185.60.216.0,185.60.216.255,IE',
   '2001:db8::,2001:db8::ffff,NL',
   '2606:4700::,2606:4700::ffff,US',
@@ -358,9 +361,11 @@ test('obs_902 geoip toggle and status', async ({ browser }) => {
   // The status is also the API's, for everyone and for scripts.
   const status = await (await o.page.request.get('/api/v1/map/geoip')).json();
   expect(status).toMatchObject({ enabled: true, state: 'ready', rows: 6 });
-  // The world view now has a database but no answer address: it says that, not "off".
+  // The world view now has a database and the node records answer addresses (T26.7): it no
+  // longer says "off" or "not recorded", whatever has been asked in the last minute.
   await o.page.goto('/#/world');
-  await expect(o.page.getByTestId('world-unavailable')).toHaveAttribute('data-reason', 'address_not_recorded');
+  await expect(o.page.getByRole('heading', { name: 'World view' })).toBeVisible();
+  await expect(o.page.getByTestId('world-unavailable')).toHaveCount(0);
   expect(o.problems).toEqual([]);
   await o.ctx.close();
 });
@@ -440,6 +445,39 @@ test('obs_902 operator sees geoip read-only', async ({ browser }) => {
   for (let i = problems.length - 1; i >= 0; i--) if (/status of [45]\d\d \(/.test(problems[i])) problems.splice(i, 1);
   expect(problems).toEqual([]);
   await ctx.close();
+});
+
+test('obs_902 world view by country against the real node', async ({ browser }) => {
+  // The database is ready (the card test installed it). Lookups for names under `cache.e2e.test`
+  // go to the stub upstream, which answers 192.0.2.7: the source file above puts that in IE. A
+  // first lookup is a miss (answered by the upstream), the second a cache hit: both record it.
+  const o = await open(browser, null, { mock: false });
+  const names = Array.from({ length: 8 }, (_, i) => `w${i}.cache.e2e.test`);
+  for (const n of names) expect(await query(n)).toBe(0);
+  for (const n of names) expect(await query(n)).toBe(0);
+  let world: World | undefined;
+  await expect
+    .poll(
+      async () => {
+        const r = await o.page.request.get('/api/v1/map/world');
+        world = (await r.json()) as World;
+        return world.available ? world.regions.find((x) => x.cc === 'IE')?.count : 0;
+      },
+      { timeout: 30_000 },
+    )
+    .toBeGreaterThan(0);
+  expect(world).toMatchObject({ available: true });
+  expect(world?.reason ?? null).toBeNull();
+  const ie = world?.regions.find((x) => x.cc === 'IE');
+  expect(ie?.count, 'the 16 lookups, a sample of them at most').toBeLessThanOrEqual(400);
+  // The page draws it: an arc to Ireland and a row in the table.
+  await goWorld(o);
+  await expect(o.page.locator('[data-country="IE"]')).toHaveCount(1);
+  await expect(o.page.locator('[data-arc="IE"]')).toHaveCount(1);
+  await o.page.goto('/#/world?view=table');
+  await expect(o.page.getByTestId('world-table')).toContainText('IE');
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
 });
 
 test('obs_902 admin deletes the database', async ({ browser }) => {

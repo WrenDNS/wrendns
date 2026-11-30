@@ -172,7 +172,7 @@ impl TraceSink {
 
 impl Sink for TraceSink {
     fn record(&mut self, rec: &Record) {
-        let Record::Query(e, _) = rec else {
+        let Record::Query(e, _, _) = rec else {
             return;
         };
         if !e.status.answered() {
@@ -187,7 +187,7 @@ impl Sink for TraceSink {
             return;
         }
         // As the query log keeps it: what the trace ID is computed from (ADR-110).
-        let Record::Query(e, name) = event::private(rec, self.privacy) else {
+        let Record::Query(e, name, _) = event::private(rec, self.privacy) else {
             return;
         };
         let trace = trace_of(&e, &name);
@@ -618,10 +618,26 @@ mod tests {
         let (shared, mut s) = sink("");
         let t0 = 1_791_000_000_000_000;
         let n = name("shop.example");
-        s.record(&Record::Query(ev(t0, 700, 0, Status::Cached), n));
-        s.record(&Record::Query(ev(t0 + 10, 650, 0, Status::Cached), n));
-        s.record(&Record::Query(ev(t0, 30_000, 25_000, Status::Forwarded), n));
-        s.record(&Record::Query(ev(t0, 9, 0, Status::Dropped), n));
+        s.record(&Record::Query(
+            ev(t0, 700, 0, Status::Cached),
+            n,
+            wrendns_telemetry::event::Answer::NONE,
+        ));
+        s.record(&Record::Query(
+            ev(t0 + 10, 650, 0, Status::Cached),
+            n,
+            wrendns_telemetry::event::Answer::NONE,
+        ));
+        s.record(&Record::Query(
+            ev(t0, 30_000, 25_000, Status::Forwarded),
+            n,
+            wrendns_telemetry::event::Answer::NONE,
+        ));
+        s.record(&Record::Query(
+            ev(t0, 9, 0, Status::Dropped),
+            n,
+            wrendns_telemetry::event::Answer::NONE,
+        ));
         let x = shared.exemplars();
         let cache = x[Path::Cache as usize][bucket(700)].unwrap();
         assert_eq!(
@@ -638,6 +654,7 @@ mod tests {
         s.record(&Record::Query(
             ev(t0 + 1_000_000, 800, 0, Status::Cached),
             n,
+            wrendns_telemetry::event::Answer::NONE,
         ));
         assert_eq!(
             shared.exemplars()[Path::Cache as usize][bucket(800)].map(|e| e.value_us),
@@ -667,7 +684,11 @@ mod tests {
         for i in 0..2000u64 {
             let latency = u32::try_from((i * 7_919) % 6_000_000).unwrap();
             let st = statuses[usize::try_from(i % 4).unwrap()];
-            s.record(&Record::Query(ev(t0 + i * 400, latency, 0, st), n));
+            s.record(&Record::Query(
+                ev(t0 + i * 400, latency, 0, st),
+                n,
+                wrendns_telemetry::event::Answer::NONE,
+            ));
         }
         let all = shared.recent(0, u64::MAX, None);
         assert!(
@@ -695,6 +716,7 @@ mod tests {
                         Status::Cached,
                     ),
                     n,
+                    wrendns_telemetry::event::Answer::NONE,
                 ));
             }
         }
@@ -713,22 +735,35 @@ mod tests {
         );
         let n = name("shop.example");
         for i in 0..6 {
-            s.record(&Record::Query(ev(10 + i, 50, 0, Status::Cached), n));
+            s.record(&Record::Query(
+                ev(10 + i, 50, 0, Status::Cached),
+                n,
+                wrendns_telemetry::event::Answer::NONE,
+            ));
         }
         s.record(&Record::Query(
             ev(20, 150_000, 140_000, Status::Forwarded),
             n,
+            wrendns_telemetry::event::Answer::NONE,
         ));
         let q = shared.take(100);
         assert_eq!(q.len(), 3, "2 sampled + 1 slow");
         for _ in 0..TRACE_QUEUE + 5 {
-            s.record(&Record::Query(ev(30, 200_000, 0, Status::Forwarded), n));
+            s.record(&Record::Query(
+                ev(30, 200_000, 0, Status::Forwarded),
+                n,
+                wrendns_telemetry::event::Answer::NONE,
+            ));
         }
         assert_eq!(shared.dropped.load(Ordering::Relaxed), 5);
         let (shared, mut s) = sink(
             "[telemetry.otlp]\nendpoint = \"http://otel:4318\"\ntraces_slow_ms = 1\n[telemetry.qlog]\nprivacy_level = 2\n",
         );
-        s.record(&Record::Query(ev(40, 5_000, 0, Status::Cached), n));
+        s.record(&Record::Query(
+            ev(40, 5_000, 0, Status::Cached),
+            n,
+            wrendns_telemetry::event::Answer::NONE,
+        ));
         let t = shared.take(1)[0];
         assert_eq!(t.e.client_ip, [0; 16]);
         let hidden = t.name.dotted();

@@ -24,6 +24,16 @@
       "docs": "query-log"
     },
     {
+      "id": "query-log-answer",
+      "title": "See where a lookup led",
+      "term": "Destination (answer address)",
+      "summary": "For an A or AAAA lookup the log keeps the first address the answer carried, shown in the Destination column; type an address (or several, comma-separated) in the Destination filter to find every lookup that pointed there.",
+      "when": "You want to know who looked up something that led to an address, such as a server you have come to distrust.",
+      "example": "Filter Destination for 93.184.216.34 to list every device that was sent there, whatever name it asked for.",
+      "caution": "Only A and AAAA lookups that were answered with an address have one (HTTPS and other types show a dash, so do blocked and empty answers). It is empty when the query log's privacy level is above 0 or the switch in the Query log settings is off, and for rows written before it was kept. The live view does not show it.",
+      "docs": "query-log"
+    },
+    {
       "id": "traffic-map",
       "title": "See what your network is reaching",
       "term": "Traffic map",
@@ -457,10 +467,10 @@
       "id": "qlog-settings",
       "title": "Query log store, retention and privacy",
       "term": "Query log (retention and privacy level)",
-      "summary": "How long the query log is kept, how much disk it may use, and how much of each query it keeps.",
-      "when": "The log holds more than you want to keep (shorten the retention), or it should not show the names or the devices (raise the privacy level).",
-      "example": "Privacy level 2 keeps the domains but hides the devices; retention of 7 days keeps the last week.",
-      "caution": "Admins only, since privacy and retention are at stake. The privacy level applies within seconds; turning the log on or off, its retention and its flush settings take effect after a restart.",
+      "summary": "How long the query log is kept, how much disk it may use, how much of each query it keeps, and whether it keeps the address each answer pointed at.",
+      "when": "The log holds more than you want to keep (shorten the retention), or it should not show the names or the devices (raise the privacy level), or it should not remember where each lookup led (turn off the answer address).",
+      "example": "Privacy level 2 keeps the domains but hides the devices; retention of 7 days keeps the last week. With the answer address on, a lookup of shop.example shows 93.184.216.34 beside it.",
+      "caution": "Admins only, since privacy and retention are at stake. The answer address is on by default, after an upgrade too: it tells how long the log keeps where each device's lookups pointed; privacy level 1 and above keep none at any setting, and the live map keeps address prefixes either way. The privacy level and the answer address apply within seconds; turning the log on or off, its retention and its flush settings take effect after a restart.",
       "diagram": "local",
       "docs": "query-log"
     },

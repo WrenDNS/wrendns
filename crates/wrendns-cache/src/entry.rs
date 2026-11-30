@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use wrendns_proto::{
-    EdnsOut, FlagBit, HEADER_LEN, NameBuf, Query, append_opt, header, patch_ttls_packed, rcode,
-    read_name, records, set_ttls, set_ttls_packed, summarize,
+    EdnsOut, FlagBit, HEADER_LEN, NameBuf, Query, Section, append_opt, header, patch_ttls_packed,
+    rcode, read_name, records, rtype, set_ttls, set_ttls_packed, summarize,
 };
 
 use crate::CachePolicy;
@@ -28,12 +28,43 @@ pub(crate) struct Entry {
     name_len: u16,
     /// End of the question section (start of answers), within the answer.
     pub(crate) question_end: u16,
+    /// REQ: OBS-902 (ADR-1122 section 1) — where the RDATA of the first A or AAAA record of the
+    /// answer section starts in `wire()`, with [`ANSWER_V6`] set for an AAAA record (0: none, or
+    /// the question is not an A or AAAA, or the offset does not fit in 15 bits). The answer is
+    /// written over the same offsets, so a hit hands it on with no parse. In the struct's
+    /// padding: `size_of::<Entry>()` stays 40 (a test pins it).
+    pub(crate) answer_at: u16,
     /// When the entry was stored: tenths of a second since [`epoch`].
     inserted: u32,
     /// Seconds the entry is fresh for.
     pub(crate) ttl: u32,
     pub(crate) hits: u32,
     pub(crate) prefetch_signaled: bool,
+}
+
+/// REQ: OBS-902 — set in an `answer_at` value whose address is an IPv6 one (16 bytes, else 4).
+pub const ANSWER_V6: u16 = 0x8000;
+
+/// REQ: OBS-902 — where an `answer_at` value points and how long the address is: the offset of
+/// its first byte and 4 or 16.
+#[inline]
+pub const fn answer_span(at: u16) -> (usize, usize) {
+    // 4 << 0 = 4, 4 << 2 = 16: no branch on the query path.
+    ((at & !ANSWER_V6) as usize, 4usize << ((at >> 15) * 2))
+}
+
+/// The value of `Entry::answer_at` for a record of this type and data offset (0 if it does not fit).
+fn answer_value(rtype_: u16, rdata_off: usize) -> u16 {
+    match u16::try_from(rdata_off) {
+        Ok(off) if off != 0 && off < ANSWER_V6 => {
+            if rtype_ == rtype::AAAA {
+                off | ANSWER_V6
+            } else {
+                off
+            }
+        }
+        _ => 0,
+    }
 }
 
 /// The reference point for `Entry::inserted`. Set a month back where the clock allows, so an
@@ -61,11 +92,13 @@ pub(crate) fn expires(e: &Entry) -> u32 {
 
 impl Entry {
     /// Packs the parts into one allocation. `None` if a part is too large to describe.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         name: &[u8],
         wire: &[u8],
         offsets: &[u16],
         question_end: u16,
+        answer_at: u16,
         inserted: u32,
         ttl: u32,
         hits: u32,
@@ -81,6 +114,7 @@ impl Entry {
             offsets: u16::try_from(offsets.len()).ok()?,
             name_len: u16::try_from(name.len()).ok()?,
             question_end,
+            answer_at,
             inserted,
             ttl,
             hits,
@@ -101,7 +135,23 @@ impl Entry {
         hits: u32,
     ) -> Option<Self> {
         let inserted = tenths(now).checked_sub(age_secs.checked_mul(10)?)?;
-        Self::new(name, wire, offsets, question_end, inserted, ttl, hits)
+        // The offset is not stored on disk: found again, for the question's type, as `prepare` does.
+        let q_end = usize::from(question_end);
+        let qtype = q_end
+            .checked_sub(4)
+            .and_then(|at| wire.get(at..at + 2))
+            .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+        let answer_at = first_answer(wire, qtype).unwrap_or(0);
+        Self::new(
+            name,
+            wire,
+            offsets,
+            question_end,
+            answer_at,
+            inserted,
+            ttl,
+            hits,
+        )
     }
 
     fn name_start(&self) -> usize {
@@ -154,6 +204,27 @@ impl Entry {
     }
 }
 
+/// REQ: OBS-902 — the `answer_at` value for the first A or AAAA record of the answer section of
+/// `msg` (which answers a question of type `qtype`), when the question is an A or AAAA and the
+/// record's length is that of its type; `None` otherwise (ADR-1122 section 1: the other types
+/// record none, and `ipv4hint` and `ipv6hint` are not answers).
+pub(crate) fn first_answer(msg: &[u8], qtype: u16) -> Option<u16> {
+    if qtype != rtype::A && qtype != rtype::AAAA {
+        return None;
+    }
+    for r in records(msg).ok()?.flatten() {
+        if r.section != Section::Answer {
+            break;
+        }
+        if r.rtype == qtype
+            && ((qtype == rtype::A && r.rdlen == 4) || (qtype == rtype::AAAA && r.rdlen == 16))
+        {
+            return Some(answer_value(r.rtype, r.rdata_off)).filter(|v| *v != 0);
+        }
+    }
+    None
+}
+
 /// Why a response was not cached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Uncacheable {
@@ -171,17 +242,16 @@ pub enum Uncacheable {
     Disabled,
 }
 
-/// Builds a cache entry for `resp`, which answered `q` (qname already normalized).
-/// With `policy = None` it only validates and normalizes (for rendering an uncacheable
-/// answer to the client); no TTL rules apply.
-pub(crate) fn prepare(
+/// The checks both [`prepare`] and [`render`] make before they read the records: the response
+/// parses, holds one question, and that question is the client's byte for byte in length. Returns
+/// the summary and where the question section ends.
+fn check_question(
     q: &Query<'_>,
     resp: &[u8],
-    policy: Option<&CachePolicy>,
-    now: Instant,
-) -> Result<Entry, Uncacheable> {
+    reject_tc: bool,
+) -> Result<(wrendns_proto::ResponseSummary, usize), Uncacheable> {
     let s = summarize(resp).map_err(|_| Uncacheable::Malformed)?;
-    if policy.is_some() && s.header.flags.tc() {
+    if reject_tc && s.header.flags.tc() {
         return Err(Uncacheable::Truncated);
     }
     if s.header.qdcount != 1 {
@@ -205,11 +275,87 @@ pub(crate) fn prepare(
     {
         return Err(Uncacheable::QuestionMismatch);
     }
+    Ok((s, question_end))
+}
 
-    // REQ: DNS-006 — TTL policy. `None` policy = relaxed: render only, no caching rules.
-    let Some(policy) = policy else {
-        return finish(q, resp, &s, 0, u32::MAX, 0, question_end, now);
+/// What the one walk over a response's records finds: where the last record that is not the OPT
+/// ends, the ARCOUNT without the OPT, and the answer address (see [`Entry::answer_at`]).
+struct Scan {
+    end: usize,
+    arcount: u16,
+    answer_at: u16,
+}
+
+/// REQ: OBS-902 — the one walk over `resp`'s records, for [`finish`] (which also collects the
+/// TTLs through `each`) and for [`render`] (which needs only the end, the ARCOUNT and the answer
+/// address). Strips the OPT (only if it is the last record) so the entry ends with the last
+/// record: bytes after it would sit between the records and the OPT appended for an EDNS client,
+/// which then doesn't parse (NFR-004, fuzz target `cache_response`).
+// Always inlined: two callers, each wants the walk as one loop with its own closure in it (measured:
+// ADR-1122 section 1's gate counts the instructions of this walk on every miss).
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn scan(
+    q: &Query<'_>,
+    resp: &[u8],
+    s: &wrendns_proto::ResponseSummary,
+    question_end: usize,
+    mut each: impl FnMut(&wrendns_proto::Record) -> Result<(), Uncacheable>,
+) -> Result<Scan, Uncacheable> {
+    let mut end = question_end;
+    let mut arcount = s.header.arcount;
+    let mut seen_opt = false;
+    // REQ: OBS-902 — the record the answer address is in: an A (4 bytes) for an A question, an
+    // AAAA (16, and `ANSWER_V6` in the value) for an AAAA one; for any other question no record
+    // matches (a length no record has).
+    let (want_len, want_v6) = match q.qtype {
+        rtype::A => (4, 0),
+        rtype::AAAA => (16, ANSWER_V6),
+        _ => (u16::MAX, 0),
     };
+    let mut answer_at = 0u16;
+    for r in records(resp).map_err(|_| Uncacheable::Malformed)? {
+        let r = r.map_err(|_| Uncacheable::Malformed)?;
+        if seen_opt {
+            return Err(Uncacheable::OptNotLast);
+        }
+        if r.is_opt() {
+            seen_opt = true;
+            arcount = arcount.saturating_sub(1);
+            continue;
+        }
+        end = r.rdata_off + usize::from(r.rdlen);
+        // REQ: OBS-902 — noted in the walk that finds the end: the first A or AAAA of the answer
+        // section (the other sections' addresses are not the answer).
+        if r.rtype == q.qtype
+            && r.rdlen == want_len
+            && answer_at == 0
+            && r.section == Section::Answer
+            && let Ok(off) = u16::try_from(r.rdata_off)
+            && off < ANSWER_V6
+        {
+            answer_at = off | want_v6;
+        }
+        each(&r)?;
+    }
+    Ok(Scan {
+        end,
+        arcount,
+        answer_at,
+    })
+}
+
+/// Builds a cache entry for `resp`, which answered `q` (qname already normalized), under the
+/// cache's TTL rules.
+pub(crate) fn prepare(
+    q: &Query<'_>,
+    resp: &[u8],
+    policy: &CachePolicy,
+    now: Instant,
+) -> Result<Entry, Uncacheable> {
+    let (s, question_end) = check_question(q, resp, true)?;
+
+    // REQ: DNS-006 — TTL policy.
     let negative = s.rcode == rcode::NXDOMAIN || (s.rcode == rcode::NOERROR && s.answers == 0);
     let (ttl, cap) = match s.rcode {
         rcode::SERVFAIL => (policy.servfail_ttl, policy.servfail_ttl),
@@ -247,33 +393,19 @@ fn finish(
     question_end: usize,
     now: Instant,
 ) -> Result<Entry, Uncacheable> {
-    // Strip OPT (only if it's the last record) and collect TTL offsets. The entry ends with
-    // the last record: bytes after it would sit between the records and the OPT appended for
-    // an EDNS client, which then doesn't parse (NFR-004, fuzz target `cache_response`).
-    let mut end = question_end;
-    let mut arcount = s.header.arcount;
     let mut offsets = Vec::new();
     let mut ttls = Vec::new();
-    let mut seen_opt = false;
-    for r in records(resp).map_err(|_| Uncacheable::Malformed)? {
-        let r = r.map_err(|_| Uncacheable::Malformed)?;
-        if seen_opt {
-            return Err(Uncacheable::OptNotLast);
-        }
-        if r.is_opt() {
-            seen_opt = true;
-            arcount = arcount.saturating_sub(1);
-            continue;
-        }
-        end = r.rdata_off + usize::from(r.rdlen);
+    let found = scan(q, resp, s, question_end, |r| {
         offsets.push(u16::try_from(r.ttl_off).map_err(|_| Uncacheable::Malformed)?);
         ttls.push(r.ttl);
-    }
+        Ok(())
+    })?;
     let mut entry = Entry::new(
         q.qname.as_wire(),
-        &resp[..end],
+        &resp[..found.end],
         &offsets,
         u16::try_from(question_end).map_err(|_| Uncacheable::Malformed)?,
+        found.answer_at,
         tenths(now),
         ttl,
         0,
@@ -282,13 +414,67 @@ fn finish(
     let start = entry.wire_start();
     let wire = &mut entry.data[start..];
     header::set_id(wire, 0);
-    wire[10..12].copy_from_slice(&arcount.to_be_bytes());
+    wire[10..12].copy_from_slice(&found.arcount.to_be_bytes());
     // Clamp each record's TTL into [min_ttl, cap] so clients never see more than we allow.
     for (&off, &t) in offsets.iter().zip(&ttls) {
         let clamped = t.max(min_ttl).min(cap);
         set_ttls(wire, &[off], clamped);
     }
     Ok(entry)
+}
+
+/// REQ: OBS-902, NFR-001 (ADR-1122 section 1) — writes the upstream's answer `resp` for `client`
+/// into `out` as it came (its own TTLs, no cache rules), with the offset of the first A or AAAA
+/// address of what is written (0: none). The bytes are the ones that `prepare` with no TTL rules
+/// and [`write`] made before; it shares their checks and their one walk ([`check_question`],
+/// [`scan`]) but builds no entry: no TTL vectors, no second copy of the answer, no TTL patching
+/// (every offset was patched by an age of 0). A miss pays the walk for the answer address here
+/// once, beside the insert's own.
+pub(crate) fn render(
+    q: &Query<'_>,
+    resp: &[u8],
+    client: &Client<'_>,
+    out: &mut [u8],
+) -> Option<(usize, u16)> {
+    let (s, qend) = check_question(q, resp, false).ok()?;
+    let found = scan(q, resp, &s, qend, |_| Ok(())).ok()?;
+    let wire = &resp[..found.end];
+    if client.question.len() != qend - HEADER_LEN {
+        return None;
+    }
+    // REQ: DNS-005 — too big for the caller's buffer: served truncated (TC=1, the question only).
+    let truncated = out.len() < wire.len();
+    let len = if truncated { qend } else { wire.len() };
+    out.get_mut(..len)?.copy_from_slice(&wire[..len]);
+    header::set_id(out, client.id);
+    out[10..12].copy_from_slice(&found.arcount.to_be_bytes());
+    let mut flags = header::flags(out)
+        .with(FlagBit::Rd, client.rd)
+        .with(FlagBit::Aa, false)
+        .with(FlagBit::Tc, truncated);
+    if !client.ad_ok {
+        flags = flags.with(FlagBit::Ad, false);
+    }
+    header::set_flags(out, flags);
+    out[HEADER_LEN..qend].copy_from_slice(client.question);
+    if truncated {
+        out[6..HEADER_LEN].fill(0); // no records follow
+    }
+    let len = match &client.edns {
+        Some(edns) => append_opt(out, len, edns).ok()?,
+        None => len,
+    };
+    Some((len, found.answer_at))
+}
+
+#[cfg(test)]
+mod size {
+    /// REQ: OBS-902 (ADR-1122 section 1) — `answer_at` sits in the padding: a cached answer costs
+    /// no more memory than before.
+    #[test]
+    fn obs_902_entry_size_is_pinned() {
+        assert_eq!(std::mem::size_of::<super::Entry>(), 40);
+    }
 }
 
 /// Client-specific parts of a response built from the cache.

@@ -1012,13 +1012,13 @@ impl Aggregates {
     }
 
     fn is_internal(&self, r: &Record) -> bool {
-        matches!(r, Record::Query(_, n) if self.internal.is_internal(n.as_wire()))
+        matches!(r, Record::Query(_, n, _) if self.internal.is_internal(n.as_wire()))
     }
 
     fn record_as(&mut self, r: &Record, internal: bool) {
         self.seq += 1;
         let ts_s = match r {
-            Record::Query(e, _) => e.ts_us / 1_000_000,
+            Record::Query(e, _, _) => e.ts_us / 1_000_000,
             Record::Upstream(e) => e.ts_us / 1_000_000,
         };
         self.latest_s = self.latest_s.max(ts_s);
@@ -1030,7 +1030,7 @@ impl Aggregates {
         // Late events from an earlier hour still count in the windows, not the hour stats.
         let in_hour = hour == self.current.index;
         match r {
-            Record::Query(e, name) => {
+            Record::Query(e, name, _) => {
                 self.exported.add_query(e);
                 // REQ: CLD-901 — a relayed query's address is the cloud's claim: the tables of
                 // devices on this network (identification, the drill's targets) leave it out.

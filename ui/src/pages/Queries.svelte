@@ -3,7 +3,7 @@
   // cursor, a stage-timing bar per row, and "Why?" (explain, FLT-013) in a drawer.
   import { api, type S } from '../lib/api';
   import { flockCss } from '../lib/flock';
-  import { route, navigate } from '../lib/router.svelte';
+  import { route, navigate, href } from '../lib/router.svelte';
   import { logDate, logTime, ms, num } from '../lib/format';
   import Drawer from '../lib/components/Drawer.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
@@ -72,6 +72,8 @@
   let from = $state('-24h');
   let minLatency = $state('');
   let group = $state('');
+  // REQ: OBS-003 (T26.7, ADR-1122) — the answer address filter: addresses, comma-separated.
+  let answerQ = $state('');
   let groups = $state<S['GroupInfo'][]>([]);
   $effect(() => {
     api
@@ -97,6 +99,7 @@
     from = p.get('from') === 'all' ? '' : (p.get('from') ?? '-24h');
     minLatency = p.get('minLatencyMs') ?? '';
     group = p.get('group') ?? '';
+    answerQ = p.get('answer') ?? '';
   });
 
   let rows = $state<S['QueryRow'][]>([]);
@@ -113,7 +116,7 @@
   function query(): Record<string, string> {
     const q = route.params;
     const o: Record<string, string> = {};
-    for (const k of ['name', 'match', 'nameNot', 'client', 'clientNot', 'status', 'statusNot', 'qtype', 'qtypeNot', 'rcode', 'rcodeNot', 'from', 'minLatencyMs', 'group', 'trace']) {
+    for (const k of ['name', 'match', 'nameNot', 'client', 'clientNot', 'status', 'statusNot', 'qtype', 'qtypeNot', 'rcode', 'rcodeNot', 'from', 'minLatencyMs', 'group', 'answer', 'trace']) {
       const v = q.get(k);
       if (v) o[k] = v;
     }
@@ -198,7 +201,7 @@
     };
   });
 
-  const liveIgnores = $derived(live && (route.params.has('rcode') || route.params.has('from') || route.params.has('group')));
+  const liveIgnores = $derived(live && (route.params.has('rcode') || route.params.has('from') || route.params.has('group') || route.params.has('answer')));
 
   function search(e?: SubmitEvent) {
     e?.preventDefault();
@@ -217,6 +220,7 @@
       from: from === '-24h' ? undefined : from || 'all',
       minLatencyMs: minLatency || undefined,
       group: group || undefined,
+      answer: answerQ.split(',').map((t) => t.trim()).filter(Boolean).join(',') || undefined,
     });
   }
 
@@ -239,6 +243,7 @@
     from = '-24h';
     minLatency = '';
     group = '';
+    answerQ = '';
     search();
   }
 
@@ -259,6 +264,42 @@
     }
   }
 
+  // REQ: OBS-003, OBS-902 (T26.7, ADR-1122 section 2) — whether this node keeps the address each answer
+  // pointed at (false: the log is off, `record_answers` is off or the privacy level is above 0), and the
+  // one-time notice to an admin (the server sends `answersNotice` to an admin's own session only).
+  let recordAnswers = $state(true);
+  let answersNotice = $state(false);
+  function readInfo(notice: boolean) {
+    api
+      .info()
+      .then((i) => {
+        recordAnswers = i.recordAnswers ?? true;
+        if (notice) answersNotice = i.answersNotice === true;
+        // The notice says rows now keep the address: not once the switch is off.
+        if (!recordAnswers) answersNotice = false;
+      })
+      .catch(() => {});
+  }
+  $effect(() => readInfo(true));
+  // The switch lives in the settings card on this page: read the state again when the card is closed.
+  function settingsClosed() {
+    readInfo(false);
+  }
+  async function dismissAnswersNotice() {
+    answersNotice = false;
+    try {
+      await api.dismissNotice('query_log_answers');
+    } catch {
+      /* the notice returns at the next visit */
+    }
+  }
+  function showAnswerSwitch() {
+    const d = document.querySelector<HTMLDetailsElement>('[data-testid="tuning-qlog"]');
+    if (!d) return;
+    d.open = true;
+    d.scrollIntoView({ block: 'center' });
+  }
+
   const maxMs = $derived(Math.max(1, ...rows.map((r) => r.totalMs)));
 </script>
 
@@ -266,15 +307,32 @@
   <div class="page-head">
     <h1>Query log<HelpButton id="query-log" /></h1>
     <!-- REQ: OBS-003 (T27.5, ADR-1007) — the store, its retention and its privacy level: an admin's. -->
-    <TuningSettings which="qlog" />
+    <TuningSettings which="qlog" onclose={settingsClosed} />
     <span class="switch-track live-toggle">
       <label class="switch"><input type="checkbox" role="switch" bind:checked={live} />Live</label>
       <HelpButton id="live-view" />
       {#if live}<span class="badge {liveState === 'open' ? 'ok' : 'warn'}">{liveState === 'open' ? 'streaming' : liveState}</span>{/if}
     </span>
   </div>
+  {#if answersNotice}
+    <div class="notice small" data-testid="answers-notice">
+      Query log rows now keep the address each answer pointed at (the Destination column), so the log shows where lookups led as well as who asked.
+      <button type="button" class="link" data-testid="answers-notice-switch" onclick={showAnswerSwitch}>Open the switch</button>
+      <HelpButton id="qlog-settings" />
+      <button type="button" class="link" data-testid="answers-notice-dismiss" onclick={dismissAnswersNotice}>Dismiss</button>
+    </div>
+  {/if}
+  {#if !recordAnswers}
+    <p class="muted small" data-testid="answers-missing">
+      Destination is empty because this node is not keeping answer addresses: the query log is off, its privacy level is above 0, or the switch "Keep the address each answer pointed at" is off. Rows written earlier keep what they recorded.
+      <HelpButton id="query-log-answer" />
+    </p>
+  {/if}
+  {#if live}
+    <p class="muted small" data-testid="live-no-destination">The live view does not carry destinations; the Destination column fills in the stored log.</p>
+  {/if}
   {#if liveIgnores}
-    <div class="notice warn small">The live view ignores the Rcode, Since, and Group filters; it shows new queries as they happen.</div>
+    <div class="notice warn small">The live view ignores the Rcode, Since, Group, and Destination filters; it shows new queries as they happen.</div>
   {/if}
   {#if route.params.get('trace') && !live}
     <!-- REQ: OBS-017 — from a latency exemplar (Grafana) or an exported trace. -->
@@ -311,6 +369,9 @@
         </div>
         <label class="not" title="Every client except these"><input type="checkbox" name="clientNot" bind:checked={clientNot} />not</label>
       </div>
+      <label class="field">Destination<HelpButton id="query-log-answer" />
+        <input name="answer" data-testid="answer-filter" placeholder="93.184.216.34" bind:value={answerQ} />
+      </label>
       <div class="pair narrow">
         <label class="field">Type
           <input name="qtype" placeholder="A,AAAA" bind:value={qtype} />
@@ -358,7 +419,7 @@
         <table class="log">
           <thead>
             <tr>
-              <th>Time</th><th>Client</th><th>Name</th><th>Type</th><th>Status</th><th>Rule</th>
+              <th>Time</th><th>Client</th><th>Name</th><th>Type</th><th>Destination</th><th>Status</th><th>Rule</th>
               <th class="num">Time taken</th><th></th>
             </tr>
           </thead>
@@ -375,6 +436,7 @@
                 </td>
                 <td class="name mono"><span class="nmi"><DomainIcon name={r.name} quiet={r.status === 'blocked'} /><span>{r.name}</span></span></td>
                 <td>{r.qtype}</td>
+                <td class="mono small nowrap" data-testid="answer-cell">{#if r.answer}<a href={href('/queries', { answer: r.answer, from: 'all' })} title="Every query whose answer was this address">{r.answer}</a>{:else}<span class="muted">–</span>{/if}</td>
                 <td>
                   <StatusBadge value={r.status} />
                   {#if r.rcode && r.rcode !== 'NOERROR'}<div><StatusBadge value={r.rcode} /></div>{/if}

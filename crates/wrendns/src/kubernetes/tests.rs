@@ -285,7 +285,7 @@ fn flt_017_a_restart_keeps_workload_analytics() {
     let keyed = |ts: u64, i: u64| {
         let mut e = event("10.42.0.15", ts, i);
         e.client_ip = jellyfin;
-        wrendns_telemetry::event::Record::Query(e, name)
+        wrendns_telemetry::event::Record::Query(e, name, wrendns_telemetry::event::Answer::NONE)
     };
     let before = wrendns_telemetry::Hub::new(1 << 16);
     for i in 0..30 {

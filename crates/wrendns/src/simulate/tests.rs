@@ -138,6 +138,8 @@ impl Lab {
             retention_days: 30,
             retention_bytes: u64::MAX,
             rotate_after: None,
+            record_answers: true,
+            ship: false,
         })
         .unwrap();
         let wire = NameBuf::from_presentation(name).unwrap();
@@ -426,6 +428,8 @@ fn obs_024_bounds() {
             retention_days: 30,
             retention_bytes: u64::MAX,
             rotate_after: None,
+            record_answers: true,
+            ship: false,
         })
         .unwrap();
         let wire = NameBuf::from_presentation("x.example").unwrap();
@@ -583,6 +587,8 @@ fn obs_024_deterministic_and_mergeable() {
             retention_days: 30,
             retention_bytes: u64::MAX,
             rotate_after: None,
+            record_answers: true,
+            ship: false,
         })
         .unwrap();
         let wire = NameBuf::from_presentation("a.example").unwrap();

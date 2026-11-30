@@ -81,7 +81,7 @@ WrenDNS is developed spec first: the requirements, the architecture and every de
 
 ### Explainability: "Why?"
 - Every answer has a **Why?**: the list and the line that blocked it, the rule or group that applied, or the upstream that answered, with the time spent in each stage.
-- The query log searches 30 days in seconds on a Pi, with a "not" on every filter, a live tail, and names looked up when read, so renaming a device relabels its history. Privacy levels decide how much of each query is kept, from everything to counters only.
+- The query log searches 30 days in seconds on a Pi, with a "not" on every filter, a live tail, and names looked up when read, so renaming a device relabels its history. Each row also shows the address the answer pointed at, searchable, on by default and one switch to turn off. Privacy levels decide how much of each query is kept, from everything to counters only.
 
 ### Observability and the map
 - A calm dashboard for the whole cluster, one node or one site, with change markers on every chart.

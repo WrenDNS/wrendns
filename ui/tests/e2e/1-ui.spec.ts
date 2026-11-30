@@ -220,6 +220,112 @@ test('query log finds the blocked query and explains it', async () => {
   }).toPass({ timeout: 20_000 });
 });
 
+// REQ: OBS-003, OBS-902 (T26.7, ADR-1122 section 2) — the Query log's Destination column shows the
+// address an answer pointed at (the e2e stub upstream answers 192.0.2.7), and the Destination filter finds
+// the rows by it: an address nothing pointed at finds none, a list of two finds the same rows.
+test('obs_003 query log shows the answer address', async () => {
+  expect(await query('dest.cache.e2e.test')).toBe(0);
+  await page.goto('/#/queries?name=dest.cache.e2e.test');
+  await expect(async () => {
+    await page.reload();
+    await expect(page.locator('table.log tbody tr').first()).toContainText('dest.cache.e2e.test', { timeout: 2000 });
+  }).toPass({ timeout: 20_000 });
+  await expect(page.locator('table.log thead')).toContainText('Destination');
+  await expect(page.locator('table.log tbody tr').first().getByTestId('answer-cell')).toHaveText('192.0.2.7');
+  // A blocked name has no destination.
+  expect(await query('ads.e2e.test')).toBe(0);
+  await page.goto('/#/queries?name=ads.e2e.test');
+  await expect(async () => {
+    await page.reload();
+    await expect(page.locator('table.log tbody tr').first()).toContainText('blocked', { timeout: 2000 });
+  }).toPass({ timeout: 20_000 });
+  await expect(page.locator('table.log tbody tr').first().getByTestId('answer-cell')).toHaveText('–');
+});
+
+test('obs_003 query log filters by answer address', async () => {
+  await page.goto('/#/queries?name=dest.cache.e2e.test');
+  await expect(page.locator('table.log tbody tr').first().getByTestId('answer-cell')).toHaveText('192.0.2.7', { timeout: 10_000 });
+  await page.goto('/#/queries');
+  await page.getByTestId('answer-filter').fill('192.0.2.7');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page).toHaveURL(/answer=192\.0\.2\.7/);
+  await expect(page.locator('table.log tbody tr', { hasText: 'dest.cache.e2e.test' }).first()).toBeVisible({ timeout: 10_000 });
+  for (const t of await page.getByTestId('answer-cell').allTextContents()) expect(t).toBe('192.0.2.7');
+  // A list: one address that nothing pointed at, and the one that rows did.
+  await page.getByTestId('answer-filter').fill('198.51.100.9, 192.0.2.7');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page).toHaveURL(/answer=198\.51\.100\.9(%2C|,)192\.0\.2\.7/);
+  await expect(page.locator('table.log tbody tr', { hasText: 'dest.cache.e2e.test' }).first()).toBeVisible({ timeout: 10_000 });
+  // An address nothing pointed at: no rows.
+  await page.getByTestId('answer-filter').fill('198.51.100.9');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.getByText('No queries match.')).toBeVisible({ timeout: 10_000 });
+  // Clear drops the address filter too.
+  await page.getByRole('button', { name: 'Clear', exact: true }).click();
+  await expect(page).not.toHaveURL(/answer=/);
+  await expect(page.getByTestId('answer-filter')).toHaveValue('');
+  // Clicking an address in a row filters by it.
+  await page.goto('/#/queries?name=dest.cache.e2e.test');
+  await page.getByTestId('answer-cell').first().getByRole('link', { name: '192.0.2.7' }).click();
+  await expect(page).toHaveURL(/answer=192\.0\.2\.7/);
+  await expect(page.getByTestId('answer-filter')).toHaveValue('192.0.2.7');
+});
+
+// REQ: OBS-003 (T26.7) — an admin sees a one-time notice that rows keep the answer address, with a link to
+// the switch; dismissing it keeps it away (stored on the node, for that admin), and the link opens the
+// card holding the switch.
+test('obs_003 admin sees the answer-address notice once and can turn it off', async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/#/queries');
+  await page.reload();
+  const notice = page.getByTestId('answers-notice');
+  await expect(notice).toBeVisible({ timeout: 10_000 });
+  await expect(notice).toContainText('address each answer pointed at');
+  await page.getByTestId('answers-notice-switch').click();
+  await expect(page.getByTestId('tuning-qlog')).toHaveJSProperty('open', true);
+  await expect(page.getByTestId('editor-qlog_settings')).toBeVisible({ timeout: 10_000 });
+  // The switch the link leads to is in the card's editor.
+  await page.getByTestId('editor-qlog_settings').getByTestId('entry-row').getByRole('button', { name: 'Edit' }).click();
+  await expect(page.getByRole('switch', { name: 'Keep the address each answer pointed at' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toBeHidden();
+  const dismissed = page.waitForResponse((r) => r.url().includes('/system/notices/query_log_answers/dismiss') && r.request().method() === 'POST');
+  await page.getByTestId('answers-notice-dismiss').click();
+  expect((await dismissed).status()).toBe(204);
+  await expect(notice).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Query log' })).toBeVisible();
+  await expect(page.getByTestId('answers-notice')).toHaveCount(0);
+  const info = (await (await page.request.get('/api/v1/system/info')).json()) as { answersNotice?: boolean };
+  expect(info.answersNotice).toBeFalsy();
+});
+
+// REQ: OBS-003, API-901 (T26.7) — where the node is not keeping answer addresses (`recordAnswers` false)
+// the page says why the Destination column is empty, and does not when it is.
+test('obs_003 query log says why answers are missing', async () => {
+  await page.goto('/#/queries');
+  await expect(page.locator('table.log thead')).toContainText('Destination', { timeout: 10_000 });
+  await expect(page.getByTestId('answers-missing')).toHaveCount(0);
+  await page.route('**/api/v1/system/info', async (route) => {
+    const r = await route.fetch();
+    const body = await r.json();
+    // The one-time notice is pending too: it must not show beside the note that answers are not kept.
+    await route.fulfill({ response: r, json: { ...body, recordAnswers: false, answersNotice: true } });
+  });
+  try {
+    await page.reload();
+    const msg = page.getByTestId('answers-missing');
+    await expect(msg).toBeVisible({ timeout: 10_000 });
+    await expect(msg).toContainText('not keeping answer addresses');
+    await expect(msg).toContainText('privacy level');
+    await expect(page.getByTestId('answers-notice')).toHaveCount(0);
+  } finally {
+    await page.unroute('**/api/v1/system/info');
+  }
+  await page.reload();
+  await expect(page.getByTestId('answers-missing')).toHaveCount(0);
+});
+
 // REQ: OBS-017 — /metrics in OpenMetrics carries an exemplar per latency bucket; its trace ID
 // opens that query in the log.
 test('obs_017 an exemplar opens its query in the log', async () => {
@@ -5361,6 +5467,47 @@ test('obs_003 operator cannot change privacy level', async () => {
   } finally {
     await o.close();
   }
+});
+
+// REQ: OBS-003, OBS-902 (T26.7, ADR-1122 section 2) — the Query log store card has the switch for the
+// address each answer pointed at (on by default, after an upgrade too): an admin turns it off, the row
+// says so, the stored entry has it off and the page's system information stops reporting it, and the
+// revert brings the file's value back.
+test('obs_003 admin turns off keeping answer addresses', async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/#/queries');
+  await page.reload();
+  await page.getByTestId('tuning-qlog').locator('summary').click();
+  const row = page.getByTestId('editor-qlog_settings').getByTestId('entry-row');
+  await expect(row).toContainText('Privacy level');
+  await expect(row).not.toContainText('answer addresses not kept');
+  const info = async () => (await (await page.request.get('/api/v1/system/info')).json()) as { recordAnswers?: boolean };
+  expect((await info()).recordAnswers).toBe(true);
+  try {
+    await row.getByRole('button', { name: 'Edit' }).click();
+    const sw = page.getByRole('switch', { name: 'Keep the address each answer pointed at' });
+    await expect(sw).toBeChecked();
+    await sw.uncheck();
+    await page.getByRole('button', { name: 'Check', exact: true }).click();
+    await page.getByRole('button', { name: 'Apply' }).click();
+    await expect(row).toContainText('answer addresses not kept');
+    await expect(row).toContainText('overrides the file');
+    const entry = (await (await page.request.get('/api/v1/config/entries?kind=qlog_settings')).json()).items[0];
+    expect(entry.definition.record_answers).toBe(false);
+    await expect.poll(async () => (await info()).recordAnswers).toBe(false);
+    // Closing the card makes the page read the state again: it says why Destination is empty.
+    await page.getByTestId('tuning-qlog').locator('summary').click();
+    await expect(page.getByTestId('answers-missing')).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('tuning-qlog').locator('summary').click();
+  } finally {
+    // The card mounts its editor only while it is open, and the editor reads its entry after it
+    // mounts: wait for the button (a count taken at once is 0 and would skip the revert).
+    const revert = row.getByRole('button', { name: 'Revert to the file' });
+    await revert.waitFor({ timeout: 10_000 }).catch(() => undefined);
+    if (await revert.count()) await revert.click();
+  }
+  await expect(row).not.toContainText('answer addresses not kept');
+  await expect.poll(async () => (await info()).recordAnswers).toBe(true);
 });
 
 // REQ: OBS-020 (T27.5, API-901) — the form refuses a probe timeout the server would refuse (a timeout

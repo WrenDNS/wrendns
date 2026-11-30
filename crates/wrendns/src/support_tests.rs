@@ -411,3 +411,64 @@ fn cld_902_the_cloud_directory_is_not_in_a_support_package() {
     assert!(listed.iter().all(|p| !p.contains("cloud")), "{listed:?}");
     assert!(!everything(&pkg).contains("PLANTED-"));
 }
+
+// REQ: OPS-011, OBS-902 (T26.7, ADR-1122 section 2) — the support package treats a row's `answer`
+// like its `client`: the sample's destination address is pseudonymized at the standard level (the
+// field stays, the address does not), and kept at `none`.
+#[test]
+fn ops_011_the_answer_address_is_redacted_like_the_client() {
+    let _s = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let mut src = crate::http::tests::sources();
+    let mut cfg = wrendns_config::Config::default();
+    cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    cfg.telemetry.qlog.enabled = true;
+    src.config.store(Arc::new(cfg.clone()));
+    let (qlog, stats) = crate::server::query_log(&cfg);
+    src.qlog = stats;
+    let ts = crate::annotations::now_ms() * 1_000 - 30_000_000;
+    let mut sink = qlog.unwrap();
+    let ev = wrendns_telemetry::QueryEvent {
+        ts_us: ts,
+        client_ip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 168, 1, 9],
+        client_ref: 0,
+        group: 0,
+        qtype: 1,
+        qclass: 1,
+        rcode: Some(0),
+        status: wrendns_telemetry::Status::Forwarded,
+        proto: wrendns_telemetry::Proto::Udp,
+        flags: 0x8180,
+        rule: None,
+        upstream: 1,
+        attempts: 1,
+        t_total_us: 900,
+        t_upstream_us: 800,
+        resp_size: 60,
+        answers: 1,
+    };
+    let name = wrendns_proto::NameBuf::from_presentation("shop.example").unwrap();
+    let rec = wrendns_telemetry::event::Record::Query(
+        ev,
+        wrendns_telemetry::event::Name::from_wire(name.as_wire()),
+        wrendns_telemetry::event::Answer::from_bytes(&[93, 184, 216, 34]),
+    );
+    wrendns_telemetry::ring::Sink::record(&mut *sink, &rec);
+    drop(sink); // flushes the block
+    let b = ApiBackend { src: Arc::new(src) };
+    let out = build(&b, &req("standard", 5, false), false).unwrap();
+    let all = everything(&out);
+    assert!(
+        all.contains("\"answer\""),
+        "the field is in the sample: {all}"
+    );
+    assert!(
+        !all.contains("93.184.216.34"),
+        "the answer address survived at standard"
+    );
+    let out = build(&b, &req("none", 5, false), false).unwrap();
+    assert!(
+        everything(&out).contains("93.184.216.34"),
+        "none keeps real values"
+    );
+}

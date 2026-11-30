@@ -20,13 +20,16 @@
 //! - **Privacy.** The level is applied here to what the sampler keeps, as the analytics do
 //!   (ADR-102): at 2 and above no client address is kept at all (the key is zero), at 3 nothing
 //!   finer than a resolver total (no group, answer kind or upstream).
+//! - **Answer prefixes.** REQ: OBS-902 (ADR-1122 section 2) — each slot also keeps up to
+//!   [`PREFIXES_PER_SLOT`] answer prefixes (a /24 for IPv4, a /48 for IPv6; never the whole
+//!   address, at any level), counted inside the same [`MAX_BYTES`]; level 3 keeps none.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::event::Record;
+use crate::event::{Answer, Record};
 use crate::{QueryEvent, Status};
 
 /// Slots in the window, and seconds in each (12 x 5 s = 60 s).
@@ -44,6 +47,10 @@ fn slot_pos(idx: u64) -> usize {
 pub const KEYS_PER_SLOT: usize = 1024;
 /// About what one key costs with the hash table's overhead (ADR-958 section 2).
 pub const ENTRY_BYTES: usize = 80;
+/// Answer prefixes one slot holds (the world view's `MAX_PREFIXES`); the rest are not counted.
+pub const PREFIXES_PER_SLOT: usize = 256;
+/// What one answer prefix row costs: the key and its counts (a flat list, no table overhead).
+pub const PREFIX_BYTES: usize = 40;
 /// The cap on the counters in total: a flood of distinct devices stops adding keys here.
 pub const MAX_BYTES: usize = 1 << 20;
 /// The sizes a slot's rows grow through.
@@ -203,6 +210,34 @@ pub struct Recent {
     pub status: u8,
 }
 
+/// One answer prefix of a slot: the address with its host bits cleared, as an IPv4-mapped IPv6
+/// address for IPv4 (a /24) and the address itself for IPv6 (a /48).
+type PrefixKey = [u8; 16];
+
+/// The prefix an answer address falls in; `None` for no address.
+fn prefix_key(a: &Answer) -> Option<PrefixKey> {
+    let ip = a.ip()?;
+    let v6 = match ip {
+        std::net::IpAddr::V4(v4) => v4.to_ipv6_mapped(),
+        std::net::IpAddr::V6(v6) => v6,
+    };
+    let mut k = v6.octets();
+    if v6.to_ipv4_mapped().is_some() {
+        k[15] = 0;
+    } else {
+        k[6..].fill(0);
+    }
+    Some(k)
+}
+
+/// REQ: OBS-902 (ADR-1122 section 2) — the answers of the window that pointed into one prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerRow {
+    /// An address in the prefix (its first: host bits clear).
+    pub addr: std::net::IpAddr,
+    pub c: Counts,
+}
+
 /// The window as one node reports it (summed over the slots): what the map is built from.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Window {
@@ -218,6 +253,10 @@ pub struct Window {
     pub other: Counts,
     /// The last lookups of the busiest edges, oldest first.
     pub recent: Vec<Recent>,
+    /// REQ: OBS-902 (ADR-1122 section 2) — the busiest answer prefixes of the window (at most
+    /// [`PREFIXES_PER_SLOT`]); empty at privacy level 3.
+    #[serde(default)]
+    pub answers: Vec<AnswerRow>,
 }
 
 /// Settings the sampler follows (from `[map]`).
@@ -248,6 +287,9 @@ struct Slot {
     /// on the aggregator thread. It grows in three steps (64, 256, 1,024 rows) so a flood
     /// allocates each size once.
     rows: Vec<(Key, Counts)>,
+    /// REQ: OBS-902 — the slot's answer prefixes, a flat list too (at most
+    /// [`PREFIXES_PER_SLOT`]; a kept lookup past that is not counted here).
+    prefixes: Vec<(PrefixKey, Counts)>,
     other: Counts,
     dropped: u64,
 }
@@ -272,6 +314,8 @@ pub struct Sampler {
     carry: u64,
     slots: Vec<Slot>,
     entries: usize,
+    /// Answer prefix rows held, for the cap.
+    prefix_rows: usize,
     recent: VecDeque<Recent>,
     privacy: u8,
     /// The newest slot index seen, for reading the window.
@@ -294,6 +338,7 @@ impl Sampler {
             carry: 0,
             slots: (0..SLOTS).map(|_| Slot::default()).collect(),
             entries: 0,
+            prefix_rows: 0,
             recent: VecDeque::new(),
             privacy: 0,
             newest: 0,
@@ -322,6 +367,13 @@ impl Sampler {
             self.entries = 0;
             self.recent.clear();
         }
+        // Level 3 keeps no answer at all (ADR-1122 section 2).
+        if level >= 3 && self.privacy < 3 {
+            for s in &mut self.slots {
+                s.prefixes = Vec::new();
+            }
+            self.prefix_rows = 0;
+        }
         self.privacy = level;
     }
 
@@ -339,13 +391,18 @@ impl Sampler {
     /// the client and the finer keys are reduced here by the level). Upstream exchanges and
     /// unanswered lookups are not part of the map.
     pub fn offer_record(&mut self, r: &Record) {
-        if let Record::Query(e, _) = r {
-            self.offer(e);
+        if let Record::Query(e, _, answer) = r {
+            self.offer_answer(e, answer);
         }
     }
 
     /// One lookup. A counter increment unless this one is kept.
     pub fn offer(&mut self, e: &QueryEvent) {
+        self.offer_answer(e, &Answer::NONE);
+    }
+
+    /// [`Self::offer`] with the first A or AAAA address of the answer sent.
+    pub fn offer_answer(&mut self, e: &QueryEvent, answer: &Answer) {
         let Some(kind) = AnswerKind::of(e.status) else {
             return;
         };
@@ -363,7 +420,7 @@ impl Sampler {
             self.tick_kept = 0;
         }
         let weight = self.weight();
-        self.keep(e, kind, weight);
+        self.keep(e, kind, weight, answer);
     }
 
     /// The weight of the event being kept: N scaled for the drops of the previous tick, with
@@ -376,7 +433,7 @@ impl Sampler {
         u32::try_from(x >> 16).unwrap_or(u32::MAX).max(1)
     }
 
-    fn keep(&mut self, e: &QueryEvent, kind: AnswerKind, weight: u32) {
+    fn keep(&mut self, e: &QueryEvent, kind: AnswerKind, weight: u32, answer: &Answer) {
         let level = self.privacy;
         let (client, group, upstream, kind) = if level >= 3 {
             (ClientKey::HIDDEN, 0, 0, AnswerKind::Other)
@@ -396,6 +453,8 @@ impl Sampler {
                 return;
             }
             self.entries -= slot.rows.len();
+            self.prefix_rows -= slot.prefixes.len();
+            slot.prefixes.clear();
             // Gives a flood's memory back once its slot has gone round.
             if slot.rows.capacity() > GROW[0] && slot.rows.len() < slot.rows.capacity() / 4 {
                 slot.rows = Vec::new();
@@ -420,6 +479,19 @@ impl Sampler {
             Status::RateLimited => c.limited = weight,
             _ => {}
         }
+        // REQ: OBS-902 — the answer's prefix, never the address, and none at level 3.
+        if level < 3
+            && let Some(pk) = prefix_key(answer)
+        {
+            if let Some((_, cur)) = slot.prefixes.iter_mut().find(|(k, _)| *k == pk) {
+                cur.add(&c);
+            } else if slot.prefixes.len() < PREFIXES_PER_SLOT
+                && self.entries * ENTRY_BYTES + (self.prefix_rows + 1) * PREFIX_BYTES <= MAX_BYTES
+            {
+                slot.prefixes.push((pk, c));
+                self.prefix_rows += 1;
+            }
+        }
         let key = Key {
             client,
             group,
@@ -428,7 +500,9 @@ impl Sampler {
         };
         if let Some((_, cur)) = slot.rows.iter_mut().find(|(k, _)| *k == key) {
             cur.add(&c);
-        } else if slot.rows.len() < KEYS_PER_SLOT && (self.entries + 1) * ENTRY_BYTES <= MAX_BYTES {
+        } else if slot.rows.len() < KEYS_PER_SLOT
+            && (self.entries + 1) * ENTRY_BYTES + self.prefix_rows * PREFIX_BYTES <= MAX_BYTES
+        {
             if slot.rows.len() == slot.rows.capacity() {
                 let want = GROW
                     .iter()
@@ -498,7 +572,7 @@ impl Sampler {
 
     /// Estimated memory of the counters, in bytes (what the cap counts).
     pub fn entry_bytes(&self) -> usize {
-        self.entries * ENTRY_BYTES
+        self.entries * ENTRY_BYTES + self.prefix_rows * PREFIX_BYTES
     }
 
     /// Distinct keys held now.
@@ -523,7 +597,7 @@ impl Sampler {
             .filter(|s| {
                 s.start >= oldest && s.start <= newest && !(s.rows.is_empty() && s.other.is_empty())
             })
-            .map(|s| (s.rows.clone(), s.other, s.dropped))
+            .map(|s| (s.rows.clone(), s.other, s.dropped, s.prefixes.clone()))
             .collect();
         let oldest_us = oldest.saturating_mul(SLOT_SECS).saturating_mul(1_000_000);
         Frozen {
@@ -541,7 +615,7 @@ impl Sampler {
 }
 
 /// One slot's rows, overflow counts and dropped events.
-type FrozenSlot = (Vec<(Key, Counts)>, Counts, u64);
+type FrozenSlot = (Vec<(Key, Counts)>, Counts, u64, Vec<(PrefixKey, Counts)>);
 
 /// The slots of one window, copied out of the sampler (see [`Sampler::freeze`]).
 #[derive(Debug)]
@@ -558,13 +632,30 @@ impl Frozen {
         let mut sum: HashMap<Key, Counts> = HashMap::new();
         let mut other = Counts::default();
         let mut dropped = 0u64;
-        for (rows, o, d) in &self.slots {
+        let mut prefixes: HashMap<PrefixKey, Counts> = HashMap::new();
+        for (rows, o, d, ps) in &self.slots {
             dropped = dropped.saturating_add(*d);
             other.add(o);
             for (k, c) in rows {
                 sum.entry(*k).or_default().add(c);
             }
+            for (k, c) in ps {
+                prefixes.entry(*k).or_default().add(c);
+            }
         }
+        let mut answers: Vec<(PrefixKey, Counts)> = prefixes.into_iter().collect();
+        answers.sort_by(|a, b| b.1.weighted.cmp(&a.1.weighted).then_with(|| a.0.cmp(&b.0)));
+        answers.truncate(PREFIXES_PER_SLOT);
+        let answers = answers
+            .into_iter()
+            .map(|(k, c)| {
+                let v6 = std::net::Ipv6Addr::from(k);
+                let addr = v6
+                    .to_ipv4_mapped()
+                    .map_or(std::net::IpAddr::V6(v6), std::net::IpAddr::V4);
+                AnswerRow { addr, c }
+            })
+            .collect();
         let mut rows: Vec<(Key, Counts)> = sum.into_iter().collect();
         rows.sort_by(|a, b| {
             b.1.weighted
@@ -594,6 +685,7 @@ impl Frozen {
             entries,
             other,
             recent: self.recent,
+            answers,
         }
     }
 }

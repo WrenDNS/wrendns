@@ -297,9 +297,10 @@ pub struct MapPart {
     pub groups: Vec<String>,
     /// Devices with an open anomaly finding nobody acknowledged (only at privacy level 0).
     pub anomalous: Vec<String>,
-    /// REQ: OBS-902 (T26.5) - whether this node records the address an answer points at. It does
-    /// not today (ADR-970: the ring record would grow), so `answers` is empty and the world
-    /// view shows the upstreams only.
+    /// REQ: OBS-902 (T26.5, T26.7) - whether this node records the address an answer points at.
+    /// It does (ADR-1122 section 1: the first A or AAAA of each answer, kept as a prefix); a node
+    /// of an older version does not, so its `answers` is empty and the world view shows its
+    /// upstreams only.
     #[serde(default)]
     pub answers_recorded: bool,
     /// The busiest answer prefixes of the window (at most [`MAX_PREFIXES`]); empty unless
@@ -1588,7 +1589,8 @@ pub struct MapWorld {
     /// True when answers are placed (`regions`). False when they can't be: `reason` says why
     /// (`geoip_off`, `geoip_missing`, `address_not_recorded` or `privacy`). With
     /// `address_not_recorded` the upstream `markers` are still there: they are where the
-    /// upstreams are, not where answers point (the lookup's answer address isn't kept: ADR-970).
+    /// upstreams are, not where answers point (a node of an older version, which does not record
+    /// the lookup's answer address: ADR-1122).
     pub available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,

@@ -81,6 +81,10 @@ struct Local {
     hub: u64,
     producer: Producer<u8>,
     stats: Arc<RingStats>,
+    /// REQ: NFR-001, OBS-902 — where this thread's records are encoded before they are copied
+    /// into the ring: allocated once, and never cleared (a record writes every byte it pushes), so
+    /// an event costs no zeroing of a 333-byte buffer.
+    scratch: Box<[u8; MAX_RECORD]>,
 }
 
 thread_local! {
@@ -300,19 +304,23 @@ impl Hub {
     /// full. `name` is the wire-format qname.
     // REQ: OBS-001, OBS-002
     pub fn emit_query(&self, ev: &QueryEvent, name: &[u8]) {
-        let mut buf = [0u8; MAX_RECORD];
-        let len = event::encode_query(ev, name, &mut buf);
-        self.push(&buf[..len]);
+        self.emit_query_answer(ev, name, &[]);
+    }
+
+    /// [`Self::emit_query`] with the first A or AAAA address of the answer sent (`answer`: 4 or
+    /// 16 bytes, else none). REQ: OBS-902 (ADR-1122 section 1)
+    pub fn emit_query_answer(&self, ev: &QueryEvent, name: &[u8], answer: &[u8]) {
+        self.push_with(|buf| event::encode_query(ev, name, answer, buf));
     }
 
     /// Records an upstream exchange.
     pub fn emit_upstream(&self, ev: &UpstreamEvent) {
-        let mut buf = [0u8; MAX_RECORD];
-        let len = event::encode_upstream(ev, &mut buf);
-        self.push(&buf[..len]);
+        self.push_with(|buf| event::encode_upstream(ev, buf));
     }
 
-    fn push(&self, record: &[u8]) {
+    /// Encodes one record into this thread's scratch buffer (`encode` returns its length) and
+    /// pushes it into the thread's ring.
+    fn push_with(&self, encode: impl FnOnce(&mut [u8; MAX_RECORD]) -> usize) {
         LOCAL.with(|cell| {
             // Re-entrancy is impossible here, but never panic on the query path.
             let Ok(mut locals) = cell.try_borrow_mut() else {
@@ -327,7 +335,8 @@ impl Hub {
                 locals.len() - 1
             };
             let l = &mut locals[i];
-            if l.producer.push_entire_slice(record).is_ok() {
+            let len = encode(&mut l.scratch);
+            if l.producer.push_entire_slice(&l.scratch[..len]).is_ok() {
                 l.stats.emitted.fetch_add(1, Ordering::Relaxed);
             } else {
                 l.stats.dropped.fetch_add(1, Ordering::Relaxed);
@@ -355,6 +364,7 @@ impl Hub {
             hub: self.id,
             producer,
             stats,
+            scratch: Box::new([0u8; MAX_RECORD]),
         }
     }
 
@@ -526,10 +536,10 @@ impl Hub {
 pub fn keyed(keys: Option<&crate::workload::Keys>, r: &Record) -> Option<Record> {
     let keys = keys?;
     match r {
-        Record::Query(e, name) => keys.get(&e.client_ip).map(|k| {
+        Record::Query(e, name, answer) => keys.get(&e.client_ip).map(|k| {
             let mut e = *e;
             e.client_ip = *k;
-            Record::Query(e, *name)
+            Record::Query(e, *name, *answer)
         }),
         Record::Upstream(_) => None,
     }
@@ -602,7 +612,7 @@ impl Hold {
         }
         // The node itself (its probes, local programs) is never a pod: nothing to wait for.
         let own = match &r {
-            Record::Query(e, _) => is_own_loopback(&e.client_ip),
+            Record::Query(e, _, _) => is_own_loopback(&e.client_ip),
             Record::Upstream(_) => true,
         };
         if own {

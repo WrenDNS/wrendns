@@ -95,10 +95,14 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read-only. Search the query log, newest first: who asked for what, the answer, and timings. Filter by client, group, name (substring), status (blocked, cached, forwarded, local, ...), qtype, rcode, minimum latency, and time, or find the one query a trace ID names (from an exemplar or an exported trace). Each of name, client, status, qtype, and rcode can be turned around with its Not flag (name with nameNot: every query whose name does not contain the text; on a long log give a time range too). Pages with `cursor` (from the previous result's nextCursor). Needs the querylog:read scope; subject to the privacy level.",
+    "description": "Read-only. Search the query log, newest first: who asked for what, the answer, and timings. Filter by client, group, name (substring), the address an answer pointed at, status (blocked, cached, forwarded, local, ...), qtype, rcode, minimum latency, and time, or find the one query a trace ID names (from an exemplar or an exported trace). Each A or AAAA row carries `answer`, the first address sent, when the node recorded it (`recordAnswers` in the system information of the wrendns://cluster/status resource says whether it is recording now). Each of name, client, status, qtype, and rcode can be turned around with its Not flag (name with nameNot: every query whose name does not contain the text; on a long log give a time range too). Pages with `cursor` (from the previous result's nextCursor). Needs the querylog:read scope; subject to the privacy level.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "answer": {
+          "description": "An address the answer pointed at (the first A or AAAA record sent), or several comma-separated (at most 100), in the form of a row's `answer` (192.0.2.7, 2001:db8::1). Finds who looked up something that pointed there; an indexed lookup, not a scan. Only rows the node recorded an answer for.",
+          "type": "string"
+        },
         "client": {
           "description": "A client IP, or several comma-separated (addresses, `hostname:<router name>`, Kubernetes workloads as namespace/kind/name; at most 100). With clientNot, every client except these.",
           "type": "string"

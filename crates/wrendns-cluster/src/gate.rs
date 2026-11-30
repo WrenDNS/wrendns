@@ -54,11 +54,17 @@ pub enum Feature {
     /// the guarded forwarding channel, which an older member cannot decode, so the primary refuses to
     /// send it to any member that does not announce this.
     GuardedConfirmRelay,
+    /// Query-log segment version 2 with the answer address (OBS-003, OBS-902, T26.7, ADR-1122
+    /// section 2, CLU-010): an older build reads only version 1 and skips a version 2 segment, so a
+    /// node in ship mode writes version 1 until its target announces this; and an older member
+    /// refuses a stored `[telemetry.qlog]` entry that names `record_answers`, so the first `false`
+    /// waits for every member.
+    QlogAnswers,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 13] = [
+    pub const ALL: [Feature; 14] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -72,6 +78,7 @@ impl Feature {
         Self::OtlpOptions,
         Self::DnsProviderDelegation,
         Self::GuardedConfirmRelay,
+        Self::QlogAnswers,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -90,6 +97,7 @@ impl Feature {
             Self::OtlpOptions => "otlp_options",
             Self::DnsProviderDelegation => "dns_provider_delegation",
             Self::GuardedConfirmRelay => "guarded_confirm_relay",
+            Self::QlogAnswers => "qlog_answers",
         }
     }
 
@@ -111,6 +119,7 @@ impl Feature {
             }
             Self::DnsProviderDelegation => "delegated DNS providers",
             Self::GuardedConfirmRelay => "the confirm relayed by the primary",
+            Self::QlogAnswers => "answer addresses in the query log (segment version 2)",
         }
     }
 }
@@ -125,7 +134,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 13] = [
+const ANNOUNCED: [Feature; 14] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -139,6 +148,7 @@ const ANNOUNCED: [Feature; 13] = [
     Feature::OtlpOptions,
     Feature::DnsProviderDelegation,
     Feature::GuardedConfirmRelay,
+    Feature::QlogAnswers,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -278,7 +288,8 @@ mod tests {
                 "member_api_address".to_owned(),
                 "otlp_options".to_owned(),
                 "dns_provider_delegation".to_owned(),
-                "guarded_confirm_relay".to_owned()
+                "guarded_confirm_relay".to_owned(),
+                "qlog_answers".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
