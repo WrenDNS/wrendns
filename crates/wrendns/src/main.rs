@@ -148,9 +148,11 @@ mod support_log;
 mod tail;
 mod technitium;
 mod traces;
-// REQ: OPS-903 (T43.1, ADR-1124) — the update helper's core, shared with `self-update`.
+// REQ: OPS-903, CLU-902 (T43.4) — the node's side of updates from the UI (its helper's sockets).
 #[cfg(unix)]
 mod update_node;
+// REQ: OPS-903 (T43.1, ADR-1124) — the update helper's core, shared with `self-update`.
+#[cfg(unix)]
 mod updatehelper;
 mod updates;
 mod upgrade_gate;

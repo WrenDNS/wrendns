@@ -1807,6 +1807,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     readiness.enable_dns_check();
     // REQ: OPS-903, CLU-902 (T43.4) — the node's update helper: its status in heartbeats and the
     // API, `ready` once this node serves, nothing on a container or Helm install.
+    #[cfg(unix)]
     tokio::spawn(crate::update_node::run(
         Arc::clone(&sources),
         http_stopped.clone(),

@@ -559,6 +559,7 @@ pub(crate) fn rpc_handler(
                 // through an ephemeral member), a drill's window to record, or a read.
                 return crate::drill::handle(src, cluster, peer, body, ephemeral).await;
             }
+            #[cfg(unix)]
             if crate::update_node::order::is_order(&kind) {
                 // REQ: CLU-902, OPS-903 (T43.4, ADR-1124 point 11) — an update order: taken only
                 // from the member this node knows as primary, after its own checks (refused with

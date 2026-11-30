@@ -30,6 +30,17 @@ use super::host::{Host, Member, ProofSocket};
 use super::store::{self, Stored};
 use crate::http::Sources;
 
+/// REQ: API-910, OPS-903 (T43.4) — the end of the update helper's probation as the node last read
+/// it (none off Unix, where no helper exists).
+#[cfg(unix)]
+fn helper_probation_until() -> Option<u64> {
+    crate::update_node::probation_until()
+}
+#[cfg(not(unix))]
+fn helper_probation_until() -> Option<u64> {
+    None
+}
+
 /// The primary forwards a guarded request for another node to that node.
 pub(crate) const KIND_FORWARD: &str = "guarded.forward";
 /// A replica writes (or removes) its own guarded entry through the primary.
@@ -534,8 +545,9 @@ impl Host for ProdHost {
     }
 
     fn update_probation_until(&self) -> Option<u64> {
-        // REQ: API-910, OPS-903 (T43.4) — what the node last read of its update helper.
-        crate::update_node::probation_until()
+        // REQ: API-910, OPS-903 (T43.4) — what the node last read of its update helper (none off
+        // Unix, where no helper exists).
+        helper_probation_until()
     }
 
     fn restart(&self) -> BoxFuture<()> {
