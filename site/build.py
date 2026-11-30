@@ -928,8 +928,9 @@ SECTION = re.compile(r"^\*\*([A-Z][A-Za-z ]+):\*\*\s*(.*)$")
 
 
 # REQ: DOC-005, DOC-006 (ADR-136) — the records live on part pages of this many each, so no
-# page outgrows the page budget as decisions are added; decisions.html is their index.
-ADRS_PER_PAGE = 50
+# page outgrows the page budget as decisions are added; decisions.html is their index. Ten
+# since 2026-11-29: the records of the 1100s are long, and fifty of them passed 500 KiB.
+ADRS_PER_PAGE = 10
 
 
 def adr_page(num):
