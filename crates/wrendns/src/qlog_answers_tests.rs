@@ -424,3 +424,44 @@ async fn ups_009_own_fetch_switch_off_waits_for_every_members_build() {
     let _ = new.stop.send(true);
     crate::upgrade_gate::forget_held();
 }
+
+// REQ: OBS-902, CLU-010 (T26.10, ADR-1122 section 4) - the first `[map.geoip] databases` that is not the default (the city or the
+// network owner on, or the country off) waits for every member's build (`[map.geoip]` refuses unknown fields, so an older member would
+// refuse the shared entry), a dry run too; the default value, sent back as it was read, is never held.
+#[tokio::test(flavor = "multi_thread")]
+async fn obs_902_geoip_databases_wait_for_every_members_build() {
+    use crate::credential_tests::{
+        harness_in, older_primary_and_replica, older_primary_and_replica_features,
+    };
+    use serde_json::json;
+    const URL: &str = "/api/v1/map-settings/default";
+    let _turn = crate::secrets_api_tests::GATE.lock().await;
+    let (_replica, old) = older_primary_and_replica_features("1.1.0", None, Some(Vec::new())).await;
+    crate::guarded::set_this_node("pi-a");
+    let h = harness_in("", Some(Arc::clone(&old.primary)));
+    let city = json!({ "geoip": { "enabled": true, "databases": { "country": true, "city": true, "network_owner": false } } });
+    for target in [format!("{URL}?dryRun=true"), URL.to_owned()] {
+        let (s, _, v) = h.call("PUT", &target, Some(&city)).await;
+        assert_eq!(s, axum::http::StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["code"], "upgrade_required", "{v}");
+    }
+    assert!(
+        crate::managed::entries(h.auth.state()).map.is_none(),
+        "nothing is stored"
+    );
+    // The default value, as the UI sends back what it read: not held.
+    let same = json!({ "geoip": { "enabled": true, "databases": { "country": true, "city": false, "network_owner": false } } });
+    let (s, _, v) = h.call("PUT", URL, Some(&same)).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{v}");
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+
+    // Every member announces it: the write goes through.
+    let (_replica, new) = older_primary_and_replica("1.1.0").await;
+    crate::guarded::set_this_node("pi-a");
+    let h = harness_in("", Some(Arc::clone(&new.primary)));
+    let (s, _, v) = h.call("PUT", URL, Some(&city)).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{v}");
+    let _ = new.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}

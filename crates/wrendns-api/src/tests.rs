@@ -105,13 +105,21 @@ impl Backend for Fake {
     fn geoip_status(&self) -> Option<crate::model::GeoipStatus> {
         self.geoip.lock().unwrap().as_ref().map(|g| g.0.clone())
     }
-    fn geoip_update(&self) -> Result<crate::model::GeoipStatus, Problem> {
-        self.seen.lock().unwrap().push("geoip update".into());
+    fn geoip_update(&self, edition: &str) -> Result<crate::model::GeoipStatus, Problem> {
+        self.seen.lock().unwrap().push(if edition == "country" {
+            "geoip update".into()
+        } else {
+            format!("geoip update {edition}")
+        });
         self.geoip_status()
             .ok_or_else(|| Problem::not_found("no database"))
     }
-    fn geoip_check(&self) -> Result<crate::model::GeoipCheck, Problem> {
-        self.seen.lock().unwrap().push("geoip check".into());
+    fn geoip_check(&self, edition: &str) -> Result<crate::model::GeoipCheck, Problem> {
+        self.seen.lock().unwrap().push(if edition == "country" {
+            "geoip check".into()
+        } else {
+            format!("geoip check {edition}")
+        });
         Ok(crate::model::GeoipCheck {
             url: Some("https://mirror.example/db.csv.gz".into()),
             size_bytes: Some(4_900_000),
@@ -128,8 +136,12 @@ impl Backend for Fake {
             dir_writable: true,
         })
     }
-    fn geoip_delete(&self) -> Result<crate::model::GeoipStatus, Problem> {
-        self.seen.lock().unwrap().push("geoip delete".into());
+    fn geoip_delete(&self, edition: &str) -> Result<crate::model::GeoipStatus, Problem> {
+        self.seen.lock().unwrap().push(if edition == "country" {
+            "geoip delete".into()
+        } else {
+            format!("geoip delete {edition}")
+        });
         self.geoip_status()
             .ok_or_else(|| Problem::not_found("no database"))
     }

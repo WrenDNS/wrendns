@@ -2379,6 +2379,52 @@ pub struct MapGeoipConfig {
     /// The most bytes a second an install writes (1 MiB/s to 1 GiB/s; default 8 MiB/s), so the
     /// page cache and the disk's queue stay free for DNS.
     pub write_rate: ByteSize,
+    /// REQ: OBS-902 (T26.10, ADR-1122 section 4) - which databases this node keeps: the country
+    /// file (the default), DB-IP's City Lite and its ASN Lite (the network owner). Left out of the
+    /// stored entry while it is the default, so a member that does not know the key still reads it.
+    #[serde(skip_serializing_if = "GeoipDatabases::is_default")]
+    pub databases: GeoipDatabases,
+}
+
+/// REQ: OBS-902 (T26.10, ADR-1122 section 4) - the editions of the GeoIP database a node keeps.
+/// Each is its own file in the database directory and has its own status; the switches are read
+/// only while `[map.geoip] enabled` is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct GeoipDatabases {
+    /// The country file (`source_url`'s CSV, DB-IP's "IP to Country Lite" by default; 5.9 MB on
+    /// disk). On by default.
+    pub country: bool,
+    /// DB-IP's "IP to City Lite" in the `MaxMind` DB format (about 60 MB to download and 127 MB
+    /// unpacked; CC BY 4.0): region, city and coordinates. Off by default.
+    pub city: bool,
+    /// DB-IP's "IP to ASN Lite" in the `MaxMind` DB format (about 5 MB to download and 10 MB
+    /// unpacked; CC BY 4.0): the network owner and its AS number. Off by default.
+    pub network_owner: bool,
+}
+
+impl Default for GeoipDatabases {
+    fn default() -> Self {
+        Self {
+            country: true,
+            city: false,
+            network_owner: false,
+        }
+    }
+}
+
+impl GeoipDatabases {
+    /// Whether this is what a node that never set it has.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether any database is switched on.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.country || self.city || self.network_owner
+    }
 }
 
 /// REQ: OBS-902 (T26.9) - when the database in use is kept as `.prev` during an install.
@@ -2404,6 +2450,7 @@ impl Default for MapGeoipConfig {
             keep_previous: GeoipKeepPrevious::Auto,
             dir: None,
             write_rate: ByteSize::mib(8),
+            databases: GeoipDatabases::default(),
         }
     }
 }

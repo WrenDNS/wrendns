@@ -5323,6 +5323,66 @@ pub struct GeoipStatus {
     /// False where the free space is not checked (Windows): the card says so.
     #[serde(default)]
     pub free_checked: bool,
+    /// REQ: OBS-902 (T26.10) - one entry per edition (`country`, `city`, `network_owner`): whether
+    /// it is switched on, its state, size and last error. The fields above are the country
+    /// file's, as before.
+    #[serde(default)]
+    pub editions: Vec<GeoipEditionStatus>,
+}
+
+/// REQ: OBS-902 (T26.10, ADR-1122 section 4) - one edition of this node's GeoIP database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GeoipEditionStatus {
+    /// `country`, `city` or `network_owner`.
+    pub edition: String,
+    /// `[map.geoip] enabled` and this edition's switch in `databases`.
+    pub enabled: bool,
+    /// `off`, `missing`, `downloading`, `ready` or `failed`, as the country file's.
+    pub state: String,
+    /// The month of the source, `YYYY-MM`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_month: Option<String>,
+    /// When the file was built (a MaxMind-format file: its `build_epoch`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// The file's size on disk.
+    pub size_bytes: u64,
+    /// The file's `database_type` (a MaxMind-format file only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_type: Option<String>,
+    /// The file's `description` in English (a MaxMind-format file only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Nodes of the file's search tree (a MaxMind-format file only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_count: Option<u64>,
+    /// The tree's record size in bits: 24, 28 or 32 (a MaxMind-format file only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_size: Option<u16>,
+    /// When the next check is due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check_at: Option<String>,
+    /// A stable code, as `GeoipStatus.lastError`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// The words that explain `lastError`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_detail: Option<String>,
+    /// The host and list of a `blocked_by_own_list` error, as `GeoipStatus`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_list: Option<String>,
+    /// Bytes of this edition's running (or last) download that are on disk, and its announced length.
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    #[serde(default)]
+    pub download_total_bytes: u64,
+    /// More than 90 days old.
+    pub old: bool,
+    /// The attribution this edition's licence asks for.
+    pub attribution: String,
 }
 
 /// REQ: OBS-902, API-901 (T26.9) - what "Check" found: the size the source announces and what an

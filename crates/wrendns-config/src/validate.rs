@@ -3263,6 +3263,13 @@ fn map_geoip(g: &crate::MapGeoipConfig, r: &mut Report<'_>) {
             );
         }
     }
+    // REQ: OBS-902 (T26.10) - with the database on, at least one edition is switched on.
+    if g.enabled && !g.databases.any() {
+        r.err(
+            "map.geoip.databases",
+            "switch on at least one database (country, city or network_owner), or turn GeoIP off",
+        );
+    }
     if let Some(c) = &g.home_country
         && !(c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic()))
     {
@@ -3287,7 +3294,9 @@ fn geoip_unsupported_file(url: &str) -> Option<&'static str> {
         .map_or("", |(_, p)| p);
     let name = path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
     if name.contains(".mmdb") {
-        return Some("a .mmdb (MaxMind format) file is not supported");
+        return Some(
+            "a .mmdb (MaxMind format) file is not a source of the country file (the city and network_owner switches of `databases` fetch DB-IP's MMDB files; an MMDB of your own comes with a later version)",
+        );
     }
     for ext in [".zip", ".tar.gz", ".tgz", ".bz2", ".xz", ".zst", ".7z"] {
         if name.ends_with(ext) {
@@ -3298,7 +3307,9 @@ fn geoip_unsupported_file(url: &str) -> Option<&'static str> {
         return Some("an uncompressed .csv is not supported, the file must be gzipped");
     }
     if name.contains("-city-") || name.contains("-asn-") {
-        return Some("the city and ASN files are not supported, only the country file");
+        return Some(
+            "the city and ASN files are fetched by the city and network_owner switches of `databases`, not through the country source",
+        );
     }
     None
 }
