@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use super::{SYSTEMCTL_LIMIT, SYSTEMCTL_PATHS};
 
-/// The most output read from one `systemctl` call.
+/// REQ: OPS-903 (ADR-1125 point 10) — the most output read from one `systemctl` call.
 const OUTPUT_MAX: u64 = 256 * 1024;
 
 /// What the helper asks systemd. Tests use a fake; [`Systemctl`] runs the real one.
@@ -88,7 +88,8 @@ impl Systemctl {
     }
 }
 
-/// How long the output may stay open after `systemctl` exited.
+/// REQ: OPS-903 (ADR-1125 point 10) — how long the output may stay open after `systemctl`
+/// exited (a process it left holding the pipe cannot hold the helper).
 const OUTPUT_WAIT: Duration = Duration::from_secs(5);
 
 /// Waits for `child` at most `limit`; past it the child is killed and `None` returned.

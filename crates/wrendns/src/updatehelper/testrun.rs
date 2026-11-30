@@ -11,7 +11,8 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-/// The most of a test run's output read.
+/// REQ: OPS-903 (ADR-1125 point 10) — the most of a test run's output read (a `--version`
+/// line is far shorter).
 const OUTPUT_MAX: u64 = 4096;
 
 /// Runs `path --version` and returns what it printed.

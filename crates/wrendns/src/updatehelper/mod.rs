@@ -89,7 +89,8 @@ pub(crate) const SYSTEMCTL_PATHS: [&str; 2] = ["/usr/bin/systemctl", "/bin/syste
 /// The node's unit and the recovery timer the installing instance starts (design 4.1).
 pub(crate) const SERVICE: &str = "wrendns.service";
 pub(crate) const RECOVER_TIMER: &str = "wrendns-update-recover.timer";
-/// How long a job verb or the CLI waits for the lock before it answers `busy`.
+/// REQ: OPS-903 (ADR-1125 point 10) — how long a job verb or the CLI waits for the lock before
+/// it answers `busy` (an `install` request does not wait).
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(10);
 /// REQ: OPS-903 (ADR-1125 point 9) — the longest sentence a refusal carries into the journal,
 /// `status.json`, the answer and the log: text from the network or from a file is cut here.

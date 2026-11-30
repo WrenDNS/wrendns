@@ -27,7 +27,8 @@ const SWAPPED: &str = "swapped";
 const LOCK: &str = "lock";
 const COUNT_LOCK: &str = "count.lock";
 const STATUS: &str = "status.json";
-/// The largest state file read back.
+/// REQ: OPS-903 (ADR-1125 points 9 and 10) — the largest state file read back; a larger one
+/// reads as `state_unknown`.
 const STATE_MAX: u64 = 256 * 1024;
 
 /// Who started a job.

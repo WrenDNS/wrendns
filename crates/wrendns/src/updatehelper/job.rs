@@ -16,7 +16,7 @@ use super::{
     Code, Helper, JUDGE_UNREADABLE_MAX, PROBATION, PROBATION_CAP, Refusal, SERVICE, STATE_VERSION,
 };
 
-/// How often the start check looks again.
+/// REQ: OPS-903 (ADR-1125 point 10) — how often the start check looks again.
 const POLL: Duration = Duration::from_secs(1);
 
 /// What the judgment of a probation found.

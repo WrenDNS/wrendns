@@ -19,7 +19,8 @@ const VARS: [&str; 3] = [
     "WRENDNS_UPDATES_FROM_UI",
     "WRENDNS_UPDATES_INDEX_URL",
 ];
-/// The largest configuration or environment file read.
+/// REQ: OPS-903 (ADR-1125 point 10) — the largest configuration or environment file read; a
+/// larger one is `config_untrusted`.
 const FILE_MAX: u64 = 1024 * 1024;
 
 /// Which off switch is set (design 4.3: any one makes installs `disabled`).
