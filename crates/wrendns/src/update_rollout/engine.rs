@@ -59,6 +59,8 @@ pub(crate) const STEP_LIMIT_S: u64 = 20 * 60;
 pub(crate) const PAUSE_LIMIT_S: u64 = 60 * 60;
 /// REQ: CLU-902 (ADR-1124 point 16) — a record that has not advanced for this long is not resumed.
 pub(crate) const STALE_S: u64 = 60 * 60;
+/// REQ: CLU-902 (ADR-1124 point 16) — how often a record under way is stamped as advanced.
+pub(crate) const ADVANCE_EVERY_S: u64 = 60;
 /// REQ: CLU-902 (design 6.4 step 5) — a node silent this long during its bake fails it.
 pub(crate) const SILENT_MS: u64 = 30_000;
 /// REQ: OPS-010, CLU-902 (ADR-118, ADR-1124 point 13) — a hand-over that has not produced another
@@ -781,7 +783,9 @@ pub(crate) fn tick(rec: &mut UpdateRolloutMsg, w: &World, mem: &mut Memory) -> V
     if rec.current == current {
         begin(rec, w, mem, &mut out);
     }
-    if running(rec) {
+    // The record advances while anything is under way, at most once a minute: the 60-minute
+    // rule needs no finer clock, and each change is a write on every member (SD cards).
+    if running(rec) && w.now_s().saturating_sub(rec.advanced_s) >= ADVANCE_EVERY_S {
         rec.advanced_s = w.now_s();
     }
     out

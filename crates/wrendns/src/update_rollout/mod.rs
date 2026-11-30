@@ -947,7 +947,10 @@ fn tick_blocking(
     }
     let (actions, rec, _) = drive(hub, &w);
     let rec = rec?;
-    if let Some(c) = &src.cluster {
+    // Carried in the heartbeat (set only when it differs: a change sends a heartbeat at once).
+    if let Some(c) = &src.cluster
+        && c.local_state().update.rollout.as_ref() != Some(&rec)
+    {
         let carried = rec.clone();
         c.set_update(|u| u.rollout = Some(carried));
     }
