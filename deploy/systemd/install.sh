@@ -93,11 +93,25 @@ if [ -z "$CONFIG_ONLY" ] && [ -x "$INSTALLED" ] \
   HAS_HELPER=yes
 fi
 # Stops when a job is open (`update-helper status` exits 3). Without `lenient`, a status that
-# cannot be read stops too.
+# cannot be read stops too. While another update action holds the helper's lock (exit 4: a
+# download from the web UI, a self-update) it waits and asks again, up to BUSY_WAIT seconds
+# (ADR-1125 point 16d).
+BUSY_WAIT=900
 stop_if_job_open() { # [lenient]
   [ "$HAS_HELPER" = yes ] || return 0
-  rc=0
-  out="$("$INSTALLED" update-helper status 2>&1)" || rc=$?
+  waited=0
+  while :; do
+    rc=0
+    out="$("$INSTALLED" update-helper status 2>&1)" || rc=$?
+    [ "$rc" -eq 4 ] || break
+    if [ "$waited" -ge "$BUSY_WAIT" ]; then
+      printf '%s\n' "$out" >&2
+      die "another update action has held the update helper's lock for $((BUSY_WAIT / 60)) minutes: nothing was changed; run this again once it ends (sudo $INSTALLED update-helper status)"
+    fi
+    [ "$waited" -gt 0 ] || say "Another update action is running (a download from the web UI can take up to 10 minutes): waiting for it"
+    sleep 5
+    waited=$((waited + 5))
+  done
   case "$rc" in
     0) ;;
     3) printf '%s\n' "$out" >&2; die "$JOB_OPEN_MSG" ;;
@@ -208,13 +222,33 @@ uninstall() {
     say "Stopping and removing the wrendns service"
     systemctl disable --now wrendns >/dev/null 2>&1 || true
   fi
-  # REQ: OPS-904 (T43.3; design 7.1) — the update helper: its units (through the binary while it
-  # has the command, then by name), its user, its state, and the two kept binaries below.
-  if [ "$HAS_HELPER" = yes ]; then "$INSTALLED" update-helper remove >/dev/null 2>&1 || true; fi
+  # REQ: OPS-904 (T43.3; design 7.1; ADR-1125 point 16g) — the update helper: with the service
+  # stopped (so the node can ask for nothing more), the sockets and the timer off, and every
+  # helper instance still running stopped (`disable --now` on the sockets does not stop them),
+  # its units go through the binary while it has the command (a job still open stops the
+  # uninstall here: `busy`), then by name; then its user, its state, and the two kept binaries.
   # shellcheck disable=SC2086
   systemctl disable --now $HELPER_UNITS >/dev/null 2>&1 || true
+  systemctl stop 'wrendns-update@*.service' 'wrendns-update-job@*.service' wrendns-update-recover.service >/dev/null 2>&1 || true
+  if [ "$HAS_HELPER" = yes ]; then
+    rc=0
+    out="$("$INSTALLED" update-helper remove 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      case "$out" in
+        *"error: busy:"*)
+          printf '%s\n' "$out" >&2
+          die "an update job is open, so the update helper was not removed and the uninstall stopped here (the service is stopped): end the job with 'sudo $INSTALLED self-update --close-probation' or '--rollback', then run the uninstall again"
+          ;;
+        # A state the helper cannot read does not trap an uninstall: the units go by name below.
+        *) printf '%s\n' "$out" >&2 ;;
+      esac
+    fi
+  fi
   for f in $HELPER_FILES; do rm -f "/etc/systemd/system/$f"; done
-  userdel wrendns-upd >/dev/null 2>&1 || deluser wrendns-upd >/dev/null 2>&1 || true
+  UPD_USER_LEFT=no
+  if id wrendns-upd >/dev/null 2>&1; then
+    userdel wrendns-upd >/dev/null 2>&1 || deluser wrendns-upd >/dev/null 2>&1 || UPD_USER_LEFT=yes
+  fi
   groupdel wrendns-upd >/dev/null 2>&1 || delgroup wrendns-upd >/dev/null 2>&1 || true
   rm -rf /var/lib/wrendns-update
   rm -f /etc/systemd/system/wrendns.service
@@ -225,7 +259,12 @@ uninstall() {
   rm -f "$PREFIX/bin/wrendns" "$PREFIX/bin/wrendns.prev" "$PREFIX/bin/wrendns.old" \
     "$PREFIX/bin/wrendns.new" "$PREFIX/bin/.wrendns.new" "$PREFIX/bin/.wrendns.prev.tmp" \
     "$PREFIX/bin/.wrendns.restore.tmp"
-  say "Removed $PREFIX/bin/wrendns, the update helper and its user"
+  if [ "$UPD_USER_LEFT" = yes ]; then
+    say "Removed $PREFIX/bin/wrendns and the update helper"
+    say "warning: the user wrendns-upd could not be removed (a process of it may still run): remove it with: sudo userdel wrendns-upd"
+  else
+    say "Removed $PREFIX/bin/wrendns, the update helper and its user"
+  fi
 
   if [ -f "$RESOLVED_DROPIN" ]; then
     if [ "$RESTORE_RESOLVER" = yes ]; then

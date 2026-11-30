@@ -207,6 +207,45 @@ helper_refuses unsafe_user "wrendns-upd in the group wrendns"
 gpasswd -d wrendns-upd wrendns >/dev/null
 /usr/local/bin/wrendns update-helper install >/dev/null || fail "update-helper install after the refusals"
 helper_installed "after the refusals"
+# REQ: OPS-904 (ADR-1125 point 16a) — a unit that runs as another account is refused: the
+# sockets serve only wrendns.
+echo "== ops_904: update-helper install refuses a unit running as another user"
+install -d -m 0755 /etc/systemd/system/wrendns.service.d
+printf '[Service]\nUser=root\n' > "$DROPIN_E2E"
+systemctl daemon-reload
+helper_refuses unit_mismatch "a unit running as root"
+rm -f "$DROPIN_E2E"
+systemctl daemon-reload
+
+# REQ: OPS-904 (design 7.3; ADR-1125 point 16a) — a re-run that changes a socket's unit file
+# restarts the live socket, so it takes the new text: a socket started from an older text
+# (MaxConnections=2) shows the embedded one (4) after update-helper install.
+echo "== ops_904: a refresh restarts the socket whose unit file changed"
+sed -i 's/^MaxConnections=4$/MaxConnections=2/' /etc/systemd/system/wrendns-update.socket
+systemctl daemon-reload
+systemctl restart wrendns-update.socket
+[ "$(systemctl show -p MaxConnections --value wrendns-update.socket)" = 2 ] || fail "the test socket did not take MaxConnections=2"
+/usr/local/bin/wrendns update-helper install >/dev/null || fail "update-helper install over an older socket"
+mc="$(systemctl show -p MaxConnections --value wrendns-update.socket)"
+[ "$mc" = 4 ] || fail "the live socket kept MaxConnections=$mc after the refresh"
+helper_installed "after the refresh"
+
+# REQ: OPS-904 (design 4.1; ADR-1125 points 16d and 16e) — while another action holds the
+# helper's lock, status exits 4 (install.sh waits) and disable and enable still work.
+echo "== ops_904: a held lock: status exits 4, disable and enable are not kept waiting"
+# status waits up to 10 s for the lock before it reads it as held, so the holder keeps it 20 s
+# and is waited for, not killed (its sleep would keep the lock).
+flock /var/lib/wrendns-update/private/lock sleep 20 &
+holder=$!
+sleep 1
+rc=0
+/usr/local/bin/wrendns update-helper status >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 4 ] || fail "update-helper status exited $rc while the lock is held, not 4"
+timeout 5 /usr/local/bin/wrendns update-helper disable >/dev/null || fail "disable waited for the lock or failed"
+[ -e /var/lib/wrendns-update/disabled ] || fail "disable left no root marker while the lock is held"
+timeout 5 /usr/local/bin/wrendns update-helper enable >/dev/null || fail "enable waited for the lock or failed"
+[ ! -e /var/lib/wrendns-update/disabled ] || fail "enable left the root marker while the lock is held"
+wait "$holder" || true
 
 # REQ: OPS-904 (T43.3 AC 4, 5 and 8) — while a job is open (a journal entry in probation, with
 # no job marker so the recovery units stay off): install.sh stops with self-update's message
@@ -300,6 +339,8 @@ done
 for u in $HELPER_UNITS; do
   systemctl is-active --quiet "$u" && fail "$u still runs after the uninstall"
 done
+left="$(systemctl list-units --no-legend --state=active 'wrendns-update*' 2>/dev/null)"
+[ -z "$left" ] || fail "a helper unit still runs after the uninstall: $left"
 id wrendns-upd >/dev/null 2>&1 && fail "the wrendns-upd user is still there"
 [ -e /usr/local/bin/wrendns.prev ] && fail "wrendns.prev is still there"
 [ -e /usr/local/bin/wrendns.old ] && fail "wrendns.old is still there"
