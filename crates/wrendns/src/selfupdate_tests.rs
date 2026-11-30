@@ -98,6 +98,37 @@ fn ops_904_explicit_channel_wins_on_every_build() {
     }
 }
 
+/// The index URL a bare or flagged `self-update` on a build stamped `build` would fetch.
+fn index_base(build: &str, flag: Option<Channel>) -> String {
+    base_url(&Options {
+        channel: channel_for(flag, build),
+        check: true,
+        restart: false,
+        base_url: None,
+        exe: None,
+    })
+}
+
+// REQ: OPS-004, OPS-904 — with no flag, an edge build fetches the edge index, a stable or dev
+// build the stable one (the index URLs `base_url` gives for each channel).
+#[test]
+fn ops_004_self_update_defaults_to_the_build_channel() {
+    let edge = format!("{RELEASES}/download/edge");
+    let stable = format!("{RELEASES}/latest/download");
+    assert_eq!(index_base("edge", None), edge);
+    assert_eq!(index_base("stable", None), stable);
+    assert_eq!(index_base("dev", None), stable);
+}
+
+// REQ: OPS-004, OPS-904 — `--channel` picks the index on every build, whatever it is stamped with.
+#[test]
+fn ops_004_self_update_channel_flag_overrides() {
+    let edge = format!("{RELEASES}/download/edge");
+    let stable = format!("{RELEASES}/latest/download");
+    assert_eq!(index_base("edge", Some(Channel::Stable)), stable);
+    assert_eq!(index_base("stable", Some(Channel::Edge)), edge);
+}
+
 #[test]
 fn ops_004_signature_and_checksums() {
     let sums = fixture("SHA256SUMS");
