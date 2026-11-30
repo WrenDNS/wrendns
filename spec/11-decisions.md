@@ -4277,6 +4277,8 @@ Revisit if a profile on real hardware shows syscalls dominating at the target ra
 - Users of dnscrypt-proxy's server list can paste stamps directly.
 - About 100 KiB more in the binary.
 
+**Amended 2026-11-29 (RUSTSEC-2026-0620, NFR-005):** the `crypto_box` crate pinned `curve25519-dalek` 4.1.3, which has no fixed 4.x release, and no released `crypto_box` uses 5.1 or later. `wrendns-upstream` now builds the same boxes itself from `x25519-dalek` 3 and `crypto_secretbox` 0.1 (the shared secret through HSalsa20 or HChaCha20 with a zero input, as libsodium's `crypto_box_beforenm`). The wire format is unchanged, checked against known answers captured from the crate it replaced and against the NaCl paper's example. A peer key of low order (shared secret all zero) is rejected, as libsodium does (`SharedSecret::was_contributory`; owner decision 2026-11-29): a certificate carrying such a key is skipped like an invalid one, and the test resolver drops a query packet from such a client key (the product has no DNSCrypt server). The one remaining difference from the old library is the scalar: `x25519-dalek` multiplies by the RFC 7748 clamped scalar, as libsodium does, where `crypto_box` 0.9 used the unclamped scalar reduced modulo the group order; the two give the same result for every honest key.
+
 ## ADR-078 — DHCPv4: authoritative, broadcast replies, leases name devices (Superseded)
 **Superseded by:** ADR-091. The DHCP server was removed on 2026-10-06; this record stays for history.
 **Context:** T7.19 (OPS-008; `08` §7). The spec lists the options, static leases, and a lease file, but not the server's stance toward clients asking for foreign addresses, how replies reach clients without an address, or how leases "feed client naming".
