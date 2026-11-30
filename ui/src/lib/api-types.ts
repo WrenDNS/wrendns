@@ -3826,16 +3826,20 @@ export interface paths {
          *     channel. On the primary under automatic failover, `handover` (default true) hands the primary
          *     role to another eligible node first (configuration changes pause for about 30 s); otherwise
          *     the primary keeps the role and the answer's `note` says to promote another node first. It
-         *     changes no configuration, so a GitOps-managed cluster takes it too. Needs the operator role
-         *     (agents: the `ops:maintenance` scope); audit-logged as `node.maintenance.start`.
+         *     changes no configuration, so a GitOps-managed cluster takes it too. A window an update rollout
+         *     owns (a node's update step) is replaced only by an administrator's interactive session
+         *     (`update_running` otherwise). Needs the operator role (agents: the `ops:maintenance` scope);
+         *     audit-logged as `node.maintenance.start`.
          */
         post: operations["start"];
         /**
          * End maintenance on a node.
          * @description The node is ready again at once (if it's otherwise ready), and alerts and the health level
          *     cover it again: conditions that hold count from now, so an alert with `for_secs` waits its
-         *     usual time. Nothing happens if it wasn't in maintenance. `id` as for starting. Needs the
-         *     operator role (agents: `ops:maintenance`); audit-logged as `node.maintenance.end`.
+         *     usual time. Nothing happens if it wasn't in maintenance. `id` as for starting. A window an
+         *     update rollout owns (a node's update step) is ended early only by the rollout or an
+         *     administrator's interactive session, never by a token (`update_running`). Needs the operator
+         *     role (agents: `ops:maintenance`); audit-logged as `node.maintenance.end`.
          */
         delete: operations["end"];
         options?: never;
@@ -22949,6 +22953,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The node's window belongs to an update rollout, and only an administrator's session may replace it (`update_running`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description No reason, or a window too short or too long (`maintenance_invalid`, `maintenance_too_long`; agents at most 2 h). */
             422: {
                 headers: {
@@ -22992,6 +23005,15 @@ export interface operations {
             };
             /** @description No such node (`node_unknown`). */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The node's window belongs to an update rollout, and only the rollout or an administrator's session may end it (`update_running`). */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

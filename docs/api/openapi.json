@@ -11012,7 +11012,7 @@
           "system"
         ],
         "summary": "Start maintenance on a node.",
-        "description": "For `forSecs` (60 to 86,400; agents at most 7,200; default the node's\n`[node] maintenance_default_secs`, 3,600) the node answers `/readyz` with 503 so load\nbalancers and Kubernetes stop sending it new queries, while every DNS listener keeps\nanswering whatever still arrives. Its alerts and health conditions are left out, and it\ndoesn't stand in elections, until the window ends (by itself, or with DELETE). The window\nsurvives a restart. Starting again replaces the window. `id` is `local` (the node answering)\nor a cluster node's ID, site, or pod name: the request goes to that node over the cluster\nchannel. On the primary under automatic failover, `handover` (default true) hands the primary\nrole to another eligible node first (configuration changes pause for about 30 s); otherwise\nthe primary keeps the role and the answer's `note` says to promote another node first. It\nchanges no configuration, so a GitOps-managed cluster takes it too. Needs the operator role\n(agents: the `ops:maintenance` scope); audit-logged as `node.maintenance.start`.",
+        "description": "For `forSecs` (60 to 86,400; agents at most 7,200; default the node's\n`[node] maintenance_default_secs`, 3,600) the node answers `/readyz` with 503 so load\nbalancers and Kubernetes stop sending it new queries, while every DNS listener keeps\nanswering whatever still arrives. Its alerts and health conditions are left out, and it\ndoesn't stand in elections, until the window ends (by itself, or with DELETE). The window\nsurvives a restart. Starting again replaces the window. `id` is `local` (the node answering)\nor a cluster node's ID, site, or pod name: the request goes to that node over the cluster\nchannel. On the primary under automatic failover, `handover` (default true) hands the primary\nrole to another eligible node first (configuration changes pause for about 30 s); otherwise\nthe primary keeps the role and the answer's `note` says to promote another node first. It\nchanges no configuration, so a GitOps-managed cluster takes it too. A window an update rollout\nowns (a node's update step) is replaced only by an administrator's interactive session\n(`update_running` otherwise). Needs the operator role (agents: the `ops:maintenance` scope);\naudit-logged as `node.maintenance.start`.",
         "operationId": "start",
         "parameters": [
           {
@@ -11056,6 +11056,16 @@
               }
             }
           },
+          "409": {
+            "description": "The node's window belongs to an update rollout, and only an administrator's session may replace it (`update_running`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
             "description": "No reason, or a window too short or too long (`maintenance_invalid`, `maintenance_too_long`; agents at most 2 h).",
             "content": {
@@ -11083,7 +11093,7 @@
           "system"
         ],
         "summary": "End maintenance on a node.",
-        "description": "The node is ready again at once (if it's otherwise ready), and alerts and the health level\ncover it again: conditions that hold count from now, so an alert with `for_secs` waits its\nusual time. Nothing happens if it wasn't in maintenance. `id` as for starting. Needs the\noperator role (agents: `ops:maintenance`); audit-logged as `node.maintenance.end`.",
+        "description": "The node is ready again at once (if it's otherwise ready), and alerts and the health level\ncover it again: conditions that hold count from now, so an alert with `for_secs` waits its\nusual time. Nothing happens if it wasn't in maintenance. `id` as for starting. A window an\nupdate rollout owns (a node's update step) is ended early only by the rollout or an\nadministrator's interactive session, never by a token (`update_running`). Needs the operator\nrole (agents: `ops:maintenance`); audit-logged as `node.maintenance.end`.",
         "operationId": "end",
         "parameters": [
           {
@@ -11109,6 +11119,16 @@
           },
           "404": {
             "description": "No such node (`node_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The node's window belongs to an update rollout, and only the rollout or an administrator's session may end it (`update_running`).",
             "content": {
               "application/json": {
                 "schema": {
