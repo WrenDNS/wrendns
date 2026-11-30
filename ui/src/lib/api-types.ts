@@ -8650,6 +8650,16 @@ export interface components {
         GeoipStatus: {
             /** @description The attribution the database's licence (CC BY 4.0) asks for. */
             attribution: string;
+            /**
+             * @description REQ: UPS-009, OBS-902 (T26.8) - with `lastError` `blocked_by_own_list`: the host the
+             *     download could not reach, which this node's own block list blocks.
+             */
+            blockedHost?: string | null;
+            /**
+             * @description With `lastError` `blocked_by_own_list`: the name of the list that blocks `blockedHost`.
+             *     "Allow this name" adds a quick rule for the host.
+             */
+            blockedList?: string | null;
             /** @description `[map.geoip] enabled`. */
             enabled: boolean;
             /**

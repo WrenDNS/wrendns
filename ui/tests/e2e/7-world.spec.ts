@@ -447,6 +447,54 @@ test('obs_902 operator sees geoip read-only', async ({ browser }) => {
   await ctx.close();
 });
 
+// REQ: UPS-009, OBS-902 (T26.8) - a download that failed because one of the node's own lists blocks the
+// source's host names the list and the host, and an operator may allow the name (a quick rule, audited
+// like any change); a viewer reads it and is told who can.
+test('obs_902 geoip card names a block by our own list', async ({ browser }) => {
+  const failed = {
+    enabled: true,
+    state: 'failed',
+    rows: 0,
+    sizeBytes: 0,
+    old: false,
+    attribution: 'IP geolocation by DB-IP.com (CC BY 4.0)',
+    lastError: 'blocked_by_own_list',
+    blockedHost: 'download.db-ip.com',
+    blockedList: 'Ads and trackers',
+  };
+  const mock = async (page: Page) => {
+    await page.route(/\/api\/v1\/map\/geoip$/, (route) => (route.request().method() === 'GET' ? route.fulfill({ json: failed }) : route.fallback()));
+  };
+  // The admin: the list and the host are named, and the action sends one allow rule for the host.
+  const admin = await open(browser, null, { mock: false });
+  await mock(admin.page);
+  const rule: unknown[] = [];
+  await admin.page.route(/\/api\/v1\/rules\/own-fetch-download-db-ip-com$/, async (route) => {
+    rule.push(route.request().postDataJSON());
+    await route.fulfill({ json: { impact: 'Allowed.', warnings: [] } });
+  });
+  await admin.page.goto('/#/settings?tab=queries');
+  await expect(admin.page.getByTestId('geoip-card')).toBeVisible();
+  await expect(admin.page.getByTestId('geoip-own-block-list')).toHaveText('Ads and trackers');
+  await expect(admin.page.getByTestId('geoip-own-block-host')).toHaveText('download.db-ip.com');
+  await admin.page.getByTestId('geoip-own-block-allow').click();
+  await expect(admin.page.getByTestId('geoip-own-block-allowed')).toBeVisible();
+  expect(rule).toEqual([expect.objectContaining({ action: 'allow', domain: 'download.db-ip.com' })]);
+  await admin.ctx.close();
+  // A viewer reads the same words and has no action.
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await mock(page);
+  await page.goto('/#/settings?tab=queries');
+  await page.getByLabel('Username', { exact: true }).fill(VIEWER.user);
+  await page.getByLabel('Password', { exact: true }).fill(VIEWER.pass);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByTestId('geoip-own-block-list')).toHaveText('Ads and trackers', { timeout: 30_000 });
+  await expect(page.getByTestId('geoip-own-block-allow')).toHaveCount(0);
+  await expect(page.getByTestId('geoip-own-block-ask')).toContainText('An operator can allow this name');
+  await ctx.close();
+});
+
 test('obs_902 world view by country against the real node', async ({ browser }) => {
   // The database is ready (the card test installed it). Lookups for names under `cache.e2e.test`
   // go to the stub upstream, which answers 192.0.2.7: the source file above puts that in IE. A

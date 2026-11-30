@@ -67,6 +67,8 @@
       entry_budget: Number(entryBudget),
       ads_tier: adsTier,
     };
+    // REQ: UPS-009 (T26.8) — a write replaces the entry: the own-downloads switch (Upstreams page) is kept as read.
+    if (defs.own_fetches_bypass_lists === false) all.own_fetches_bypass_lists = false;
     const secs = Math.round(Number(refreshHours) * 3600);
     if (secs !== storedSecs) all.refresh_secs = secs;
     for (const k of fileSet) delete all[k];

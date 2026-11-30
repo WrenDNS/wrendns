@@ -1735,6 +1735,26 @@
       "docs": "recursive-resolution-no-forwarder"
     },
     {
+      "id": "own-fetches",
+      "title": "The node's own downloads and its block lists",
+      "term": "Own fetches",
+      "summary": "The node itself downloads things: list files, the GeoIP database, update checks, alert and sink endpoints, DNS provider and router APIs. With this on (the default) it finds those servers through your upstream servers and the system's name servers, never through its own block lists, so a list that blocks a name the node needs cannot stop the node's own work.",
+      "when": "A download fails and the node's own block list is the reason, or you block on purpose a host that the node contacts (an update server, a telemetry endpoint) and want the node to keep out as well.",
+      "example": "A list blocks the GeoIP download's host. With this on the database still downloads. With it off the status says blocked_by_own_list, names the list, and offers Allow this name.",
+      "caution": "Off means the node's own fetches follow your block lists, and a fetch that needs a blocked name fails until you allow the name. Allow this name adds a quick rule for the name only.",
+      "docs": "filter-lists"
+    },
+    {
+      "id": "blocked-by-own-list",
+      "title": "A download blocked by the node's own list",
+      "term": "blocked_by_own_list",
+      "summary": "The node could not reach a server for one of its own downloads because one of its own block lists blocks the server's name. The message names the list and the host.",
+      "when": "A GeoIP database, a list or another download fails with this code.",
+      "example": "The GeoIP card says the host download.db-ip.com is blocked by the list Ads and offers Allow this name.",
+      "caution": "Allow this name adds a quick rule that allows the name for everyone, so other devices can reach it too. Turning the own-fetch switch on instead keeps the name blocked for devices.",
+      "docs": "filter-lists"
+    },
+    {
       "id": "list-limits",
       "title": "List size and staleness",
       "term": "List limits",

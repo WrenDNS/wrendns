@@ -12,6 +12,8 @@ export const LIST_LIMIT_CAP_BYTES = 128 * MIB;
 export type ListFailure =
   | { kind: 'too_large'; limit: number; seen: number | null; suggestedMiB: number | null }
   | { kind: 'not_found'; status: number }
+  // REQ: UPS-009 (T26.8) — the node's own block list blocks the list's host: `blocked_by_own_list(host, list)`.
+  | { kind: 'blocked_by_own_list'; host: string; list: string }
   | { kind: 'other' };
 
 /** The per-list `max_bytes` to suggest, in whole MiB: the size the server announced plus a
@@ -25,6 +27,8 @@ export function suggestLimitMiB(limit: number, seen: number | null): number | nu
 
 export function classifyListError(error: string | null | undefined): ListFailure | null {
   if (!error) return null;
+  const blocked = /blocked_by_own_list\(([^,)]+), ([^)]*)\)/.exec(error);
+  if (blocked) return { kind: 'blocked_by_own_list', host: blocked[1], list: blocked[2] };
   const big = /larger than the (\d+)-byte limit/.exec(error);
   if (big) {
     const limit = Number(big[1]);

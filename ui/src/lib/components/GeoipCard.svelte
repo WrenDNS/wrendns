@@ -9,6 +9,7 @@
   import { poll } from '../poll';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
+  import AllowOwnFetch from './AllowOwnFetch.svelte';
   import { route, navigate } from '../router.svelte';
   import { HOME_COUNTRY_LINK } from '../home-link';
 
@@ -181,6 +182,7 @@
     not_https: 'the source is not an HTTPS URL',
     address_refused: 'the source is a link-local or cloud-metadata address',
     download_failed: 'the download failed',
+    blocked_by_own_list: "one of this node's own block lists blocks the source's host",
   };
   const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '');
   const size = (b: number) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MiB` : `${Math.max(1, Math.round(b / 1024))} KiB`);
@@ -205,7 +207,11 @@
       {#if status.updatedAt}<dt>Built here</dt><dd data-testid="geoip-updated">{when(status.updatedAt)}</dd>{/if}
       {#if status.sizeBytes > 0}<dt>On disk</dt><dd data-testid="geoip-size">{size(status.sizeBytes)}, {status.rows.toLocaleString()} rows</dd>{/if}
       {#if status.nextCheckAt && status.enabled}<dt>Next check</dt><dd data-testid="geoip-next">{when(status.nextCheckAt)}</dd>{/if}
-      {#if status.lastError}
+      {#if status.lastError === 'blocked_by_own_list' && status.blockedHost && status.blockedList}
+        <!-- REQ: UPS-009, OBS-902 (T26.8) — the download's host is blocked by one of this node's own lists. -->
+        <dt>Last error</dt>
+        <dd class="warn-text" data-testid="geoip-error"><code>{status.lastError}</code>: <AllowOwnFetch host={status.blockedHost} list={status.blockedList} testid="geoip-own-block" /> The previous database, if there is one, is kept.</dd>
+      {:else if status.lastError}
         <dt>Last error</dt>
         <dd class="warn-text" data-testid="geoip-error"><code>{status.lastError}</code>: {ERROR_WORDS[status.lastError] ?? 'not accepted'}. The previous database, if there is one, is kept.</dd>
       {/if}
