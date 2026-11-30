@@ -16,3 +16,4 @@ mod review;
 mod review2;
 mod review3;
 mod selfupdate;
+mod setup;

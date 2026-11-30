@@ -22,6 +22,13 @@ pub(crate) trait Systemd {
     fn show_environment(&self) -> Result<String, String>;
     fn restart(&self, unit: &str) -> Result<(), String>;
     fn start(&self, unit: &str) -> Result<(), String>;
+    /// REQ: OPS-904 (T43.3, design 7.1) — `systemctl daemon-reload`, after root's
+    /// `update-helper install` or `remove` wrote or removed the units.
+    fn daemon_reload(&self) -> Result<(), String>;
+    /// REQ: OPS-904 — `systemctl enable --now <units>` (`update-helper install`).
+    fn enable_now(&self, units: &[&str]) -> Result<(), String>;
+    /// REQ: OPS-904 — `systemctl disable --now <units>` (`update-helper remove`).
+    fn disable_now(&self, units: &[&str]) -> Result<(), String>;
 }
 
 /// The real `systemctl`, at an absolute path.
@@ -150,6 +157,19 @@ impl Systemd for Systemctl {
     fn start(&self, unit: &str) -> Result<(), String> {
         self.run(&["start", unit]).map(drop)
     }
+    fn daemon_reload(&self) -> Result<(), String> {
+        self.run(&["daemon-reload"]).map(drop)
+    }
+    fn enable_now(&self, units: &[&str]) -> Result<(), String> {
+        let mut args = vec!["enable", "--now"];
+        args.extend_from_slice(units);
+        self.run(&args).map(drop)
+    }
+    fn disable_now(&self, units: &[&str]) -> Result<(), String> {
+        let mut args = vec!["disable", "--now"];
+        args.extend_from_slice(units);
+        self.run(&args).map(drop)
+    }
 }
 
 /// A host with no `systemctl` at the fixed paths: every call fails.
@@ -167,6 +187,15 @@ impl Systemd for NoSystemd {
         Err("systemctl not found".into())
     }
     fn start(&self, _: &str) -> Result<(), String> {
+        Err("systemctl not found".into())
+    }
+    fn daemon_reload(&self) -> Result<(), String> {
+        Err("systemctl not found".into())
+    }
+    fn enable_now(&self, _: &[&str]) -> Result<(), String> {
+        Err("systemctl not found".into())
+    }
+    fn disable_now(&self, _: &[&str]) -> Result<(), String> {
         Err("systemctl not found".into())
     }
 }

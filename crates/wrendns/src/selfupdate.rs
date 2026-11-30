@@ -202,6 +202,80 @@ fn with_helper<T>(
     f(&h).map_err(|r| r.sentence)
 }
 
+/// REQ: OPS-904 (T43.3; ADR-1124 point 9, design 7.1) — the helper's one-time step after
+/// `self-update`: the new binary's `update-helper install` after a swap, this binary's own when
+/// it is up to date. Nothing after `--check`, `--rollback` or `--close-probation`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HelperStep {
+    /// This binary's own `update-helper install`, in this process.
+    Own(PathBuf),
+    /// The binary now at this path (the new release) runs its `update-helper install`.
+    New(PathBuf),
+}
+
+/// The step `outcome` calls for (`exe` is this binary's path); none for `--check`, which only
+/// reports.
+pub(crate) fn helper_step(o: &Options, outcome: &Outcome, exe: &Path) -> Option<HelperStep> {
+    if o.check {
+        return None;
+    }
+    match outcome {
+        Outcome::UpToDate => Some(HelperStep::Own(exe.to_path_buf())),
+        Outcome::Updated { previous } => Some(HelperStep::New(previous.with_file_name("wrendns"))),
+        Outcome::Available { .. } | Outcome::RolledBack { .. } | Outcome::ProbationClosed => None,
+    }
+}
+
+/// This binary's path, as `run` finds it.
+pub(crate) fn this_exe(o: &Options) -> Result<PathBuf, String> {
+    match &o.exe {
+        Some(p) => Ok(p.clone()),
+        None => std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(|e| format!("cannot locate this binary: {e}")),
+    }
+}
+
+/// REQ: OPS-904 — runs `step`: the new binary as its own process (`update-helper install`, its
+/// output to this command's, an empty environment, at most 5 minutes), or this binary's own
+/// install in this process. `Err` names why the helper was not installed.
+#[cfg(unix)]
+pub(crate) fn run_helper_step(o: &Options, step: &HelperStep) -> Result<String, String> {
+    match step {
+        HelperStep::Own(exe) => with_helper(o, exe, |h| {
+            h.setup_install(&crate::updatehelper::setup::SystemAccounts)
+        })
+        .map(|r| crate::updatehelper::setup::install_text(&r)),
+        HelperStep::New(exe) => {
+            let mut child = scrubbed(exe)
+                .args(["update-helper", "install"])
+                .env_clear()
+                .current_dir("/")
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("{}: {e}", exe.display()))?;
+            let status = crate::updatehelper::wait_helper(&mut child, HELPER_STEP_LIMIT)
+                .ok_or("the new binary's update-helper install did not finish within 5 minutes")?
+                .map_err(|e| e.to_string())?;
+            if status.success() {
+                Ok(String::new())
+            } else {
+                Err(format!(
+                    "the new binary's update-helper install exited with {status}"
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn run_helper_step(_: &Options, _: &HelperStep) -> Result<String, String> {
+    Err("the update helper runs only on Linux with systemd".into())
+}
+
+/// REQ: OPS-904 — the longest the new binary's `update-helper install` may take.
+const HELPER_STEP_LIMIT: Duration = Duration::from_mins(5);
+
 /// Verifies and installs the release binary for `asset` over `exe`.
 pub(crate) async fn update(
     o: &Options,

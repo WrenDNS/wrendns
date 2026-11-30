@@ -21,7 +21,9 @@ use super::{Code, Helper, Refusal, STATE_VERSION};
 pub(crate) const JOB_OPEN: &str = "an update from the UI is in probation: run 'sudo wrendns update-helper status', then 'sudo wrendns self-update --close-probation' to keep it or '--rollback' to go back";
 
 impl Helper<'_> {
-    fn cli_state(&self) -> Result<(State, Lock), Refusal> {
+    /// Root's state: allocated where missing, opened, locked, and what a dead holder left
+    /// settled (`update-helper install|remove|disable|enable|install-binary` share it, T43.3).
+    pub(super) fn cli_state(&self) -> Result<(State, Lock), Refusal> {
         State::allocate(&self.paths).map_err(|e| {
             let hint = if e.kind() == std::io::ErrorKind::PermissionDenied {
                 ": run it as root (sudo wrendns self-update)"

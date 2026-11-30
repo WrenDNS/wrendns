@@ -1,0 +1,716 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The one-time step (REQ: OPS-904, OPS-004, OPS-903; T43.3, ADR-1124 points 6 and 9, design
+//! 4.6 "install.sh under the lock" and 7.1): root's `wrendns update-helper install`, `remove`,
+//! `status`, `disable`, `enable` and `install-binary`, each in its own process, never through a
+//! socket, under the helper's lock (`status` changes no file and takes the lock only to read
+//! a settled state).
+//!
+//! `install` refuses while a job is open (`busy`: units are never written under a job), a
+//! container or a host with no `wrendns.service` (`not_native`), a unit that runs another
+//! binary or whose command line it cannot read (`unit_mismatch`, `config_untrusted`), a prefix
+//! root does not hold alone (`unsafe_prefix`), and an existing `wrendns-upd` that fails the
+//! checks of design 4.9 (`unsafe_user`); only then does it write anything: the user when it is
+//! missing, the six embedded units with the prefix, `daemon-reload`, `enable --now` of the two
+//! sockets and the timer, the units version, and `status.json`. It prints the configuration
+//! files the helper reads. `wrendns.old` is removed once `wrendns.prev` exists.
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use tracing::warn;
+
+use super::install::{EXE, OLD, PREV, hash_of};
+use super::state::{Job, State};
+use super::systemd::wait_within;
+use super::units::render;
+use super::users::{NODE_USER, UPD_USER, check_upd};
+use super::{ASSET_MAX, Code, Helper, RECOVER_TIMER, Refusal};
+
+/// REQ: OPS-904 (design 7.1) — what `update-helper install` enables and `remove` disables.
+pub(crate) const ENABLED: [&str; 3] = [
+    "wrendns-update.socket",
+    "wrendns-update-job.socket",
+    RECOVER_TIMER,
+];
+
+/// REQ: OPS-904 (T43.3) — `update-helper status`'s exit status when a job is open or another
+/// update action holds the lock: `install.sh` stops on it (design 4.6).
+pub(crate) const EXIT_JOB_OPEN: u8 = 3;
+
+/// Where the account tools may be, never found through `PATH` (design 4.6 step 0's rule).
+const USERADD: [&str; 2] = ["/usr/sbin/useradd", "/sbin/useradd"];
+const BUSYBOX_ADDUSER: [&str; 2] = ["/usr/sbin/adduser", "/sbin/adduser"];
+const BUSYBOX_ADDGROUP: [&str; 2] = ["/usr/sbin/addgroup", "/sbin/addgroup"];
+/// A shell that allows no login (design 4.9), the first that exists.
+const NO_LOGIN: [&str; 4] = [
+    "/usr/sbin/nologin",
+    "/sbin/nologin",
+    "/usr/bin/false",
+    "/bin/false",
+];
+/// A home that does not exist, so the user can write none (design 4.9).
+const NO_HOME: &str = "/nonexistent";
+/// REQ: OPS-904 — the longest an account tool may run.
+const ACCOUNT_TOOL_LIMIT: Duration = Duration::from_secs(60);
+
+/// Creates the system user `wrendns-upd` (its own group, no home, no login shell). Tests use a
+/// fake; [`SystemAccounts`] runs the system's tools at fixed paths.
+pub(crate) trait AddUser {
+    fn add_update_user(&self) -> Result<(), String>;
+}
+
+/// The system's `useradd` (or busybox's `addgroup` and `adduser` where there is none).
+#[derive(Debug, Default)]
+pub(crate) struct SystemAccounts;
+
+fn first_of(paths: &[&'static str]) -> Option<&'static str> {
+    paths.iter().copied().find(|p| Path::new(p).is_file())
+}
+
+/// Runs an account tool with an empty environment and a time limit; its error output, bounded,
+/// is the error.
+fn run_tool(program: &str, args: &[&str]) -> Result<(), String> {
+    let mut child = crate::selfupdate::scrubbed(program)
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("LC_ALL", "C")
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{program}: {e}"))?;
+    let stderr = child.stderr.take();
+    let status = wait_within(&mut child, ACCOUNT_TOOL_LIMIT)
+        .ok_or_else(|| format!("{program} did not finish within a minute"))?
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        return Ok(());
+    }
+    let mut msg = String::new();
+    if let Some(s) = stderr {
+        let _ = s.take(300).read_to_string(&mut msg);
+    }
+    Err(format!("{program} exited with {status}: {}", msg.trim()))
+}
+
+impl AddUser for SystemAccounts {
+    fn add_update_user(&self) -> Result<(), String> {
+        let shell = first_of(&NO_LOGIN).ok_or("no nologin or false shell was found")?;
+        if let Some(useradd) = first_of(&USERADD) {
+            return run_tool(
+                useradd,
+                &[
+                    "--system",
+                    "--user-group",
+                    "--no-create-home",
+                    "--home-dir",
+                    NO_HOME,
+                    "--shell",
+                    shell,
+                    "--comment",
+                    "WrenDNS update helper",
+                    UPD_USER,
+                ],
+            );
+        }
+        // Busybox (Alpine): the group first, then the user in it.
+        let (Some(addgroup), Some(adduser)) =
+            (first_of(&BUSYBOX_ADDGROUP), first_of(&BUSYBOX_ADDUSER))
+        else {
+            return Err("neither useradd nor adduser was found".into());
+        };
+        run_tool(addgroup, &["-S", UPD_USER])?;
+        run_tool(
+            adduser,
+            &[
+                "-S",
+                "-D",
+                "-H",
+                "-h",
+                NO_HOME,
+                "-s",
+                shell,
+                "-G",
+                UPD_USER,
+                "-g",
+                "WrenDNS update helper",
+                UPD_USER,
+            ],
+        )
+    }
+}
+
+/// What `update-helper install` did, for the person who ran it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SetupReport {
+    /// The configuration files the helper reads, in order (`None` when they cannot be worked
+    /// out; the reason is in `notes`).
+    pub(crate) files: Option<Vec<PathBuf>>,
+    /// The user `wrendns-upd` was created now.
+    pub(crate) user_created: bool,
+    /// The units version written and recorded.
+    pub(crate) units: u32,
+    /// Warnings: a configuration the helper cannot trust (installs are refused until it is
+    /// fixed), a configuration path that is not the default.
+    pub(crate) notes: Vec<String>,
+}
+
+/// What `update-helper install-binary` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BinaryOutcome {
+    /// The file is the binary already installed: nothing changed.
+    Unchanged,
+    /// Swapped in; the previous binary is kept at this path.
+    Replaced(PathBuf),
+}
+
+/// What `update-helper status` prints, and whether a job is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StatusText {
+    pub(crate) text: String,
+    /// A job is open (or another update action holds the lock): `install.sh` stops.
+    pub(crate) job_open: bool,
+}
+
+/// REQ: OPS-904 — a prefix the units can name as it is: only `A-Z a-z 0-9 / . _ -`, so no
+/// space, `%` specifier, `$` variable, quote or line break reaches a unit file.
+fn plain_prefix(p: &Path) -> bool {
+    p.to_str().is_some_and(|s| {
+        s.starts_with('/')
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+    })
+}
+
+impl Helper<'_> {
+    /// REQ: OPS-904 — these commands are root's (the owner the trust walks expect).
+    fn require_root(&self, what: &str) -> Result<(), Refusal> {
+        if rustix::process::geteuid().as_raw() == self.paths.owner {
+            return Ok(());
+        }
+        Err(Refusal::new(
+            Code::StateUnwritable,
+            format!("run it as root: sudo wrendns update-helper {what}"),
+        ))
+    }
+
+    /// The open job (or a marker) refuses: units, the binary and the helper itself are never
+    /// changed under a job.
+    fn refuse_open_job(st: &State, what: &str) -> Result<(), Refusal> {
+        if st.journal()?.open_job().is_some() || st.swapped() {
+            return Err(Refusal::new(
+                Code::Busy,
+                format!(
+                    "an update job is open on this node, so {what} waits: run 'sudo wrendns update-helper status', then 'sudo wrendns self-update --close-probation' to keep the release or '--rollback' to go back"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// `$PREFIX` (the directory above `$PREFIX/bin`), checked for the units.
+    fn unit_prefix(&self) -> Result<PathBuf, Refusal> {
+        let bad = |why: String| Refusal::new(Code::UnsafePrefix, why);
+        if self.paths.bin.file_name().and_then(|n| n.to_str()) != Some("bin") {
+            return Err(bad(format!(
+                "{} is not a directory named bin: the units name $PREFIX/bin/wrendns",
+                self.paths.bin.display()
+            )));
+        }
+        let prefix = self
+            .paths
+            .bin
+            .parent()
+            .ok_or_else(|| bad("the binary's directory has no parent".into()))?;
+        if !plain_prefix(prefix) {
+            return Err(bad(format!(
+                "the prefix {} holds a character a unit file cannot carry as it is",
+                prefix.display()
+            )));
+        }
+        Ok(prefix.to_path_buf())
+    }
+
+    /// REQ: OPS-904 (design 4.9, 7.1) — `wrendns-upd` created when it is missing, then checked:
+    /// an account that fails the checks is never used (`unsafe_user`). The node's user must exist
+    /// first.
+    fn ensure_update_user(&self, add: &dyn AddUser) -> Result<bool, Refusal> {
+        let unsafe_user = |why: String| Refusal::new(Code::UnsafeUser, why);
+        let users = super::users::read(&self.paths).map_err(unsafe_user)?;
+        users.node_uid().map_err(|e| {
+            unsafe_user(format!("{e}: install WrenDNS first ({NODE_USER} runs it)"))
+        })?;
+        let mut created = false;
+        if !users.passwd.iter().any(|p| p.name == UPD_USER) {
+            add.add_update_user().map_err(|e| {
+                unsafe_user(format!("the user {UPD_USER} could not be created: {e}"))
+            })?;
+            created = true;
+        }
+        let users = super::users::read(&self.paths).map_err(unsafe_user)?;
+        check_upd(&users, &self.paths.trust_root).map_err(|why| {
+            unsafe_user(format!(
+                "{why}: the helper does not use it; remove or fix the account and run this again"
+            ))
+        })?;
+        Ok(created)
+    }
+
+    /// REQ: OPS-904, OPS-903 (T43.3; ADR-1124 points 6 and 9; design 7.1) — `update-helper
+    /// install`: every refusal before anything is written, then the user, the units, systemd and
+    /// the units version.
+    pub(crate) fn setup_install(&self, add: &dyn AddUser) -> Result<SetupReport, Refusal> {
+        self.require_root("install")?;
+        let (st, _lock) = self.cli_state()?;
+        Self::refuse_open_job(&st, "the helper's units are not written")?;
+        if self.in_container {
+            return Err(Refusal::new(
+                Code::NotNative,
+                "this binary runs in a container: the update helper is for native installs",
+            ));
+        }
+        let props = self.unit_props()?;
+        self.unit_exec(&props)?;
+        let bin = self.check_prefix()?;
+        self.check_running_image(&bin)?;
+        let prefix = self.unit_prefix()?;
+        let units_dir = super::trust::open_dir(
+            &self.paths.trust_root,
+            self.paths.owner,
+            &self.paths.units_dir,
+        )
+        .map_err(|e| Refusal::new(Code::StateUnwritable, format!("the units directory: {e}")))?
+        .ok_or_else(|| {
+            Refusal::new(
+                Code::NotNative,
+                format!("{} does not exist", self.paths.units_dir.display()),
+            )
+        })?;
+        let user_created = self.ensure_update_user(add)?;
+
+        // The files the helper will read, and what it cannot trust (installs are refused until
+        // that is fixed; the units are still written, so status and the job verbs work).
+        let mut notes = Vec::new();
+        let inputs = self.inputs(&st, &props);
+        let files = match &inputs {
+            Ok(i) => {
+                if i.files != [self.paths.default_config.clone()] {
+                    notes.push(format!(
+                        "wrendns.service does not read only {}: the helper reads the same files it does",
+                        self.paths.default_config.display()
+                    ));
+                }
+                Some(i.files.clone())
+            }
+            Err(r) => {
+                notes.push(format!(
+                    "updates from the web UI will be refused ({}) until this is fixed: {}",
+                    r.code.as_str(),
+                    r.sentence
+                ));
+                None
+            }
+        };
+
+        let io = |e: std::io::Error| {
+            Refusal::new(
+                Code::StateUnwritable,
+                format!("a unit file was not written: {e}"),
+            )
+        };
+        for (name, text) in render(&prefix) {
+            units_dir
+                .write_atomic(name, text.as_bytes(), 0o644)
+                .map_err(io)?;
+        }
+        let systemctl = |e: String| Refusal::new(Code::NotNative, format!("systemctl: {e}"));
+        self.systemd.daemon_reload().map_err(systemctl)?;
+        self.systemd.enable_now(&ENABLED).map_err(systemctl)?;
+        // Recorded once the units run, so a version on disk means units systemd took.
+        st.record_units(self.build.units)?;
+        // REQ: OPS-004 (ADR-1124 point 21) — `wrendns.prev` replaces `wrendns.old`.
+        if bin.exists(PREV)
+            && let Err(e) = bin.unlink(OLD)
+        {
+            warn!("wrendns.old was not removed: {e}");
+        }
+        self.publish(&st, None, None, inputs.as_ref().ok(), None);
+        Ok(SetupReport {
+            files,
+            user_created,
+            units: self.build.units,
+            notes,
+        })
+    }
+
+    /// REQ: OPS-904 (design 7.1) — `update-helper remove`: refused while a job is open; the two
+    /// sockets and the timer stopped and disabled, the six units removed, the units version
+    /// cleared. The user, the state and the kept binaries stay (`install.sh --uninstall` removes
+    /// them).
+    pub(crate) fn setup_remove(&self) -> Result<(), Refusal> {
+        self.require_root("remove")?;
+        let (st, _lock) = self.cli_state()?;
+        Self::refuse_open_job(&st, "the helper is not removed")?;
+        if let Err(e) = self.systemd.disable_now(&ENABLED) {
+            warn!("systemctl disable --now: {e}");
+        }
+        if let Some(dir) = super::trust::open_dir(
+            &self.paths.trust_root,
+            self.paths.owner,
+            &self.paths.units_dir,
+        )
+        .map_err(|e| Refusal::new(Code::StateUnwritable, format!("the units directory: {e}")))?
+        {
+            for (name, _) in super::units::UNITS {
+                dir.unlink(name).map_err(|e| {
+                    Refusal::new(
+                        Code::StateUnwritable,
+                        format!("{name} was not removed: {e}"),
+                    )
+                })?;
+            }
+            dir.sync()
+                .map_err(|e| Refusal::new(Code::StateUnwritable, e.to_string()))?;
+        }
+        if let Err(e) = self.systemd.daemon_reload() {
+            warn!("systemctl daemon-reload: {e}");
+        }
+        st.record_units(0)?;
+        self.publish(&st, None, None, None, None);
+        Ok(())
+    }
+
+    /// REQ: OPS-904, OPS-903 (design 4.3) — `update-helper disable` (`off`) and `enable`: the
+    /// root-only marker set or removed under the lock. It refuses installs only; a job open
+    /// carries on.
+    pub(crate) fn setup_switch(&self, off: bool) -> Result<(), Refusal> {
+        self.require_root(if off { "disable" } else { "enable" })?;
+        let (st, _lock) = self.cli_state()?;
+        st.set_marker(off)?;
+        self.publish(&st, None, None, None, None);
+        Ok(())
+    }
+
+    /// REQ: OPS-904, OPS-004 (design 4.6 "install.sh under the lock") — `update-helper
+    /// install-binary <file>`: `install.sh` replaces the binary through the shared module, after
+    /// its own signature and hash checks, as `self-update` does (a `cli` journal entry, no
+    /// marker left, `wrendns.prev` kept). The same binary changes nothing.
+    pub(crate) fn install_binary(&self, file: &Path) -> Result<BinaryOutcome, Refusal> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        self.require_root("install-binary")?;
+        let bad = |why: String| Refusal::new(Code::BadRequest, why);
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+            .open(file)
+            .map_err(|e| bad(format!("{}: {e}", file.display())))?;
+        let meta = f.metadata().map_err(|e| bad(e.to_string()))?;
+        if !meta.is_file() {
+            return Err(bad(format!("{} is not a file", file.display())));
+        }
+        if meta.len() > ASSET_MAX {
+            return Err(Refusal::new(
+                Code::TooLarge,
+                format!("{} is larger than 128 MiB", file.display()),
+            ));
+        }
+        let mut data = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+        f.take(ASSET_MAX + 1)
+            .read_to_end(&mut data)
+            .map_err(|e| bad(format!("{}: {e}", file.display())))?;
+        let want = super::sha256_hex(&data);
+        if let Ok(bin) = self.bin_dir()
+            && hash_of(&bin, EXE).as_deref() == Some(want.as_str())
+        {
+            // Still refused while a job is open, so install.sh never reads "unchanged" then.
+            let (st, _lock) = self.cli_state()?;
+            Self::refuse_open_job(&st, "the binary is not replaced")?;
+            return Ok(BinaryOutcome::Unchanged);
+        }
+        self.cli_install(&data, &want).map(BinaryOutcome::Replaced)
+    }
+
+    /// REQ: OPS-904 (design 7.1; T43.3 AC 6) — `update-helper status`: the state, the units
+    /// version, the off switches, the configuration files and the last job. It changes no file;
+    /// it takes the lock to read a settled state, and an action that holds it reads as a job in
+    /// progress.
+    pub(crate) fn setup_status(&self) -> Result<StatusText, Refusal> {
+        use std::fmt::Write as _;
+        self.require_root("status")?;
+        let mut out = String::new();
+        let Ok(Some(_)) =
+            super::trust::open_dir(&self.paths.trust_root, self.paths.owner, &self.paths.state)
+        else {
+            if super::trust::open_dir(&self.paths.trust_root, self.paths.owner, &self.paths.state)
+                .is_err()
+            {
+                return Err(Refusal::new(
+                    Code::StateUnwritable,
+                    format!("{} cannot be trusted", self.paths.state.display()),
+                ));
+            }
+            return Ok(StatusText {
+                text: format!(
+                    "update helper: not installed (no {}); run sudo wrendns update-helper install\n",
+                    self.paths.state.display()
+                ),
+                job_open: false,
+            });
+        };
+        let st = State::open(&self.paths)?;
+        let lock = st.lock(self.limits.lock_wait);
+        let busy = lock.is_err();
+        let report = self.status()?;
+        let journal = st.journal()?;
+        let open = busy || journal.open_job().is_some() || st.swapped();
+        let installed = report.units;
+        let _ = writeln!(
+            out,
+            "update helper: {}",
+            if installed == 0 {
+                "units not installed (sudo wrendns update-helper install)".to_owned()
+            } else if installed < self.build.units {
+                format!(
+                    "units version {installed}, older than this binary's {} (sudo wrendns update-helper install)",
+                    self.build.units
+                )
+            } else {
+                format!("units version {installed} installed")
+            }
+        );
+        let _ = writeln!(
+            out,
+            "binary: wrendns {} ({})",
+            self.build.version, self.build.channel
+        );
+        if busy {
+            let _ = writeln!(out, "state: another update action is running now");
+        }
+        let _ = writeln!(out, "job open: {}", if open { "yes" } else { "no" });
+        match &journal.job {
+            Some(j) => {
+                let _ = writeln!(out, "last job: {}", job_line(j));
+            }
+            None => {
+                let _ = writeln!(out, "last job: none");
+            }
+        }
+        let live = self.unit_props().and_then(|p| self.inputs(&st, &p));
+        let switches = match &live {
+            Ok(i) => i.switches,
+            Err(_) => report.file.as_ref().map(|f| f.switches).unwrap_or_default(),
+        };
+        let on = |b: bool| if b { "set" } else { "not set" };
+        let _ = writeln!(
+            out,
+            "off switches: root marker {} (update-helper disable), [updates] from_ui = false {}, WRENDNS_UPDATES_FROM_UI=false {}",
+            on(st.marker_set()),
+            on(switches.file),
+            on(switches.environment),
+        );
+        match &live {
+            Ok(i) => {
+                let list: Vec<String> = i.files.iter().map(|p| p.display().to_string()).collect();
+                let _ = writeln!(out, "configuration files: {}", list.join(", "));
+            }
+            Err(r) => {
+                let _ = writeln!(
+                    out,
+                    "configuration: updates from the web UI are refused ({}): {}",
+                    r.code.as_str(),
+                    r.sentence
+                );
+            }
+        }
+        if let Some(r) = report.file.as_ref().and_then(|f| f.last_refusal.as_ref()) {
+            let _ = writeln!(out, "last refusal: {}: {}", r.code.as_str(), r.sentence);
+        }
+        if let Some(n) = &report.note {
+            let _ = writeln!(out, "{} ({}): {}", n.health, n.severity, n.sentence);
+        }
+        if open {
+            let _ = writeln!(out, "{}", super::cli::JOB_OPEN);
+        }
+        drop(lock);
+        Ok(StatusText {
+            text: out,
+            job_open: open,
+        })
+    }
+}
+
+/// One line for a job: its ID, state, versions, and code with its sentence.
+fn job_line(j: &Job) -> String {
+    use std::fmt::Write as _;
+    let to = j.to_version.as_deref().unwrap_or("?");
+    let mut s = format!(
+        "{} {} ({:?}), {} to {}",
+        j.id,
+        j.state.as_str(),
+        j.origin,
+        j.from_version,
+        to
+    );
+    if let Some(c) = j.code {
+        let _ = write!(s, ", {}", c.as_str());
+    }
+    if !j.sentence.is_empty() {
+        let _ = write!(s, ": {}", j.sentence);
+    }
+    s
+}
+
+/// Root's commands from the command line (REQ: OPS-904).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RootCommand {
+    Install,
+    Remove,
+    Status,
+    Disable,
+    Enable,
+    InstallBinary(PathBuf),
+}
+
+/// REQ: OPS-904 — runs one of root's commands for the binary this process runs (`$PREFIX/bin`
+/// its directory) and prints what it did. Exit status 0, 1 for a refusal, and for `status`
+/// [`EXIT_JOB_OPEN`] when a job is open.
+pub(crate) fn root_main(cmd: &RootCommand) -> u8 {
+    use super as uh;
+    let bin = match std::env::current_exe()
+        .map_err(|e| e.to_string())
+        .and_then(|p| {
+            p.parent()
+                .map(PathBuf::from)
+                .ok_or_else(|| "no directory".into())
+        }) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: this binary's path: {e}");
+            return 1;
+        }
+    };
+    let systemctl = uh::Systemctl::find();
+    let systemd: &dyn uh::Systemd = match &systemctl {
+        Some(s) => s,
+        None => &uh::NoSystemd,
+    };
+    let h = uh::Helper {
+        build: uh::Build::this(),
+        paths: uh::Paths::installed(&bin),
+        limits: uh::Limits::default(),
+        systemd,
+        clock: &uh::SystemClock,
+        fetch: &uh::InProcess,
+        test_run: &uh::DirectRun,
+        in_container: uh::in_container(),
+        #[cfg(test)]
+        crash_after: std::cell::Cell::new(None),
+    };
+    run_root(&h, cmd, &SystemAccounts, &mut std::io::stdout().lock())
+}
+
+/// [`root_main`] on a given helper, writing to `out` (the tests' entry).
+pub(crate) fn run_root(
+    h: &Helper<'_>,
+    cmd: &RootCommand,
+    add: &dyn AddUser,
+    out: &mut dyn std::io::Write,
+) -> u8 {
+    let refused = |r: &Refusal| {
+        eprintln!("error: {}: {}", r.code.as_str(), r.sentence);
+        1
+    };
+    match cmd {
+        RootCommand::Install => match h.setup_install(add) {
+            Ok(rep) => {
+                let _ = writeln!(out, "{}", install_text(&rep));
+                0
+            }
+            Err(r) => refused(&r),
+        },
+        RootCommand::Remove => match h.setup_remove() {
+            Ok(()) => {
+                let _ = writeln!(
+                    out,
+                    "The update helper's units are removed: updates from the web UI are off on this node."
+                );
+                0
+            }
+            Err(r) => refused(&r),
+        },
+        RootCommand::Status => match h.setup_status() {
+            Ok(s) => {
+                let _ = write!(out, "{}", s.text);
+                if s.job_open { EXIT_JOB_OPEN } else { 0 }
+            }
+            Err(r) => refused(&r),
+        },
+        RootCommand::Disable | RootCommand::Enable => {
+            let off = *cmd == RootCommand::Disable;
+            match h.setup_switch(off) {
+                Ok(()) => {
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        if off {
+                            "Updates from the web UI are turned off by root on this node (sudo wrendns update-helper enable turns them back on)."
+                        } else {
+                            "The root marker is removed: updates from the web UI follow the configuration again."
+                        }
+                    );
+                    0
+                }
+                Err(r) => refused(&r),
+            }
+        }
+        RootCommand::InstallBinary(file) => match h.install_binary(file) {
+            Ok(BinaryOutcome::Unchanged) => {
+                let _ = writeln!(
+                    out,
+                    "The installed binary is already this one: nothing changed."
+                );
+                0
+            }
+            Ok(BinaryOutcome::Replaced(prev)) => {
+                let _ = writeln!(
+                    out,
+                    "Installed. The previous binary is kept at {}.",
+                    prev.display()
+                );
+                0
+            }
+            Err(r) => refused(&r),
+        },
+    }
+}
+
+/// `update-helper install`'s report as printed.
+pub(crate) fn install_text(r: &SetupReport) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    if r.user_created {
+        let _ = writeln!(s, "Created the system user {UPD_USER}.");
+    }
+    let _ = writeln!(
+        s,
+        "The update helper is installed (units version {}): its two sockets and its recovery timer are enabled.",
+        r.units
+    );
+    match &r.files {
+        Some(files) => {
+            s.push_str("The helper reads these configuration files, in this order:\n");
+            for f in files {
+                let _ = writeln!(s, "  {}", f.display());
+            }
+        }
+        None => s.push_str("The helper cannot work out the configuration files it reads.\n"),
+    }
+    for n in &r.notes {
+        let _ = writeln!(s, "note: {n}");
+    }
+    s.trim_end().to_owned()
+}

@@ -18,11 +18,11 @@
 //! embedded units ([`units`]), `update-helper serve`, `serve-job` and `recover` with the line
 //! reader, the peer check and the verbs per socket ([`serve`]), the accounts ([`users`]) and
 //! the children as `wrendns-upd` with their group kills and the sweep by user ID ([`child`]).
-//! Left to later tasks: `update-helper install|remove|status|...` writing the units and the user
-//! (T43.3), the node's calls (T43.4).
+//! The one-time step (T43.3): root's `update-helper install|remove|status|disable|enable|
+//! install-binary` writing the units and the user ([`setup`]). Left to later tasks: the node's
+//! calls (T43.4).
 
-// Some of the library calls (`update-helper status`, the units' rendering) get their callers in
-// T43.3.
+// Some of the library calls (the status's report fields) get their callers in T43.4.
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub(crate) mod child;
@@ -34,6 +34,7 @@ pub(crate) mod install;
 pub(crate) mod job;
 pub(crate) mod request;
 pub(crate) mod serve;
+pub(crate) mod setup;
 pub(crate) mod state;
 pub(crate) mod status;
 mod systemd;
@@ -295,6 +296,9 @@ pub(crate) struct Paths {
     /// node's uid and `wrendns-upd` (`users.rs`).
     pub(crate) passwd: PathBuf,
     pub(crate) group: PathBuf,
+    /// REQ: OPS-904 (T43.3, design 7.1) — where root's `update-helper install` writes the six
+    /// units (`/etc/systemd/system`).
+    pub(crate) units_dir: PathBuf,
 }
 
 impl Paths {
@@ -311,6 +315,7 @@ impl Paths {
             running_exe: PathBuf::from("/proc/self/exe"),
             passwd: PathBuf::from("/etc/passwd"),
             group: PathBuf::from("/etc/group"),
+            units_dir: PathBuf::from("/etc/systemd/system"),
         }
     }
     pub(crate) fn exe(&self) -> PathBuf {
@@ -412,6 +417,15 @@ impl Helper<'_> {
     pub(crate) fn crashes_after(&self, _step: SwapStep) -> bool {
         false
     }
+}
+
+/// REQ: OPS-904 — waits for `child` at most `limit` (killed past it): `self-update`'s wait on
+/// the new binary's `update-helper install`.
+pub(crate) fn wait_helper(
+    child: &mut std::process::Child,
+    limit: Duration,
+) -> Option<std::io::Result<std::process::ExitStatus>> {
+    systemd::wait_within(child, limit)
 }
 
 /// True when the binary runs in a container (design 4.5: `not_native`).

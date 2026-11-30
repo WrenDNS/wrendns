@@ -276,6 +276,9 @@ pub(crate) struct FakeSystemd {
     /// The next this many reads of the main process alone (the read just before a restart)
     /// fail.
     pub(crate) fail_before: Cell<u32>,
+    /// REQ: OPS-904 (T43.3) — root's `daemon-reload`, `enable --now` and `disable --now`, in
+    /// order, as `systemctl` arguments.
+    pub(crate) calls: RefCell<Vec<String>>,
 }
 
 impl FakeSystemd {
@@ -299,6 +302,7 @@ impl FakeSystemd {
             quiet_restart: Cell::new(false),
             fail_shows: Cell::new(0),
             fail_before: Cell::new(0),
+            calls: RefCell::new(Vec::new()),
         }
     }
     pub(crate) fn set(&self, f: impl FnOnce(&mut Unit)) {
@@ -366,6 +370,22 @@ impl Systemd for FakeSystemd {
     }
     fn start(&self, unit: &str) -> Result<(), String> {
         self.starts.borrow_mut().push(unit.into());
+        Ok(())
+    }
+    fn daemon_reload(&self) -> Result<(), String> {
+        self.calls.borrow_mut().push("daemon-reload".into());
+        Ok(())
+    }
+    fn enable_now(&self, units: &[&str]) -> Result<(), String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("enable --now {}", units.join(" ")));
+        Ok(())
+    }
+    fn disable_now(&self, units: &[&str]) -> Result<(), String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("disable --now {}", units.join(" ")));
         Ok(())
     }
 }
@@ -439,7 +459,12 @@ impl Fixture {
         let root = dir.path().to_path_buf();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         let owner = std::fs::metadata(&root).unwrap().uid();
-        for d in ["usr/local/bin", "etc/wrendns", "var/lib"] {
+        for d in [
+            "usr/local/bin",
+            "etc/wrendns",
+            "etc/systemd/system",
+            "var/lib",
+        ] {
             mkdir(&root.join(d), 0o755);
         }
         let paths = Paths {
@@ -452,6 +477,7 @@ impl Fixture {
             running_exe: root.join("usr/local/bin/wrendns"),
             passwd: root.join("etc/passwd"),
             group: root.join("etc/group"),
+            units_dir: root.join("etc/systemd/system"),
         };
         let old = script(&version_line("1.4.0", OLD_COMMIT));
         write(&paths.exe(), &old, 0o755);

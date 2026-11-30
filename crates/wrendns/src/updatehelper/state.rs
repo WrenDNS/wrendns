@@ -408,6 +408,19 @@ impl State {
         self.top.present("disabled".as_ref())
     }
 
+    /// REQ: OPS-904 (T43.3, design 4.3) — root's `update-helper disable` (`on`) and `enable`:
+    /// the marker written (root `0644`, empty) or removed, the directory `fsync`ed.
+    pub(crate) fn set_marker(&self, on: bool) -> Result<(), Refusal> {
+        if on {
+            self.top
+                .write_atomic("disabled", b"", 0o644)
+                .map_err(unwritable)
+        } else {
+            self.top.unlink("disabled").map_err(unwritable)?;
+            self.top.sync().map_err(unwritable)
+        }
+    }
+
     /// The root marker as read: `None` when its presence cannot be read.
     pub(crate) fn marker_read(&self) -> Option<bool> {
         self.top.presence("disabled".as_ref())

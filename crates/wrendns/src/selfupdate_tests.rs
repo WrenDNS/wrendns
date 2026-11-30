@@ -84,6 +84,7 @@ fn test_paths(dir: &Path) -> crate::updatehelper::Paths {
         running_exe: dir.join("wrendns"),
         passwd: dir.join("etc/passwd"),
         group: dir.join("etc/group"),
+        units_dir: dir.join("etc/systemd/system"),
     }
 }
 

@@ -371,14 +371,10 @@ impl Helper<'_> {
         Ok(props)
     }
 
-    /// REQ: OPS-903 (ADR-1124 point 3) — the configuration files the node reads, its index URL
-    /// and the off switches, from root's inputs only. `unit_mismatch` when the unit runs another
-    /// binary; `config_untrusted` when anything cannot be trusted or reproduced.
-    pub(crate) fn inputs(
-        &self,
-        st: &super::state::State,
-        props: &[(String, String)],
-    ) -> Result<Inputs, Refusal> {
+    /// REQ: OPS-903, OPS-904 (ADR-1124 points 3 and 9) — the unit's one command line, which
+    /// must run this helper's binary: `unit_mismatch` when it runs another, `config_untrusted`
+    /// when it cannot be read as one command (root's `update-helper install` refuses both).
+    pub(crate) fn unit_exec(&self, props: &[(String, String)]) -> Result<ExecCmd, Refusal> {
         let execs: Vec<ExecCmd> = props
             .iter()
             .filter(|(k, _)| k == "ExecStart")
@@ -399,6 +395,18 @@ impl Helper<'_> {
                 format!("wrendns.service runs {}, not {}", exec.path, exe.display()),
             ));
         }
+        Ok(exec.clone())
+    }
+
+    /// REQ: OPS-903 (ADR-1124 point 3) — the configuration files the node reads, its index URL
+    /// and the off switches, from root's inputs only. `unit_mismatch` when the unit runs another
+    /// binary; `config_untrusted` when anything cannot be trusted or reproduced.
+    pub(crate) fn inputs(
+        &self,
+        st: &super::state::State,
+        props: &[(String, String)],
+    ) -> Result<Inputs, Refusal> {
+        let exec = self.unit_exec(props)?;
         let cli = config_args(&exec.argv).map_err(untrusted)?;
         let env = self.service_env(props)?;
         let files = crate::config_paths::resolve(

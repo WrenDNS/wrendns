@@ -294,7 +294,7 @@ impl Helper<'_> {
     /// REQ: OPS-903 (design 4.3) — the stamp every check compares with is this process's, so
     /// this process must run the file at `$PREFIX/bin/wrendns` (same device and inode): an
     /// instance started from an older image, or from `wrendns.prev`, installs nothing.
-    fn check_running_image(&self, bin: &Dir) -> Result<(), Refusal> {
+    pub(super) fn check_running_image(&self, bin: &Dir) -> Result<(), Refusal> {
         let mismatch = || {
             Refusal::new(
                 Code::UnitMismatch,
@@ -874,10 +874,15 @@ impl Helper<'_> {
             version: STATE_VERSION,
             helper_version: self.build.version.clone(),
             units: st.units(),
-            switches: inputs.map_or_else(
-                || prev.as_ref().map_or(Switches::default(), |p| p.switches),
-                |i| i.switches,
-            ),
+            // REQ: OPS-904 (T43.3) — the root marker is read live, so `update-helper disable`
+            // and `enable` show at once even when the other switches cannot be read again.
+            switches: Switches {
+                marker: st.marker_set(),
+                ..inputs.map_or_else(
+                    || prev.as_ref().map_or(Switches::default(), |p| p.switches),
+                    |i| i.switches,
+                )
+            },
             index: inputs
                 .map(|i| redact_url(&i.index_url))
                 .or_else(|| job.and_then(|j| j.index.clone()))
