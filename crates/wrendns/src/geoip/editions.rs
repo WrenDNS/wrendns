@@ -154,6 +154,27 @@ impl Edition {
     }
 }
 
+/// The countries of `ips` in a city database, one answer each. At the first error that is the
+/// request's time running out, the loop stops (every later address would fail the same way, and
+/// each try could cost a read): the rest are `None` and the flag says the answer is partial.
+pub(super) fn countries_in(
+    db: &Mmdb,
+    ips: &[IpAddr],
+    pages: &mut Pages,
+) -> (Vec<Option<[u8; 2]>>, bool) {
+    let mut out = Vec::with_capacity(ips.len());
+    for ip in ips {
+        match db.lookup(*ip, pages) {
+            Err(mmdb::Error::Budget) => {
+                out.resize(ips.len(), None);
+                return (out, true);
+            }
+            r => out.push(r.ok().flatten().and_then(|l| l.country)),
+        }
+    }
+    (out, false)
+}
+
 /// The urls of an edition's file: this month's, then last month's.
 fn candidate_urls(id: EditionId, base: &str, now: u64) -> Vec<(String, u32)> {
     let this = month_of(now);
@@ -186,16 +207,15 @@ impl GeoIp {
     pub(super) fn locate_in_city(&self, ips: &[IpAddr]) -> Option<Vec<Option<[u8; 2]>>> {
         let db = self.edition(EditionId::City)?.current()?;
         let mut pages = Pages::with_budget(mmdb::BUDGET);
-        Some(
-            ips.iter()
-                .map(|ip| {
-                    db.lookup(*ip, &mut pages)
-                        .ok()
-                        .flatten()
-                        .and_then(|l| l.country)
-                })
-                .collect(),
-        )
+        let (out, cut) = countries_in(&db, ips, &mut pages);
+        if cut {
+            warn!(
+                answered = out.iter().filter(|c| c.is_some()).count(),
+                asked = ips.len(),
+                "geoip: the city lookup ran out of time; the addresses after it have no country"
+            );
+        }
+        Some(out)
     }
 
     /// The editions' part of a look at the settings.
@@ -385,6 +405,7 @@ impl GeoIp {
         let client = Client::new(crate::node_resolver::shared(), &self.opts.extra_roots)
             .map_err(|_| "client_failed".to_owned())?;
         let gate = self.edition_gate(ed, g, dir, manual);
+        let generation = ed.st().generation;
         let target = Target {
             part: id.word(),
             progress: &ed.progress,
@@ -422,6 +443,7 @@ impl GeoIp {
             rate: g.write_rate.bytes(),
             isize: done.isize,
             keep,
+            stop: Some(&|| ed.st().generation != generation),
         });
         // Whatever the verdict, the `.part` is spent: kept only while a download is unfinished.
         disk::remove_part(dir, id.word());
@@ -609,6 +631,8 @@ pub(super) struct Install<'a> {
     /// The gzip trailer's inflated length (modulo 4 GiB), when believable.
     pub(super) isize: Option<u64>,
     pub(super) keep: bool,
+    /// Asked between the pieces of the tree pass: true ends the install (the edition was deleted).
+    pub(super) stop: Option<&'a dyn Fn() -> bool>,
 }
 
 /// The blocking part: inflate the `.part` to the `.tmp`, check the file, read the whole tree, swap,
@@ -622,7 +646,7 @@ pub(super) fn install_mmdb(b: &Install<'_>) -> Result<Mmdb, String> {
     }
     let file = b.id.file();
     let tmp: PathBuf = b.dir.join(format!("{file}.tmp"));
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<Mmdb, String> {
         let part = File::open(disk::part_path(b.dir, b.id.word()))
             .and_then(disk::ReadBehind::new)
             .map_err(|_| "write_failed".to_owned())?;
@@ -636,20 +660,42 @@ pub(super) fn install_mmdb(b: &Install<'_>) -> Result<Mmdb, String> {
         .map_err(|r| r.code().to_owned())?;
         drop(out);
         let db = Mmdb::open_file(&tmp, b.max_size).map_err(|e| e.code().to_owned())?;
-        db.verify_tree(|_| true).map_err(|e| e.code().to_owned())?;
-        // The tree was read once, in order: drop it from the page cache (the Pi's memory).
-        if let Ok(f) = File::open(&tmp) {
-            disk::drop_cache(&f, 0, db.size());
+        // The tree is read at the write rate, in order, and dropped from the page cache every
+        // 8 MiB (the Pi's memory); a delete of the edition ends the pass.
+        let cache = File::open(&tmp).ok();
+        let mut throttle = disk::Throttle::new(b.rate);
+        let (mut last, mut dropped) = (0u64, 0u64);
+        let pass = db.verify_tree(|done| {
+            throttle.pace(done.saturating_sub(last));
+            last = done;
+            if done.saturating_sub(dropped) >= disk::SYNC_EVERY {
+                if let Some(f) = &cache {
+                    disk::drop_cache(f, dropped, done - dropped);
+                }
+                dropped = done;
+            }
+            !b.stop.is_some_and(|stop| stop())
+        });
+        if let Some(f) = &cache {
+            disk::drop_cache(f, 0, db.size());
         }
-        Ok(())
+        pass.map_err(|e| e.code().to_owned())?;
+        // A valid tree over garbage records, or another kind of database, is not installed.
+        db.verify_records(b.id.stem())
+            .map_err(|e| e.code().to_owned())?;
+        Ok(db)
     })();
-    if let Err(code) = result {
-        let _ = fs::remove_file(&tmp);
-        return Err(code);
-    }
+    let db = match result {
+        Ok(db) => db,
+        Err(code) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(code);
+        }
+    };
+    // The handle that was checked is the one served: the rename keeps the inode.
     ttgeo::publish_named(b.dir, &file, &tmp, b.keep, None).map_err(|_| {
         let _ = fs::remove_file(&tmp);
         "write_failed".to_owned()
     })?;
-    Mmdb::open_file(&b.dir.join(&file), b.max_size).map_err(|_| "write_failed".to_owned())
+    Ok(db)
 }

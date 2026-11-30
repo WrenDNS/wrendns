@@ -187,7 +187,12 @@ jobs:
           case "$FUZZ_SECONDS" in
             ''|*[!0-9]*) echo "::error::the fuzz seconds must be a whole number, got '$FUZZ_SECONDS'"; exit 1 ;;
           esac
-          cargo +nightly fuzz run "$FUZZ_TARGET" -- -max_total_time="$FUZZ_SECONDS" -max_len=1500
+          # Seed files and a dictionary of a target, when it has them (the corpus directory is not kept in git).
+          mkdir -p "corpus/$FUZZ_TARGET"
+          if [ -d "seeds/$FUZZ_TARGET" ]; then cp -n "seeds/$FUZZ_TARGET"/* "corpus/$FUZZ_TARGET/"; fi
+          DICT=""
+          if [ -f "dicts/$FUZZ_TARGET.dict" ]; then DICT="-dict=dicts/$FUZZ_TARGET.dict"; fi
+          cargo +nightly fuzz run "$FUZZ_TARGET" -- $DICT -max_total_time="$FUZZ_SECONDS" -max_len=1500
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

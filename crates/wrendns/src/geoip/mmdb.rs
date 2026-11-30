@@ -30,6 +30,7 @@ use std::fs::File;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The bytes before the metadata map.
@@ -58,6 +59,18 @@ const MAX_OPS: u32 = 4096;
 const SEPARATOR: u64 = 16;
 /// The tree is read in pieces this big at install.
 const TREE_PIECE: usize = 64 * 1024;
+/// Addresses whose records the install pass decodes: both families, the edges and some that are
+/// in every real database.
+const PROBES: [&str; 6] = [
+    "0.0.0.0",
+    "1.1.1.1",
+    "8.8.8.8",
+    "255.255.255.255",
+    "2001:4860:4860::8888",
+    "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+];
+/// The next database's id (page sets are bound to one).
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Why a file or a lookup was refused. A lookup that fails gives "no location" for that address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,6 +230,8 @@ pub(crate) struct Pages {
     slots: Vec<Slot>,
     next: usize,
     deadline: Option<Instant>,
+    /// The database the held pages belong to (0: none yet); another database clears the set.
+    owner: u64,
     /// Pages read from the file (not served from the set).
     pub(crate) reads: u32,
 }
@@ -228,6 +243,7 @@ impl Pages {
             slots: Vec::new(),
             next: 0,
             deadline: None,
+            owner: 0,
             reads: 0,
         }
     }
@@ -243,6 +259,16 @@ impl Pages {
     #[allow(dead_code)]
     pub(crate) fn held(&self) -> usize {
         self.slots.len()
+    }
+
+    /// Binds the set to one database: pages are keyed by page number, so a set used with another
+    /// file (or after a swap) is emptied first and never answers with the other file's bytes.
+    fn bind(&mut self, id: u64) {
+        if self.owner != id {
+            self.slots.clear();
+            self.next = 0;
+            self.owner = id;
+        }
     }
 
     fn slot(&mut self, src: &dyn ReadAt, no: u64) -> Result<usize, Error> {
@@ -303,6 +329,32 @@ impl Default for Pages {
 
 // ---------------------------------------------------------------------------------------------
 // Data values
+
+/// A string from the file as the node keeps it (ADR-908): control characters (C0, C1, DEL) and
+/// invisible or direction-changing format characters dropped, tabs and line breaks turned into a
+/// space, the ends trimmed. Applied where the text enters, so no reader sees the file's bytes.
+pub(crate) fn clean(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\t' | '\n' | '\r' | '\u{2028}' | '\u{2029}' => out.push(' '),
+            c if c.is_control() => {}
+            // soft hyphen, Arabic letter mark, zero-width and direction marks, embeddings and
+            // isolates, word joiners, the byte order mark, interlinear marks and tag characters
+            '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}' => {}
+            c => out.push(c),
+        }
+    }
+    out.trim().to_owned()
+}
 
 /// What a decode keeps of one value.
 #[derive(Debug, Clone, PartialEq)]
@@ -707,7 +759,7 @@ impl Dec<'_> {
         match h.kind {
             Kind::Pointer(_) => Err(Error::PointerLoop),
             Kind::Str => {
-                let s = self.string(h.next, h.size)?;
+                let s = clean(&self.string(h.next, h.size)?);
                 Ok((Val::Str(s), end.ok_or(Error::Corrupt)?))
             }
             Kind::Bytes | Kind::U128 => Ok((Val::Other, end.ok_or(Error::Corrupt)?)),
@@ -868,6 +920,8 @@ enum Next {
 #[derive(Debug)]
 pub(crate) struct Mmdb {
     src: Box<dyn ReadAt>,
+    /// Which database this is, for the page sets.
+    id: u64,
     size: u64,
     pub(crate) meta: Meta,
     node_bytes: u64,
@@ -935,6 +989,7 @@ impl Mmdb {
         }
         let mut db = Self {
             src,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             size,
             meta,
             node_bytes,
@@ -997,6 +1052,7 @@ impl Mmdb {
         if off + self.node_bytes > self.tree_size {
             return Err(Error::Corrupt);
         }
+        pages.bind(self.id);
         let mut b = [0u8; 8];
         let len = usize::try_from(self.node_bytes).map_err(|_| Error::Corrupt)?;
         let slice = b.get_mut(..len).ok_or(Error::Corrupt)?;
@@ -1075,6 +1131,7 @@ impl Mmdb {
         let Some(off) = self.find(ip, pages)? else {
             return Ok(None);
         };
+        pages.bind(self.id);
         let mut d = Dec {
             src: &*self.src,
             pages,
@@ -1085,6 +1142,33 @@ impl Mmdb {
         };
         let (v, _) = d.decode(off, 0, &LOCATION)?;
         Ok(Some(Location::from_val(&v)))
+    }
+
+    /// What the install pass adds to the tree pass (T26.10): the data section's first record and
+    /// the records of a fixed set of addresses are decoded (a valid tree over garbage data is
+    /// refused), and `database_type` must contain `kind` (a city file under the ASN name is
+    /// refused). The word is compared without case.
+    pub(crate) fn verify_records(&self, kind: &str) -> Result<(), Error> {
+        let ty = self.meta.database_type.to_ascii_lowercase();
+        if !ty.contains(&kind.to_ascii_lowercase()) {
+            return Err(Error::BadMetadata);
+        }
+        let mut pages = Pages::new();
+        pages.bind(self.id);
+        let mut d = Dec {
+            src: &*self.src,
+            pages: &mut pages,
+            base: self.data_start,
+            len: self.data_len,
+            ops: 0,
+            ptrs: 0,
+        };
+        d.decode(0, 0, &LOCATION)?;
+        for a in PROBES {
+            let ip: IpAddr = a.parse().map_err(|_| Error::Corrupt)?;
+            self.lookup(ip, &mut pages)?;
+        }
+        Ok(())
     }
 
     /// The whole tree, in order, in 64 KiB pieces: every record is a node, "no data", or points

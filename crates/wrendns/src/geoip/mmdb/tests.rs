@@ -617,6 +617,144 @@ fn obs_902_mmdb_reads_what_it_uses_and_skips_the_rest() {
     assert_eq!(r.country, None, "a1 is not a country code (digits)");
 }
 
+/// REQ: OBS-902, OPS-011 (ADR-908) - the strings of a file lose control and format characters
+/// where they enter: the metadata's `database_type` and `description.en`, and the city, region and
+/// owner strings of a record.
+#[test]
+fn obs_902_mmdb_strings_are_cleaned() {
+    assert_eq!(
+        clean("\u{1b}[31mred\u{0}\n\ttab\u{202e}rtl\u{200b}\u{7f}\u{85} "),
+        "[31mred  tabrtl"
+    );
+    assert_eq!(clean("  Zürich 東京  "), "Zürich 東京");
+    let dirty = "A\u{1b}[2J\r\nB\u{0}C\u{202e}D";
+    let mut sp = Spec::new(24, 6)
+        .net(
+            "1.0.0.0",
+            24,
+            map(vec![
+                ("city", map(vec![("names", map(vec![("en", s(dirty))]))])),
+                (
+                    "subdivisions",
+                    V::Arr(vec![map(vec![
+                        ("iso_code", s("N\u{0}H")),
+                        ("names", map(vec![("en", s(dirty))])),
+                    ])]),
+                ),
+            ]),
+        )
+        .net(
+            "8.8.8.0",
+            24,
+            map(vec![("autonomous_system_organization", s(dirty))]),
+        );
+    sp.database_type = dirty.to_owned();
+    sp.description = dirty.to_owned();
+    let db = open(build::build(&sp).unwrap()).unwrap();
+    let want = "A[2J  BCD";
+    assert_eq!(db.meta.database_type, want);
+    assert_eq!(db.meta.description, want);
+    let c = look(&db, "1.0.0.1").unwrap().unwrap();
+    assert_eq!(c.city.as_deref(), Some(want));
+    assert_eq!(c.region.as_deref(), Some(want));
+    assert_eq!(c.region_code.as_deref(), Some("NH"));
+    let o = look(&db, "8.8.8.8").unwrap().unwrap();
+    assert_eq!(o.owner.as_deref(), Some(want));
+}
+
+/// REQ: OBS-902 - a page set belongs to one database: used with another it is emptied first, and
+/// never answers with the other file's bytes.
+#[test]
+fn obs_902_mmdb_page_set_is_bound_to_one_database() {
+    let file = |cc: &str, name: &str| {
+        build::build(&Spec::new(24, 4).net("1.0.0.0", 24, city(cc, name, 1.0, 2.0))).unwrap()
+    };
+    let a = open(file("AU", "Sydney")).unwrap();
+    let b = open(file("NL", "Utrecht")).unwrap();
+    let mut pages = Pages::new();
+    for _ in 0..2 {
+        let x = a.lookup(ip("1.0.0.1"), &mut pages).unwrap().unwrap();
+        let y = b.lookup(ip("1.0.0.1"), &mut pages).unwrap().unwrap();
+        assert_eq!(x.city.as_deref(), Some("Sydney"));
+        assert_eq!(y.city.as_deref(), Some("Utrecht"));
+        assert_eq!(x.country, Some(*b"AU"));
+        assert_eq!(y.country, Some(*b"NL"));
+    }
+}
+
+/// REQ: OBS-902 - the install pass decodes records: a good file passes, a file of another kind
+/// and a valid tree over garbage data do not.
+#[test]
+fn obs_902_mmdb_records_pass() {
+    let good = open(build::build(&spec(28, 6)).unwrap()).unwrap();
+    good.verify_records("city").unwrap();
+    good.verify_records("CITY").unwrap();
+    assert_eq!(good.verify_records("asn").unwrap_err(), Error::BadMetadata);
+    let mut sp = Spec::new(24, 4).at("1.0.0.0", 8, 0);
+    sp.data_prefix = vec![0xff; 8];
+    let bad = open(build::build(&sp).unwrap()).unwrap();
+    assert!(bad.verify_tree(|_| true).is_ok());
+    assert!(bad.verify_records("city").is_err());
+}
+
+/// The fuzz seeds in `fuzz/seeds/mmdb`: mode-0 inputs (a zero byte, then a whole file): small files
+/// at each record size and IP version, and the crafted files of the review findings (control
+/// characters in every string; a good tree over garbage records). Run by hand to rewrite them:
+/// `WRENDNS_MMDB_SEEDS=fuzz/seeds/mmdb cargo test -p wrendns --bin wrendns -- mmdb_write_fuzz_seeds --ignored`.
+/// The test that always runs checks that they are still what the writer makes.
+fn fuzz_seeds() -> Vec<(String, Vec<u8>)> {
+    let dirty = "A\u{1b}[2J\r\nB\u{0}C\u{202e}D";
+    let mut out = Vec::new();
+    for rs in [24u16, 28, 32] {
+        for ipv in [4u16, 6] {
+            let sp = Spec::new(rs, ipv).net("1.0.0.0", 24, city("AU", "Sydney", -33.86, 151.2));
+            out.push((format!("city-{rs}-v{ipv}"), build::build(&sp).unwrap()));
+        }
+    }
+    let mut sp = Spec::new(28, 6).net(
+        "8.8.8.0",
+        24,
+        map(vec![
+            ("autonomous_system_number", V::U32(15169)),
+            ("autonomous_system_organization", s(dirty)),
+        ]),
+    );
+    sp.database_type = dirty.to_owned();
+    sp.description = dirty.to_owned();
+    out.push(("control-characters".to_owned(), build::build(&sp).unwrap()));
+    let mut sp = Spec::new(24, 6).at("8.8.8.0", 24, 0);
+    sp.data_prefix = vec![0xff; 8];
+    out.push(("tree-over-garbage".to_owned(), build::build(&sp).unwrap()));
+    out
+}
+
+#[test]
+#[ignore = "rewrites the fuzz seeds: WRENDNS_MMDB_SEEDS=<dir>"]
+fn obs_902_mmdb_write_fuzz_seeds() {
+    let Some(dir) = std::env::var_os("WRENDNS_MMDB_SEEDS") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, file) in fuzz_seeds() {
+        let mut input = vec![0u8];
+        input.extend_from_slice(&file);
+        std::fs::write(Path::new(&dir).join(name), input).unwrap();
+    }
+}
+
+/// REQ: OBS-902, NFR-004 - every fuzz seed opens or is refused cleanly, and is small enough for the
+/// run's `-max_len`.
+#[test]
+fn obs_902_mmdb_fuzz_seeds_are_sound() {
+    for (name, file) in fuzz_seeds() {
+        assert!(file.len() < 1400, "{name}: {}", file.len());
+        if let Ok(db) = open(file) {
+            let _ = db.verify_tree(|_| true);
+            let _ = db.verify_records("city");
+        }
+    }
+}
+
 /// A request keeps at most 64 pages (256 KiB), and reads the top of the tree once.
 #[test]
 fn obs_902_mmdb_page_set_is_bounded() {

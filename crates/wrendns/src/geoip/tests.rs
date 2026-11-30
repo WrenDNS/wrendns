@@ -1675,6 +1675,89 @@ fn peak_kib() -> u64 {
         .unwrap_or(0)
 }
 
+/// Puts `file` gzipped as the `.part` of `id` and installs it.
+fn install_bytes(
+    dir: &Path,
+    id: super::editions::EditionId,
+    file: &[u8],
+    stop: Option<&dyn Fn() -> bool>,
+) -> Result<super::mmdb::Mmdb, String> {
+    let geo = geo_dir(dir);
+    std::fs::create_dir_all(&geo).unwrap();
+    std::fs::write(disk::part_path(&geo, id.word()), gzip(file)).unwrap();
+    super::editions::install_mmdb(&super::editions::Install {
+        dir: &geo,
+        id,
+        max_size: 1 << 30,
+        rate: 1 << 30,
+        isize: None,
+        keep: false,
+        stop,
+    })
+}
+
+/// REQ: OBS-902 (T26.10) - a file of another kind, or a valid tree over garbage records, is
+/// refused at install and the database in use stays; a delete during the tree pass ends it.
+#[test]
+fn obs_902_geoip_install_checks_the_kind_and_the_records() {
+    use super::editions::EditionId::{City, NetworkOwner};
+    let dir = tempfile::tempdir().unwrap();
+    // an ASN file under the city name
+    assert_eq!(
+        install_bytes(dir.path(), City, &owner_file(NOW), None).err(),
+        Some("mmdb_bad_metadata".to_owned())
+    );
+    // a city file under the ASN name
+    assert_eq!(
+        install_bytes(dir.path(), NetworkOwner, &city_file(NOW), None).err(),
+        Some("mmdb_bad_metadata".to_owned())
+    );
+    // a good tree over a data section whose first record is garbage
+    let mut sp = mmb::Spec::new(24, 6).at("8.8.8.0", 24, 0);
+    sp.database_type = "DBIP-City-Lite".to_owned();
+    sp.data_prefix = vec![0xff; 8];
+    let bad = mmb::build(&sp).unwrap();
+    assert!(super::mmdb::Mmdb::open(Box::new(bad.clone()), u64::MAX).is_ok());
+    assert!(
+        install_bytes(dir.path(), City, &bad, None).is_err(),
+        "the records are decoded at install"
+    );
+    let geo = geo_dir(dir.path());
+    assert!(!geo.join("city.mmdb").exists());
+    assert!(!geo.join("city.mmdb.tmp").exists(), "the .tmp is removed");
+    // a stop during the tree pass
+    let stopped = install_bytes(dir.path(), City, &city_file(NOW), Some(&|| true));
+    assert_eq!(stopped.err(), Some("budget".to_owned()));
+    assert!(!geo.join("city.mmdb").exists());
+    // and the good one installs, and the handle returned is the file in place
+    let db = install_bytes(dir.path(), City, &city_file(NOW), Some(&|| false)).unwrap();
+    assert!(geo.join("city.mmdb").exists());
+    let r = db
+        .lookup("8.8.8.8".parse().unwrap(), &mut super::mmdb::Pages::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!(r.country, Some(*b"US"));
+}
+
+/// REQ: OBS-902 (T26.10) - when the request's time runs out, the loop stops at the first
+/// address that needed a read and the answer says it is partial.
+#[test]
+fn obs_902_geoip_world_lookup_stops_at_the_budget() {
+    let db = super::mmdb::Mmdb::open(Box::new(city_file(NOW)), u64::MAX).unwrap();
+    let ips: Vec<IpAddr> = ["8.8.8.8", "2001:db8::1", "8.8.8.9"]
+        .iter()
+        .map(|a| a.parse().unwrap())
+        .collect();
+    let mut none = super::mmdb::Pages::with_budget(Duration::ZERO);
+    let (out, cut) = super::editions::countries_in(&db, &ips, &mut none);
+    assert!(cut);
+    assert_eq!(out, vec![None, None, None]);
+    assert_eq!(none.reads, 0, "no read after the time ran out");
+    let (out, cut) = super::editions::countries_in(&db, &ips, &mut super::mmdb::Pages::new());
+    assert!(!cut);
+    assert_eq!(out, vec![Some(*b"US"), Some(*b"NL"), Some(*b"US")]);
+}
+
 /// The install of a real DB-IP file, from its gzip: `WRENDNS_MMDB_REAL_GZ=<path>` and
 /// `WRENDNS_MMDB_REAL_EDITION=city|network_owner`. Prints the time and the peak resident memory
 /// (Linux). The providers' files are never kept in the repository, so this is run by hand.
@@ -1701,6 +1784,7 @@ fn obs_902_mmdb_real_install() {
         rate: 1 << 30,
         isize: None,
         keep: false,
+        stop: None,
     })
     .unwrap();
     println!(
@@ -1782,6 +1866,7 @@ fn obs_902_mmdb_synthetic_install() {
         rate: 1 << 30,
         isize: None,
         keep: false,
+        stop: None,
     })
     .unwrap();
     let install = t.elapsed();

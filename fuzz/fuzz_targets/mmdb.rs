@@ -14,7 +14,9 @@
 #![no_main]
 #![allow(dead_code, unreachable_pub, clippy::all, clippy::pedantic)]
 
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use libfuzzer_sys::fuzz_target;
 
@@ -24,7 +26,61 @@ mod mmdb;
 mod build;
 
 use build::{Rec, Spec, V};
-use mmdb::{Mmdb, Pages};
+use mmdb::{Error, Location, Mmdb, Pages, ReadAt};
+
+/// A source that misbehaves as the input says: short reads, an error after some reads, and a file
+/// that shrinks under positional reads (a truncated file, or one replaced while it is read).
+#[derive(Debug)]
+struct Flaky {
+    data: Vec<u8>,
+    chunk: usize,
+    fail_after: u32,
+    cut_after: u32,
+    cut_to: usize,
+    reads: AtomicU32,
+}
+
+impl ReadAt for Flaky {
+    fn len(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    fn read_at(&self, buf: &mut [u8], off: u64) -> io::Result<usize> {
+        let n = self.reads.fetch_add(1, Ordering::Relaxed);
+        if n >= self.fail_after {
+            return Err(io::Error::other("fuzz: read failed"));
+        }
+        let end = if n >= self.cut_after {
+            self.cut_to.min(self.data.len())
+        } else {
+            self.data.len()
+        };
+        let Ok(start) = usize::try_from(off) else {
+            return Ok(0);
+        };
+        if start >= end {
+            return Ok(0);
+        }
+        let k = (end - start).min(buf.len()).min(self.chunk.max(1));
+        buf[..k].copy_from_slice(&self.data[start..start + k]);
+        Ok(k)
+    }
+}
+
+/// What a kept string must be: short and without control characters (ADR-908).
+fn clean_text(s: &Option<String>) {
+    if let Some(s) = s {
+        assert!(s.len() <= 256);
+        assert!(!s.chars().any(char::is_control));
+    }
+}
+
+fn check_location(l: &Location) {
+    clean_text(&l.region_code);
+    clean_text(&l.region);
+    clean_text(&l.city);
+    clean_text(&l.owner);
+}
 
 /// Addresses drawn from the input: both families, the mapped form, and the edges.
 fn addresses(data: &[u8]) -> Vec<IpAddr> {
@@ -53,14 +109,22 @@ fn addresses(data: &[u8]) -> Vec<IpAddr> {
 
 /// Reads a file the way the node does and asserts the reader's own promises.
 fn exercise(bytes: Vec<u8>, probes: &[IpAddr]) {
+    let bytes_again = bytes.clone();
     let Ok(db) = Mmdb::open(Box::new(bytes), 1 << 32) else {
         return;
     };
-    let _ = db.verify_tree(|_| true);
+    check_text(&db);
+    let verified = db.verify_tree(|_| true).is_ok();
     for ip in probes {
         let mut pages = Pages::new();
-        let _ = db.lookup(*ip, &mut pages);
+        if let Ok(Some(l)) = db.lookup(*ip, &mut pages) {
+            check_location(&l);
+        }
         assert!(pages.held() <= mmdb::MAX_PAGES);
+        if verified {
+            // A tree that passed the pass never gives a record that points outside the data.
+            assert_ne!(db.find(*ip, &mut Pages::new()).err(), Some(Error::BadPointer));
+        }
     }
     // One set for all of them, as one request has: still bounded.
     let mut pages = Pages::new();
@@ -68,6 +132,38 @@ fn exercise(bytes: Vec<u8>, probes: &[IpAddr]) {
         let _ = db.lookup(*ip, &mut pages);
     }
     assert!(pages.held() <= mmdb::MAX_PAGES);
+    // The same file through a source that fails and shrinks.
+    exercise_flaky(&bytes_again, probes);
+}
+
+fn check_text(db: &Mmdb) {
+    assert!(db.meta.database_type.len() <= 256);
+    assert!(!db.meta.database_type.chars().any(char::is_control));
+    assert!(!db.meta.description.chars().any(char::is_control));
+}
+
+/// The same reads through a source that fails, shortens and shrinks as the last bytes say.
+fn exercise_flaky(bytes: &[u8], probes: &[IpAddr]) {
+    let Some(k) = bytes.last_chunk::<4>() else {
+        return;
+    };
+    let src = Flaky {
+        data: bytes.to_vec(),
+        chunk: 1 + usize::from(k[0] % 64),
+        fail_after: if k[1] == 255 { u32::MAX } else { u32::from(k[1]) * 8 },
+        cut_after: u32::from(k[2]) * 4,
+        cut_to: usize::from(k[3]) * (bytes.len() / 256),
+        reads: AtomicU32::new(0),
+    };
+    let Ok(db) = Mmdb::open(Box::new(src), 1 << 32) else {
+        return;
+    };
+    let _ = db.verify_tree(|_| true);
+    let mut pages = Pages::new();
+    for ip in probes {
+        let _ = db.lookup(*ip, &mut pages);
+        assert!(pages.held() <= mmdb::MAX_PAGES);
+    }
 }
 
 fn value(data: &mut &[u8], depth: u8) -> V {
@@ -155,8 +251,15 @@ fuzz_target!(|data: &[u8]| {
             // A file the writer made opens and passes the tree pass.
             let db = Mmdb::open(Box::new(file.clone()), 1 << 32).expect("a written file opens");
             db.verify_tree(|_| true).expect("a written tree passes");
+            // What the writer wrote reads back with clean text; the one error allowed is a walk
+            // that ends on a node (the input's networks may overlap).
             for ip in &probes {
-                let _ = db.lookup(*ip, &mut Pages::new());
+                match db.lookup(*ip, &mut Pages::new()) {
+                    Ok(Some(l)) => check_location(&l),
+                    Ok(None) => {}
+                    Err(Error::Corrupt) => {}
+                    Err(e) => panic!("a written file gave {e:?} for {ip}"),
+                }
             }
             // Then the rest of the input edits it.
             let mut edited = file;

@@ -154,6 +154,8 @@ pub(crate) struct Spec {
     pub(crate) record_size: u16,
     pub(crate) ip_version: u16,
     pub(crate) database_type: String,
+    /// `description.en`.
+    pub(crate) description: String,
     pub(crate) build_epoch: u64,
     /// Bytes at the start of the data section (hand-made values that records point at).
     pub(crate) data_prefix: Vec<u8>,
@@ -170,6 +172,7 @@ impl Spec {
             record_size,
             ip_version,
             database_type: "Test-City".to_owned(),
+            description: "A database made by a test".to_owned(),
             build_epoch: 1_700_000_000,
             data_prefix: Vec::new(),
             nets: Vec::new(),
@@ -214,10 +217,7 @@ pub(crate) fn metadata(spec: &Spec, node_count: u32) -> V {
         ("binary_format_major_version", V::U16(2)),
         ("binary_format_minor_version", V::U16(0)),
         ("build_epoch", V::U64(spec.build_epoch)),
-        (
-            "description",
-            map(vec![("en", s("A database made by a test"))]),
-        ),
+        ("description", map(vec![("en", s(&spec.description))])),
     ])
 }
 

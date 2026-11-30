@@ -39,7 +39,7 @@ export const ERROR_WORDS: Record<string, string> = {
   blocked_by_own_list: "one of this node's own block lists blocks the source's host",
   // REQ: OBS-902, NFR-003 (T26.10) - a MaxMind-format file that failed a check; the old file is kept.
   mmdb_no_marker: 'the file is not a MaxMind-format database (no metadata at its end)',
-  mmdb_bad_metadata: "the file's metadata is missing a key or has a value out of range",
+  mmdb_bad_metadata: "the file's metadata is missing a key, has a value out of range, or names another kind of database than this edition's",
   mmdb_bad_record_size: "the file's record size is not 24, 28 or 32 bits",
   mmdb_bad_version: 'the file is of a format version this node does not read, or of an unknown IP version',
   mmdb_tree_out_of_bounds: "the file's search tree is longer than the file",
