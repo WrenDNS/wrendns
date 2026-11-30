@@ -899,6 +899,7 @@ fn telemetry_at_start(t: &wrendns_config::TelemetryConfig) -> wrendns_config::Te
     t.metrics.per_client = false;
     t.metrics.per_client_cap = 0;
     t.qlog.privacy_level = 0;
+    t.qlog.record_answers = true;
     t
 }
 
@@ -995,6 +996,10 @@ pub(crate) fn query_log(
         },
         rotate_after: ship
             .then(|| Duration::from_secs(u64::from(cfg.telemetry.ship.interval_secs))),
+        // REQ: OBS-902 (T26.7, ADR-1122 section 2) — the answer address, and (in ship mode) version 1
+        // segments until the target reads version 2 (CLU-010).
+        record_answers: q.record_answers,
+        ship,
     };
     match wrendns_store::qlog::Builder::spawn(settings) {
         Ok(b) => {
@@ -1690,6 +1695,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
             std::path::Path::new(cfg.node.data_dir.as_str()).join("qlog"),
             cfg.telemetry.ship.to.as_ref().map(ToString::to_string),
             Arc::clone(&sources.ship),
+            sources.qlog.clone(),
             http_stopped.clone(),
         ));
     }
@@ -2203,6 +2209,18 @@ async fn reload(
         .pipeline
         .telemetry
         .set_privacy(new.telemetry.qlog.privacy_level);
+    // REQ: OBS-902 (T26.7, ADR-1122 section 2) - the log's copy of the answer address follows the
+    // setting from the next row.
+    if let Some(q) = &sources.qlog {
+        q.privacy.store(
+            new.telemetry.qlog.privacy_level,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        q.record_answers.store(
+            new.telemetry.qlog.record_answers,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
     config_marker(sources, current, &new);
     sources.config.store(Arc::new(new.clone()));
     follow_allowed(sources, &new);
@@ -2813,7 +2831,7 @@ mod tests {
     // nothing set, is no filter at all; a bad entry is refused by validation.
     #[test]
     fn obs_903_log_exclusions_from_config() {
-        use wrendns_telemetry::event::{Name, Record};
+        use wrendns_telemetry::event::{Answer, Name, Record};
         let parse = |t: &str| toml::from_str::<Config>(t).unwrap();
         let q = |ip: &str, client_ref: u32, name: &str| {
             let ip: std::net::IpAddr = ip.parse().unwrap();
@@ -2841,7 +2859,7 @@ mod tests {
                 answers: 0,
             };
             let wire = NameBuf::from_presentation(name).unwrap();
-            Record::Query(ev, Name::from_wire(wire.as_wire()))
+            Record::Query(ev, Name::from_wire(wire.as_wire()), Answer::NONE)
         };
         assert!(log_exclusions_with(&Config::default(), &[]).is_none());
         let cfg = parse(
@@ -3051,6 +3069,18 @@ trusted_proxies = [\"10.0.0.0/8\", \"192.0.2.7\"]
         .await;
         assert!(ok);
         assert!(auth.trusted_proxies().is_empty());
+    }
+
+    /// REQ: OBS-902 (T26.7) - a live change of `record_answers` applies on a reload, so it is not
+    /// reported as waiting for a restart.
+    #[test]
+    fn obs_902_record_answers_is_not_restart_only() {
+        let old = Config::default();
+        let mut new = old.clone();
+        new.telemetry.qlog.record_answers = false;
+        assert_eq!(restart_only_changes(&old, &new), Vec::<&str>::new());
+        new.telemetry.qlog.retention_days += 1;
+        assert_eq!(restart_only_changes(&old, &new), vec!["[telemetry]"]);
     }
 
     /// REQ: DSC-908 (ADR-1096 point 5, ADR-1104 point 5) - `reload` itself, not only the check it

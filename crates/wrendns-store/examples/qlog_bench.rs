@@ -1,7 +1,10 @@
 //! T3.2 acceptance measurement: query-log search over a 50M-row synthetic dataset
 //! (AC: ≤ 2 s on a Pi 4).
 //!
-//!   `qlog_bench gen <dir> [rows] [hours] [threads]`  write segments (default 50M rows, 720 h)
+//!   `qlog_bench gen <dir> [rows] [hours] [threads] [v1|v2|v2none]`  write segments (default 50M
+//!                                          rows, 720 h; `v1` the format before answer addresses
+//!                                          (ADR-1122), `v2` version 2 with an answer on cached and
+//!                                          forwarded A and AAAA rows, `v2none` version 2 with none)
 //!   `qlog_bench search <dir> [threads]`               run the query suite twice, print times
 //!
 //! Rows look like a home network: 40 clients with Zipf activity, names drawn Zipf from 20k
@@ -69,19 +72,35 @@ fn wire(name: &str) -> Vec<u8> {
 
 const TLDS: [&str; 5] = ["com", "net", "org", "io", "co.uk"];
 
-fn row(rng: &mut Rng, ts_us: u64, needle: bool) -> (QueryEvent, Vec<u8>) {
+/// The first answer address of a lookup of site `k`, as a v4-mapped address (`v6` false) or an
+/// IPv6 one: each site has one to four addresses (the upstream rotates them), drawn from a pool
+/// of about 80,000 (a CDN-shaped spread: popular names share nothing, trackers share a few).
+fn answer_for(rng: &mut Rng, site: u64, v6: bool) -> [u8; 16] {
+    let k = site * 4 + rng.below(1 + site % 4);
+    if v6 {
+        std::net::Ipv6Addr::new(0x2001, 0xdb8, (k >> 16) as u16, k as u16, 0, 0, 0, 1).octets()
+    } else {
+        std::net::Ipv4Addr::from(0x6440_0000 + k as u32)
+            .to_ipv6_mapped()
+            .octets()
+    }
+}
+
+fn row(rng: &mut Rng, ts_us: u64, needle: bool) -> (QueryEvent, Vec<u8>, Option<[u8; 16]>) {
     let client = u8::try_from(rng.zipf(40) + 10).unwrap_or(10);
+    let mut site = 0u64;
     let name = if needle {
         "needle.example.org".to_owned()
     } else if rng.below(100) < 15 {
+        let (cdn, tracker) = (rng.below(20), rng.below(300));
+        site = 20_000 + tracker;
         format!(
-            "{:012x}.cdn{}.tracker{}.net",
+            "{:012x}.cdn{cdn}.tracker{tracker}.net",
             rng.next() & 0xFFFF_FFFF_FFFF,
-            rng.below(20),
-            rng.below(300)
         )
     } else {
         let d = rng.zipf(20_000);
+        site = d;
         let sub = ["www", "api", "static", "img", "m"][usize::try_from(d % 5).unwrap_or(0)];
         format!(
             "{sub}.domain{d}.{}",
@@ -138,10 +157,19 @@ fn row(rng: &mut Rng, ts_us: u64, needle: bool) -> (QueryEvent, Vec<u8>) {
         resp_size: 60 + u16::try_from(rng.below(200)).unwrap_or(0),
         answers: 1,
     };
-    (ev, wire(&name))
+    // The answer: the first A or AAAA of a cached or forwarded lookup of that type.
+    let answer = (matches!(status, Status::Cached | Status::Forwarded) && matches!(qtype, 1 | 28))
+        .then(|| answer_for(rng, site, qtype == 28));
+    (ev, wire(&name), answer)
 }
 
-fn generate(dir: &Path, rows: u64, hours: u64, threads: u64) {
+fn generate(dir: &Path, rows: u64, hours: u64, threads: u64, mode: &str) {
+    let version = if mode == "v1" {
+        qlog::format::VERSION_1
+    } else {
+        qlog::format::VERSION
+    };
+    let answers = mode == "v2";
     let per_hour = rows / hours;
     let t = Instant::now();
     let total_bytes = std::sync::atomic::AtomicU64::new(0);
@@ -152,7 +180,7 @@ fn generate(dir: &Path, rows: u64, hours: u64, threads: u64) {
                 for h in (w..hours).step_by(usize::try_from(threads).unwrap_or(1)) {
                     let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (h + 1).wrapping_mul(0xBF58_476D));
                     let hour = START_HOUR + h;
-                    let mut v: Vec<(QueryEvent, Vec<u8>)> = (0..per_hour)
+                    let mut v: Vec<(QueryEvent, Vec<u8>, Option<[u8; 16]>)> = (0..per_hour)
                         .map(|i| {
                             let ts = hour * HOUR_US + i * (HOUR_US / per_hour);
                             // 20 needles spread over the range.
@@ -160,8 +188,13 @@ fn generate(dir: &Path, rows: u64, hours: u64, threads: u64) {
                             row(&mut rng, ts, needle)
                         })
                         .collect();
-                    v.sort_by_key(|(e, _)| e.ts_us);
-                    let bytes = writer::encode_in_memory(&v, hour).expect("encode");
+                    v.sort_by_key(|(e, _, _)| e.ts_us);
+                    if !answers {
+                        for r in &mut v {
+                            r.2 = None;
+                        }
+                    }
+                    let bytes = writer::encode_in_memory_with(&v, hour, version).expect("encode");
                     let path = segment_path(dir, hour, 0, 0);
                     std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
                     std::fs::write(&path, &bytes).expect("write");
@@ -199,6 +232,26 @@ fn suite(dir: &Path, threads: usize) {
             "exact rare name (20 rows in 30 days)",
             Filter {
                 name: Some(NameMatch::Exact("needle.example.org".into())),
+                ..Filter::default()
+            },
+            1000,
+        ),
+        (
+            "rare client (Zipf tail, .48)",
+            Filter {
+                client_ip: Some(ip(48)),
+                ..Filter::default()
+            },
+            1_000_000,
+        ),
+        (
+            "rare answer (a tail site's address)",
+            Filter {
+                answer_any: vec![
+                    std::net::Ipv4Addr::from(0x6440_0000 + 15_000 * 4)
+                        .to_ipv6_mapped()
+                        .octets(),
+                ],
                 ..Filter::default()
             },
             1000,
@@ -330,7 +383,8 @@ fn main() {
     match args.get(1).map(String::as_str) {
         Some("gen") => {
             let num = |i: usize, d: u64| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
-            generate(dir, num(3, 50_000_000), num(4, 720), num(5, 4));
+            let mode = args.get(6).map_or("v2", String::as_str);
+            generate(dir, num(3, 50_000_000), num(4, 720), num(5, 4), mode);
         }
         Some("search") => suite(dir, args.get(3).and_then(|v| v.parse().ok()).unwrap_or(1)),
         Some("phases") => phases(dir),

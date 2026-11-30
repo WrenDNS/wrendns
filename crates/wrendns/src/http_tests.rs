@@ -325,9 +325,17 @@ fn ops_003_masked_client_ips_reach_metrics_and_api() {
     {
         let mut agg = src.pipeline.telemetry.aggregates();
         for _ in 0..140 {
-            agg.record(&Record::Query(event(1), Name::default()));
+            agg.record(&Record::Query(
+                event(1),
+                Name::default(),
+                wrendns_telemetry::event::Answer::NONE,
+            ));
         }
-        agg.record(&Record::Query(event(2), Name::default()));
+        agg.record(&Record::Query(
+            event(2),
+            Name::default(),
+            wrendns_telemetry::event::Answer::NONE,
+        ));
     }
     assert!(render(&src).contains("wrendns_client_ips_masked 1"));
     let m = src.masked_clients().unwrap();

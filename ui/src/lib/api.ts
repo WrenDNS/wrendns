@@ -330,6 +330,8 @@ export const api = {
 
   // Data (API-001)
   info: () => get<S['SystemInfo']>('/system/info'),
+  // REQ: OBS-902 (T26.7) — an admin dismisses a one-time notice (kept on the node, for that admin).
+  dismissNotice: (id: string) => call<void>('POST', `/system/notices/${encodeURIComponent(id)}/dismiss`),
   // REQ: AGT-007 (T7.1) — agents' plans; operators approve or reject them.
   plans: () => get<S['Items_Plan']>('/plans'),
   approvePlan: (id: string) => post<S['Plan']>(`/plans/${encodeURIComponent(id)}/approve`),

@@ -91,7 +91,7 @@ pub(crate) struct TailSink {
 
 impl Sink for TailSink {
     fn record(&mut self, r: &Record) {
-        let Record::Query(e, name) = r else {
+        let Record::Query(e, name, _) = r else {
             return;
         };
         if self.tx.receiver_count() == 0 {
@@ -621,8 +621,13 @@ mod tests {
         assert!(Tail::new(3).is_none(), "level 3: no tail at all");
         let tail = Tail::new(2).unwrap();
         let mut sink = tail.sink();
-        let rec =
-            |e: &TailEvent| Record::Query(e.ev, wrendns_telemetry::event::Name::from_wire(&e.name));
+        let rec = |e: &TailEvent| {
+            Record::Query(
+                e.ev,
+                wrendns_telemetry::event::Name::from_wire(&e.name),
+                wrendns_telemetry::event::Answer::NONE,
+            )
+        };
         let e = event("secret.example", Status::Forwarded, 1);
         sink.record(&rec(&e)); // no subscriber: dropped silently
         let (mut rx, slot) = tail.subscribe().unwrap();

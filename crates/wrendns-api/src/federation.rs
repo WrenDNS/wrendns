@@ -513,6 +513,7 @@ mod tests {
             upstream_ms: 0.5,
             response_bytes: 40,
             answers: 1,
+            answer: None,
             node: None,
         }
     }

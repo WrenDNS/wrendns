@@ -126,6 +126,18 @@ pub struct SystemInfo {
     pub listener_access: Vec<ListenerAccess>,
     /// Whether the per-query log is being written.
     pub query_log: bool,
+    /// REQ: OBS-003, OBS-902 (T26.7, ADR-1122 section 1) — whether rows written now carry the address
+    /// the answer pointed at (`answer`): the log is on, `[telemetry.qlog] record_answers` is on and
+    /// the privacy level is 0. When false, a row without `answer` says nothing about the answer. A
+    /// node from before the field omits it, so a reader treats it as absent. It says nothing about
+    /// rows older than the feature.
+    #[serde(default)]
+    pub record_answers: bool,
+    /// REQ: OBS-902 (T26.7, ADR-1122 section 2) — an admin's own session only: the one-time notice on
+    /// the Query log page, that rows now keep the address each answer pointed at, has not been
+    /// dismissed by this admin yet. `POST /api/v1/system/notices/query_log_answers/dismiss` dismisses it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_notice: bool,
     /// Version of the active filter snapshot, if one is loaded.
     pub filter_snapshot: Option<u64>,
     /// Blocked names in the active snapshot.
@@ -670,6 +682,14 @@ pub struct QueryParams {
     pub client: Option<String>,
     /// Keep the rows from every client except `client` (all of them, when several). Needs `client`. Default: false.
     pub client_not: Option<bool>,
+    /// REQ: OBS-003, OBS-902 (T26.7, ADR-1122) — the address an answer pointed at: one address, or
+    /// several, comma-separated (at most 100 values; a value that is not an address
+    /// is a 400 naming `answer`, as for `client`). A row matches when its `answer` is any of them, in the form the
+    /// field has (`192.0.2.7`, `2001:db8::1`; no zone, no brackets). Answers it can match are
+    /// those the node recorded (`recordAnswers` in `/system/info`): rows written before the
+    /// feature, at a privacy level above 0 or with `[telemetry.qlog] record_answers` off hold none.
+    /// Through an index, as `client` is: a rare address reads few blocks of the window.
+    pub answer: Option<String>,
     /// Statuses, comma-separated (`blocked,forwarded`).
     pub status: Option<String>,
     /// Keep the rows whose status is none of `status` (`status=blocked&statusNot=true`: every
@@ -754,6 +774,15 @@ pub struct QueryRow {
     pub upstream_ms: f64,
     pub response_bytes: u16,
     pub answers: u16,
+    /// REQ: OBS-003, OBS-902 (T26.7, ADR-1122) — the address the answer pointed at: the first A or
+    /// AAAA record of the answer as it was sent, after the CNAME chain, as plain text in the form of
+    /// `client` (no zone, no brackets; an IPv4-mapped IPv6 address shown as IPv4). Only for A and AAAA
+    /// questions. Absent when the answer had no address (a blocked, truncated, NODATA, NXDOMAIN or
+    /// rewritten answer, a question of another type), for a row written before the feature, at a
+    /// privacy level above 0, or with `[telemetry.qlog] record_answers` off (`recordAnswers` in
+    /// `/system/info` says whether rows being written now carry one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
     /// The node that answered it (federated reads: its site).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,

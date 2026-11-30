@@ -255,8 +255,9 @@ pub(crate) async fn map_stream(
 /// for each upstream: on its country, or `anycast: true` for a well-known public anycast resolver
 /// (no single place), or `unplaced` with the reason (`private_address`, `no_country`, `host_name`). `available: false` with a `reason` when
 /// answers can't be placed: `geoip_off` or `geoip_missing` (the GeoIP database, `GET
-/// /map/geoip`), `address_not_recorded` (the lookup's answer address isn't kept yet, ADR-970: the
-/// upstream `markers` are then where the upstreams are, not where answers point) or `privacy`
+/// /map/geoip`), `address_not_recorded` (a node of an older version, which does not record the
+/// first A or AAAA address of each answer, ADR-1122: the upstream `markers` are then where the
+/// upstreams are, not where answers point) or `privacy`
 /// (level 3 keeps nothing per event). `unlocated` counts the answers with no place: failed,
 /// blocked and local ones, and prefixes with no country. Countries come from the database of the
 /// node that answers.

@@ -5,17 +5,22 @@
 //! - 0: the bytes are a segment, read as-is.
 //! - 1: the same, after recomputing every section checksum, so mutations reach the
 //!   decompression and column-decoding paths instead of stopping at the checksum.
-//! - 2: structure-aware: the bytes describe query events, which are encoded into a valid
-//!   segment with the real writer; it must read back every row. Then trailing bytes are
-//!   applied as XOR mutations, checksums repaired, and the result read again.
+//! - 2: structure-aware: the bytes describe query events (some with an answer address, ADR-1122
+//!   section 2), which are encoded into a valid segment of version 2 or version 1 with the real
+//!   writer; it must read back every row. Then trailing bytes are applied as XOR mutations,
+//!   checksums repaired, and the result read again. A version 2 block header holds a 2 KiB bloom and a
+//!   version 1 header a 1 KiB one (ADR-1122 section 6), so mutations of a header must be refused or
+//!   read at the length of its own version, never at the other's.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use wrendns_store::qlog::format::repair_checksums;
+use wrendns_store::qlog::format::{VERSION, VERSION_1, repair_checksums};
 use wrendns_store::qlog::{reader, writer};
 use wrendns_telemetry::{Proto, QueryEvent, Status};
 
-fn events(data: &[u8]) -> (Vec<(QueryEvent, Vec<u8>)>, &[u8]) {
+type Row = (QueryEvent, Vec<u8>, Option<[u8; 16]>);
+
+fn events(data: &[u8]) -> (Vec<Row>, &[u8]) {
     let n = usize::from(*data.first().unwrap_or(&0)).min(64);
     let mut rows = Vec::new();
     let mut rest = data.get(1..).unwrap_or_default();
@@ -47,7 +52,26 @@ fn events(data: &[u8]) -> (Vec<(QueryEvent, Vec<u8>)>, &[u8]) {
             resp_size: u16::from(chunk[0]) * 3,
             answers: u16::from(chunk[1] % 9),
         };
-        rows.push((ev, name));
+        // A third of the rows carry no answer; the rest an IPv6 or a v4-mapped address, few
+        // distinct ones so the dictionary repeats.
+        let answer = match chunk[7] % 3 {
+            0 => None,
+            1 => {
+                let mut a = [0u8; 16];
+                a[0] = 0x20;
+                a[1] = 0x01;
+                a[15] = chunk[4] % 6;
+                Some(a)
+            }
+            _ => {
+                let mut a = [0u8; 16];
+                a[10] = 0xFF;
+                a[11] = 0xFF;
+                a[15] = chunk[5] % 6;
+                Some(a)
+            }
+        };
+        rows.push((ev, name, answer));
     }
     (rows, rest)
 }
@@ -64,8 +88,15 @@ fuzz_target!(|data: &[u8]| {
             let _ = reader::read_all(&seg);
         }
         _ => {
-            let (rows, mutations) = events(rest);
-            let Ok(mut seg) = writer::encode_in_memory(&rows, 497_222) else { return };
+            let version = if rest.first().is_some_and(|b| b & 1 == 1) {
+                VERSION_1
+            } else {
+                VERSION
+            };
+            let (rows, mutations) = events(rest.get(1..).unwrap_or_default());
+            let Ok(mut seg) = writer::encode_in_memory_with(&rows, 497_222, version) else {
+                return;
+            };
             let (_, n) = reader::read_all(&seg).expect("a freshly written segment reads back");
             assert_eq!(n, rows.len());
             if seg.is_empty() {

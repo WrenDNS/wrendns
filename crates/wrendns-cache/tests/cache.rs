@@ -86,7 +86,7 @@ fn dns_006_hit_rewrites_id_case_and_counts_down_ttls() {
     let q2 = parse_query(&msg2).unwrap();
     let mut out = [0u8; 1500];
     let client = Client::from_query(&q2, Some(EdnsOut::new(1232)));
-    let Lookup::Hit { len, prefetch } = cache.get(
+    let Lookup::Hit { len, prefetch, .. } = cache.get(
         &key(&q2),
         &q2.qname,
         &client,
@@ -986,4 +986,293 @@ fn dns_905_flush_by_type_and_by_kind() {
     assert_eq!(removed, 1);
     assert_eq!(cache.stats().entries, 1);
     assert_eq!(cache.flush_where(&FlushFilter::default()), 1);
+}
+
+/// The first A or AAAA record of the answer section of `msg`, parsed, and where its RDATA
+/// starts: what `answer_at` must name.
+fn first_address_in(msg: &[u8]) -> Option<(usize, Vec<u8>)> {
+    records(msg)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|r| {
+            r.section == wrendns_proto::Section::Answer
+                && (r.rtype == rtype::A || r.rtype == rtype::AAAA)
+        })
+        .map(|r| (r.rdata_off, r.rdata(msg).to_vec()))
+}
+
+/// An upstream answer to `q` with these records (owner compressed to the question name).
+fn upstream_records(q: &Query<'_>, recs: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut out = [0u8; 1500];
+    let mut b = ResponseBuilder::new(q, &mut out, rcode::NOERROR).unwrap();
+    for (rt, rdata) in recs {
+        b.answer_rdata(None, *rt, 300, rdata).unwrap();
+    }
+    let len = b.finish(None).unwrap();
+    out[..len].to_vec()
+}
+
+/// REQ: OBS-902 (ADR-1122 section 1) — `answer_at` is where the first A or AAAA address of the
+/// answer written starts, on a hit and on a render (the miss), whatever the client's ID, question
+/// case and OPT do around it: the bytes there are the first address of the bytes sent, after a
+/// CNAME chain and with several records; the other types and the answers without an address have
+/// none.
+#[test]
+fn obs_003_answer_is_the_first_address_sent() {
+    let t0 = Instant::now();
+    let cname_target = NameBuf::from_presentation("edge.example.net").unwrap();
+    // A CNAME chain, then three A records.
+    let msg = query_bytes("WWW.Example.com", rtype::A, Some(EdnsOut::new(1232)), 7);
+    let q = parse_query(&msg).unwrap();
+    let mut out = [0u8; 1500];
+    let mut b = ResponseBuilder::new(&q, &mut out, rcode::NOERROR).unwrap();
+    b.answer_cname(300, &cname_target).unwrap();
+    for i in [5u8, 6, 7] {
+        b.answer_a(300, Ipv4Addr::new(198, 51, 100, i)).unwrap();
+    }
+    let len = b.finish(None).unwrap();
+    let upstream = out[..len].to_vec();
+
+    let cache = Cache::new(CachePolicy::default());
+    cache.insert(&key(&q), &q, &upstream, t0).unwrap();
+    let client = Client::from_query(&q, Some(EdnsOut::new(1232)));
+    let mut sent = [0u8; 1500];
+    let Lookup::Hit { len, answer_at, .. } = cache.get(&key(&q), &q.qname, &client, t0, &mut sent)
+    else {
+        panic!("hit");
+    };
+    let (want_at, want) = first_address_in(&sent[..len]).unwrap();
+    assert_eq!(want, [198, 51, 100, 5], "the first, after the CNAME");
+    assert_eq!(wrendns_cache::answer_span(answer_at), (want_at, 4));
+    assert_eq!(&sent[want_at..want_at + 4], &[198, 51, 100, 5]);
+    // The miss: the same answer rendered for the client without caching it.
+    let mut sent = [0u8; 1500];
+    let (len, at) = Cache::render_answer(&q, &upstream, &client, &mut sent).unwrap();
+    assert_eq!(
+        wrendns_cache::answer_span(at).0,
+        first_address_in(&sent[..len]).unwrap().0
+    );
+    // Stale: the same offset.
+    let mut sent = [0u8; 1500];
+    let late = t0 + Duration::from_secs(400);
+    assert!(matches!(
+        cache.get(&key(&q), &q.qname, &client, late, &mut sent),
+        Lookup::Expired
+    ));
+    let (len, at) = cache
+        .get_stale_answer(&key(&q), &q.qname, &client, late, &mut sent)
+        .unwrap();
+    assert_eq!(
+        wrendns_cache::answer_span(at).0,
+        first_address_in(&sent[..len]).unwrap().0
+    );
+
+    // AAAA with several records.
+    let msg6 = query_bytes("six.example.com", rtype::AAAA, None, 8);
+    let q6 = parse_query(&msg6).unwrap();
+    let a1: std::net::Ipv6Addr = "2001:db8::1".parse().unwrap();
+    let a2: std::net::Ipv6Addr = "2001:db8::2".parse().unwrap();
+    let up6 = upstream_records(
+        &q6,
+        &[
+            (rtype::AAAA, a1.octets().to_vec()),
+            (rtype::AAAA, a2.octets().to_vec()),
+        ],
+    );
+    cache.insert(&key(&q6), &q6, &up6, t0).unwrap();
+    let c6 = Client::from_query(&q6, None);
+    let mut sent = [0u8; 1500];
+    let Lookup::Hit { len, answer_at, .. } = cache.get(&key(&q6), &q6.qname, &c6, t0, &mut sent)
+    else {
+        panic!("hit");
+    };
+    let (want_at, want) = first_address_in(&sent[..len]).unwrap();
+    assert_eq!(
+        (wrendns_cache::answer_span(answer_at), want),
+        ((want_at, 16), a1.octets().to_vec())
+    );
+}
+
+/// REQ: OBS-902 (ADR-1122 section 1) — no address for NODATA, NXDOMAIN, a CNAME chain with no
+/// address, and the types that are not address questions (HTTPS with an `ipv4hint`, SVCB, MX,
+/// TXT): `answer_at` is 0.
+#[test]
+fn obs_003_answer_only_for_a_and_aaaa() {
+    let t0 = Instant::now();
+    let cname_target = NameBuf::from_presentation("edge.example.net").unwrap();
+    let cache = Cache::new(CachePolicy::default());
+    let neg = query_bytes("nodata.example.com", rtype::A, None, 9);
+    let qn = parse_query(&neg).unwrap();
+    cache
+        .insert(
+            &key(&qn),
+            &qn,
+            &upstream_negative(&qn, rcode::NOERROR, Some(60)),
+            t0,
+        )
+        .unwrap();
+    let nx = query_bytes("nx.example.com", rtype::A, None, 9);
+    let qx = parse_query(&nx).unwrap();
+    cache
+        .insert(
+            &key(&qx),
+            &qx,
+            &upstream_negative(&qx, rcode::NXDOMAIN, Some(60)),
+            t0,
+        )
+        .unwrap();
+    let chain = query_bytes("chain.example.com", rtype::A, None, 9);
+    let qc = parse_query(&chain).unwrap();
+    let mut out = [0u8; 512];
+    let mut b = ResponseBuilder::new(&qc, &mut out, rcode::NOERROR).unwrap();
+    b.answer_cname(300, &cname_target).unwrap();
+    let len = b.finish(None).unwrap();
+    cache.insert(&key(&qc), &qc, &out[..len], t0).unwrap();
+    // ANY (255) whose answer holds an A record: none is recorded for the type.
+    let any = query_bytes("any.example.com", 255, None, 9);
+    let qa = parse_query(&any).unwrap();
+    cache
+        .insert(
+            &key(&qa),
+            &qa,
+            &upstream_records(&qa, &[(rtype::A, vec![192, 0, 2, 1])]),
+            t0,
+        )
+        .unwrap();
+    let https_hint = vec![0, 1, 0, 0, 4, 0, 4, 192, 0, 2, 1];
+    let others: [(&str, u16, Vec<u8>); 4] = [
+        ("svc.example.com", 65, https_hint.clone()),
+        ("svcb.example.com", 64, https_hint),
+        ("mx.example.com", rtype::MX, vec![0, 10, 0]),
+        ("txt.example.com", rtype::TXT, vec![2, b'h', b'i']),
+    ];
+    let mut all = vec![qn, qx, qc, qa];
+    let mut keep = Vec::new();
+    for (name, qtype, rdata) in &others {
+        keep.push((query_bytes(name, *qtype, None, 9), *qtype, rdata.clone()));
+    }
+    for (m, qtype, rdata) in &keep {
+        let qq = parse_query(m).unwrap();
+        cache
+            .insert(
+                &key(&qq),
+                &qq,
+                &upstream_records(&qq, &[(*qtype, rdata.clone())]),
+                t0,
+            )
+            .unwrap();
+    }
+    for (m, _, _) in &keep {
+        all.push(parse_query(m).unwrap());
+    }
+    for qq in &all {
+        let c = Client::from_query(qq, None);
+        let mut sent = [0u8; 1500];
+        let Lookup::Hit { answer_at, .. } = cache.get(&key(qq), &qq.qname, &c, t0, &mut sent)
+        else {
+            panic!("hit for {:?}", qq.qname.display().to_string());
+        };
+        assert_eq!(answer_at, 0, "{}", qq.qname.display());
+    }
+}
+
+/// REQ: OBS-902, DNS-006 (ADR-1122 section 1) — the render of a miss builds no entry, and writes
+/// what an entry written on a hit does, with the upstream's own TTLs: the same bytes as a hit
+/// for the answer inserted a moment before (TTLs inside the cache's bounds), the TTLs unclamped
+/// where they are outside them, TC with the question only when `out` is too small, an answer
+/// that is no answer to the question refused.
+#[test]
+fn obs_902_render_is_what_a_hit_writes_with_the_upstream_ttls() {
+    let t0 = Instant::now();
+    for (edns, ttls) in [
+        (Some(EdnsOut::new(1232)), vec![300u32, 120]),
+        (None, vec![300]),
+        (Some(EdnsOut::new(512)), vec![60, 60, 60]),
+    ] {
+        let msg = query_bytes("WwW.Example.org", rtype::A, edns, 0x1234);
+        let q = parse_query(&msg).unwrap();
+        let client = Client::from_query(&q, edns);
+        let upstream = upstream_a(&q, &ttls);
+        let cache = Cache::new(CachePolicy::default());
+        cache.insert(&key(&q), &q, &upstream, t0).unwrap();
+        let mut hit = [0u8; 1500];
+        let Lookup::Hit { len: hl, .. } = cache.get(&key(&q), &q.qname, &client, t0, &mut hit)
+        else {
+            panic!("hit");
+        };
+        let mut rendered = [0u8; 1500];
+        let (rl, _) = Cache::render_answer(&q, &upstream, &client, &mut rendered).unwrap();
+        assert_eq!(&rendered[..rl], &hit[..hl], "edns {edns:?}, ttls {ttls:?}");
+    }
+    // TTLs outside the cache's bounds reach the client as the upstream sent them.
+    let msg = query_bytes("odd.example.org", rtype::A, Some(EdnsOut::new(1232)), 9);
+    let q = parse_query(&msg).unwrap();
+    let client = Client::from_query(&q, Some(EdnsOut::new(1232)));
+    let upstream = upstream_a(&q, &[7, 9_000_000]);
+    let mut out = [0u8; 1500];
+    let (len, _) = Cache::render_answer(&q, &upstream, &client, &mut out).unwrap();
+    assert_eq!(answer_ttls(&out[..len]), vec![7, 9_000_000]);
+    let s = summarize(&out[..len]).unwrap();
+    assert_eq!((s.header.ancount, s.header.arcount), (2, 1));
+    assert_eq!(s.header.id, 9);
+    // A negative answer renders too (it is cacheable, but a REFUSED one is not: it renders).
+    let neg = upstream_negative(&q, rcode::REFUSED, None);
+    let (len, at) = Cache::render_answer(&q, &neg, &client, &mut out).unwrap();
+    assert_eq!(at, 0);
+    assert_eq!(summarize(&out[..len]).unwrap().rcode, rcode::REFUSED);
+    // Too small for the answer: truncated, the question and the client's OPT only.
+    let mut tiny = vec![0u8; q.question_end + 11 + 8];
+    // (The offset is the answer's as it came; the pipeline drops it when TC is set.)
+    let (len, _) = Cache::render_answer(&q, &upstream, &client, &mut tiny).unwrap();
+    let s = summarize(&tiny[..len]).unwrap();
+    assert!(s.header.flags.tc());
+    assert_eq!((s.header.ancount, s.header.arcount), (0, 1));
+    // Not an answer to this question.
+    let other = query_bytes("other.example.org", rtype::A, None, 1);
+    let qo = parse_query(&other).unwrap();
+    assert!(Cache::render_answer(&qo, &upstream, &client, &mut out).is_none());
+}
+
+/// REQ: OBS-902, NFR-001 (ADR-1122 section 1) — a measurement tool, not a gate: what the cache
+/// does for a miss that the answer address touches, with no sockets and no runtime: the insert
+/// (one `prepare` under the policy, making the entry) and the render for the client (one walk of
+/// the answer, no entry), once per iteration. Count it by the same method as the end-to-end miss
+/// (`measure_miss_cost` in the `wrendns` binary): `scripts/callgrind-per-query.sh BIN
+/// measure_miss_cache_cost 2000 6000 7` on a release test binary (`COUNT_N=2000` and `6000` under
+/// callgrind with cache and branch simulation, the difference of the totals divided by 4000, the
+/// median of 7 runs): the instructions per miss, comparable between two trees (REQ: NFR-001).
+/// Time: `cargo test --release -p wrendns-cache --test cache measure_miss_cache_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn measure_miss_cache_cost() {
+    let cache = Cache::new(CachePolicy::default());
+    let msg = query_bytes("www.example.org", rtype::A, Some(EdnsOut::new(1232)), 7);
+    let q = parse_query(&msg).unwrap();
+    let upstream = upstream_a(&q, &[300]);
+    let client = Client::from_query(&q, Some(EdnsOut::new(1232)));
+    let k = key(&q);
+    let mut out = [0u8; 1500];
+    let mut one = || {
+        let now = Instant::now();
+        cache.insert(&k, &q, &upstream, now).unwrap();
+        Cache::render(&q, &upstream, &client, &mut out).unwrap()
+    };
+    for _ in 0..1000 {
+        one();
+    }
+    let n: u64 = std::env::var("COUNT_N").map_or(200_000, |n| n.parse().unwrap());
+    if std::env::var("COUNT_N").is_ok() {
+        for _ in 0..n {
+            one();
+        }
+        return;
+    }
+    let started = Instant::now();
+    for _ in 0..n {
+        one();
+    }
+    println!(
+        "cache insert + render (a miss's share of the cache): {:?} per miss",
+        started.elapsed() / u32::try_from(n).unwrap()
+    );
 }

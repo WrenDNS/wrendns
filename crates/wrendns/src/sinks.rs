@@ -591,6 +591,7 @@ impl EventSinks {
             upstream_ms: crate::api_backend::ms(u64::from(ev.t_upstream_us)),
             response_bytes: ev.resp_size,
             answers: ev.answers,
+            answer: None,
             node: Some(self.node.clone()),
         }
     }
@@ -598,7 +599,7 @@ impl EventSinks {
 
 impl Sink for EventSinks {
     fn record(&mut self, r: &Record) {
-        let Record::Query(e, name) = r else { return };
+        let Record::Query(e, name, _) = r else { return };
         let wanted = |o: &Out| o.statuses.is_empty() || o.statuses.contains(&e.status);
         if !self.outs.iter().any(wanted) {
             return;

@@ -556,7 +556,11 @@ fn obs_025_a_pass_over_1024_devices_is_fast() {
                 resp_size: 60,
                 answers: 1,
             };
-            agg.record(&Record::Query(e, Name::from_wire(&wire)));
+            agg.record(&Record::Query(
+                e,
+                Name::from_wire(&wire),
+                wrendns_telemetry::event::Answer::NONE,
+            ));
         }
     }
     let sigs = catalog::shipped();

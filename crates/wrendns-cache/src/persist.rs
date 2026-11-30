@@ -264,10 +264,45 @@ mod tests {
         assert!(
             matches!(
                 after.get(&key, &q.qname, &client, now, &mut out),
-                crate::Lookup::Hit { .. }
+                // REQ: OBS-902 — the answer's offset is found again, not stored.
+                crate::Lookup::Hit { answer_at, .. } if answer_at != 0
             ),
             "served after reload"
         );
         assert!(after.load(b"nope", now, 42, hash).is_err());
+    }
+
+    // REQ: OBS-902 — the offset found again on a reload follows the rule of the insert: an A
+    // question whose answer holds only an AAAA record has none, before and after a dump.
+    #[test]
+    fn obs_902_reload_picks_the_address_as_the_insert_does() {
+        let now = Instant::now();
+        let req = query("six.example");
+        let mut resp = req.clone();
+        resp[2] |= 0x80;
+        resp[7] = 1;
+        resp.extend_from_slice(&[0xc0, 0x0c, 0, 28, 0, 1, 0, 0, 0x0e, 0x10, 0, 16]);
+        resp.extend_from_slice(&[0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        let q = parse_query(&req).unwrap();
+        let before = Cache::new(CachePolicy::default());
+        let key = CacheKey::new(&q, q.qname.hash64(5), 0);
+        before.insert(&key, &q, &resp, now).unwrap();
+        let mut dump = Vec::new();
+        assert_eq!(before.dump(now, 1, &mut dump).unwrap(), 1);
+        let after = Cache::new(CachePolicy::default());
+        let hash = |wire: &[u8]| {
+            let mut n = NameBuf::default();
+            wrendns_proto::read_name_uncompressed(wire, 0, &mut n).ok()?;
+            Some(n.hash64(5))
+        };
+        assert_eq!(after.load(&dump, now, 1, hash).unwrap(), 1);
+        let mut out = vec![0u8; 512];
+        let client = Client::from_query(&q, None);
+        for c in [&before, &after] {
+            assert!(matches!(
+                c.get(&key, &q.qname, &client, now, &mut out),
+                crate::Lookup::Hit { answer_at: 0, .. }
+            ));
+        }
     }
 }

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use wrendns_telemetry::{Proto, QueryEvent, Rule, RuleKind, Status};
 
-use super::format::{BLOCK_HEADER, HEADER_LEN};
+use super::format::{BLOCK_HEADER_V2 as BLOCK_HEADER, HEADER_LEN};
 use super::*;
 
 const HOUR_US: u64 = 3_600_000_000;
@@ -76,6 +76,8 @@ fn settings(dir: &Path, privacy: u8) -> Settings {
         retention_days: 30,
         retention_bytes: u64::MAX,
         rotate_after: None,
+        record_answers: true,
+        ship: false,
     }
 }
 
@@ -805,4 +807,457 @@ fn nfr_007_store_write_latency_and_segment_count() {
     let again = b.stats();
     drop(b);
     assert_eq!(again.segments.load(Relaxed), on_disk);
+}
+
+// ---- OBS-003, OBS-902 (T26.7, ADR-1122): the answer address in segment version 2 ----
+
+/// The address of the answer to row `i` of [`populate_answers`], v4-mapped (none for every 7th).
+fn answer_of(i: u64) -> Option<[u8; 16]> {
+    if i == 31_337 {
+        return Some(
+            std::net::Ipv4Addr::new(203, 0, 113, 99)
+                .to_ipv6_mapped()
+                .octets(),
+        );
+    }
+    match i % 7 {
+        0 => None,
+        1 | 2 => Some(
+            std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, u16::try_from(i % 10).unwrap())
+                .octets(),
+        ),
+        _ => Some(
+            std::net::Ipv4Addr::new(198, 51, 100, u8::try_from(i % 50).unwrap())
+                .to_ipv6_mapped()
+                .octets(),
+        ),
+    }
+}
+
+/// `n` rows in one hour, names cycling through 500 domains and one client, each with
+/// [`answer_of`] (`Settings::record_answers` and the level decide whether it is kept).
+fn populate_answers(s: Settings, n: u64) {
+    let mut b = Builder::spawn(s).unwrap();
+    for i in 0..n {
+        let name = format!("n{}.example", i % 500);
+        b.push_answer(
+            &ev(base_hour() * HOUR_US + i, 1, Status::Forwarded, 5),
+            &wire(&name),
+            answer_of(i),
+        );
+    }
+    drop(b);
+}
+
+fn answer_text(a: [u8; 16]) -> String {
+    wrendns_telemetry::agg::client_text(a)
+}
+
+// REQ: OBS-003, OBS-902 (ADR-1122 section 2) — the answer dictionary and the `AnswerId` column
+// round-trip: every row comes back with the address it was written with (an IPv4 one v4-mapped, an
+// IPv6 one, none), across many blocks, and the whole segment passes the fuzzer's reader.
+#[test]
+fn obs_003_qlog_answer_column_round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    populate_answers(settings(tmp.path(), 0), 30_000);
+    let rows = all(tmp.path(), &Filter::default());
+    assert_eq!(rows.len(), 30_000);
+    for r in &rows {
+        let i = r.ts_us - base_hour() * HOUR_US;
+        assert_eq!(r.answer, answer_of(i), "row {i}");
+    }
+    let one = rows.iter().find(|r| r.ts_us % HOUR_US == 1).unwrap();
+    assert_eq!(answer_text(one.answer.unwrap()), "2001:db8::1");
+    // The same rows through the in-memory encoder and `read_all` (the fuzz target's reader).
+    let input: Vec<(QueryEvent, Vec<u8>, Option<[u8; 16]>)> = (0..20_000u64)
+        .map(|i| {
+            (
+                ev(base_hour() * HOUR_US + i, 1, Status::Forwarded, 5),
+                wire(&format!("n{}.example", i % 500)),
+                answer_of(i),
+            )
+        })
+        .collect();
+    let seg = super::writer::encode_in_memory_with(&input, base_hour(), format::VERSION).unwrap();
+    let (d, n) = super::reader::read_all(&seg).unwrap();
+    assert_eq!(n, 20_000);
+    let distinct: std::collections::HashSet<[u8; 16]> = input.iter().filter_map(|r| r.2).collect();
+    assert_eq!(d.answers.len(), distinct.len());
+    // A segment cut short is still read as far as it goes, never past it.
+    assert!(super::reader::read_all(&seg[..seg.len() - 40]).is_none_or(|(_, n)| n <= 20_000));
+}
+
+// REQ: OBS-003 (ADR-1122 section 2) — a version 1 segment is still read (it has no answers and an
+// answer filter never matches in it), a writer held to version 1 (ship mode before its target reads
+// version 2) writes one, and the part after the target changes is version 2.
+#[test]
+fn obs_003_qlog_reads_version_1() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rows: Vec<(QueryEvent, Vec<u8>, Option<[u8; 16]>)> = (0..9_000u64)
+        .map(|i| {
+            (
+                ev(base_hour() * HOUR_US + i, 1, Status::Forwarded, 5),
+                wire(&format!("n{}.example", i % 50)),
+                answer_of(i),
+            )
+        })
+        .collect();
+    let seg = super::writer::encode_in_memory_with(&rows, base_hour(), format::VERSION_1).unwrap();
+    assert_eq!(u16::from_le_bytes([seg[4], seg[5]]), 1);
+    let path = segment_path(tmp.path(), base_hour(), 0, 0);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &seg).unwrap();
+    let got = all(tmp.path(), &Filter::default());
+    assert_eq!(got.len(), 9_000);
+    assert!(
+        got.iter().all(|r| r.answer.is_none()),
+        "version 1 holds no answers"
+    );
+    let by_answer = Filter {
+        answer_any: vec![answer_of(3).unwrap()],
+        ..Filter::default()
+    };
+    assert_eq!(all(tmp.path(), &by_answer).len(), 0);
+    assert_eq!(super::reader::read_all(&seg).unwrap().1, 9_000);
+    // The same file with the footer cut off is read by walking the blocks.
+    std::fs::write(&path, &seg[..seg.len() - 30]).unwrap();
+    assert_ne!(all(tmp.path(), &Filter::default()).len(), 0);
+    // A ship-mode writer: version 1 until the target reads version 2, then version 2.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = settings(dir.path(), 0);
+    s.ship = true;
+    s.rotate_after = Some(Duration::from_secs(3600));
+    let mut b = Builder::spawn(s).unwrap();
+    let stats = b.stats();
+    let at = |i| ev(base_hour() * HOUR_US + i, 1, Status::Forwarded, 5);
+    b.push_answer(&at(0), &wire("a.example"), answer_of(3));
+    stats
+        .target_reads_v2
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    b.push_answer(&at(1), &wire("a.example"), answer_of(3));
+    drop(b);
+    let mut segs = super::list_segments(dir.path()).unwrap();
+    segs.sort();
+    let versions: Vec<u16> = segs
+        .iter()
+        .map(|(_, p)| u16::from_le_bytes(std::fs::read(p).unwrap()[4..6].try_into().unwrap()))
+        .collect();
+    assert_eq!(versions, vec![1, 2]);
+    let rows = all(dir.path(), &Filter::default());
+    assert_eq!(rows.len(), 2);
+    let with: Vec<&Row> = rows.iter().filter(|r| r.answer.is_some()).collect();
+    assert_eq!(with.len(), 1, "only the version 2 part");
+}
+
+// REQ: OBS-003 (ADR-1122 section 1) — the answer filter returns exactly what a scan returns: one
+// address, a list (v4 and v6), an address no row has, and combined with a name and a client filter.
+#[test]
+fn obs_003_qlog_answer_filter() {
+    let tmp = tempfile::tempdir().unwrap();
+    populate_answers(settings(tmp.path(), 0), 30_000);
+    let everything = all(tmp.path(), &Filter::default());
+    let mapped = |a, b, c, d| {
+        std::net::Ipv4Addr::new(a, b, c, d)
+            .to_ipv6_mapped()
+            .octets()
+    };
+    let v4 = mapped(198, 51, 100, 7);
+    let v6 = answer_of(1).unwrap();
+    let rare = answer_of(31_337).unwrap();
+    let absent = mapped(192, 0, 2, 1);
+    for want in [
+        vec![v4],
+        vec![v6],
+        vec![v4, v6],
+        vec![rare],
+        vec![absent],
+        vec![absent, v4],
+    ] {
+        let f = Filter {
+            answer_any: want.clone(),
+            ..Filter::default()
+        };
+        let got = all(tmp.path(), &f);
+        let scan: Vec<&Row> = everything
+            .iter()
+            .filter(|r| r.answer.is_some_and(|a| want.contains(&a)))
+            .collect();
+        assert_eq!(got.len(), scan.len(), "{want:?}");
+        assert!(got.iter().zip(&scan).all(|(a, b)| a == *b), "{want:?}");
+    }
+    // With a name and a client filter the result is the intersection.
+    let f = Filter {
+        answer_any: vec![v4],
+        name: Some(NameMatch::Suffix("example".into())),
+        client_ip: Some(ip(1)),
+        ..Filter::default()
+    };
+    let got = all(tmp.path(), &f);
+    let scan = everything.iter().filter(|r| r.answer == Some(v4)).count();
+    assert_eq!(got.len(), scan);
+    let f = Filter {
+        answer_any: vec![v4],
+        name: Some(NameMatch::Exact("n7.example".into())),
+        ..Filter::default()
+    };
+    let got = all(tmp.path(), &f);
+    assert_ne!(got.len(), 0);
+    assert!(
+        got.iter()
+            .all(|r| r.name == "n7.example" && r.answer == Some(v4))
+    );
+}
+
+// REQ: OBS-003 (ADR-1122 section 6) — a rare address reads only the blocks its bloom bits allow, as
+// a rare client does, and far fewer than a scan of the window.
+#[test]
+fn obs_003_qlog_answer_filter_reads_few_blocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut b = Builder::spawn(settings(tmp.path(), 0)).unwrap();
+    for i in 0..60_000u64 {
+        let client = if i == 31_337 {
+            200
+        } else {
+            u8::try_from(i % 20).unwrap() + 1
+        };
+        b.push_answer(
+            &ev(base_hour() * HOUR_US + i, client, Status::Forwarded, 5),
+            &wire(&format!("n{}.example", i % 500)),
+            answer_of(i),
+        );
+    }
+    drop(b);
+    let by = |f: Filter| search(tmp.path(), &f, 10, None).unwrap();
+    let by_answer = by(Filter {
+        answer_any: vec![answer_of(31_337).unwrap()],
+        ..Filter::default()
+    });
+    assert_eq!(by_answer.rows.len(), 1);
+    let by_client = by(Filter {
+        client_ip: Some(ip(200)),
+        ..Filter::default()
+    });
+    assert_eq!(by_client.rows.len(), 1);
+    assert!(by_answer.stats.blocks_total >= 7, "{:?}", by_answer.stats);
+    assert!(by_answer.stats.blocks_read <= 2, "{:?}", by_answer.stats);
+    assert!(by_client.stats.blocks_read <= 2, "{:?}", by_client.stats);
+    // A scan of the window reads every block.
+    let scan = search(tmp.path(), &Filter::default(), 100_000, None).unwrap();
+    assert_eq!(scan.stats.blocks_read, scan.stats.blocks_total);
+    eprintln!(
+        "blocks read of {}: answer {}, client {}, scan {}",
+        by_answer.stats.blocks_total,
+        by_answer.stats.blocks_read,
+        by_client.stats.blocks_read,
+        scan.stats.blocks_read
+    );
+}
+
+// REQ: OBS-003 (ADR-1122 section 6, maintainer decision) - a version 2 block carries a 16,384-bit
+// bloom and a version 1 block keeps 8,192 bits (both read); the header sizes are pinned, and on a
+// corpus with many distinct names, clients and answers in a block (which is where the size of the
+// bloom shows) a rare name, a rare client and a rare answer read few blocks. The figures go to the
+// roadmap's Built note: run with `--nocapture`.
+#[test]
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)] // report figures; one corpus
+fn obs_003_qlog_v2_bloom_is_16384_bits() {
+    assert_eq!(format::bloom_bytes(format::VERSION_1), 1024);
+    assert_eq!(format::bloom_bytes(format::VERSION), 2048);
+    // The absolute on-disk sizes: version 1's is the size origin/main's writer made (21 sections,
+    // a 1 KiB bloom), and its columns are, in order, the 19 that writer had; a change to either
+    // would break reading segments already on disk and shipping to older receivers.
+    assert_eq!(format::BLOCK_HEADER, 1324);
+    assert_eq!(format::BLOCK_HEADER_V2, 2376);
+    assert_eq!(format::SECTIONS_V1, 21);
+    {
+        use format::Col::*;
+        assert_eq!(
+            format::COLUMNS_V1,
+            [
+                Ts, NameId, ClientId, ClientRef, Group, Qtype, Qclass, Rcode, Status, Proto, Flags,
+                RuleList, RuleKind, Upstream, Attempts, TotalUs, UpstreamUs, RespSize, Answers
+            ]
+        );
+    }
+    assert_eq!(
+        format::block_header_len(format::VERSION_1),
+        format::BLOCK_HEADER
+    );
+    assert_eq!(
+        format::BLOCK_HEADER_V2,
+        format::BLOCK_HEADER + 4 + (format::SECTIONS - format::SECTIONS_V1) * 12 + 1024
+    );
+    // The corpus: 8 blocks of 8,192 rows; each block has about 1,400 names and 700 answers of its
+    // own (so the blocks differ, as the hours of a real log do) and the same 200 clients; one row
+    // has a name, a client and an answer nothing else has.
+    let mix = |i: u64| i.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33;
+    let answer = |block: u64, i: u64| -> [u8; 16] {
+        let k = block * 700 + mix(i) % 700;
+        std::net::Ipv4Addr::new(
+            10,
+            u8::try_from(k / 65_536).unwrap(),
+            u8::try_from(k / 256 % 256).unwrap(),
+            u8::try_from(k % 256).unwrap(),
+        )
+        .to_ipv6_mapped()
+        .octets()
+    };
+    let rare_answer = std::net::Ipv4Addr::new(203, 0, 113, 99)
+        .to_ipv6_mapped()
+        .octets();
+    let rows: Vec<(QueryEvent, Vec<u8>, Option<[u8; 16]>)> = (0..65_536u64)
+        .map(|i| {
+            let rare = i == 31_337;
+            let block = i / 8192;
+            let name = if rare {
+                "rare.example".to_owned()
+            } else {
+                format!("n{}.example", block * 1500 + mix(i + 7) % 1500)
+            };
+            let client = if rare {
+                250
+            } else {
+                u8::try_from(mix(i + 11) % 200).unwrap() + 1
+            };
+            (
+                ev(base_hour() * HOUR_US + i, client, Status::Forwarded, 5),
+                wire(&name),
+                Some(if rare { rare_answer } else { answer(block, i) }),
+            )
+        })
+        .collect();
+    for version in [format::VERSION_1, format::VERSION] {
+        let tmp = tempfile::tempdir().unwrap();
+        let seg = super::writer::encode_in_memory_with(&rows, base_hour(), version).unwrap();
+        let path = segment_path(tmp.path(), base_hour(), 0, 0);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &seg).unwrap();
+        let by = |f: Filter| search(tmp.path(), &f, 10, None).unwrap();
+        let by_name = by(Filter {
+            name: Some(NameMatch::Exact("rare.example".into())),
+            ..Filter::default()
+        });
+        let by_client = by(Filter {
+            client_ip: Some(ip(250)),
+            ..Filter::default()
+        });
+        let by_answer = by(Filter {
+            answer_any: vec![rare_answer],
+            ..Filter::default()
+        });
+        assert_eq!(by_name.rows.len(), 1);
+        assert_eq!(by_client.rows.len(), 1);
+        assert_eq!(
+            by_answer.rows.len(),
+            usize::from(version >= format::VERSION)
+        );
+        // The bloom's false-positive rate itself: 4,000 keys of each kind no row has, against
+        // every block (the search above skips an absent key before it reads a block).
+        let sg = crate::qlog::reader::Segment::open(&path).unwrap();
+        let blocks = sg.blocks.len();
+        let rate = |key: &dyn Fn(u64) -> u64| {
+            let hits = (0..4_000u64)
+                .map(|k| {
+                    sg.blocks
+                        .iter()
+                        .filter(|(_, h)| h.bloom_may_contain(key(k)))
+                        .count()
+                })
+                .sum::<usize>();
+            100.0 * hits as f64 / (4_000 * blocks) as f64
+        };
+        let fp_name = rate(&|k| format::name_key(&wire(&format!("absent{k}.example"))));
+        let fp_client = rate(&|k| {
+            let mut a = [0u8; 16];
+            a[8..].copy_from_slice(&(k + 1).to_le_bytes());
+            format::client_key(&a)
+        });
+        let fp_answer = rate(&|k| {
+            let a = std::net::Ipv4Addr::new(
+                203,
+                0,
+                114 + u8::try_from(k / 256 % 100).unwrap(),
+                u8::try_from(k % 256).unwrap(),
+            );
+            format::answer_key(&a.to_ipv6_mapped().octets())
+        });
+        eprintln!(
+            "v{version}: blocks read of {}: rare name {}, rare client {}, rare answer {}; \
+             false positives (% of probes): name {fp_name:.2}, client {fp_client:.2}, answer {fp_answer:.2}; \
+             {:.3} bytes per row ({} bytes, {} rows)",
+            by_name.stats.blocks_total,
+            by_name.stats.blocks_read,
+            by_client.stats.blocks_read,
+            by_answer.stats.blocks_read,
+            seg.len() as f64 / rows.len() as f64,
+            seg.len(),
+            rows.len()
+        );
+        if version >= format::VERSION {
+            assert!(by_answer.stats.blocks_read < by_answer.stats.blocks_total);
+            assert!(fp_answer < 15.0 && fp_client < 15.0);
+        }
+    }
+}
+
+// REQ: OBS-003, OBS-902 (ADR-1122 section 2) — applied when the row is written, as for names and
+// clients: level 1 and above keep no answer, `record_answers` off keeps none at any level (and takes
+// effect on the next row while running), level 0 with it on keeps them.
+#[test]
+fn obs_003_qlog_answer_privacy() {
+    use std::sync::atomic::Ordering::Relaxed;
+    for (level, on, kept) in [
+        (0, true, true),
+        (0, false, false),
+        (1, true, false),
+        (2, true, false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = settings(tmp.path(), level);
+        s.record_answers = on;
+        populate_answers(s, 200);
+        let rows = all(tmp.path(), &Filter::default());
+        assert_eq!(rows.len(), 200, "level {level}");
+        let any = rows.iter().any(|r| r.answer.is_some());
+        assert_eq!(any, kept, "level {level}, on {on}");
+    }
+    // Turned off while running: the rows after it carry none.
+    let tmp = tempfile::tempdir().unwrap();
+    let mut b = Builder::spawn(settings(tmp.path(), 0)).unwrap();
+    let stats = b.stats();
+    let at = |i| ev(base_hour() * HOUR_US + i, 1, Status::Forwarded, 5);
+    b.push_answer(&at(0), &wire("a.example"), answer_of(3));
+    stats.record_answers.store(false, Relaxed);
+    b.push_answer(&at(1), &wire("a.example"), answer_of(3));
+    drop(b);
+    let rows = all(tmp.path(), &Filter::default());
+    assert_eq!(rows.iter().filter(|r| r.answer.is_some()).count(), 1);
+    let first = rows.iter().find(|r| r.ts_us % HOUR_US == 0).unwrap();
+    assert!(first.answer.is_some());
+}
+
+// REQ: OBS-003, OBS-902 (ADR-1122 section 2) — the privacy level is applied when the row is written,
+// so a level raised while running hides the names and keeps no answer from the next row, and a name
+// already in the dictionary at level 0 is not reused in clear.
+#[test]
+fn obs_003_qlog_privacy_raised_while_running() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut b = Builder::spawn(settings(tmp.path(), 0)).unwrap();
+    let stats = b.stats();
+    let at = |i| ev(base_hour() * HOUR_US + i, 1, Status::Forwarded, 5);
+    b.push_answer(&at(0), &wire("a.example"), answer_of(3));
+    stats.privacy.store(1, Relaxed);
+    b.push_answer(&at(1), &wire("a.example"), answer_of(3));
+    drop(b);
+    let rows = all(tmp.path(), &Filter::default());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.iter().filter(|r| r.answer.is_some()).count(), 1);
+    let late = rows.iter().find(|r| r.ts_us % HOUR_US == 1).unwrap();
+    assert_eq!(late.answer, None, "no answer after the level is raised");
+    let early = rows.iter().find(|r| r.ts_us % HOUR_US == 0).unwrap();
+    assert_ne!(
+        late.name, early.name,
+        "the name is hidden after the level is raised"
+    );
 }

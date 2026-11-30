@@ -204,6 +204,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
             "privacy_level",
             "fsync",
             "flush_interval_secs",
+            "record_answers",
         ],
         ManagedKind::TelemetryMetrics => &["per_client", "per_client_cap"],
         // REQ: OBS-007, API-905 (T40.13) - the whole `[telemetry.dnstap]` section.
@@ -559,7 +560,19 @@ pub(crate) fn prepare(
             );
         }
     }
-    let stored = normalize(kind, &Value::Object(obj))?;
+    let mut stored = normalize(kind, &Value::Object(obj))?;
+    // REQ: OBS-902, CLU-010 (T26.7, ADR-1122 section 2) - `record_answers` is stored only when it is
+    // off (it is on by default): a member from before the field refuses a stored entry that names
+    // it (`deny_unknown_fields`), so every other save of these settings stays readable by it, and
+    // the first `false` waits for every member (`settings_feature_gate`).
+    if kind == ManagedKind::TelemetryQlog
+        && stored.get("record_answers") == Some(&Value::Bool(true))
+        && file.get("record_answers") != Some(&Value::Bool(false))
+        && !file_set(kind, own, "record_answers")
+        && let Value::Object(o) = &mut stored
+    {
+        o.remove("record_answers");
+    }
     for k in keys(kind) {
         if file_set(kind, own, k) && stored.get(*k) != file.get(*k) {
             return Err(Problem::new(
@@ -934,8 +947,8 @@ pub(crate) fn impact(kind: ManagedKind, put: bool) -> String {
         (ManagedKind::UpstreamCheck, false) => "The config file's second-opinion settings (or none: off) apply again within a few seconds.".into(),
         (ManagedKind::TelemetryAnomaly, true) => "Applies on every node within a few seconds, with no restart. Findings already recorded stay as they are.".into(),
         (ManagedKind::TelemetryAnomaly, false) => "The config file's anomaly settings (or the defaults) apply again on every node within a few seconds.".into(),
-        (ManagedKind::TelemetryQlog, true) => "The privacy level applies on every node within a few seconds. Turning the log on or off, its retention and its flush and fsync settings take effect after a restart of the node.".into(),
-        (ManagedKind::TelemetryQlog, false) => "The config file's query log settings (or the defaults) apply again: the privacy level within a few seconds, the rest after a restart.".into(),
+        (ManagedKind::TelemetryQlog, true) => "The privacy level and the answer address switch apply on every node within a few seconds. Turning the log on or off, its retention and its flush and fsync settings take effect after a restart of the node.".into(),
+        (ManagedKind::TelemetryQlog, false) => "The config file's query log settings (or the defaults) apply again: the privacy level and the answer address switch within a few seconds, the rest after a restart.".into(),
         (ManagedKind::TelemetryMetrics, true) => "Applies on every node within a few seconds, with no restart: per-client series appear or go, up to the cap.".into(),
         (ManagedKind::TelemetryMetrics, false) => "The config file's per-client settings (or off) apply again within a few seconds.".into(),
         // REQ: OBS-007, API-905 (T40.13, ADR-1107) - the tap and its writer start once, when the node

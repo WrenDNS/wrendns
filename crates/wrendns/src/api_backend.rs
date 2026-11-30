@@ -640,11 +640,18 @@ fn qlog_filter(q: &QueryParams, from_us: u64, to_us: u64) -> Result<qlog::Filter
             })
         })
         .collect::<Result<_, _>>()?;
+    // REQ: OBS-003 (T26.7, ADR-1122 section 1) - `answer` lists addresses (as `client` does): the
+    // answer dictionary and the block bloom find the rows, no scan of the window.
+    let answer_any: Vec<[u8; 16]> = wrendns_api::parse_answer_filter(q.answer.as_deref())?
+        .into_iter()
+        .map(mapped)
+        .collect();
     Ok(qlog::Filter {
         from_us,
         to_us,
         name,
         client_ip,
+        answer_any,
         status,
         qtype,
         rcode,
@@ -707,6 +714,8 @@ impl ApiBackend {
                     upstream_ms: ms(u64::from(r.t_upstream_us)),
                     response_bytes: r.resp_size,
                     answers: r.answers,
+                    // REQ: OBS-902 (T26.7) - the one text form of `client`.
+                    answer: r.answer.map(wrendns_telemetry::agg::client_text),
                 }
             })
             .collect();
@@ -934,7 +943,45 @@ pub(crate) fn api_info(cfg: &wrendns_config::Config) -> wrendns_api::model::ApiI
     }
 }
 
+/// REQ: OBS-902 (T26.7, ADR-1122 section 1) - whether rows written now carry the address the answer
+/// pointed at: the log is on (`qlog_on`: the writer runs), `[telemetry.qlog] record_answers` is on and
+/// the privacy level is 0.
+fn records_answers(qlog_on: bool, cfg: &wrendns_config::Config) -> bool {
+    qlog_on && cfg.telemetry.qlog.record_answers && cfg.telemetry.qlog.privacy_level == 0
+}
+
+/// The state-store key of an admin's dismissal of the query-log answers notice (node-local).
+fn answers_notice_key(admin: &str) -> String {
+    format!("notice-dismissed:query_log_answers:{admin}")
+}
+
 impl Backend for ApiBackend {
+    fn answers_notice_pending(&self, admin: &str) -> bool {
+        // REQ: OBS-902 (T26.7, ADR-1122 section 2) - shown while rows keep answers and this admin has
+        // not dismissed it.
+        let cfg = self.src.config.load();
+        records_answers(self.src.qlog.is_some(), &cfg)
+            && self.src.auth.get().is_some_and(|a| {
+                a.state()
+                    .meta_get(&answers_notice_key(admin))
+                    .is_ok_and(|v| v.is_none())
+            })
+    }
+
+    fn dismiss_notice(&self, id: &str, admin: &str) -> Result<(), Problem> {
+        if id != "query_log_answers" {
+            return Err(Problem::not_found(format!("no notice `{id}`")));
+        }
+        let auth = self
+            .src
+            .auth
+            .get()
+            .ok_or_else(|| Problem::unavailable("the account store is not ready"))?;
+        auth.state()
+            .meta_set(&answers_notice_key(admin), Some("1"))
+            .map_err(|e| Problem::internal(format!("saving the dismissal: {e}")))
+    }
+
     fn system_info(&self) -> SystemInfo {
         let cfg = self.src.config.load();
         let snap = self
@@ -971,6 +1018,9 @@ impl Backend for ApiBackend {
             // REQ: DNS-901 (T36.2) — the known-ID gate of each listener.
             listener_access: listener_access(&cfg),
             query_log: self.src.qlog.is_some(),
+            // REQ: OBS-902 (T26.7, ADR-1122 section 1) - rows written now carry the answer address.
+            record_answers: records_answers(self.src.qlog.is_some(), &cfg),
+            answers_notice: false,
             filter_snapshot: snap.as_ref().map(|s| s.manifest.version),
             filter_names: snap.as_ref().map_or(0, |s| {
                 let st = &s.manifest.stats;
@@ -1745,6 +1795,7 @@ impl Backend for ApiBackend {
                     upstream_ms: ms(u64::from(e.t_upstream_us)),
                     response_bytes: e.resp_size,
                     answers: e.answers,
+                    answer: None,
                     node: None,
                 }
             },
@@ -3004,7 +3055,7 @@ impl Backend for ApiBackend {
             return None;
         }
         let now = crate::pipeline::unix_now();
-        let window = self.src.pipeline.telemetry.map_window(now)?;
+        let mut window = self.src.pipeline.telemetry.map_window(now)?;
         let upstreams = self
             .upstreams()
             .into_iter()
@@ -3035,6 +3086,18 @@ impl Backend for ApiBackend {
         } else {
             Vec::new()
         };
+        // REQ: OBS-902 (ADR-1122 section 2) — the window's answer prefixes, cut from the first
+        // A or AAAA address of each answer sent (never the address; none at privacy level 3).
+        // (Moved out of the window, so a part carries them once.)
+        let answers = std::mem::take(&mut window.answers)
+            .into_iter()
+            .map(|a| wrendns_api::map::AnswerPrefix {
+                addr: a.addr,
+                weighted: u64::from(a.c.weighted),
+                sampled: u64::from(a.c.sampled),
+                slow: u64::from(a.c.slow),
+            })
+            .collect();
         Some(wrendns_api::map::MapPart {
             node: crate::http::node_name(&cfg),
             window,
@@ -3043,10 +3106,9 @@ impl Backend for ApiBackend {
             reasons,
             groups: cfg.group.iter().map(|g| g.name.to_string()).collect(),
             anomalous,
-            // REQ: OBS-902 (ADR-970) - the answer address isn't recorded (the ring record would
-            // grow), so the world view has upstream markers only.
-            answers_recorded: false,
-            answers: Vec::new(),
+            // REQ: OBS-902 (ADR-1122 section 1) - the answer address is recorded now.
+            answers_recorded: true,
+            answers,
         })
     }
 
@@ -6803,6 +6865,26 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
     let gated_feature = match w.kind {
         ManagedKind::Access => Some(wrendns_cluster::gate::Feature::Access),
         ManagedKind::TelemetryDnstap => Some(wrendns_cluster::gate::Feature::Dnstap),
+        // REQ: OBS-902, CLU-010 (T26.7, ADR-1122 section 2) - `record_answers = false` is the one
+        // value stored (on is the default and is left out of the stored entry), and an older member
+        // refuses an entry that names the field.
+        ManagedKind::TelemetryQlog
+            if w.body
+                .as_ref()
+                .and_then(|b| b.get("record_answers"))
+                .is_some_and(|v| v == &serde_json::Value::Bool(false))
+                // `prepare` copies a key the files set into the stored entry, so the entry names
+                // it however the request was written.
+                || (w.body.is_some()
+                    && src
+                        .file_config
+                        .load_full()
+                        .file_set
+                        .iter()
+                        .any(|k| k == "telemetry.qlog.record_answers")) =>
+        {
+            Some(wrendns_cluster::gate::Feature::QlogAnswers)
+        }
         _ => None,
     };
     if let Some(feature) = gated_feature
@@ -9759,6 +9841,7 @@ mod top_range_tests {
                 answers: 1,
             },
             Name::from_wire(b"\x07example\x03com\x00"),
+            wrendns_telemetry::event::Answer::NONE,
         )
     }
 

@@ -139,11 +139,14 @@ export const TUNING: Record<TuningKey, TuningSpec> = {
         help: 'A size such as 500MiB or 2GiB. The oldest segments go first.' },
       { key: 'privacy_level', label: 'Privacy level (0 to 3)', type: 'number', min: 0, max: 3, initial: 0,
         help: '0 full; 1 hides domains; 2 hides domains and devices; 3 keeps aggregates only.' },
+      // REQ: OBS-003, OBS-902 (T26.7, ADR-1122 section 2) — the log's copy of the address each answer pointed at.
+      { key: 'record_answers', label: 'Keep the address each answer pointed at', type: 'bool', initial: true,
+        help: 'Each A or AAAA lookup keeps the first address the answer carried, so you can see where a device’s lookups led and search by it. Only at privacy level 0; the live map keeps address prefixes either way. Applies from the next query, with no restart.' },
       { key: 'fsync', label: 'Flush each block to disk (fsync)', type: 'bool', initial: false },
       { key: 'flush_interval_secs', label: 'Flush the open block after (s)', type: 'number', min: 1, max: 3600, initial: 10 },
     ],
     describe: (d) =>
-      `Privacy level ${num(d.privacy_level)}, kept ${num(d.retention_days)} days${d.enabled === false ? ' (off)' : ''}.`,
+      `Privacy level ${num(d.privacy_level)}, kept ${num(d.retention_days)} days${d.record_answers === false ? ', answer addresses not kept' : ''}${d.enabled === false ? ' (off)' : ''}.`,
     validate: (v) =>
       given(v.retention_bytes) && !SIZE.test(String(v.retention_bytes))
         ? 'Keep at most: a size such as 500MiB or 2GiB (B, KiB, MiB, GiB, TiB, KB, MB, GB or TB).'

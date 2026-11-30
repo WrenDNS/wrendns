@@ -89,7 +89,7 @@ impl Exclusions {
     /// Whether a record is left out (upstream exchanges never are: they name no query).
     pub fn excludes(&self, r: &Record) -> bool {
         match r {
-            Record::Query(e, n) => self.client(&e.client_ip) || self.name(n.as_wire()),
+            Record::Query(e, n, _) => self.client(&e.client_ip) || self.name(n.as_wire()),
             Record::Upstream(_) => false,
         }
     }
@@ -168,7 +168,7 @@ impl LogExclusions {
     /// Whether a record is left out of the log (upstream exchanges never are).
     pub fn excludes(&self, r: &Record) -> bool {
         match r {
-            Record::Query(e, n) => {
+            Record::Query(e, n, _) => {
                 (e.client_ref != 0 && self.refs.contains(&e.client_ref))
                     || self
                         .nets

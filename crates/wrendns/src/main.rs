@@ -104,6 +104,8 @@ mod policy_view;
 mod privacy;
 mod probes;
 mod profiles;
+#[cfg(test)]
+mod qlog_answers_tests;
 mod qlog_cli;
 mod readiness;
 mod redact;

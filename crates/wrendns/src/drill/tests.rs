@@ -98,7 +98,7 @@ fn clu_014_pipeline_drops_targets() {
     ));
     let mut statuses = Vec::new();
     drain.drain(|r| {
-        if let Record::Query(e, _) = r {
+        if let Record::Query(e, _, _) = r {
             statuses.push((key_text(&e.client_ip), e.status));
         }
     });

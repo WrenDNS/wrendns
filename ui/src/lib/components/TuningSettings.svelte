@@ -7,7 +7,7 @@
   import { TUNING, type TuningKey } from '../tuning';
   import { guarded, watchGuarded } from '../guarded.svelte';
 
-  let { which }: { which: TuningKey } = $props();
+  let { which, onclose }: { which: TuningKey; onclose?: () => void } = $props();
   const spec = $derived(TUNING[which]);
   let open = $state(false);
   // REQ: OBS-007, API-905 (T40.13) - a dnstap change confirmed through the guarded review is staged for
@@ -21,7 +21,10 @@
   $effect(() => (which === 'dnstap' && open ? watchGuarded(3_000) : undefined));
 </script>
 
-<details class="tuning" data-testid={`tuning-${which}`} ontoggle={(e) => (open = e.currentTarget.open)}>
+<details class="tuning" data-testid={`tuning-${which}`} ontoggle={(e) => {
+    open = e.currentTarget.open;
+    if (!open) onclose?.();
+  }}>
   <summary>
     {spec.summary}
     {#if which === 'slo'}<HelpButton id="slo" />

@@ -9,8 +9,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use super::format::{
-    self, BLOCK_HEADER, BlockHeader, COLUMNS, Col, HEADER_LEN, INDEX_ENTRY, MAX_BODY, MAX_ROWS,
-    NameFilter, Reader, SegmentHeader, TRAILER,
+    self, ANSWER_DICT_SECTION, BlockHeader, Col, HEADER_LEN, MAX_BODY, MAX_ROWS, NameFilter,
+    Reader, SegmentHeader, TRAILER, VERSION, block_header_len, index_entry_len,
 };
 
 /// Largest decompressed section (a column of 8192 ten-byte varints is 80 KiB; dictionary
@@ -43,6 +43,9 @@ pub struct Dictionary {
     /// Offset of each name's bytes in `buf`; its length is the byte before.
     starts: Vec<u32>,
     pub clients: Vec<[u8; 16]>,
+    /// Answer addresses (v4-mapped), by ID (version 2; empty until
+    /// [`Segment::add_answers`] reads them).
+    pub answers: Vec<[u8; 16]>,
 }
 
 impl Dictionary {
@@ -89,13 +92,14 @@ impl Dictionary {
 pub struct Lookup {
     pub names: std::collections::HashMap<u64, Box<[u8]>>,
     pub clients: std::collections::HashMap<u64, [u8; 16]>,
+    pub answers: std::collections::HashMap<u64, [u8; 16]>,
 }
 
 /// A block's decoded columns (only those asked for are filled).
 #[derive(Debug, Default)]
 pub struct Columns {
     pub rows: usize,
-    cols: [Option<Vec<u64>>; COLUMNS.len()],
+    cols: [Option<Vec<u64>>; format::COLUMNS.len()],
 }
 
 impl Columns {
@@ -150,9 +154,9 @@ impl Segment {
         file.read_exact(&mut head)?;
         let header =
             SegmentHeader::read(&head).ok_or_else(|| invalid("not a query-log segment"))?;
-        let (blocks, names) = match read_footer(&mut file, len)? {
+        let (blocks, names) = match read_footer(&mut file, len, header.version)? {
             Some((b, n)) => (b, Some(n)),
-            None => (walk_blocks(&mut file, len)?, None),
+            None => (walk_blocks(&mut file, len, header.version)?, None),
         };
         Ok(Self {
             path: path.to_owned(),
@@ -168,9 +172,9 @@ impl Segment {
         let header = SegmentHeader::read(bytes)?;
         let len = bytes.len() as u64;
         let mut cur = io::Cursor::new(bytes);
-        let blocks = match read_footer(&mut cur, len).ok()? {
+        let blocks = match read_footer(&mut cur, len, header.version).ok()? {
             Some((b, _)) => b,
-            None => walk_blocks(&mut cur, len).ok()?,
+            None => walk_blocks(&mut cur, len, header.version).ok()?,
         };
         Some((header, blocks))
     }
@@ -182,6 +186,39 @@ impl Segment {
             self.add_block_dictionary(i, &mut d)?;
         }
         Ok(d)
+    }
+
+    /// The columns this segment holds (version 1 has no `AnswerId`).
+    pub fn columns(&self) -> &'static [Col] {
+        format::columns(self.header.version)
+    }
+
+    /// Whether this segment records answer addresses (version 2).
+    pub fn has_answers(&self) -> bool {
+        self.header.version >= VERSION
+    }
+
+    /// Adds the answer dictionary of every block to `d.answers` (nothing for version 1). Read
+    /// apart from the names and clients, so a search by name never pays for it.
+    pub fn add_answers(&mut self, d: &mut Dictionary) -> io::Result<()> {
+        if !self.has_answers() {
+            return Ok(());
+        }
+        for i in 0..self.blocks.len() {
+            self.add_block_answers(i, d)?;
+        }
+        Ok(())
+    }
+
+    fn add_block_answers(&mut self, i: usize, d: &mut Dictionary) -> io::Result<()> {
+        if self.blocks[i].1.new_answers == 0 {
+            return Ok(());
+        }
+        let range = self.blocks[i].1.section_range(ANSWER_DICT_SECTION);
+        let bytes = self.read_body_range(i, range)?;
+        let h = &self.blocks[i].1;
+        let frame = verified(h, ANSWER_DICT_SECTION, &bytes)?;
+        add_answers(d, h, frame)
     }
 
     /// Adds block `i`'s dictionary delta to `d`.
@@ -199,15 +236,23 @@ impl Segment {
 
     /// Names and clients for specific IDs, decoding only the blocks that introduced them
     /// (rendering a few rows shouldn't decode a whole hour's dictionary).
-    pub fn lookup(&mut self, name_ids: &[u64], client_ids: &[u64]) -> io::Result<Lookup> {
+    pub fn lookup(
+        &mut self,
+        name_ids: &[u64],
+        client_ids: &[u64],
+        answer_ids: &[u64],
+    ) -> io::Result<Lookup> {
         let mut first_name = Vec::with_capacity(self.blocks.len() + 1);
         let mut first_client = Vec::with_capacity(self.blocks.len() + 1);
-        let (mut n, mut c) = (0u64, 0u64);
+        let mut first_answer = Vec::with_capacity(self.blocks.len() + 1);
+        let (mut n, mut c, mut a) = (0u64, 0u64, 0u64);
         for (_, h) in &self.blocks {
             first_name.push(n);
             first_client.push(c);
+            first_answer.push(a);
             n += u64::from(h.new_names);
             c += u64::from(h.new_clients);
+            a += u64::from(h.new_answers);
         }
         let block_of = |starts: &[u64], total: u64, id: u64| {
             (id < total).then(|| starts.partition_point(|&s| s <= id) - 1)
@@ -223,7 +268,25 @@ impl Segment {
             .collect();
         needed.sort_unstable();
         needed.dedup();
+        let mut needed_answers: Vec<usize> = answer_ids
+            .iter()
+            .filter_map(|&id| block_of(&first_answer, a, id))
+            .collect();
+        needed_answers.sort_unstable();
+        needed_answers.dedup();
         let mut out = Lookup::default();
+        for b in needed_answers {
+            let mut d = Dictionary::default();
+            self.add_block_answers(b, &mut d)?;
+            for &id in answer_ids {
+                if block_of(&first_answer, a, id) == Some(b) {
+                    let local = usize::try_from(id - first_answer[b]).unwrap_or(usize::MAX);
+                    if let Some(ip) = d.answers.get(local) {
+                        out.answers.insert(id, *ip);
+                    }
+                }
+            }
+        }
         for b in needed {
             let mut d = Dictionary::default();
             self.add_block_dictionary(b, &mut d)?;
@@ -284,7 +347,7 @@ impl Segment {
     }
 
     fn read_body_range(&mut self, i: usize, r: std::ops::Range<usize>) -> io::Result<Vec<u8>> {
-        let off = self.blocks[i].0 + BLOCK_HEADER as u64 + r.start as u64;
+        let off = self.blocks[i].0 + block_header_len(self.header.version) as u64 + r.start as u64;
         let mut buf = vec![0u8; r.len()];
         self.file.seek(SeekFrom::Start(off))?;
         self.file.read_exact(&mut buf)?;
@@ -304,17 +367,26 @@ fn verified<'a>(h: &BlockHeader, k: usize, frame: &'a [u8]) -> io::Result<&'a [u
 /// Reads a whole segment from memory: header, blocks, dictionary, and every column. Returns
 /// the dictionary and the row count. Used by the fuzzer (no panics on any input) and tests.
 pub fn read_all(bytes: &[u8]) -> Option<(Dictionary, usize)> {
-    let (_, blocks) = Segment::parse(bytes)?;
+    let (header, blocks) = Segment::parse(bytes)?;
     let mut d = Dictionary::default();
     let mut rows = 0;
     for (off, h) in &blocks {
-        let start = usize::try_from(*off).ok()? + BLOCK_HEADER;
+        let start = usize::try_from(*off).ok()? + block_header_len(header.version);
         let body = bytes.get(start..start.checked_add(h.body_len as usize)?)?;
         let names = verified(h, 0, body.get(h.section_range(0))?).ok()?;
         let clients = verified(h, 1, body.get(h.section_range(1))?).ok()?;
         add_dictionary(&mut d, h, names, clients).ok()?;
+        if header.version >= VERSION {
+            let frame = verified(
+                h,
+                ANSWER_DICT_SECTION,
+                body.get(h.section_range(ANSWER_DICT_SECTION))?,
+            )
+            .ok()?;
+            add_answers(&mut d, h, frame).ok()?;
+        }
         let mut cols = Columns::new(h.rows as usize);
-        for col in COLUMNS {
+        for &col in format::columns(header.version) {
             let k = col.section();
             let frame = verified(h, k, body.get(h.section_range(k))?).ok()?;
             cols.decode(col, frame).ok()?;
@@ -322,7 +394,11 @@ pub fn read_all(bytes: &[u8]) -> Option<(Dictionary, usize)> {
         // IDs must point into the dictionary as it stands after this block.
         for r in 0..cols.rows {
             let (n, c) = (cols.get(Col::NameId, r), cols.get(Col::ClientId, r));
-            if n >= d.name_count() as u64 || c >= d.clients.len() as u64 {
+            // `AnswerId` is the ID plus one; 0 is no address.
+            if n >= d.name_count() as u64
+                || c >= d.clients.len() as u64
+                || cols.get(Col::AnswerId, r) > d.answers.len() as u64
+            {
                 return None;
             }
         }
@@ -350,9 +426,22 @@ pub fn add_dictionary(
     Ok(())
 }
 
+/// Adds a block's answer dictionary delta (`frame`, one compressed section) to `d`.
+pub fn add_answers(d: &mut Dictionary, h: &BlockHeader, frame: &[u8]) -> io::Result<()> {
+    let raw = format::inflate(frame, MAX_SECTION).ok_or_else(|| invalid("answer dictionary"))?;
+    let mut r = Reader::new(&raw);
+    for _ in 0..h.new_answers {
+        let a = r.take(16).ok_or_else(|| invalid("answer bytes"))?;
+        let mut ip = [0u8; 16];
+        ip.copy_from_slice(a);
+        d.answers.push(ip);
+    }
+    Ok(())
+}
+
 type Footer = (Vec<(u64, BlockHeader)>, NameFilter);
 
-fn read_footer<R: Read + Seek>(f: &mut R, len: u64) -> io::Result<Option<Footer>> {
+fn read_footer<R: Read + Seek>(f: &mut R, len: u64, version: u16) -> io::Result<Option<Footer>> {
     if len < (HEADER_LEN + TRAILER) as u64 {
         return Ok(None);
     }
@@ -364,7 +453,7 @@ fn read_footer<R: Read + Seek>(f: &mut R, len: u64) -> io::Result<Option<Footer>
     };
     let count = count as usize;
     let index_len = count
-        .checked_mul(INDEX_ENTRY)
+        .checked_mul(index_entry_len(version))
         .ok_or_else(|| invalid("index size"))?;
     let total = index_len as u64 + u64::from(filter_len) + TRAILER as u64;
     if index_off < HEADER_LEN as u64 || index_off.checked_add(total) != Some(len) {
@@ -377,12 +466,12 @@ fn read_footer<R: Read + Seek>(f: &mut R, len: u64) -> io::Result<Option<Footer>
         return Ok(None);
     };
     let mut out = Vec::with_capacity(count);
-    for e in buf[..index_len].as_chunks::<INDEX_ENTRY>().0 {
+    for e in buf[..index_len].chunks_exact(index_entry_len(version)) {
         let off = u64::from_le_bytes(e[..8].try_into().map_err(|_| invalid("index"))?);
-        let Some(h) = BlockHeader::read(&e[8..]) else {
+        let Some(h) = BlockHeader::read(&e[8..], version) else {
             return Ok(None);
         };
-        if off + (BLOCK_HEADER as u64) + u64::from(h.body_len) > index_off {
+        if off + (block_header_len(version) as u64) + u64::from(h.body_len) > index_off {
             return Ok(None);
         }
         out.push((off, h));
@@ -392,17 +481,22 @@ fn read_footer<R: Read + Seek>(f: &mut R, len: u64) -> io::Result<Option<Footer>
 
 /// Walks block headers from the start; stops at the first one that doesn't fit or parse
 /// (a segment still being written, or cut short by a crash).
-fn walk_blocks<R: Read + Seek>(f: &mut R, len: u64) -> io::Result<Vec<(u64, BlockHeader)>> {
+fn walk_blocks<R: Read + Seek>(
+    f: &mut R,
+    len: u64,
+    version: u16,
+) -> io::Result<Vec<(u64, BlockHeader)>> {
+    let hl = block_header_len(version);
     let mut out = Vec::new();
     let mut off = HEADER_LEN as u64;
-    let mut hb = vec![0u8; BLOCK_HEADER];
-    while off + BLOCK_HEADER as u64 <= len {
+    let mut hb = vec![0u8; hl];
+    while off + hl as u64 <= len {
         f.seek(SeekFrom::Start(off))?;
         f.read_exact(&mut hb)?;
-        let Some(h) = BlockHeader::read(&hb) else {
+        let Some(h) = BlockHeader::read(&hb, version) else {
             break;
         };
-        let end = off + BLOCK_HEADER as u64 + u64::from(h.body_len);
+        let end = off + hl as u64 + u64::from(h.body_len);
         if end > len || h.body_len as usize > MAX_BODY {
             break;
         }

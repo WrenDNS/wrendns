@@ -1484,6 +1484,12 @@ impl Backend for Federated {
     fn system_info(&self) -> SystemInfo {
         self.local.system_info()
     }
+    fn answers_notice_pending(&self, admin: &str) -> bool {
+        self.local.answers_notice_pending(admin)
+    }
+    fn dismiss_notice(&self, id: &str, admin: &str) -> Result<(), Problem> {
+        self.local.dismiss_notice(id, admin)
+    }
     // REQ: AGT-011, CLU-002 (T7.3) — the same reads over some of the nodes.
     fn scoped(&self, scope: &str) -> Result<Shared, Problem> {
         let only = self.narrow(scope)?;
@@ -1991,8 +1997,30 @@ impl Backend for Federated {
         let mut params = q.clone();
         params.cursor = None;
         let me = self.cluster.identity.meta.node_id.clone();
-        let reads: Vec<(String, Read)> = self
-            .peers()
+        // REQ: OBS-003, OBS-902 (T26.7, ADR-1122 section 6) — `answer` is a filter a peer of an
+        // older build drops (`QueryParams` ignores unknown keys), so it would answer its newest rows
+        // unfiltered and they would show as matches. Such a search goes only to the peers that
+        // announce `qlog_answers`; every other reachable peer is named in `missingNodes`, as one
+        // that did not answer, and gives no rows.
+        let mut unfit = Vec::new();
+        let peers = if params.answer.is_some() {
+            let members = self.cluster.members();
+            let (knowing, old): (Vec<String>, Vec<String>) =
+                self.peers().into_iter().partition(|p| {
+                    members.iter().any(|m| {
+                        &m.node_id == p
+                            && wrendns_cluster::gate::knows(
+                                &m.features,
+                                wrendns_cluster::gate::Feature::QlogAnswers,
+                            )
+                    })
+                });
+            unfit = old.iter().map(|p| self.label_of(p)).collect();
+            knowing
+        } else {
+            self.peers()
+        };
+        let reads: Vec<(String, Read)> = peers
             .into_iter()
             .filter_map(|p| {
                 let to = until(&p)?;
@@ -2016,7 +2044,14 @@ impl Backend for Federated {
             })
             .collect();
         let mut pages = Vec::new();
-        for (peer, body) in self.gather(reads) {
+        let answered = self.gather(reads);
+        if !unfit.is_empty() {
+            let mut missing = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+            missing.extend(unfit);
+            missing.sort();
+            missing.dedup();
+        }
+        for (peer, body) in answered {
             if let Ok(page) = serde_json::from_slice::<QueryPage>(&body) {
                 pages.push(NodePage {
                     label: self.label_of(&peer),
@@ -4194,6 +4229,7 @@ mod name_tests {
             upstream_ms: 0.5,
             response_bytes: 40,
             answers: 1,
+            answer: None,
             node: None,
         }
     }
