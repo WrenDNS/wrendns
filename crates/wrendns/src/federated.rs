@@ -569,6 +569,16 @@ pub(crate) fn rpc_handler(
                 }
                 return crate::update_node::order::handle(src, cluster, peer, kind, body).await;
             }
+            #[cfg(unix)]
+            if kind == crate::update_rollout::KIND {
+                // REQ: CLU-902, API-910 (T43.5, ADR-1124 point 11) — an administrator's start,
+                // Retry, Continue or Cancel made on another node: performed only on the primary,
+                // which checks the proof itself. Never through an ephemeral member.
+                if ephemeral {
+                    return Err("an ephemeral member can't forward update operations".into());
+                }
+                return crate::update_rollout::handle(src, peer, body).await;
+            }
             if kind == crate::rollout::surface::KIND {
                 // REQ: CLU-013 — a replica's rollout request (a user acted there). An ephemeral
                 // member serves no UI: nothing comes through it.

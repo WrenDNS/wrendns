@@ -151,6 +151,10 @@ mod traces;
 // REQ: OPS-903, CLU-902 (T43.4) — the node's side of updates from the UI (its helper's sockets).
 #[cfg(unix)]
 mod update_node;
+// REQ: CLU-902 (T43.5, ADR-1124 points 11 to 17) — the cluster's update rollout, ordered by the
+// primary.
+#[cfg(unix)]
+mod update_rollout;
 // REQ: OPS-903 (T43.1, ADR-1124) — the update helper's core, shared with `self-update`.
 #[cfg(unix)]
 mod updatehelper;

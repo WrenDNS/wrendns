@@ -1258,9 +1258,17 @@ pub enum MaintenanceWrite {
         handover: bool,
         /// Who: the actor's name.
         by: String,
+        /// REQ: CLU-902 (T43.5, ADR-1124 point 13) - an administrator's interactive session asked
+        /// (not a token, not Basic): only it, or the rollout, may replace or end a window an update
+        /// rollout owns. Sent only when true; an older entry node's request reads as false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        admin_session: bool,
     },
     End {
         by: String,
+        /// As for `Start`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        admin_session: bool,
     },
 }
 

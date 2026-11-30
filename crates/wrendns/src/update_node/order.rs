@@ -141,6 +141,11 @@ pub(crate) enum Reason {
     UpdatesOff,
     /// The order does not parse.
     BadOrder,
+    /// REQ: CLU-902 (T43.5) — this node is in a maintenance window the rollout does not own (an
+    /// operator's, or a drill's): its step is not taken over it.
+    Maintenance,
+    /// REQ: CLU-902 (T43.5) — the step's maintenance window could not be written.
+    WindowUnwritable,
 }
 
 impl Reason {
@@ -166,6 +171,8 @@ impl Reason {
             Self::NoOtherDns => "no_other_dns".into(),
             Self::UpdatesOff => "updates_off".into(),
             Self::BadOrder => "bad_order".into(),
+            Self::Maintenance => "maintenance".into(),
+            Self::WindowUnwritable => "window_unwritable".into(),
         }
     }
 }
@@ -241,8 +248,25 @@ fn sender_record<'a>(
     if matches!(s.role, Role::Primary | Role::Emergency) {
         return Err(Reason::PrimaryHere);
     }
-    // Only a member that may be primary counts as announcing: one that never can (a witness, an
-    // ephemeral pod, an ineligible or unregistered member) does not veto every order by announcing.
+    let primary = known_primary(s)?;
+    if primary.node_id != sender {
+        return Err(Reason::NotPrimary);
+    }
+    if epoch != s.epoch {
+        return Err(Reason::EpochMismatch);
+    }
+    if primary.emergency || (s.authority_gitops && primary.config_source != "gitops") {
+        return Err(Reason::EmergencyPrimary);
+    }
+    Ok(primary.update.rollout.as_ref())
+}
+
+/// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 19d) — the member this node knows as primary:
+/// the one connected member, heard within the `up` window, that announces `primary` at the highest
+/// epoch this node has seen. Only a member that may be primary counts as announcing: one that never
+/// can (a witness, an ephemeral pod, an ineligible or unregistered member) does not veto every
+/// order by announcing. The rollout record a node saves comes from this member only (T43.5).
+pub(crate) fn known_primary(s: &Snapshot) -> Result<&Member, Reason> {
     let may_be_primary = |id: &str| {
         s.registry
             .iter()
@@ -260,21 +284,11 @@ fn sender_record<'a>(
                 && may_be_primary(&m.node_id)
         })
         .collect();
-    let primary = match announcing.as_slice() {
-        [] => return Err(Reason::NoPrimary),
-        [one] => *one,
-        _ => return Err(Reason::TwoPrimaries),
-    };
-    if primary.node_id != sender {
-        return Err(Reason::NotPrimary);
+    match announcing.as_slice() {
+        [] => Err(Reason::NoPrimary),
+        [one] => Ok(*one),
+        _ => Err(Reason::TwoPrimaries),
     }
-    if epoch != s.epoch {
-        return Err(Reason::EpochMismatch);
-    }
-    if primary.emergency || (s.authority_gitops && primary.config_source != "gitops") {
-        return Err(Reason::EmergencyPrimary);
-    }
-    Ok(primary.update.rollout.as_ref())
 }
 
 /// The record, when it is the order's rollout stamped at the order's epoch.
@@ -455,19 +469,97 @@ pub(crate) async fn handle(
     let answer = match parse(&body) {
         None => {
             let r = Reason::BadOrder;
-            refuse(&src, &cluster, &peer, &kind, None, &r).await;
+            refuse(&src, Some(&cluster), &peer, &kind, None, &r).await;
             refused(&r)
         }
-        Some(o) => take(&src, &cluster, &snap, &peer, &kind, &o).await,
+        Some(o) => take(&src, Some(&cluster), &snap, &peer, &kind, &o).await,
     };
     serde_json::to_vec(&answer).map_err(|e| e.to_string())
+}
+
+/// REQ: CLU-902, OPS-903 (T43.5, design 6.5) — a single node's own order (no cluster): judged by the
+/// same checks against its own record, then sent to its own helper.
+pub(crate) async fn handle_local(
+    src: Arc<crate::http::Sources>,
+    me: String,
+    record: UpdateRolloutMsg,
+    kind: String,
+    body: Vec<u8>,
+) -> Value {
+    let snap = Snapshot {
+        me: me.clone(),
+        clustered: false,
+        epoch: record.epoch,
+        role: Role::Primary,
+        lease: true,
+        authority_gitops: false,
+        members: Vec::new(),
+        registry: Vec::new(),
+        own_record: Some(record),
+        from_ui: src.config.load().updates.from_ui,
+        now_ms: crate::maintenance::now_ms(),
+        claims: HashMap::new(),
+    };
+    match parse(&body) {
+        None => {
+            let r = Reason::BadOrder;
+            refuse(&src, None, &me, &kind, None, &r).await;
+            refused(&r)
+        }
+        Some(o) => take(&src, None, &snap, &me, &kind, &o).await,
+    }
+}
+
+/// REQ: CLU-902 (ADR-1124 point 13) — the step's window lasts at most the step's limit.
+pub(crate) const STEP_WINDOW_MS: u64 = 20 * 60 * 1000;
+
+/// REQ: CLU-902, OPS-010 (T43.5, ADR-1124 point 13, design 6.4 step 2) — the step's maintenance
+/// window, owned by the rollout: at most the step's 20 minutes, written before the helper is asked
+/// (a node restarted inside it comes back not ready). A window the rollout does not own (an
+/// operator's, a drill's) is never replaced.
+fn start_step_window(src: &crate::http::Sources, o: &Order) -> Result<(), Reason> {
+    let now = crate::maintenance::now_ms();
+    if let Some(w) = src.maintenance.current(now)
+        && w.update.is_none()
+    {
+        return Err(Reason::Maintenance);
+    }
+    src.maintenance
+        .start(crate::maintenance::Window {
+            until_ms: now + STEP_WINDOW_MS,
+            since_ms: now,
+            reason: format!("update to {}", o.target_version),
+            by: format!("update rollout {}", o.rollout),
+            handover: false,
+            drill: None,
+            update: Some(o.rollout.clone()),
+        })
+        .map_err(|e| {
+            tracing::warn!("the update step's maintenance window: {e}");
+            Reason::WindowUnwritable
+        })
+}
+
+/// REQ: CLU-902 (ADR-1124 point 13) — ends this node's window when the rollout `rollout` owns it.
+pub(crate) fn end_step_window(src: &crate::http::Sources, rollout: &str, why: &str) {
+    let now = crate::maintenance::now_ms();
+    if src
+        .maintenance
+        .current(now)
+        .is_some_and(|w| w.update.as_deref() == Some(rollout))
+    {
+        match src.maintenance.end() {
+            Ok(_) => tracing::info!(rollout, "the update step's maintenance window ended: {why}"),
+            Err(e) => tracing::warn!(rollout, "the update step's maintenance window: {e}"),
+        }
+    }
 }
 
 /// A refused order: the heartbeat's order field always; the audit row and the log line at most once
 /// a minute per sender and reason.
 async fn refuse(
     src: &Arc<crate::http::Sources>,
-    cluster: &Cluster,
+    cluster: Option<&Arc<Cluster>>,
     peer: &str,
     kind: &str,
     o: Option<&Order>,
@@ -490,14 +582,16 @@ async fn refuse(
 /// The checks, then the helper.
 async fn take(
     src: &Arc<crate::http::Sources>,
-    cluster: &Arc<Cluster>,
+    cluster: Option<&Arc<Cluster>>,
     snap: &Snapshot,
     peer: &str,
     kind: &str,
     o: &Order,
 ) -> Value {
     let checked = if kind == KIND_STEP {
-        check_step(snap, peer, o).map(|()| None)
+        check_step(snap, peer, o)
+            .and_then(|()| start_step_window(src, o))
+            .map(|()| None)
     } else {
         check_job_verb(snap, peer, o).map(Some)
     };
@@ -526,7 +620,7 @@ async fn take(
             // own task and its outcome reaches the primary through the heartbeat.
             let (src, cluster, o, kind, peer) = (
                 Arc::clone(src),
-                Arc::clone(cluster),
+                cluster.map(Arc::clone),
                 o.clone(),
                 kind.to_owned(),
                 peer.to_owned(),
@@ -538,7 +632,12 @@ async fn take(
                     client::INSTALL_WAIT,
                 )
                 .await;
-                note_answer(&src, &cluster, &peer, &o, &kind, &r, "job").await;
+                // REQ: CLU-902 (ADR-1124 point 13) — a refusal ends the step, and so its window (the
+                // helper records no job for a refusal, so the node's loop would not see one end).
+                if !matches!(&r, Ok(v) if client::refusal(v).is_none()) {
+                    end_step_window(&src, &o.rollout, "the update helper refused the install");
+                }
+                note_answer(&src, cluster.as_ref(), &peer, &o, &kind, &r, "job").await;
             });
             json!({"ok": true, "outcome": "asked"})
         }
@@ -573,7 +672,7 @@ async fn take(
 /// answer) is also audited as `update.step_refused` with the reason `helper_refused` and its code.
 pub(crate) async fn note_answer(
     src: &Arc<crate::http::Sources>,
-    cluster: &Cluster,
+    cluster: Option<&Arc<Cluster>>,
     peer: &str,
     o: &Order,
     kind: &str,
@@ -601,9 +700,9 @@ pub(crate) async fn note_answer(
     }
 }
 
-/// Sets the heartbeat's last order.
+/// Sets the heartbeat's last order (a single node has no heartbeat).
 fn record_order(
-    cluster: &Cluster,
+    cluster: Option<&Arc<Cluster>>,
     o: Option<&Order>,
     kind: &str,
     outcome: &str,
@@ -623,7 +722,9 @@ fn record_order(
         },
         at_ms: crate::maintenance::now_ms(),
     };
-    cluster.set_update(|u| u.order = Some(msg));
+    if let Some(c) = cluster {
+        c.set_update(|u| u.order = Some(msg));
+    }
 }
 
 /// REQ: CLU-902 (ADR-1125 point 19k) — how many refusals per sender and reason were left out of

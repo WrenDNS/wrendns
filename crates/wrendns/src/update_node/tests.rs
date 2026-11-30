@@ -58,6 +58,7 @@ fn record() -> UpdateRolloutMsg {
                 state: "updated".into(),
                 job_id: JOB_C.into(),
                 skipped: false,
+                ..UpdateStepMsg::default()
             },
             UpdateStepMsg {
                 number: 2,
@@ -65,8 +66,10 @@ fn record() -> UpdateRolloutMsg {
                 state: "running".into(),
                 job_id: String::new(),
                 skipped: false,
+                ..UpdateStepMsg::default()
             },
         ],
+        ..UpdateRolloutMsg::default()
     }
 }
 
@@ -367,6 +370,7 @@ fn clu_902_skipped_members_and_old_claims_are_ignored() {
             state: "skipped".into(),
             job_id: String::new(),
             skipped: true,
+            ..UpdateStepMsg::default()
         });
     assert_eq!(check_step(&s, "pi-a", &order()), Ok(()));
 
@@ -1230,7 +1234,16 @@ async fn clu_902_a_helper_refusal_is_audited() {
     let answer: Result<serde_json::Value, client::AskError> = Ok(serde_json::json!({
         "ok": false, "code": "rate_limited", "sentence": "at most one request a minute"
     }));
-    order::note_answer(&src, &c, "pi-a", &order(), order::KIND_STEP, &answer, "job").await;
+    order::note_answer(
+        &src,
+        Some(&c),
+        "pi-a",
+        &order(),
+        order::KIND_STEP,
+        &answer,
+        "job",
+    )
+    .await;
     let mark = c.local_state().update.order.unwrap();
     assert_eq!(
         (mark.outcome.as_str(), mark.code.as_str()),
@@ -1249,7 +1262,16 @@ async fn clu_902_a_helper_refusal_is_audited() {
     // An answer that is not a refusal writes nothing more.
     let fine: Result<serde_json::Value, client::AskError> =
         Ok(serde_json::json!({"ok": true, "job": JOB_B}));
-    order::note_answer(&src, &c, "pi-a", &order(), order::KIND_STEP, &fine, "job").await;
+    order::note_answer(
+        &src,
+        Some(&c),
+        "pi-a",
+        &order(),
+        order::KIND_STEP,
+        &fine,
+        "job",
+    )
+    .await;
     let rows = src
         .auth
         .get()

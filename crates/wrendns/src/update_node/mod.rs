@@ -149,6 +149,10 @@ pub(crate) fn helper_msg(v: &HelperView) -> UpdateHelperMsg {
             .unwrap_or_default(),
         units: v.status.as_ref().map_or(0, |s| s.units),
         note: v.note.clone().unwrap_or_default(),
+        // REQ: CLU-902 (T43.5, design 6.3, 6.10) — what the primary's plan skips by.
+        install: crate::build_info::api().install,
+        channel: crate::build_info::CHANNEL.to_owned(),
+        target: crate::build_info::TARGET.to_owned(),
     }
 }
 
@@ -338,6 +342,9 @@ pub(crate) async fn run_with(
                 }
             }
         }
+        if native {
+            end_rollout_window(&src, status.as_ref(), crate::maintenance::now_ms());
+        }
         let from_ui = src.config.load().updates.from_ui;
         let v = view::derive(native, socket_exists, probe, status, from_ui, note.clone());
         publish(&src, &v, native);
@@ -346,6 +353,37 @@ pub(crate) async fn run_with(
             _ = stop.changed() => return,
             () = tokio::time::sleep(TICK) => {}
         }
+    }
+}
+
+/// REQ: CLU-902, OPS-010 (T43.5, ADR-1124 point 13, design 6.4 step 4) — the step's maintenance
+/// window ends once the node is back and its helper took `ready` (the job, started inside the
+/// window, is in probation), and on every end of that job (restored, failed, refused, committed).
+/// The window's own limit (the step's 20 minutes) ends it otherwise.
+pub(crate) fn end_rollout_window(
+    src: &crate::http::Sources,
+    status: Option<&view::StatusView>,
+    now_ms: u64,
+) {
+    let Some(w) = src.maintenance.current(now_ms) else {
+        return;
+    };
+    let Some(rollout) = w.update else {
+        return;
+    };
+    let Some(job) = status.and_then(|s| s.job.as_ref()) else {
+        return;
+    };
+    // A job from before the window (the last update's) says nothing about this step.
+    if job.started.saturating_add(60).saturating_mul(1000) < w.since_ms {
+        return;
+    }
+    if job.state == "probation" || !job.mid_job() {
+        order::end_step_window(
+            src,
+            &rollout,
+            &format!("the update helper's job is {}", job.state),
+        );
     }
 }
 

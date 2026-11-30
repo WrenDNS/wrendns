@@ -278,6 +278,16 @@ pub struct UpdateHelperMsg {
     /// The severe note the helper's status gave (`restore_mismatch`), empty when none.
     #[prost(string, tag = "5")]
     pub note: String,
+    /// REQ: CLU-902 (T43.5, design 6.3, 6.10) - how the node is installed (`native`, `container`,
+    /// `helm`), its build's channel and the target triple it was compiled for, so the primary's
+    /// plan skips containers, Helm, other channels and targets the index has no asset for. Empty
+    /// from a T43.4 build, which the plan reads as "update this node by hand".
+    #[prost(string, tag = "6")]
+    pub install: String,
+    #[prost(string, tag = "7")]
+    pub channel: String,
+    #[prost(string, tag = "8")]
+    pub target: String,
 }
 
 /// REQ: OPS-903, CLU-902 (T43.4, ADR-1124 point 8) - the helper's last job, as `status.json` shows it.
@@ -348,6 +358,38 @@ pub struct UpdateRolloutMsg {
     pub current: u32,
     #[prost(message, repeated, tag = "6")]
     pub steps: Vec<UpdateStepMsg>,
+    /// REQ: CLU-902 (T43.5, design 6.9) - what a primary needs to resume the rollout: the target
+    /// and its commit and channel, who started it, on which node and why, the bake, the reason
+    /// for a pause or a stop and since when, when it started and when it last advanced (a record
+    /// that has not advanced for 60 minutes is not resumed), and a single node's acknowledged gap.
+    #[prost(string, tag = "7")]
+    pub target_version: String,
+    #[prost(string, tag = "8")]
+    pub target_commit: String,
+    #[prost(string, tag = "9")]
+    pub channel: String,
+    #[prost(string, tag = "10")]
+    pub by: String,
+    #[prost(string, tag = "11")]
+    pub entry: String,
+    #[prost(string, tag = "12")]
+    pub why: String,
+    #[prost(uint32, tag = "13")]
+    pub bake_secs: u32,
+    /// `too_few_nodes`, `cluster_pinned`, `config_bake`, `drill_running`, `node_offline`,
+    /// `paused_too_long`, `stale`, `step_failed`, `timed_out`, `index_moved`, `helper_missing`,
+    /// `handover_unsafe`, `handover_failed`, `handover_timed_out`, `cancelled`; empty when none.
+    #[prost(string, tag = "14")]
+    pub reason: String,
+    /// When the pause or stop began (Unix seconds, the primary's clock).
+    #[prost(uint64, tag = "15")]
+    pub since_s: u64,
+    #[prost(uint64, tag = "16")]
+    pub started_s: u64,
+    #[prost(uint64, tag = "17")]
+    pub advanced_s: u64,
+    #[prost(bool, tag = "18")]
+    pub dns_gap_acknowledged: bool,
 }
 
 /// REQ: CLU-902 (T43.4) - one node's step in the rollout record.
@@ -365,11 +407,42 @@ pub struct UpdateStepMsg {
     /// Continue without this node (ADR-1124 point 17): the others ignore its mid-job claim.
     #[prost(bool, tag = "5")]
     pub skipped: bool,
+    /// REQ: CLU-902 (T43.5, design 6.4, 6.5) - the helper's code or the guard's reason (at most
+    /// 24 bytes); the step is the primary's own (it hands over first, or updates in place); when
+    /// it was ordered, when its bake began, when it began to settle and the start time it settles
+    /// on (Unix seconds; a node counted as lost until its start time holds for the bake, then
+    /// `settled`); when a primary's hand-over began. An ended step keeps only its code and the
+    /// settling fields, so 64 members fit the 8 KiB bound.
+    #[prost(string, tag = "6")]
+    pub code: String,
+    #[prost(bool, tag = "7")]
+    pub primary: bool,
+    #[prost(uint64, tag = "8")]
+    pub ordered_s: u64,
+    #[prost(uint64, tag = "9")]
+    pub bake_from_s: u64,
+    #[prost(uint64, tag = "10")]
+    pub settle_from_s: u64,
+    #[prost(uint64, tag = "11")]
+    pub node_started_s: u64,
+    #[prost(uint64, tag = "12")]
+    pub handover_s: u64,
+    #[prost(bool, tag = "13")]
+    pub settled: bool,
 }
 
 /// REQ: CLU-902 (ADR-1124 point 16) - the largest rollout record a node keeps (8 KiB for 64 members).
 pub const UPDATE_ROLLOUT_MAX_BYTES: usize = 8 * 1024;
 pub const UPDATE_ROLLOUT_MAX_STEPS: usize = 64;
+
+impl UpdateRolloutMsg {
+    /// REQ: CLU-902 (ADR-1124 point 16) - within the bound a node keeps: at most 64 steps and
+    /// 8 KiB encoded.
+    pub fn within_bounds(&self) -> bool {
+        self.steps.len() <= UPDATE_ROLLOUT_MAX_STEPS
+            && self.encoded_len() <= UPDATE_ROLLOUT_MAX_BYTES
+    }
+}
 
 /// REQ: CLU-001 (ADR-960) — what a node tells its peers about another member it hears from (a relay).
 #[derive(Clone, PartialEq, Eq, Message)]
@@ -610,6 +683,7 @@ mod tests {
                 helper_version: "1.4.0".into(),
                 units: 1,
                 note: String::new(),
+                ..UpdateHelperMsg::default()
             }),
             update_job: Some(UpdateJobMsg {
                 id: "a".repeat(32),
@@ -641,7 +715,9 @@ mod tests {
                     state: "running".into(),
                     job_id: String::new(),
                     skipped: false,
+                    ..UpdateStepMsg::default()
                 }],
+                ..UpdateRolloutMsg::default()
             }),
             emergency: Some(true),
             ..Heartbeat::default()
@@ -666,6 +742,120 @@ mod tests {
         assert_eq!(from_old.update_rollout, None);
         assert_eq!(from_old.emergency, None);
         assert!(from_old.ready);
+    }
+
+    /// The rollout record and a step as a T43.4 build decodes them: tags 1 to 6 and 1 to 5.
+    #[derive(Clone, PartialEq, Message)]
+    struct RolloutT434 {
+        #[prost(string, tag = "1")]
+        id: String,
+        #[prost(uint64, tag = "2")]
+        epoch: u64,
+        #[prost(uint64, tag = "3")]
+        rev: u64,
+        #[prost(string, tag = "4")]
+        state: String,
+        #[prost(uint32, tag = "5")]
+        current: u32,
+        #[prost(message, repeated, tag = "6")]
+        steps: Vec<StepT434>,
+    }
+
+    #[derive(Clone, PartialEq, Message)]
+    struct StepT434 {
+        #[prost(uint32, tag = "1")]
+        number: u32,
+        #[prost(string, tag = "2")]
+        node_id: String,
+        #[prost(string, tag = "3")]
+        state: String,
+        #[prost(string, tag = "4")]
+        job_id: String,
+        #[prost(bool, tag = "5")]
+        skipped: bool,
+    }
+
+    /// An ended step as large as one gets (its times cleared, the settling fields kept): a
+    /// 16-digit node ID, a 32-digit job ID, the longest state and a 24-byte code; the last one,
+    /// the step under way, with every time set.
+    fn largest_step(n: u32) -> UpdateStepMsg {
+        let under_way = n == 64;
+        UpdateStepMsg {
+            number: n,
+            node_id: format!("{n:016x}"),
+            state: "restore_failed".into(),
+            job_id: "f".repeat(32),
+            skipped: true,
+            code: "c".repeat(24),
+            primary: under_way,
+            ordered_s: if under_way { 1_796_040_000 } else { 0 },
+            bake_from_s: if under_way { 1_796_040_100 } else { 0 },
+            settle_from_s: 1_796_040_200,
+            node_started_s: 1_796_040_300,
+            handover_s: if under_way { 1_796_040_400 } else { 0 },
+            settled: true,
+        }
+    }
+
+    // REQ: CLU-902, CLU-010 (T43.5, ADR-1124 point 16) - the record's T43.5 fields round-trip; a
+    // T43.4 node reads every field it checks an order against unchanged (N-1); and a record of 64
+    // members, each step as large as one gets and every text at its bound, fits the 8 KiB a node
+    // keeps.
+    #[test]
+    fn clu_902_rollout_record_fields_an_older_node_and_the_size_bound() {
+        let r = UpdateRolloutMsg {
+            id: "u".repeat(32),
+            epoch: 9,
+            rev: 1_000_000,
+            state: "finished_with_skips".into(),
+            current: 64,
+            steps: (1..=64).map(largest_step).collect(),
+            target_version: "1.40.0-edge.123456".into(),
+            target_commit: "a".repeat(40),
+            channel: "stable".into(),
+            by: "b".repeat(64),
+            entry: "e".repeat(16),
+            why: "w".repeat(200),
+            bake_secs: 3600,
+            reason: "handover_timed_out".into(),
+            since_s: 1_796_040_500,
+            started_s: 1_796_040_000,
+            advanced_s: 1_796_040_600,
+            dns_gap_acknowledged: true,
+        };
+        let bytes = r.encode_to_vec();
+        assert!(
+            bytes.len() <= UPDATE_ROLLOUT_MAX_BYTES,
+            "{} bytes",
+            bytes.len()
+        );
+        assert_eq!(UpdateRolloutMsg::decode(&bytes[..]).unwrap(), r);
+        let old = RolloutT434::decode(&bytes[..]).unwrap();
+        assert_eq!(
+            (old.id.as_str(), old.epoch, old.rev),
+            (r.id.as_str(), 9, 1_000_000)
+        );
+        assert_eq!(
+            (old.state.as_str(), old.current),
+            ("finished_with_skips", 64)
+        );
+        assert_eq!(old.steps.len(), 64);
+        assert_eq!(old.steps[3].node_id, r.steps[3].node_id);
+        assert_eq!(old.steps[3].job_id, r.steps[3].job_id);
+        assert!(old.steps[3].skipped);
+        // A T43.4 node's record reads as the new one with the new fields empty.
+        let back = UpdateRolloutMsg::decode(&old.encode_to_vec()[..]).unwrap();
+        assert_eq!(back.target_version, "");
+        assert_eq!(back.steps[0].code, "");
+        // The helper's install, channel and target reach a T43.5 primary; a T43.4 node's read empty.
+        let h = UpdateHelperMsg {
+            state: "present".into(),
+            install: "native".into(),
+            channel: "edge".into(),
+            target: "aarch64-unknown-linux-musl".into(),
+            ..UpdateHelperMsg::default()
+        };
+        assert_eq!(UpdateHelperMsg::decode(&h.encode_to_vec()[..]).unwrap(), h);
     }
 
     // REQ: API-902 (T27.14g0) - the announced API URL round-trips in the Hello and in a heartbeat, and

@@ -1812,6 +1812,13 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&sources),
         http_stopped.clone(),
     ));
+    // REQ: CLU-902 (T43.5) — the update rollout: the primary (or a single node) drives it and
+    // carries its record; every other member keeps the primary's record.
+    #[cfg(unix)]
+    tokio::spawn(crate::update_rollout::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
     // REQ: NFR-001 (T10.2) — once start-up has settled, the code that ran only for it (config
     // loading, the API router and OpenAPI document) stops counting as resident.
     tokio::spawn(async {

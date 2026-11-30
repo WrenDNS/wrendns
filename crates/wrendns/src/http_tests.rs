@@ -186,6 +186,7 @@ async fn ops_010_readyz_reasons_and_metrics() {
             by: "alice".into(),
             handover: false,
             drill: None,
+            update: None,
         })
         .unwrap();
     assert_eq!(

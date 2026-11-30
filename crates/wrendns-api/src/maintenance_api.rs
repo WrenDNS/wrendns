@@ -75,6 +75,16 @@ pub fn check_secs(secs: u32, max: u32) -> Result<u32, Problem> {
     Ok(secs)
 }
 
+/// REQ: CLU-902 (T43.5, ADR-1124 point 13) - an administrator's interactive session: the only
+/// caller besides the rollout that may replace or end a window an update rollout owns (never a
+/// token, an agent or Basic, whatever the scopes).
+pub fn admin_session(p: &crate::auth::Principal) -> bool {
+    p.agent.is_none()
+        && p.display.is_none()
+        && p.role == crate::auth::Role::Admin
+        && matches!(p.via, crate::auth::Via::Session { .. })
+}
+
 /// Start maintenance on a node.
 ///
 /// For `forSecs` (60 to 86,400; agents at most 7,200; default the node's
@@ -87,14 +97,17 @@ pub fn check_secs(secs: u32, max: u32) -> Result<u32, Problem> {
 /// channel. On the primary under automatic failover, `handover` (default true) hands the primary
 /// role to another eligible node first (configuration changes pause for about 30 s); otherwise
 /// the primary keeps the role and the answer's `note` says to promote another node first. It
-/// changes no configuration, so a GitOps-managed cluster takes it too. Needs the operator role
-/// (agents: the `ops:maintenance` scope); audit-logged as `node.maintenance.start`.
+/// changes no configuration, so a GitOps-managed cluster takes it too. A window an update rollout
+/// owns (a node's update step) is replaced only by an administrator's interactive session
+/// (`update_running` otherwise). Needs the operator role (agents: the `ops:maintenance` scope);
+/// audit-logged as `node.maintenance.start`.
 #[utoipa::path(post, path = "/api/v1/nodes/{id}/maintenance", tag = "system",
     params(("id" = String, Path, description = "`local`, or a node's ID, site, or pod name.")),
     request_body = MaintenanceRequest,
     responses(
         (status = 200, body = MaintenanceResult, description = "The node's window, and what happened to the primary role."),
         (status = 404, body = Problem, description = "No such node (`node_unknown`)."),
+        (status = 409, body = Problem, description = "The node's window belongs to an update rollout, and only an administrator's session may replace it (`update_running`)."),
         (status = 422, body = Problem, description = "No reason, or a window too short or too long (`maintenance_invalid`, `maintenance_too_long`; agents at most 2 h)."),
         (status = 503, body = Problem, description = "The node isn't reachable over the cluster channel (`node_unreachable`)."),
     ))]
@@ -135,6 +148,7 @@ async fn start(
         reason: why.clone(),
         handover: req.handover.unwrap_or(true),
         by: actor.name.clone(),
+        admin_session: admin_session(&p),
     };
     match backend.maintenance(&id, w).await {
         Ok(r) => {
@@ -159,13 +173,16 @@ async fn start(
 ///
 /// The node is ready again at once (if it's otherwise ready), and alerts and the health level
 /// cover it again: conditions that hold count from now, so an alert with `for_secs` waits its
-/// usual time. Nothing happens if it wasn't in maintenance. `id` as for starting. Needs the
-/// operator role (agents: `ops:maintenance`); audit-logged as `node.maintenance.end`.
+/// usual time. Nothing happens if it wasn't in maintenance. `id` as for starting. A window an
+/// update rollout owns (a node's update step) is ended early only by the rollout or an
+/// administrator's interactive session, never by a token (`update_running`). Needs the operator
+/// role (agents: `ops:maintenance`); audit-logged as `node.maintenance.end`.
 #[utoipa::path(delete, path = "/api/v1/nodes/{id}/maintenance", tag = "system",
     params(("id" = String, Path, description = "`local`, or a node's ID, site, or pod name.")),
     responses(
         (status = 200, body = MaintenanceResult, description = "The node, no longer in maintenance."),
         (status = 404, body = Problem, description = "No such node (`node_unknown`)."),
+        (status = 409, body = Problem, description = "The node's window belongs to an update rollout, and only the rollout or an administrator's session may end it (`update_running`)."),
         (status = 503, body = Problem, description = "The node isn't reachable over the cluster channel (`node_unreachable`)."),
     ))]
 async fn end(
@@ -181,6 +198,7 @@ async fn end(
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
     let w = MaintenanceWrite::End {
         by: actor.name.clone(),
+        admin_session: admin_session(&p),
     };
     match backend.maintenance(&id, w).await {
         Ok(r) => {
