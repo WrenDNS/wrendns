@@ -19,6 +19,9 @@ export const PAD_BOTTOM = 44;
 export const VIEW_W = MAP_W;
 export const VIEW_H = PAD_TOP + MAP_H + PAD_BOTTOM;
 
+/** The Settings link that brings the Home country field into view (GeoipCard reads `focus`). */
+export const HOME_COUNTRY_LINK = { tab: 'queries', focus: 'home-country' } as const;
+
 /** The one place arcs start from when no home country is set. */
 export const HOME_POINT = { x: MAP_W / 2, y: PAD_TOP + MAP_H + 24 };
 

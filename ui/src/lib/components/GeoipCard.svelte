@@ -9,6 +9,8 @@
   import { poll } from '../poll';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
+  import { route, navigate } from '../router.svelte';
+  import { HOME_COUNTRY_LINK } from '../world';
 
   type Status = S['GeoipStatus'];
   type Geo = { enabled?: boolean; source_url?: string | null; sha256?: string | null; home_country?: string | null };
@@ -64,6 +66,22 @@
     }
   });
   const touch = () => (dirty = true);
+
+  // REQ: OBS-902 - the World view's "Set your home country" link ends here: the field is brought into
+  // view and focused, and the card is marked for a few seconds (no animation under reduced motion).
+  // The `focus` mark is taken off the address after use, so a reload does not repeat it.
+  let homeInput = $state<HTMLInputElement>();
+  let marked = $state(false);
+  $effect(() => {
+    if (!homeInput || !seeded || route.params.get('focus') !== HOME_COUNTRY_LINK.focus) return;
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    homeInput.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
+    homeInput.focus({ preventScroll: true });
+    marked = true;
+    setTimeout(() => (marked = false), 4000);
+    const rest = Object.fromEntries([...route.params].filter(([k]) => k !== 'focus'));
+    navigate(route.path, rest, true);
+  });
 
   async function save() {
     if (!map) return;
@@ -155,7 +173,7 @@
   const size = (b: number) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MiB` : `${Math.max(1, Math.round(b / 1024))} KiB`);
 </script>
 
-<section class="card geoip" data-testid="geoip-card" aria-label="GeoIP database">
+<section class="card geoip" class:marked data-testid="geoip-card" aria-label="GeoIP database">
   <div class="card-head">
     <h2>GeoIP database<HelpButton id="geoip" /></h2>
   </div>
@@ -183,40 +201,46 @@
     <p class="muted small" data-testid="geoip-none">This node keeps no GeoIP database (a resolver node never fetches one).</p>
   {/if}
 
-  {#if status && isAdmin && seeded}
+  {#if isAdmin && seeded}
+    <!-- Without a database status (a resolver node keeps none, or it couldn't be read) only the home
+         country is offered: it is [map] configuration, and the save keeps the rest as it is. -->
     <form class="geoform" onsubmit={(e) => { e.preventDefault(); void save(); }} aria-label="GeoIP settings">
-      <label class="check">
-        <input type="checkbox" bind:checked={enabled} onchange={touch} data-testid="geoip-toggle" />
-        Download the country database
-      </label>
+      {#if status}
+        <label class="check">
+          <input type="checkbox" bind:checked={enabled} onchange={touch} data-testid="geoip-toggle" />
+          Download the country database
+        </label>
+        <label>
+          Source URL <span class="muted small">(optional; HTTPS only)</span>
+          <input type="text" inputmode="url" bind:value={url} oninput={touch} placeholder="https://download.db-ip.com/free/dbip-country-lite-YYYY-MM.csv.gz" data-testid="geoip-url" autocomplete="off" />
+        </label>
+        <label>
+          Pinned SHA-256 <span class="muted small">(optional)</span>
+          <input type="text" bind:value={sha} oninput={touch} placeholder="64 hexadecimal digits" data-testid="geoip-sha" autocomplete="off" spellcheck="false" />
+        </label>
+        <p class="muted small">
+          The publisher's monthly file changes digest every month, so a pin is only useful with a fixed mirror URL whose content you control; with the
+          default source leave it empty. Without a URL, this month's file is fetched, or last month's if it isn't published yet. The checks guard
+          against a truncated or tampered file, they don't prove who made it.
+        </p>
+      {/if}
       <label>
-        Source URL <span class="muted small">(optional; HTTPS only)</span>
-        <input type="text" inputmode="url" bind:value={url} oninput={touch} placeholder="https://download.db-ip.com/free/dbip-country-lite-YYYY-MM.csv.gz" data-testid="geoip-url" autocomplete="off" />
-      </label>
-      <label>
-        Pinned SHA-256 <span class="muted small">(optional)</span>
-        <input type="text" bind:value={sha} oninput={touch} placeholder="64 hexadecimal digits" data-testid="geoip-sha" autocomplete="off" spellcheck="false" />
-      </label>
-      <p class="muted small">
-        The publisher's monthly file changes digest every month, so a pin is only useful with a fixed mirror URL whose content you control; with the
-        default source leave it empty. Without a URL, this month's file is fetched, or last month's if it isn't published yet. The checks guard
-        against a truncated or tampered file, they don't prove who made it.
-      </p>
-      <label>
-        Home country <span class="muted small">(optional: where arcs start; two letters)</span>
-        <input type="text" bind:value={home} oninput={touch} maxlength="2" placeholder="NL" data-testid="geoip-home" autocomplete="off" />
+        Home country <span class="muted small">(optional: the World view starts its arcs here; two letters, for example NL)</span>
+        <input type="text" bind:value={home} oninput={touch} bind:this={homeInput} maxlength="2" placeholder="NL" data-testid="geoip-home" autocomplete="off" />
       </label>
       <div class="row">
         <button type="submit" class="primary" disabled={busy || !dirty} data-testid="geoip-save">Save</button>
-        <button type="button" disabled={busy || !status.enabled || status.state === 'downloading'} onclick={updateNow} data-testid="geoip-update">Update now</button>
-        {#if !confirmDelete}
-          <button type="button" disabled={busy || status.sizeBytes === 0 || status.state === 'downloading'} onclick={() => (confirmDelete = true)} data-testid="geoip-delete">Delete database</button>
-        {:else}
-          <span class="row" role="group" aria-label="Confirm deleting the database">
-            <span class="small">Delete the database on this node? The world view stops placing answers until you fetch it again.</span>
-            <button type="button" class="danger" disabled={busy} onclick={remove} data-testid="geoip-delete-confirm">Delete it</button>
-            <button type="button" onclick={() => (confirmDelete = false)} data-testid="geoip-delete-cancel">Keep it</button>
-          </span>
+        {#if status}
+          <button type="button" disabled={busy || !status.enabled || status.state === 'downloading'} onclick={updateNow} data-testid="geoip-update">Update now</button>
+          {#if !confirmDelete}
+            <button type="button" disabled={busy || status.sizeBytes === 0 || status.state === 'downloading'} onclick={() => (confirmDelete = true)} data-testid="geoip-delete">Delete database</button>
+          {:else}
+            <span class="row" role="group" aria-label="Confirm deleting the database">
+              <span class="small">Delete the database on this node? The world view stops placing answers until you fetch it again.</span>
+              <button type="button" class="danger" disabled={busy} onclick={remove} data-testid="geoip-delete-confirm">Delete it</button>
+              <button type="button" onclick={() => (confirmDelete = false)} data-testid="geoip-delete-cancel">Keep it</button>
+            </span>
+          {/if}
         {/if}
       </div>
     </form>
@@ -269,5 +293,8 @@
   }
   .warn-text {
     color: var(--warn-strong);
+  }
+  .geoip.marked {
+    box-shadow: 0 0 0 3px var(--focus);
   }
 </style>

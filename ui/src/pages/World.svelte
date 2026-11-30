@@ -26,6 +26,7 @@
     upstreamsOnly,
     whyUnavailable,
     type World,
+    HOME_COUNTRY_LINK,
   } from '../lib/world';
 
   const nodeFilter = $derived(route.params.get('node') ?? '');
@@ -105,7 +106,7 @@
   // Text on the map keeps the page's type size whatever the width the drawing is scaled to.
   let svgWidth = $state(VIEW_W);
   const k = $derived(VIEW_W / Math.max(svgWidth, 1));
-  const settingsHref = href('/settings', { tab: 'queries' });
+  const settingsHref = href('/settings', HOME_COUNTRY_LINK);
   const why = $derived(raw ? whyUnavailable(raw.reason) : null);
   const onlyUpstreams = $derived(raw ? upstreamsOnly(raw) : false);
   const motion = $derived(!reduced && !userPaused && !hidden);
@@ -170,7 +171,7 @@
           {#if can('admin')}
             <a class="pill-link" href={href('/settings', { tab: 'queries' })} data-testid="world-setting-link">Open the GeoIP setting</a>
           {:else}
-            <span data-testid="world-ask-admin">Ask an admin to turn it on in Settings, Query handling, GeoIP.</span>
+            <span data-testid="world-ask-admin">Ask an admin to turn it on in Settings, Query handling, GeoIP database.</span>
           {/if}
         {/if}
       </div>
@@ -246,11 +247,11 @@
               {#if placed.home.set}
                 <p class="small muted">Arcs start in {placed.home.label.replace(' (home)', '')}.</p>
               {:else}
-                <p class="small muted" data-testid="world-home-note">No location is set, so it is not drawn on the map; the arcs come in from the bottom edge.</p>
+                <p class="small muted" data-testid="world-home-note">No home country is set, so it is not drawn on the map; the arcs come in from the bottom edge.</p>
                 {#if can('admin')}
-                  <a class="pill-link" href={settingsHref} data-testid="world-set-location">Set your location</a>
+                  <a class="pill-link" href={settingsHref} data-testid="world-set-location">Set your home country</a>
                 {:else}
-                  <p class="small muted" data-testid="world-ask-admin-location">An admin can set it in Settings, Query handling, GeoIP.</p>
+                  <p class="small muted" data-testid="world-ask-admin-location">An admin can set it in Settings, Query handling, GeoIP database, Home country.</p>
                 {/if}
               {/if}
             </section>

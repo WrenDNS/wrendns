@@ -1571,7 +1571,7 @@
       "summary": "A dot-grid world map with an arc from your network to each country the answers point at. A wider, denser pulse is more lookups a second; the colour and the shape at the country's end (OK, Warning, Failing, Idle) say how many of those answers were slow. Diamonds mark where your upstreams are.",
       "when": "You want to see where your devices' answers lead, or whether one region is slow. The Table view is the same data as text.",
       "example": "Most arcs end in your own country and one thick arc ends in the US with a Warning shape: a fifth of the answers there took longer than your latency objective.",
-      "caution": "Placing answers needs the GeoIP database (Settings, Query handling, GeoIP), which an admin turns on. WrenDNS does not yet record the address each answer points at, so until it does the view shows only where your upstreams are, labelled as that, not where answers point. Countries are a database's best guess: good for a picture, not for compliance. Failed, blocked and local answers have no location and are counted apart.",
+      "caution": "Placing answers needs the GeoIP database (Settings, Query handling, GeoIP database), which an admin turns on. WrenDNS does not yet record the address each answer points at, so until it does the view shows only where your upstreams are, labelled as that, not where answers point. Countries are a database's best guess: good for a picture, not for compliance. Failed, blocked and local answers have no location and are counted apart.",
       "docs": "world-view"
     },
     {
