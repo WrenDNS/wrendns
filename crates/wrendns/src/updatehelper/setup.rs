@@ -476,18 +476,20 @@ impl Helper<'_> {
                 running.push(unit);
             }
         }
-        if !present.is_empty() {
-            self.systemd.disable_now(&present).map_err(|e| {
-                systemd_failed(
-                    "systemctl disable --now failed, so nothing was removed (the sockets and the timer may still run)",
-                    &e,
-                )
-            })?;
-        }
+        // The units whose files are gone are stopped first: when that fails nothing was
+        // disabled or removed, so "nothing was removed" is true.
         if !running.is_empty() {
             self.systemd.stop_units(&running).map_err(|e| {
                 systemd_failed(
                     "systemctl stop failed for a socket or the timer whose unit file is gone, so nothing was removed (it may still run)",
+                    &e,
+                )
+            })?;
+        }
+        if !present.is_empty() {
+            self.systemd.disable_now(&present).map_err(|e| {
+                systemd_failed(
+                    "systemctl disable --now failed, so nothing was removed (the sockets and the timer may still run)",
                     &e,
                 )
             })?;
@@ -613,8 +615,14 @@ impl Helper<'_> {
             }
         }
         let st = State::open(&self.paths)?;
-        let lock = st.lock(self.limits.lock_wait);
-        let busy = lock.is_err();
+        // REQ: OPS-904 (ADR-1125 point 17e) — only a held lock reads as another action running;
+        // a lock that cannot be opened is returned (exit 1), not shown as exit 4.
+        let lock = match st.lock(self.limits.lock_wait) {
+            Ok(lock) => Some(lock),
+            Err(r) if r.code == Code::Busy => None,
+            Err(r) => return Err(r),
+        };
+        let busy = lock.is_none();
         let report = self.status()?;
         let journal = st.journal()?;
         let open = journal.open_job().is_some() || st.swapped();

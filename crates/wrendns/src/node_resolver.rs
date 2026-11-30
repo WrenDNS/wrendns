@@ -367,8 +367,11 @@ fn addresses(resp: &[u8]) -> Vec<IpAddr> {
 /// servers, no upstreams, no listeners and no filter, so it asks only the system's name servers
 /// (`/etc/resolv.conf`, root's file, read at each lookup) and then the OS resolver (steps 3 and 4
 /// of the module's order). The update helper's fetch child, which runs as `wrendns-upd` at the
-/// request of a node that may be compromised, resolves through this one, so nothing the node can
-/// write chooses where the release is fetched from.
+/// request of a node that may be compromised, resolves through this one, which reads no node
+/// configuration and no process state. Where `resolv.conf` names the node itself, the node's DNS
+/// answers are what the child gets, so the address is not trusted: the TLS certificate check and
+/// the release signatures are what is trusted. A release host the node's own lists block makes
+/// the fetch fail (`fetch_failed`), which the administrator fixes by allowing the name.
 pub(crate) struct Unconfigured(State);
 
 /// The resolver of the update helper's fetch child ([`Unconfigured`]).

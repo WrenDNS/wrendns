@@ -120,6 +120,27 @@ fn ops_904_switch_reports_a_lock_it_cannot_open() {
     assert!(!fx.paths.marker().exists());
 }
 
+/// REQ: OPS-904 (ADR-1125 point 17e) — `status` tells a held lock from a lock file it cannot
+/// open: only the first is "another update action is running" (exit 4); the second is the
+/// error itself (exit 1).
+#[test]
+fn ops_904_status_reports_a_lock_it_cannot_open() {
+    use crate::updatehelper::Code;
+    use crate::updatehelper::setup::{RootCommand, run_root};
+    let fx = super::fakes::Fixture::new();
+    fx.helper().setup_install(&NoAccounts).unwrap();
+    let lock = fx.paths.private().join("lock");
+    let _ = std::fs::remove_file(&lock);
+    super::fakes::mkdir(&lock, 0o700);
+    let r = fx.helper().setup_status().unwrap_err();
+    assert_eq!(r.code, Code::StateUnwritable, "{r}");
+    let mut out = Vec::new();
+    let code = run_root(&fx.helper(), &RootCommand::Status, &NoAccounts, &mut out);
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(code, 1, "{text}");
+    assert!(!text.contains("another update action is running"), "{text}");
+}
+
 /// REQ: OPS-903 (ADR-1125 point 17h) — a host without the helper's own cgroup v2 (no `0::`
 /// line, or a `cgroup.procs` that cannot be read, as on a legacy or hybrid hierarchy) is
 /// refused before any request and before the job is counted, with a sentence naming the cause;
@@ -175,6 +196,12 @@ fn ops_904_remove_stops_an_active_socket_whose_file_is_gone() {
     let r = fx.helper().setup_remove().unwrap_err();
     assert_eq!(r.code, Code::SystemdFailed, "{r}");
     assert!(r.sentence.contains("nothing was removed"), "{r}");
+    // The stop that failed came before any disable, so "nothing was removed" is true.
+    let failed = fx.systemd.calls.borrow().clone();
+    assert!(
+        !failed.iter().any(|c| c.starts_with("disable")),
+        "a unit was disabled before the stop failed: {failed:?}"
+    );
     assert!(
         fx.paths
             .units_dir
@@ -185,9 +212,17 @@ fn ops_904_remove_stops_an_active_socket_whose_file_is_gone() {
     fx.systemd.calls.borrow_mut().clear();
     fx.helper().setup_remove().unwrap();
     let calls = fx.systemd.calls.borrow().clone();
+    let stop = calls
+        .iter()
+        .position(|c| c == "stop wrendns-update.socket")
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    let disable = calls
+        .iter()
+        .position(|c| c.starts_with("disable --now"))
+        .unwrap_or_else(|| panic!("{calls:?}"));
     assert!(
-        calls.contains(&"stop wrendns-update.socket".to_owned()),
-        "{calls:?}"
+        stop < disable,
+        "the stop comes before the disable: {calls:?}"
     );
     assert!(
         calls

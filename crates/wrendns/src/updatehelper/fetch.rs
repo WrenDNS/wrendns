@@ -165,7 +165,10 @@ impl wrendns_filter::fetch::BodySink for Blocks {
 /// configuration and calls no `node_resolver::configure`, and this resolver does not read the
 /// process-wide state that call sets either: it asks the system's name servers
 /// (`/etc/resolv.conf`, root's file) and then the OS resolver, never the node's upstreams,
-/// bootstrap servers or block lists, so nothing the node can write chooses the address.
+/// bootstrap servers or block lists. Where `resolv.conf` names the node itself, the node's DNS
+/// answers are what the child gets, so the address is not trusted: the TLS certificate check and
+/// the release signatures are what is trusted, and a release host the node's own lists block
+/// makes the fetch fail (`fetch_failed`), which the administrator fixes by allowing the name.
 pub(crate) fn child_resolver() -> crate::node_resolver::Unconfigured {
     crate::node_resolver::unconfigured()
 }
