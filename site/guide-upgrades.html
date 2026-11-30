@@ -81,7 +81,7 @@ sudo wrendns self-update --restart               # upgrade and restart
 sudo wrendns self-update --channel edge --restart  # builds from main</code></pre>
       <ul>
         <li>It verifies the signature with the release key built into the binary and checks the binary's SHA-256, test-runs the download, swaps it in atomically, and keeps the previous binary as <code>wrendns.prev</code> (<code>sudo wrendns self-update --rollback</code> puts it back).</li>
-        <li>It needs root, a binary named <code>wrendns</code> in a directory that root owns all the way up and that no group or other user can write, and free space for two copies of the download plus 64 MiB. It checks these before it downloads, and keeps its lock and a record of each update in <code>/var/lib/wrendns-update</code>.</li>
+        <li>It needs root, a binary named <code>wrendns</code> in a directory that root owns all the way up and that no group or other user can write, and free space for about one copy of the download. It checks these before it downloads (the same checks as the root update helper), and keeps its lock and a record of each update in <code>/var/lib/wrendns-update</code>.</li>
         <li><b>Or re-run the installer:</b> <code>sudo sh install.sh</code> upgrades the binary in place. When <code>/etc/wrendns/wrendns.toml</code> already exists it asks no questions and only upgrades; your config is kept.</li>
       </ul>
     </div>
