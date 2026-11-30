@@ -3611,6 +3611,8 @@ Final amd64 image: 14.16 MiB (headroom 0.84 MiB under NFR-001, 0.69 MiB under th
 - Rejected: raising the budget for this one page (it would keep growing).
 **Consequences:** the index is 80 KiB and each part about 200 KiB; search on the index covers titles and first sentences, full-text search works within a part page.
 
+**Amended 2026-11-29:** the pages hold 10 records each (`ADRS_PER_PAGE = 10`), not 50. The records of the 1100s are long: the page for ADR-1101 to ADR-1150 reached 501 KiB with 24 records and failed the page budget. With 10 the largest page is about 260 KiB. A record's page is now `decisions-<(n-1)/10+1>.html` (ADR-040 on `decisions-4.html`, ADR-1000 on `decisions-100.html`); links are made by `adr_href`, and an old `decisions.html#adr-NNN` still lands on the index row. Links to the old part pages from outside the site point at another page of records, since the numbers are reused.
+
 ## ADR-133 — Change markers: a bounded per-node annotation file, federated, with notes (Proposed)
 **Context:** T14.7 (OBS-033; design `docs/design/change-markers.md`). Lining a change up with a graph meant reading timestamps across logs (owner, 2026-10-16); every later M14 chart overlays these markers.
 **Decision:**
