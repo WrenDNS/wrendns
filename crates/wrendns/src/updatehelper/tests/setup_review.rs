@@ -12,9 +12,7 @@ use std::time::Duration;
 
 use super::fakes::{Fixture, write};
 use crate::updatehelper::Code;
-use crate::updatehelper::setup::{
-    AddUser, ENABLED, EXIT_BUSY, EXIT_JOB_OPEN, RootCommand, run_root,
-};
+use crate::updatehelper::setup::{AddUser, ENABLED, EXIT_BUSY, EXIT_STALE, RootCommand, run_root};
 use crate::updatehelper::state::JobState;
 
 /// An account tool that must not be called (the node's accounts already hold `wrendns-upd`).
@@ -317,7 +315,7 @@ fn ops_904_status_tells_a_held_lock_from_an_open_job() {
     st.write_journal(&j).unwrap();
     st.set_swapped(false).unwrap();
     let (code, text) = status(&fx);
-    assert_eq!(code, EXIT_JOB_OPEN, "{text}");
+    assert_eq!(code, EXIT_STALE, "{text}");
     assert!(text.contains("has stopped"), "{text}");
     assert!(!text.contains("in probation"), "{text}");
 }

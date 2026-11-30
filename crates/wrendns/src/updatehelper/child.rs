@@ -574,6 +574,18 @@ impl Fetch for ChildFetch {
         }
     }
 
+    /// REQ: OPS-903 (ADR-1125 point 17h) — the sweep needs this process's own `cgroup.procs`
+    /// on the unified (v2) hierarchy, readable now: on a legacy or hybrid host the path from
+    /// `/proc/self/cgroup` is missing or not under `/sys/fs/cgroup`, and every sweep would fail
+    /// after the download.
+    fn ready(&self) -> Result<(), String> {
+        match &self.cgroup {
+            Some(Ok(p)) => cgroup_others(p, std::process::id()).map(drop),
+            Some(Err(e)) => Err(e.clone()),
+            None => Ok(()),
+        }
+    }
+
     fn sweep(&self) -> Result<(), String> {
         if !self.dirty.get() {
             return Ok(());

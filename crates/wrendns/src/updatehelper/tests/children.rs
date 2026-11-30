@@ -240,6 +240,41 @@ fn ops_903_test_child_runs_as_the_update_user() {
     check_report(&report, uid, &prog, "/dev/null");
 }
 
+// REQ: OPS-903, NFR-003 (ADR-1125 points 15k and 17i) — `serve` and `serve-job` run
+// `serve::main`, which seals the inherited descriptors before anything else and stops when it
+// cannot: deleting the call, or moving it after the first step that reads the connection or
+// can start a child, fails here (the sealing itself is shown by the test below, which calls
+// the same function). The root CI step runs this module with `--include-ignored`.
+#[test]
+fn ops_903_serve_main_seals_before_anything_else() {
+    let src = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/updatehelper/serve.rs"),
+    )
+    .unwrap();
+    let body = src
+        .split("pub(crate) fn main(socket: Socket) -> u8 {")
+        .nth(1)
+        .expect("serve::main");
+    let body = &body[..body.find("\n}\n").expect("the end of serve::main")];
+    let seal = body
+        .find("if let Err(e) = seal_inherited_descriptors() {")
+        .expect("serve::main seals the inherited descriptors");
+    assert!(
+        body[seal..].find("return 1;") < body[seal..].find("bin_dir()"),
+        "a failed sealing does not stop serve::main"
+    );
+    for later in [
+        "bin_dir()",
+        "stdin()",
+        "ChildFetch::new",
+        "ChildRun::new",
+        "serve_conn(",
+    ] {
+        let at = body.find(later).unwrap_or_else(|| panic!("{later}"));
+        assert!(seal < at, "{later} comes before the sealing");
+    }
+}
+
 // REQ: OPS-903, NFR-003 (design 4.9; ADR-1125 point 15k) — systemd passes an `Accept=yes`
 // connection as descriptor 3 too, inheritable. With such a descriptor in this process, a child
 // inherits it (shown first, so the test can see a leak); after `serve`'s sealing, the fetch

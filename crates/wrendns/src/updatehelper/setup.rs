@@ -24,7 +24,7 @@ use std::time::Duration;
 use tracing::warn;
 
 use super::install::{EXE, OLD, PREV, hash_of};
-use super::state::{Job, JobState, Origin, State};
+use super::state::{Job, JobState, Origin, Phase, State};
 use super::systemd::wait_within;
 use super::trust::Dir;
 use super::units::render;
@@ -45,6 +45,14 @@ pub(crate) const EXIT_JOB_OPEN: u8 = 3;
 /// action holds the lock now (a node's download, a `self-update`): `install.sh` waits and asks
 /// again instead of stopping with the probation message.
 pub(crate) const EXIT_BUSY: u8 = 4;
+/// REQ: OPS-904 (ADR-1125 point 17c) — `update-helper status`'s exit status when a job is open
+/// that a process which stopped left (no one holds the lock, nothing runs it): `install.sh`
+/// stops with the remedy for it, not with the probation message.
+pub(crate) const EXIT_STALE: u8 = 5;
+/// The remedy `status` and `install.sh` name for such a job: a root command that takes the lock
+/// and settles what a stopped process left before anything else (point 11), with none of
+/// `update-helper install`'s checks before the lock.
+pub(crate) const STALE_REMEDY: &str = "the process that ran this job has stopped: run sudo wrendns self-update --close-probation, which settles it first (undone, closed, or handed to the recovery unit) and then says what is left, then run this again";
 /// The most of a unit file read to compare it with the embedded one.
 const UNIT_FILE_MAX: u64 = 64 * 1024;
 
@@ -185,6 +193,8 @@ pub(crate) struct StatusText {
     pub(crate) job_open: bool,
     /// Another update action holds the lock now: `install.sh` waits.
     pub(crate) busy: bool,
+    /// The open job was left by a process that stopped: `install.sh` names the remedy.
+    pub(crate) stale: bool,
 }
 
 /// What a unit file holds now: `None` when there is none; one that cannot be read reads as
@@ -368,6 +378,12 @@ impl Helper<'_> {
         // this run changed, or each that was there while the recorded version is not this
         // binary's (a run that wrote the files and failed before its restart), is restarted.
         let stale = st.units() != self.build.units;
+        // REQ: OPS-904 (ADR-1125 point 17b) — the version is cleared before any file is
+        // written, so a run that changes a file and then fails leaves the next run `stale`:
+        // the files then equal the embedded text, and only the version still says that a
+        // running socket or timer may keep the old one. Installs stay refused
+        // (`units_outdated`) until a run succeeds, as the failure's sentence says.
+        st.record_units(0)?;
         let mut restart: Vec<&str> = Vec::new();
         for (name, text) in render(&prefix) {
             let before = unit_text(&units_dir, name);
@@ -439,10 +455,39 @@ impl Helper<'_> {
             .copied()
             .filter(|u| units_dir.as_ref().is_some_and(|d| d.exists(u)))
             .collect();
+        // REQ: OPS-904 (ADR-1125 point 17g) — one whose file is gone is asked of systemd, which
+        // may still run it (a file deleted by hand, an earlier remove stopped part-way): one
+        // that is not `inactive` or `failed` is stopped, so no root socket stays listening.
+        let mut running: Vec<&str> = Vec::new();
+        for unit in ENABLED.iter().copied().filter(|u| !present.contains(u)) {
+            let view = self.systemd.show(unit, &["ActiveState"]).map_err(|e| {
+                systemd_failed(
+                    &format!(
+                        "systemctl show {unit} failed, so nothing was removed (it may still run)"
+                    ),
+                    &e,
+                )
+            })?;
+            let active = view
+                .iter()
+                .find(|(k, _)| k == "ActiveState")
+                .map(|(_, v)| v.as_str());
+            if !matches!(active, Some("inactive" | "failed")) {
+                running.push(unit);
+            }
+        }
         if !present.is_empty() {
             self.systemd.disable_now(&present).map_err(|e| {
                 systemd_failed(
                     "systemctl disable --now failed, so nothing was removed (the sockets and the timer may still run)",
+                    &e,
+                )
+            })?;
+        }
+        if !running.is_empty() {
+            self.systemd.stop_units(&running).map_err(|e| {
+                systemd_failed(
+                    "systemctl stop failed for a socket or the timer whose unit file is gone, so nothing was removed (it may still run)",
                     &e,
                 )
             })?;
@@ -486,7 +531,17 @@ impl Helper<'_> {
                 self.publish(&st, None, None, None, None);
                 Ok(true)
             }
-            Err(_) => Ok(false),
+            Err(r) if r.code == Code::Busy => Ok(false),
+            // REQ: OPS-904 (ADR-1125 point 17e) — a lock file that cannot be opened is not
+            // "another action is running": the marker is set or removed, and the error says so.
+            Err(r) => Err(Refusal::new(
+                r.code,
+                format!(
+                    "the root marker is {}, but status.json was not written: {}",
+                    if off { "set" } else { "removed" },
+                    r.sentence
+                ),
+            )),
         }
     }
 
@@ -547,6 +602,7 @@ impl Helper<'_> {
                     ),
                     job_open: false,
                     busy: false,
+                    stale: false,
                 });
             }
             Err(e) => {
@@ -565,10 +621,16 @@ impl Helper<'_> {
         // With the lock held here nothing else runs: a job left in its download, or a `cli`
         // entry left open, was left by a process that stopped, and the next root command that
         // takes the lock settles it (point 11); `status` itself changes no file.
+        // REQ: OPS-904 (ADR-1125 point 17c) — a helper job in its swap with no job marker is
+        // one too: nothing runs it (the recovery units' condition is the marker), and the next
+        // lock holder settles it (`settle_dead`).
         let stale = !busy
             && journal.open_job().is_some_and(|j| {
                 j.origin == Origin::Cli
                     || matches!(j.state, JobState::Downloading | JobState::Verifying)
+                    || (j.state == JobState::Installing
+                        && j.phase == Phase::Install
+                        && !st.swapped())
             });
         let installed = report.units;
         let _ = writeln!(
@@ -610,10 +672,7 @@ impl Helper<'_> {
             let _ = writeln!(out, "{} ({}): {}", n.health, n.severity, n.sentence);
         }
         if stale {
-            let _ = writeln!(
-                out,
-                "the process that ran this job has stopped: the next root command that takes the helper's lock settles it (sudo wrendns update-helper install does; then run this again)"
-            );
+            let _ = writeln!(out, "{STALE_REMEDY}");
         } else if open {
             let _ = writeln!(out, "{}", super::cli::JOB_OPEN);
         }
@@ -622,6 +681,7 @@ impl Helper<'_> {
             text: out,
             job_open: open,
             busy,
+            stale,
         })
     }
 }
@@ -765,6 +825,8 @@ pub(crate) fn run_root(
                 let _ = write!(out, "{}", s.text);
                 if s.busy {
                     EXIT_BUSY
+                } else if s.stale {
+                    EXIT_STALE
                 } else if s.job_open {
                     EXIT_JOB_OPEN
                 } else {

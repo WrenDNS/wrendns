@@ -80,6 +80,13 @@ pub(crate) trait Fetch {
     fn sweep(&self) -> Result<(), String> {
         Ok(())
     }
+    /// REQ: OPS-903 (ADR-1125 point 17h) — whether [`Fetch::sweep`] can prove its children gone
+    /// on this host, asked before the job is counted and before any network work, so a host
+    /// where it cannot is refused at once instead of after the whole download. A fetch in this
+    /// process needs nothing.
+    fn ready(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The fetcher's HTTP client in this process, on a runtime of its own.

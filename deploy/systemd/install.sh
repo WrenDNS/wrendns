@@ -92,29 +92,35 @@ if [ -z "$CONFIG_ONLY" ] && [ -x "$INSTALLED" ] \
    && "$INSTALLED" update-helper install-binary --help >/dev/null 2>&1; then
   HAS_HELPER=yes
 fi
-# Stops when a job is open (`update-helper status` exits 3). Without `lenient`, a status that
-# cannot be read stops too. While another update action holds the helper's lock (exit 4: a
-# download from the web UI, a self-update) it waits and asks again, up to BUSY_WAIT seconds
-# (ADR-1125 point 16d).
+# REQ: OPS-904 (ADR-1125 point 17c) — `update-helper status` exits 5 for a job a process that
+# stopped left open: nothing runs it, and root's `--close-probation` settles it first.
+STALE_MSG="an update job was left open by a process that stopped: run 'sudo wrendns self-update --close-probation', which settles it first and then says what is left, then run this again"
+# Stops when a job is open (`update-helper status` exits 3, or 5 for one a stopped process
+# left). Without `lenient`, a status that cannot be read stops too. While another update
+# action holds the helper's lock (exit 4: a download from the web UI, a self-update) it waits
+# and asks again, up to BUSY_WAIT seconds of real time (ADR-1125 points 16d and 17f: each ask
+# itself waits up to 10 s for the lock, so the pauses alone are not the time waited).
 BUSY_WAIT=900
 stop_if_job_open() { # [lenient]
   [ "$HAS_HELPER" = yes ] || return 0
-  waited=0
+  started="$(date +%s)"
+  told=no
   while :; do
     rc=0
     out="$("$INSTALLED" update-helper status 2>&1)" || rc=$?
     [ "$rc" -eq 4 ] || break
-    if [ "$waited" -ge "$BUSY_WAIT" ]; then
+    if [ $(($(date +%s) - started)) -ge "$BUSY_WAIT" ]; then
       printf '%s\n' "$out" >&2
       die "another update action has held the update helper's lock for $((BUSY_WAIT / 60)) minutes: nothing was changed; run this again once it ends (sudo $INSTALLED update-helper status)"
     fi
-    [ "$waited" -gt 0 ] || say "Another update action is running (a download from the web UI can take up to 10 minutes): waiting for it"
+    [ "$told" = yes ] || say "Another update action is running (a download from the web UI can take up to 10 minutes): waiting for it"
+    told=yes
     sleep 5
-    waited=$((waited + 5))
   done
   case "$rc" in
     0) ;;
     3) printf '%s\n' "$out" >&2; die "$JOB_OPEN_MSG" ;;
+    5) printf '%s\n' "$out" >&2; die "$STALE_MSG" ;;
     *)
       [ "${1:-}" = lenient ] && return 0
       printf '%s\n' "$out" >&2

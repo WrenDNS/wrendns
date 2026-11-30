@@ -534,13 +534,25 @@ jobs:
       - run: cargo build --profile bench-fast -p wrendns --features wedge-test
       # REQ: OPS-903, NFR-003 (T43.2 AC 7 and 12; ADR-1125 point 15l) — the update helper's tests
       # that drop to another uid are #[ignore]d in the unprivileged test jobs (listed there as
-      # ignored, never passed unrun) and run here as root.
+      # ignored, never passed unrun) and run here as root, with the module's other tests and the
+      # real `update-helper fetch` and `sweep-check` (ADR-1125 point 17i). A filter that matches
+      # nothing passes with 0 tests, so each run must report tests passed.
       - name: update helper children (as root)
         run: |
           exe=$(cargo test --profile bench-fast -p wrendns --bin wrendns --no-run 2>&1 \
             | sed -n 's|.*Executable unittests src/main.rs (\(.*\))|\1|p')
-          test -n "$exe"
-          sudo "$exe" --ignored updatehelper::tests::children
+          it=$(cargo test --profile bench-fast -p wrendns --test update_helper_children --no-run 2>&1 \
+            | sed -n 's|.*Executable tests/update_helper_children.rs (\(.*\))|\1|p')
+          test -n "$exe" && test -n "$it"
+          as_root() {
+            log="$RUNNER_TEMP/update-helper-root.log"
+            sudo "$@" 2>&1 | tee "$log"
+            [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
+            grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$log" || return 1
+            if grep -Eq ' [1-9][0-9]* ignored' "$log"; then return 1; fi
+          }
+          as_root "$exe" --include-ignored updatehelper::tests::children
+          as_root "$it" --include-ignored
       - name: Compose bundle
         run: |
           sh .github/scripts/apt-install.sh dnsutils minisign

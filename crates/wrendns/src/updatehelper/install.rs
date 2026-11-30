@@ -352,6 +352,17 @@ impl Helper<'_> {
         self.check_running_image(&bin)?;
         // REQ: OPS-903 (design 4.5, 4.9) — `wrendns-upd` checked at every install.
         self.check_user()?;
+        // REQ: OPS-903 (ADR-1125 point 17h) — a host without the unified cgroup hierarchy
+        // cannot prove the fetch left no process: refused here, before the job is counted and
+        // before any request, with a sentence that names the cause.
+        self.fetch.ready().map_err(|why| {
+            Refusal::new(
+                Code::NotNative,
+                format!(
+                    "this host has no cgroup v2 (unified hierarchy) for the helper, which it needs to prove a download left no process: updates from the web UI are not available here (sudo wrendns self-update works): {why}"
+                ),
+            )
+        })?;
         if st.units() < self.build.units {
             return Err(Refusal::new(
                 Code::UnitsOutdated,

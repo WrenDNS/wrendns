@@ -258,7 +258,26 @@ pub(crate) struct StatusFile {
 
 /// The lock, held while it lives.
 #[derive(Debug)]
-pub(crate) struct Lock(#[allow(dead_code)] File);
+pub(crate) struct Lock(File);
+
+impl Lock {
+    /// The locked file (tests: a copy of its descriptor stands for one a forked child holds).
+    #[cfg(test)]
+    pub(crate) fn file(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for Lock {
+    /// REQ: OPS-903 (ADR-1125 point 17d) — released explicitly, not only by closing the
+    /// descriptor: an `flock` belongs to the open file description, so a copy of the descriptor
+    /// in a process forked from another thread between its `fork` and its `exec` (where
+    /// `O_CLOEXEC` closes it) kept the lock after this one closed, and the next `install`, which
+    /// does not wait for the lock, was `busy`. `LOCK_UN` releases it for every copy.
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
+    }
+}
 
 fn unwritable(e: impl std::fmt::Display) -> Refusal {
     Refusal::new(

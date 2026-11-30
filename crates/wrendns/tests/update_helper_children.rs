@@ -219,40 +219,56 @@ fn ops_903_the_fetch_child_holds_the_body_once() {
     );
 }
 
-// REQ: OPS-903 (T43.2 AC 12; ADR-1125 point 15a) — the real `update-helper sweep-check`: as
-// root it refuses (exit 2); as another uid it prints the count of that uid's live processes
-// other than itself. Not root, it runs as this test's own uid and prints a number.
-#[test]
-fn ops_903_update_helper_sweep_check_counts_its_own_uid() {
-    let check = |uid: Option<u32>| {
-        let mut c = wrendns();
-        c.args(["update-helper", "sweep-check"])
-            .env_clear()
-            .current_dir("/")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Some(u) = uid {
-            use std::os::unix::process::CommandExt as _;
-            c.uid(u).gid(u);
-        }
-        let out = c.output().unwrap();
-        (
-            out.status.code(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-        )
-    };
-    let root = std::fs::read_to_string("/proc/self/status")
+/// Runs the real `update-helper sweep-check`, as `uid` when given: its exit status and output.
+fn sweep_check(uid: Option<u32>) -> (Option<i32>, String) {
+    let mut c = wrendns();
+    c.args(["update-helper", "sweep-check"])
+        .env_clear()
+        .current_dir("/")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(u) = uid {
+        use std::os::unix::process::CommandExt as _;
+        c.uid(u).gid(u);
+    }
+    let out = c.output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+fn is_root() -> bool {
+    std::fs::read_to_string("/proc/self/status")
         .unwrap()
         .lines()
         .find_map(|l| l.strip_prefix("Uid:"))
         .and_then(|v| v.split_whitespace().nth(1).map(|e| e == "0"))
-        .unwrap();
-    if !root {
-        let (code, out) = check(None);
+        .unwrap()
+}
+
+// REQ: OPS-903 (T43.2 AC 12; ADR-1125 point 15a) — the real `update-helper sweep-check` as this
+// test's own uid: as root it refuses (exit 2), as any other uid it prints a number.
+#[test]
+fn ops_903_update_helper_sweep_check_runs_as_its_caller() {
+    let (code, out) = sweep_check(None);
+    if is_root() {
+        assert_eq!(code, Some(2), "as root it refuses: {out}");
+    } else {
         assert_eq!(code, Some(0));
         assert!(out.trim().parse::<u64>().is_ok(), "{out}");
-        return;
     }
+}
+
+// REQ: OPS-903 (T43.2 AC 12; ADR-1125 points 15a, 15l and 17i) — the real `update-helper
+// sweep-check` as another uid prints the count of that uid's live processes other than itself.
+// Changing uid needs root, so it is `#[ignore]`d and fails without root; the `native` CI job
+// runs it as root with `--include-ignored`.
+#[test]
+#[ignore = "needs root: run as root with --ignored"]
+fn ops_903_update_helper_sweep_check_counts_its_own_uid() {
+    let check = sweep_check;
+    assert!(is_root(), "this test needs root");
     assert_eq!(check(None).0, Some(2), "as root it refuses");
     let uid = 62_000 + std::process::id() % 1000;
     assert_eq!(check(Some(uid)), (Some(0), "0\n".to_owned()));

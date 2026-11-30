@@ -285,6 +285,9 @@ pub(crate) struct FakeSystemd {
     /// REQ: OPS-904 — a root `systemctl` call (`daemon-reload`, `enable --now`, `disable --now`,
     /// `restart <units>`) whose text starts with this fails, and is still recorded.
     pub(crate) fail_call: RefCell<Option<String>>,
+    /// REQ: OPS-904 (ADR-1125 point 17g) — the `ActiveState` of the helper's own sockets and
+    /// timer, by name (`inactive` when not named).
+    pub(crate) others: RefCell<BTreeMap<String, String>>,
 }
 
 impl FakeSystemd {
@@ -312,6 +315,7 @@ impl FakeSystemd {
             fail_before: Cell::new(0),
             calls: RefCell::new(Vec::new()),
             fail_call: RefCell::new(None),
+            others: RefCell::new(BTreeMap::new()),
         }
     }
     /// Records a root `systemctl` call; an error when [`FakeSystemd::fail_call`] names it.
@@ -342,7 +346,14 @@ pub(crate) fn exec_line(exe: &Path, args: &str) -> String {
 
 impl Systemd for FakeSystemd {
     fn show(&self, unit: &str, props: &[&str]) -> Result<Vec<(String, String)>, String> {
-        assert_eq!(unit, "wrendns.service");
+        if unit != "wrendns.service" {
+            assert_eq!(props, ["ActiveState"], "{unit}");
+            let active = self.others.borrow().get(unit).cloned();
+            return Ok(vec![(
+                "ActiveState".into(),
+                active.unwrap_or_else(|| "inactive".into()),
+            )]);
+        }
         if props.contains(&"ActiveState") && self.fail_shows.get() > 0 {
             self.fail_shows.set(self.fail_shows.get() - 1);
             return Err("systemctl show: a transient error".into());
@@ -407,6 +418,9 @@ impl Systemd for FakeSystemd {
     }
     fn restart_units(&self, units: &[&str]) -> Result<(), String> {
         self.call(&format!("restart {}", units.join(" ")))
+    }
+    fn stop_units(&self, units: &[&str]) -> Result<(), String> {
+        self.call(&format!("stop {}", units.join(" ")))
     }
 }
 
