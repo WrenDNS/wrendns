@@ -74,6 +74,80 @@ fn old_binary(dir: &Path) -> PathBuf {
     exe
 }
 
+// REQ: OPS-904 — self-update's channel defaults to the build's own channel (ADR-1124 point 23).
+#[test]
+fn ops_904_edge_build_without_flag_picks_edge() {
+    assert_eq!(channel_for(None, "edge"), Channel::Edge);
+}
+
+#[test]
+fn ops_904_stable_build_without_flag_picks_stable() {
+    assert_eq!(channel_for(None, "stable"), Channel::Stable);
+}
+
+#[test]
+fn ops_904_dev_build_without_flag_picks_stable() {
+    assert_eq!(channel_for(None, "dev"), Channel::Stable);
+}
+
+#[test]
+fn ops_904_explicit_channel_wins_on_every_build() {
+    for build in ["edge", "stable", "dev"] {
+        assert_eq!(channel_for(Some(Channel::Stable), build), Channel::Stable);
+        assert_eq!(channel_for(Some(Channel::Edge), build), Channel::Edge);
+    }
+}
+
+// REQ: OPS-904 — `wrendns self-update --help` says that `--channel` defaults to the build's channel.
+#[test]
+fn ops_904_self_update_help_names_the_default() {
+    use clap::CommandFactory;
+    let mut root = crate::Cli::command();
+    let sub = root
+        .find_subcommand_mut("self-update")
+        .expect("self-update subcommand");
+    let channel = sub
+        .get_arguments()
+        .find(|a| a.get_id() == "channel")
+        .expect("channel argument");
+    let help = channel.get_help().expect("channel help text").to_string();
+    assert!(
+        help.contains("Without it, the channel this build was made from"),
+        "{help}"
+    );
+}
+
+/// The index URL a bare or flagged `self-update` on a build stamped `build` would fetch.
+fn index_base(build: &str, flag: Option<Channel>) -> String {
+    base_url(&Options {
+        channel: channel_for(flag, build),
+        check: true,
+        restart: false,
+        base_url: None,
+        exe: None,
+    })
+}
+
+// REQ: OPS-004, OPS-904 — with no flag, an edge build fetches the edge index, a stable or dev
+// build the stable one (the index URLs `base_url` gives for each channel).
+#[test]
+fn ops_004_self_update_defaults_to_the_build_channel() {
+    let edge = format!("{RELEASES}/download/edge");
+    let stable = format!("{RELEASES}/latest/download");
+    assert_eq!(index_base("edge", None), edge);
+    assert_eq!(index_base("stable", None), stable);
+    assert_eq!(index_base("dev", None), stable);
+}
+
+// REQ: OPS-004, OPS-904 — `--channel` picks the index on every build, whatever it is stamped with.
+#[test]
+fn ops_004_self_update_channel_flag_overrides() {
+    let edge = format!("{RELEASES}/download/edge");
+    let stable = format!("{RELEASES}/latest/download");
+    assert_eq!(index_base("edge", Some(Channel::Stable)), stable);
+    assert_eq!(index_base("stable", Some(Channel::Edge)), edge);
+}
+
 #[test]
 fn ops_004_signature_and_checksums() {
     let sums = fixture("SHA256SUMS");
