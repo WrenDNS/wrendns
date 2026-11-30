@@ -769,12 +769,13 @@ jobs:
       - name: Update helper tests, aarch64 under QEMU
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64-static -L /usr/aarch64-linux-gnu
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -L /usr/aarch64-linux-gnu
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
           AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         run: |
-          sh .github/scripts/apt-install.sh qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
+          # `qemu-user`, not `qemu-user-static`: the runner image no longer carries the static package.
+          sh .github/scripts/apt-install.sh qemu-user gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
           rustup target add aarch64-unknown-linux-gnu
           cargo test -j 4 --target aarch64-unknown-linux-gnu --target-dir target/aarch64 -p wrendns --bin wrendns -- updatehelper:: config_paths::
 
