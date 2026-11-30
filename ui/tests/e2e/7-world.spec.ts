@@ -883,6 +883,28 @@ test('obs_902 query log says why destinations are not placed', async ({ browser 
   }
 });
 
+// REQ: OBS-902 (T26.12) - the notice stays while an earlier page's rows are unplaced, and goes with them on Live.
+test('obs_902 query log keeps the unplaced notice across Older and drops it on Live', async ({ browser }) => {
+  const row = (name: string) => ({
+    time: '2026-11-18T12:00:00.000Z', tsUnixMicros: 1_795_000_000_000_000, client: '198.51.100.20', name, qtype: 'A', status: 'forwarded',
+    rcode: 'NOERROR', proto: 'udp', totalMs: 1, upstreamMs: 0.5, responseBytes: 40, answers: 1, answer: '192.0.2.7',
+  });
+  const scanned = { segments: 1, blocksRead: 1, blocksTotal: 1, rowsScanned: 1 };
+  const o = await open(browser, null, { mock: false });
+  await o.page.route(/\/api\/v1\/queries(\?.*)?$/, (route) => {
+    const older = route.request().url().includes('cursor=');
+    return route.fulfill({ json: older ? { items: [row('b.example')], scanned } : { items: [row('a.example')], scanned, nextCursor: 'c1', locationUnavailable: 'budget' } });
+  });
+  await o.page.goto('/#/queries?from=all&locate=true');
+  await expect(o.page.getByTestId('locate-unavailable')).toHaveAttribute('data-reason', 'budget', { timeout: 15_000 });
+  await o.page.getByRole('button', { name: 'Older' }).click();
+  await expect(o.page.getByTestId('answer-cell')).toHaveCount(2);
+  await expect(o.page.getByTestId('locate-unavailable')).toHaveAttribute('data-reason', 'budget');
+  await o.page.getByRole('switch', { name: 'Live' }).check();
+  await expect(o.page.getByTestId('locate-unavailable')).toHaveCount(0);
+  await o.ctx.close();
+});
+
 // REQ: OBS-902 (T26.12) - text from a database file is shown as text: a place whose name is markup is not parsed.
 test('obs_902 query log shows place names as text', async ({ browser }) => {
   const o = await open(browser, null, { mock: false });

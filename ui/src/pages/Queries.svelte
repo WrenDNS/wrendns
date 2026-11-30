@@ -156,7 +156,8 @@
       const page = await api.queries({ ...query(), limit: PAGE, cursor: more ? cursor : undefined });
       if (seq !== loadSeq) return;
       rows = more ? [...rows, ...page.items] : page.items;
-      unplaced = page.locationUnavailable ?? null;
+      // Sticky across "Older": an earlier page's rows are still unplaced.
+      unplaced = page.locationUnavailable ?? (more ? unplaced : null);
       cursor = page.nextCursor ?? undefined;
       scanned = page.scanned;
       missing = page.missingNodes ?? [];
@@ -194,6 +195,7 @@
     scanned = null;
     skipped = 0;
     error = null;
+    unplaced = null; // the stored page's notice does not describe live rows
     liveState = 'connecting';
     const qs = streamParams();
     const es = new EventSource(`/api/v1/queries/stream${qs ? `?${qs}` : ''}`);
@@ -208,6 +210,8 @@
     es.onerror = () => (liveState = 'retrying');
     const flush = setInterval(() => {
       if (pending.length === 0) return;
+      const why = pending.find((r) => r.locationUnavailable)?.locationUnavailable;
+      if (why) unplaced = why;
       rows = [...pending.reverse(), ...rows].slice(0, MAX_LIVE);
       pending = [];
     }, 250);
