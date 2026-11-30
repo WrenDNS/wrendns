@@ -153,6 +153,9 @@ pub(crate) enum Code {
     Committed,
     /// Committed at the end of the probation with no judgment from the cluster.
     CommittedUnjudged,
+    /// Root's own commands only (`update-helper install` and `remove`, ADR-1125 point 16): a
+    /// `systemctl` call that changes units failed. Never in an answer to the node.
+    SystemdFailed,
 }
 
 impl Code {
@@ -195,6 +198,7 @@ impl Code {
             Self::ClosedByOperator => "closed_by_operator",
             Self::Committed => "committed",
             Self::CommittedUnjudged => "committed_unjudged",
+            Self::SystemdFailed => "systemd_failed",
         }
     }
 }

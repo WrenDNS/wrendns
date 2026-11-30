@@ -17,3 +17,4 @@ mod review2;
 mod review3;
 mod selfupdate;
 mod setup;
+mod setup_review;

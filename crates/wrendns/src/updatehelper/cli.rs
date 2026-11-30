@@ -24,6 +24,15 @@ impl Helper<'_> {
     /// Root's state: allocated where missing, opened, locked, and what a dead holder left
     /// settled (`update-helper install|remove|disable|enable|install-binary` share it, T43.3).
     pub(super) fn cli_state(&self) -> Result<(State, Lock), Refusal> {
+        let st = self.allocated_state()?;
+        let lock = st.lock(self.limits.lock_wait)?;
+        self.settle_cli(&st)?;
+        Ok((st, lock))
+    }
+
+    /// Root's state allocated where missing and opened, without the lock (`update-helper
+    /// disable` and `enable` write the marker without it, ADR-1125 point 16e).
+    pub(super) fn allocated_state(&self) -> Result<State, Refusal> {
         State::allocate(&self.paths).map_err(|e| {
             let hint = if e.kind() == std::io::ErrorKind::PermissionDenied {
                 ": run it as root (sudo wrendns self-update)"
@@ -35,10 +44,7 @@ impl Helper<'_> {
                 format!("cannot create {}: {e}{hint}", self.paths.state.display()),
             )
         })?;
-        let st = State::open(&self.paths)?;
-        let lock = st.lock(self.limits.lock_wait)?;
-        self.settle_cli(&st)?;
-        Ok((st, lock))
+        State::open(&self.paths)
     }
 
     /// REQ: OPS-903, OPS-004 — under the lock, what a dead command or helper left

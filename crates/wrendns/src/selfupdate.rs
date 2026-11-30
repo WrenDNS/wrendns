@@ -213,20 +213,34 @@ pub(crate) enum HelperStep {
     New(PathBuf),
 }
 
-/// The step `outcome` calls for (`exe` is this binary's path); none for `--check`, which only
-/// reports.
-pub(crate) fn helper_step(o: &Options, outcome: &Outcome, exe: &Path) -> Option<HelperStep> {
+/// The step `outcome` calls for; none for `--check`, which only reports. `exe` is this binary's
+/// path as [`this_exe`] found it **before** [`run`]: after a swap `/proc/self/exe` names a
+/// deleted file and can no longer be resolved, so the path is taken first. After a swap the
+/// new binary is found from the kept `wrendns.prev` beside it, which needs no `exe`; when up to
+/// date a path that could not be found is an error the command prints, never a step skipped in
+/// silence.
+pub(crate) fn helper_step(
+    o: &Options,
+    outcome: &Outcome,
+    exe: Result<&Path, &str>,
+) -> Result<Option<HelperStep>, String> {
     if o.check {
-        return None;
+        return Ok(None);
     }
     match outcome {
-        Outcome::UpToDate => Some(HelperStep::Own(exe.to_path_buf())),
-        Outcome::Updated { previous } => Some(HelperStep::New(previous.with_file_name("wrendns"))),
-        Outcome::Available { .. } | Outcome::RolledBack { .. } | Outcome::ProbationClosed => None,
+        Outcome::UpToDate => exe
+            .map(|e| Some(HelperStep::Own(e.to_path_buf())))
+            .map_err(str::to_owned),
+        Outcome::Updated { previous } => {
+            Ok(Some(HelperStep::New(previous.with_file_name("wrendns"))))
+        }
+        Outcome::Available { .. } | Outcome::RolledBack { .. } | Outcome::ProbationClosed => {
+            Ok(None)
+        }
     }
 }
 
-/// This binary's path, as `run` finds it.
+/// This binary's path, as `run` finds it; called before `run`, which may replace the file.
 pub(crate) fn this_exe(o: &Options) -> Result<PathBuf, String> {
     match &o.exe {
         Some(p) => Ok(p.clone()),

@@ -5,14 +5,16 @@
 //! socket, under the helper's lock (`status` changes no file and takes the lock only to read
 //! a settled state).
 //!
-//! `install` refuses while a job is open (`busy`: units are never written under a job), a
-//! container or a host with no `wrendns.service` (`not_native`), a unit that runs another
-//! binary or whose command line it cannot read (`unit_mismatch`, `config_untrusted`), a prefix
-//! root does not hold alone (`unsafe_prefix`), and an existing `wrendns-upd` that fails the
-//! checks of design 4.9 (`unsafe_user`); only then does it write anything: the user when it is
-//! missing, the six embedded units with the prefix, `daemon-reload`, `enable --now` of the two
-//! sockets and the timer, the units version, and `status.json`. It prints the configuration
-//! files the helper reads. `wrendns.old` is removed once `wrendns.prev` exists.
+//! `install` refuses a container or a host with no `wrendns.service` (`not_native`), a unit that
+//! runs another binary or as another user, or whose command line it cannot read
+//! (`unit_mismatch`, `config_untrusted`), a prefix a unit cannot carry (`unsafe_prefix`), all
+//! before the state directory is made or settled; then, under the lock, an open job (`busy`:
+//! units are never written under a job), a prefix root does not hold alone (`unsafe_prefix`),
+//! and an existing `wrendns-upd` that fails the checks of design 4.9 (`unsafe_user`); only then
+//! does it write anything: the user when it is missing, the six embedded units with the prefix,
+//! `daemon-reload`, `enable --now` of the two sockets and the timer, a restart of those whose
+//! unit file changed, the units version, and `status.json`. It prints the configuration files
+//! the helper reads. `wrendns.old` is removed once `wrendns.prev` exists.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -22,8 +24,9 @@ use std::time::Duration;
 use tracing::warn;
 
 use super::install::{EXE, OLD, PREV, hash_of};
-use super::state::{Job, State};
+use super::state::{Job, JobState, Origin, State};
 use super::systemd::wait_within;
+use super::trust::Dir;
 use super::units::render;
 use super::users::{NODE_USER, UPD_USER, check_upd};
 use super::{ASSET_MAX, Code, Helper, RECOVER_TIMER, Refusal};
@@ -35,9 +38,15 @@ pub(crate) const ENABLED: [&str; 3] = [
     RECOVER_TIMER,
 ];
 
-/// REQ: OPS-904 (T43.3) — `update-helper status`'s exit status when a job is open or another
-/// update action holds the lock: `install.sh` stops on it (design 4.6).
+/// REQ: OPS-904 (T43.3) — `update-helper status`'s exit status when a job is open: `install.sh`
+/// stops on it (design 4.6).
 pub(crate) const EXIT_JOB_OPEN: u8 = 3;
+/// REQ: OPS-904 (ADR-1125 point 16d) — `update-helper status`'s exit status when another update
+/// action holds the lock now (a node's download, a `self-update`): `install.sh` waits and asks
+/// again instead of stopping with the probation message.
+pub(crate) const EXIT_BUSY: u8 = 4;
+/// The most of a unit file read to compare it with the embedded one.
+const UNIT_FILE_MAX: u64 = 64 * 1024;
 
 /// Where the account tools may be, never found through `PATH` (design 4.6 step 0's rule).
 const USERADD: [&str; 2] = ["/usr/sbin/useradd", "/sbin/useradd"];
@@ -172,8 +181,31 @@ pub(crate) enum BinaryOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StatusText {
     pub(crate) text: String,
-    /// A job is open (or another update action holds the lock): `install.sh` stops.
+    /// A job is open: `install.sh` stops.
     pub(crate) job_open: bool,
+    /// Another update action holds the lock now: `install.sh` waits.
+    pub(crate) busy: bool,
+}
+
+/// What a unit file holds now: `None` when there is none; one that cannot be read reads as
+/// empty, so it counts as changed.
+fn unit_text(dir: &Dir, name: &str) -> Option<Vec<u8>> {
+    match dir.open_read(name) {
+        Ok(None) => None,
+        Ok(Some(f)) => {
+            let mut v = Vec::new();
+            if f.take(UNIT_FILE_MAX).read_to_end(&mut v).is_err() {
+                v.clear();
+            }
+            Some(v)
+        }
+        Err(_) => Some(Vec::new()),
+    }
+}
+
+/// A `systemctl` call of root's commands that failed (`systemd_failed`, ADR-1125 point 16a).
+fn systemd_failed(what: &str, e: &str) -> Refusal {
+    Refusal::new(Code::SystemdFailed, format!("{what}: {e}"))
 }
 
 /// REQ: OPS-904 — a prefix the units can name as it is: only `A-Z a-z 0-9 / . _ -`, so no
@@ -253,20 +285,27 @@ impl Helper<'_> {
         }
         let users = super::users::read(&self.paths).map_err(unsafe_user)?;
         check_upd(&users, &self.paths.trust_root).map_err(|why| {
-            unsafe_user(format!(
-                "{why}: the helper does not use it; remove or fix the account and run this again"
-            ))
+            // An account this run made stays on the system (the helper runs no `userdel`): the
+            // sentence says so (ADR-1125 point 16a).
+            unsafe_user(if created {
+                format!(
+                    "{why}: the helper does not use it; this command created {UPD_USER} with the system's tool just now, so remove it (userdel {UPD_USER}), fix what made it so and run this again"
+                )
+            } else {
+                format!(
+                    "{why}: the helper does not use it; remove or fix the account and run this again"
+                )
+            })
         })?;
         Ok(created)
     }
 
     /// REQ: OPS-904, OPS-903 (T43.3; ADR-1124 points 6 and 9; design 7.1) — `update-helper
-    /// install`: every refusal before anything is written, then the user, the units, systemd and
-    /// the units version.
+    /// install`: the checks that need no state before the state directory is made or settled,
+    /// the others under the lock, every refusal before a unit, the user or the units version is
+    /// written; then the user, the units, systemd and the units version.
     pub(crate) fn setup_install(&self, add: &dyn AddUser) -> Result<SetupReport, Refusal> {
         self.require_root("install")?;
-        let (st, _lock) = self.cli_state()?;
-        Self::refuse_open_job(&st, "the helper's units are not written")?;
         if self.in_container {
             return Err(Refusal::new(
                 Code::NotNative,
@@ -275,8 +314,6 @@ impl Helper<'_> {
         }
         let props = self.unit_props()?;
         self.unit_exec(&props)?;
-        let bin = self.check_prefix()?;
-        self.check_running_image(&bin)?;
         let prefix = self.unit_prefix()?;
         let units_dir = super::trust::open_dir(
             &self.paths.trust_root,
@@ -290,6 +327,10 @@ impl Helper<'_> {
                 format!("{} does not exist", self.paths.units_dir.display()),
             )
         })?;
+        let (st, _lock) = self.cli_state()?;
+        Self::refuse_open_job(&st, "the helper's units are not written")?;
+        let bin = self.check_prefix()?;
+        self.check_running_image(&bin)?;
         let user_created = self.ensure_update_user(add)?;
 
         // The files the helper will read, and what it cannot trust (installs are refused until
@@ -322,15 +363,43 @@ impl Helper<'_> {
                 format!("a unit file was not written: {e}"),
             )
         };
+        // A socket or the timer already running keeps the unit text it was started with until
+        // it is restarted (`enable --now` starts only what is not running): each one whose file
+        // this run changed, or each that was there while the recorded version is not this
+        // binary's (a run that wrote the files and failed before its restart), is restarted.
+        let stale = st.units() != self.build.units;
+        let mut restart: Vec<&str> = Vec::new();
         for (name, text) in render(&prefix) {
+            let before = unit_text(&units_dir, name);
+            let changed = before.as_deref().is_some_and(|b| b != text.as_bytes());
+            if ENABLED.contains(&name) && before.is_some() && (changed || stale) {
+                restart.push(name);
+            }
             units_dir
                 .write_atomic(name, text.as_bytes(), 0o644)
                 .map_err(io)?;
         }
-        let systemctl = |e: String| Refusal::new(Code::NotNative, format!("systemctl: {e}"));
-        self.systemd.daemon_reload().map_err(systemctl)?;
-        self.systemd.enable_now(&ENABLED).map_err(systemctl)?;
-        // Recorded once the units run, so a version on disk means units systemd took.
+        let failed = |what: &str, e: String| {
+            systemd_failed(
+                &format!(
+                    "systemctl {what} failed (the unit files are written, the units version is not recorded, so installs stay refused until this runs again)"
+                ),
+                &e,
+            )
+        };
+        self.systemd
+            .daemon_reload()
+            .map_err(|e| failed("daemon-reload", e))?;
+        self.systemd
+            .enable_now(&ENABLED)
+            .map_err(|e| failed("enable --now", e))?;
+        if !restart.is_empty() {
+            self.systemd
+                .restart_units(&restart)
+                .map_err(|e| failed("restart", e))?;
+        }
+        // Recorded once the units run with the text written, so a version on disk means units
+        // systemd took.
         st.record_units(self.build.units)?;
         // REQ: OPS-004 (ADR-1124 point 21) — `wrendns.prev` replaces `wrendns.old`.
         if bin.exists(PREV)
@@ -348,23 +417,37 @@ impl Helper<'_> {
     }
 
     /// REQ: OPS-904 (design 7.1) — `update-helper remove`: refused while a job is open; the two
-    /// sockets and the timer stopped and disabled, the six units removed, the units version
-    /// cleared. The user, the state and the kept binaries stay (`install.sh --uninstall` removes
+    /// sockets and the timer stopped and disabled (a failure there removes nothing), the six
+    /// units removed, the units version cleared (a failed `daemon-reload` after that is still an
+    /// error). The user, the state and the kept binaries stay (`install.sh --uninstall` removes
     /// them).
     pub(crate) fn setup_remove(&self) -> Result<(), Refusal> {
         self.require_root("remove")?;
         let (st, _lock) = self.cli_state()?;
         Self::refuse_open_job(&st, "the helper is not removed")?;
-        if let Err(e) = self.systemd.disable_now(&ENABLED) {
-            warn!("systemctl disable --now: {e}");
-        }
-        if let Some(dir) = super::trust::open_dir(
+        let units_dir = super::trust::open_dir(
             &self.paths.trust_root,
             self.paths.owner,
             &self.paths.units_dir,
         )
-        .map_err(|e| Refusal::new(Code::StateUnwritable, format!("the units directory: {e}")))?
-        {
+        .map_err(|e| Refusal::new(Code::StateUnwritable, format!("the units directory: {e}")))?;
+        // Only the units whose files are there are disabled (systemctl refuses a unit it does
+        // not know, so a second remove still succeeds); a failure removes nothing, so the
+        // sockets never stay active with their unit files gone.
+        let present: Vec<&str> = ENABLED
+            .iter()
+            .copied()
+            .filter(|u| units_dir.as_ref().is_some_and(|d| d.exists(u)))
+            .collect();
+        if !present.is_empty() {
+            self.systemd.disable_now(&present).map_err(|e| {
+                systemd_failed(
+                    "systemctl disable --now failed, so nothing was removed (the sockets and the timer may still run)",
+                    &e,
+                )
+            })?;
+        }
+        if let Some(dir) = units_dir {
             for (name, _) in super::units::UNITS {
                 dir.unlink(name).map_err(|e| {
                     Refusal::new(
@@ -376,23 +459,35 @@ impl Helper<'_> {
             dir.sync()
                 .map_err(|e| Refusal::new(Code::StateUnwritable, e.to_string()))?;
         }
-        if let Err(e) = self.systemd.daemon_reload() {
-            warn!("systemctl daemon-reload: {e}");
-        }
+        let reload = self.systemd.daemon_reload();
         st.record_units(0)?;
         self.publish(&st, None, None, None, None);
-        Ok(())
+        reload.map_err(|e| {
+            systemd_failed(
+                "the unit files are removed, but systemctl daemon-reload failed (run sudo systemctl daemon-reload)",
+                &e,
+            )
+        })
     }
 
-    /// REQ: OPS-904, OPS-903 (design 4.3) — `update-helper disable` (`off`) and `enable`: the
-    /// root-only marker set or removed under the lock. It refuses installs only; a job open
-    /// carries on.
-    pub(crate) fn setup_switch(&self, off: bool) -> Result<(), Refusal> {
+    /// REQ: OPS-904, OPS-903 (design 4.1, 4.3; ADR-1125 point 16e) — `update-helper disable`
+    /// (`off`) and `enable`: the root-only marker set or removed **without** the helper's lock
+    /// (one atomic create or unlink in root's directory, which every reader reads live), so an
+    /// action holding the lock (a node's download, up to 10 minutes) never keeps root from the
+    /// switch. `status.json` is written now when the lock is free: `Ok(false)` when it is held
+    /// (the holder writes the file, marker included, when it next publishes). It refuses
+    /// installs only; a job open carries on.
+    pub(crate) fn setup_switch(&self, off: bool) -> Result<bool, Refusal> {
         self.require_root(if off { "disable" } else { "enable" })?;
-        let (st, _lock) = self.cli_state()?;
+        let st = self.allocated_state()?;
         st.set_marker(off)?;
-        self.publish(&st, None, None, None, None);
-        Ok(())
+        match st.lock(Duration::ZERO) {
+            Ok(_lock) => {
+                self.publish(&st, None, None, None, None);
+                Ok(true)
+            }
+            Err(_) => Ok(false),
+        }
     }
 
     /// REQ: OPS-904, OPS-004 (design 4.6 "install.sh under the lock") — `update-helper
@@ -451,6 +546,7 @@ impl Helper<'_> {
                         self.paths.state.display()
                     ),
                     job_open: false,
+                    busy: false,
                 });
             }
             Err(e) => {
@@ -465,7 +561,15 @@ impl Helper<'_> {
         let busy = lock.is_err();
         let report = self.status()?;
         let journal = st.journal()?;
-        let open = busy || journal.open_job().is_some() || st.swapped();
+        let open = journal.open_job().is_some() || st.swapped();
+        // With the lock held here nothing else runs: a job left in its download, or a `cli`
+        // entry left open, was left by a process that stopped, and the next root command that
+        // takes the lock settles it (point 11); `status` itself changes no file.
+        let stale = !busy
+            && journal.open_job().is_some_and(|j| {
+                j.origin == Origin::Cli
+                    || matches!(j.state, JobState::Downloading | JobState::Verifying)
+            });
         let installed = report.units;
         let _ = writeln!(
             out,
@@ -505,13 +609,19 @@ impl Helper<'_> {
         if let Some(n) = &report.note {
             let _ = writeln!(out, "{} ({}): {}", n.health, n.severity, n.sentence);
         }
-        if open {
+        if stale {
+            let _ = writeln!(
+                out,
+                "the process that ran this job has stopped: the next root command that takes the helper's lock settles it (sudo wrendns update-helper install does; then run this again)"
+            );
+        } else if open {
             let _ = writeln!(out, "{}", super::cli::JOB_OPEN);
         }
         drop(lock);
         Ok(StatusText {
             text: out,
             job_open: open,
+            busy,
         })
     }
 }
@@ -653,14 +763,20 @@ pub(crate) fn run_root(
         RootCommand::Status => match h.setup_status() {
             Ok(s) => {
                 let _ = write!(out, "{}", s.text);
-                if s.job_open { EXIT_JOB_OPEN } else { 0 }
+                if s.busy {
+                    EXIT_BUSY
+                } else if s.job_open {
+                    EXIT_JOB_OPEN
+                } else {
+                    0
+                }
             }
             Err(r) => refused(&r),
         },
         RootCommand::Disable | RootCommand::Enable => {
             let off = *cmd == RootCommand::Disable;
             match h.setup_switch(off) {
-                Ok(()) => {
+                Ok(published) => {
                     let _ = writeln!(
                         out,
                         "{}",
@@ -670,6 +786,12 @@ pub(crate) fn run_root(
                             "The root marker is removed: updates from the web UI follow the configuration again."
                         }
                     );
+                    if !published {
+                        let _ = writeln!(
+                            out,
+                            "Another update action is running: the helper reads the marker at once, and status.json shows it when that action ends."
+                        );
+                    }
                     0
                 }
                 Err(r) => refused(&r),

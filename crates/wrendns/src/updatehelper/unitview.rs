@@ -359,7 +359,14 @@ impl Helper<'_> {
             .systemd
             .show(
                 SERVICE,
-                &["LoadState", "ExecStart", "Environment", "EnvironmentFiles"],
+                &[
+                    "LoadState",
+                    "ExecStart",
+                    "Environment",
+                    "EnvironmentFiles",
+                    "User",
+                    "Group",
+                ],
             )
             .map_err(|e| Refusal::new(Code::NotNative, format!("systemd cannot be read: {e}")))?;
         let loaded = props
@@ -374,7 +381,11 @@ impl Helper<'_> {
     /// REQ: OPS-903, OPS-904 (ADR-1124 points 3 and 9) — the unit's one command line, which
     /// must run this helper's binary: `unit_mismatch` when it runs another, `config_untrusted`
     /// when it cannot be read as one command (root's `update-helper install` refuses both).
+    /// The unit must also run as the account the sockets serve (design 4.3's `-p User`,
+    /// ADR-1125 point 16a): `User=wrendns`, and `Group=` unset or `wrendns`; anything else,
+    /// unset `User=` (root) or a number included, is `unit_mismatch`.
     pub(crate) fn unit_exec(&self, props: &[(String, String)]) -> Result<ExecCmd, Refusal> {
+        unit_account(props)?;
         let execs: Vec<ExecCmd> = props
             .iter()
             .filter(|(k, _)| k == "ExecStart")
@@ -448,4 +459,40 @@ impl Helper<'_> {
             },
         })
     }
+}
+
+/// REQ: OPS-903, OPS-904 (design 4.3, ADR-1125 point 16a) — `wrendns.service` runs as the user
+/// whose uid the helper's sockets serve: `User=` exactly `wrendns` (one value), `Group=` unset or
+/// `wrendns`. A unit with another account (root by an unset `User=`, another name, a number)
+/// is `unit_mismatch`: the sockets would serve an account that is not the node.
+pub(crate) fn unit_account(props: &[(String, String)]) -> Result<(), Refusal> {
+    use super::users::NODE_USER;
+    let values = |key: &str| -> Vec<&str> {
+        props
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v.trim())
+            .collect()
+    };
+    let user = values("User");
+    if user != [NODE_USER] {
+        return Err(Refusal::new(
+            Code::UnitMismatch,
+            format!(
+                "wrendns.service does not run as the user {NODE_USER} (User={}): the helper serves only {NODE_USER}",
+                user.first().copied().unwrap_or("")
+            ),
+        ));
+    }
+    let group = values("Group");
+    if !(group.is_empty() || group == [""] || group == [NODE_USER]) {
+        return Err(Refusal::new(
+            Code::UnitMismatch,
+            format!(
+                "wrendns.service runs with the group {} rather than {NODE_USER}",
+                group.join(" ")
+            ),
+        ));
+    }
+    Ok(())
 }

@@ -193,13 +193,16 @@ fn ops_904_install_refuses_before_writing_anything() {
     assert!(r.sentence.contains("in the group wrendns"), "{r}");
     assert_eq!(unit_files(&fx), Vec::<String>::new());
 
-    // A user the system tool makes unsafe is never used either.
+    // A user the system tool makes unsafe is never used either, and the refusal says this
+    // command made it.
     let fx = Fixture::new();
     without_update_user(&fx);
     let mut bad = FakeAccounts::new(&fx);
     bad.line = "wrendns-upd:x:989:990:x:/nonexistent:/usr/sbin/nologin\n".into();
     let r = fx.helper().setup_install(&bad).unwrap_err();
     assert_eq!(r.code, Code::UnsafeUser, "{r}");
+    assert!(r.sentence.contains("created wrendns-upd"), "{r}");
+    assert!(r.sentence.contains("userdel wrendns-upd"), "{r}");
     assert_eq!(unit_files(&fx), Vec::<String>::new());
 
     // A container, and a host with no wrendns.service.
@@ -209,6 +212,21 @@ fn ops_904_install_refuses_before_writing_anything() {
     let fx = Fixture::new();
     fx.systemd.set(|u| u.load = "not-found".into());
     refused_cleanly(&fx, &FakeAccounts::new(&fx), Code::NotNative);
+
+    // A unit running as another account (root by an unset User=, or another user).
+    for (user, group) in [
+        ("", ""),
+        ("root", "root"),
+        ("nobody", ""),
+        ("wrendns", "root"),
+    ] {
+        let fx = Fixture::new();
+        fx.systemd.set(|u| {
+            u.user = user.into();
+            u.group = group.into();
+        });
+        refused_cleanly(&fx, &FakeAccounts::new(&fx), Code::UnitMismatch);
+    }
 
     // Not root (the owner the trust walks expect).
     let mut fx = Fixture::new();
@@ -550,21 +568,24 @@ fn ops_904_self_update_runs_the_helper_step() {
             &Outcome::Updated {
                 previous: prev.clone()
             },
-            &exe
+            Ok(&exe)
         ),
-        Some(HelperStep::New(exe.clone()))
+        Ok(Some(HelperStep::New(exe.clone())))
     );
     assert_eq!(
-        helper_step(&opts(false), &Outcome::UpToDate, &exe),
-        Some(HelperStep::Own(exe.clone()))
+        helper_step(&opts(false), &Outcome::UpToDate, Ok(&exe)),
+        Ok(Some(HelperStep::Own(exe.clone())))
     );
-    assert_eq!(helper_step(&opts(true), &Outcome::UpToDate, &exe), None);
+    assert_eq!(
+        helper_step(&opts(true), &Outcome::UpToDate, Ok(&exe)),
+        Ok(None)
+    );
     for o in [
         Outcome::Available { sha256: "x".into() },
         Outcome::RolledBack { restarted: true },
         Outcome::ProbationClosed,
     ] {
-        assert_eq!(helper_step(&opts(false), &o, &exe), None, "{o:?}");
+        assert_eq!(helper_step(&opts(false), &o, Ok(&exe)), Ok(None), "{o:?}");
     }
 
     // The new binary runs `update-helper install`, nothing else, with an empty environment.

@@ -29,6 +29,10 @@ pub(crate) trait Systemd {
     fn enable_now(&self, units: &[&str]) -> Result<(), String>;
     /// REQ: OPS-904 — `systemctl disable --now <units>` (`update-helper remove`).
     fn disable_now(&self, units: &[&str]) -> Result<(), String>;
+    /// REQ: OPS-904 (ADR-1125 point 16a) — `systemctl restart <units>`: a socket or timer whose
+    /// unit file `update-helper install` changed takes the new text (`enable --now` does not
+    /// restart a unit that is already active).
+    fn restart_units(&self, units: &[&str]) -> Result<(), String>;
 }
 
 /// The real `systemctl`, at an absolute path.
@@ -170,6 +174,11 @@ impl Systemd for Systemctl {
         args.extend_from_slice(units);
         self.run(&args).map(drop)
     }
+    fn restart_units(&self, units: &[&str]) -> Result<(), String> {
+        let mut args = vec!["restart"];
+        args.extend_from_slice(units);
+        self.run(&args).map(drop)
+    }
 }
 
 /// A host with no `systemctl` at the fixed paths: every call fails.
@@ -196,6 +205,9 @@ impl Systemd for NoSystemd {
         Err("systemctl not found".into())
     }
     fn disable_now(&self, _: &[&str]) -> Result<(), String> {
+        Err("systemctl not found".into())
+    }
+    fn restart_units(&self, _: &[&str]) -> Result<(), String> {
         Err("systemctl not found".into())
     }
 }

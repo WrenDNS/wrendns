@@ -1838,6 +1838,9 @@ fn run_self_update(
         #[cfg(unix)]
         paths: None,
     };
+    // REQ: OPS-904 — this binary's path, found before `run` may rename a new binary over it
+    // (after that `/proc/self/exe` names a deleted file that cannot be resolved).
+    let exe = selfupdate::this_exe(&opts);
     let outcome = selfupdate::run(&opts);
     let msg = match &outcome {
         Ok(selfupdate::Outcome::UpToDate) => {
@@ -1880,13 +1883,16 @@ fn run_self_update(
     // REQ: OPS-904 (T43.3; ADR-1124 point 9) — the helper's one-time step: the new binary's
     // `update-helper install` after a swap, this binary's own when up to date. A step that fails
     // is reported and leaves the update's own result as it was (ADR-1125 point 16).
-    if let Ok(o) = &outcome
-        && let Ok(exe) = selfupdate::this_exe(&opts)
-        && let Some(step) = selfupdate::helper_step(&opts, o, &exe)
-    {
-        match selfupdate::run_helper_step(&opts, &step) {
-            Ok(report) if report.is_empty() => {}
-            Ok(report) => {
+    if let Ok(o) = &outcome {
+        let step = selfupdate::helper_step(&opts, o, exe.as_deref().map_err(String::as_str))
+            .and_then(|s| {
+                s.map(|s| selfupdate::run_helper_step(&opts, &s))
+                    .transpose()
+            });
+        match step {
+            Ok(None) => {}
+            Ok(Some(report)) if report.is_empty() => {}
+            Ok(Some(report)) => {
                 let _ = writeln!(io::stdout().lock(), "{report}");
             }
             Err(e) => eprintln!(

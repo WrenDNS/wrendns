@@ -258,6 +258,9 @@ pub(crate) struct Unit {
     pub(crate) nrestarts: u64,
     pub(crate) start_mono: u64,
     pub(crate) main_pid: u32,
+    /// `User=` and `Group=` as `systemctl show` prints them (empty: not set).
+    pub(crate) user: String,
+    pub(crate) group: String,
 }
 
 /// A fake `systemctl`: a restart moves the start time and the main pid on, as systemd does.
@@ -279,6 +282,9 @@ pub(crate) struct FakeSystemd {
     /// REQ: OPS-904 (T43.3) — root's `daemon-reload`, `enable --now` and `disable --now`, in
     /// order, as `systemctl` arguments.
     pub(crate) calls: RefCell<Vec<String>>,
+    /// REQ: OPS-904 — a root `systemctl` call (`daemon-reload`, `enable --now`, `disable --now`,
+    /// `restart <units>`) whose text starts with this fails, and is still recorded.
+    pub(crate) fail_call: RefCell<Option<String>>,
 }
 
 impl FakeSystemd {
@@ -294,6 +300,8 @@ impl FakeSystemd {
                 nrestarts: 0,
                 start_mono: 1_000,
                 main_pid: 4242,
+                user: "wrendns".into(),
+                group: "wrendns".into(),
             }),
             restarts: Cell::new(0),
             starts: RefCell::new(Vec::new()),
@@ -303,7 +311,21 @@ impl FakeSystemd {
             fail_shows: Cell::new(0),
             fail_before: Cell::new(0),
             calls: RefCell::new(Vec::new()),
+            fail_call: RefCell::new(None),
         }
+    }
+    /// Records a root `systemctl` call; an error when [`FakeSystemd::fail_call`] names it.
+    fn call(&self, what: &str) -> Result<(), String> {
+        let fails = self
+            .fail_call
+            .borrow()
+            .as_deref()
+            .is_some_and(|f| what.starts_with(f));
+        self.calls.borrow_mut().push(what.to_owned());
+        if fails {
+            return Err(format!("systemctl {what} exited with exit status: 1"));
+        }
+        Ok(())
     }
     pub(crate) fn set(&self, f: impl FnOnce(&mut Unit)) {
         f(&mut self.unit.borrow_mut());
@@ -345,6 +367,8 @@ impl Systemd for FakeSystemd {
                     out.push((p.to_string(), u.start_mono.to_string()));
                 }
                 "MainPID" => out.push((p.to_string(), u.main_pid.to_string())),
+                "User" => out.push((p.to_string(), u.user.clone())),
+                "Group" => out.push((p.to_string(), u.group.clone())),
                 other => panic!("unexpected property {other}"),
             }
         }
@@ -373,20 +397,16 @@ impl Systemd for FakeSystemd {
         Ok(())
     }
     fn daemon_reload(&self) -> Result<(), String> {
-        self.calls.borrow_mut().push("daemon-reload".into());
-        Ok(())
+        self.call("daemon-reload")
     }
     fn enable_now(&self, units: &[&str]) -> Result<(), String> {
-        self.calls
-            .borrow_mut()
-            .push(format!("enable --now {}", units.join(" ")));
-        Ok(())
+        self.call(&format!("enable --now {}", units.join(" ")))
     }
     fn disable_now(&self, units: &[&str]) -> Result<(), String> {
-        self.calls
-            .borrow_mut()
-            .push(format!("disable --now {}", units.join(" ")));
-        Ok(())
+        self.call(&format!("disable --now {}", units.join(" ")))
+    }
+    fn restart_units(&self, units: &[&str]) -> Result<(), String> {
+        self.call(&format!("restart {}", units.join(" ")))
     }
 }
 
