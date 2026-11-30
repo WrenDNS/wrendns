@@ -5500,7 +5500,10 @@ test('obs_003 admin turns off keeping answer addresses', async () => {
     await expect(page.getByTestId('answers-missing')).toBeVisible({ timeout: 10_000 });
     await page.getByTestId('tuning-qlog').locator('summary').click();
   } finally {
+    // The card mounts its editor only while it is open, and the editor reads its entry after it
+    // mounts: wait for the button (a count taken at once is 0 and would skip the revert).
     const revert = row.getByRole('button', { name: 'Revert to the file' });
+    await revert.waitFor({ timeout: 10_000 }).catch(() => undefined);
     if (await revert.count()) await revert.click();
   }
   await expect(row).not.toContainText('answer addresses not kept');
