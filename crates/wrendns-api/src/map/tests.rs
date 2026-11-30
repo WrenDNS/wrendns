@@ -1025,6 +1025,7 @@ fn geo(table: &'static [(&'static str, &'static str)]) -> impl Fn(&[IpAddr]) -> 
                     .map(|(_, cc)| (*cc).to_owned())
             })
             .collect(),
+        ..GeoAnswer::default()
     }
 }
 
@@ -1152,6 +1153,7 @@ fn obs_902_world_merges_prefixes_across_nodes() {
                 state: GeoState::Ready,
                 home: None,
                 countries: ips.iter().map(|_| Some("DE".to_owned())).collect(),
+                ..GeoAnswer::default()
             }
         },
     );
@@ -1648,4 +1650,191 @@ fn api_013_t35_3_group_aware_reasons_use_labels() {
         notes[0].summary
     );
     assert!(!notes[0].summary.contains("forward:"));
+}
+
+/// A lookup that knows the table's countries and, from the three tables, cities and owners (the
+/// answer of a node with a city file and a network owner file).
+fn geo_full(
+    countries: &'static [(&'static str, &'static str)],
+    cities: &'static [(&'static str, &'static str, f64, f64)],
+    owners: &'static [(&'static str, u32, &'static str)],
+    partial: bool,
+) -> impl Fn(&[IpAddr]) -> GeoAnswer {
+    let base = geo(countries);
+    move |ips: &[IpAddr]| {
+        let mut g = base(ips);
+        let same = |p: &str, ip: &IpAddr| {
+            p.parse::<IpAddr>()
+                .is_ok_and(|p| prefix_of(p) == prefix_of(*ip))
+        };
+        if !cities.is_empty() {
+            g.cities = ips
+                .iter()
+                .map(|ip| {
+                    cities
+                        .iter()
+                        .find(|(p, ..)| same(p, ip))
+                        .map(|(_, n, la, lo)| GeoCity {
+                            name: (*n).to_owned(),
+                            lat: *la,
+                            lon: *lo,
+                        })
+                })
+                .collect();
+        }
+        if !owners.is_empty() {
+            g.owners = ips
+                .iter()
+                .map(|ip| {
+                    owners
+                        .iter()
+                        .find(|(p, ..)| same(p, ip))
+                        .map(|(_, a, n)| GeoOwner {
+                            asn: *a,
+                            name: (*n).to_owned(),
+                        })
+                })
+                .collect();
+        }
+        g.partial = partial;
+        g
+    }
+}
+
+const CITIES: &[(&str, &str, f64, f64)] = &[
+    ("93.184.216.0", "Los Angeles", 34.05, -118.24),
+    ("151.101.1.0", "San Francisco", 37.77, -122.42),
+    ("2606:4700::", "San Francisco", 37.78, -122.41),
+    ("185.60.216.0", "Dublin", 53.35, -6.26),
+];
+
+const OWNERS: &[(&str, u32, &str)] = &[
+    ("93.184.216.0", 15133, "Edgecast"),
+    ("151.101.1.0", 54113, "Fastly"),
+    ("2606:4700::", 54113, "Fastly"),
+    ("185.60.216.0", 32934, "Facebook"),
+];
+
+/// REQ: OBS-902 (T26.12 AC 4, ADR-1122 section 6) - with a city database each country lists its
+/// cities, busiest first (a city's prefixes add, and its coordinates are the busiest prefix's), and
+/// with a network owner database the world view lists the owners, busiest first; without them the
+/// lists are absent, so an older client sees the answer it knew.
+#[test]
+fn obs_902_world_cities_and_owners() {
+    let parts = world_parts(vec![vec![
+        answer("93.184.216.34", 100, 10, 10),
+        answer("151.101.1.69", 60, 6, 0),
+        answer("2606:4700::1111", 30, 3, 3),
+        answer("185.60.216.35", 20, 2, 0),
+        answer("10.9.9.9", 5, 1, 0),
+    ]]);
+    let w = world(
+        &parts,
+        &th(),
+        1_791_072_000,
+        None,
+        &geo_full(TABLE, CITIES, OWNERS, false),
+    );
+    assert!(w.available && !w.partial, "{w:?}");
+    let by: BTreeMap<&str, &WorldRegion> = w.regions.iter().map(|r| (r.cc.as_str(), r)).collect();
+    let us: Vec<(&str, u64)> = by["US"]
+        .cities
+        .iter()
+        .map(|c| (c.name.as_str(), c.weighted))
+        .collect();
+    assert_eq!(us, vec![("Los Angeles", 100), ("San Francisco", 90)]);
+    let sf = &by["US"].cities[1];
+    assert_eq!(
+        (sf.lat, sf.lon),
+        (37.77, -122.42),
+        "the busier prefix's coordinates"
+    );
+    assert_eq!(by["IE"].cities.len(), 1);
+    assert_eq!(by["IE"].cities[0].name, "Dublin");
+    let owners: Vec<(u32, &str, u64, u64)> = w
+        .owners
+        .iter()
+        .map(|o| (o.asn, o.name.as_str(), o.weighted, o.slow))
+        .collect();
+    assert_eq!(
+        owners,
+        vec![
+            (15133, "Edgecast", 100, 10),
+            (54113, "Fastly", 90, 3),
+            (32934, "Facebook", 20, 0),
+        ]
+    );
+    // Without the databases the lists are absent, and the JSON has no such keys.
+    let plain = world(&parts, &th(), 0, None, &geo(TABLE));
+    assert!(plain.owners.is_empty() && plain.regions.iter().all(|r| r.cities.is_empty()));
+    let v = serde_json::to_value(&plain).unwrap();
+    assert!(
+        v.get("owners").is_none() && v.get("partial").is_none(),
+        "{v}"
+    );
+    assert!(v["regions"][0].get("cities").is_none(), "{v}");
+    // The cap: at most 16 cities a country and 16 owners.
+    let many: Vec<AnswerPrefix> = (0u32..40)
+        .map(|i| answer(&format!("93.184.{i}.1"), 500 - u64::from(i), 20, 0))
+        .collect();
+    let w = world(
+        &world_parts(vec![many]),
+        &th(),
+        0,
+        None,
+        &|ips: &[IpAddr]| GeoAnswer {
+            state: GeoState::Ready,
+            home: None,
+            countries: ips.iter().map(|_| Some("US".to_owned())).collect(),
+            cities: (0..ips.len())
+                .map(|i| {
+                    Some(GeoCity {
+                        name: format!("City {i}"),
+                        lat: 1.0,
+                        lon: 2.0,
+                    })
+                })
+                .collect(),
+            owners: (0..ips.len())
+                .map(|i| {
+                    Some(GeoOwner {
+                        asn: u32::try_from(i).unwrap(),
+                        name: format!("Owner {i}"),
+                    })
+                })
+                .collect(),
+            partial: false,
+        },
+    );
+    assert_eq!(w.regions[0].cities.len(), MAX_CITIES);
+    assert_eq!(w.owners.len(), MAX_OWNERS);
+    assert!(w.regions[0].cities[0].weighted >= w.regions[0].cities[15].weighted);
+}
+
+/// REQ: OBS-902 (T26.12, ADR-1128 point 11) - when the node's time ran out the answer says it is
+/// partial; at privacy level 3 nothing is placed, so there are no cities or owners.
+#[test]
+fn obs_902_world_partial_and_privacy() {
+    let parts = world_parts(vec![vec![answer("93.184.216.34", 100, 10, 0)]]);
+    let w = world(
+        &parts,
+        &th(),
+        0,
+        None,
+        &geo_full(TABLE, CITIES, OWNERS, true),
+    );
+    assert!(w.available && w.partial);
+    assert_eq!(serde_json::to_value(&w).unwrap()["partial"], true);
+    let mut hidden = world_parts(vec![vec![answer("93.184.216.34", 100, 10, 0)]]);
+    hidden.parts[0].window.privacy = 3;
+    let w = world(
+        &hidden,
+        &th(),
+        0,
+        None,
+        &geo_full(TABLE, CITIES, OWNERS, false),
+    );
+    assert!(!w.available);
+    assert_eq!(w.reason.as_deref(), Some("privacy"));
+    assert!(w.owners.is_empty() && w.regions.is_empty());
 }

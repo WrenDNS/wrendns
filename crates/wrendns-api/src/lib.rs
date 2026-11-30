@@ -37,6 +37,7 @@ pub mod latency_heatmap;
 pub mod legacy;
 pub mod lists_api;
 pub mod lists_overlap;
+pub mod locate;
 pub mod locations_api;
 pub mod maintenance_api;
 pub mod map;
@@ -527,6 +528,15 @@ pub trait Backend: Send + Sync + 'static {
     fn geoip_locate(&self, ips: &[std::net::IpAddr]) -> map::GeoAnswer {
         let _ = ips;
         map::GeoAnswer::default()
+    }
+    /// REQ: OBS-902, OBS-003 (T26.12, ADR-1122 sections 2 and 6) - where addresses are, in this
+    /// node's GeoIP databases (country, city, network owner), for `locate=true` rows: one entry per
+    /// address, the database's time and the node's one-semaphore limit applied (blocking: call it
+    /// inside `blocking()`). The state says why nothing is placed (`geoip_off`, `geoip_missing`,
+    /// `privacy`: the query-log privacy level is above 0).
+    fn geoip_place(&self, ips: &[std::net::IpAddr]) -> locate::PlaceAnswer {
+        let _ = ips;
+        locate::PlaceAnswer::default()
     }
     /// REQ: OBS-018 (ADR-109) — what the shadow lists would have blocked (every node, merged).
     fn shadow_lists(&self) -> Vec<model::ShadowListStats> {
@@ -1973,9 +1983,9 @@ async fn fallback(
     ),
     components(schemas(
         guarded::GuardedStatus, guarded::GuardedNodeApi, guarded::GuardedNodeStatus, guarded::GuardedSetting, guarded::GuardedPending, guarded::GuardedOutcome, guarded::Supervisor, guarded::GuardedPreviewRequest, guarded::GuardedPreview, guarded::GuardedCheck, guarded::GuardedApplyRequest, guarded::GuardedApplied, guarded::GuardedConfirmRequest, guarded::GuardedRelayRequest, guarded::GuardedResult, guarded::GuardedPendingView, guarded::GuardedProbeLine, guarded::GuardedListenerLine, guarded::ListenValue, guarded::ListenEntry, guarded::ListenTls,
-        map::MapSnapshot, map::MapNode, map::MapEdge, map::MapHealth, map::MapNodeKind, map::MapReason, map::MapRecent, map::MapCounts, map::MapWorld, model::GeoipStatus, model::GeoipEditionStatus, map::WorldRegion, map::WorldMarker, map::WorldUnlocated, map::NetworkHealth, map::HealthProblem, map::HealthFlow,
+        map::MapSnapshot, map::MapNode, map::MapEdge, map::MapHealth, map::MapNodeKind, map::MapReason, map::MapRecent, map::MapCounts, map::MapWorld, model::GeoipStatus, model::GeoipEditionStatus, map::WorldRegion, map::WorldCity, map::WorldOwner, map::WorldMarker, map::WorldUnlocated, map::NetworkHealth, map::HealthProblem, map::HealthFlow,
         model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
-        Problem, problem::Code, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow,
+        Problem, problem::Code, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow, model::QueryLocation,
         TailDropped,
         ScanStats, Explanation, ExplainClient, ExplainBlock, ExplainFilter, ExplainRule,
         ExplainLine, ExplainRoute, ListInfo, GroupInfo, ClientInfo, ClientInput, ClientChange, LocalName, RecordInput, RecordsInput, ForwardInfo, ForwardInput, ZoneInput, ZoneRecordInput, ConfigChange, AnomalyFinding, model::AnomalyAckInfo, model::AnomalyAckRequest, model::AnomalyAckResult, model::Annotation, model::AnnotationPage, model::NoteRequest, model::Health, model::HealthReason, model::NodeMaintenance, model::MaintenanceRequest, model::MaintenanceResult, model::DrillAll, model::DrillTargets, model::DrillRequest, model::DrillMode, model::DrillCheck, model::DrillTargetDevice, model::DrillStart, model::ActiveDrill, model::DrillDevice, model::DrillNodeCount, model::DrillSummary, model::DrillReport, model::DrillPage, model::AffinityNode, model::AffinityRow, model::AffinityPage, model::GuardReadings, model::ClusterPin, model::ClusterRollout, model::RolloutFailure, model::RolloutNode, model::RolloutStatus, model::ClusterVersion, model::ClusterVersions, model::PinRequest, model::RolloutAction, model::NodeRemoval, model::SupportPackageRequest, secrets_api::SecretPut, pihole_api::PiholeApiStatus, pihole_api::PiholeApiSettings, pihole_api::PiholeApiToken, pihole_api::LoginBody, pihole_api::BlockingBody, secrets_api::SecretStamp, secrets_api::SecretsHead, secrets_api::SecretUse, secrets_api::SecretNode, secrets_api::SecretMeta, secrets_api::CredentialField, secrets_api::SecretsStore, secrets_api::SecretsStatus, secrets_api::SecretChange, model::DeviceIdentity, model::IdentityEvidence, model::WorkloadEvidence, model::ExplainWorkload, model::WorkloadInfo, model::WorkloadPod, model::WorkloadPage, model::KubernetesStatus, model::MatchedDomain, model::IdentityRunnerUp, model::Simulation, model::SimulatedClass, model::SimulatedName, model::SimulatedDevice, model::SimulatedGroup, model::SimulateRequest, model::SloStatus, attribution::SloAttribution, attribution::AttributionBudget, attribution::AttributionPoint, attribution::AttributionRow, attribution::AttributionCoverage, heatmap::Heatmap, flow::QueryFlow, flow::FlowNode, flow::FlowLink, compare::NodeCompare, compare::NodeNumbers, compare::NodeSeries, compare::NodeFinding, rhythm_api::ClientRhythm, rhythm_api::RhythmDomain, categories_api::CategoryEnv, categories_api::GroupContentInfo, categories_api::ContentInput, categories_api::TierView, categories_api::CategoryView, categories_api::CategoryGroupView, categories_api::SourceState, categories_api::SourceView, categories_api::PresetView, categories_api::NotOfferedView, categories_api::GroupSelection, categories_api::CategoriesView, categories_api::BudgetView, categories_api::GroupContentView, categories_api::ProfileSource, categories_api::ProfileKey, categories_api::ProfileDevices, model::ListOwner, policy_api::ClientPolicy, policy_api::PolicySection, policy_api::PolicyItem, policy_api::PolicyLink, policy_api::PolicyRung, timeline::DeviceTimeline, timeline::TimelineLane, timeline::TimelineEvent, latency_heatmap::LatencyHeatmap, latency_heatmap::LatencyExemplar, latency_heatmap::LatencyExemplars, model::SloObjective, model::SloBurn, model::ProbeResult, model::UpstreamChecks, model::UpstreamQuality, model::EdeCount, model::UpstreamDisagreement, model::ShadowListStats, model::NameCount, model::OverblockSuspect, NewDomain, VqlogResult, VqlogCost, ZoneInfo, model::RewriteInfo, model::AlertsStatus, cmdb_api::CmdbStatus, cmdb_api::CmdbCount, cmdb_api::CmdbSourceStatus, cmdb_api::CmdbDropped, cmdb_api::CmdbCaps, cmdb_api::CmdbCi, cmdb_api::CmdbCiPage, cmdb_api::CmdbRecord, cmdb_api::CmdbProposal, cmdb_api::CmdbPin, cmdb_api::CmdbAlias, cmdb_api::CmdbCiDetail, cmdb_api::CmdbRecordRef, cmdb_api::CmdbLinkRequest, cmdb_api::CmdbUnlinkRequest, cmdb_api::CmdbMergeRequest, cmdb_api::CmdbSplitRequest, cmdb_api::CmdbMove, cmdb_api::CmdbChange, model::DiscoveryStatus, model::DiscoveryWorker, model::DiscoveryRead, model::DiscoveryAgent, model::DiscoveryAgentTable, model::AgentCapability, model::AgentCapabilityPart, model::DiscoveryAgentCounts, model::SnmpTestRequest, model::SnmpTestOid, model::SnmpTestResult, model::FiringAlert, model::AlertDelivery, model::AlertTest, model::CheckResult, ListShare, DhcpLease, model::NetworkInfo, model::UpstreamPresets, model::UpstreamPreset, model::UpstreamPresetEndpoint, UpstreamInfo, Step, TopKind,
@@ -2527,17 +2537,42 @@ async fn queries_stream(
         ),
         ("qtypeNot", p.qtype_not, "qtype", listed(p.qtype.as_ref())),
     ])?;
+    // REQ: OBS-902 (T26.12, ADR-1122 section 6) - a located stream keeps a table of its last 1,024
+    // addresses and places at most 200 new ones a second, here, with this node's databases.
+    let locate = p.locate.unwrap_or(false);
     let rx = b.tail(&p)?;
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+    let placing = locate.then(|| {
+        (
+            locate::StreamLocator::new(std::time::Instant::now()),
+            request_backend(&b),
+        )
+    });
+    let stream = futures_util::stream::unfold((rx, placing), |(mut rx, mut placing)| async move {
         let event = match rx.recv().await? {
-            TailItem::Query(q) => Event::default()
-                .event("query")
-                .id(q.ts_unix_micros.to_string())
-                .json_data(&q),
+            TailItem::Query(mut q) => {
+                if let Some((loc, backend)) = placing.as_mut() {
+                    let now = std::time::Instant::now();
+                    if let Some(ip) = loc.prepare(&mut q, now) {
+                        let bk = Arc::clone(backend);
+                        let ans = blocking(move || Ok(bk.geoip_place(&[ip]))).await.unwrap_or(
+                            locate::PlaceAnswer {
+                                state: locate::PlaceState::Ready,
+                                places: Vec::new(),
+                                budget: true,
+                            },
+                        );
+                        loc.finish(&mut q, ip, ans, std::time::Instant::now());
+                    }
+                }
+                Event::default()
+                    .event("query")
+                    .id(q.ts_unix_micros.to_string())
+                    .json_data(&q)
+            }
             TailItem::Dropped(d) => Event::default().event("dropped").json_data(&d),
         }
         .unwrap_or_else(|_| Event::default().comment("encode error"));
-        Some((Ok::<_, std::convert::Infallible>(event), rx))
+        Some((Ok::<_, std::convert::Infallible>(event), (rx, placing)))
     });
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15)))
@@ -2682,10 +2717,10 @@ fn listed(v: Option<&String>) -> bool {
     responses((status = 200, body = QueryPage, description = "The result."), (status = 400, body = Problem, description = "Invalid request: problem+json says which parameter and how to fix it."),
         (status = 503, body = Problem, description = "The query log is off.")))]
 async fn queries(
-    State(b): State<Shared>,
+    State(shared): State<Shared>,
     Query(p): Query<QueryParams>,
 ) -> Result<Json<QueryPage>, Problem> {
-    let b = pick(&request_backend(&b), p.scope.as_deref())?;
+    let b = pick(&request_backend(&shared), p.scope.as_deref())?;
     let now = b.now_unix_seconds();
     let from = time_param(p.from.as_deref(), 0, now, "from")?;
     let to = time_param(p.to.as_deref(), 0, now, "to")?;
@@ -2724,6 +2759,10 @@ async fn queries(
         }
         None => (from.saturating_mul(1_000_000), to.saturating_mul(1_000_000)),
     };
+    // REQ: OBS-902 (T26.12) - `locate` is the serving node's own work (never sent to a peer).
+    let locate = p.locate.unwrap_or(false);
+    let mut p = p;
+    p.locate = None;
     let bk = Arc::clone(&b);
     let mut page = blocking(move || bk.queries(&p, from_us, to_us, limit)).await?;
     if let Some(id) = trace {
@@ -2733,6 +2772,16 @@ async fn queries(
         page.next_cursor = None;
     }
     page.missing_nodes = b.missing_nodes();
+    if locate {
+        // REQ: OBS-902 (T26.12) - the rows are placed where the request is served, with this
+        // node's databases, after the page is assembled (peers' rows included).
+        let serving = request_backend(&shared);
+        page = blocking(move || {
+            locate::locate_page(&*serving, &mut page);
+            Ok(page)
+        })
+        .await?;
+    }
     Ok(Json(page))
 }
 

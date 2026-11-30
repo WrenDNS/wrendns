@@ -145,6 +145,41 @@ impl Backend for Fake {
         self.geoip_status()
             .ok_or_else(|| Problem::not_found("no database"))
     }
+    // REQ: OBS-902 (T26.12) - 203.0.113.0/24 is in Amsterdam; 192.0.2.250 stands for "the privacy
+    // level is above 0" and 192.0.2.251 for "the budget ran out"; the rest have no entry.
+    fn geoip_place(&self, ips: &[std::net::IpAddr]) -> crate::locate::PlaceAnswer {
+        use crate::locate::{PlaceAnswer, PlaceState};
+        self.seen
+            .lock()
+            .unwrap()
+            .push(format!("place {}", ips.len()));
+        let has = |s: &str| ips.contains(&s.parse().unwrap());
+        if has("192.0.2.250") {
+            return PlaceAnswer {
+                state: PlaceState::Privacy,
+                ..PlaceAnswer::default()
+            };
+        }
+        PlaceAnswer {
+            state: PlaceState::Ready,
+            budget: has("192.0.2.251"),
+            places: ips
+                .iter()
+                .map(|ip| {
+                    ip.to_string()
+                        .starts_with("203.0.113.")
+                        .then(|| crate::model::QueryLocation {
+                            country: Some("NL".into()),
+                            city: Some("Amsterdam".into()),
+                            lat: Some(52.37),
+                            lon: Some(4.89),
+                            db: "fake 2026-11".into(),
+                            ..crate::model::QueryLocation::default()
+                        })
+                })
+                .collect(),
+        }
+    }
     fn geoip_locate(&self, ips: &[std::net::IpAddr]) -> crate::map::GeoAnswer {
         let g = self.geoip.lock().unwrap();
         let Some((status, table)) = g.as_ref() else {
@@ -171,6 +206,7 @@ impl Backend for Fake {
                         .map(|(_, c)| c.clone())
                 })
                 .collect(),
+            ..crate::map::GeoAnswer::default()
         }
     }
     // REQ: API-007 (T24.18) — the test backend discards any plan (a real one answers 404 for a plan
@@ -557,6 +593,47 @@ impl Backend for Fake {
             "queries {:?} {:?} {from_us} {to_us} {limit}",
             q.name, q.name_match
         ));
+        if q.locate.is_some() {
+            self.seen.lock().unwrap().push("queries had locate".into());
+        }
+        // REQ: OBS-902 (T26.12) - rows with answer addresses for the located-rows tests.
+        if q.name.as_deref() == Some("located") {
+            let row = |i: u64, answer: Option<&str>| QueryRow {
+                time: "2026-10-04T12:00:00.000Z".into(),
+                ts_unix_micros: from_us + i,
+                client: "198.51.100.20".into(),
+                client_name: None,
+                group: None,
+                name: format!("h{i}.example"),
+                qtype: "A".into(),
+                status: "forwarded".into(),
+                rcode: Some("NOERROR".into()),
+                proto: "udp".into(),
+                list: None,
+                rule: None,
+                total_ms: 1.0,
+                upstream_ms: 0.5,
+                response_bytes: 60,
+                answers: 1,
+                answer: answer.map(str::to_owned),
+                location: None,
+                location_unavailable: None,
+                node: None,
+            };
+            return Ok(QueryPage {
+                items: vec![
+                    row(1, Some("203.0.113.9")),
+                    row(2, Some("203.0.113.9")),
+                    row(3, Some("198.51.100.4")),
+                    row(4, None),
+                ],
+                next_cursor: None,
+                scanned: ScanStats::default(),
+                missing_nodes: Vec::new(),
+                client_truncated: false,
+                location_unavailable: None,
+            });
+        }
         // OBS-017 — two queries logged in the microsecond a trace ID names.
         let row = |name: &str| QueryRow {
             time: "2026-10-04T12:00:00.000Z".into(),
@@ -576,6 +653,8 @@ impl Backend for Fake {
             response_bytes: 60,
             answers: 1,
             answer: None,
+            location: None,
+            location_unavailable: None,
             node: None,
         };
         let items = if q.trace.is_some() {
@@ -589,6 +668,7 @@ impl Backend for Fake {
             scanned: ScanStats::default(),
             missing_nodes: Vec::new(),
             client_truncated: false,
+            location_unavailable: None,
         })
     }
     fn tail(
@@ -598,7 +678,39 @@ impl Backend for Fake {
         if p.status.as_deref() == Some("off") {
             return Err(Problem::unavailable("the live tail is off"));
         }
-        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        if p.locate == Some(true) {
+            // REQ: OBS-902 (T26.12) - rows with answer addresses for the located-stream tests.
+            for (i, a) in ["203.0.113.9", "203.0.113.9", "198.51.100.4"]
+                .into_iter()
+                .enumerate()
+            {
+                tx.try_send(crate::model::TailItem::Query(Box::new(QueryRow {
+                    time: "2026-10-04T12:00:00.000Z".into(),
+                    ts_unix_micros: 1_791_072_000_000_000 + i as u64,
+                    client: "198.51.100.20".into(),
+                    client_name: None,
+                    group: None,
+                    name: format!("h{i}.example"),
+                    qtype: "A".into(),
+                    status: "forwarded".into(),
+                    rcode: Some("NOERROR".into()),
+                    proto: "udp".into(),
+                    list: None,
+                    rule: None,
+                    total_ms: 0.1,
+                    upstream_ms: 0.0,
+                    response_bytes: 60,
+                    answers: 1,
+                    answer: Some(a.to_owned()),
+                    location: None,
+                    location_unavailable: None,
+                    node: None,
+                })))
+                .unwrap();
+            }
+            return Ok(rx);
+        }
         tx.try_send(crate::model::TailItem::Query(Box::new(QueryRow {
             time: "2026-10-04T12:00:00.000Z".into(),
             ts_unix_micros: 1_791_072_000_000_000,
@@ -617,6 +729,8 @@ impl Backend for Fake {
             response_bytes: 60,
             answers: 1,
             answer: None,
+            location: None,
+            location_unavailable: None,
             node: None,
         })))
         .unwrap();
@@ -876,7 +990,7 @@ impl Backend for Fake {
         let mut v = vec![AnomalyFinding {
             id: fake_finding_id(),
             kind: "rate_spike".into(),
-            client: "192.168.1.20".into(),
+            client: "198.51.100.20".into(),
             client_name: Some("tablet".into()),
             domain: None,
             window_start: "2026-10-04T11:00:00.000Z".into(),
@@ -5999,4 +6113,359 @@ async fn obs_003_qlog_answer_filter_list() {
         );
         assert_eq!(v["code"], "invalid_parameter", "{q}: {v}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// REQ: OBS-902, OBS-003, AGT-001..005 (T26.12) - located query-log rows
+
+/// `?locate=true` places the rows that have an address, with this node's databases, and says nothing
+/// when everything was placed; without it a row has no `location` and the page no
+/// `locationUnavailable`. The backend that reads the log is never asked to locate (peers do not).
+#[tokio::test]
+async fn obs_902_located_page_places_rows_when_asked() {
+    let (app, fake) = app();
+    let (s, _, v) = get(&app, "/api/v1/queries?name=located").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["items"].as_array().unwrap().len(), 4);
+    assert!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r.get("location").is_none()),
+        "{v}"
+    );
+    assert!(v.get("locationUnavailable").is_none(), "{v}");
+    assert!(
+        !fake
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.starts_with("place"))
+    );
+
+    let (s, _, v) = get(&app, "/api/v1/queries?name=located&locate=true").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items[0]["answer"], "203.0.113.9");
+    assert_eq!(items[0]["location"]["country"], "NL");
+    assert_eq!(items[0]["location"]["city"], "Amsterdam");
+    assert_eq!(items[0]["location"]["db"], "fake 2026-11");
+    assert_eq!(
+        items[1]["location"]["city"], "Amsterdam",
+        "the same address"
+    );
+    assert!(items[2].get("location").is_none(), "no entry for it: {v}");
+    assert!(items[3].get("location").is_none(), "no answer: {v}");
+    assert!(v.get("locationUnavailable").is_none(), "{v}");
+    let seen = fake.seen.lock().unwrap().clone();
+    assert!(
+        seen.contains(&"place 2".to_owned()),
+        "asked once, for the two distinct addresses: {seen:?}"
+    );
+    assert!(
+        !seen.contains(&"queries had locate".to_owned()),
+        "`locate` is the serving node's own work: {seen:?}"
+    );
+    let (s, _, v) = get(&app, "/api/v1/queries?name=located&locate=nope").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+}
+
+/// The page's `locationUnavailable`: `privacy` when the node places nothing, `budget` when the
+/// backend's budget ran out (the page is whole all the same), and `budget` for addresses past the
+/// 1,000 a page asks about.
+#[test]
+fn obs_902_locate_page_reports_privacy_and_budget_and_caps_addresses() {
+    let fake = Fake::default();
+    let row = |i: u32, answer: String| QueryRow {
+        time: String::new(),
+        ts_unix_micros: u64::from(i),
+        client: "198.51.100.20".into(),
+        client_name: None,
+        group: None,
+        name: format!("h{i}.example"),
+        qtype: "A".into(),
+        status: "forwarded".into(),
+        rcode: None,
+        proto: "udp".into(),
+        list: None,
+        rule: None,
+        total_ms: 1.0,
+        upstream_ms: 0.5,
+        response_bytes: 40,
+        answers: 1,
+        answer: Some(answer),
+        location: None,
+        location_unavailable: None,
+        node: None,
+    };
+    let page = |answers: Vec<String>| QueryPage {
+        items: answers
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| row(u32::try_from(i).unwrap(), a))
+            .collect(),
+        next_cursor: None,
+        scanned: ScanStats::default(),
+        missing_nodes: Vec::new(),
+        client_truncated: false,
+        location_unavailable: None,
+    };
+    // privacy
+    let mut p = page(vec!["192.0.2.250".into(), "203.0.113.9".into()]);
+    crate::locate::locate_page(&fake, &mut p);
+    assert_eq!(p.location_unavailable.as_deref(), Some("privacy"));
+    assert!(p.items.iter().all(|r| r.location.is_none()));
+    // the backend's budget: rows that were placed keep their place, the page says so
+    let mut p = page(vec!["203.0.113.9".into(), "192.0.2.251".into()]);
+    crate::locate::locate_page(&fake, &mut p);
+    assert_eq!(p.location_unavailable.as_deref(), Some("budget"));
+    assert!(p.items[0].location.is_some());
+    assert_eq!(p.items.len(), 2);
+    // 1,001 distinct addresses: 1,000 are asked, the page says budget, and the row past them has no place
+    fake.seen.lock().unwrap().clear();
+    let many: Vec<String> = (0..=crate::locate::MAX_ADDRESSES)
+        .map(|i| format!("203.0.{}.{}", i / 250, i % 250 + 1))
+        .collect();
+    assert_eq!(
+        many.iter().collect::<std::collections::HashSet<_>>().len(),
+        1001
+    );
+    let mut p = page(many);
+    crate::locate::locate_page(&fake, &mut p);
+    assert_eq!(
+        fake.seen.lock().unwrap().as_slice(),
+        ["place 1000".to_owned()],
+        "at most 1,000 addresses are asked about"
+    );
+    assert_eq!(p.location_unavailable.as_deref(), Some("budget"));
+    assert_eq!(p.items.len(), 1001, "no row is dropped");
+    assert!(p.items[999].answer.is_some());
+    assert!(
+        p.items[1000].location.is_none(),
+        "the 1,001st address was not asked"
+    );
+}
+
+/// REQ: OBS-902 (T26.12 AC 2) - a located stream places the rows it sends, asks once for an address
+/// it has seen, and a plain stream sends none of it.
+#[tokio::test]
+async fn obs_902_located_stream_places_rows() {
+    let (app, fake) = app();
+    let req = Request::get("/api/v1/queries/stream?locate=true")
+        .header("authorization", format!("Bearer {}", app.bearer))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    let events: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .map(|d| serde_json::from_str(d).unwrap())
+        .collect();
+    assert_eq!(events.len(), 3, "{text}");
+    assert_eq!(events[0]["location"]["city"], "Amsterdam", "{text}");
+    assert_eq!(events[1]["location"]["city"], "Amsterdam", "{text}");
+    assert!(events[2].get("location").is_none(), "no entry: {text}");
+    let seen = fake.seen.lock().unwrap().clone();
+    let asked = seen.iter().filter(|l| l.starts_with("place")).count();
+    assert_eq!(
+        asked, 2,
+        "the second row with 203.0.113.9 came from the stream's table: {seen:?}"
+    );
+    // no locate: the rows come as they are
+    let (_, _, _) = get(&app, "/api/v1/queries/stream?status=blocked").await;
+    let (s, _, v) = get(&app, "/api/v1/queries/stream?locate=maybe").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+}
+
+fn stream_row(answer: Option<&str>) -> QueryRow {
+    QueryRow {
+        time: String::new(),
+        ts_unix_micros: 1,
+        client: "198.51.100.20".into(),
+        client_name: None,
+        group: None,
+        name: "a.example".into(),
+        qtype: "A".into(),
+        status: "forwarded".into(),
+        rcode: None,
+        proto: "udp".into(),
+        list: None,
+        rule: None,
+        total_ms: 1.0,
+        upstream_ms: 0.5,
+        response_bytes: 40,
+        answers: 1,
+        answer: answer.map(str::to_owned),
+        location: None,
+        location_unavailable: None,
+        node: None,
+    }
+}
+
+fn found(city: &str) -> crate::locate::PlaceAnswer {
+    crate::locate::PlaceAnswer {
+        state: crate::locate::PlaceState::Ready,
+        places: vec![Some(crate::model::QueryLocation {
+            city: Some(city.to_owned()),
+            db: "t 2026-11".into(),
+            ..crate::model::QueryLocation::default()
+        })],
+        budget: false,
+    }
+}
+
+/// REQ: OBS-902 (T26.12 AC 2) - one stream places at most 200 new addresses a second (the rows
+/// past them carry `locationUnavailable: "budget"`, and the next row with such an address is
+/// placed once the second has passed), and keeps at most 1,024 addresses.
+#[test]
+fn obs_902_locate_stream_is_bounded() {
+    use crate::locate::{STREAM_NEW_PER_SECOND, STREAM_TABLE, StreamLocator};
+    use std::time::{Duration, Instant};
+    assert_eq!((STREAM_NEW_PER_SECOND, STREAM_TABLE), (200, 1024));
+    let t0 = Instant::now();
+    let mut loc = StreamLocator::new(t0);
+    let addr = |i: u32| format!("203.{}.{}.{}", i >> 16 & 255, i >> 8 & 255, i & 255);
+    // 300 distinct addresses within one second: 200 are asked, 100 are over the budget.
+    let (mut asked, mut over) = (0u32, 0u32);
+    for i in 0..300 {
+        let mut row = stream_row(Some(addr(i).as_str()));
+        if let Some(ip) = loc.prepare(&mut row, t0 + Duration::from_millis(u64::from(i))) {
+            asked += 1;
+            loc.finish(&mut row, ip, found("C"), t0);
+            assert_eq!(row.location.as_ref().unwrap().city.as_deref(), Some("C"));
+        } else {
+            over += 1;
+            assert_eq!(row.location_unavailable.as_deref(), Some("budget"));
+            assert!(row.location.is_none());
+        }
+    }
+    assert_eq!((asked, over), (200, 100));
+    // An address already in the table is never over the budget, and costs no new lookup.
+    let mut row = stream_row(Some(addr(5).as_str()));
+    assert_eq!(loc.prepare(&mut row, t0 + Duration::from_millis(500)), None);
+    assert_eq!(row.location.as_ref().unwrap().city.as_deref(), Some("C"));
+    assert_eq!(row.location_unavailable, None);
+    // The row that was over the budget is placed when it comes again, a second later.
+    let mut row = stream_row(Some(addr(250).as_str()));
+    let later = t0 + Duration::from_millis(1_300);
+    let ip = loc.prepare(&mut row, later).expect("a new second");
+    loc.finish(&mut row, ip, found("D"), later);
+    assert_eq!(row.location.as_ref().unwrap().city.as_deref(), Some("D"));
+    // A row with no address is left alone.
+    let mut row = stream_row(None);
+    assert_eq!(loc.prepare(&mut row, later), None);
+    assert!(row.location.is_none() && row.location_unavailable.is_none());
+    // The table holds the last 1,024 addresses: after 1,100 more, the first ones are asked again.
+    let mut now = later;
+    for i in 1_000..2_100 {
+        now += Duration::from_millis(6); // under 200 a second
+        let mut row = stream_row(Some(addr(i).as_str()));
+        if let Some(ip) = loc.prepare(&mut row, now) {
+            loc.finish(&mut row, ip, found("E"), now);
+        } else {
+            panic!("row {i} was not asked: {:?}", row.location_unavailable);
+        }
+    }
+    now += Duration::from_secs(2);
+    let mut old = stream_row(Some(addr(1_000).as_str()));
+    assert!(
+        loc.prepare(&mut old, now).is_some(),
+        "an address past the last 1,024 is asked again"
+    );
+    let mut recent = stream_row(Some(addr(2_099).as_str()));
+    assert!(
+        loc.prepare(&mut recent, now).is_none(),
+        "a recent one is kept"
+    );
+    assert_eq!(recent.location.unwrap().city.as_deref(), Some("E"));
+}
+
+/// A stream that is told the databases are off, missing or hidden by privacy says so on each row it
+/// would place, and does not ask again for a moment; an address whose lookup ran out of time is
+/// not kept as "no entry".
+#[test]
+fn obs_902_locate_stream_rows_say_why() {
+    use crate::locate::{PlaceAnswer, PlaceState, StreamLocator};
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let mut loc = StreamLocator::new(t0);
+    let mut row = stream_row(Some("203.0.113.9"));
+    let ip = loc.prepare(&mut row, t0).unwrap();
+    loc.finish(
+        &mut row,
+        ip,
+        PlaceAnswer {
+            state: PlaceState::Privacy,
+            ..PlaceAnswer::default()
+        },
+        t0,
+    );
+    assert_eq!(row.location_unavailable.as_deref(), Some("privacy"));
+    let mut next = stream_row(Some("203.0.113.10"));
+    assert_eq!(loc.prepare(&mut next, t0 + Duration::from_secs(1)), None);
+    assert_eq!(next.location_unavailable.as_deref(), Some("privacy"));
+    // After the pause it asks again.
+    let mut again = stream_row(Some("203.0.113.10"));
+    assert!(
+        loc.prepare(&mut again, t0 + Duration::from_secs(3))
+            .is_some()
+    );
+    // A budget answer with no place is not remembered.
+    let mut row = stream_row(Some("203.0.113.11"));
+    let at = t0 + Duration::from_secs(3);
+    let ip = loc.prepare(&mut row, at).unwrap();
+    loc.finish(
+        &mut row,
+        ip,
+        PlaceAnswer {
+            state: PlaceState::Ready,
+            places: vec![None],
+            budget: true,
+        },
+        at,
+    );
+    assert_eq!(row.location_unavailable.as_deref(), Some("budget"));
+    let mut row = stream_row(Some("203.0.113.11"));
+    assert!(
+        loc.prepare(&mut row, at).is_some(),
+        "asked again, not cached"
+    );
+    // "No entry" is kept: the next row is not asked again.
+    let ip = "203.0.113.11".parse().unwrap();
+    loc.finish(
+        &mut row,
+        ip,
+        PlaceAnswer {
+            state: PlaceState::Ready,
+            places: vec![None],
+            budget: false,
+        },
+        at,
+    );
+    let mut row = stream_row(Some("203.0.113.11"));
+    assert!(loc.prepare(&mut row, at).is_none());
+    assert!(row.location.is_none() && row.location_unavailable.is_none());
+}
+
+/// MCP: `search_queries` takes `locate` and sends it as the query parameter.
+#[test]
+fn obs_902_mcp_search_queries_takes_locate() {
+    let tool = crate::mcp::tools()
+        .into_iter()
+        .find(|t| t.name == "search_queries")
+        .expect("the tool");
+    let schema = (tool.input_schema)();
+    assert_eq!(schema["properties"]["locate"]["type"], "boolean");
+    let calls =
+        (tool.calls)(&serde_json::json!({ "locate": true, "answer": "192.0.2.7" })).unwrap();
+    assert!(calls[0].1.contains("locate=true"), "{calls:?}");
+    let calls = (tool.calls)(&serde_json::json!({})).unwrap();
+    assert!(!calls[0].1.contains("locate"), "{calls:?}");
 }

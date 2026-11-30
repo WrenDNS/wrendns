@@ -433,13 +433,13 @@ pub(crate) const LOCATION: Want = Want::Keys(&[
     ("autonomous_system_organization", Want::All),
 ]);
 
-/// What a record says of an address (every field optional: a country file has no city). The city
-/// fields are read by the located query-log rows (T26.12); until then the status and the tests
-/// are their readers.
+/// What a record says of an address (every field optional: a country file has no city). The
+/// located query-log rows and the world view's cities and owners read them (T26.12).
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(dead_code)]
 pub(crate) struct Location {
     pub(crate) country: Option<[u8; 2]>,
+    /// Read and tested; no consumer shows it (DB-IP's files have none, ADR-1128 point 6).
+    #[allow(dead_code)]
     pub(crate) region_code: Option<String>,
     pub(crate) region: Option<String>,
     pub(crate) city: Option<String>,

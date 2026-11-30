@@ -251,17 +251,22 @@ async fn source() -> Source {
 }
 
 fn service(src: &Source) -> Arc<GeoIp> {
-    Arc::new(GeoIp::new(
-        Options {
-            limits: Limits::TEST,
-            extra_roots: vec![src.cert.clone()],
-            free: None,
-            retry_pause: Duration::ZERO,
-            idle: Duration::from_secs(30),
-            edition_base: Some(format!("{}/", src.url)),
-        },
-        0,
-    ))
+    service_with(src, |_| {})
+}
+
+/// The service of `service`, with a change to its options.
+fn service_with(src: &Source, change: impl FnOnce(&mut Options)) -> Arc<GeoIp> {
+    let mut o = Options {
+        limits: Limits::TEST,
+        extra_roots: vec![src.cert.clone()],
+        free: None,
+        retry_pause: Duration::ZERO,
+        idle: Duration::from_secs(30),
+        edition_base: Some(format!("{}/", src.url)),
+        ..Options::default()
+    };
+    change(&mut o);
+    Arc::new(GeoIp::new(o, 0))
 }
 
 fn config(dir: &Path, url: Option<String>, enabled: bool) -> Config {
@@ -602,6 +607,7 @@ fn service_free(src: &Source, free: &Arc<AtomicU64>) -> Arc<GeoIp> {
             retry_pause: Duration::ZERO,
             idle: Duration::from_secs(30),
             edition_base: None,
+            ..Options::default()
         },
         0,
     ))
@@ -1182,6 +1188,7 @@ async fn obs_902_geoip_a_stalled_body_times_out() {
             retry_pause: Duration::ZERO,
             idle: Duration::from_millis(300),
             edition_base: None,
+            ..Options::default()
         },
         0,
     ));
@@ -1739,23 +1746,35 @@ fn obs_902_geoip_install_checks_the_kind_and_the_records() {
     assert_eq!(r.country, Some(*b"US"));
 }
 
-/// REQ: OBS-902 (T26.10) - when the request's time runs out, the loop stops at the first
-/// address that needed a read and the answer says it is partial.
-#[test]
-fn obs_902_geoip_world_lookup_stops_at_the_budget() {
-    let db = super::mmdb::Mmdb::open(Box::new(city_file(NOW)), u64::MAX).unwrap();
+/// REQ: OBS-902, OBS-003 (T26.10, T26.12) - when the request's time runs out, the loop stops at the
+/// first address that needed a read and the answer says it is partial; with time, the same
+/// addresses are all placed.
+#[tokio::test]
+async fn obs_902_geoip_world_lookup_stops_at_the_budget() {
+    let s = source().await;
+    served(&s);
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = editions_config(dir.path(), true, false);
     let ips: Vec<IpAddr> = ["8.8.8.8", "2001:db8::1", "8.8.8.9"]
         .iter()
         .map(|a| a.parse().unwrap())
         .collect();
-    let mut none = super::mmdb::Pages::with_budget(Duration::ZERO);
-    let (out, cut) = super::editions::countries_in(&db, &ips, &mut none);
-    assert!(cut);
-    assert_eq!(out, vec![None, None, None]);
-    assert_eq!(none.reads, 0, "no read after the time ran out");
-    let (out, cut) = super::editions::countries_in(&db, &ips, &mut super::mmdb::Pages::new());
-    assert!(!cut);
-    assert_eq!(out, vec![Some(*b"US"), Some(*b"NL"), Some(*b"US")]);
+    let g = service(&s);
+    g.tick(&cfg, NOW).await;
+    let p = g.place(&cfg.map.geoip, &ips).unwrap();
+    assert!(!p.cut);
+    let ccs: Vec<Option<[u8; 2]>> = p
+        .places
+        .iter()
+        .map(|x| x.as_ref().and_then(|x| x.country))
+        .collect();
+    assert_eq!(ccs, vec![Some(*b"US"), Some(*b"NL"), Some(*b"US")]);
+    // The same files with no time to read: nothing is placed and the answer says so.
+    let short = service_with(&s, |o| o.locate_budget = Duration::ZERO);
+    short.tick(&cfg, NOW).await;
+    let p = short.place(&cfg.map.geoip, &ips).unwrap();
+    assert!(p.cut);
+    assert!(p.places.iter().all(Option::is_none), "{p:?}");
 }
 
 /// The install of a real DB-IP file, from its gzip: `WRENDNS_MMDB_REAL_GZ=<path>` and

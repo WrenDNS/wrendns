@@ -5,6 +5,7 @@
 //! Nothing here runs unless an admin turned `[map.geoip] enabled` on, and a failure only changes
 //! the status shown: DNS never depends on it (AGENTS rule 5). The database is never bundled.
 
+#[cfg(test)]
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +19,7 @@ use wrendns_filter::fetch::{Client, Conditional, Streamed};
 pub(crate) mod disk;
 pub(crate) mod editions;
 pub(crate) mod mmdb;
+pub(crate) mod place;
 pub(crate) mod ttgeo;
 
 use disk::{Gate, Kind, PartSink, Progress, split_code};
@@ -117,6 +119,13 @@ pub(crate) struct Options {
     /// A test's stand-in for `https://download.db-ip.com/free/`, the folder the city and network
     /// owner files are fetched from. Never set outside a test.
     pub(crate) edition_base: Option<String>,
+    /// REQ: OBS-902 (T26.12) - how long one locate request may spend reading the databases
+    /// (ADR-1122 section 6: 250 ms). A test shortens it.
+    pub(crate) locate_budget: Duration,
+    /// How long a locate request waits for its turn at the databases before it answers `budget`.
+    pub(crate) permit_wait: Duration,
+    /// The node's locate permits (`None`: two, one on a node of two cores or fewer).
+    pub(crate) locate_permits: Option<usize>,
 }
 
 impl Default for Options {
@@ -128,6 +137,9 @@ impl Default for Options {
             retry_pause: Duration::from_secs(2),
             idle: IDLE_TIMEOUT,
             edition_base: None,
+            locate_budget: mmdb::BUDGET,
+            permit_wait: mmdb::BUDGET,
+            locate_permits: None,
         }
     }
 }
@@ -226,6 +238,8 @@ pub(crate) struct GeoIp {
     busy: AtomicBool,
     /// REQ: OBS-902 (T26.10) - the city and network owner databases (`MaxMind` DB format).
     editions: [editions::Edition; 2],
+    /// REQ: OBS-902 (T26.12) - the permits all locate work of the node goes through.
+    permits: place::Permits,
 }
 
 impl Default for GeoIp {
@@ -236,6 +250,10 @@ impl Default for GeoIp {
 
 impl GeoIp {
     pub(crate) fn new(opts: Options, jitter: u64) -> Self {
+        let permits = place::Permits::new(
+            opts.locate_permits
+                .unwrap_or_else(place::Permits::default_count),
+        );
         Self {
             inner: Mutex::new(Inner {
                 downloading: false,
@@ -261,6 +279,7 @@ impl GeoIp {
             crash_after: Mutex::new(None),
             busy: AtomicBool::new(false),
             editions: editions::Edition::both(),
+            permits,
         }
     }
 
@@ -359,23 +378,24 @@ impl GeoIp {
     }
 
     /// The countries of `ips`, one answer each: `None` for an address with no country (private,
-    /// in a gap). Reads the file by position (blocking: call it from `blocking()`).
+    /// in a gap). The tests' reading of [`Self::place`]; the node's callers want more than the
+    /// country.
+    #[cfg(test)]
     pub(crate) fn locate(
         &self,
         g: &MapGeoipConfig,
         ips: &[IpAddr],
     ) -> Result<Vec<Option<[u8; 2]>>, Unavailable> {
-        if !g.enabled {
-            return Err(Unavailable::Off);
-        }
-        if g.databases.country
-            && let Some(db) = self.current()
-        {
-            return Ok(ips.iter().map(|ip| db.lookup(*ip).ok().flatten()).collect());
-        }
+        let p = self.place(g, ips)?;
         // REQ: OBS-902 (T26.10) - with the country file switched off, the city file's country
         // answers (a city record holds one); no other database holds a country.
-        self.locate_in_city(ips).ok_or(Unavailable::Missing)
+        if !p.country_known {
+            return Err(Unavailable::Missing);
+        }
+        Ok(p.places
+            .into_iter()
+            .map(|p| p.and_then(|p| p.country))
+            .collect())
     }
 
     /// "Update now": the task fetches at its next tick. False when a fetch is running.

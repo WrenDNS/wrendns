@@ -592,6 +592,8 @@ impl EventSinks {
             response_bytes: ev.resp_size,
             answers: ev.answers,
             answer: None,
+            location: None,
+            location_unavailable: None,
             node: Some(self.node.clone()),
         }
     }

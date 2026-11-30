@@ -8,6 +8,8 @@ import { pulse, type Health, type Pulse } from './map';
 export type World = S['MapWorld'];
 export type Region = S['WorldRegion'];
 export type Marker = S['WorldMarker'];
+export type City = S['WorldCity'];
+export type Owner = S['WorldOwner'];
 
 /** Pixels a grid cell takes in the drawing. */
 export const CELL = 4;
@@ -144,6 +146,42 @@ export function place(w: World, opts: { maxAnimated: number }): Placed {
     });
   }
   return { arcs, unplaced, home: { x: start.x, y: start.y, label, set: home !== null } };
+}
+
+/** One city of the world view as a dot on the map. */
+export interface CityDot {
+  id: string;
+  cc: string;
+  name: string;
+  x: number;
+  y: number;
+  /** Bigger for more lookups, between 2 and 5 pixels. */
+  r: number;
+  weighted: number;
+}
+
+/**
+ * REQ: OBS-902 (T26.12) - the dots of the Cities layer: every city a region lists, at its
+ * coordinates, sized by its share of the busiest city's lookups. The name is the database's text and
+ * is only ever shown as text.
+ */
+export function cityDots(w: World): CityDot[] {
+  const all = w.regions.flatMap((r) => (r.cities ?? []).map((c) => ({ cc: r.cc, c })));
+  const top = Math.max(1, ...all.map((x) => x.c.weighted));
+  return all
+    .filter(({ c }) => Number.isFinite(c.lat) && Number.isFinite(c.lon) && c.lat >= -90 && c.lat <= 90 && c.lon >= -180 && c.lon <= 180)
+    .map(({ cc, c }) => {
+      const p = project(c.lon, c.lat);
+      return { id: `city:${cc}:${c.name}`, cc, name: c.name, x: p.x, y: p.y, r: Math.round((2 + 3 * Math.sqrt(c.weighted / top)) * 10) / 10, weighted: c.weighted };
+    });
+}
+
+/** The cities of every region, busiest first, for the table (at most `limit`). */
+export function cityRows(w: World, limit = 100): { cc: string; city: City }[] {
+  return w.regions
+    .flatMap((r) => (r.cities ?? []).map((city) => ({ cc: r.cc, city })))
+    .sort((a, b) => b.city.weighted - a.city.weighted || a.city.name.localeCompare(b.city.name))
+    .slice(0, limit);
 }
 
 /** The words for why an upstream is not on the map (`unplaced` of the API). */

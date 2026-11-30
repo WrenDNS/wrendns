@@ -16,6 +16,8 @@
   import {
     VIEW_H,
     VIEW_W,
+    cityDots,
+    cityRows,
     countryName,
     groupUpstreams,
     landPath,
@@ -32,10 +34,13 @@
   const nodeFilter = $derived(route.params.get('node') ?? '');
   const healthFilter = $derived((HEALTH_ORDER as string[]).find((h) => h === route.params.get('health')) ?? '');
   const tableView = $derived(route.params.get('view') === 'table');
+  // REQ: OBS-902 (T26.12, ADR-1122 section 6) - the Owners table (a network owner database) and the Cities layer (a city database).
+  const ownersView = $derived(route.params.get('view') === 'owners');
   const showUpstreams = $derived(route.params.get('upstreams') !== '0');
+  const showCities = $derived(route.params.get('cities') !== '0');
   function setParams(change: Record<string, string | undefined>) {
     const p: Record<string, string | undefined> = {};
-    for (const k of ['node', 'health', 'view', 'upstreams']) p[k] = route.params.get(k) ?? undefined;
+    for (const k of ['node', 'health', 'view', 'upstreams', 'cities']) p[k] = route.params.get(k) ?? undefined;
     navigate('/world', { ...p, ...change }, true);
   }
 
@@ -113,6 +118,10 @@
   const total = $derived(raw ? raw.regions.reduce((a, r) => a + r.count, 0) + raw.unlocated.count : 0);
   const stateText = $derived(off ? 'Turned off on this node' : hidden ? 'Paused: this tab is hidden' : raw ? 'Updating every 5 seconds' : 'Loading');
   const sorted = $derived(w ? [...w.regions].sort((a, b) => b.count - a.count) : []);
+  const dots = $derived(w && showCities ? cityDots(w) : []);
+  const anyCities = $derived(!!w && w.regions.some((r) => (r.cities ?? []).length > 0));
+  const cities = $derived(w ? cityRows(w) : []);
+  const owners = $derived(raw?.owners ?? []);
   const drawable = $derived(!!raw && (raw.available || raw.markers.length > 0));
 </script>
 
@@ -125,6 +134,7 @@
       <div class="seg" role="group" aria-label="View">
         <button type="button" aria-pressed={!tableView} onclick={() => setParams({ view: undefined })} data-testid="view-map">Map</button>
         <button type="button" aria-pressed={tableView} onclick={() => setParams({ view: 'table' })} data-testid="view-table">Table</button>
+        <button type="button" aria-pressed={ownersView} onclick={() => setParams({ view: 'owners' })} data-testid="view-owners">Owners</button>
       </div>
       {#if !reduced}
         <button type="button" class="small" aria-pressed={userPaused} onclick={() => (userPaused = !userPaused)} data-testid="pause-motion">{userPaused ? 'Resume motion' : 'Pause motion'}</button>
@@ -152,6 +162,12 @@
       <input type="checkbox" checked={showUpstreams} onchange={(e) => setParams({ upstreams: e.currentTarget.checked ? undefined : '0' })} data-testid="layer-upstreams" />
       Upstream locations
     </label>
+    {#if anyCities}
+      <label class="pill-field">
+        <input type="checkbox" checked={showCities} onchange={(e) => setParams({ cities: e.currentTarget.checked ? undefined : '0' })} data-testid="layer-cities" />
+        Cities<HelpButton id="world-cities" />
+      </label>
+    {/if}
     {#if nodeFilter || healthFilter}<button type="button" class="small" onclick={() => setParams({ node: undefined, health: undefined })} data-testid="filter-clear">Clear filters</button>{/if}
   </form>
   <p class="muted small" data-testid="filter-note">
@@ -159,6 +175,15 @@
   </p>
 
   <ErrorNote {error} />
+
+  {#if raw?.available && !anyCities && !ownersView}
+    <p class="muted small" data-testid="cities-note">
+      The Cities layer needs the city database<HelpButton id="world-cities" />{#if can('admin')}: <a href={href('/settings', { tab: 'queries' })}>turn it on in Settings, Query handling, GeoIP database</a>{:else}; an admin turns it on in Settings, Query handling, GeoIP database{/if}.
+    </p>
+  {/if}
+  {#if raw?.partial}
+    <p class="notice small" data-testid="world-partial" role="status">This node ran out of time looking addresses up (a quarter of a second a request, so that DNS is never slowed), so the countries, cities and owners may be missing some of the busiest answers. The next update tries again.</p>
+  {/if}
 
   {#if off}
     <p class="notice warn" data-testid="map-off">The network map is turned off on this node (<code>[map] enabled = false</code>), so there is nothing to draw.</p>
@@ -182,7 +207,7 @@
         {#if onlyUpstreams}
           <p class="notice small" data-testid="world-upstream-only">Upstream locations, not where answers point.</p>
         {/if}
-        {#if !tableView}
+        {#if !tableView && !ownersView}
           <div class="worldgrid">
           <figure class="worldfig" role="group" aria-label="World view" aria-describedby="world-summary" data-testid="world-figure" data-motion={motion ? 'on' : 'off'}>
             <figcaption id="world-summary" class="small muted" data-testid="world-summary">{summary(w, placed)} Switch to the table for the same data as text.</figcaption>
@@ -219,6 +244,9 @@
                       <path class="shape" d={HEALTH_SHAPE[a.region.health]} />
                       <text x="9" y="4" class="cc">{a.cc}</text>
                     </g>
+                  {/each}
+                  {#each dots as c (c.id)}
+                    <circle class="citydot" cx={c.x} cy={c.y} r={c.r} data-city={c.name} data-city-cc={c.cc} role="img" aria-label="{c.name}, {countryName(c.cc)}: {num(c.weighted)} lookups" />
                   {/each}
                   {#each markers as m (m.id)}
                     <!-- One point per country: the count here, the names in the list beside the map. -->
@@ -299,7 +327,7 @@
             {/if}
           </aside>
           </div>
-        {:else}
+        {:else if tableView}
           <div data-testid="world-table">
             <h2 class="tabletitle">Where answers point</h2>
             <div class="tablewrap">
@@ -317,6 +345,19 @@
                 </tbody>
               </table>
             </div>
+            {#if cities.length}
+              <h2 class="tabletitle">Cities<HelpButton id="world-cities" /></h2>
+              <div class="tablewrap">
+                <table aria-label="Cities">
+                  <thead><tr><th scope="col">City</th><th scope="col">Country</th><th scope="col" class="num">Lookups</th></tr></thead>
+                  <tbody>
+                    {#each cities as r (r.cc + ':' + r.city.name)}
+                      <tr data-city-row={r.city.name}><td>{r.city.name}</td><td>{countryName(r.cc)} <span class="muted">({r.cc})</span></td><td class="num">{num(r.city.weighted)}</td></tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
             {#if w.markers.length}
               <h2 class="tabletitle">Upstream locations</h2>
               <div class="tablewrap">
@@ -329,6 +370,27 @@
                   </tbody>
                 </table>
               </div>
+            {/if}
+          </div>
+        {:else}
+          <div data-testid="world-owners">
+            <h2 class="tabletitle">Who owns the networks answers point at<HelpButton id="world-owners" /></h2>
+            {#if owners.length}
+              <div class="tablewrap">
+                <table aria-label="Network owners">
+                  <thead><tr><th scope="col">AS number</th><th scope="col">Owner</th><th scope="col" class="num">Lookups</th><th scope="col" class="num">Slow</th></tr></thead>
+                  <tbody>
+                    {#each owners as o (o.asn + ':' + o.name)}
+                      <tr data-owner-row={o.asn}><td class="mono">AS{o.asn}</td><td>{o.name}</td><td class="num">{num(o.weighted)}</td><td class="num">{pct(o.weighted > 0 ? (o.slow * 100) / o.weighted : 0, 0)}</td></tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {:else}
+              <p class="muted small" data-testid="owners-empty">
+                No owners are listed: the network owner database is not on, or has no entry for the networks answers pointed at in this window.
+                {#if can('admin')}<a href={href('/settings', { tab: 'queries' })}>Open the GeoIP databases</a>{:else}An admin turns it on in Settings, Query handling, GeoIP database.{/if}
+              </p>
             {/if}
           </div>
         {/if}
@@ -529,6 +591,12 @@
   .end.red .shape,
   .marker.red .diamond {
     stroke: var(--bad-strong);
+  }
+  .citydot {
+    fill: var(--brand-sky-soft, var(--surface));
+    stroke: var(--accent);
+    stroke-width: 1.4;
+    opacity: 0.9;
   }
   .end.idle .shape,
   .marker.idle .diamond {

@@ -11632,6 +11632,17 @@ export interface components {
             /** @description The country arcs start from (`[map.geoip] home_country`); unset: "Your network". */
             homeCountry?: string | null;
             markers: components["schemas"]["WorldMarker"][];
+            /**
+             * @description REQ: OBS-902 (T26.12, ADR-1122 section 6) — with a network owner database, the owners of
+             *     the networks answers pointed at, busiest first, at most [`MAX_OWNERS`]. Absent without one.
+             */
+            owners?: components["schemas"]["WorldOwner"][];
+            /**
+             * @description REQ: OBS-902 (T26.12, ADR-1128 point 11) — the answering node's 250 ms (or its place in
+             *     the queue for the database) ran out: the addresses after that point have no country, city
+             *     or owner, so the lists can be short. Absent when complete.
+             */
+            partial?: boolean;
             reason?: string | null;
             regions: components["schemas"]["WorldRegion"][];
             unlocated: components["schemas"]["WorldUnlocated"];
@@ -12550,6 +12561,39 @@ export interface components {
              */
             truncated: boolean;
         };
+        /**
+         * @description REQ: OBS-902 (T26.12, ADR-1122 sections 2 and 6) — where an answer address is, as the databases
+         *     of the node that serves the request say now. Every field but `db` may be absent: a country-only
+         *     database has no city, DB-IP's files have no region code or accuracy radius, a network owner file
+         *     holds only `asn` and `networkOwner`.
+         */
+        QueryLocation: {
+            /**
+             * Format: int32
+             * @description The database's accuracy radius, kilometres.
+             */
+            accuracyKm?: number | null;
+            /**
+             * Format: int32
+             * @description The autonomous system number (a network owner database).
+             */
+            asn?: number | null;
+            city?: string | null;
+            /** @description ISO 3166-1 alpha-2, upper case. */
+            country?: string | null;
+            /** @description The database and its date, such as `dbip-city-lite 2026-11`. */
+            db: string;
+            /**
+             * Format: double
+             * @description Degrees.
+             */
+            lat?: number | null;
+            /** Format: double */
+            lon?: number | null;
+            /** @description Who owns the network (a network owner database). */
+            networkOwner?: string | null;
+            region?: string | null;
+        };
         /** @description A page of query-log rows, newest first. */
         QueryPage: {
             /**
@@ -12558,6 +12602,14 @@ export interface components {
              */
             clientTruncated?: boolean;
             items: components["schemas"]["QueryRow"][];
+            /**
+             * @description REQ: OBS-902 (T26.12) — with `locate=true`, why rows have no `location`: `geoip_off` (the
+             *     switch is off), `geoip_missing` (no database on this node yet), `privacy` (the query-log
+             *     privacy level is above 0: no address is placed) or `budget` (some rows were left out: more
+             *     than 1,000 addresses on the page, or the 250 ms the node gives a request ran out; the rest
+             *     of the page is placed).
+             */
+            locationUnavailable?: string | null;
             /** @description Cluster nodes that couldn't be read (CLU-002: partial results, never a hang). */
             missingNodes?: string[];
             /** @description Pass as `cursor` to get older rows; absent when there are none. */
@@ -12587,6 +12639,13 @@ export interface components {
             group?: string | null;
             /** @description The list whose rule blocked or allowed the query. */
             list?: string | null;
+            location?: components["schemas"]["QueryLocation"] | null;
+            /**
+             * @description REQ: OBS-902 (T26.12) — on a live stream's row: why it has no `location` though it has an
+             *     `answer` (`budget`: the stream's 200 new addresses a second were used; `geoip_off`,
+             *     `geoip_missing`, `privacy`). A page says this once, in its own `locationUnavailable`.
+             */
+            locationUnavailable?: string | null;
             name: string;
             /** @description The node that answered it (federated reads: its site). */
             node?: string | null;
@@ -14362,6 +14421,22 @@ export interface components {
             /** @description Deleted: its addresses stay its own for 30 seconds (queries in flight). */
             terminating?: boolean;
         };
+        /**
+         * @description REQ: OBS-902 (T26.12) — one city of a country on the world view. The name comes from the
+         *     database file (cleaned): show it as text.
+         */
+        WorldCity: {
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+            name: string;
+            /**
+             * Format: int64
+             * @description Lookups in the window that pointed here (estimated from the sample, as `count`).
+             */
+            weighted: number;
+        };
         /** @description An upstream placed on the map. */
         WorldMarker: {
             /**
@@ -14385,10 +14460,37 @@ export interface components {
              */
             unplaced?: string | null;
         };
+        /**
+         * @description REQ: OBS-902 (T26.12) — one network owner on the world view (a network owner database). The
+         *     name comes from the database file (cleaned): show it as text.
+         */
+        WorldOwner: {
+            /**
+             * Format: int32
+             * @description The autonomous system number.
+             */
+            asn: number;
+            name: string;
+            /**
+             * Format: int64
+             * @description Of those, the slow ones (estimated).
+             */
+            slow: number;
+            /**
+             * Format: int64
+             * @description Lookups in the window that pointed at this owner's networks (estimated from the sample).
+             */
+            weighted: number;
+        };
         /** @description One country of the world view. */
         WorldRegion: {
             /** @description The two-letter country code. */
             cc: string;
+            /**
+             * @description REQ: OBS-902 (T26.12, ADR-1122 section 6) — with a city database, the cities answers
+             *     pointed at in this country, busiest first, at most [`MAX_CITIES`]. Absent without one.
+             */
+            cities?: components["schemas"]["WorldCity"][];
             /** Format: int64 */
             count: number;
             health: components["schemas"]["MapHealth"];
@@ -23682,6 +23784,16 @@ export interface operations {
                  *     on `/metrics` or an exported trace). Replaces `from` and `to`.
                  */
                 trace?: string;
+                /**
+                 * @description REQ: OBS-902, OBS-003 (T26.12, ADR-1122 section 2) — place each row's `answer` with this
+                 *     node's GeoIP databases, now (a newer database places an old row again; `location.db` says
+                 *     which one did). Adds `location` to the rows that have an address with an entry, and
+                 *     `locationUnavailable` to the page when nothing could be placed (`geoip_off`,
+                 *     `geoip_missing`, `privacy`) or some rows were left out (`budget`: more than 1,000 addresses,
+                 *     or the 250 ms the node gives a request ran out). Needs the same scopes as the page.
+                 *     Default: false. Not forwarded to other nodes: the node that serves the request places.
+                 */
+                locate?: boolean;
             };
             header?: never;
             path?: never;
@@ -23761,6 +23873,13 @@ export interface operations {
                  *     `site:<name>`, `node:<id or site>`, or `node:local` (this node only).
                  */
                 scope?: string;
+                /**
+                 * @description REQ: OBS-902 (T26.12, ADR-1122 section 6) — place each row's `answer` (see `locate` of
+                 *     `GET /queries`). The stream keeps the last 1,024 addresses it placed and places at most 200
+                 *     new ones a second; a row past that carries `locationUnavailable: "budget"`, and the next
+                 *     row with its address is placed. Default: false.
+                 */
+                locate?: boolean;
             };
             header?: never;
             path?: never;

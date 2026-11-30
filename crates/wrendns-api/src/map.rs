@@ -1551,6 +1551,36 @@ pub struct WorldRegion {
     pub count: u64,
     pub slow_pct: f64,
     pub health: MapHealth,
+    /// REQ: OBS-902 (T26.12, ADR-1122 section 6) — with a city database, the cities answers
+    /// pointed at in this country, busiest first, at most [`MAX_CITIES`]. Absent without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cities: Vec<WorldCity>,
+}
+
+/// REQ: OBS-902 (T26.12) — one city of a country on the world view. The name comes from the
+/// database file (cleaned): show it as text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldCity {
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
+    /// Lookups in the window that pointed here (estimated from the sample, as `count`).
+    pub weighted: u64,
+}
+
+/// REQ: OBS-902 (T26.12) — one network owner on the world view (a network owner database). The
+/// name comes from the database file (cleaned): show it as text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldOwner {
+    /// The autonomous system number.
+    pub asn: u32,
+    pub name: String,
+    /// Lookups in the window that pointed at this owner's networks (estimated from the sample).
+    pub weighted: u64,
+    /// Of those, the slow ones (estimated).
+    pub slow: u64,
 }
 
 /// An upstream placed on the map.
@@ -1605,7 +1635,20 @@ pub struct MapWorld {
     /// an address with no country): the markers with `unplaced` set.
     pub unplaced_upstreams: u64,
     pub unlocated: WorldUnlocated,
+    /// REQ: OBS-902 (T26.12, ADR-1122 section 6) — with a network owner database, the owners of
+    /// the networks answers pointed at, busiest first, at most [`MAX_OWNERS`]. Absent without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<WorldOwner>,
+    /// REQ: OBS-902 (T26.12, ADR-1128 point 11) — the answering node's 250 ms (or its place in
+    /// the queue for the database) ran out: the addresses after that point have no country, city
+    /// or owner, so the lists can be short. Absent when complete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
+
+/// REQ: OBS-902 (T26.12) — most cities a country lists and most owners the world view lists.
+pub const MAX_CITIES: usize = 16;
+pub const MAX_OWNERS: usize = 16;
 
 /// What the answering node's GeoIP database says about some addresses.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1620,11 +1663,34 @@ pub enum GeoState {
 
 /// The GeoIP lookup of a backend: its state, the home country, and one country per address
 /// asked (`None`: no country).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct GeoAnswer {
     pub state: GeoState,
     pub home: Option<String>,
     pub countries: Vec<Option<String>>,
+    /// REQ: OBS-902 (T26.12) — the city of each address, parallel to `countries`; empty when no
+    /// city database is in use.
+    pub cities: Vec<Option<GeoCity>>,
+    /// The owner of each address's network, parallel to `countries`; empty when no network owner
+    /// database is in use.
+    pub owners: Vec<Option<GeoOwner>>,
+    /// The time ran out: the addresses after the cut have no answer.
+    pub partial: bool,
+}
+
+/// A city a database placed an address in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeoCity {
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// The owner a database gave a network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeoOwner {
+    pub asn: u32,
+    pub name: String,
 }
 
 /// The first address of the /24 (IPv4) or /48 (IPv6) containing `ip`.
@@ -1728,6 +1794,8 @@ pub fn world(
             count: total,
             reason: reason.map(str::to_owned),
         },
+        owners: Vec::new(),
+        partial: false,
     };
 
     // Merge the prefixes and the upstreams' addresses, then ask once.
@@ -1844,10 +1912,51 @@ pub fn world(
             by_cc.entry(cc).or_default().plus(a);
         }
     }
+    // REQ: OBS-902 (T26.12, ADR-1122 section 6) - the cities of each country and the owners of the
+    // networks, from the same prefixes (`ranked` is busiest first, so the first coordinates seen
+    // for a city are the busiest prefix's).
+    let mut cities: BTreeMap<String, Vec<WorldCity>> = BTreeMap::new();
+    for (i, (_, a)) in ranked.iter().enumerate() {
+        let (Some(cc), Some(Some(c))) = (cc_of(i), geo.cities.get(i)) else {
+            continue;
+        };
+        let list = cities.entry(cc).or_default();
+        match list.iter_mut().find(|x| x.name == c.name) {
+            Some(x) => x.weighted += a.weighted,
+            None => list.push(WorldCity {
+                name: c.name.clone(),
+                lat: c.lat,
+                lon: c.lon,
+                weighted: a.weighted,
+            }),
+        }
+    }
+    let mut owner_sums: BTreeMap<(u32, String), (u64, u64)> = BTreeMap::new();
+    for (i, (_, a)) in ranked.iter().enumerate() {
+        if let Some(Some(o)) = geo.owners.get(i) {
+            let e = owner_sums.entry((o.asn, o.name.clone())).or_default();
+            e.0 += a.weighted;
+            e.1 += a.slow;
+        }
+    }
+    let mut owners: Vec<WorldOwner> = owner_sums
+        .into_iter()
+        .map(|((asn, name), (weighted, slow))| WorldOwner {
+            asn,
+            name,
+            weighted,
+            slow,
+        })
+        .collect();
+    owners.sort_by(|a, b| b.weighted.cmp(&a.weighted).then(a.asn.cmp(&b.asn)));
+    owners.truncate(MAX_OWNERS);
     let mut regions: Vec<WorldRegion> = by_cc
         .into_iter()
         .map(|(cc, a)| {
             let (health, _) = classify(&a, th, Scope::Edge, &Facts::default());
+            let mut list = cities.remove(&cc).unwrap_or_default();
+            list.sort_by(|x, y| y.weighted.cmp(&x.weighted).then(x.name.cmp(&y.name)));
+            list.truncate(MAX_CITIES);
             WorldRegion {
                 name: cc.clone(),
                 cc,
@@ -1855,6 +1964,7 @@ pub fn world(
                 count: a.weighted,
                 slow_pct: Agg::pct(a.slow, a.weighted),
                 health,
+                cities: list,
             }
         })
         .collect();
@@ -1873,6 +1983,8 @@ pub fn world(
             count: total.saturating_sub(located),
             reason: None,
         },
+        owners,
+        partial: geo.partial,
     }
 }
 

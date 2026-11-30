@@ -30,8 +30,38 @@
       "summary": "For an A or AAAA lookup the log keeps the first address the answer carried, shown in the Destination column; type an address (or several, comma-separated) in the Destination filter to find every lookup that pointed there.",
       "when": "You want to know who looked up something that led to an address, such as a server you have come to distrust.",
       "example": "Filter Destination for 93.184.216.34 to list every device that was sent there, whatever name it asked for.",
-      "caution": "Only A and AAAA lookups that were answered with an address have one (HTTPS and other types show a dash, so do blocked and empty answers). It is empty when the query log's privacy level is above 0 or the switch in the Query log settings is off, and for rows written before it was kept. The live view does not show it.",
+      "caution": "Only A and AAAA lookups that were answered with an address have one (HTTPS and other types show a dash, so do blocked and empty answers). It is empty when the query log's privacy level is above 0 or the switch in the Query log settings is off, and for rows written before it was kept. The live view shows it for rows from this node at level 0 with the switch on.",
       "docs": "query-log"
+    },
+    {
+      "id": "query-log-locate",
+      "title": "See where answers point",
+      "term": "Where answers point",
+      "summary": "Turn it on to place each row's Destination: the country code beside the address, and the city, region, network owner and the database that placed it on hover. The places are found when the page is read, in the GeoIP databases of the node you are connected to, so a newer database places old rows again; nothing is stored in the log. With the country file only you get the country; the city file adds city, region and coordinates; the network owner file adds the owner and its AS number. Live rows are placed too: a live view places at most 200 new addresses a second and remembers the last 1,024.",
+      "when": "You want to know which country, city or company the lookups led to, for one device or for one name.",
+      "example": "Filter Client for the TV, turn on Where answers point: the Destination column shows 203.0.113.9 with NL, and the hover says Amsterdam, Noord-Holland, NL, Example Hosting (AS64500), database dbip-city-lite 2026-11.",
+      "caution": "It needs GeoIP on (Settings, Query handling, GeoIP database) and the query log's privacy level at 0: above that no address is kept or placed, and the page says so. Each page asks the databases about at most 1,000 addresses within a quarter of a second so that DNS is never slowed; rows past that have no place and the page says so. A place is a database's best guess, not a street address: good for a picture, not for compliance. The names come from a downloaded file and are shown as text.",
+      "docs": "query-log"
+    },
+    {
+      "id": "world-cities",
+      "title": "Show cities on the world view",
+      "term": "Cities layer",
+      "summary": "With the city database on, the world view draws a dot at each city answers pointed at (at most 16 a country), bigger for more lookups, and the Table view lists them. The arcs still go to countries; the dots only add where in the country.",
+      "when": "You want to see whether the answers for a country go to one city or many.",
+      "example": "The US has dots at Ashburn and San Francisco: most lookups went to Ashburn.",
+      "caution": "Needs the City database switch in Settings, Query handling, GeoIP database (about 60 MB to download, 127 MB on disk). A city is where the database puts the network, often the owner's office rather than the server. City names come from the file and are shown as text.",
+      "docs": "world-view"
+    },
+    {
+      "id": "world-owners",
+      "title": "See who owns the networks",
+      "term": "Owners table",
+      "summary": "With the network owner database on, the Owners table lists, busiest first, the companies (and their AS numbers) whose networks answers pointed at in the window, with how many lookups and what share was slow. At most 16 are listed.",
+      "when": "You want to know which companies your devices' lookups lead to, rather than which countries.",
+      "example": "Example Hosting (AS64500) with 4,200 lookups, 6% slow, is the busiest owner this minute.",
+      "caution": "Needs the Network owner switch in Settings, Query handling, GeoIP database (about 5 MB to download, 10 MB on disk). An owner is the registry's name for the network, which may be a cloud provider rather than the service. Names come from the file and are shown as text.",
+      "docs": "world-view"
     },
     {
       "id": "traffic-map",
@@ -1581,7 +1611,7 @@
       "summary": "A dot-grid world map with an arc from your network to each country the answers point at. A wider, denser pulse is more lookups a second; the colour and the shape at the country's end (OK, Warning, Failing, Idle) say how many of those answers were slow. Diamonds mark where your upstreams are.",
       "when": "You want to see where your devices' answers lead, or whether one region is slow. The Table view is the same data as text.",
       "example": "Most arcs end in your own country and one thick arc ends in the US with a Warning shape: a fifth of the answers there took longer than your latency objective.",
-      "caution": "Placing answers needs the GeoIP database (Settings, Query handling, GeoIP database), which an admin turns on. WrenDNS does not yet record the address each answer points at, so until it does the view shows only where your upstreams are, labelled as that, not where answers point. Countries are a database's best guess: good for a picture, not for compliance. Failed, blocked and local answers have no location and are counted apart.",
+      "caution": "Placing answers needs the GeoIP database (Settings, Query handling, GeoIP database), which an admin turns on. WrenDNS does not yet record the address each answer points at, so until it does the view shows only where your upstreams are, labelled as that, not where answers point. Countries are a database's best guess: good for a picture, not for compliance. Failed, blocked and local answers have no location and are counted apart. With the city and network owner databases on, the view adds a Cities layer and an Owners table.",
       "docs": "world-view"
     },
     {

@@ -759,6 +759,16 @@ struct TailBatch {
     items: Vec<TailItem>,
 }
 
+/// REQ: OBS-902 (T26.12, ADR-1128 point 14) - what each node of a cluster stream gets: a share of the
+/// rate cap, this node's own scope, and never `locate` (the serving node places the rows).
+fn peer_tail_share(p: &TailParams, nodes: u32) -> TailParams {
+    let mut share = p.clone();
+    share.rate = Some((p.rate.unwrap_or(500) / nodes).max(1));
+    share.scope = Some("node:local".to_owned());
+    share.locate = None;
+    share
+}
+
 fn tail_sessions() -> std::sync::MutexGuard<'static, std::collections::HashMap<u64, TailSession>> {
     static S: std::sync::OnceLock<Mutex<std::collections::HashMap<u64, TailSession>>> =
         std::sync::OnceLock::new();
@@ -1840,9 +1850,7 @@ impl Backend for Federated {
             return self.local.tail(p);
         }
         let n = u32::try_from(peers.len() + usize::from(me)).unwrap_or(u32::MAX);
-        let mut share = p.clone();
-        share.rate = Some((p.rate.unwrap_or(500) / n).max(1));
-        share.scope = Some("node:local".to_owned());
+        let share = peer_tail_share(p, n);
         let (tx, rx) = tokio::sync::mpsc::channel(4096);
         if me {
             let mut local = self.local.tail(&share)?;
@@ -2582,6 +2590,11 @@ impl Backend for Federated {
     }
     fn geoip_locate(&self, ips: &[std::net::IpAddr]) -> wrendns_api::map::GeoAnswer {
         self.local.geoip_locate(ips)
+    }
+    // REQ: OBS-902 (T26.12) - located rows are placed where the request is served, with this
+    // node's own databases (a peer's rows included).
+    fn geoip_place(&self, ips: &[std::net::IpAddr]) -> wrendns_api::locate::PlaceAnswer {
+        self.local.geoip_place(ips)
     }
     // REQ: OBS-901 (ADR-958 section 6) — this node's part, and the peers' last good parts from
     // the cache. A read never waits on a peer: a separate task polls each one on its own
@@ -4234,6 +4247,8 @@ mod name_tests {
             response_bytes: 40,
             answers: 1,
             answer: None,
+            location: None,
+            location_unavailable: None,
             node: None,
         }
     }
@@ -4264,5 +4279,21 @@ mod name_tests {
             2,
             "each address is looked up once; text that isn't one, never"
         );
+    }
+}
+
+// REQ: OBS-902 (T26.12, ADR-1128 point 14) - `locate` is never sent to a peer, also on the stream.
+#[cfg(test)]
+mod peer_tail_share_tests {
+    use super::*;
+
+    #[test]
+    fn obs_902_stream_share_never_carries_locate() {
+        let p: TailParams = serde_json::from_str(r#"{"locate":true,"rate":300}"#).unwrap();
+        let share = peer_tail_share(&p, 3);
+        assert_eq!(share.locate, None, "locate is not sent to a peer");
+        assert_eq!(share.rate, Some(100));
+        assert_eq!(share.scope.as_deref(), Some("node:local"));
+        assert_eq!(p.locate, Some(true), "the caller own params are unchanged");
     }
 }

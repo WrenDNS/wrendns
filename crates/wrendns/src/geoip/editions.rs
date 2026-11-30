@@ -13,7 +13,6 @@
 
 use std::fs::{self, File};
 use std::io::BufReader;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -23,7 +22,7 @@ use wrendns_config::MapGeoipConfig;
 use wrendns_filter::fetch::Client;
 
 use super::disk::{self, Gate, Kind, Progress, split_code};
-use super::mmdb::{self, Mmdb, Pages};
+use super::mmdb::{self, Mmdb};
 use super::{
     ATTRIBUTION, BACKOFF_FIRST, CHECK_EVERY, GeoIp, OLD_AFTER, State, Target, hint, month_of,
     prev_month, ttgeo,
@@ -154,27 +153,6 @@ impl Edition {
     }
 }
 
-/// The countries of `ips` in a city database, one answer each. At the first error that is the
-/// request's time running out, the loop stops (every later address would fail the same way, and
-/// each try could cost a read): the rest are `None` and the flag says the answer is partial.
-pub(super) fn countries_in(
-    db: &Mmdb,
-    ips: &[IpAddr],
-    pages: &mut Pages,
-) -> (Vec<Option<[u8; 2]>>, bool) {
-    let mut out = Vec::with_capacity(ips.len());
-    for ip in ips {
-        match db.lookup(*ip, pages) {
-            Err(mmdb::Error::Budget) => {
-                out.resize(ips.len(), None);
-                return (out, true);
-            }
-            r => out.push(r.ok().flatten().and_then(|l| l.country)),
-        }
-    }
-    (out, false)
-}
-
 /// The urls of an edition's file: this month's, then last month's.
 fn candidate_urls(id: EditionId, base: &str, now: u64) -> Vec<(String, u32)> {
     let this = month_of(now);
@@ -195,27 +173,12 @@ fn candidate_urls(id: EditionId, base: &str, now: u64) -> Vec<(String, u32)> {
 }
 
 impl GeoIp {
-    fn edition(&self, id: EditionId) -> Option<&Edition> {
+    pub(super) fn edition(&self, id: EditionId) -> Option<&Edition> {
         self.editions.iter().find(|e| e.id == id)
     }
 
     fn edition_base(&self) -> &str {
         self.opts.edition_base.as_deref().unwrap_or(DBIP_BASE)
-    }
-
-    /// The cities' countries for the world view when the country file is switched off.
-    pub(super) fn locate_in_city(&self, ips: &[IpAddr]) -> Option<Vec<Option<[u8; 2]>>> {
-        let db = self.edition(EditionId::City)?.current()?;
-        let mut pages = Pages::with_budget(mmdb::BUDGET);
-        let (out, cut) = countries_in(&db, ips, &mut pages);
-        if cut {
-            warn!(
-                answered = out.iter().filter(|c| c.is_some()).count(),
-                asked = ips.len(),
-                "geoip: the city lookup ran out of time; the addresses after it have no country"
-            );
-        }
-        Some(out)
     }
 
     /// The editions' part of a look at the settings.
@@ -597,6 +560,14 @@ impl GeoIp {
             });
         }
         out
+    }
+
+    /// A database the test made, in place of a download: opened from its bytes and served as the
+    /// edition's file, whatever the switch says (`place` still asks the switch).
+    #[cfg(test)]
+    pub(crate) fn load_for_test(&self, id: EditionId, bytes: Vec<u8>) {
+        let db = Mmdb::open(Box::new(bytes), u64::MAX).unwrap();
+        self.edition(id).unwrap().store(Some(Arc::new(db)));
     }
 
     /// The city database as the tests read it.

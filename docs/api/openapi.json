@@ -12328,6 +12328,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "locate",
+            "in": "query",
+            "description": "REQ: OBS-902, OBS-003 (T26.12, ADR-1122 section 2) — place each row's `answer` with this\nnode's GeoIP databases, now (a newer database places an old row again; `location.db` says\nwhich one did). Adds `location` to the rows that have an address with an entry, and\n`locationUnavailable` to the page when nothing could be placed (`geoip_off`,\n`geoip_missing`, `privacy`) or some rows were left out (`budget`: more than 1,000 addresses,\nor the 250 ms the node gives a request ran out). Needs the same scopes as the page.\nDefault: false. Not forwarded to other nodes: the node that serves the request places.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -12503,6 +12512,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "locate",
+            "in": "query",
+            "description": "REQ: OBS-902 (T26.12, ADR-1122 section 6) — place each row's `answer` (see `locate` of\n`GET /queries`). The stream keeps the last 1,024 addresses it placed and places at most 200\nnew ones a second; a row past that carries `locationUnavailable: \"budget\"`, and the next\nrow with its address is placed. Default: false.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -31356,6 +31374,17 @@
               "$ref": "#/components/schemas/WorldMarker"
             }
           },
+          "owners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorldOwner"
+            },
+            "description": "REQ: OBS-902 (T26.12, ADR-1122 section 6) — with a network owner database, the owners of\nthe networks answers pointed at, busiest first, at most [`MAX_OWNERS`]. Absent without one."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "REQ: OBS-902 (T26.12, ADR-1128 point 11) — the answering node's 250 ms (or its place in\nthe queue for the database) ran out: the addresses after that point have no country, city\nor owner, so the lists can be short. Absent when complete."
+          },
           "reason": {
             "type": [
               "string",
@@ -33494,6 +33523,78 @@
           }
         }
       },
+      "QueryLocation": {
+        "type": "object",
+        "description": "REQ: OBS-902 (T26.12, ADR-1122 sections 2 and 6) — where an answer address is, as the databases\nof the node that serves the request say now. Every field but `db` may be absent: a country-only\ndatabase has no city, DB-IP's files have no region code or accuracy radius, a network owner file\nholds only `asn` and `networkOwner`.",
+        "required": [
+          "db"
+        ],
+        "properties": {
+          "accuracyKm": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The database's accuracy radius, kilometres.",
+            "minimum": 0
+          },
+          "asn": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The autonomous system number (a network owner database).",
+            "minimum": 0
+          },
+          "city": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 3166-1 alpha-2, upper case."
+          },
+          "db": {
+            "type": "string",
+            "description": "The database and its date, such as `dbip-city-lite 2026-11`."
+          },
+          "lat": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Degrees."
+          },
+          "lon": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "networkOwner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who owns the network (a network owner database)."
+          },
+          "region": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "QueryPage": {
         "type": "object",
         "description": "A page of query-log rows, newest first.",
@@ -33511,6 +33612,13 @@
             "items": {
               "$ref": "#/components/schemas/QueryRow"
             }
+          },
+          "locationUnavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: OBS-902 (T26.12) — with `locate=true`, why rows have no `location`: `geoip_off` (the\nswitch is off), `geoip_missing` (no database on this node yet), `privacy` (the query-log\nprivacy level is above 0: no address is placed) or `budget` (some rows were left out: more\nthan 1,000 addresses on the page, or the 250 ms the node gives a request ran out; the rest\nof the page is placed)."
           },
           "missingNodes": {
             "type": "array",
@@ -33585,6 +33693,24 @@
               "null"
             ],
             "description": "The list whose rule blocked or allowed the query."
+          },
+          "location": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QueryLocation",
+                "description": "REQ: OBS-902 (T26.12, ADR-1122 section 2) — where `answer` is, with `locate=true`: found\nwhen the row is read, in the databases of the node that serves the request, so a newer\ndatabase places an old row again (`location.db` says which database placed it). Absent when\nthe row has no `answer`, the databases have no entry for it, or `locationUnavailable` says\nwhy. Text in it comes from the database file, cleaned: show it as text."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "locationUnavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: OBS-902 (T26.12) — on a live stream's row: why it has no `location` though it has an\n`answer` (`budget`: the stream's 200 new addresses a second were used; `geoip_off`,\n`geoip_missing`, `privacy`). A page says this once, in its own `locationUnavailable`."
           },
           "name": {
             "type": "string"
@@ -37781,6 +37907,35 @@
           }
         }
       },
+      "WorldCity": {
+        "type": "object",
+        "description": "REQ: OBS-902 (T26.12) — one city of a country on the world view. The name comes from the\ndatabase file (cleaned): show it as text.",
+        "required": [
+          "name",
+          "lat",
+          "lon",
+          "weighted"
+        ],
+        "properties": {
+          "lat": {
+            "type": "number",
+            "format": "double"
+          },
+          "lon": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "weighted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lookups in the window that pointed here (estimated from the sample, as `count`).",
+            "minimum": 0
+          }
+        }
+      },
       "WorldMarker": {
         "type": "object",
         "description": "An upstream placed on the map.",
@@ -37820,6 +37975,39 @@
           }
         }
       },
+      "WorldOwner": {
+        "type": "object",
+        "description": "REQ: OBS-902 (T26.12) — one network owner on the world view (a network owner database). The\nname comes from the database file (cleaned): show it as text.",
+        "required": [
+          "asn",
+          "name",
+          "weighted",
+          "slow"
+        ],
+        "properties": {
+          "asn": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The autonomous system number.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "slow": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of those, the slow ones (estimated).",
+            "minimum": 0
+          },
+          "weighted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lookups in the window that pointed at this owner's networks (estimated from the sample).",
+            "minimum": 0
+          }
+        }
+      },
       "WorldRegion": {
         "type": "object",
         "description": "One country of the world view.",
@@ -37835,6 +38023,13 @@
           "cc": {
             "type": "string",
             "description": "The two-letter country code."
+          },
+          "cities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorldCity"
+            },
+            "description": "REQ: OBS-902 (T26.12, ADR-1122 section 6) — with a city database, the cities answers\npointed at in this country, busiest first, at most [`MAX_CITIES`]. Absent without one."
           },
           "count": {
             "type": "integer",
