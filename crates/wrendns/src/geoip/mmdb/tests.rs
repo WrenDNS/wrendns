@@ -9,6 +9,10 @@ use super::*;
 
 const BIG: u64 = 1 << 42;
 
+/// A piece of hand-made data, and an edit of the metadata map.
+type Part<'a> = &'a dyn Fn(&mut Vec<u8>);
+type Edit<'a> = &'a dyn Fn(&mut Vec<(String, V)>);
+
 fn ip(x: &str) -> IpAddr {
     x.parse().unwrap()
 }
@@ -279,7 +283,7 @@ fn raw_err(data: &[u8]) -> Error {
     look(&raw(data), "1.2.3.4").unwrap_err()
 }
 
-fn v(parts: &[&dyn Fn(&mut Vec<u8>)]) -> Vec<u8> {
+fn v(parts: &[Part<'_>]) -> Vec<u8> {
     let mut out = Vec::new();
     for p in parts {
         p(&mut out);
@@ -289,6 +293,7 @@ fn v(parts: &[&dyn Fn(&mut Vec<u8>)]) -> Vec<u8> {
 
 /// REQ: OBS-902, NFR-003 (T26.10 AC 2) - the refusals of a corrupt file, one by one.
 #[test]
+#[allow(clippy::too_many_lines)] // one list of refusals
 fn obs_902_mmdb_refuses_corrupt_files() {
     let good = build::build(&spec(28, 6)).unwrap();
     assert!(open(good.clone()).is_ok());
@@ -314,7 +319,7 @@ fn obs_902_mmdb_refuses_corrupt_files() {
     // the metadata: a bad record size, a bad ip version, a bad major version, a missing key
     let sp = spec(28, 6);
     let (tree, data, nc) = parts(&sp).unwrap();
-    let meta = |edit: &dyn Fn(&mut Vec<(String, V)>)| {
+    let meta = |edit: Edit<'_>| {
         let V::Map(mut m) = build::metadata(&sp, nc) else {
             unreachable!()
         };
@@ -402,7 +407,9 @@ fn obs_902_mmdb_refuses_corrupt_files() {
         .push((ip("1.0.0.0"), 8, Rec::Val(city("AU", "A", 1.0, 1.0))));
     // rewrite the first data record as node_count + 3
     let at = tree3
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .position(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]) == nc3 + 16)
         .unwrap();
     tree3[at * 4..at * 4 + 4].copy_from_slice(&(nc3 + 3).to_be_bytes());

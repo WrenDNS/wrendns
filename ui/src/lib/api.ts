@@ -167,6 +167,9 @@ function newKey(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** REQ: OBS-902 (T26.10) - the editions of the GeoIP database (`[map.geoip] databases`). */
+export type GeoipEdition = 'country' | 'city' | 'network_owner';
+
 export type EntryPath = 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'anomaly-mutes' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'discovery-settings' | 'cmdb-settings' | 'sinks' | 'cache-settings' | 'support-settings' | 'updates-settings' | 'dnssec-settings' | 'filter-settings' | 'drill-settings' | 'access-settings' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings';
 
 /** REQ: API-007 (T23.9) — a backup made through the API. */
@@ -442,10 +445,11 @@ export const api = {
   // REQ: OBS-902 (T26.4, T26.5), the world view and the GeoIP database that places answers (ADR-959).
   mapWorld: (q: { node?: string } = {}) => get<S['MapWorld']>('/map/world', q),
   geoip: () => get<S['GeoipStatus']>('/map/geoip'),
-  geoipUpdate: () => post<S['GeoipStatus']>('/map/geoip/update'),
+  // REQ: OBS-902 (T26.10) - `edition` is `country` (the default), `city` or `network_owner`.
+  geoipUpdate: (edition?: GeoipEdition) => call<S['GeoipStatus']>('POST', '/map/geoip/update', { body: {}, query: { edition } }),
   // REQ: OBS-902, API-901 (T26.9) - asks the source for the size and reports the space: nothing is written.
-  geoipCheck: () => post<S['GeoipCheck']>('/map/geoip/check'),
-  geoipDelete: () => call<S['GeoipStatus']>('DELETE', '/map/geoip'),
+  geoipCheck: (edition?: GeoipEdition) => call<S['GeoipCheck']>('POST', '/map/geoip/check', { body: {}, query: { edition } }),
+  geoipDelete: (edition?: GeoipEdition) => call<S['GeoipStatus']>('DELETE', '/map/geoip', { query: { edition } }),
   // `[map]` as a whole: the GeoIP card reads it and writes it back with its own `geoip` part (an admin's).
   geoipSettings: () => get<S['ConfigEntry']>('/map-settings/default'),
   putGeoipSettings: (body: Record<string, unknown>) =>

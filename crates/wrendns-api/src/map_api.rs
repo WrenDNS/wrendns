@@ -365,7 +365,7 @@ pub(crate) async fn update_geoip(
         ext,
         "map.geoip.update",
         edition,
-        |b, e| b.geoip_update(e),
+        Backend::geoip_update,
     )
     .await
 }
@@ -441,7 +441,7 @@ pub(crate) async fn delete_geoip(
         ext,
         "map.geoip.delete",
         edition,
-        |b, e| b.geoip_delete(e),
+        Backend::geoip_delete,
     )
     .await
 }

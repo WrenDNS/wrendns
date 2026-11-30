@@ -1579,3 +1579,217 @@ async fn obs_902_geoip_editions_off_make_no_request() {
         ]
     );
 }
+
+/// REQ: OBS-902 (T26.10) - an edition that was deleted, switched off and on again is fetched again
+/// (the delete's hold ends with the switch).
+#[tokio::test]
+async fn obs_902_geoip_edition_deleted_then_switched_off_and_on_is_fetched_again() {
+    let s = source().await;
+    served(&s);
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let mut cfg = editions_config(dir.path(), true, false);
+    g.tick(&cfg, NOW).await;
+    assert_eq!(s.hits.load(Ordering::SeqCst), 1);
+    g.delete_for(super::editions::EditionId::City).unwrap();
+    cfg.map.geoip.databases.city = false;
+    g.tick(&cfg, NOW + 10).await;
+    cfg.map.geoip.databases.city = true;
+    g.tick(&cfg, NOW + 20).await;
+    assert_eq!(s.hits.load(Ordering::SeqCst), 2, "fetched again");
+    assert_eq!(edition_of(&g, &cfg, "city").state, "ready");
+}
+
+// ---------------------------------------------------------------------------------------------
+// REQ: OBS-902, NFR-001 (T26.10 AC 5) - a synthetic file of up to 4 GiB, installed and looked up
+
+/// A gzip file written as a stream, so a 4 GiB body is never on the heap.
+struct GzStream<W: std::io::Write> {
+    out: W,
+    comp: Box<miniz_oxide::deflate::core::CompressorOxide>,
+    crc: ttgeo::Crc,
+    len: u32,
+    buf: Vec<u8>,
+}
+
+impl<W: std::io::Write> GzStream<W> {
+    fn new(mut out: W) -> Self {
+        use miniz_oxide::deflate::core::{CompressorOxide, create_comp_flags_from_zip_params};
+        out.write_all(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff])
+            .unwrap();
+        // a negative window: raw deflate, no zlib header
+        let flags = create_comp_flags_from_zip_params(1, -15, 0);
+        Self {
+            out,
+            comp: Box::new(CompressorOxide::new(flags)),
+            crc: ttgeo::Crc::new(),
+            len: 0,
+            buf: vec![0u8; 256 * 1024],
+        }
+    }
+
+    fn push(&mut self, mut data: &[u8], last: bool) {
+        use miniz_oxide::deflate::core::{TDEFLFlush, TDEFLStatus, compress};
+        self.crc.update(data);
+        self.len = self
+            .len
+            .wrapping_add(u32::try_from(data.len() % (1 << 32)).unwrap());
+        let flush = if last {
+            TDEFLFlush::Finish
+        } else {
+            TDEFLFlush::None
+        };
+        loop {
+            let (status, read, wrote) = compress(&mut self.comp, data, &mut self.buf, flush);
+            self.out.write_all(&self.buf[..wrote]).unwrap();
+            data = &data[read..];
+            match status {
+                TDEFLStatus::Done => break,
+                TDEFLStatus::Okay if data.is_empty() && !last => break,
+                TDEFLStatus::Okay => {}
+                _ => panic!("deflate failed"),
+            }
+        }
+    }
+
+    fn finish(mut self) -> W {
+        self.push(&[], true);
+        self.out
+            .write_all(&self.crc.finish().to_le_bytes())
+            .unwrap();
+        self.out.write_all(&self.len.to_le_bytes()).unwrap();
+        self.out
+    }
+}
+
+/// Peak resident memory of this process, in KiB (Linux).
+fn peak_kib() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("VmHWM:"))
+                .and_then(|v| v.split_whitespace().next().map(str::to_owned))
+        })
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The nightly run (`M26_SYNTH_MIB`, default 256; the nightly job sets 4095): a synthetic city file
+/// of that many MiB (a real tree and records in front, zero bytes in the data section) is
+/// installed from its gzip `.part` (inflated to disk, the tree read once, swapped in), then looked
+/// up cold and warm. Time and peak resident memory are printed; the peak must not follow the file.
+#[test]
+#[ignore = "writes a file as big as M26_SYNTH_MIB: run by hand and by the nightly job"]
+fn obs_902_mmdb_synthetic_install() {
+    use super::mmdb::build as mb;
+    let mib: u64 = std::env::var("M26_SYNTH_MIB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
+    let dir = tempfile::tempdir().unwrap();
+    let geo = geo_dir(dir.path());
+    std::fs::create_dir_all(&geo).unwrap();
+    // The file: 100,000 /24 networks (a tree of a few MiB with 32-bit records), the records, then
+    // zeros up to the size asked, then the metadata.
+    let mut sp = mb::Spec::new(32, 6);
+    for i in 0..100_000u32 {
+        sp.nets.push((
+            IpAddr::from([
+                i.to_be_bytes()[1] + 1,
+                i.to_be_bytes()[2],
+                i.to_be_bytes()[3],
+                0,
+            ]),
+            24,
+            mb::Rec::Val(mb::map(vec![(
+                "country",
+                mb::map(vec![("iso_code", mb::s("NL"))]),
+            )])),
+        ));
+    }
+    sp.database_type = "Synthetic-City".to_owned();
+    let (tree, data, nc) = mb::parts(&sp).unwrap();
+    let meta = mb::metadata(&sp, nc);
+    let mut tail = super::mmdb::MARKER.to_vec();
+    mb::encode(&meta, &mut tail);
+    let used = (tree.len() + data.len() + tail.len() + 16) as u64;
+    let pad = (mib * 1024 * 1024).saturating_sub(used);
+    let part = disk::part_path(&geo, "city");
+    let mut gz = GzStream::new(std::io::BufWriter::new(
+        std::fs::File::create(&part).unwrap(),
+    ));
+    gz.push(&tree, false);
+    gz.push(&[0u8; 16], false);
+    gz.push(&data, false);
+    let zeros = vec![0u8; 1024 * 1024];
+    let mut left = pad;
+    while left > 0 {
+        let n = usize::try_from(left.min(zeros.len() as u64)).unwrap();
+        gz.push(&zeros[..n], false);
+        left -= n as u64;
+    }
+    gz.push(&tail, false);
+    gz.finish().into_inner().unwrap().sync_all().unwrap();
+    let gz_len = std::fs::metadata(&part).unwrap().len();
+
+    let before = peak_kib();
+    let t = Instant::now();
+    let db = super::editions::install_mmdb(&super::editions::Install {
+        dir: &geo,
+        id: super::editions::EditionId::City,
+        max_size: 4 * 1024 * 1024 * 1024,
+        rate: 1 << 30,
+        isize: None,
+        keep: false,
+    })
+    .unwrap();
+    let install = t.elapsed();
+    let after_install = peak_kib();
+    let size = std::fs::metadata(geo.join("city.mmdb")).unwrap().len();
+    assert!(size >= mib * 1024 * 1024 - 64, "{size}");
+    // Cold lookups: a new page set for each, as a request has.
+    let probes: Vec<IpAddr> = (0..2_000u32)
+        .map(|i| {
+            IpAddr::from([
+                (i * 37 % 150).to_be_bytes()[3] + 1,
+                (i % 256).to_be_bytes()[3],
+                (i * 7 % 256).to_be_bytes()[3],
+                9,
+            ])
+        })
+        .collect();
+    let t = Instant::now();
+    let mut found = 0;
+    for ip in &probes {
+        if db
+            .lookup(*ip, &mut super::mmdb::Pages::new())
+            .unwrap()
+            .is_some()
+        {
+            found += 1;
+        }
+    }
+    let cold = t.elapsed();
+    let t = Instant::now();
+    for ip in &probes {
+        let _ = db.lookup(*ip, &mut super::mmdb::Pages::new());
+    }
+    let warm = t.elapsed();
+    let after_lookup = peak_kib();
+    println!(
+        "SYNTH mib={mib} gz_bytes={gz_len} file_bytes={size} nodes={} install_ms={} lookups=2000 found={found} cold_ms={} warm_ms={} peak_kib_before={before} after_install={after_install} after_lookup={after_lookup}",
+        db.meta.node_count,
+        install.as_millis(),
+        cold.as_millis(),
+        warm.as_millis()
+    );
+    assert!(found > 0);
+    // The peak resident memory does not follow the file: a few MiB for the tree pass's buffer and
+    // the pages this process touched, never the file's size.
+    assert!(
+        after_lookup <= before + 24 * 1024,
+        "peak {before} KiB before, {after_lookup} KiB after a {mib} MiB install"
+    );
+    assert!(!geo.join("city.mmdb.tmp").exists());
+}

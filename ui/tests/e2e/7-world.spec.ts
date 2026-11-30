@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { BASE_URL, PORTS } from './ports';
 import { query } from './dns';
+import { city, mmdb, owner } from './mmdb';
 import { HOME_COUNTRY_LINK } from '../../src/lib/home-link';
 import { arcPath, countryName, countryPoint, groupUpstreams, landPath, place, placeMarkers, project, upstreamsOnly, whyUnavailable, MAP_H, MAP_W, type World } from '../../src/lib/world';
 import { COUNTRY_DATA, GRID, LAND_MASK } from '../../src/lib/world-data';
@@ -34,6 +35,9 @@ const CSV = [
 ].join('\n');
 let source: Server;
 let hits = 0;
+// REQ: OBS-902 (T26.10) - the city and network owner files: requests for them, and what the source serves.
+let editionHits = 0;
+let cityBody: 'good' | 'damaged' = 'good';
 const fixtures = resolve(import.meta.dirname, 'fixtures');
 
 test.beforeAll(async () => {
@@ -44,6 +48,22 @@ test.beforeAll(async () => {
       if (req.url === '/dbip.csv.gz') {
         // A real source announces its length: Check and the space gate go by it.
         const body = gzipSync(Buffer.from(CSV + '\n'));
+        res.writeHead(200, { 'content-type': 'application/gzip', 'content-length': String(body.length) });
+        res.end(body);
+      } else if (/^\/dbip-(city|asn)-lite-\d{4}-\d{2}\.mmdb\.gz$/.test(req.url ?? '')) {
+        // A database the test wrote (never a real one): IPv4, 24-bit records, two networks. The e2e node's
+        // stub upstream answers 192.0.2.7 to every query.
+        editionHits++;
+        const isCity = req.url?.includes('-city-');
+        const file = isCity
+          ? cityBody === 'good'
+            ? mmdb('Test-City-Lite', [
+                { cidr: '8.8.8.0/24', record: city('US', 'Mountain View', 37.4, -122.1) },
+                { cidr: '192.0.2.0/24', record: city('IE', 'Dublin', 53.3, -6.3) },
+              ])
+            : Buffer.from('this is not a MaxMind database '.repeat(40))
+          : mmdb('Test-ASN-Lite', [{ cidr: '8.8.8.0/24', record: owner(15169, 'Example Org') }]);
+        const body = gzipSync(file);
         res.writeHead(200, { 'content-type': 'application/gzip', 'content-length': String(body.length) });
         res.end(body);
       } else if (req.url === '/big.csv.gz') {
@@ -65,7 +85,7 @@ test.afterAll(async () => {
 const SOURCE_URL = `https://127.0.0.1:${PORTS.geoipSource}/dbip.csv.gz`;
 const BIG_URL = `https://127.0.0.1:${PORTS.geoipSource}/big.csv.gz`;
 // Every control of the GeoIP card an admin has and nobody else does (T26.9 added the check and the limits).
-const GEOIP_CONTROLS = ['geoip-toggle', 'geoip-url', 'geoip-sha', 'geoip-home', 'geoip-save', 'geoip-update', 'geoip-delete', 'geoip-check-btn', 'geoip-limits', 'geoip-max-size', 'geoip-min-free', 'geoip-keep-previous', 'geoip-dir', 'geoip-write-rate'];
+const GEOIP_CONTROLS = ['geoip-toggle', 'geoip-url', 'geoip-sha', 'geoip-home', 'geoip-save', 'geoip-update', 'geoip-delete', 'geoip-check-btn', 'geoip-limits', 'geoip-max-size', 'geoip-min-free', 'geoip-keep-previous', 'geoip-dir', 'geoip-write-rate', 'geoip-databases', 'geoip-db-country', 'geoip-db-city', 'geoip-db-network-owner'];
 
 let adminState: Awaited<ReturnType<BrowserContext['storageState']>>;
 test.beforeAll(async ({ browser }) => {
@@ -477,6 +497,103 @@ test('obs_902 admin sets geoip limits', async ({ browser }) => {
   const back = await (await o.page.request.get('/api/v1/map-settings/default')).json();
   expect(back.definition.geoip).toMatchObject({ max_size: '2GiB', keep_previous: 'auto', write_rate: '8MiB' });
   expect(back.definition.geoip.min_free ?? null).toBeNull();
+  for (let i = o.problems.length - 1; i >= 0; i--) if (/status of [45]\d\d \(/.test(o.problems[i])) o.problems.splice(i, 1);
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
+});
+
+// REQ: OBS-902, NFR-001, NFR-003, API-901 (T26.10) - the three switches of the card: the city database is
+// downloaded to disk and installed after its tree has been read in full, has its own status, size check and
+// delete, and is switched off again.
+test('obs_902 admin turns on the city database', async ({ browser }) => {
+  const o = await card(browser);
+  // The switches, with sizes and the licence line, before anything is downloaded.
+  await expect(o.page.getByTestId('geoip-databases')).toBeVisible();
+  await expect(o.page.getByTestId('geoip-db-country')).toBeChecked();
+  await expect(o.page.getByTestId('geoip-db-city')).not.toBeChecked();
+  await expect(o.page.getByTestId('geoip-db-network-owner')).not.toBeChecked();
+  await expect(o.page.getByTestId('geoip-db-city')).toBeVisible();
+  await expect(o.page.getByTestId('geoip-db-city-licence')).toContainText('DB-IP.com, CC BY 4.0');
+  await expect(o.page.getByTestId('geoip-db-city').locator('xpath=ancestor::label')).toContainText('127 MB on disk');
+  await expect(o.page.getByTestId('geoip-city')).toHaveCount(0);
+  expect(editionHits, 'nothing was requested while it was off').toBe(0);
+  // Switch it on and save: the node fetches the file in the background and the status follows to Ready.
+  await o.page.getByTestId('geoip-db-city').check();
+  await o.page.getByTestId('geoip-save').click();
+  await expect(o.page.getByTestId('geoip-notice')).toContainText('Saved');
+  await expect(o.page.getByTestId('geoip-city')).toBeVisible();
+  await expect(o.page.getByTestId('geoip-city-state')).toContainText('Ready', { timeout: 30_000 });
+  await expect(o.page.getByTestId('geoip-city-type')).toHaveText('Test-City-Lite');
+  await expect(o.page.getByTestId('geoip-city-month')).toHaveText(/^\d{4}-\d{2}/);
+  await expect(o.page.getByTestId('geoip-city-size')).toContainText('tree nodes of 24 bits');
+  expect(editionHits, 'one download').toBe(1);
+  // The status is the API's too, per edition; the country file is untouched.
+  const status = await (await o.page.request.get('/api/v1/map/geoip')).json();
+  const by = Object.fromEntries(status.editions.map((e: { edition: string }) => [e.edition, e]));
+  expect(by.city).toMatchObject({ enabled: true, state: 'ready', databaseType: 'Test-City-Lite', recordSize: 24 });
+  expect(by.country).toMatchObject({ enabled: true, state: 'ready' });
+  expect(by.network_owner).toMatchObject({ enabled: false, state: 'off' });
+  // Check shows the size and the space before a download; Download then takes it again.
+  await expect(o.page.getByTestId('geoip-city-update')).toBeDisabled();
+  await o.page.getByTestId('geoip-city-check-btn').click();
+  await expect(o.page.getByTestId('geoip-city-check-verdict')).toContainText('can go ahead');
+  await expect(o.page.getByTestId('geoip-city-check-size')).toContainText('KiB');
+  await expect(o.page.getByTestId('geoip-city-check-need')).toContainText('free');
+  const before = editionHits;
+  await o.page.getByTestId('geoip-city-update').click();
+  await expect(o.page.getByTestId('geoip-city-notice')).toContainText('Downloading now');
+  await expect.poll(() => editionHits, { timeout: 30_000 }).toBeGreaterThan(before);
+  await expect(o.page.getByTestId('geoip-city-state')).toContainText('Ready', { timeout: 30_000 });
+  // Delete it: the file goes, and nothing is fetched until an admin presses Download.
+  await o.page.getByTestId('geoip-city-delete').click();
+  await o.page.getByTestId('geoip-city-delete-confirm').click();
+  await expect(o.page.getByTestId('geoip-city-notice')).toContainText('Deleted');
+  await expect(o.page.getByTestId('geoip-city-state')).toContainText('no database on this node yet');
+  await expect(o.page.getByTestId('geoip-city-size')).toHaveCount(0);
+  // Switched off again: the block goes and the status says off.
+  await o.page.getByTestId('geoip-db-city').uncheck();
+  await o.page.getByTestId('geoip-save').click();
+  await expect(o.page.getByTestId('geoip-notice')).toContainText('Saved');
+  await expect(o.page.getByTestId('geoip-city')).toHaveCount(0);
+  const off = await (await o.page.request.get('/api/v1/map/geoip')).json();
+  expect(off.editions.find((e: { edition: string }) => e.edition === 'city')).toMatchObject({ enabled: false, state: 'off' });
+  // The node looks at its settings every 5 seconds: it must see the switch off (that ends the hold a delete puts
+  // on fetching) before the next test switches it on again.
+  await o.page.waitForTimeout(6_000);
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
+});
+
+// REQ: OBS-902, NFR-003 (T26.10) - a file that is not a MaxMind-format database is refused with a code that
+// says which check failed; and with GeoIP on, at least one database must stay switched on.
+test('obs_902 admin sees a damaged city file refused', async ({ browser }) => {
+  const o = await card(browser);
+  cityBody = 'damaged';
+  await o.page.getByTestId('geoip-db-network-owner').check();
+  await o.page.getByTestId('geoip-db-city').check();
+  await o.page.getByTestId('geoip-save').click();
+  await expect(o.page.getByTestId('geoip-notice')).toContainText('Saved');
+  // The network owner file is fine; the city file is refused and nothing of it is kept.
+  await expect(o.page.getByTestId('geoip-owner-state')).toContainText('Ready', { timeout: 30_000 });
+  await expect(o.page.getByTestId('geoip-owner-type')).toHaveText('Test-ASN-Lite');
+  await expect(o.page.getByTestId('geoip-city-error')).toContainText('mmdb_no_marker', { timeout: 30_000 });
+  await expect(o.page.getByTestId('geoip-city-error')).toContainText('not a MaxMind-format database');
+  await expect(o.page.getByTestId('geoip-city-state')).toContainText('The last fetch failed');
+  await expect(o.page.getByTestId('geoip-city-size')).toHaveCount(0);
+  cityBody = 'good';
+  // Nothing switched on is refused with the field's name.
+  for (const t of ['geoip-db-country', 'geoip-db-city', 'geoip-db-network-owner']) await o.page.getByTestId(t).uncheck();
+  await o.page.getByTestId('geoip-save').click();
+  await expect(o.page.getByRole('alert')).toContainText('map.geoip.databases');
+  // Back to the default: the country file only.
+  await o.page.reload();
+  await o.page.getByTestId('geoip-db-country').check();
+  await o.page.getByTestId('geoip-db-city').uncheck();
+  await o.page.getByTestId('geoip-db-network-owner').uncheck();
+  await o.page.getByTestId('geoip-save').click();
+  await expect(o.page.getByTestId('geoip-notice')).toContainText('Saved');
+  await expect(o.page.getByTestId('geoip-city')).toHaveCount(0);
+  await expect(o.page.getByTestId('geoip-owner')).toHaveCount(0);
   for (let i = o.problems.length - 1; i >= 0; i--) if (/status of [45]\d\d \(/.test(o.problems[i])) o.problems.splice(i, 1);
   expect(o.problems).toEqual([]);
   await o.ctx.close();

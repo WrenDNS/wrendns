@@ -128,3 +128,10 @@ path = "fuzz_targets/http1_response.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mmdb"
+path = "fuzz_targets/mmdb.rs"
+test = false
+doc = false
+bench = false

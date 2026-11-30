@@ -15,6 +15,8 @@
   import AllowOwnFetch from './AllowOwnFetch.svelte';
   import { route, navigate } from '../router.svelte';
   import { HOME_COUNTRY_LINK } from '../home-link';
+  import { STATE_WORDS, ERROR_WORDS, when, size, percent, EDITIONS } from '../geoip';
+  import GeoipEdition from './GeoipEdition.svelte';
 
   type Status = S['GeoipStatus'];
   type Geo = {
@@ -27,6 +29,8 @@
     keep_previous?: string;
     dir?: string | null;
     write_rate?: string | number;
+    // REQ: OBS-902 (T26.10) - which databases this node keeps; left out of `[map]` while it is the default.
+    databases?: { country?: boolean; city?: boolean; network_owner?: boolean };
   };
 
   // REQ: OBS-902, OBS-901 — `onsaved` tells the page the `[map]` entry changed, so the Network
@@ -78,6 +82,10 @@
   let keepPrev = $state('auto');
   let dirPath = $state('');
   let writeRate = $state('8MiB');
+  // REQ: OBS-902 (T26.10) - the three switches: the country file is on by default.
+  let dbCountry = $state(true);
+  let dbCity = $state(false);
+  let dbOwner = $state(false);
   let dirty = $state(false);
   let seeded = $state(false);
   // Seed the form from what is in effect, once, and again after a save or when nothing is being edited.
@@ -92,6 +100,9 @@
       keepPrev = current.keep_previous ?? 'auto';
       dirPath = current.dir ?? '';
       writeRate = String(current.write_rate ?? '8MiB');
+      dbCountry = current.databases?.country ?? true;
+      dbCity = current.databases?.city ?? false;
+      dbOwner = current.databases?.network_owner ?? false;
       seeded = true;
     }
   });
@@ -145,6 +156,7 @@
       if (maxSize.trim()) geoip.max_size = maxSize.trim();
       if (writeRate.trim()) geoip.write_rate = writeRate.trim();
       geoip.keep_previous = keepPrev;
+      geoip.databases = { country: dbCountry, city: dbCity, network_owner: dbOwner };
       await api.putGeoipSettings({ ...fresh, geoip });
       dirty = false;
       checked = null;
@@ -206,45 +218,7 @@
     }
   }
 
-  const STATE_WORDS: Record<string, string> = {
-    off: 'Off: nothing is fetched',
-    missing: 'On, with no database on this node yet',
-    downloading: 'Downloading',
-    ready: 'Ready',
-    failed: 'The last fetch failed',
-  };
-  // What each error code means, in words (never a response body).
-  const ERROR_WORDS: Record<string, string> = {
-    not_found: "the source doesn't have the file (404)",
-    http_error: 'the source answered with an error',
-    redirect_refused: 'the source redirected to plain HTTP, which is refused',
-    too_many_redirects: 'the source redirected too many times',
-    too_large: 'the file is larger than the limit (the largest file below, or 96 MiB once unpacked)',
-    no_space: "the volume doesn't have room for the install",
-    needs_download: 'the new file is of another size than the last one, so it waits for you: press Download',
-    dir_unwritable: "this node can't write in the database folder",
-    unsupported_format: 'the file is not a gzip CSV (a .mmdb or another database); the source must be the country-level CSV, gzipped',
-    tls_failed: "the source's certificate or TLS handshake was not accepted",
-    dns_failed: "the source's host name did not resolve",
-    timeout: 'no data arrived for 60 seconds, or the download took longer than its time limit (it resumes where it stopped)',
-    corrupt_download: 'the file is truncated or its checksum is wrong',
-    malformed_row: 'a row of the file is not start,end,country; the source must be the country-level CSV',
-    overlapping_ranges: 'ranges in the file overlap',
-    too_few_rows: 'the file has too few rows to be the database',
-    too_few_countries: 'the file has too few countries',
-    missing_family: 'the file lacks IPv4 or IPv6 ranges',
-    size_changed: 'the file differs from the database it replaces by more than 30%',
-    digest_mismatch: "the file's SHA-256 is not the pinned one",
-    write_failed: "the database couldn't be written to the data directory",
-    not_https: 'the source is not an HTTPS URL',
-    address_refused: 'the source is a link-local or cloud-metadata address',
-    download_failed: 'the download failed',
-    blocked_by_own_list: "one of this node's own block lists blocks the source's host",
-  };
-  const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '');
-  const size = (b: number) =>
-    b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} GiB` : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MiB` : `${Math.max(1, Math.round(b / 1024))} KiB`;
-  const percent = (a: number, b: number) => (b > 0 ? Math.min(100, Math.floor((a / b) * 100)) : 0);
+  const editionOf = (id: 'city' | 'network_owner') => status?.editions?.find((e) => e.edition === id);
   const KEEP_WORDS: Record<string, string> = { auto: 'keep it up to 256 MiB', always: 'always keep it', never: 'never keep it' };
 </script>
 
@@ -253,8 +227,9 @@
     <h2>GeoIP database<HelpButton id="geoip" /></h2>
   </div>
   <p class="small">
-    The world view places answers with a country database. It is never bundled with WrenDNS: it is downloaded (about 5 MB) only after an
-    admin turns this on, by each node that serves the console, in the background and at most once a day.
+    The world view places answers with a GeoIP database. None is bundled with WrenDNS: each is downloaded only after an admin turns it on,
+    by each node that serves the console, in the background and at most once a day. The country file (about 5 MB) is the default; the city
+    and the network owner files (DB-IP's, in the MaxMind format) are chosen below.
   </p>
   <ErrorNote {error} />
   {#if notice}<p class="notice small" role="status" data-testid="geoip-notice">{notice}</p>{/if}
@@ -310,6 +285,12 @@
     </dl>
   {/if}
 
+  {#if status}
+    <!-- REQ: OBS-902 (T26.10) - the status of the city and network owner files, each with its own actions. -->
+    <GeoipEdition edition="city" entry={editionOf('city')} {isAdmin} locked={dirty} onchange={load} />
+    <GeoipEdition edition="network_owner" entry={editionOf('network_owner')} {isAdmin} locked={dirty} onchange={load} />
+  {/if}
+
   {#if isAdmin && seeded}
     <!-- Without a database status (a resolver node keeps none, or it couldn't be read) only the home
          country is offered: it is [map] configuration, and the save keeps the rest as it is. -->
@@ -317,10 +298,31 @@
       {#if status}
         <label class="check">
           <input type="checkbox" bind:checked={enabled} onchange={touch} data-testid="geoip-toggle" />
-          Download the country database
+          Download the GeoIP databases chosen below
         </label>
+        <!-- REQ: OBS-902 (T26.10) - which databases this node keeps: sizes and licence lines before anything is downloaded. -->
+        <fieldset class="limits" data-testid="geoip-databases">
+          <legend>Databases <HelpButton id="geoip-databases" /></legend>
+          {#each EDITIONS as e (e.id)}
+            <label class="check dbswitch">
+              {#if e.id === 'country'}
+                <input type="checkbox" bind:checked={dbCountry} onchange={touch} data-testid={e.switch} />
+              {:else if e.id === 'city'}
+                <input type="checkbox" bind:checked={dbCity} onchange={touch} data-testid={e.switch} />
+              {:else}
+                <input type="checkbox" bind:checked={dbOwner} onchange={touch} data-testid={e.switch} />
+              {/if}
+              <span>
+                <strong>{e.title}</strong> <span class="muted small">({e.product}: {e.size})</span><br />
+                <span class="small" data-testid={`${e.switch}-gives`}>{e.gives}.</span>
+                <span class="muted small" data-testid={`${e.switch}-licence`}>{e.product} by DB-IP.com, CC BY 4.0.</span>
+              </span>
+            </label>
+          {/each}
+          <p class="muted small">The city file also answers the country, so the country file may be switched off when the city file is on. Each file is its own download, with its own check, status and delete.</p>
+        </fieldset>
         <label>
-          Source URL <span class="muted small">(optional; HTTPS only)</span>
+          Source URL <span class="muted small">(optional; HTTPS only; the country file's CSV)</span>
           <input type="text" inputmode="url" bind:value={url} oninput={touch} placeholder="https://download.db-ip.com/free/dbip-country-lite-YYYY-MM.csv.gz" data-testid="geoip-url" autocomplete="off" />
         </label>
         <label>
@@ -373,8 +375,8 @@
       <div class="row">
         <button type="submit" class="primary" disabled={busy || !dirty} data-testid="geoip-save">Save</button>
         {#if status}
-          <button type="button" disabled={busy || checking || !status.enabled || status.state === 'downloading' || dirty} onclick={check} data-testid="geoip-check-btn">Check size</button>
-          <button type="button" disabled={busy || !status.enabled || status.state === 'downloading' || !checked?.ok || dirty} onclick={updateNow} data-testid="geoip-update" title={checked?.ok ? '' : 'Check the size first'}>Download</button>
+          <button type="button" disabled={busy || checking || !status.enabled || status.state === 'off' || status.state === 'downloading' || dirty} onclick={check} data-testid="geoip-check-btn">Check size</button>
+          <button type="button" disabled={busy || !status.enabled || status.state === 'off' || status.state === 'downloading' || !checked?.ok || dirty} onclick={updateNow} data-testid="geoip-update" title={checked?.ok ? '' : 'Check the size first'}>Download</button>
           {#if !confirmDelete}
             <button type="button" disabled={busy || status.sizeBytes === 0 || status.state === 'downloading'} onclick={() => (confirmDelete = true)} data-testid="geoip-delete">Delete database</button>
           {:else}
@@ -389,7 +391,7 @@
     </form>
   {:else if status && !isAdmin}
     <p class="small" data-testid="geoip-readonly">
-      {current.enabled ? 'On' : 'Off'}{current.source_url ? `, source ${current.source_url}` : ''}{current.home_country ? `, home country ${current.home_country}` : ''}.
+      {current.enabled ? 'On' : 'Off'}, databases: {[(current.databases?.country ?? true) && 'country', current.databases?.city && 'city', current.databases?.network_owner && 'network owner'].filter(Boolean).join(', ') || 'none'}{current.source_url ? `, source ${current.source_url}` : ''}{current.home_country ? `, home country ${current.home_country}` : ''}.
       Only an admin changes this, fetches the database or deletes it.
     </p>
     <p class="small" data-testid="geoip-limits-readonly">
@@ -398,7 +400,7 @@
     </p>
   {/if}
   <p class="small muted" data-testid="geoip-attribution">
-    IP geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP.com</a>, IP to Country Lite, under
+    IP geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP.com</a>, IP to Country Lite (and IP to City Lite and IP to ASN Lite when switched on), under
     <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
   </p>
 </section>
@@ -421,6 +423,9 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  .geoform label.dbswitch {
+    align-items: flex-start;
   }
   .geoform input[type='text'] {
     max-width: 38rem;

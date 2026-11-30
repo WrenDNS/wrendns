@@ -3583,7 +3583,8 @@ export interface paths {
          * @description Starts a download on this node, in the background, even when the day's check is not due (it
          *     also lifts a "Delete database"). The status shows `downloading`, then `ready` or `failed` with
          *     the error's code; a failed fetch keeps the old database. Admin only (never an agent); audited
-         *     as `map.geoip.update`. 409 `conflict` when a fetch is running or the toggle is off.
+         *     as `map.geoip.update`. 409 `conflict` when a fetch is running or the toggle is off. `?edition=`
+         *     is `country` (the default), `city` or `network_owner` (DB-IP's MMDB files, T26.10).
          */
         post: operations["update_geoip"];
         delete?: never;
@@ -8718,6 +8719,58 @@ export interface components {
             /** @description The address that answered. */
             url?: string | null;
         };
+        /** @description REQ: OBS-902 (T26.10, ADR-1122 section 4) - one edition of this node's GeoIP database. */
+        GeoipEditionStatus: {
+            /** @description The attribution this edition's licence asks for. */
+            attribution: string;
+            /** @description The host and list of a `blocked_by_own_list` error, as `GeoipStatus`. */
+            blockedHost?: string | null;
+            blockedList?: string | null;
+            /** @description The file's `database_type` (a MaxMind-format file only). */
+            databaseType?: string | null;
+            /** @description The file's `description` in English (a MaxMind-format file only). */
+            description?: string | null;
+            /** Format: int64 */
+            downloadTotalBytes?: number;
+            /**
+             * Format: int64
+             * @description Bytes of this edition's running (or last) download that are on disk, and its announced length.
+             */
+            downloadedBytes?: number;
+            /** @description `country`, `city` or `network_owner`. */
+            edition: string;
+            /** @description `[map.geoip] enabled` and this edition's switch in `databases`. */
+            enabled: boolean;
+            /** @description A stable code, as `GeoipStatus.lastError`. */
+            lastError?: string | null;
+            /** @description The words that explain `lastError`. */
+            lastErrorDetail?: string | null;
+            /** @description When the next check is due. */
+            nextCheckAt?: string | null;
+            /**
+             * Format: int64
+             * @description Nodes of the file's search tree (a MaxMind-format file only).
+             */
+            nodeCount?: number | null;
+            /** @description More than 90 days old. */
+            old: boolean;
+            /**
+             * Format: int32
+             * @description The tree's record size in bits: 24, 28 or 32 (a MaxMind-format file only).
+             */
+            recordSize?: number | null;
+            /**
+             * Format: int64
+             * @description The file's size on disk.
+             */
+            sizeBytes: number;
+            /** @description The month of the source, `YYYY-MM`. */
+            sourceMonth?: string | null;
+            /** @description `off`, `missing`, `downloading`, `ready` or `failed`, as the country file's. */
+            state: string;
+            /** @description When the file was built (a MaxMind-format file: its `build_epoch`). */
+            updatedAt?: string | null;
+        };
         /**
          * @description REQ: OBS-902 (T26.4, ADR-959 section 6) - this node's GeoIP database: whether it is on, what
          *     it holds, and how the last fetch went. Everyone who can see the map sees it.
@@ -8745,6 +8798,12 @@ export interface components {
              * @description Bytes of the running (or last) download that are on disk.
              */
             downloadedBytes?: number;
+            /**
+             * @description REQ: OBS-902 (T26.10) - one entry per edition (`country`, `city`, `network_owner`): whether
+             *     it is switched on, its state, size and last error. The fields above are the country
+             *     file's, as before.
+             */
+            editions?: components["schemas"]["GeoipEditionStatus"][];
             /** @description `[map.geoip] enabled`. */
             enabled: boolean;
             /**
@@ -22146,7 +22205,10 @@ export interface operations {
     };
     delete_geoip: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `country` (the default), `city` or `network_owner`. */
+                edition?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -22166,7 +22228,10 @@ export interface operations {
     };
     check_geoip: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `country` (the default), `city` or `network_owner`. */
+                edition?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -22195,7 +22260,10 @@ export interface operations {
     };
     update_geoip: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `country` (the default), `city` or `network_owner`. */
+                edition?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;

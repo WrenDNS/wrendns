@@ -133,13 +133,21 @@ impl Default for Options {
 }
 
 impl Options {
-    /// The harness's allowance: `WRENDNS_GEOIP_TEST=1` accepts a small fake database and
-    /// `WRENDNS_GEOIP_TEST_CA=<pem file>` trusts the fake source's certificate. Debug builds
-    /// only.
+    /// The harness's allowance: `WRENDNS_GEOIP_TEST=1` accepts a small fake database,
+    /// `WRENDNS_GEOIP_TEST_CA=<pem file>` trusts the fake source's certificate and
+    /// `WRENDNS_GEOIP_TEST_EDITION_BASE=<https folder>` replaces DB-IP's folder of the city and network
+    /// owner files. Debug builds only.
     pub(crate) fn from_env() -> Self {
         let mut o = Self::default();
         if cfg!(debug_assertions) && std::env::var_os("WRENDNS_GEOIP_TEST").is_some() {
             o.limits = Limits::TEST;
+        }
+        // REQ: OBS-902 (T26.10) - a debug build fetches the city and network owner files from this
+        // folder (the e2e harness's fake source) instead of DB-IP's.
+        if cfg!(debug_assertions)
+            && let Some(b) = std::env::var_os("WRENDNS_GEOIP_TEST_EDITION_BASE")
+        {
+            o.edition_base = Some(b.to_string_lossy().into_owned());
         }
         // REQ: OBS-902 (ADR-1008 (h)) - the bench build (`--features geoip-probe`) trusts the
         // fake source too, with the production limits, so the build is measured as shipped.
@@ -216,7 +224,7 @@ pub(crate) struct GeoIp {
     /// A test hook: the write stops after this many bytes (a crash).
     crash_after: Mutex<Option<u64>>,
     busy: AtomicBool,
-    /// REQ: OBS-902 (T26.10) - the city and network owner databases (MaxMind DB format).
+    /// REQ: OBS-902 (T26.10) - the city and network owner databases (`MaxMind` DB format).
     editions: [editions::Edition; 2],
 }
 
@@ -899,19 +907,20 @@ impl GeoIp {
         let gate = self.gate(g, &dir, true);
         let urls = Self::candidate_urls(g, now);
         let custom = g.source_url.is_some();
-        self.check_with(&dir, gate, urls, custom)
+        self.check_with(&dir, &gate, urls, custom)
     }
 
     /// `check` for any source: the urls to ask, and the gate that judges the answer.
     pub(crate) fn check_with(
         &self,
         dir: &Path,
-        gate: Gate,
+        gate: &Gate,
         urls: Vec<(String, u32)>,
         custom: bool,
     ) -> Check {
         let dir = dir.to_owned();
         let roots = self.opts.extra_roots.clone();
+        let max = gate.max_size;
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("geoip-check".to_owned())
@@ -924,7 +933,7 @@ impl GeoIp {
                         rt.block_on(async {
                             tokio::time::timeout(
                                 Duration::from_secs(30),
-                                probe_urls(&urls, custom, &roots, gate.max_size),
+                                probe_urls(&urls, custom, &roots, max),
                             )
                             .await
                             .unwrap_or_else(|_| Err("timeout".to_owned()))

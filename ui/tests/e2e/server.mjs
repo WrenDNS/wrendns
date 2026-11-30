@@ -231,6 +231,8 @@ const child = spawn(bin, ['run', '-c', cfg], {
     // certificate is trusted besides the built-in roots.
     WRENDNS_GEOIP_TEST: '1',
     WRENDNS_GEOIP_TEST_CA: resolve(here, 'fixtures/geoip-source-cert.pem'),
+    // REQ: OBS-902 (T26.10) - the city and network owner files come from the same fake source.
+    WRENDNS_GEOIP_TEST_EDITION_BASE: `https://127.0.0.1:${PORTS.geoipSource}/`,
     TT_E2E_RESTART_HOOK: '1',
     TT_E2E_CONFIRM_WINDOW_SECS: '15',
     // REQ: FLT-901 (T24.29) - a build with the `e2e` feature downloads the category lists from this fake instead of

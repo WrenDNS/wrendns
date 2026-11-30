@@ -7067,6 +7067,8 @@ fn plan_singleton(
             singleton_noun(w.kind)
         )));
     }
+    // REQ: OBS-902, CLU-010 (T26.10) - `[map.geoip] databases` waits for every member's build.
+    settings_feature_gate(src, w)?;
     let file = plan_files(src);
     let mut entries = crate::managed::entries(state);
     // REQ: OBS-902 (T26.4, ADR-959 section 2) - a `[map]` body that leaves out `geoip` keeps the

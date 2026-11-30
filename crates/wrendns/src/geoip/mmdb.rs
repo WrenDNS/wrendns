@@ -239,8 +239,8 @@ impl Pages {
         p
     }
 
-    /// The pages held now.
-    #[cfg(test)]
+    /// The pages held now (the tests and the fuzz target check the bound).
+    #[allow(dead_code)]
     pub(crate) fn held(&self) -> usize {
         self.slots.len()
     }
@@ -701,6 +701,7 @@ impl Dec<'_> {
         self.decode_value_of(h, depth, want)
     }
 
+    #[allow(clippy::many_single_char_names)] // a decoder: head, want, key, value, next
     fn decode_value_of(&mut self, h: Head, depth: u32, want: &Want) -> Result<(Val, u64), Error> {
         let end = h.next.checked_add(h.size);
         match h.kind {
@@ -1000,7 +1001,7 @@ impl Mmdb {
         let len = usize::try_from(self.node_bytes).map_err(|_| Error::Corrupt)?;
         let slice = b.get_mut(..len).ok_or(Error::Corrupt)?;
         pages.fetch(&*self.src, off, slice)?;
-        Ok(records(self.meta.record_size, &b))
+        Ok(records(self.meta.record_size, b))
     }
 
     /// What a record value means.
@@ -1034,15 +1035,15 @@ impl Mmdb {
     pub(crate) fn find(&self, ip: IpAddr, pages: &mut Pages) -> Result<Option<u64>, Error> {
         let (bits, nbits, start) = match ip {
             IpAddr::V4(a) => self.v4_key(a),
-            IpAddr::V6(a) => match a.to_ipv4_mapped() {
-                Some(v4) => self.v4_key(v4),
-                None => {
-                    if self.meta.ip_version == 4 {
-                        return Ok(None);
-                    }
+            IpAddr::V6(a) => {
+                if let Some(v4) = a.to_ipv4_mapped() {
+                    self.v4_key(v4)
+                } else if self.meta.ip_version == 4 {
+                    return Ok(None);
+                } else {
                     (a.octets(), 128usize, Next::Node(0))
                 }
-            },
+            }
         };
         let mut at = start;
         for i in 0..nbits {
@@ -1103,7 +1104,7 @@ impl Mmdb {
             for chunk in part.chunks_exact(nb) {
                 let mut b = [0u8; 8];
                 b[..nb].copy_from_slice(chunk);
-                let (l, r) = records(self.meta.record_size, &b);
+                let (l, r) = records(self.meta.record_size, b);
                 self.next(l)?;
                 self.next(r)?;
             }
@@ -1117,7 +1118,7 @@ impl Mmdb {
 }
 
 /// The left and right records of one node's bytes.
-fn records(record_size: u16, b: &[u8; 8]) -> (u32, u32) {
+fn records(record_size: u16, b: [u8; 8]) -> (u32, u32) {
     let be24 = |i: usize| u32::from_be_bytes([0, b[i], b[i + 1], b[i + 2]]);
     match record_size {
         24 => (be24(0), be24(3)),

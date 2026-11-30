@@ -2992,3 +2992,51 @@ write_rate = "1MiB"
     }
     assert!(load_str("[map.geoip]\nkeep_previous = \"sometimes\"\n").is_err());
 }
+
+/// REQ: OBS-902 (T26.10, ADR-1122 section 4) - `[map.geoip] databases` has three switches: the
+/// country file on, the city and network owner files off; the default is left out of a
+/// serialization (an older member refuses the key); with GeoIP on, at least one is on; an
+/// unknown key is refused.
+#[test]
+fn obs_902_geoip_databases_are_three_switches() {
+    let c = load_str("").unwrap().config;
+    let d = c.map.geoip.databases;
+    assert!(d.country && !d.city && !d.network_owner && d.is_default());
+    let json = serde_json::to_value(&c.map.geoip).unwrap();
+    assert!(json.get("databases").is_none(), "{json}");
+    let on = load_str(
+        "[map.geoip]\nenabled = true\n[map.geoip.databases]\ncity = true\nnetwork_owner = true\n",
+    )
+    .unwrap()
+    .config;
+    let d = on.map.geoip.databases;
+    assert!(d.country && d.city && d.network_owner && !d.is_default());
+    let json = serde_json::to_value(&on.map.geoip).unwrap();
+    assert_eq!(json["databases"]["city"], true, "{json}");
+    // the country file may be off when another database is on
+    let city_only = load_str(
+        "[map.geoip]\nenabled = true\n[map.geoip.databases]\ncountry = false\ncity = true\n",
+    )
+    .unwrap()
+    .config;
+    assert!(!city_only.map.geoip.databases.country);
+    // GeoIP on with nothing switched on is refused; off, it is not
+    let errs = load_str("[map.geoip]\nenabled = true\n[map.geoip.databases]\ncountry = false\n")
+        .unwrap_err();
+    assert!(
+        paths(&errs).contains(&"map.geoip.databases"),
+        "{:?}",
+        paths(&errs)
+    );
+    assert!(load_str("[map.geoip.databases]\ncountry = false\n").is_ok());
+    assert!(load_str("[map.geoip.databases]\nregion = true\n").is_err());
+    // the source URL still names the country file only, and says where the others are
+    let errs = load_str(
+        "[map.geoip]\nsource_url = \"https://example.com/dbip-city-lite-2026-11.mmdb.gz\"\n",
+    )
+    .unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.message.contains("databases")),
+        "{errs:?}"
+    );
+}

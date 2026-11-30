@@ -36,6 +36,11 @@ pub(crate) fn map(items: Vec<(&str, V)>) -> V {
     V::Map(items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
+/// The low byte of `n`.
+fn byte(n: usize) -> u8 {
+    u8::try_from(n & 0xff).unwrap_or(0)
+}
+
 /// The control byte and size bytes for `size` of `ty` (1 to 15, not a pointer).
 pub(crate) fn header(ty: u8, size: usize, out: &mut Vec<u8>) {
     let (t, ext) = if ty <= 7 {
@@ -49,20 +54,10 @@ pub(crate) fn header(ty: u8, size: usize, out: &mut Vec<u8>) {
         (29, vec![u8::try_from(size - 29).unwrap_or(0)])
     } else if size < 65_821 {
         let n = size - 285;
-        (
-            30,
-            vec![u8::try_from(n >> 8).unwrap_or(0), (n & 0xff) as u8],
-        )
+        (30, vec![byte(n >> 8), byte(n)])
     } else {
         let n = size - 65_821;
-        (
-            31,
-            vec![
-                u8::try_from(n >> 16).unwrap_or(0),
-                ((n >> 8) & 0xff) as u8,
-                (n & 0xff) as u8,
-            ],
-        )
+        (31, vec![byte(n >> 16), byte(n >> 8), byte(n)])
     };
     out.push((t << 5) | low);
     if let Some(e) = ext {
@@ -257,16 +252,13 @@ pub(crate) fn parts(spec: &Spec) -> Option<(Vec<u8>, Vec<u8>, u32)> {
             let bit = usize::from((octets[i / 8] >> (7 - (i % 8))) & 1);
             if i + 1 == prefix {
                 nodes[cur][bit] = Link::Data(off);
+            } else if let Link::Node(n) = nodes[cur][bit] {
+                cur = n;
             } else {
-                match nodes[cur][bit] {
-                    Link::Node(n) => cur = n,
-                    _ => {
-                        nodes.push([Link::Empty; 2]);
-                        let n = nodes.len() - 1;
-                        nodes[cur][bit] = Link::Node(n);
-                        cur = n;
-                    }
-                }
+                nodes.push([Link::Empty; 2]);
+                let n = nodes.len() - 1;
+                nodes[cur][bit] = Link::Node(n);
+                cur = n;
             }
         }
     }

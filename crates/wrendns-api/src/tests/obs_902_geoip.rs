@@ -50,6 +50,7 @@ fn req(method: &str, uri: &str, bearer: &str) -> Request<Body> {
 /// ADR-959 section 2: everyone who sees the map sees the status; only an admin fetches or
 /// deletes, and no agent does, whatever its scopes. Unsigned requests get nothing.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one app, every route, every role
 async fn obs_902_geoip_admin_only() {
     let (app, fake) = app();
     *fake.geoip.lock().unwrap() = Some((status(true, "ready"), Vec::new()));
@@ -192,9 +193,7 @@ async fn obs_902_geoip_admin_only() {
         .audit_page(None, 50, Some("map.geoip.update"), None)
         .unwrap();
     assert!(
-        audit
-            .iter()
-            .any(|a| a.detail.to_string().contains("network_owner")),
+        audit.iter().any(|a| a.detail.contains("network_owner")),
         "{audit:?}"
     );
 

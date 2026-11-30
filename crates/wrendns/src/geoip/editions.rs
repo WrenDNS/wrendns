@@ -85,6 +85,7 @@ impl EditionId {
 
 /// What one edition's service remembers between looks.
 #[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent flags of one small state machine
 struct EdState {
     downloading: bool,
     /// "Update now" was pressed.
@@ -476,7 +477,7 @@ impl GeoIp {
         let dir = self.dir().unwrap_or_else(|| super::dir_of(&data_dir, g));
         let gate = self.edition_gate(ed, g, &dir, true);
         let urls = candidate_urls(id, self.edition_base(), now);
-        self.check_with(&dir, gate, urls, false)
+        self.check_with(&dir, &gate, urls, false)
     }
 
     /// The status of each edition, in the API's words (the country file first).
@@ -600,19 +601,19 @@ fn remove_files(dir: &Path, id: EditionId) {
 }
 
 /// What an install is given.
-struct Install<'a> {
-    dir: &'a Path,
-    id: EditionId,
-    max_size: u64,
-    rate: u64,
+pub(super) struct Install<'a> {
+    pub(super) dir: &'a Path,
+    pub(super) id: EditionId,
+    pub(super) max_size: u64,
+    pub(super) rate: u64,
     /// The gzip trailer's inflated length (modulo 4 GiB), when believable.
-    isize: Option<u64>,
-    keep: bool,
+    pub(super) isize: Option<u64>,
+    pub(super) keep: bool,
 }
 
 /// The blocking part: inflate the `.part` to the `.tmp`, check the file, read the whole tree, swap,
 /// open. Nothing replaces the database in use unless every step passed.
-fn install_mmdb(b: &Install<'_>) -> Result<Mmdb, String> {
+pub(super) fn install_mmdb(b: &Install<'_>) -> Result<Mmdb, String> {
     // The real inflated length, once the body is whole, refuses an oversize file before it is read.
     if let Some(n) = b.isize
         && n > b.max_size

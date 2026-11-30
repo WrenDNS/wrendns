@@ -1588,7 +1588,7 @@
       "id": "geoip",
       "title": "Turn on the country database",
       "term": "GeoIP database",
-      "summary": "The world view needs a database that says which country an address is in. It is never bundled: an admin turns it on here, and each node that serves the console then downloads DB-IP's free IP to Country Lite file (about 5 MB, CC BY 4.0) in the background, at most once a day, verifies it and keeps it in the data directory. Nothing is fetched until you turn it on. The file goes to disk as it arrives, never into memory, and a dropped link resumes where it stopped.",
+      "summary": "The world view needs a database that says which country an address is in. It is never bundled: an admin turns it on here, and each node that serves the console then downloads DB-IP's free IP to Country Lite file (about 5 MB, CC BY 4.0) in the background, at most once a day, verifies it and keeps it in the data directory. Nothing is fetched until you turn it on. The Databases switches add DB-IP's City Lite and ASN Lite files (see the next topic). The file goes to disk as it arrives, never into memory, and a dropped link resumes where it stopped.",
       "when": "You want the world view to place answers by country. Use your own HTTPS mirror as the source for a site with no internet access.",
       "example": "Turn it on, press Check: the card shows the size of the download, the space it needs and the free space. Press Download: the state goes Downloading, then Ready with the month and size. A mirror at https://files.example.lan/dbip.csv.gz with its SHA-256 pinned makes the download exactly that file.",
       "caution": "The checks (a size and row count, no overlaps, both address families, the gzip checksum and a pinned digest if you set one) guard against a truncated or tampered-with file; they don't prove who made it. A failed download keeps the old database and shows an error code with its numbers. Delete database removes the file and nothing is fetched again until you press Download. Only an admin changes this; everyone sees the status.",
@@ -1602,6 +1602,16 @@
       "when": "You choose a city or larger database, the volume is small, the query log shares the volume, or the node is a Pi with an SD card and you want to spare it.",
       "example": "A city database of 60 MB needs about 60 MB for the download, about 180 MB unpacked, the same again for the old file and the reserve. Check shows the sum against the free space before you press Download.",
       "caution": "The query log is kept on the same volume by default (2 GiB of retention). When the log has filled it, an update is refused as no_space and the card says how much the log holds; lower the log's retention or raise the volume. Where the free space can't be read (Windows) the card says so and a full disk fails the write, keeping the old database. Only an admin changes these; everyone sees them.",
+      "docs": "geoip-database"
+    },
+    {
+      "id": "geoip-databases",
+      "title": "Choose the GeoIP databases",
+      "term": "GeoIP databases",
+      "summary": "Three switches choose what this node keeps. Country (on by default, about 5 MB): the country of an address, for the world view. City (about 60 MB to download, 127 MB on disk): region, city and coordinates, and it also answers the country. Network owner (about 5 MB to download, 10 MB on disk): the owner of the network and its AS number. The city and network owner files are DB-IP's Lite files in the MaxMind format, read by WrenDNS itself straight from the disk: the file is never loaded into memory, so a bigger file costs disk space, not RAM. Each file has its own download, check, status and delete.",
+      "when": "You want more than the country, or you want to switch the country file off because the city file gives it. Check the volume first: a city file needs its download, its unpacked size and the old copy on the disk, and the query log shares the volume.",
+      "example": "Switch City on and save, then press Check size under the City database: it shows about 60 MB to download, what the install needs and the free space. Press Download. The state goes Downloading, then Ready with the month, the size on disk and the file's kind (DBIP-City-Lite).",
+      "caution": "DB-IP's files are CC BY 4.0: the card and the world view carry the credit \"IP geolocation by DB-IP.com\". A file that fails a check (a damaged tree, a bad pointer, a wrong size) is refused and the file in use is kept, with an error code that says which check. With GeoIP on, at least one database must be switched on. Only an admin changes this; everyone sees the status.",
       "docs": "geoip-database"
     },
     {
