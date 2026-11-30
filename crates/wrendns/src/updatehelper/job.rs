@@ -110,9 +110,15 @@ impl Helper<'_> {
                 return self.start_failed(&st, &mut job);
             };
             // An unreadable view is read again until the limit, not taken as a restart; a
-            // baseline the restart could not read is taken from the first view that reads.
+            // baseline the restart could not read is taken from the first view that reads,
+            // only when that view's main process started no later than the helper's restart
+            // was recorded (ADR-1125 point 10): one started after it is a restart since.
             let us = unit_state(self.systemd, SERVICE).ok();
-            if let Some(u) = us.as_ref().filter(|_| r.nrestarts == u64::MAX) {
+            let unknown_base = r.nrestarts == u64::MAX;
+            if let Some(u) = us
+                .as_ref()
+                .filter(|u| unknown_base && Self::started_by(u, &r, &now))
+            {
                 let mut base = r.clone();
                 (base.nrestarts, base.start_mono, base.main_pid) =
                     (u.nrestarts, u.start_mono, u.main_pid);
@@ -124,6 +130,7 @@ impl Helper<'_> {
             let restarted = us
                 .as_ref()
                 .is_some_and(|u| u.nrestarts != r.nrestarts || u.start_mono != r.start_mono);
+            // (With an unknown baseline, a readable view reaching here started after it.)
             let timed_out = !r.at.same_boot(&now) || r.at.age(&now) >= self.limits.start_check;
             match us {
                 Some(u) if !restarted && job.ready && u.active == "active" => {
@@ -141,6 +148,15 @@ impl Helper<'_> {
                 }
             }
         }
+    }
+
+    /// REQ: OPS-903 (ADR-1125 point 10) — the unit's main process started no later than the
+    /// recorded restart `r` (in this boot): `ExecMainStartTimestampMonotonic` is
+    /// `CLOCK_MONOTONIC`, which never runs ahead of `CLOCK_BOOTTIME`, so a process the helper's
+    /// restart started reads at or before the stamp taken after `systemctl restart` returned.
+    /// A host that was suspended can make a later start read as earlier (the residual).
+    fn started_by(u: &UnitState, r: &Restart, now: &Stamp) -> bool {
+        r.at.same_boot(now) && u.start_mono / 1000 <= r.at.boottime_ms
     }
 
     fn start_passed(
@@ -243,6 +259,9 @@ impl Helper<'_> {
             bin.copy_new(PREV, RESTORE_TMP, 0o755).map_err(io)?;
         }
         bin.rename(RESTORE_TMP, EXE).map_err(io)?;
+        // When `wrendns` already is `wrendns.prev`'s file (a second `--rollback`), the rename
+        // does nothing and the temporary name would stay.
+        bin.unlink(RESTORE_TMP).map_err(io)?;
         bin.sync().map_err(io)
     }
 
@@ -461,18 +480,27 @@ impl Helper<'_> {
             return Err(self.mismatch(st, job));
         }
         let done = exe.is_some() && exe == to;
-        if !done && exe.is_some() && exe == from && staged.is_some() && staged == to {
+        // REQ: OPS-903 (ADR-1125 point 11, owner ruling 2026-11-30) — updates turned off since
+        // the job began: a swap whose new binary is not yet in place is undone, never finished;
+        // one whose new binary is in place goes on to the restart and the start check.
+        let off = !done && self.updates_off(st);
+        if !done && !off && exe.is_some() && exe == from && staged.is_some() && staged == to {
             self.swap(st, &bin)?;
         } else if !done && exe.is_some() && exe == from {
             let _ = bin.unlink(STAGED);
             let _ = bin.unlink(PREV_TMP);
-            self.close(
-                st,
-                job,
-                JobState::Failed,
-                Some(Code::Interrupted),
-                "an interrupted swap was undone; the binary did not change",
-            )?;
+            let (code, sentence) = if off {
+                (
+                    Code::Disabled,
+                    "an interrupted swap was undone because updates from the web UI are now turned off; the binary did not change",
+                )
+            } else {
+                (
+                    Code::Interrupted,
+                    "an interrupted swap was undone; the binary did not change",
+                )
+            };
+            self.close(st, job, JobState::Failed, Some(code), sentence)?;
             return Ok(JobState::Failed);
         } else if !done {
             return Err(self.mismatch(st, job));
@@ -480,6 +508,19 @@ impl Helper<'_> {
         st.set_swapped(true)?;
         self.restart_service(st, job)?;
         Ok(JobState::WaitingReady)
+    }
+
+    /// REQ: OPS-903 (design 4.3; ADR-1125 point 11) — updates from the web UI are off now: the
+    /// root marker, `from_ui = false` in the files, or `WRENDNS_UPDATES_FROM_UI` false in the
+    /// service's environment. Inputs that cannot be read or trusted read as off (fail closed):
+    /// the caller then only undoes, which leaves the binary as it was.
+    pub(crate) fn updates_off(&self, st: &State) -> bool {
+        st.marker_set()
+            || self
+                .unit_props()
+                .and_then(|p| self.inputs(st, &p))
+                .ok()
+                .is_none_or(|i| i.switches.any())
     }
 
     /// REQ: OPS-903, OPS-004 (design 4.6, "What a CLI install leaves") — an open `cli` entry (a

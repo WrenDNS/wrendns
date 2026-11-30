@@ -203,27 +203,76 @@ impl Helper<'_> {
         out
     }
 
-    /// REQ: OPS-903 (design 4.7, recovery) — under the lock, an open job that has not reached
-    /// its swap (`downloading`, `verifying`) has no live holder: every step before the swap
-    /// runs under the lock. It is closed `failed` (`interrupted`) and its staged file removed,
-    /// so a helper killed mid-download does not leave every later install `busy`.
-    pub(crate) fn settle_unswapped(&self, st: &State) -> Result<(), Refusal> {
+    /// REQ: OPS-903, OPS-004 (design 4.7, recovery; ADR-1125 point 11) — under the lock, what a
+    /// dead holder left that the recovery units never see (they run only while the job marker
+    /// `private/swapped` exists, design 4.1). Every step of an `install` and of a `self-update`
+    /// holds the lock to its end, so whatever the next lock holder finds open has no live
+    /// holder:
+    /// - a helper job before its swap (`downloading`, `verifying`) is closed `failed`
+    ///   (`interrupted`) and its staged file removed;
+    /// - a helper job in its swap with no marker (it died after linking or renaming
+    ///   `wrendns.prev`, before the marker) has not put the new binary in place: while the binary
+    ///   is still the journal's "from", the swap is undone and the job closed `failed`
+    ///   (`interrupted`); a binary that is already the "to" gets the marker, so the recovery
+    ///   units run the restart and the start check;
+    /// - an open `cli` entry is finished or undone by the hashes and closed;
+    /// - a job marker with no open job is removed.
+    ///
+    /// So a helper or a `self-update` killed at any step never leaves every later install
+    /// `busy`, nor `self-update` refused.
+    pub(crate) fn settle_dead(&self, st: &State) -> Result<(), Refusal> {
         let Some(mut job) = st.journal()?.open_job().cloned() else {
+            if st.swapped() {
+                st.set_swapped(false)?;
+            }
             return Ok(());
         };
-        if job.origin == Origin::Helper
-            && matches!(job.state, JobState::Downloading | JobState::Verifying)
-        {
-            if let Ok(bin) = self.bin_dir() {
-                let _ = bin.unlink(STAGED);
+        if job.origin == Origin::Cli {
+            self.recover_swap(st, &mut job)?;
+            return Ok(());
+        }
+        match job.state {
+            JobState::Downloading | JobState::Verifying => {
+                if let Ok(bin) = self.bin_dir() {
+                    let _ = bin.unlink(STAGED);
+                }
+                self.close(
+                    st,
+                    &mut job,
+                    JobState::Failed,
+                    Some(Code::Interrupted),
+                    "the job stopped before the swap",
+                )
             }
-            self.close(
+            JobState::Installing if job.phase == Phase::Install && !st.swapped() => {
+                self.settle_unmarked_swap(st, &mut job)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A helper job that died in its swap before the job marker: undone while the binary is
+    /// the journal's "from"; handed to the recovery units (the marker set, the timer started)
+    /// once it is the "to"; left as it is, for `restore_mismatch`, when it is neither.
+    fn settle_unmarked_swap(&self, st: &State, job: &mut Job) -> Result<(), Refusal> {
+        let bin = self.bin_dir()?;
+        let exe = hash_of(&bin, EXE);
+        if exe.is_some() && exe == job.from_sha256 {
+            let _ = bin.unlink(STAGED);
+            let _ = bin.unlink(PREV_TMP);
+            return self.close(
                 st,
-                &mut job,
+                job,
                 JobState::Failed,
                 Some(Code::Interrupted),
-                "the job stopped before the swap",
-            )?;
+                "the job stopped in its swap before the new binary was in place: undone, the binary did not change",
+            );
+        }
+        if exe.is_some() && exe == job.to_sha256 {
+            st.set_swapped(true)?;
+            if let Err(e) = self.systemd.start(RECOVER_TIMER) {
+                warn!("the recovery timer did not start: {e}");
+            }
         }
         Ok(())
     }
@@ -261,7 +310,7 @@ impl Helper<'_> {
 
     /// The checks before the network, in the design's order (4.5 step 1 and 2).
     fn precheck(&self, st: &State) -> Result<(Inputs, Dir), Refusal> {
-        self.settle_unswapped(st)?;
+        self.settle_dead(st)?;
         let journal = st.journal()?;
         st.probation()?;
         let counters = st.counters()?;
@@ -527,21 +576,28 @@ impl Helper<'_> {
             }
             Err(e) => return Err(self.fetch_failed(&asset.name, url, &e)),
         };
-        let to_sha = self.stage(bin, &data, &asset.sha256)?;
+        let to_sha = Self::stage(bin, &data, &asset.sha256, self.job_space(data.len()))?;
         self.test_staged(bin, Some((&index.version, &index.commit)))?;
         Ok(Staged { index, to_sha })
     }
 
-    /// REQ: OPS-903 (design 4.6 step 2) — `no_space`, then `.wrendns.new` made new after an
-    /// unlink (`O_CREAT|O_EXCL|O_NOFOLLOW`, `0600`), the bytes written are the bytes hashed, the
-    /// hash checked (`bad_hash`), and the same descriptor `fsync`ed and made `0755`.
-    pub(crate) fn stage(&self, bin: &Dir, data: &[u8], want: &str) -> Result<String, Refusal> {
+    /// REQ: OPS-903 (design 4.5 step 4) — the free space a helper job needs beside the binary:
+    /// twice the asset's size plus the margin.
+    pub(crate) fn job_space(&self, len: usize) -> u64 {
+        (len as u64)
+            .saturating_mul(2)
+            .saturating_add(self.limits.space_margin)
+    }
+
+    /// REQ: OPS-903, OPS-004 (design 4.6 step 2; ADR-1125 point 7) — `no_space` when less than
+    /// `need` bytes are free beside the binary (a helper job's [`Self::job_space`]; one binary's
+    /// size for `self-update`, as before), then `.wrendns.new` made new after an unlink
+    /// (`O_CREAT|O_EXCL|O_NOFOLLOW`, `0600`), the bytes written are the bytes hashed, the hash
+    /// checked (`bad_hash`), and the same descriptor `fsync`ed and made `0755`.
+    pub(crate) fn stage(bin: &Dir, data: &[u8], want: &str, need: u64) -> Result<String, Refusal> {
         let free = bin
             .free_space()
             .map_err(|e| Refusal::new(Code::NoSpace, format!("free space unknown: {e}")))?;
-        let need = (data.len() as u64)
-            .saturating_mul(2)
-            .saturating_add(self.limits.space_margin);
         if free < need {
             return Err(Refusal::new(
                 Code::NoSpace,
@@ -617,6 +673,9 @@ impl Helper<'_> {
             return Err(crashed());
         }
         bin.rename(PREV_TMP, PREV).map_err(io)?;
+        // After a restore `wrendns` and `wrendns.prev` are one file, and rename(2) between two
+        // names of one file does nothing: the temporary name would stay beside the binary.
+        bin.unlink(PREV_TMP).map_err(io)?;
         bin.sync().map_err(io)?;
         if self.crashes_after(SwapStep::PrevRenamed) {
             return Err(crashed());
@@ -698,7 +757,10 @@ impl Helper<'_> {
 
     /// Ends a job in a terminal state, then removes the probation record and the job marker.
     /// A journal that cannot be written is `state_unwritable` and nothing else is removed, so
-    /// the job stays open with its record (recovery and the next verb see it as it was).
+    /// the job stays open with its record (recovery and the next verb see it as it was). Once
+    /// the journal says the job ended, the job has ended: a probation record or a marker that
+    /// cannot be removed is logged, not answered as a failure (the next lock holder and the
+    /// recovery unit remove a marker with no open job, [`Self::settle_dead`]).
     pub(crate) fn close(
         &self,
         st: &State,
@@ -717,8 +779,12 @@ impl Helper<'_> {
             job: Some(ended.clone()),
         })?;
         *job = ended;
-        st.clear_probation()?;
-        st.set_swapped(false)?;
+        if let Err(e) = st.clear_probation() {
+            warn!(job = %job.id, "the ended job's probation record was not removed: {e}");
+        }
+        if let Err(e) = st.set_swapped(false) {
+            warn!(job = %job.id, "the ended job's marker was not removed: {e}");
+        }
         self.publish(st, Some(job), None, None, None);
         info!(job = %job.id, state = state.as_str(), code = code.map_or("", Code::as_str), "update job ended");
         Ok(())

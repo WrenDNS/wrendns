@@ -123,16 +123,13 @@ fn ops_004_rollback_outside_and_inside_a_job() {
     assert!(!fx.paths.swapped().exists());
 }
 
-// REQ: OPS-004, OPS-903 — a `self-update` killed after each step of its swap: recovery finishes
-// it (`committed`) and never restarts the unit, runs a start check or restores.
+// REQ: OPS-004, OPS-903 — a `self-update` killed after each step of its swap that leaves the job
+// marker (the recovery units' condition): recovery finishes it (`committed`) and never restarts
+// the unit, runs a start check or restores. A kill before the marker is settled by the next
+// command under the lock (`ops_004_a_killed_self_update_does_not_lock_the_next_one_out`).
 #[test]
 fn ops_004_recovery_after_a_killed_self_update() {
-    for step in [
-        SwapStep::PrevLinked,
-        SwapStep::PrevRenamed,
-        SwapStep::Marked,
-        SwapStep::Renamed,
-    ] {
+    for step in [SwapStep::Marked, SwapStep::Renamed] {
         let fx = Fixture::new();
         let new = new_binary();
         let h = fx.helper();
@@ -143,6 +140,7 @@ fn ops_004_recovery_after_a_killed_self_update() {
         );
         let exe = fx.exe();
         assert!(exe == fx.old || exe == new);
+        assert!(fx.paths.swapped().exists() && fx.paths.prev().exists());
         let (state, pending) = fx.helper().recover_once().unwrap();
         assert_eq!(state, Some(JobState::Committed), "{step:?}");
         assert!(pending.is_none());

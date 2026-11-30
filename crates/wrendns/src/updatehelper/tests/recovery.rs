@@ -7,12 +7,23 @@ use super::fakes::{Fixture, Release};
 use crate::updatehelper::state::{JobState, Journal, Phase};
 use crate::updatehelper::{Code, STATE_VERSION, SwapStep};
 
-const STEPS: [SwapStep; 4] = [
-    SwapStep::PrevLinked,
-    SwapStep::PrevRenamed,
-    SwapStep::Marked,
-    SwapStep::Renamed,
-];
+/// The steps after which the job marker exists, so the recovery units run (design 4.1). A
+/// crash after `PrevLinked` or `PrevRenamed` leaves no marker: the next lock holder settles it
+/// (`review2.rs`), never the units.
+const STEPS: [SwapStep; 2] = [SwapStep::Marked, SwapStep::Renamed];
+
+/// The recovery units' `ConditionPathExists=` lines: the job marker and `wrendns.prev`. A
+/// direct `recover_once` call stands for a unit run only when they hold.
+fn assert_units_run(fx: &Fixture) {
+    assert!(
+        fx.paths.swapped().exists(),
+        "no job marker: the units would not run"
+    );
+    assert!(
+        fx.paths.prev().exists(),
+        "no wrendns.prev: the units would not run"
+    );
+}
 
 fn new_binary() -> Vec<u8> {
     Release::new("1.5.0").binary
@@ -43,6 +54,7 @@ fn ops_903_recovery_finishes_an_interrupted_swap() {
     for step in STEPS {
         let fx = Fixture::new();
         crash_at(&fx, step);
+        assert_units_run(&fx);
         let (state, pending) = fx.helper().recover_once().unwrap();
         assert_eq!(state, Some(JobState::WaitingReady), "{step:?}");
         assert_eq!(fx.exe(), new_binary(), "{step:?}");
@@ -60,24 +72,19 @@ fn ops_903_recovery_finishes_an_interrupted_swap() {
 // REQ: OPS-903 — recovery undoes a swap whose staged file is not the journal's "to".
 #[test]
 fn ops_903_recovery_undoes_a_swap_it_cannot_finish() {
-    for step in [
-        SwapStep::PrevLinked,
-        SwapStep::PrevRenamed,
-        SwapStep::Marked,
-    ] {
-        let fx = Fixture::new();
-        crash_at(&fx, step);
-        std::fs::write(fx.paths.staged(), b"torn").unwrap();
-        let (state, pending) = fx.helper().recover_once().unwrap();
-        assert_eq!(state, Some(JobState::Failed));
-        assert!(pending.is_none());
-        assert_eq!(fx.exe(), fx.old);
-        assert!(!fx.paths.swapped().exists());
-        assert!(!fx.paths.staged().exists());
-        assert_eq!(fx.systemd.restarts.get(), 0);
-        let j = fx.state().journal().unwrap().job.unwrap();
-        assert_eq!(j.code, Some(Code::Interrupted));
-    }
+    let fx = Fixture::new();
+    crash_at(&fx, SwapStep::Marked);
+    assert_units_run(&fx);
+    std::fs::write(fx.paths.staged(), b"torn").unwrap();
+    let (state, pending) = fx.helper().recover_once().unwrap();
+    assert_eq!(state, Some(JobState::Failed));
+    assert!(pending.is_none());
+    assert_eq!(fx.exe(), fx.old);
+    assert!(!fx.paths.swapped().exists());
+    assert!(!fx.paths.staged().exists());
+    assert_eq!(fx.systemd.restarts.get(), 0);
+    let j = fx.state().journal().unwrap().job.unwrap();
+    assert_eq!(j.code, Some(Code::Interrupted));
 }
 
 // REQ: OPS-903 — a restore interrupted before or after its rename is finished.
@@ -102,6 +109,7 @@ fn ops_903_recovery_finishes_an_interrupted_restore() {
         if renamed {
             std::fs::copy(fx.paths.prev(), fx.paths.exe()).unwrap();
         }
+        assert_units_run(&fx);
         let (state, _) = fx.helper().recover_once().unwrap();
         assert_eq!(state, Some(JobState::WaitingReady));
         assert_eq!(fx.exe(), fx.old);
@@ -119,6 +127,7 @@ fn ops_903_recovery_completes_a_start_check() {
     let job = fx.helper().install("1.5.0").unwrap().job;
     let pid = fx.systemd.unit.borrow().main_pid;
     fx.helper().ready(&job, pid).unwrap();
+    assert_units_run(&fx);
     assert_eq!(fx.helper().recover().unwrap(), Some(JobState::Probation));
 }
 
@@ -133,6 +142,7 @@ fn ops_903_second_boot_with_an_unfinished_start_check_restores() {
         u.start_mono = 900;
         u.main_pid = 300;
     });
+    assert_units_run(&fx);
     let (state, pending) = fx.helper().recover_once().unwrap();
     assert_eq!(state, Some(JobState::WaitingReady));
     assert_eq!(pending.as_deref(), Some(job.as_str()));

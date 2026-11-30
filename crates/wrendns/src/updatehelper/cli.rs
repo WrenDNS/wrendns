@@ -39,17 +39,12 @@ impl Helper<'_> {
         Ok((st, lock))
     }
 
-    /// REQ: OPS-903, OPS-004 — under the lock: an open `cli` entry is a command that died, so
-    /// its swap is finished or undone and the entry closed; a helper job that never reached its
-    /// swap is closed `failed`. A helper job from its swap on is left to the helper's units.
+    /// REQ: OPS-903, OPS-004 — under the lock, what a dead command or helper left
+    /// ([`Helper::settle_dead`]): an open `cli` entry finished or undone and closed, a helper job
+    /// that never put its new binary in place closed `failed`, a marker with no open job
+    /// removed. A helper job from its marked swap on is left to the helper's units.
     fn settle_cli(&self, st: &State) -> Result<(), Refusal> {
-        self.settle_unswapped(st)?;
-        if let Some(mut job) = st.journal()?.open_job().cloned()
-            && job.origin == Origin::Cli
-        {
-            self.recover_swap(st, &mut job)?;
-        }
-        Ok(())
+        self.settle_dead(st)
     }
 
     fn cli_job(&self, from_sha: Option<String>, to_sha: Option<String>) -> Result<Job, Refusal> {
@@ -99,7 +94,9 @@ impl Helper<'_> {
         }
         let bin = self.check_prefix()?;
         let from = hash_of(&bin, EXE);
-        let to = self.stage(&bin, data, want).inspect_err(|_| {
+        // REQ: OPS-004 (ADR-1125 point 7, owner ruling 2026-11-30) — the plain command needs
+        // about one binary's size free, as before; the margin is for helper jobs only.
+        let to = Self::stage(&bin, data, want, data.len() as u64).inspect_err(|_| {
             let _ = bin.unlink(STAGED);
         })?;
         self.test_staged(&bin, None)?;
@@ -265,6 +262,17 @@ impl Helper<'_> {
             ));
         }
         let mut job = open.clone();
+        if job.phase == Phase::Restore {
+            // The previous binary is already back on disk: the job ends `restored`, never
+            // `committed` for a release the node no longer runs.
+            return self.close(
+                &st,
+                &mut job,
+                JobState::Restored,
+                Some(Code::ClosedByOperator),
+                "the previous binary is back; its start check was closed by sudo wrendns self-update --close-probation",
+            );
+        }
         self.close(
             &st,
             &mut job,
