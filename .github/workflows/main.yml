@@ -532,6 +532,15 @@ jobs:
         if: runner.environment == 'github-hosted'
       # `wedge-test` is the watchdog e2e's hook (OPS-012): inert without WRENDNS_WEDGE_AFTER_SECS.
       - run: cargo build --profile bench-fast -p wrendns --features wedge-test
+      # REQ: OPS-903, NFR-003 (T43.2 AC 7 and 12; ADR-1125 point 15l) — the update helper's tests
+      # that drop to another uid are #[ignore]d in the unprivileged test jobs (listed there as
+      # ignored, never passed unrun) and run here as root.
+      - name: update helper children (as root)
+        run: |
+          exe=$(cargo test --profile bench-fast -p wrendns --bin wrendns --no-run 2>&1 \
+            | sed -n 's|.*Executable unittests src/main.rs (\(.*\))|\1|p')
+          test -n "$exe"
+          sudo "$exe" --ignored updatehelper::tests::children
       - name: Compose bundle
         run: |
           sh .github/scripts/apt-install.sh dnsutils minisign
