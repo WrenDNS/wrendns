@@ -443,6 +443,8 @@ export const api = {
   mapWorld: (q: { node?: string } = {}) => get<S['MapWorld']>('/map/world', q),
   geoip: () => get<S['GeoipStatus']>('/map/geoip'),
   geoipUpdate: () => post<S['GeoipStatus']>('/map/geoip/update'),
+  // REQ: OBS-902, API-901 (T26.9) - asks the source for the size and reports the space: nothing is written.
+  geoipCheck: () => post<S['GeoipCheck']>('/map/geoip/check'),
   geoipDelete: () => call<S['GeoipStatus']>('DELETE', '/map/geoip'),
   // `[map]` as a whole: the GeoIP card reads it and writes it back with its own `geoip` part (an admin's).
   geoipSettings: () => get<S['ConfigEntry']>('/map-settings/default'),

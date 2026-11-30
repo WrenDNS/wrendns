@@ -10,7 +10,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::net::IpAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -113,8 +112,7 @@ impl Api {
 /// Reads everything the importer uses from the server at `base` (e.g.
 /// `http://192.168.1.2:5380`) with an API token.
 pub(crate) async fn fetch(base: &str, token: &str) -> Result<Export, String> {
-    let client =
-        wrendns_filter::fetch::Client::new(Arc::new(wrendns_filter::fetch::SystemResolver), &[])?;
+    let client = wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[])?;
     let api = Api {
         client,
         base: base.trim_end_matches('/').to_owned(),

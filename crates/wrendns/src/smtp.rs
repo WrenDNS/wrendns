@@ -290,6 +290,21 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(())
 }
 
+/// Connects to `host:port` on the addresses the node's resolver gives, the first that answers.
+async fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
+    let ips = crate::node_resolver::resolve_host(host)
+        .await
+        .map_err(|e| format!("{host}:{port}: {e}"))?;
+    let mut last = format!("{host}:{port}: the server has no address");
+    for ip in ips {
+        match TcpStream::connect((ip, port)).await {
+            Ok(t) => return Ok(t),
+            Err(e) => last = format!("{host}:{port}: {e}"),
+        }
+    }
+    Err(last)
+}
+
 /// Sends `m` through `server`.
 pub(crate) async fn send(server: &Server, m: &Message) -> Result<(), String> {
     if !valid_address(&m.from) {
@@ -299,13 +314,11 @@ pub(crate) async fn send(server: &Server, m: &Message) -> Result<(), String> {
         return Err("`to`: give one or more email addresses".into());
     }
     let data = render(m, crate::pipeline::unix_now(), rand::random());
-    let tcp = tokio::time::timeout(
-        STEP,
-        TcpStream::connect((server.host.as_str(), server.port)),
-    )
-    .await
-    .map_err(|_| format!("{}:{}: no answer", server.host, server.port))?
-    .map_err(|e| format!("{}:{}: {e}", server.host, server.port))?;
+    // REQ: UPS-009 (T26.8) - the server is found through the node's own resolver, so an own block
+    // list does not stop the alert and a failure names the list.
+    let tcp = tokio::time::timeout(STEP, connect(&server.host, server.port))
+        .await
+        .map_err(|_| format!("{}:{}: no answer", server.host, server.port))??;
     let name = ServerName::try_from(server.host.clone()).map_err(|e| e.to_string())?;
     match server.security {
         Security::Tls => {

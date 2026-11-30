@@ -20,7 +20,7 @@ use tracing::{debug, info, warn};
 use wrendns_config::Config;
 
 pub use self::http::{
-    BodySink, BodyStream, Client, Conditional, HttpError, Resolve, Response, Streamed,
+    BodyInfo, BodySink, BodyStream, Client, Conditional, HttpError, Resolve, Response, Streamed,
     SystemResolver,
 };
 pub use self::store::{ListMeta, Store, content_hash, count_lines};
@@ -429,6 +429,7 @@ impl Fetcher {
             Conditional {
                 etag: meta.etag.clone(),
                 last_modified: meta.last_modified.clone(),
+                range_from: None,
             }
         } else {
             Conditional::default()
@@ -567,6 +568,7 @@ impl Fetcher {
     /// The checks are the buffered ones (empty or HTML body, too many invalid lines, unchanged,
     /// shrunk), made from what the spool counted as the body arrived. On success the temp file
     /// replaces the stored source; otherwise it is deleted.
+    #[allow(clippy::too_many_lines)] // one list: download, check, decide, store
     async fn refresh_streamed(
         &self,
         spec: &ListSpec,
@@ -601,10 +603,18 @@ impl Fetcher {
                     Err("server answered 304 but no copy is stored".to_owned())
                 };
             }
-            Ok(Streamed::Body {
-                etag,
-                last_modified,
-            }) => (etag, last_modified),
+            // A list download never asks for a range, so a `Partial` is not seen here.
+            Ok(
+                Streamed::Body {
+                    etag,
+                    last_modified,
+                }
+                | Streamed::Partial {
+                    etag,
+                    last_modified,
+                    ..
+                },
+            ) => (etag, last_modified),
         };
         let finished = tokio::task::spawn_blocking(move || spool.finish())
             .await

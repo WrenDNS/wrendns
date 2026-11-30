@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 /// The file name inside `<data_dir>/geoip/`.
 pub(crate) const FILE: &str = "country.ttgeo";
+/// The name of the download's `.part` (`country.part`).
+pub(crate) const PART: &str = "country";
 const MAGIC: [u8; 8] = *b"TTGEO\0\0\x01";
 const VERSION: u32 = 1;
 const HEADER_LEN: usize = 40;
@@ -36,8 +38,6 @@ pub(crate) struct Limits {
     pub(crate) min_countries: usize,
     /// A new database may differ from the one it replaces by at most this percent of rows.
     pub(crate) max_change_pct: u64,
-    /// Compressed bytes read from the network.
-    pub(crate) max_download: u64,
     /// Uncompressed bytes parsed.
     pub(crate) max_inflated: u64,
     /// Source rows kept while parsing (about 2 times the real file): the heap is bounded by this,
@@ -53,7 +53,6 @@ impl Limits {
         min_rows: 100_000,
         min_countries: 150,
         max_change_pct: 30,
-        max_download: 32 * 1024 * 1024,
         max_inflated: 96 * 1024 * 1024,
         max_rows: 1_200_000,
         max_rows_v6: 700_000,
@@ -63,7 +62,6 @@ impl Limits {
         min_rows: 6,
         min_countries: 2,
         max_change_pct: 30,
-        max_download: 32 * 1024 * 1024,
         max_inflated: 96 * 1024 * 1024,
         max_rows: 1_200_000,
         max_rows_v6: 700_000,
@@ -415,40 +413,25 @@ impl Table {
 
 /// Reads a gzip file of CSV lines into `c` without holding the uncompressed text: the inflater
 /// keeps its own 32 KiB window and the lines are fed as they come out.
+#[cfg(test)]
 pub(crate) fn read_gzip_csv(data: &[u8], c: &mut Collector, max_out: u64) -> Result<(), Reject> {
-    use miniz_oxide::inflate::stream::{InflateState, inflate};
-    use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+    read_gzip_csv_from(data, c, max_out)
+}
 
-    // REQ: OBS-902 - a body that does not start with the gzip magic is another format (a raw
-    // `.mmdb`, a zip, an HTML page), not a damaged country CSV.
-    if data.len() >= 2 && (data[0] != 0x1f || data[1] != 0x8b) {
-        return Err(Reject::UnsupportedFormat);
-    }
-    let body_start = gzip_header_len(data).ok_or(Reject::Corrupt)?;
-    if data.len() < body_start + 8 {
-        return Err(Reject::Corrupt);
-    }
-    let body_end = data.len() - 8;
-    let want_crc = u32::from_le_bytes(data[body_end..body_end + 4].try_into().unwrap_or([0; 4]));
-    let mut state = InflateState::new_boxed(DataFormat::Raw);
-    let mut out = [0u8; 16 * 1024];
-    let mut pos = body_start;
-    let mut crc = Crc::new();
-    let mut total: u64 = 0;
+/// REQ: OBS-902, NFR-001 (T26.9) - the same, from a `Read` (the `.part` on disk): neither the
+/// compressed body nor the text is ever held, and the digest of the file is taken as it streamed.
+pub(crate) fn read_gzip_csv_from<R: Read>(
+    r: R,
+    c: &mut Collector,
+    max_out: u64,
+) -> Result<(), Reject> {
     let mut line: Vec<u8> = Vec::with_capacity(MAX_LINE);
-    loop {
-        let r = inflate(&mut state, &data[pos..body_end], &mut out, MZFlush::None);
-        pos += r.bytes_consumed;
-        let chunk = &out[..r.bytes_written];
-        crc.update(chunk);
+    let mut first = true;
+    super::disk::inflate_gzip(r, max_out, |chunk| {
         // REQ: OBS-902 - the first text of a CSV has no NUL byte; a MaxMind database (`.mmdb`,
         // gzipped) opens with binary data, so say "not the expected format", not "malformed".
-        if total == 0 && chunk.contains(&0) {
+        if std::mem::take(&mut first) && chunk.contains(&0) {
             return Err(Reject::UnsupportedFormat);
-        }
-        total += chunk.len() as u64;
-        if total > max_out {
-            return Err(Reject::TooLarge);
         }
         for &b in chunk {
             if b == b'\n' {
@@ -462,25 +445,17 @@ pub(crate) fn read_gzip_csv(data: &[u8], c: &mut Collector, max_out: u64) -> Res
                 line.push(b);
             }
         }
-        match r.status {
-            Ok(MZStatus::StreamEnd) => break,
-            Ok(_) if r.bytes_consumed == 0 && r.bytes_written == 0 => return Err(Reject::Corrupt),
-            Ok(_) => {}
-            Err(_) => return Err(Reject::Corrupt),
-        }
-    }
+        Ok(())
+    })?;
     if !line.is_empty() {
         let text = std::str::from_utf8(&line).map_err(|_| Reject::Malformed(c.lines + 1))?;
         c.push_line(text)?;
-    }
-    if crc.finish() != want_crc {
-        return Err(Reject::Corrupt);
     }
     Ok(())
 }
 
 /// The length of a gzip member's header (RFC 1952), or `None` when it isn't one.
-fn gzip_header_len(d: &[u8]) -> Option<usize> {
+pub(crate) fn gzip_header_len(d: &[u8]) -> Option<usize> {
     if d.len() < 18 || d[0] != 0x1f || d[1] != 0x8b || d[2] != 8 {
         return None;
     }
@@ -581,19 +556,57 @@ pub(crate) fn write_tmp(
     Ok(tmp)
 }
 
+/// The steps of the swap, in order (a test stops before each).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    SyncNew,
+    LinkPrev,
+    Rename,
+    SyncDir,
+}
+
 /// Makes the temporary file the database: the current one stays as `.prev` until the next
 /// success, and the swap is one rename, so a crash leaves the old database or the new one, never
 /// neither.
+#[cfg(test)]
 pub(crate) fn publish(dir: &Path, tmp: &Path) -> io::Result<()> {
+    publish_with(dir, tmp, true, None)
+}
+
+/// REQ: OBS-902 (T26.9, ADR-1122 section 5 point 7) - the swap: `fsync` the new file; when `keep`
+/// is on, hard-link the current file to `.prev` (the current name still holds the old file);
+/// rename the new file over the current name (one step that replaces it); `fsync` the directory.
+/// With `keep` off an old `.prev` is removed. `stop_before` ends the call with an error before that
+/// step (a test's crash).
+pub(crate) fn publish_with(
+    dir: &Path,
+    tmp: &Path,
+    keep: bool,
+    stop_before: Option<Step>,
+) -> io::Result<()> {
+    let at = |s: Step| -> io::Result<()> {
+        if stop_before == Some(s) {
+            Err(io::Error::other("stopped (test)"))
+        } else {
+            Ok(())
+        }
+    };
     let cur = path(dir);
-    if cur.exists() {
-        let prev = prev_path(dir);
+    let prev = prev_path(dir);
+    at(Step::SyncNew)?;
+    File::open(tmp)?.sync_all()?;
+    at(Step::LinkPrev)?;
+    if keep && cur.exists() {
         let _ = fs::remove_file(&prev);
         if fs::hard_link(&cur, &prev).is_err() {
             let _ = fs::copy(&cur, &prev);
         }
+    } else if !keep {
+        let _ = fs::remove_file(&prev);
     }
+    at(Step::Rename)?;
     fs::rename(tmp, &cur)?;
+    at(Step::SyncDir)?;
     #[cfg(unix)]
     if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
@@ -601,8 +614,10 @@ pub(crate) fn publish(dir: &Path, tmp: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes the database, its previous copy and any half-written file.
+/// Removes the database, its previous copy and any half-written or half-downloaded file.
 pub(crate) fn remove_all(dir: &Path) -> io::Result<()> {
+    super::disk::remove_part(dir, PART);
+    super::disk::remove_last(dir);
     for p in [path(dir), prev_path(dir), tmp_path(dir)] {
         match fs::remove_file(&p) {
             Ok(()) => {}

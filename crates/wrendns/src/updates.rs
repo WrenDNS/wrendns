@@ -121,8 +121,7 @@ async fn fetch(client: &wrendns_filter::fetch::Client, url: &str) -> Result<Vec<
 
 /// One check: the index and its signature, verified, compared.
 async fn check_once(override_url: Option<&str>) -> Result<Index, String> {
-    let client =
-        wrendns_filter::fetch::Client::new(Arc::new(wrendns_filter::fetch::SystemResolver), &[])?;
+    let client = wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[])?;
     let url = index_url(override_url);
     let index = fetch(&client, &url).await?;
     let sig = fetch(&client, &format!("{url}.minisig")).await?;

@@ -236,14 +236,22 @@ impl Rfc2136 {
         } else {
             format!("{}:53", self.server)
         };
-        let addrs: Vec<_> = tokio::net::lookup_host(&target)
+        // REQ: UPS-009 (T26.8) - the node's own resolver, not the OS one: the server's name is
+        // found past this node's own block lists like every other fetch.
+        let cannot = || {
+            err(
+                ProviderErrorKind::Unavailable,
+                format!("cannot resolve the server `{}`", self.server),
+            )
+        };
+        let (host, port) = target.rsplit_once(':').ok_or_else(cannot)?;
+        let port: u16 = port.parse().map_err(|_| cannot())?;
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let addrs: Vec<std::net::SocketAddr> = crate::node_resolver::resolve_host(host)
             .await
-            .map_err(|_| {
-                err(
-                    ProviderErrorKind::Unavailable,
-                    format!("cannot resolve the server `{}`", self.server),
-                )
-            })?
+            .map_err(|_| cannot())?
+            .into_iter()
+            .map(|ip| std::net::SocketAddr::new(ip, port))
             .collect();
         let mut last = String::from("the server has no address");
         for a in addrs {

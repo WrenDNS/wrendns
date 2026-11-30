@@ -519,7 +519,7 @@ impl Reader {
             resolver: input
                 .resolver
                 .clone()
-                .unwrap_or_else(|| Arc::new(wrendns_filter::fetch::SystemResolver)),
+                .unwrap_or_else(|| crate::node_resolver::shared()),
             input,
             tx,
             rx,

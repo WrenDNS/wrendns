@@ -5,7 +5,6 @@
 //! fetch in a child process as `wrendns-upd`; [`InProcess`] is the fetch `self-update` has
 //! always used, and what the tests drive against the local fake release server.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Why a fetch gave no bytes.
@@ -40,8 +39,8 @@ impl Fetch for InProcess {
 
 /// The same fetch from async code (`self-update` runs in a runtime already).
 pub(crate) async fn get_async(url: &str, max: u64, limit: Duration) -> Result<Vec<u8>, FetchError> {
-    use wrendns_filter::fetch::{Client, Conditional, Response, SystemResolver};
-    let client = Client::new(Arc::new(SystemResolver), &[]).map_err(FetchError::Failed)?;
+    use wrendns_filter::fetch::{Client, Conditional, Response};
+    let client = Client::new(crate::node_resolver::shared(), &[]).map_err(FetchError::Failed)?;
     match tokio::time::timeout(limit, client.get(url, &Conditional::default(), max)).await {
         Err(_) => Err(FetchError::TimedOut),
         Ok(Err(e)) if e.message.starts_with("larger than the") => Err(FetchError::TooLarge),

@@ -3239,6 +3239,30 @@ fn map_geoip(g: &crate::MapGeoipConfig, r: &mut Report<'_>) {
     {
         r.err("map.geoip.sha256", "64 hexadecimal digits (a SHA-256)");
     }
+    // REQ: OBS-902 (T26.9, ADR-1122 section 3) - the limits' ranges.
+    let (mib, gib) = (1024 * 1024, 1024 * 1024 * 1024);
+    if !(16 * mib..=4 * gib).contains(&g.max_size.bytes()) {
+        r.err("map.geoip.max_size", "from 16 MiB to 4 GiB");
+    }
+    if let Some(m) = g.min_free
+        && m.bytes() > 64 * gib
+    {
+        r.err("map.geoip.min_free", "from 0 to 64 GiB, or leave it empty");
+    }
+    if !(mib..=gib).contains(&g.write_rate.bytes()) {
+        r.err("map.geoip.write_rate", "from 1 MiB/s to 1 GiB/s");
+    }
+    if let Some(d) = &g.dir {
+        let p = d.as_str();
+        if !(p.starts_with('/') || p.as_bytes().get(1) == Some(&b':'))
+            || p.split(['/', '\\']).any(|c| c == "..")
+        {
+            r.err(
+                "map.geoip.dir",
+                "an absolute path without `..` (it is checked for write access when the node uses it)",
+            );
+        }
+    }
     if let Some(c) = &g.home_country
         && !(c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic()))
     {

@@ -7,6 +7,7 @@
   import BreakerBadge from '../lib/components/BreakerBadge.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
   import TuningSettings from '../lib/components/TuningSettings.svelte';
+  import OwnFetchesCard from '../lib/components/OwnFetchesCard.svelte';
   import ShareBar from '../lib/components/ShareBar.svelte';
   import { currentMode } from '../lib/mode.svelte';
   import { href } from '../lib/router.svelte';
@@ -315,6 +316,8 @@
       </ul>
     {/each}
   </section>
+  <!-- REQ: UPS-009 (T26.8) — whether the node's own downloads skip its own block lists. -->
+  <OwnFetchesCard />
   <div hidden={view !== 'advanced'} data-testid="upstreams-advanced">
   <ConfigEditor kind="upstream" path="upstreams" title="Upstream servers" noun="upstream" fields={upstreamFields}
     summary={(d) => String(d.url ?? '')} onchanged={reload} formAction={tryUpstream}

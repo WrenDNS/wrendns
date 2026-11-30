@@ -228,9 +228,8 @@ async fn poll(
     } else {
         None
     };
-    let client =
-        wrendns_filter::fetch::Client::new(Arc::new(wrendns_filter::fetch::SystemResolver), &[])
-            .map_err(|e| (e, false))?;
+    let client = wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[])
+        .map_err(|e| (e, false))?;
     let max_file = usize::try_from(g.max_bytes.bytes()).unwrap_or(usize::MAX);
     let t = Https {
         client,

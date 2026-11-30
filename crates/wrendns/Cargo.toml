@@ -97,6 +97,11 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 # REQ: NFR-002 (T10.2) — development-only heap profiling (`--features dhat-heap`); not in
 # release builds or the image.
 dhat = { version = "0.3.3", optional = true }
+# REQ: OBS-902, NFR-001 (T26.9) - free space (`statvfs`) and the page cache's `fadvise` for the
+# GeoIP download, without unsafe code; already in the tree (tempfile, wrendns-cluster), so the
+# image does not grow.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.5", features = ["fs"] }
 
 [features]
 dhat-heap = ["dep:dhat"]

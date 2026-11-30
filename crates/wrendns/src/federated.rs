@@ -2573,6 +2573,10 @@ impl Backend for Federated {
     fn geoip_update(&self) -> Result<wrendns_api::model::GeoipStatus, Problem> {
         self.local.geoip_update()
     }
+    // REQ: OBS-902 (T26.9) - the size check asks this node's own source, for its own disk.
+    fn geoip_check(&self) -> Result<wrendns_api::model::GeoipCheck, Problem> {
+        self.local.geoip_check()
+    }
     fn geoip_delete(&self) -> Result<wrendns_api::model::GeoipStatus, Problem> {
         self.local.geoip_delete()
     }

@@ -69,6 +69,7 @@ pub(crate) fn admin_routes(backend: Shared, auth: Arc<crate::auth::Auth>) -> Rou
             axum::routing::post(update_geoip),
         )
         .route("/api/v1/map/geoip", axum::routing::delete(delete_geoip))
+        .route("/api/v1/map/geoip/check", axum::routing::post(check_geoip))
         .with_state((backend, auth))
 }
 
@@ -334,6 +335,47 @@ pub(crate) async fn update_geoip(
         b.geoip_update()
     })
     .await
+}
+
+/// Check the GeoIP download.
+///
+/// Asks the source how long the download is, without taking it, and reports what an install would
+/// need: the download, the unpacked file (an estimate: 8 times a CSV, 3 times a MaxMind-format
+/// file), the old file kept as `.prev`, and the reserve (`min_free`, or the larger of 64 MiB and
+/// 10 % of the rest), against the free space on the database's volume. `ok` is false, with a
+/// `code` (`too_large`, `no_space`, `dir_unwritable`), when the install would be refused. Nothing
+/// is written. Admin only (never an agent); audited as `map.geoip.check`.
+#[utoipa::path(post, path = "/api/v1/map/geoip/check", tag = "map",
+    responses(
+        (status = 200, body = crate::model::GeoipCheck, description = "The size and the space."),
+        (status = 404, body = Problem, description = "This node has no GeoIP database (a resolver pod).")))]
+pub(crate) async fn check_geoip(
+    State((backend, auth)): State<(Shared, Arc<crate::auth::Auth>)>,
+    headers: axum::http::HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    use crate::auth::routes::{principal, reason, remote};
+    let p = match principal(&ext) {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let found = tokio::task::spawn_blocking({
+        let b = Arc::clone(&backend);
+        move || b.geoip_check()
+    })
+    .await
+    .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))));
+    let found = match found {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let a2 = Arc::clone(&auth);
+    let detail = serde_json::json!({ "ok": found.ok, "code": found.code });
+    let _ =
+        tokio::task::spawn_blocking(move || a2.record(&actor, "map.geoip.check", "geoip", &detail))
+            .await;
+    Json(found).into_response()
 }
 
 /// Delete the GeoIP database.

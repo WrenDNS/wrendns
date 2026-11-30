@@ -6,7 +6,6 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::Arc;
 
 use clap::Subcommand;
 use serde_json::{Value, json};
@@ -813,7 +812,7 @@ fn rule_id(action: &str, domain: &str) -> String {
 /// The HTTP client for a node's API, also trusting the certificates in `ca` (a node's
 /// self-signed `[api] tls`, ADR-149).
 pub(crate) fn client(ca: Option<&Path>) -> Result<wrendns_filter::fetch::Client, String> {
-    let resolver = Arc::new(wrendns_filter::fetch::SystemResolver);
+    let resolver = crate::node_resolver::shared();
     match ca {
         Some(p) => wrendns_filter::fetch::Client::with_ca_file(resolver, &p.to_string_lossy()),
         None => wrendns_filter::fetch::Client::new(resolver, &[]),
@@ -2000,11 +1999,8 @@ mod tests {
         let t = table(&["A", "BB"], &[vec!["xyz".into(), "1".into()]]);
         assert_eq!(t, "A    BB\nxyz  1\n");
         let api = Api {
-            client: wrendns_filter::fetch::Client::new(
-                Arc::new(wrendns_filter::fetch::SystemResolver),
-                &[],
-            )
-            .unwrap(),
+            client: wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[])
+                .unwrap(),
             base: "http://127.0.0.1:8053/".into(),
             token: String::new(),
         };

@@ -1588,10 +1588,20 @@
       "id": "geoip",
       "title": "Turn on the country database",
       "term": "GeoIP database",
-      "summary": "The world view needs a database that says which country an address is in. It is never bundled: an admin turns it on here, and each node that serves the console then downloads DB-IP's free IP to Country Lite file (about 5 MB, CC BY 4.0) in the background, at most once a day, verifies it and keeps it in the data directory. Nothing is fetched until you turn it on.",
+      "summary": "The world view needs a database that says which country an address is in. It is never bundled: an admin turns it on here, and each node that serves the console then downloads DB-IP's free IP to Country Lite file (about 5 MB, CC BY 4.0) in the background, at most once a day, verifies it and keeps it in the data directory. Nothing is fetched until you turn it on. The file goes to disk as it arrives, never into memory, and a dropped link resumes where it stopped.",
       "when": "You want the world view to place answers by country. Use your own HTTPS mirror as the source for a site with no internet access.",
-      "example": "Turn it on, press Update now: the state goes Downloading, then Ready with the month and size. A mirror at https://files.example.lan/dbip.csv.gz with its SHA-256 pinned makes the download exactly that file.",
-      "caution": "The checks (a size and row count, no overlaps, both address families, the gzip checksum and a pinned digest if you set one) guard against a truncated or tampered-with file; they don't prove who made it. A failed download keeps the old database and shows an error code. Delete database removes the file and nothing is fetched again until you press Update now. Only an admin changes this; everyone sees the status.",
+      "example": "Turn it on, press Check: the card shows the size of the download, the space it needs and the free space. Press Download: the state goes Downloading, then Ready with the month and size. A mirror at https://files.example.lan/dbip.csv.gz with its SHA-256 pinned makes the download exactly that file.",
+      "caution": "The checks (a size and row count, no overlaps, both address families, the gzip checksum and a pinned digest if you set one) guard against a truncated or tampered-with file; they don't prove who made it. A failed download keeps the old database and shows an error code with its numbers. Delete database removes the file and nothing is fetched again until you press Download. Only an admin changes this; everyone sees the status.",
+      "docs": "geoip-database"
+    },
+    {
+      "id": "geoip-limits",
+      "title": "Limits of the GeoIP download",
+      "term": "GeoIP limits",
+      "summary": "Five settings bound what a download may take from the node. Largest file: a file the source says is longer is refused before a byte is written (default 2 GiB, up to 4 GiB). Space to keep free: what must stay free on the volume after the install; empty means the larger of 64 MiB and a tenth of the install, so a small update works on a small volume. Keep the old file: the database in use stays as .prev during an install (auto: up to 256 MiB). Folder: where the database is kept, for example a USB disk on a Pi. Write rate: the most an install writes a second (default 8 MiB), so the disk and the page cache stay free for DNS.",
+      "when": "You choose a city or larger database, the volume is small, the query log shares the volume, or the node is a Pi with an SD card and you want to spare it.",
+      "example": "A city database of 60 MB needs about 60 MB for the download, about 180 MB unpacked, the same again for the old file and the reserve. Check shows the sum against the free space before you press Download.",
+      "caution": "The query log is kept on the same volume by default (2 GiB of retention). When the log has filled it, an update is refused as no_space and the card says how much the log holds; lower the log's retention or raise the volume. Where the free space can't be read (Windows) the card says so and a full disk fails the write, keeping the old database. Only an admin changes these; everyone sees them.",
       "docs": "geoip-database"
     },
     {
@@ -1733,6 +1743,26 @@
       "example": "A public zone that delegates to 127.0.0.1 gets no query: it could aim the resolver at a service on this machine.",
       "caution": "Turn the switches on only for a test setup or a real authoritative server on this host or network, and prefer a stub zone for the latter: a stub zone's servers may be private. Both are off by default. On Local DNS, “Send a domain to another server”, a stub zone whose server is on this machine shows a box to allow it for that zone only (Save waits for it: without it the zone never answers), and one whose server is on a private network shows an optional box for names outside the zone. Other upstreams set them under Upstreams.",
       "docs": "recursive-resolution-no-forwarder"
+    },
+    {
+      "id": "own-fetches",
+      "title": "The node's own downloads and its block lists",
+      "term": "Own fetches",
+      "summary": "The node itself downloads things: list files, the GeoIP database, update checks, alert and sink endpoints, DNS provider and router APIs. With this on (the default) it finds those servers through your upstream servers and the system's name servers, never through its own block lists, so a list that blocks a name the node needs cannot stop the node's own work.",
+      "when": "A download fails and the node's own block list is the reason, or you block on purpose a host that the node contacts (an update server, a telemetry endpoint) and want the node to keep out as well.",
+      "example": "A list blocks the GeoIP download's host. With this on the database still downloads. With it off the status says blocked_by_own_list, names the list, and offers Allow this name.",
+      "caution": "Off means the node's own fetches follow your block lists, and a fetch that needs a blocked name fails until you allow the name. Allow this name adds a quick rule for the name only.",
+      "docs": "filter-lists"
+    },
+    {
+      "id": "blocked-by-own-list",
+      "title": "A download blocked by the node's own list",
+      "term": "blocked_by_own_list",
+      "summary": "The node could not reach a server for one of its own downloads because one of its own block lists blocks the server's name. The message names the list and the host.",
+      "when": "A GeoIP database, a list or another download fails with this code.",
+      "example": "The GeoIP card says the host download.db-ip.com is blocked by the list Ads and offers Allow this name.",
+      "caution": "Allow this name adds a quick rule that allows the name for everyone, so other devices can reach it too. Turning the own-fetch switch on instead keeps the name blocked for devices.",
+      "docs": "filter-lists"
     },
     {
       "id": "list-limits",

@@ -328,7 +328,7 @@ pub(crate) fn endpoint(cfg: &wrendns_config::Config) -> Option<String> {
 /// The HTTP client with the built-in public roots only (the tests' default).
 #[cfg(test)]
 pub(crate) fn client() -> Option<wrendns_filter::fetch::Client> {
-    match wrendns_filter::fetch::Client::new(Arc::new(wrendns_filter::fetch::SystemResolver), &[]) {
+    match wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[]) {
         Ok(c) => Some(c),
         Err(e) => {
             warn!("OTLP export disabled: {e}");
@@ -379,7 +379,7 @@ impl Clients {
         let pem = ca_pem(cfg, store)?;
         if self.built.as_ref().is_none_or(|(p, _)| *p != pem) {
             let c = wrendns_filter::fetch::Client::with_extra_ca_pem(
-                Arc::new(wrendns_filter::fetch::SystemResolver),
+                crate::node_resolver::shared(),
                 pem.as_deref(),
             )?;
             self.built = Some((pem, c));

@@ -4,11 +4,8 @@
 //! REQ: FLT-003, FLT-004. Both run only where lists are compiled: role `all` or `controller`.
 //! Failures here are logged and never affect DNS (AGENTS.md rule 5).
 
-use std::future::Future;
 use std::io::Write;
-use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -18,56 +15,19 @@ use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 use wrendns_config::{Config, Role};
 use wrendns_filter::compile::{CompileOptions, CompileReport, ListData, ListInput, compile_live};
-use wrendns_filter::fetch::{
-    Client, FetchSettings, Fetcher, ListSpec, Outcome, Resolve, Store, SystemResolver,
-};
+use wrendns_filter::fetch::{Client, FetchSettings, Fetcher, ListSpec, Outcome, Store};
 use wrendns_filter::matcher::{Lookup, Matcher};
 use wrendns_filter::parse::{ListOptions, parse_list};
 use wrendns_filter::snapshot::{MANIFEST, Manifest, Snapshot};
-use wrendns_upstream::Bootstrap;
 
 use crate::pipeline::Pipeline;
-
-/// Resolves list hostnames like hostname upstreams do (UPS-009): through the system resolvers
-/// minus our own listeners. When the system resolver *is* this server (a Pi pointing
-/// `/etc/resolv.conf` at itself), fall back to the OS resolver, which then asks our own
-/// listeners. That's safe: a list download is an HTTP client, not a forwarder, so it can't
-/// loop, and the listeners are bound before the fetcher starts.
-struct ListResolver {
-    bootstrap: Option<Bootstrap>,
-}
-
-impl ListResolver {
-    fn new(listen: &[SocketAddr]) -> Self {
-        let b = Bootstrap::system(listen);
-        Self {
-            bootstrap: (!b.servers().is_empty()).then_some(b),
-        }
-    }
-}
-
-impl Resolve for ListResolver {
-    fn resolve<'a>(
-        &'a self,
-        host: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
-        Box::pin(async move {
-            if let Some(b) = &self.bootstrap
-                && let Ok(ips) = b.resolve(host).await
-            {
-                return Ok(ips);
-            }
-            SystemResolver.resolve(host).await
-        })
-    }
-}
 
 fn build_fetcher(cfg: &Config) -> Result<Arc<Fetcher>, String> {
     let data_dir = Path::new(cfg.node.data_dir.as_str());
     let store = Store::open(data_dir).map_err(|e| format!("{}/lists: {e}", data_dir.display()))?;
-    let listen: Vec<SocketAddr> = cfg.listen.iter().map(|l| l.addr).collect();
+    // REQ: UPS-009 (T26.8) — the node's own resolver, like every other fetch it makes.
     // REQ: API-002 (review 06 q5) — link-local list URLs only when the operator allows them.
-    let client = Client::new(Arc::new(ListResolver::new(&listen)), &[])?
+    let client = Client::new(crate::node_resolver::shared(), &[])?
         .allow_link_local(cfg.filter.allow_link_local_urls);
     Ok(Arc::new(Fetcher::new(
         store,

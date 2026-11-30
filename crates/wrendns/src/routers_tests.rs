@@ -615,8 +615,7 @@ async fn api_016_stored_credential_router_polls_on_primary_only() {
         &board,
     );
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let resolver: Arc<dyn wrendns_filter::fetch::Resolve> =
-        Arc::new(wrendns_filter::fetch::SystemResolver);
+    let resolver: Arc<dyn wrendns_filter::fetch::Resolve> = crate::node_resolver::shared();
     let store = Arc::new(crate::secrets::SecretStore::read_only(
         &wrendns_config::Config::default(),
         Arc::new(|_: &str| None),
@@ -685,8 +684,7 @@ fn api_016_ephemeral_member_skips_routers() {
         &board,
     );
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let resolver: Arc<dyn wrendns_filter::fetch::Resolve> =
-        Arc::new(wrendns_filter::fetch::SystemResolver);
+    let resolver: Arc<dyn wrendns_filter::fetch::Resolve> = crate::node_resolver::shared();
     let store = Arc::new(crate::secrets::SecretStore::read_only(
         &wrendns_config::Config::default(),
         Arc::new(|_: &str| None),
