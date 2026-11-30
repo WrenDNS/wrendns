@@ -115,7 +115,7 @@ sudo -u wrendns wrendns auth setup-token -c /etc/wrendns/wrendns.toml</code></pr
         <li>It asks first: press Enter for the recommended settings, or <b>walk me through the options</b> to pick upstreams (encrypted presets or your own server), starting blocklists (or none), the listen address, the first admin (a setup token, or a password now), and the query log's retention and privacy. Every step shows its default; Enter keeps it. Piped or automated runs (and <code>--yes</code>) ask nothing.</li>
         <li>It creates a <code>wrendns</code> user, writes the config to <code>/etc/wrendns/wrendns.toml</code> (never overwriting yours), and keeps data in <code>/var/lib/wrendns</code>.</li>
         <li>If systemd-resolved holds port 53 (Ubuntu, some Debian setups), it offers to turn the stub listener off (<code>--disable-resolved-stub</code> does it without asking).</li>
-        <li>Updates: <code>sudo wrendns self-update --restart</code> (add <code>--channel edge</code> if you installed with <code>--edge</code>). The previous binary is kept as <code>wrendns.old</code>.</li>
+        <li>Updates: <code>sudo wrendns self-update --restart</code> (add <code>--channel edge</code> if you installed with <code>--edge</code>). The previous binary is kept as <code>wrendns.prev</code>.</li>
         <li>Logs: <code>journalctl -u wrendns -f</code>. Reload after editing the config: <code>sudo systemctl reload wrendns</code>.</li>
         <li>Uninstall: <code>sudo sh install.sh --uninstall</code>. It removes the service and binary, offers to give the machine its own resolver back (systemd-resolved, as it was before), and keeps your config and data unless you ask it to delete them (<code>--purge</code>).</li>
       </ul>

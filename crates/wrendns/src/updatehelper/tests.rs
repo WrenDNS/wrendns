@@ -6,6 +6,7 @@
 
 mod config;
 mod fakes;
+mod index;
 mod install;
 mod probation;
 mod recovery;
