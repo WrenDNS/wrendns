@@ -73,6 +73,12 @@ Until the full registry is built (ADR-1118 point 2, DSC-919), "registry entry" m
 - When an administrator makes a device's first link, they answer two questions. Both are required and have no default. `sharedUse` asks "Does more than one person use this computer?". `childUse` asks "Does a child use this computer?". The answers are kept with the device's links (runtime state on the primary, like the link rows), not in the configuration, so a node whose configuration is managed in Git or by a file can still link.
 - The node sets `sharedUse` to true by itself when a second link appears. An administrator can change either answer on the device page, but `sharedUse: false` is refused (400 `invalid_parameter`, `field: "sharedUse"`) while the device has two or more links. A link counts toward "a second link" from its first exchange (it is then `pending`), and stops counting when it ends; a link whose code was never exchanged does not count. `sharedUse` never returns to false by itself.
 - A link is decided as managed when it was made as managed (`own`), when `childUse` is true (`child_uses_computer`), or when another link on the device is managed (`other_link_managed`) (`link.managedReason`, contract 1).
+- **Stopping the app on a managed link (add-only, contract 1).** `link.userMayStopDns` is set per link by an administrator on the device page: admin only, audited, off by default. It is the node's answer for this link, whatever made the link managed (`own`, `child_uses_computer`, `other_link_managed`). It is sent only on a managed link; on an unmanaged link it is left out and the client's own rule applies. Absent or false means the user may not stop the DNS part, so a managed link on an older node, which never sends it, has no stop.
+  - The client takes the value only from a `GET /api/v1/self` answer received over a trusted connection (the pin or chain check passed). It keeps the last trusted value with the token and the trust entries in the OS credential store, and never in a file a user can edit.
+  - A change takes effect at the client's next read. Withdrawing the allowance does not by itself restart a stopped DNS part.
+  - In Part P1, "stop" means the tray stops its node calls. It keeps every stored item (token, trust entries, install ID, state). Whether the allowance may also stop a device DNS key held by a client service is a Part P3 question and is not decided here.
+  - The node does nothing new when the DNS part is stopped. The silence finding (Operations) stays the only signal, and the device page's words stay "no contact with the token".
+  - A `pending` link already carries `managed` and this field. A link the client has lost on a managed profile stays managed for the client's behaviour.
 - If `sharedUse` is true, every link's read gives category and count with `name` null (`read.names: "hidden"`). The administrator may switch names on for an unmanaged link (off by default). This stops each profile seeing the other's names, linked or not.
 - **A hidden read gives whole hours only.** While `read.names` is `hidden`, the read covers whole hours of the node's clock and ends at the start of the current hour. `from` is rounded down to the start of its hour. `items[].lastAt` is the start of the hour of the last block, and `count` and the order are taken over those whole hours. Cursors page over the same hours. So a hidden read changes at most once an hour and shows no use inside an hour.
   - Rows that share an hour are ordered by `count` descending, then `category.id` (rows with no category last), then a row key that carries no time: a keyed hash of the name, with a new key for each hour that the primary makes and publishes with the link rows, so every member gives the same order and the key does not link one hour's rows to another's. A cursor holds only the hour and that row key. Exact times and the order in which rows were written never change the order or the page boundaries.
@@ -175,6 +181,7 @@ Until the full registry is built (ADR-1118 point 2, DSC-919), "registry entry" m
 | `link.label` | string | The profile's label, set at linking, at most 64 characters. |
 | `link.managed` | boolean | A managed (child's) profile, or decided as one (section 0, Profiles). |
 | `link.managedReason` | string or null | `own` (the link was made as managed), `child_uses_computer` (`childUse` is true) or `other_link_managed` (another link on the device is managed). Null when `managed` is false. |
+| `link.userMayStopDns` | boolean | Sent only on a managed link. True when an administrator allowed the user to stop the DNS part of the app on this link (section 0, Stopping the app). Left out on an unmanaged link. Absent or false means the user may not stop it. |
 | `link.state` | string | `pending` (waiting for an administrator to confirm), `active`, or `removing` (an administrator has started the removal, contract 3). |
 | `link.endsAt` | string or null | The end date an administrator set for the link (`endsAt`, contract 3). Null when none is set. |
 | `link.lapsesAt` | string or null | While `pending`: when the link lapses if nobody confirms it (24 hours after the first exchange). Null in every other state. |
@@ -305,13 +312,14 @@ Every `since` below is the client's clock at the moment it first saw the current
 **Purpose.** Binds one OS profile on one computer to one registry device, and gives the client the link token it uses for the other contracts.
 
 **Who may call.**
-- Making, confirming, removing and revoking a link: a signed-in admin session on the device's page, as for wall displays (`POST /displays` is admin-only, ADR-140). API tokens, Basic credentials and agents get 403. Operators cannot link.
+- Making, confirming, changing `userMayStopDns` on, removing and revoking a link: a signed-in admin session on the device's page, as for wall displays (`POST /displays` is admin-only, ADR-140). API tokens, Basic credentials and agents get 403. Operators cannot link.
 - Exchanging a code: the client, holding the one-time code.
 - Unlinking itself: the client, on an unmanaged link, or on any link in `removing`.
 
 **Operations.**
 - `POST /api/v1/clients/{id}/links`: make a link and its one-time code. `{id}` is the device's registry ID, or its configured name, as other `/clients/{id}` paths take it. The link stores the ID. Answers `201`.
 - `GET /api/v1/clients/{id}/links`: list a device's links (admin, operator, viewer; agents read-only with `config:read`). Everyone sees each link's label, state, `managed`, `managedReason`, `lastUsedAt` and times, the device's `sharedUse` and `childUse`, and, once the link has been confirmed, the install fingerprint (section 0), never the full ID. While a link is `pending` its fingerprint is not shown, so that the administrator types it from the computer's screen (Confirmation). Operators and admins also see the claimed OS account and `lastSource`.
+- `PATCH /api/v1/clients/{id}/links/{linkId}`: change `userMayStopDns` on a link (admin, add-only). The body is `{"userMayStopDns": true|false}` and nothing else; any other member gets 400 `invalid_parameter`. Answers `200` with the link's `info`. A non-admin session, a token or an agent gets 403. The change is audited as `device.link.update` and reaches every member with the link rows (CLU-901).
 - `POST /api/v1/clients/{id}/links/{linkId}/confirm`: confirm a `pending` link (admin). The body may carry `fingerprint`, the install fingerprint the administrator typed (case and the `-` ignored). The node UI always sends it. When it is present and does not match, the confirm gets 400 `invalid_parameter` with `field: "fingerprint"`.
 - `POST /api/v1/clients/{id}/links/{linkId}/remove`: start the two-step removal (admin). The link goes to `removing`.
 - `DELETE /api/v1/clients/{id}/links/{linkId}`: revoke a link at once (admin). Its link token ends within 30 seconds on every member that can reach the primary, and within 16 minutes on any other member (section 0, a member cut off from the primary). The device page says this is for a lost or stolen computer and that the normal way is `remove`.
@@ -327,6 +335,7 @@ Every `since` below is the client's clock at the moment it first saw the current
 | `sharedUse` | boolean | Required on a device's first link, with no default: "Does more than one person use this computer?". Refused with 400 `invalid_parameter` on later links (change it on the device page). |
 | `childUse` | boolean | Required on a device's first link, with no default: "Does a child use this computer?". Refused with 400 on later links. |
 | `endsAt` | string or null | When the link ends. Default null (no end). Shown to the client as `link.endsAt`. |
+| `userMayStopDns` | boolean | Optional, default false. Only on a managed link (400 `invalid_parameter` with `field: "userMayStopDns"` when `managed` is false). Shown to the client as `link.userMayStopDns` (section 0, Stopping the app). The device page shows it as a switch with the help line "Lets the person using this profile stop the app's DNS part. Off by default. It does not remove the link, and you will still see the 24-hour silence finding." |
 | `expiresInMinutes` | integer | How long the one-time code lives: 1 to 60, default 15. |
 
 Response (shown only now):
@@ -335,7 +344,7 @@ Response (shown only now):
 |---|---|---|
 | `linkString` | string | One line for the person to copy into the client (format below). It is plain text to paste. No system may register it as a URL handler, and no web page can trigger it. |
 | `code` | string | The one-time code, also inside `linkString`. |
-| `info` | object | `{id, label, managed, createdAt, codeExpiresAt, endsAt, linkedAt: null}`. |
+| `info` | object | `{id, label, managed, userMayStopDns, createdAt, codeExpiresAt, endsAt, linkedAt: null}`. |
 
 **Link string.** `wrendns-link:1:<base64url JSON>`, base64url without padding.
 - The JSON members are `api` (at most 8 API addresses of at most 128 characters, `https://` only, in the form of section 0, Address forms), `pins` (at most 16 entries, in the form of section 0) and `code`.
@@ -403,7 +412,7 @@ Response (`200`):
 - A link token has no expiry by default. It ends on revoke, on unlink, at the end of `removing`, at `endsAt`, on a lapse, or when the device is deleted. It does not end when the admin who made it is disabled or deleted.
 - A link token is not rotated in P1.
 
-**Audit.** `device.link.create` and `device.link.confirm` (by the admin, with label, `managed`, and `sharedUse` and `childUse` on a first link), `device.link.open` (the exchange, also a repeat), `device.link.remove` (the admin starts `removing`), `device.link.revoke` (by the admin; by `device:` for an unlink; by the node with reason `exposed`, `unconfirmed` for a lapse, `removed` at the end of `removing`, or `ended` at `endsAt`). Each carries the source address and the serving member.
+**Audit.** `device.link.create` and `device.link.confirm` (by the admin, with label, `managed`, and `sharedUse` and `childUse` on a first link), `device.link.open` (the exchange, also a repeat), `device.link.update` (by the admin, for `userMayStopDns`, naming the link and the old and new value), `device.link.remove` (the admin starts `removing`), `device.link.revoke` (by the admin; by `device:` for an unlink; by the node with reason `exposed`, `unconfirmed` for a lapse, `removed` at the end of `removing`, or `ended` at `endsAt`). Each carries the source address and the serving member.
 
 **Privacy.** A link reveals only its own device's name, ID and group display name. The code stays out of URLs and server logs. The link list is visible to the node's users as stated above, never to another link.
 
