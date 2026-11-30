@@ -68,11 +68,16 @@ pub enum Feature {
     /// CLU-010): `[map.geoip]` refuses unknown fields, so an older member refuses an entry that
     /// names the key, and the first stored value waits for every member.
     GeoipDatabases,
+    /// The update orders `update.step`, `update.commit`, `update.restore` and `update.extend` and the
+    /// heartbeat fields of the helper, its job and the rollout record (CLU-902, OPS-903, T43.4,
+    /// ADR-1124 point 11): nothing is replicated; a member that does not announce it is updated by
+    /// hand, and the primary hands over only to members that announce it.
+    UiUpdates,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 16] = [
+    pub const ALL: [Feature; 17] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -89,6 +94,7 @@ impl Feature {
         Self::QlogAnswers,
         Self::OwnFetchBypass,
         Self::GeoipDatabases,
+        Self::UiUpdates,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -110,6 +116,7 @@ impl Feature {
             Self::QlogAnswers => "qlog_answers",
             Self::OwnFetchBypass => "own_fetch_bypass",
             Self::GeoipDatabases => "geoip_databases",
+            Self::UiUpdates => "ui_updates",
         }
     }
 
@@ -134,6 +141,7 @@ impl Feature {
             Self::QlogAnswers => "answer addresses in the query log (segment version 2)",
             Self::OwnFetchBypass => "the switch for the node's own downloads past its block lists",
             Self::GeoipDatabases => "the city and network-owner GeoIP databases",
+            Self::UiUpdates => "updates from the web UI",
         }
     }
 }
@@ -148,7 +156,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 16] = [
+const ANNOUNCED: [Feature; 17] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -165,6 +173,7 @@ const ANNOUNCED: [Feature; 16] = [
     Feature::QlogAnswers,
     Feature::OwnFetchBypass,
     Feature::GeoipDatabases,
+    Feature::UiUpdates,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -307,7 +316,8 @@ mod tests {
                 "guarded_confirm_relay".to_owned(),
                 "qlog_answers".to_owned(),
                 "own_fetch_bypass".to_owned(),
-                "geoip_databases".to_owned()
+                "geoip_databases".to_owned(),
+                "ui_updates".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -364,6 +374,28 @@ mod tests {
             assert!(check(ms, f).is_ok());
         }
         assert!(check([], Feature::PemSecrets).is_ok());
+    }
+
+    // REQ: CLU-902 (T43.4 AC 3) - this build announces `ui_updates`, and the gate lists a member
+    // whose build does not (it is updated by hand), and one that never reported.
+    #[test]
+    fn clu_902_the_gate_lists_a_member_without_ui_updates() {
+        assert!(knows(&own_features(), Feature::UiUpdates));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::Locations, Feature::GeoipDatabases]);
+        let ms = [
+            ("pi-a", "1.4.0", all.as_slice()),
+            ("pi-b", "1.3.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::UiUpdates).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.3.0, which does not know updates from the web UI; upgrade it first"
+        );
+        let r = check_members(&[], &["pi-c".to_owned()], Feature::UiUpdates).unwrap_err();
+        assert_eq!(r.blockers[0].node, "pi-c");
     }
 
     // REQ: DSC-908 - a registered member that never connected counts as not knowing.

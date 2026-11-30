@@ -559,6 +559,15 @@ pub(crate) fn rpc_handler(
                 // through an ephemeral member), a drill's window to record, or a read.
                 return crate::drill::handle(src, cluster, peer, body, ephemeral).await;
             }
+            if crate::update_node::order::is_order(&kind) {
+                // REQ: CLU-902, OPS-903 (T43.4, ADR-1124 point 11) — an update order: taken only
+                // from the member this node knows as primary, after its own checks (refused with
+                // `step_refused` and audited otherwise). Never through an ephemeral member.
+                if ephemeral {
+                    return Err("an ephemeral member can't send update orders".into());
+                }
+                return crate::update_node::order::handle(src, cluster, peer, kind, body).await;
+            }
             if kind == crate::rollout::surface::KIND {
                 // REQ: CLU-013 — a replica's rollout request (a user acted there). An ephemeral
                 // member serves no UI: nothing comes through it.

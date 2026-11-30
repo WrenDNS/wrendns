@@ -533,6 +533,11 @@ impl Host for ProdHost {
             .map_err(|e| e.to_string())
     }
 
+    fn update_probation_until(&self) -> Option<u64> {
+        // REQ: API-910, OPS-903 (T43.4) — what the node last read of its update helper.
+        crate::update_node::probation_until()
+    }
+
     fn restart(&self) -> BoxFuture<()> {
         #[cfg(feature = "e2e")]
         if std::env::var_os(super::restart::E2E_HOOK_ENV).is_some() {

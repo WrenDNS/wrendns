@@ -468,7 +468,7 @@ struct MainLink {
 }
 
 /// What this node knows about a peer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)] // a record of independent flags
 pub struct Member {
     pub node_id: String,
@@ -543,6 +543,32 @@ pub struct Member {
     pub drill: Option<DrillMark>,
     /// REQ: CLU-015 — its stored secrets, from its heartbeats (empty from older nodes).
     pub secrets: SecretsMark,
+    /// REQ: OPS-903, CLU-902 (T43.4) — its update helper, job, last order and (the primary's)
+    /// rollout record, from its heartbeats (empty from older nodes).
+    pub update: UpdateMark,
+}
+
+/// REQ: OPS-903, CLU-902 (T43.4, design 6.2) — what a node reports about updates in its
+/// heartbeats: its helper, the helper's job, the last order it took or refused, and, on the primary,
+/// the rollout record. Each is absent from an older node.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateMark {
+    pub helper: Option<crate::wire::UpdateHelperMsg>,
+    pub job: Option<crate::wire::UpdateJobMsg>,
+    pub order: Option<crate::wire::UpdateOrderMsg>,
+    pub rollout: Option<crate::wire::UpdateRolloutMsg>,
+}
+
+/// REQ: CLU-902 (ADR-1124 point 16) — a rollout record a node keeps: at most 64 steps and 8 KiB.
+/// A larger one is dropped (the primary never sends one).
+fn bounded_rollout(
+    r: Option<crate::wire::UpdateRolloutMsg>,
+) -> Option<crate::wire::UpdateRolloutMsg> {
+    use prost::Message as _;
+    r.filter(|r| {
+        r.steps.len() <= crate::wire::UPDATE_ROLLOUT_MAX_STEPS
+            && r.encoded_len() <= crate::wire::UPDATE_ROLLOUT_MAX_BYTES
+    })
 }
 
 /// REQ: CLU-014 (ADR-151) — a drill as heartbeats carry it.
@@ -689,6 +715,9 @@ pub struct LocalState {
     pub drill: Option<DrillMark>,
     /// REQ: CLU-015 — this node's stored secrets (heartbeats carry them).
     pub secrets: SecretsMark,
+    /// REQ: OPS-903, CLU-902 (T43.4) — this node's update helper, job and last order, and on the
+    /// primary the rollout record (heartbeats carry them).
+    pub update: UpdateMark,
 }
 
 /// REQ: CLU-013 (T13.2, ADR-116) — the canary head: a version sent only to these peers (node
@@ -2571,6 +2600,18 @@ impl Cluster {
         }
     }
 
+    /// REQ: OPS-903, CLU-902 (T43.4) — sets what this node reports about updates and sends a
+    /// heartbeat at once when it changed, so a job's state reaches the primary without waiting.
+    pub fn set_update(&self, f: impl FnOnce(&mut UpdateMark)) {
+        let mut l = self.local.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = l.update.clone();
+        f(&mut l.update);
+        if l.update != before {
+            drop(l);
+            self.local_changed.send_modify(|n| *n += 1);
+        }
+    }
+
     /// Appends a peer's host sample to its history, once per sample (heartbeats repeat it).
     fn record_host(&self, node_id: &str, h: &crate::wire::HostStats) {
         let mut all = self
@@ -2704,6 +2745,10 @@ impl Cluster {
                 credential_issues: l.secrets.credential_issues.clone(),
                 secret_refs: l.secrets.secret_refs.clone(),
                 api_url: Some(self.api_url()),
+                update_helper: l.update.helper.clone(),
+                update_job: l.update.job.clone(),
+                update_order: l.update.order.clone(),
+                update_rollout: l.update.rollout.clone(),
             })),
         }
     }
@@ -2805,6 +2850,7 @@ impl Cluster {
                         drills: prev.as_ref().is_some_and(|p| p.drills),
                         drill: prev.as_ref().and_then(|p| p.drill.clone()),
                         secrets: prev.as_ref().map(|p| p.secrets.clone()).unwrap_or_default(),
+                        update: prev.as_ref().map(|p| p.update.clone()).unwrap_or_default(),
                     },
                 );
                 drop(members);
@@ -2892,6 +2938,14 @@ impl Cluster {
                     if let Some(url) = hb.api_url.take() {
                         m.api_url = sane_api_url(url);
                     }
+                    // REQ: OPS-903, CLU-902 (T43.4) - its update helper, job, last order and rollout
+                    // record (an older node sends none: an empty mark).
+                    m.update = UpdateMark {
+                        helper: hb.update_helper.take(),
+                        job: hb.update_job.take(),
+                        order: hb.update_order.take(),
+                        rollout: bounded_rollout(hb.update_rollout.take()),
+                    };
                     m.last_seen_ms = now;
                     if !hb.trust_fp.is_empty() {
                         m.trust_fp.clone_from(&hb.trust_fp);

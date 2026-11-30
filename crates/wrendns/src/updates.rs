@@ -107,6 +107,7 @@ pub(crate) fn initial(check: bool) -> UpdateStatus {
         checked_unix_seconds: None,
         error: None,
         how: how(&b.install, &b.channel),
+        helper: None,
     }
 }
 

@@ -150,6 +150,7 @@ mod technitium;
 mod traces;
 // REQ: OPS-903 (T43.1, ADR-1124) — the update helper's core, shared with `self-update`.
 #[cfg(unix)]
+mod update_node;
 mod updatehelper;
 mod updates;
 mod upgrade_gate;
