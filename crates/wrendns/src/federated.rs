@@ -2570,15 +2570,15 @@ impl Backend for Federated {
     fn geoip_status(&self) -> Option<wrendns_api::model::GeoipStatus> {
         self.local.geoip_status()
     }
-    fn geoip_update(&self) -> Result<wrendns_api::model::GeoipStatus, Problem> {
-        self.local.geoip_update()
+    fn geoip_update(&self, edition: &str) -> Result<wrendns_api::model::GeoipStatus, Problem> {
+        self.local.geoip_update(edition)
     }
     // REQ: OBS-902 (T26.9) - the size check asks this node's own source, for its own disk.
-    fn geoip_check(&self) -> Result<wrendns_api::model::GeoipCheck, Problem> {
-        self.local.geoip_check()
+    fn geoip_check(&self, edition: &str) -> Result<wrendns_api::model::GeoipCheck, Problem> {
+        self.local.geoip_check(edition)
     }
-    fn geoip_delete(&self) -> Result<wrendns_api::model::GeoipStatus, Problem> {
-        self.local.geoip_delete()
+    fn geoip_delete(&self, edition: &str) -> Result<wrendns_api::model::GeoipStatus, Problem> {
+        self.local.geoip_delete(edition)
     }
     fn geoip_locate(&self, ips: &[std::net::IpAddr]) -> wrendns_api::map::GeoAnswer {
         self.local.geoip_locate(ips)

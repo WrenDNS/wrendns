@@ -505,16 +505,21 @@ pub trait Backend: Send + Sync + 'static {
     /// REQ: OBS-902 (T26.4) - "Update now": starts a fetch on this node (it runs in the
     /// background; the status says how it went). 409 `conflict` when one is running and
     /// `geoip_off` when the toggle is off.
-    fn geoip_update(&self) -> Result<model::GeoipStatus, Problem> {
+    ///
+    /// REQ: OBS-902 (T26.10) - `edition` is `country`, `city` or `network_owner`.
+    fn geoip_update(&self, edition: &str) -> Result<model::GeoipStatus, Problem> {
+        let _ = edition;
         Err(Problem::not_found("this node has no GeoIP database"))
     }
     /// REQ: OBS-902, API-901 (T26.9) - "Check": asks the source for the size of the download and
     /// reports what the install would need, with nothing written (blocking: a request is made).
-    fn geoip_check(&self) -> Result<model::GeoipCheck, Problem> {
+    fn geoip_check(&self, edition: &str) -> Result<model::GeoipCheck, Problem> {
+        let _ = edition;
         Err(Problem::not_found("this node has no GeoIP database"))
     }
     /// REQ: OBS-902 (T26.4) - "Delete database": removes this node's copy.
-    fn geoip_delete(&self) -> Result<model::GeoipStatus, Problem> {
+    fn geoip_delete(&self, edition: &str) -> Result<model::GeoipStatus, Problem> {
+        let _ = edition;
         Err(Problem::not_found("this node has no GeoIP database"))
     }
     /// REQ: OBS-902 (T26.4, T26.5) - the countries of `ips` from this node's database, read by
@@ -1968,7 +1973,7 @@ async fn fallback(
     ),
     components(schemas(
         guarded::GuardedStatus, guarded::GuardedNodeApi, guarded::GuardedNodeStatus, guarded::GuardedSetting, guarded::GuardedPending, guarded::GuardedOutcome, guarded::Supervisor, guarded::GuardedPreviewRequest, guarded::GuardedPreview, guarded::GuardedCheck, guarded::GuardedApplyRequest, guarded::GuardedApplied, guarded::GuardedConfirmRequest, guarded::GuardedRelayRequest, guarded::GuardedResult, guarded::GuardedPendingView, guarded::GuardedProbeLine, guarded::GuardedListenerLine, guarded::ListenValue, guarded::ListenEntry, guarded::ListenTls,
-        map::MapSnapshot, map::MapNode, map::MapEdge, map::MapHealth, map::MapNodeKind, map::MapReason, map::MapRecent, map::MapCounts, map::MapWorld, model::GeoipStatus, map::WorldRegion, map::WorldMarker, map::WorldUnlocated, map::NetworkHealth, map::HealthProblem, map::HealthFlow,
+        map::MapSnapshot, map::MapNode, map::MapEdge, map::MapHealth, map::MapNodeKind, map::MapReason, map::MapRecent, map::MapCounts, map::MapWorld, model::GeoipStatus, model::GeoipEditionStatus, map::WorldRegion, map::WorldMarker, map::WorldUnlocated, map::NetworkHealth, map::HealthProblem, map::HealthFlow,
         model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
         Problem, problem::Code, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow,
         TailDropped,

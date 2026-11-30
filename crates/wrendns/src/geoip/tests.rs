@@ -258,6 +258,7 @@ fn service(src: &Source) -> Arc<GeoIp> {
             free: None,
             retry_pause: Duration::ZERO,
             idle: Duration::from_secs(30),
+            edition_base: Some(format!("{}/", src.url)),
         },
         0,
     ))
@@ -600,6 +601,7 @@ fn service_free(src: &Source, free: &Arc<AtomicU64>) -> Arc<GeoIp> {
             free: Some(Arc::clone(free)),
             retry_pause: Duration::ZERO,
             idle: Duration::from_secs(30),
+            edition_base: None,
         },
         0,
     ))
@@ -1179,6 +1181,7 @@ async fn obs_902_geoip_a_stalled_body_times_out() {
             free: None,
             retry_pause: Duration::ZERO,
             idle: Duration::from_millis(300),
+            edition_base: None,
         },
         0,
     ));
@@ -1238,4 +1241,341 @@ async fn obs_902_geoip_the_last_size_survives_a_restart() {
     std::fs::write(&stray, b"{").unwrap();
     disk::remove_part(&geo_dir(dir.path()), ttgeo::PART);
     assert!(!stray.exists());
+}
+
+// ---------------------------------------------------------------------------------------------
+// REQ: OBS-902, NFR-001, NFR-003 (T26.10) - the city and network owner editions
+
+use super::mmdb::build::{self as mmb, V, map as vmap, s as vs};
+
+const CITY_PATH: &str = "/dbip-city-lite-2026-11.mmdb.gz";
+const OWNER_PATH: &str = "/dbip-asn-lite-2026-11.mmdb.gz";
+
+/// A DB-IP-shaped city file the test writes: 28-bit records, an IPv6 tree.
+fn city_file(epoch: u64) -> Vec<u8> {
+    let rec = |cc: &str, city: &str| {
+        vmap(vec![
+            ("country", vmap(vec![("iso_code", vs(cc))])),
+            ("city", vmap(vec![("names", vmap(vec![("en", vs(city))]))])),
+            (
+                "location",
+                vmap(vec![
+                    ("latitude", V::F64(37.4)),
+                    ("longitude", V::F64(-122.0)),
+                ]),
+            ),
+        ])
+    };
+    let mut sp = mmb::Spec::new(28, 6)
+        .net("8.8.8.0", 24, rec("US", "Mountain View"))
+        .net("2001:db8::", 32, rec("NL", "Amsterdam"));
+    sp.database_type = "DBIP-City-Lite".to_owned();
+    sp.build_epoch = epoch;
+    mmb::build(&sp).unwrap()
+}
+
+/// A DB-IP-shaped network owner file: 24-bit records.
+fn owner_file(epoch: u64) -> Vec<u8> {
+    let mut sp = mmb::Spec::new(24, 6).net(
+        "8.8.8.0",
+        24,
+        vmap(vec![
+            ("autonomous_system_number", V::U32(15169)),
+            ("autonomous_system_organization", vs("Example Org")),
+        ]),
+    );
+    sp.database_type = "DBIP-ASN-Lite (compat=GeoLite2-ASN)".to_owned();
+    sp.build_epoch = epoch;
+    mmb::build(&sp).unwrap()
+}
+
+fn editions_config(dir: &Path, city: bool, owner: bool) -> Config {
+    let mut c = config(dir, None, true);
+    c.map.geoip.databases = wrendns_config::GeoipDatabases {
+        country: false,
+        city,
+        network_owner: owner,
+    };
+    c.map.geoip.min_free = Some(wrendns_config::ByteSize(1));
+    c
+}
+
+fn edition_of(g: &GeoIp, cfg: &Config, name: &str) -> wrendns_api::model::GeoipEditionStatus {
+    g.edition_models(&cfg.map.geoip, NOW)
+        .into_iter()
+        .find(|e| e.edition == name)
+        .unwrap()
+}
+
+fn served(s: &Source) {
+    s.set(CITY_PATH, Reply::Body(gzip(&city_file(NOW - 1_000_000))));
+    s.set(OWNER_PATH, Reply::Body(gzip(&owner_file(NOW - 1_000_000))));
+}
+
+/// REQ: OBS-902 (T26.10 AC 7's server side) - the city file is downloaded, inflated to disk,
+/// checked, installed and looked up; the country file is not fetched while its switch is off, and
+/// the world view's country comes from the city file.
+#[tokio::test]
+async fn obs_902_geoip_city_edition_installs_and_looks_up() {
+    let s = source().await;
+    served(&s);
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let cfg = editions_config(dir.path(), true, false);
+    assert_eq!(edition_of(&g, &cfg, "city").state, "missing");
+    g.tick(&cfg, NOW).await;
+    assert_eq!(
+        s.hits.load(Ordering::SeqCst),
+        1,
+        "one request, for the city file only"
+    );
+    let city = edition_of(&g, &cfg, "city");
+    assert_eq!(city.state, "ready", "{city:?}");
+    assert_eq!(city.database_type.as_deref(), Some("DBIP-City-Lite"));
+    assert_eq!(city.record_size, Some(28));
+    assert_eq!(city.source_month.as_deref(), Some("2026-11"));
+    assert!(city.size_bytes > 40 && city.node_count.unwrap() > 1);
+    assert!(city.attribution.contains("DB-IP"));
+    // the file is in the directory under its own name, and nothing of the country file
+    let files = files_in(&geo_dir(dir.path()));
+    assert!(files.contains(&"city.mmdb".to_owned()), "{files:?}");
+    assert!(
+        !files
+            .iter()
+            .any(|f| f.contains("country") || f.contains(".part") || f.contains(".tmp")),
+        "{files:?}"
+    );
+    assert_eq!(edition_of(&g, &cfg, "country").state, "off");
+    assert_eq!(edition_of(&g, &cfg, "network_owner").state, "off");
+    // a lookup
+    let db = g.city_db().unwrap();
+    let r = db
+        .lookup(ip("8.8.8.8"), &mut super::mmdb::Pages::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (r.country, r.city.as_deref()),
+        (Some(*b"US"), Some("Mountain View"))
+    );
+    // the country answer of the world view
+    let found = g
+        .locate(
+            &cfg.map.geoip,
+            &[ip("8.8.8.8"), ip("2001:db8::1"), ip("10.0.0.1")],
+        )
+        .unwrap();
+    assert_eq!(found, vec![Some(*b"US"), Some(*b"NL"), None]);
+    // not fetched again within the month
+    g.tick(&cfg, NOW + 86_400).await;
+    g.tick(&cfg, NOW + 3 * 86_400).await;
+    assert_eq!(s.hits.load(Ordering::SeqCst), 1);
+}
+
+/// REQ: OBS-902 (T26.10) - the network owner file, 24-bit records, beside the city file; each is
+/// its own file and its own status.
+#[tokio::test]
+async fn obs_902_geoip_network_owner_edition_installs_beside_the_city_file() {
+    let s = source().await;
+    served(&s);
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let cfg = editions_config(dir.path(), true, true);
+    g.tick(&cfg, NOW).await;
+    assert_eq!(s.hits.load(Ordering::SeqCst), 2);
+    let owner = edition_of(&g, &cfg, "network_owner");
+    assert_eq!(owner.state, "ready", "{owner:?}");
+    assert_eq!(owner.record_size, Some(24));
+    assert_eq!(edition_of(&g, &cfg, "city").state, "ready");
+    let files = files_in(&geo_dir(dir.path()));
+    assert!(
+        files.contains(&"city.mmdb".to_owned()) && files.contains(&"network_owner.mmdb".to_owned()),
+        "{files:?}"
+    );
+    let r = g
+        .owner_db()
+        .unwrap()
+        .lookup(ip("8.8.8.8"), &mut super::mmdb::Pages::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (r.asn, r.owner.as_deref()),
+        (Some(15169), Some("Example Org"))
+    );
+}
+
+/// REQ: OBS-902, NFR-003 (T26.10 AC 2) - a file that fails a check never replaces the one in use:
+/// a damaged tree, a bad marker, a file that is not gzip.
+#[tokio::test]
+async fn obs_902_geoip_edition_keeps_the_old_file_when_the_new_one_is_bad() {
+    let s = source().await;
+    served(&s);
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let cfg = editions_config(dir.path(), true, false);
+    g.tick(&cfg, NOW).await;
+    assert_eq!(edition_of(&g, &cfg, "city").state, "ready");
+    let before = std::fs::read(geo_dir(dir.path()).join("city.mmdb")).unwrap();
+    let next = NOW + 40 * 86_400; // 2026-12-28
+    let city = city_file(next - 1_000_000);
+    // a record that points past the data section
+    let mut bad_tree = city.clone();
+    let tree_len = {
+        let db = super::mmdb::Mmdb::open(Box::new(city.clone()), u64::MAX).unwrap();
+        usize::try_from(u64::from(db.meta.node_count) * 7).unwrap()
+    };
+    for b in &mut bad_tree[tree_len - 7..tree_len] {
+        *b = 0xff;
+    }
+    let mut no_marker = city.clone();
+    let at = no_marker
+        .windows(super::mmdb::MARKER.len())
+        .rposition(|w| w == super::mmdb::MARKER)
+        .unwrap();
+    no_marker[at + 4] ^= 0xff;
+    for (bytes, code) in [
+        (gzip(&bad_tree), "mmdb_bad_pointer"),
+        (gzip(&no_marker), "mmdb_no_marker"),
+        (city.clone(), "unsupported_format"),
+    ] {
+        s.set("/dbip-city-lite-2026-12.mmdb.gz", Reply::Body(bytes));
+        // each try is a manual one (the backoff of the last would hold a scheduled one)
+        assert!(g.update_for(super::editions::EditionId::City));
+        g.tick(&cfg, next).await;
+        let st = edition_of(&g, &cfg, "city");
+        assert_eq!(st.state, "ready", "the old database is kept: {st:?}");
+        assert_eq!(st.last_error.as_deref(), Some(code), "{st:?}");
+        assert_eq!(
+            std::fs::read(geo_dir(dir.path()).join("city.mmdb")).unwrap(),
+            before
+        );
+        let files = files_in(&geo_dir(dir.path()));
+        assert!(
+            !files
+                .iter()
+                .any(|f| f.contains(".tmp") || f.contains(".part")),
+            "{files:?}"
+        );
+    }
+    // a good one then replaces it and the old one is kept as `.prev`
+    s.set("/dbip-city-lite-2026-12.mmdb.gz", Reply::Body(gzip(&city)));
+    assert!(g.update_for(super::editions::EditionId::City));
+    g.tick(&cfg, next).await;
+    let st = edition_of(&g, &cfg, "city");
+    assert_eq!(
+        (st.state.as_str(), st.last_error.as_deref()),
+        ("ready", None),
+        "{st:?}"
+    );
+    assert_eq!(st.source_month.as_deref(), Some("2026-12"));
+    let files = files_in(&geo_dir(dir.path()));
+    assert!(files.contains(&"city.mmdb.prev".to_owned()), "{files:?}");
+}
+
+/// REQ: OBS-902 (T26.10) - Delete removes an edition's files and nothing is fetched again until
+/// an admin asks; switching an edition off drops its handle, and on again opens the file with no
+/// request.
+#[tokio::test]
+async fn obs_902_geoip_edition_delete_and_the_switch() {
+    let s = source().await;
+    served(&s);
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let mut cfg = editions_config(dir.path(), true, true);
+    g.tick(&cfg, NOW).await;
+    assert_eq!(s.hits.load(Ordering::SeqCst), 2);
+    // off: the handle goes, the file stays
+    cfg.map.geoip.databases.city = false;
+    g.tick(&cfg, NOW + 10).await;
+    assert!(g.city_db().is_none());
+    assert_eq!(edition_of(&g, &cfg, "city").state, "off");
+    assert!(geo_dir(dir.path()).join("city.mmdb").exists());
+    // on again: opened from disk, no request
+    cfg.map.geoip.databases.city = true;
+    g.tick(&cfg, NOW + 20).await;
+    assert!(g.city_db().is_some());
+    assert_eq!(s.hits.load(Ordering::SeqCst), 2);
+    // delete the city file: its files go, the owner file stays, and nothing is fetched
+    g.delete_for(super::editions::EditionId::City).unwrap();
+    assert!(g.city_db().is_none());
+    let files = files_in(&geo_dir(dir.path()));
+    assert!(!files.iter().any(|f| f.starts_with("city")), "{files:?}");
+    assert!(files.contains(&"network_owner.mmdb".to_owned()));
+    g.tick(&cfg, NOW + 2 * 86_400).await;
+    assert_eq!(
+        s.hits.load(Ordering::SeqCst),
+        2,
+        "a deleted file is not fetched again"
+    );
+    assert_eq!(edition_of(&g, &cfg, "city").state, "missing");
+    // an admin's Update now fetches it again
+    assert!(g.update_for(super::editions::EditionId::City));
+    g.tick(&cfg, NOW + 3 * 86_400).await;
+    assert_eq!(edition_of(&g, &cfg, "city").state, "ready");
+    assert_eq!(s.hits.load(Ordering::SeqCst), 3);
+}
+
+/// REQ: OBS-902, API-901 (T26.10) - Check for an edition: the announced size and the need, with
+/// the 3 times estimate of a MaxMind-format file, and nothing written.
+#[tokio::test]
+async fn obs_902_geoip_edition_check_reports_the_size() {
+    let s = source().await;
+    served(&s);
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let cfg = editions_config(dir.path(), true, false);
+    g.tick(&cfg, NOW).await; // sets the directory
+    let before = files_in(&geo_dir(dir.path()));
+    let check = |g: Arc<GeoIp>, cfg: Config| async move {
+        tokio::task::spawn_blocking(move || {
+            g.check_for(
+                super::editions::EditionId::NetworkOwner,
+                &cfg.map.geoip,
+                NOW,
+            )
+        })
+        .await
+        .unwrap()
+    };
+    let c = check(Arc::clone(&g), cfg.clone()).await;
+    assert!(c.ok, "{c:?}");
+    assert!(c.url.unwrap().ends_with(OWNER_PATH));
+    let size = c.size.unwrap();
+    assert_eq!(c.inflated_estimate, Some(size * 3));
+    assert_eq!(
+        files_in(&geo_dir(dir.path())),
+        before,
+        "nothing was written"
+    );
+    // above max_size: refused with both numbers
+    let mut cfg2 = cfg.clone();
+    cfg2.map.geoip.max_size = wrendns_config::ByteSize(size - 1);
+    let c = check(Arc::clone(&g), cfg2).await;
+    assert_eq!(c.code.as_deref(), Some("too_large"), "{c:?}");
+}
+
+/// REQ: OBS-902 (T26.10) - an edition that is switched off is never requested, and the status
+/// says so.
+#[tokio::test]
+async fn obs_902_geoip_editions_off_make_no_request() {
+    let s = source().await;
+    served(&s);
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let mut cfg = editions_config(dir.path(), false, false);
+    cfg.map.geoip.databases.country = true;
+    cfg.map.geoip.source_url = Some(SafeString::new(format!("{}/db.csv.gz", s.url)).unwrap());
+    s.set("/db.csv.gz", Reply::Body(gzip(csv().as_bytes())));
+    g.tick(&cfg, NOW).await;
+    assert_eq!(s.hits.load(Ordering::SeqCst), 1, "only the country file");
+    let all = g.edition_models(&cfg.map.geoip, NOW);
+    assert_eq!(
+        all.iter()
+            .map(|e| (e.edition.as_str(), e.state.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("country", "ready"),
+            ("city", "off"),
+            ("network_owner", "off")
+        ]
+    );
 }

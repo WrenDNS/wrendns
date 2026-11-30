@@ -2982,18 +2982,27 @@ impl Backend for ApiBackend {
         })
     }
 
-    fn geoip_update(&self) -> Result<wrendns_api::model::GeoipStatus, Problem> {
+    fn geoip_update(&self, edition: &str) -> Result<wrendns_api::model::GeoipStatus, Problem> {
         let cfg = self.src.config.load();
         if cfg.node.role == wrendns_config::Role::Resolver {
             return Err(Problem::not_found("this node keeps no GeoIP database"));
         }
+        let id = geoip_edition(edition)?;
         if !cfg.map.geoip.enabled {
             return Err(
                 Problem::new(Code::Conflict, "GeoIP is off: turn on [map.geoip] first")
                     .hint("Settings, Query handling, GeoIP database: the toggle (an admin's)."),
             );
         }
-        if !self.src.geoip.request_update() {
+        // REQ: OBS-902 (T26.10) - an edition that is switched off is not fetched.
+        if !id.on(&cfg.map.geoip) {
+            return Err(Problem::new(
+                Code::Conflict,
+                format!("the {} database is switched off", id.word()),
+            )
+            .hint("Settings, Query handling, GeoIP database: the switch of that database (an admin's)."));
+        }
+        if !self.src.geoip.update_for(id) {
             return Err(Problem::new(
                 Code::Conflict,
                 "a GeoIP download is already running on this node",
@@ -3006,15 +3015,16 @@ impl Backend for ApiBackend {
     }
 
     // REQ: OBS-902, API-901 (T26.9) - "Check": the size the source announces, and the space.
-    fn geoip_check(&self) -> Result<wrendns_api::model::GeoipCheck, Problem> {
+    fn geoip_check(&self, edition: &str) -> Result<wrendns_api::model::GeoipCheck, Problem> {
         let cfg = self.src.config.load();
         if cfg.node.role == wrendns_config::Role::Resolver {
             return Err(Problem::not_found("this node keeps no GeoIP database"));
         }
+        let id = geoip_edition(edition)?;
         let c = self
             .src
             .geoip
-            .check(&cfg.map.geoip, crate::pipeline::unix_now());
+            .check_for(id, &cfg.map.geoip, crate::pipeline::unix_now());
         Ok(wrendns_api::model::GeoipCheck {
             url: c.url,
             size_bytes: c.size,
@@ -3032,12 +3042,13 @@ impl Backend for ApiBackend {
         })
     }
 
-    fn geoip_delete(&self) -> Result<wrendns_api::model::GeoipStatus, Problem> {
+    fn geoip_delete(&self, edition: &str) -> Result<wrendns_api::model::GeoipStatus, Problem> {
         let cfg = self.src.config.load();
         if cfg.node.role == wrendns_config::Role::Resolver {
             return Err(Problem::not_found("this node keeps no GeoIP database"));
         }
-        self.src.geoip.delete().map_err(|e| {
+        let id = geoip_edition(edition)?;
+        self.src.geoip.delete_for(id).map_err(|e| {
             Problem::internal(format!("the GeoIP database couldn't be removed: {e}"))
         })?;
         Ok(self
@@ -6929,6 +6940,16 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
         {
             Some(wrendns_cluster::gate::Feature::OwnFetchBypass)
         }
+        // REQ: OBS-902, CLU-010 (T26.10, ADR-1122 section 4) - `[map.geoip] databases` is left out
+        // of the stored entry while it is the default; a value that is not (the city or the network
+        // owner on, or the country off) is a key an older member's `[map.geoip]` refuses.
+        ManagedKind::Map
+            if w.body.as_ref().is_some_and(geoip_databases_stored)
+                // A value the files set is kept in the stored entry too.
+                || (w.body.is_some() && !src.file_config.load().map.geoip.databases.is_default()) =>
+        {
+            Some(wrendns_cluster::gate::Feature::GeoipDatabases)
+        }
         _ => None,
     };
     if let Some(feature) = gated_feature
@@ -6939,6 +6960,21 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
             .hint("Upgrade the member named, then make this change again."));
     }
     Ok(())
+}
+
+/// REQ: OBS-902 (T26.10) - the edition a GeoIP request names.
+fn geoip_edition(word: &str) -> Result<crate::geoip::editions::EditionId, Problem> {
+    crate::geoip::editions::EditionId::parse(word)
+        .ok_or_else(|| Problem::invalid("edition is `country`, `city` or `network_owner`"))
+}
+
+/// REQ: OBS-902, CLU-010 (T26.10) - whether a `[map]` body names `geoip.databases` with a value
+/// other than the default (a body that sends back the default says nothing a member refuses).
+fn geoip_databases_stored(body: &serde_json::Value) -> bool {
+    body.get("geoip")
+        .and_then(|g| g.get("databases"))
+        .and_then(|d| serde_json::from_value::<wrendns_config::GeoipDatabases>(d.clone()).ok())
+        .is_some_and(|d| !d.is_default())
 }
 
 /// REQ: DNS-014 (T27.14h, ADR-1098 point 4) - one warning for each public range the change adds to

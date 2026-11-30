@@ -584,6 +584,18 @@ pub(crate) fn publish_with(
     keep: bool,
     stop_before: Option<Step>,
 ) -> io::Result<()> {
+    publish_named(dir, FILE, tmp, keep, stop_before)
+}
+
+/// `publish_with` for the file called `file` in `dir` (a MaxMind-format edition is
+/// `<edition>.mmdb`, T26.10): the same steps, the same crash safety.
+pub(crate) fn publish_named(
+    dir: &Path,
+    file: &str,
+    tmp: &Path,
+    keep: bool,
+    stop_before: Option<Step>,
+) -> io::Result<()> {
     let at = |s: Step| -> io::Result<()> {
         if stop_before == Some(s) {
             Err(io::Error::other("stopped (test)"))
@@ -591,8 +603,8 @@ pub(crate) fn publish_with(
             Ok(())
         }
     };
-    let cur = path(dir);
-    let prev = prev_path(dir);
+    let cur = dir.join(file);
+    let prev = dir.join(format!("{file}.prev"));
     at(Step::SyncNew)?;
     File::open(tmp)?.sync_all()?;
     at(Step::LinkPrev)?;
