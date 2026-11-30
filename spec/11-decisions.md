@@ -7305,7 +7305,9 @@ What the research found about UniFi (public sources only; no request was made to
 
 **Test plan:** `dsc_925_*` for the node-side items (T44.0). `dsc_923_*`, against a loopback fake UniFi only: the refusal list of `client_name_op`, the write credential never used to read, each refusal of points 8 and 11 with no request sent, the stale plan and the changed record, a volatile field changing with no refusal and an unknown field changing with one, a body that holds only `name`, `verified`, `unverified` and `side_effect`, audit before the request, the limits and the `contested` stop, the states replicated and the close after a failover or a restart, the 421 on a replica, undo. `dsc_924_*`: the source order and conditions of point 5, one test per held origin and the other-field edit, `echo_of` from the router and from another source, the feed's `outbound` record, and in the companion an echo never taken as fresh evidence and the MACD closed. Playwright `api_911 *`: each control of point 16.
 
-**Open (owner):**
+**Owner decisions (2026-11-30):** the owner took the recommended option of each of Q1 to Q8 below; none is open. The record stays **Proposed** until T44.1 writes the amendment lines it names and the owner accepts the record as a whole, because it changes the standing rule that the node only reads from routers.
+
+**The questions as asked, each decided as recommended:**
 - Q1. Who sends the write. Recommended: the node, from the device's confirmed name; the companion supplies a proposal and records the correction (not the companion with its own router credential; not the companion asking the node through a new write scope).
 - Q2. Which sources each mode may write. Recommended: manual writes sources 1 to 3 (2 and 3 under point 5's conditions); automatic writes source 1 only, for a client with one MAC (not sources 1 and 2 in automatic mode; not "the companion's name only after it is copied into the configuration").
 - Q3. Automatic mode. Recommended: build it last, off by default, per router, after one verified manual correction (not manual only).
