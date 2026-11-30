@@ -52,8 +52,9 @@ ring = "0.17.14"
 # file with O_NOFOLLOW and checks the descriptor (`openat`, `fstat`), holds its lock (`flock`),
 # reads the free space beside the binary (`statvfs`) and CLOCK_BOOTTIME, all without unsafe code.
 # Already a runtime dependency of wrendns-cluster (`time`) and in the tree through tempfile
-# (`fs`), so the binary gains features, not a crate.
-rustix = { version = "1.1.5", features = ["fs", "time"] }
+# (`fs`), so the binary gains features, not a crate. REQ: OPS-903 (T43.2, ADR-1124 point 5) —
+# `process` kills the fetch and test children's process groups (`kill(2)` with a negative pid).
+rustix = { version = "1.1.5", features = ["fs", "time", "process"] }
 # REQ: OPS-014 (ADR-903) — wipes secret values and keys when dropped; already in the tree
 # through RustCrypto (argon2, rustls).
 zeroize = "1.9.0"

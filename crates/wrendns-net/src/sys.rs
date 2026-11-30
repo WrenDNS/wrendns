@@ -1091,6 +1091,46 @@ pub(crate) fn self_io_text() -> Option<String> {
     String::from_utf8(buf[..n].to_vec()).ok()
 }
 
+/// REQ: OPS-903, NFR-003 (ADR-1125 point 15k) — sets `FD_CLOEXEC` on every descriptor numbered
+/// `first` or above that `/proc/self/fd` lists; returns how many it changed. The listing's own
+/// descriptor is closed before the flags are set, so its number fails with `EBADF`, which is
+/// skipped.
+pub(crate) fn close_on_exec_from(first: RawFd) -> io::Result<usize> {
+    let mut fds = Vec::new();
+    for e in std::fs::read_dir("/proc/self/fd")? {
+        let e = e?;
+        if let Some(fd) = e.file_name().to_str().and_then(|s| s.parse::<RawFd>().ok())
+            && fd >= first
+        {
+            fds.push(fd);
+        }
+    }
+    let mut changed = 0;
+    for fd in fds {
+        // SAFETY: F_GETFD takes a descriptor number and no pointer; it only reads the
+        // descriptor's flags, and a number that is not open fails with EBADF.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EBADF) {
+                continue;
+            }
+            return Err(e);
+        }
+        if flags & libc::FD_CLOEXEC != 0 {
+            continue;
+        }
+        // SAFETY: F_SETFD takes a descriptor number and an integer, no pointer; it changes only
+        // the close-on-exec flag, which neither closes the descriptor nor changes what it refers
+        // to, so no owner of it is affected until an exec.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        changed += 1;
+    }
+    Ok(changed)
+}
+
 /// Sets `PR_SET_DUMPABLE`. The worker becomes not dumpable last: a non-dumpable process's `/proc/self`
 /// files belong to root, so anything that needs them is done first.
 pub(crate) fn set_dumpable(on: bool) -> io::Result<()> {
@@ -1180,6 +1220,28 @@ pub(crate) fn dumpable() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REQ: OPS-903, NFR-003 (ADR-1125 point 15k) — a descriptor left inheritable (as systemd
+    /// passes an `Accept=yes` connection) is close-on-exec afterwards; the ones below `first`
+    /// are left alone.
+    #[test]
+    fn ops_903_close_on_exec_from_marks_inherited_descriptors() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let fd = a.as_raw_fd();
+        // SAFETY: F_GETFD/F_SETFD on a descriptor this test owns; integers only.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        // SAFETY: as above.
+        let cleared = unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) };
+        assert_eq!(cleared, 0);
+        assert!(close_on_exec_from(fd + 1).is_ok());
+        // SAFETY: as above.
+        let after = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert_eq!(after & libc::FD_CLOEXEC, 0, "below `first` is left alone");
+        assert!(close_on_exec_from(3).unwrap() >= 1);
+        // SAFETY: as above.
+        let after = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert_ne!(after & libc::FD_CLOEXEC, 0);
+    }
 
     /// REQ: NFR-001 (T10.2) — trimming the executable's pages leaves the process working:
     /// code and constants read back the same afterwards.

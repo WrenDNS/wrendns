@@ -362,6 +362,47 @@ fn addresses(resp: &[u8]) -> Vec<IpAddr> {
     out
 }
 
+/// REQ: UPS-009, OPS-903 (ADR-1125 point 17a) - a resolver with a state of its own that never
+/// reads the process-wide state [`configure`] sets, nor the node's configuration: no bootstrap
+/// servers, no upstreams, no listeners and no filter, so it asks only the system's name servers
+/// (`/etc/resolv.conf`, root's file, read at each lookup) and then the OS resolver (steps 3 and 4
+/// of the module's order). The update helper's fetch child, which runs as `wrendns-upd` at the
+/// request of a node that may be compromised, resolves through this one, which reads no node
+/// configuration and no process state. Where `resolv.conf` names the node itself, the node's DNS
+/// answers are what the child gets, so the address is not trusted: the TLS certificate check and
+/// the release signatures are what is trusted. A release host the node's own lists block makes
+/// the fetch fail (`fetch_failed`), which the administrator fixes by allowing the name.
+pub(crate) struct Unconfigured(State);
+
+/// The resolver of the update helper's fetch child ([`Unconfigured`]).
+pub(crate) fn unconfigured() -> Unconfigured {
+    Unconfigured(State::unconfigured())
+}
+
+#[cfg(test)]
+impl Unconfigured {
+    /// True while the state is the fixed one [`unconfigured`] builds: no part of it came from a
+    /// configuration or a pipeline.
+    pub(crate) fn reads_no_node_state(&self) -> bool {
+        let s = &self.0;
+        s.bypass
+            && s.bootstrap.is_empty()
+            && s.upstreams.is_empty()
+            && s.listen.is_empty()
+            && s.explain.is_none()
+            && matches!(&s.system, System::File(p) if p.as_path() == std::path::Path::new("/etc/resolv.conf"))
+    }
+}
+
+impl Resolve for Unconfigured {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+        Box::pin(resolve(&self.0, host))
+    }
+}
+
 /// REQ: UPS-009 (T26.8) - resolves `host` for a socket-address client (RFC 2136, which connects
 /// to `server:port` itself).
 pub(crate) async fn resolve_host(host: &str) -> Result<Vec<IpAddr>, String> {

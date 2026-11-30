@@ -21,7 +21,18 @@ use super::{Code, Helper, Refusal, STATE_VERSION};
 pub(crate) const JOB_OPEN: &str = "an update from the UI is in probation: run 'sudo wrendns update-helper status', then 'sudo wrendns self-update --close-probation' to keep it or '--rollback' to go back";
 
 impl Helper<'_> {
-    fn cli_state(&self) -> Result<(State, Lock), Refusal> {
+    /// Root's state: allocated where missing, opened, locked, and what a dead holder left
+    /// settled (`update-helper install|remove|disable|enable|install-binary` share it, T43.3).
+    pub(super) fn cli_state(&self) -> Result<(State, Lock), Refusal> {
+        let st = self.allocated_state()?;
+        let lock = st.lock(self.limits.lock_wait)?;
+        self.settle_cli(&st)?;
+        Ok((st, lock))
+    }
+
+    /// Root's state allocated where missing and opened, without the lock (`update-helper
+    /// disable` and `enable` write the marker without it, ADR-1125 point 16e).
+    pub(super) fn allocated_state(&self) -> Result<State, Refusal> {
         State::allocate(&self.paths).map_err(|e| {
             let hint = if e.kind() == std::io::ErrorKind::PermissionDenied {
                 ": run it as root (sudo wrendns self-update)"
@@ -33,10 +44,7 @@ impl Helper<'_> {
                 format!("cannot create {}: {e}{hint}", self.paths.state.display()),
             )
         })?;
-        let st = State::open(&self.paths)?;
-        let lock = st.lock(self.limits.lock_wait)?;
-        self.settle_cli(&st)?;
-        Ok((st, lock))
+        State::open(&self.paths)
     }
 
     /// REQ: OPS-903, OPS-004 — under the lock, what a dead command or helper left
@@ -288,44 +296,50 @@ impl Helper<'_> {
     }
 
     /// REQ: OPS-004, OPS-903 (ADR-1125 point 11) — `--close-probation` on a helper job still in
-    /// `installing` (a `cli` entry is already settled by [`Self::settle_cli`]). One the recovery
-    /// unit carries on is refused with what it does: the new binary in place (it restarts the
-    /// service and runs the start check), or a restore it can finish (the binary the "from",
-    /// or the "to" with `wrendns.prev` the "from"). Any other, whose binary is neither the
-    /// journal's "from" nor its "to", or whose swap recovery keeps retrying while the binary is
-    /// still the "from", is closed `failed` with `closed_by_operator`: the staged files are
-    /// removed, the binary is left as it is and nothing is restarted.
+    /// `installing` (a `cli` entry is already settled by [`Self::settle_cli`]). An install whose
+    /// new binary is in place is refused: the recovery unit restarts the service and runs the
+    /// start check. Any other install, whose binary is neither the journal's "from" nor its
+    /// "to", or whose swap recovery keeps retrying while the binary is still the "from", is closed
+    /// `failed` with `closed_by_operator`: the staged files are removed, the binary is left as it
+    /// is and nothing is restarted. A restore stuck in its swap (one that keeps failing) is
+    /// closed as the binary stands: `restored` when the previous binary is back on disk,
+    /// `failed` when the release is still in place; nothing is restarted, and the sentence says
+    /// what is left to do.
     fn close_stuck_swap(&self, st: &State, job: &mut Job) -> Result<(), Refusal> {
         let bin = self.bin_dir()?;
         let (exe, prev) = (hash_of(&bin, EXE), hash_of(&bin, PREV));
         let is = |h: &Option<String>, want: &Option<String>| h.is_some() && h == want;
         let (from, to) = (is(&exe, &job.from_sha256), is(&exe, &job.to_sha256));
-        let carried_on = match job.phase {
-            Phase::Install => to,
-            Phase::Restore => from || (to && is(&prev, &job.from_sha256)),
-        };
-        if carried_on {
-            let why = if job.phase == Phase::Install {
-                "the new binary is in place: the helper's recovery unit restarts the service and runs its start check within a minute; run this again then"
-            } else {
-                "the previous binary is being put back: the helper's recovery unit finishes the restore within a minute (or run sudo wrendns self-update --rollback); run this again then"
-            };
-            return Err(Refusal::new(Code::Busy, why));
+        if job.phase == Phase::Install && to {
+            return Err(Refusal::new(
+                Code::Busy,
+                "the new binary is in place: the helper's recovery unit restarts the service and runs its start check; run this again once update-helper status shows the job in probation",
+            ));
         }
         for name in [STAGED, PREV_TMP, RESTORE_TMP] {
             let _ = bin.unlink(name);
         }
-        let sentence = if from && job.phase == Phase::Install {
-            "the swap had not finished; closed by sudo wrendns self-update --close-probation: the staged files were removed and the binary did not change"
-        } else {
-            "the binaries are not the ones the journal names; closed by sudo wrendns self-update --close-probation: the staged files were removed and the binary was left as it is"
+        // REQ: OPS-004, OPS-903 (T43.2; ADR-1125 point 15) — a restore that keeps failing has an
+        // escape too: the operator's command ends it as the binary on disk stands, restarting
+        // nothing, and says what is left to do.
+        let (state, sentence) = match job.phase {
+            Phase::Restore if from => (
+                JobState::Restored,
+                "the previous binary is back on disk; its restore was closed by sudo wrendns self-update --close-probation without a restart: run sudo systemctl restart wrendns to run it",
+            ),
+            Phase::Restore if to && is(&prev, &job.from_sha256) => (
+                JobState::Failed,
+                "the restore had not put the previous binary back; closed by sudo wrendns self-update --close-probation: the release stays in place (sudo wrendns self-update --rollback goes back)",
+            ),
+            Phase::Install if from => (
+                JobState::Failed,
+                "the swap had not finished; closed by sudo wrendns self-update --close-probation: the staged files were removed and the binary did not change",
+            ),
+            _ => (
+                JobState::Failed,
+                "the binaries are not the ones the journal names; closed by sudo wrendns self-update --close-probation: the staged files were removed and the binary was left as it is",
+            ),
         };
-        self.close(
-            st,
-            job,
-            JobState::Failed,
-            Some(Code::ClosedByOperator),
-            sentence,
-        )
+        self.close(st, job, state, Some(Code::ClosedByOperator), sentence)
     }
 }

@@ -1,0 +1,24 @@
+# REQ: OPS-903 (ADR-1124 points 1 and 9; design docs/design/ui-updates.md 4.1) — the update
+# helper's main socket: one root `wrendns-update@.service` per connection, for `install` and
+# `status`. Only the node's group may connect; the helper serves only the node's uid
+# (SO_PEERCRED). Embedded in the binary (units version 1) and written only by root
+# (`wrendns update-helper install`); @PREFIX@ is the install prefix.
+[Unit]
+Description=WrenDNS update helper socket (install and status)
+Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
+
+[Socket]
+ListenStream=/run/wrendns-update.sock
+SocketUser=root
+SocketGroup=wrendns
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+# Far above what MaxConnections and the helper's own limits allow a well-behaved node: the
+# trigger limit is not the rate control, and a socket that trips it stops listening until root
+# restarts it (the node then reports update_helper_unreachable).
+TriggerLimitIntervalSec=10s
+TriggerLimitBurst=1000
+
+[Install]
+WantedBy=sockets.target

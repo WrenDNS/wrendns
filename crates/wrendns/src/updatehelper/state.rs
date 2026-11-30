@@ -117,6 +117,12 @@ pub(crate) struct Restart {
     /// so the node's normal first start is not read as a restart.
     #[serde(default)]
     pub(crate) at_boot: bool,
+    /// REQ: OPS-903 (T43.2; ADR-1125 point 15) — `CLOCK_BOOTTIME` (ms) just before the helper's
+    /// `systemctl restart`, kept when the unit's main process could not be read then (`before`
+    /// is `None`): a view whose main process started before it shows the restart did not
+    /// happen (`start_failed`).
+    #[serde(default)]
+    pub(crate) before_ms: Option<u64>,
 }
 
 /// One job: what it moves from and to, with both binaries' hashes, and what happened.
@@ -252,7 +258,26 @@ pub(crate) struct StatusFile {
 
 /// The lock, held while it lives.
 #[derive(Debug)]
-pub(crate) struct Lock(#[allow(dead_code)] File);
+pub(crate) struct Lock(File);
+
+impl Lock {
+    /// The locked file (tests: a copy of its descriptor stands for one a forked child holds).
+    #[cfg(test)]
+    pub(crate) fn file(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for Lock {
+    /// REQ: OPS-903 (ADR-1125 point 17d) — released explicitly, not only by closing the
+    /// descriptor: an `flock` belongs to the open file description, so a copy of the descriptor
+    /// in a process forked from another thread between its `fork` and its `exec` (where
+    /// `O_CLOEXEC` closes it) kept the lock after this one closed, and the next `install`, which
+    /// does not wait for the lock, was `busy`. `LOCK_UN` releases it for every copy.
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
+    }
+}
 
 fn unwritable(e: impl std::fmt::Display) -> Refusal {
     Refusal::new(
@@ -400,6 +425,19 @@ impl State {
     /// reads as set (fail closed).
     pub(crate) fn marker_set(&self) -> bool {
         self.top.present("disabled".as_ref())
+    }
+
+    /// REQ: OPS-904 (T43.3, design 4.3) — root's `update-helper disable` (`on`) and `enable`:
+    /// the marker written (root `0644`, empty) or removed, the directory `fsync`ed.
+    pub(crate) fn set_marker(&self, on: bool) -> Result<(), Refusal> {
+        if on {
+            self.top
+                .write_atomic("disabled", b"", 0o644)
+                .map_err(unwritable)
+        } else {
+            self.top.unlink("disabled").map_err(unwritable)?;
+            self.top.sync().map_err(unwritable)
+        }
     }
 
     /// The root marker as read: `None` when its presence cannot be read.

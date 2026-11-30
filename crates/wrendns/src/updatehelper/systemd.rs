@@ -22,6 +22,20 @@ pub(crate) trait Systemd {
     fn show_environment(&self) -> Result<String, String>;
     fn restart(&self, unit: &str) -> Result<(), String>;
     fn start(&self, unit: &str) -> Result<(), String>;
+    /// REQ: OPS-904 (T43.3, design 7.1) — `systemctl daemon-reload`, after root's
+    /// `update-helper install` or `remove` wrote or removed the units.
+    fn daemon_reload(&self) -> Result<(), String>;
+    /// REQ: OPS-904 — `systemctl enable --now <units>` (`update-helper install`).
+    fn enable_now(&self, units: &[&str]) -> Result<(), String>;
+    /// REQ: OPS-904 — `systemctl disable --now <units>` (`update-helper remove`).
+    fn disable_now(&self, units: &[&str]) -> Result<(), String>;
+    /// REQ: OPS-904 (ADR-1125 point 16a) — `systemctl restart <units>`: a socket or timer whose
+    /// unit file `update-helper install` changed takes the new text (`enable --now` does not
+    /// restart a unit that is already active).
+    fn restart_units(&self, units: &[&str]) -> Result<(), String>;
+    /// REQ: OPS-904 (ADR-1125 point 17g) — `systemctl stop <units>` (`update-helper remove`,
+    /// for a socket or the timer systemd still runs while its unit file is gone).
+    fn stop_units(&self, units: &[&str]) -> Result<(), String>;
 }
 
 /// The real `systemctl`, at an absolute path.
@@ -97,12 +111,24 @@ pub(crate) fn wait_within(
     child: &mut std::process::Child,
     limit: Duration,
 ) -> Option<std::io::Result<std::process::ExitStatus>> {
+    wait_within_with(child, limit, |c| {
+        let _ = c.kill();
+    })
+}
+
+/// [`wait_within`], with `kill` doing the kill past the limit (a child's whole process group,
+/// `child.rs`).
+pub(crate) fn wait_within_with(
+    child: &mut std::process::Child,
+    limit: Duration,
+    kill: impl FnOnce(&mut std::process::Child),
+) -> Option<std::io::Result<std::process::ExitStatus>> {
     let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(Ok(status)),
             Ok(None) if started.elapsed() >= limit => {
-                let _ = child.kill();
+                kill(child);
                 let _ = child.wait();
                 return None;
             }
@@ -138,6 +164,29 @@ impl Systemd for Systemctl {
     fn start(&self, unit: &str) -> Result<(), String> {
         self.run(&["start", unit]).map(drop)
     }
+    fn daemon_reload(&self) -> Result<(), String> {
+        self.run(&["daemon-reload"]).map(drop)
+    }
+    fn enable_now(&self, units: &[&str]) -> Result<(), String> {
+        let mut args = vec!["enable", "--now"];
+        args.extend_from_slice(units);
+        self.run(&args).map(drop)
+    }
+    fn disable_now(&self, units: &[&str]) -> Result<(), String> {
+        let mut args = vec!["disable", "--now"];
+        args.extend_from_slice(units);
+        self.run(&args).map(drop)
+    }
+    fn restart_units(&self, units: &[&str]) -> Result<(), String> {
+        let mut args = vec!["restart"];
+        args.extend_from_slice(units);
+        self.run(&args).map(drop)
+    }
+    fn stop_units(&self, units: &[&str]) -> Result<(), String> {
+        let mut args = vec!["stop"];
+        args.extend_from_slice(units);
+        self.run(&args).map(drop)
+    }
 }
 
 /// A host with no `systemctl` at the fixed paths: every call fails.
@@ -155,6 +204,21 @@ impl Systemd for NoSystemd {
         Err("systemctl not found".into())
     }
     fn start(&self, _: &str) -> Result<(), String> {
+        Err("systemctl not found".into())
+    }
+    fn daemon_reload(&self) -> Result<(), String> {
+        Err("systemctl not found".into())
+    }
+    fn enable_now(&self, _: &[&str]) -> Result<(), String> {
+        Err("systemctl not found".into())
+    }
+    fn disable_now(&self, _: &[&str]) -> Result<(), String> {
+        Err("systemctl not found".into())
+    }
+    fn restart_units(&self, _: &[&str]) -> Result<(), String> {
+        Err("systemctl not found".into())
+    }
+    fn stop_units(&self, _: &[&str]) -> Result<(), String> {
         Err("systemctl not found".into())
     }
 }

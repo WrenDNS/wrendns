@@ -444,6 +444,13 @@ enum Command {
         #[arg(long, conflicts_with_all = ["check", "restart"])]
         close_probation: bool,
     },
+    /// The root update helper behind the update button (native installs): install its units
+    /// and user once, see its state, or turn updates from the web UI off. Run as root.
+    // REQ: OPS-903, OPS-904 (T43.2, T43.3; ADR-1124 points 1, 2, 5, 6 and 9)
+    UpdateHelper {
+        #[command(subcommand)]
+        command: UpdateHelperCommand,
+    },
     /// REQ: DSC-002 (T25.3, ADR-908) — a network-inventory worker process: started by the node
     /// (never by hand), it reads the stdin frames and answers them on stdout. `--import` is the
     /// scan-import parser, with no credentials (ADR-913).
@@ -453,6 +460,47 @@ enum Command {
         #[arg(long)]
         import: bool,
     },
+}
+
+/// REQ: OPS-903, OPS-904 (T43.2, T43.3; ADR-1124 points 1, 6 and 9) — the units' fixed command
+/// lines (no command takes an argument) and root's own commands (design 7.1), each run in its
+/// own process under the helper's lock, never through a socket.
+#[derive(Debug, Subcommand)]
+enum UpdateHelperCommand {
+    /// Install or refresh the helper: its units, the system user wrendns-upd, and the units
+    /// version. Refused while an update job is open. Prints the configuration files it reads.
+    Install,
+    /// Remove the helper's units (refused while an update job is open).
+    Remove,
+    /// Show the helper: its state, units version, off switches, configuration files and last
+    /// job. Exits 3 while an update job is open.
+    Status,
+    /// Turn updates from the web UI off on this node (a root-only marker).
+    Disable,
+    /// Remove the root-only marker that `disable` set.
+    Enable,
+    /// Replace the binary with FILE (already verified) under the helper's lock, keeping
+    /// wrendns.prev. `install.sh` uses it.
+    InstallBinary {
+        /// The new binary.
+        file: std::path::PathBuf,
+    },
+    /// Serve one connection on the main socket (`wrendns-update@.service`).
+    #[command(hide = true)]
+    Serve,
+    /// Serve one connection on the job socket (`wrendns-update-job@.service`, as `wrendns.prev`).
+    #[command(hide = true)]
+    ServeJob,
+    /// One run of the recovery unit (`wrendns-update-recover.service`, as `wrendns.prev`): it
+    /// finishes, judges or undoes an open update job.
+    Recover,
+    /// The fetch child, started by the helper as `wrendns-upd` (the URL on standard input).
+    #[command(hide = true)]
+    Fetch,
+    /// Counts the update user's live processes, started by the helper as `wrendns-upd` after
+    /// each kill of the sweep.
+    #[command(hide = true)]
+    SweepCheck,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1093,6 +1141,8 @@ fn main() -> ExitCode {
             rollback,
             close_probation,
         )),
+        // REQ: OPS-903 (T43.2) — the update helper's units and its fetch child.
+        Command::UpdateHelper { command } => Ok(ExitCode::from(run_update_helper(&command))),
         // REQ: DSC-002 (T25.3) — the worker's exit code says why it stopped (discovery::worker).
         Command::DiscoveryWorker { import } => Ok(ExitCode::from(
             u8::try_from(discovery::worker::main(import)).unwrap_or(1),
@@ -1741,6 +1791,34 @@ fn health(url: &str) -> Result<(), String> {
     }
 }
 
+/// REQ: OPS-903 (T43.2) — `wrendns update-helper ...` (Linux only: systemd and `SO_PEERCRED`).
+#[cfg(unix)]
+fn run_update_helper(command: &UpdateHelperCommand) -> u8 {
+    use updatehelper::serve::{Socket, main as serve, recover_main};
+    use updatehelper::setup::{RootCommand, root_main};
+    match command {
+        UpdateHelperCommand::Install => root_main(&RootCommand::Install),
+        UpdateHelperCommand::Remove => root_main(&RootCommand::Remove),
+        UpdateHelperCommand::Status => root_main(&RootCommand::Status),
+        UpdateHelperCommand::Disable => root_main(&RootCommand::Disable),
+        UpdateHelperCommand::Enable => root_main(&RootCommand::Enable),
+        UpdateHelperCommand::InstallBinary { file } => {
+            root_main(&RootCommand::InstallBinary(file.clone()))
+        }
+        UpdateHelperCommand::Serve => serve(Socket::Main),
+        UpdateHelperCommand::ServeJob => serve(Socket::Job),
+        UpdateHelperCommand::Recover => recover_main(),
+        UpdateHelperCommand::Fetch => updatehelper::child::fetch_child_main(),
+        UpdateHelperCommand::SweepCheck => updatehelper::child::sweep_check_main(),
+    }
+}
+
+#[cfg(not(unix))]
+fn run_update_helper(_command: &UpdateHelperCommand) -> u8 {
+    eprintln!("the update helper runs only on Linux with systemd");
+    1
+}
+
 #[allow(clippy::fn_params_excessive_bools)]
 fn run_self_update(
     channel: Option<selfupdate::Channel>,
@@ -1761,7 +1839,11 @@ fn run_self_update(
         #[cfg(unix)]
         paths: None,
     };
-    let msg = match selfupdate::run(&opts) {
+    // REQ: OPS-904 — this binary's path, found before `run` may rename a new binary over it
+    // (after that `/proc/self/exe` names a deleted file that cannot be resolved).
+    let exe = selfupdate::this_exe(&opts);
+    let outcome = selfupdate::run(&opts);
+    let msg = match &outcome {
         Ok(selfupdate::Outcome::UpToDate) => {
             format!("WrenDNS is up to date ({channel:?} channel).")
         }
@@ -1783,7 +1865,7 @@ fn run_self_update(
         }
         Ok(selfupdate::Outcome::RolledBack { restarted }) => {
             let mut m = "The previous binary is back in place.".to_owned();
-            if restarted {
+            if *restarted {
                 m.push_str(" The service was restarted.");
             } else {
                 m.push_str("\nRestart the service to use it: systemctl restart wrendns");
@@ -1799,6 +1881,27 @@ fn run_self_update(
         }
     };
     let _ = writeln!(io::stdout().lock(), "{msg}");
+    // REQ: OPS-904 (T43.3; ADR-1124 point 9) — the helper's one-time step: the new binary's
+    // `update-helper install` after a swap, this binary's own when up to date. A step that fails
+    // is reported and leaves the update's own result as it was (ADR-1125 point 16).
+    if let Ok(o) = &outcome {
+        let step = selfupdate::helper_step(&opts, o, exe.as_deref().map_err(String::as_str))
+            .and_then(|s| {
+                s.map(|s| selfupdate::run_helper_step(&opts, &s))
+                    .transpose()
+            });
+        match step {
+            Ok(None) => {}
+            Ok(Some(report)) if report.is_empty() => {}
+            Ok(Some(report)) => {
+                let _ = writeln!(io::stdout().lock(), "{report}");
+            }
+            Err(e) => eprintln!(
+                "note: the update helper (for updates from the web UI) was not installed: {e}
+      run: sudo wrendns update-helper install"
+            ),
+        }
+    }
     ExitCode::SUCCESS
 }
 

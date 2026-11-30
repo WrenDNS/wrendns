@@ -6,6 +6,10 @@
 # the UI port is up, the sandbox holds, re-running upgrades in place, and a tampered release
 # is refused. Changes the machine (user, unit, systemd-resolved stub): never run it on a
 # machine you care about.
+# REQ: OPS-904 (T43.3) — the update helper's one-time step: install.sh installs its units and
+# user and keeps them on a re-run, `update-helper status|disable|enable|install` and its
+# refusals, install.sh stopping while a job is open and replacing the binary through
+# `update-helper install-binary`, `--no-update-helper`, and the uninstall removing it all.
 set -euo pipefail
 
 BIN="$(realpath "${1:?usage: e2e.sh path/to/wrendns}")"
@@ -114,11 +118,179 @@ systemd-analyze security wrendns --no-pager | tail -1
 [ -f /var/lib/wrendns/setup-token ] || { fail "no setup token in the data directory"; }
 sudo -u wrendns /usr/local/bin/wrendns auth setup-token -c /etc/wrendns/wrendns.toml >/dev/null
 
+# REQ: OPS-904 (T43.3 AC 1) — the update helper after an install: both sockets and the timer
+# enabled and running, the sockets there, the user made, the units version recorded.
+HELPER_UNITS="wrendns-update.socket wrendns-update-job.socket wrendns-update-recover.timer"
+HELPER_FILES="wrendns-update.socket wrendns-update@.service wrendns-update-job.socket wrendns-update-job@.service wrendns-update-recover.service wrendns-update-recover.timer"
+JOURNAL=/var/lib/wrendns-update/private/journal.json
+helper_installed() { # when
+  local u
+  for u in $HELPER_UNITS; do
+    systemctl is-enabled --quiet "$u" || fail "$1: $u is not enabled"
+    systemctl is-active --quiet "$u" || fail "$1: $u is not active"
+  done
+  [ -S /run/wrendns-update.sock ] || fail "$1: no /run/wrendns-update.sock"
+  [ -S /run/wrendns-update-job.sock ] || fail "$1: no /run/wrendns-update-job.sock"
+  id wrendns-upd >/dev/null 2>&1 || fail "$1: no wrendns-upd user"
+  grep -qE '^[1-9][0-9]*$' /var/lib/wrendns-update/private/units || fail "$1: no units version recorded"
+}
+echo "== ops_904: the update helper after a fresh install"
+helper_installed "fresh install"
+
 echo "== re-run upgrades in place and keeps the config"
 echo "# local edit" >> /etc/wrendns/wrendns.toml
 sh "$HERE/install.sh" --disable-resolved-stub >/dev/null
 grep -q "# local edit" /etc/wrendns/wrendns.toml || { fail "config overwritten"; }
 systemctl is-active --quiet wrendns
+helper_installed "re-run"
+
+# REQ: OPS-904 (T43.3 AC 6) — the status: the state, the units version, the off switches, the
+# configuration files and the last job.
+echo "== ops_904: update-helper status"
+st="$(/usr/local/bin/wrendns update-helper status)" || fail "update-helper status exited non-zero with no job open"
+for want in "units version" "job open: no" "off switches:" "configuration files: /etc/wrendns/wrendns.toml" "last job:"; do
+  grep -qF "$want" <<<"$st" || fail "update-helper status has no '$want': $st"
+done
+
+# REQ: OPS-904 (T43.3 AC 5) — disable sets the root marker (in the status and status.json),
+# enable removes it. (The node's report of it is T43.4's.)
+echo "== ops_904: update-helper disable and enable"
+/usr/local/bin/wrendns update-helper disable >/dev/null
+[ -e /var/lib/wrendns-update/disabled ] || fail "disable left no root marker"
+/usr/local/bin/wrendns update-helper status | grep -q "root marker set" || fail "the status does not show the marker"
+grep -q '"marker": true' /var/lib/wrendns-update/status.json || fail "status.json does not show the marker"
+/usr/local/bin/wrendns update-helper enable >/dev/null
+[ ! -e /var/lib/wrendns-update/disabled ] || fail "enable left the root marker"
+grep -q '"marker": false' /var/lib/wrendns-update/status.json || fail "status.json still shows the marker"
+
+# REQ: OPS-904 (T43.3 AC 4) — update-helper install's refusals, and the configuration files it
+# prints.
+helper_refuses() { # code what
+  local out rc=0
+  out="$(/usr/local/bin/wrendns update-helper install 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || fail "update-helper install went ahead with $2"
+  grep -q "$1" <<<"$out" || fail "$2: not refused with $1: $out"
+}
+DROPIN_E2E=/etc/systemd/system/wrendns.service.d/90-e2e.conf
+echo "== ops_904: update-helper install refuses a unit running another binary"
+install -d -m 0755 /etc/systemd/system/wrendns.service.d
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/true run\n' > "$DROPIN_E2E"
+systemctl daemon-reload
+helper_refuses unit_mismatch "a unit that runs another binary"
+echo "== ops_904: update-helper install prints the configuration files (two -c, WRENDNS_CONFIG)"
+printf '# e2e\n' > /etc/wrendns/extra.toml
+chmod 0644 /etc/wrendns/extra.toml
+printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/wrendns run -c /etc/wrendns/wrendns.toml -c /etc/wrendns/extra.toml\n' > "$DROPIN_E2E"
+systemctl daemon-reload
+out="$(/usr/local/bin/wrendns update-helper install)" || fail "update-helper install with two -c files"
+first="$(grep -n '^  /etc/wrendns/wrendns.toml$' <<<"$out" | cut -d: -f1)"
+second="$(grep -n '^  /etc/wrendns/extra.toml$' <<<"$out" | cut -d: -f1)"
+[ -n "$first" ] && [ -n "$second" ] && [ "$first" -lt "$second" ] || fail "the two -c files are not listed in order: $out"
+printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/wrendns run\nEnvironment=WRENDNS_CONFIG=/etc/wrendns/extra.toml\n' > "$DROPIN_E2E"
+systemctl daemon-reload
+out="$(/usr/local/bin/wrendns update-helper install)" || fail "update-helper install with WRENDNS_CONFIG"
+grep -q '^  /etc/wrendns/extra.toml$' <<<"$out" || fail "WRENDNS_CONFIG's file is not listed: $out"
+grep -q '^  /etc/wrendns/wrendns.toml$' <<<"$out" && fail "the default file is listed beside WRENDNS_CONFIG's: $out"
+rm -f "$DROPIN_E2E" /etc/wrendns/extra.toml
+systemctl daemon-reload
+echo "== ops_904: update-helper install refuses a group-writable /usr/local/bin"
+chmod g+w /usr/local/bin
+helper_refuses unsafe_prefix "a group-writable /usr/local/bin"
+chmod g-w /usr/local/bin
+echo "== ops_904: update-helper install refuses an unsafe wrendns-upd"
+shell0="$(getent passwd wrendns-upd | cut -d: -f7)"
+usermod -s /bin/bash wrendns-upd
+helper_refuses unsafe_user "wrendns-upd with a login shell"
+usermod -s "$shell0" wrendns-upd
+usermod -aG wrendns wrendns-upd
+helper_refuses unsafe_user "wrendns-upd in the group wrendns"
+gpasswd -d wrendns-upd wrendns >/dev/null
+/usr/local/bin/wrendns update-helper install >/dev/null || fail "update-helper install after the refusals"
+helper_installed "after the refusals"
+# REQ: OPS-904 (ADR-1125 point 16a) — a unit that runs as another account is refused: the
+# sockets serve only wrendns.
+echo "== ops_904: update-helper install refuses a unit running as another user"
+install -d -m 0755 /etc/systemd/system/wrendns.service.d
+printf '[Service]\nUser=root\n' > "$DROPIN_E2E"
+systemctl daemon-reload
+helper_refuses unit_mismatch "a unit running as root"
+rm -f "$DROPIN_E2E"
+systemctl daemon-reload
+
+# REQ: OPS-904 (design 7.3; ADR-1125 point 16a) — a re-run that changes a socket's unit file
+# restarts the live socket, so it takes the new text: a socket started from an older text
+# (MaxConnections=2) shows the embedded one (4) after update-helper install.
+echo "== ops_904: a refresh restarts the socket whose unit file changed"
+sed -i 's/^MaxConnections=4$/MaxConnections=2/' /etc/systemd/system/wrendns-update.socket
+systemctl daemon-reload
+systemctl restart wrendns-update.socket
+[ "$(systemctl show -p MaxConnections --value wrendns-update.socket)" = 2 ] || fail "the test socket did not take MaxConnections=2"
+/usr/local/bin/wrendns update-helper install >/dev/null || fail "update-helper install over an older socket"
+mc="$(systemctl show -p MaxConnections --value wrendns-update.socket)"
+[ "$mc" = 4 ] || fail "the live socket kept MaxConnections=$mc after the refresh"
+helper_installed "after the refresh"
+
+# REQ: OPS-904 (design 4.1; ADR-1125 points 16d and 16e) — while another action holds the
+# helper's lock, status exits 4 (install.sh waits) and disable and enable still work.
+echo "== ops_904: a held lock: status exits 4, disable and enable are not kept waiting"
+# status waits up to 10 s for the lock before it reads it as held, so the holder keeps it 20 s
+# and is waited for, not killed (its sleep would keep the lock).
+flock /var/lib/wrendns-update/private/lock sleep 20 &
+holder=$!
+sleep 1
+rc=0
+/usr/local/bin/wrendns update-helper status >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 4 ] || fail "update-helper status exited $rc while the lock is held, not 4"
+timeout 5 /usr/local/bin/wrendns update-helper disable >/dev/null || fail "disable waited for the lock or failed"
+[ -e /var/lib/wrendns-update/disabled ] || fail "disable left no root marker while the lock is held"
+timeout 5 /usr/local/bin/wrendns update-helper enable >/dev/null || fail "enable waited for the lock or failed"
+[ ! -e /var/lib/wrendns-update/disabled ] || fail "enable left the root marker while the lock is held"
+wait "$holder" || true
+
+# REQ: OPS-904 (T43.3 AC 4, 5 and 8) — while a job is open (a journal entry in probation, with
+# no job marker so the recovery units stay off): install.sh stops with self-update's message
+# and changes no file; update-helper install and remove are refused (busy); status exits 3.
+echo "== ops_904: an open job stops install.sh, update-helper install and remove"
+cp -p "$JOURNAL" "$WORK/journal.bak" 2>/dev/null || rm -f "$WORK/journal.bak"
+sha_now="$(sha256sum /usr/local/bin/wrendns | cut -d' ' -f1)"
+printf '{"version":1,"job":{"id":"e2e00000000000000000000000000001","origin":"helper","state":"probation","phase":"install","code":null,"sentence":"","from_version":"0.0.0","from_commit":"e2e","to_version":"0.0.1","to_commit":"e2e","from_sha256":"%s","to_sha256":"%s","index":null,"index_date":null,"started":{"boot_id":"e2e","boottime_ms":1,"wall":1},"ended":null,"restart":null,"helper_restarts":[],"ready":true,"start_check_boots":[]}}\n' \
+  "$sha_now" "$sha_now" > "$JOURNAL"
+chmod 0600 "$JOURNAL"
+rc=0
+/usr/local/bin/wrendns update-helper status >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 3 ] || fail "update-helper status exited $rc with a job open, not 3"
+touch "$WORK/before-open-job"
+sleep 1
+rc=0
+out="$(sh "$HERE/install.sh" --disable-resolved-stub 2>&1)" || rc=$?
+[ "$rc" -ne 0 ] || fail "install.sh ran while a job is open"
+grep -q "an update from the UI is in probation" <<<"$out" || fail "install.sh did not give self-update's message: $out"
+changed="$(find /usr/local/bin /etc/systemd/system /etc/wrendns /var/lib/wrendns-update -newer "$WORK/before-open-job" 2>/dev/null)"
+[ -z "$changed" ] || fail "install.sh changed files while a job is open: $changed"
+helper_refuses busy "an open job"
+rc=0
+out="$(/usr/local/bin/wrendns update-helper remove 2>&1)" || rc=$?
+[ "$rc" -ne 0 ] && grep -q busy <<<"$out" || fail "update-helper remove went ahead while a job is open: $out"
+helper_installed "a refused remove"
+if [ -f "$WORK/journal.bak" ]; then cp -p "$WORK/journal.bak" "$JOURNAL"; else rm -f "$JOURNAL"; fi
+
+# REQ: OPS-904, OPS-004 (T43.3 AC 8) — with no job, install.sh replaces the binary through
+# update-helper install-binary: a cli journal entry that ends committed, no job marker left,
+# wrendns.prev the binary before.
+echo "== ops_904: install.sh replaces the binary through update-helper install-binary"
+cp "$BIN" "$WORK/next"
+printf 'e2e-next' >> "$WORK/next"
+publish "$WORK/next"
+sh "$HERE/install.sh" --disable-resolved-stub >/dev/null
+cmp -s "$WORK/next" /usr/local/bin/wrendns || fail "install.sh did not replace the binary"
+cmp -s "$BIN" /usr/local/bin/wrendns.prev || fail "wrendns.prev is not the binary before"
+grep -q '"origin": "cli"' "$JOURNAL" || fail "no cli journal entry: $(cat "$JOURNAL")"
+grep -q '"state": "committed"' "$JOURNAL" || fail "the cli entry did not end committed: $(cat "$JOURNAL")"
+[ ! -e /var/lib/wrendns-update/private/swapped ] || fail "install-binary left the job marker"
+publish "$BIN"
+sh "$HERE/install.sh" --disable-resolved-stub >/dev/null
+cmp -s "$BIN" /usr/local/bin/wrendns || fail "the second replace did not put the binary back"
+systemctl is-active --quiet wrendns || fail "the service is not running after the replaces"
 
 # REQ: OPS-001 (T7.6) — the guided setup on a fresh machine: answers on stdin, the first admin
 # made from the answers (its drop-in removed once the service is up), the answers in the config.
@@ -141,6 +313,9 @@ systemctl reset-failed wrendns 2>/dev/null || true
 systemctl restart wrendns   # the drop-in is gone: a restart doesn't need it
 for _ in $(seq 1 20); do /usr/local/bin/wrendns health --url http://127.0.0.1:8053/readyz >/dev/null 2>&1 && break; sleep 0.5; done
 /usr/local/bin/wrendns health --url http://127.0.0.1:8053/readyz
+# The guided install's output is for this step's failures only: a later failure must not show it
+# as the installer's output (CI 2026-11-30 showed its closing message under another step's FAIL).
+rm -f "$WORK/guided.out"
 
 echo "== tampered release is refused"
 cp "$BIN" "$WORK/evil" && printf 'x' >> "$WORK/evil"
@@ -150,13 +325,32 @@ publish "$BIN"
 printf 'x' >> "$REL/SHA256SUMS"   # checksums changed after signing
 if sh "$HERE/install.sh" --no-start >/dev/null 2>&1; then fail "bad signature accepted"; fi
 cmp -s "$BIN" /usr/local/bin/wrendns || { fail "binary changed by a refused install"; }
+# The release is good again for the installs below (CI 2026-11-30: the --no-update-helper
+# install read the tampered SHA256SUMS: "the release signature doesn't verify").
+publish "$BIN"
 
 # REQ: OPS-004 (T9.21) — uninstall: the service, unit, and binary go; systemd-resolved is put
 # back as the first install found it; the config and data stay; --purge removes them too.
 echo "== uninstall"
 was="$(sed -n 's/^# resolv.conf was: //p' /etc/systemd/resolved.conf.d/wrendns.conf)"
 [ -n "$was" ] || fail "the install didn't record what /etc/resolv.conf was"
+[ -e /usr/local/bin/wrendns.prev ] || fail "no wrendns.prev before the uninstall"
+touch /usr/local/bin/wrendns.old
 sh "$HERE/install.sh" --uninstall --yes
+# REQ: OPS-904 (T43.3 AC 1) — the update helper goes with it: its units, its user, its state
+# and the two kept binaries.
+for f in $HELPER_FILES; do
+  [ -e "/etc/systemd/system/$f" ] && fail "$f is still there after the uninstall"
+done
+for u in $HELPER_UNITS; do
+  systemctl is-active --quiet "$u" && fail "$u still runs after the uninstall"
+done
+left="$(systemctl list-units --no-legend --state=active 'wrendns-update*' 2>/dev/null)"
+[ -z "$left" ] || fail "a helper unit still runs after the uninstall: $left"
+id wrendns-upd >/dev/null 2>&1 && fail "the wrendns-upd user is still there"
+[ -e /usr/local/bin/wrendns.prev ] && fail "wrendns.prev is still there"
+[ -e /usr/local/bin/wrendns.old ] && fail "wrendns.old is still there"
+[ -e /var/lib/wrendns-update ] && fail "/var/lib/wrendns-update is still there"
 systemctl is-active --quiet wrendns && fail "the service still runs"
 [ -e /etc/systemd/system/wrendns.service ] && fail "the unit is still there"
 [ -e /usr/local/bin/wrendns ] && fail "the binary is still there"
@@ -173,5 +367,32 @@ sh "$HERE/install.sh" --uninstall --purge --yes
 [ -e /etc/wrendns ] && fail "/etc/wrendns is still there"
 [ -e /var/lib/wrendns ] && fail "/var/lib/wrendns is still there"
 id wrendns >/dev/null 2>&1 && fail "the wrendns user is still there"
+
+# REQ: OPS-904 (T43.3 AC 7) — install.sh --no-update-helper installs no unit of the helper and no
+# user. (That the node then reports the helper absent is T43.4's.)
+echo "== ops_904: install.sh --no-update-helper"
+out="$(sh "$HERE/install.sh" --no-update-helper --no-start --yes 2>&1)" \
+  || fail "install.sh --no-update-helper failed: $(tail -n 5 <<<"$out" | tr '\n' ' ')"
+[ -x /usr/local/bin/wrendns ] || fail "--no-update-helper did not install the binary"
+for f in $HELPER_FILES; do
+  [ -e "/etc/systemd/system/$f" ] && fail "--no-update-helper installed $f"
+done
+id wrendns-upd >/dev/null 2>&1 && fail "--no-update-helper created wrendns-upd"
+grep -q "Installing the update helper" <<<"$out" && fail "--no-update-helper ran the helper's install: $out"
+# Exit 0 and "not installed" with no helper state: captured first, so neither `pipefail` nor an
+# early-exiting `grep -q` decides the result.
+rc=0
+st="$(/usr/local/bin/wrendns update-helper status 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] || fail "update-helper status exited $rc with no helper installed: $st"
+grep -q "not installed" <<<"$st" || fail "the status does not say the helper is absent: $st"
+# Started, the closing message offers the root command, not the Update button the node lacks.
+# DNS on 127.0.0.1:53 for the reason given at the first install (systemd-resolved is back).
+printf '\n[[listen]]\nproto = "udp"\naddr = "127.0.0.1:53"\n\n[[listen]]\nproto = "tcp"\naddr = "127.0.0.1:53"\n' \
+  >> /etc/wrendns/wrendns.toml
+out="$(sh "$HERE/install.sh" --no-update-helper --yes 2>&1)" \
+  || fail "install.sh --no-update-helper (started) failed: $(tail -n 5 <<<"$out" | tr '\n' ' ')"
+grep -q "the Update button in the web UI" <<<"$out" && fail "the closing message offers the Update button with no helper: $out"
+grep -q "sudo wrendns self-update --restart" <<<"$out" || fail "the closing message gives no update command: $out"
+sh "$HERE/install.sh" --uninstall --purge --yes
 
 echo "PASS"

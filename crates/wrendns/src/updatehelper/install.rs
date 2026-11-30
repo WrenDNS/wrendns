@@ -21,7 +21,8 @@ use super::unitview::{Inputs, Switches};
 use super::version::Version;
 use super::{
     Code, DAY, FetchError, Helper, JOB_GAP, JOBS_PER_DAY, RECOVER_TIMER, REQUEST_GAP,
-    REQUESTS_PER_DAY, Refusal, SERVICE, STATE_VERSION, SwapStep, redact_url, sha256_hex,
+    REQUESTS_PER_DAY, Refusal, SERVICE, STATE_VERSION, StreamError, SwapStep, redact_url,
+    sha256_hex,
 };
 
 pub(crate) const EXE: &str = "wrendns";
@@ -293,7 +294,7 @@ impl Helper<'_> {
     /// REQ: OPS-903 (design 4.3) — the stamp every check compares with is this process's, so
     /// this process must run the file at `$PREFIX/bin/wrendns` (same device and inode): an
     /// instance started from an older image, or from `wrendns.prev`, installs nothing.
-    fn check_running_image(&self, bin: &Dir) -> Result<(), Refusal> {
+    pub(super) fn check_running_image(&self, bin: &Dir) -> Result<(), Refusal> {
         let mismatch = || {
             Refusal::new(
                 Code::UnitMismatch,
@@ -349,6 +350,19 @@ impl Helper<'_> {
         }
         let bin = self.check_prefix()?;
         self.check_running_image(&bin)?;
+        // REQ: OPS-903 (design 4.5, 4.9) — `wrendns-upd` checked at every install.
+        self.check_user()?;
+        // REQ: OPS-903 (ADR-1125 point 17h) — a host without the unified cgroup hierarchy
+        // cannot prove the fetch left no process: refused here, before the job is counted and
+        // before any request, with a sentence that names the cause.
+        self.fetch.ready().map_err(|why| {
+            Refusal::new(
+                Code::NotNative,
+                format!(
+                    "this host has no cgroup v2 (unified hierarchy) for the helper, which it needs to prove a download left no process: updates from the web UI are not available here (sudo wrendns self-update works): {why}"
+                ),
+            )
+        })?;
         if st.units() < self.build.units {
             return Err(Refusal::new(
                 Code::UnitsOutdated,
@@ -570,9 +584,23 @@ impl Helper<'_> {
                 "the release has no binary for this node",
             ));
         };
-        let data = match self.get(&sibling(url, &asset.name), self.limits.asset_max, deadline) {
-            Ok(d) => d,
-            Err(FetchError::TooLarge) => {
+        // REQ: OPS-903 (design 4.6 step 2; ADR-1125 point 15h) — the asset written to
+        // `.wrendns.new` as it arrives, hashed as written, never held whole in root's memory.
+        let mut staging = Staging::new(bin, |len| self.job_space(len));
+        let left = deadline.saturating_duration_since(Instant::now());
+        let fetched = if left.is_zero() {
+            Err(StreamError::Fetch(FetchError::TimedOut))
+        } else {
+            self.fetch.get_into(
+                &sibling(url, &asset.name),
+                self.limits.asset_max,
+                left,
+                &mut staging,
+            )
+        };
+        match fetched {
+            Ok(()) => {}
+            Err(StreamError::Fetch(FetchError::TooLarge)) => {
                 return Err(Refusal::new(
                     Code::TooLarge,
                     format!(
@@ -581,18 +609,26 @@ impl Helper<'_> {
                     ),
                 ));
             }
-            Err(e) => return Err(self.fetch_failed(&asset.name, url, &e)),
-        };
-        let to_sha = Self::stage(bin, &data, &asset.sha256, self.job_space(data.len()))?;
+            Err(StreamError::Fetch(e)) => return Err(self.fetch_failed(&asset.name, url, &e)),
+            Err(StreamError::Sink(r)) => return Err(r),
+        }
+        // REQ: OPS-903 (design 4.9) — no process of the fetch's user is left alive when the
+        // test child starts; one that survives refuses the install.
+        self.fetch.sweep().map_err(|why| {
+            Refusal::new(
+                Code::FetchFailed,
+                format!("the fetch left a process that could not be stopped: {why}"),
+            )
+        })?;
+        let to_sha = staging.finish(&asset.sha256)?;
         self.test_staged(bin, Some((&index.version, &index.commit)))?;
         Ok(Staged { index, to_sha })
     }
 
     /// REQ: OPS-903 (design 4.5 step 4) — the free space a helper job needs beside the binary:
     /// twice the asset's size plus the margin.
-    pub(crate) fn job_space(&self, len: usize) -> u64 {
-        (len as u64)
-            .saturating_mul(2)
+    pub(crate) fn job_space(&self, len: u64) -> u64 {
+        len.saturating_mul(2)
             .saturating_add(self.limits.space_margin)
     }
 
@@ -735,6 +771,10 @@ impl Helper<'_> {
     /// point 10), so the old process can never pass it for a release that never ran.
     pub(crate) fn restart_service(&self, st: &State, job: &mut Job) -> Result<(), Refusal> {
         let before = super::systemd::main_process(self.systemd, SERVICE).ok();
+        // REQ: OPS-903 (ADR-1125 point 15) — with no readable view before the restart, the
+        // boot-time clock just before it stands in: a main process that started earlier is the
+        // old one.
+        let before_ms = before.is_none().then(|| self.clock.now().boottime_ms);
         let restarted = self.systemd.restart(SERVICE);
         if let Err(e) = &restarted {
             warn!("systemctl restart wrendns.service failed: {e}");
@@ -759,6 +799,7 @@ impl Helper<'_> {
             before,
             failed: restarted.is_err() || unchanged,
             at_boot: false,
+            before_ms,
         };
         job.restart = Some(r.clone());
         job.helper_restarts.push(r);
@@ -844,10 +885,15 @@ impl Helper<'_> {
             version: STATE_VERSION,
             helper_version: self.build.version.clone(),
             units: st.units(),
-            switches: inputs.map_or_else(
-                || prev.as_ref().map_or(Switches::default(), |p| p.switches),
-                |i| i.switches,
-            ),
+            // REQ: OPS-904 (T43.3) — the root marker is read live, so `update-helper disable`
+            // and `enable` show at once even when the other switches cannot be read again.
+            switches: Switches {
+                marker: st.marker_set(),
+                ..inputs.map_or_else(
+                    || prev.as_ref().map_or(Switches::default(), |p| p.switches),
+                    |i| i.switches,
+                )
+            },
             index: inputs
                 .map(|i| redact_url(&i.index_url))
                 .or_else(|| job.and_then(|j| j.index.clone()))
@@ -875,5 +921,121 @@ impl Helper<'_> {
             code = r.code.as_str(),
             "update request refused: {}", r.sentence
         );
+    }
+}
+
+/// REQ: OPS-903 (design 4.6 step 2; ADR-1125 point 15h) — the asset written to `.wrendns.new`
+/// as it arrives: at its length, `no_space` when less than `need(len)` is free beside the
+/// binary, then the file made new after an unlink (`O_CREAT|O_EXCL|O_NOFOLLOW`, `0600`); each
+/// piece written is the piece hashed, never more than the length announced; at the end the
+/// length must be whole and the hash the signed one (`bad_hash`), and the same descriptor is
+/// `fsync`ed and made `0755`. Root holds one piece at a time, never the whole asset. On any
+/// refusal the caller removes `.wrendns.new` (`abandon`).
+pub(crate) struct Staging<'a, F: Fn(u64) -> u64> {
+    bin: &'a Dir,
+    need: F,
+    file: Option<std::fs::File>,
+    hash: ring::digest::Context,
+    len: u64,
+    written: u64,
+}
+
+impl<'a, F: Fn(u64) -> u64> Staging<'a, F> {
+    pub(crate) fn new(bin: &'a Dir, need: F) -> Self {
+        Self {
+            bin,
+            need,
+            file: None,
+            hash: ring::digest::Context::new(&ring::digest::SHA256),
+            len: 0,
+            written: 0,
+        }
+    }
+
+    /// The staged file's hash once it is whole and the signed one, `fsync`ed and made `0755`.
+    pub(crate) fn finish(self, want: &str) -> Result<String, Refusal> {
+        let io = |e: std::io::Error| Refusal::new(Code::NoSpace, format!("staging failed: {e}"));
+        let Some(f) = self.file else {
+            return Err(Refusal::new(Code::FetchFailed, "the binary did not arrive"));
+        };
+        if self.written != self.len {
+            return Err(Refusal::new(
+                Code::FetchFailed,
+                "the binary arrived cut short",
+            ));
+        }
+        let got = self
+            .hash
+            .finish()
+            .as_ref()
+            .iter()
+            .fold(String::with_capacity(64), |mut s, b| {
+                use std::fmt::Write as _;
+                let _ = write!(s, "{b:02x}");
+                s
+            });
+        if got != want.to_ascii_lowercase() {
+            return Err(Refusal::new(
+                Code::BadHash,
+                "the downloaded binary's SHA-256 is not the signed one: not installed",
+            ));
+        }
+        f.sync_all().map_err(io)?;
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            f.set_permissions(std::fs::Permissions::from_mode(0o755))
+                .map_err(io)?;
+        }
+        Ok(got)
+    }
+}
+
+impl<F: Fn(u64) -> u64> super::Sink for Staging<'_, F> {
+    fn length(&mut self, len: u64) -> Result<(), Refusal> {
+        if self.file.is_some() {
+            return Err(Refusal::new(
+                Code::FetchFailed,
+                "the binary's length was given twice",
+            ));
+        }
+        let need = (self.need)(len);
+        let free = self
+            .bin
+            .free_space()
+            .map_err(|e| Refusal::new(Code::NoSpace, format!("free space unknown: {e}")))?;
+        if free < need {
+            return Err(Refusal::new(
+                Code::NoSpace,
+                format!("{free} bytes free beside the binary, {need} needed"),
+            ));
+        }
+        let f = self
+            .bin
+            .create_new(STAGED, 0o600)
+            .map_err(|e| Refusal::new(Code::NoSpace, format!("staging failed: {e}")))?;
+        self.file = Some(f);
+        self.len = len;
+        Ok(())
+    }
+
+    fn write(&mut self, piece: &[u8]) -> Result<(), Refusal> {
+        let Some(f) = self.file.as_mut() else {
+            return Err(Refusal::new(
+                Code::FetchFailed,
+                "the binary came with no length",
+            ));
+        };
+        let after = self.written.saturating_add(piece.len() as u64);
+        if after > self.len {
+            return Err(Refusal::new(
+                Code::FetchFailed,
+                "the binary is longer than its length",
+            ));
+        }
+        f.write_all(piece)
+            .map_err(|e| Refusal::new(Code::NoSpace, format!("staging failed: {e}")))?;
+        self.hash.update(piece);
+        self.written = after;
+        Ok(())
     }
 }

@@ -25,6 +25,12 @@ pub(crate) const INDEX: &str = "https://releases.example.net/stable/releases.jso
 pub(crate) const TARGET: &str = "x86_64-unknown-linux-musl";
 pub(crate) const ASSET: &str = "wrendns-x86_64-linux";
 pub(crate) const OLD_COMMIT: &str = "aaaaaaaaaaaa";
+/// The node's user (uid 990) and a safe `wrendns-upd` (uid 989), as `install.sh` and T43.3 make
+/// them.
+pub(crate) const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\
+wrendns:x:990:990:WrenDNS:/var/lib/wrendns:/usr/sbin/nologin\n\
+wrendns-upd:x:989:989:WrenDNS updates:/nonexistent:/usr/sbin/nologin\n";
+pub(crate) const GROUP: &str = "root:x:0:\nwrendns:x:990:\nwrendns-upd:x:989:\n";
 pub(crate) const NEW_COMMIT: &str = "bbbbbbbbbbbb0123456789";
 
 /// A throwaway minisign key (never the release key).
@@ -142,6 +148,10 @@ pub(crate) struct Server {
     /// Bodies are cut short: the `Content-Length` promises more than is sent.
     pub(crate) truncate: Arc<AtomicBool>,
     pub(crate) addr: String,
+    /// Ends the server's thread (its listener and runtime): the [`Fixture`] signals it when
+    /// dropped, so a test process does not keep one server per test it ran (with a soft limit
+    /// of 1024 descriptors, a run of the module ran out of them: "Too many open files").
+    pub(crate) stop: Arc<tokio::sync::Notify>,
 }
 
 impl Server {
@@ -160,8 +170,15 @@ impl Server {
                 .unwrap();
             rt.block_on(async move {
                 let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+                let stop = Arc::clone(&me.stop);
+                let stopped = stop.notified();
+                tokio::pin!(stopped);
                 loop {
-                    let Ok((sock, _)) = listener.accept().await else {
+                    let accepted = tokio::select! {
+                        a = listener.accept() => a,
+                        () = &mut stopped => return,
+                    };
+                    let Ok((sock, _)) = accepted else {
                         return;
                     };
                     tokio::spawn(me.clone().answer(sock));
@@ -252,6 +269,9 @@ pub(crate) struct Unit {
     pub(crate) nrestarts: u64,
     pub(crate) start_mono: u64,
     pub(crate) main_pid: u32,
+    /// `User=` and `Group=` as `systemctl show` prints them (empty: not set).
+    pub(crate) user: String,
+    pub(crate) group: String,
 }
 
 /// A fake `systemctl`: a restart moves the start time and the main pid on, as systemd does.
@@ -267,6 +287,18 @@ pub(crate) struct FakeSystemd {
     pub(crate) quiet_restart: Cell<bool>,
     /// The next this many reads of the unit's run state fail, as a transient error would.
     pub(crate) fail_shows: Cell<u32>,
+    /// The next this many reads of the main process alone (the read just before a restart)
+    /// fail.
+    pub(crate) fail_before: Cell<u32>,
+    /// REQ: OPS-904 (T43.3) — root's `daemon-reload`, `enable --now` and `disable --now`, in
+    /// order, as `systemctl` arguments.
+    pub(crate) calls: RefCell<Vec<String>>,
+    /// REQ: OPS-904 — a root `systemctl` call (`daemon-reload`, `enable --now`, `disable --now`,
+    /// `restart <units>`) whose text starts with this fails, and is still recorded.
+    pub(crate) fail_call: RefCell<Option<String>>,
+    /// REQ: OPS-904 (ADR-1125 point 17g) — the `ActiveState` of the helper's own sockets and
+    /// timer, by name (`inactive` when not named).
+    pub(crate) others: RefCell<BTreeMap<String, String>>,
 }
 
 impl FakeSystemd {
@@ -282,6 +314,8 @@ impl FakeSystemd {
                 nrestarts: 0,
                 start_mono: 1_000,
                 main_pid: 4242,
+                user: "wrendns".into(),
+                group: "wrendns".into(),
             }),
             restarts: Cell::new(0),
             starts: RefCell::new(Vec::new()),
@@ -289,7 +323,24 @@ impl FakeSystemd {
             fail_restart: Cell::new(false),
             quiet_restart: Cell::new(false),
             fail_shows: Cell::new(0),
+            fail_before: Cell::new(0),
+            calls: RefCell::new(Vec::new()),
+            fail_call: RefCell::new(None),
+            others: RefCell::new(BTreeMap::new()),
         }
+    }
+    /// Records a root `systemctl` call; an error when [`FakeSystemd::fail_call`] names it.
+    fn call(&self, what: &str) -> Result<(), String> {
+        let fails = self
+            .fail_call
+            .borrow()
+            .as_deref()
+            .is_some_and(|f| what.starts_with(f));
+        self.calls.borrow_mut().push(what.to_owned());
+        if fails {
+            return Err(format!("systemctl {what} exited with exit status: 1"));
+        }
+        Ok(())
     }
     pub(crate) fn set(&self, f: impl FnOnce(&mut Unit)) {
         f(&mut self.unit.borrow_mut());
@@ -306,9 +357,20 @@ pub(crate) fn exec_line(exe: &Path, args: &str) -> String {
 
 impl Systemd for FakeSystemd {
     fn show(&self, unit: &str, props: &[&str]) -> Result<Vec<(String, String)>, String> {
-        assert_eq!(unit, "wrendns.service");
+        if unit != "wrendns.service" {
+            assert_eq!(props, ["ActiveState"], "{unit}");
+            let active = self.others.borrow().get(unit).cloned();
+            return Ok(vec![(
+                "ActiveState".into(),
+                active.unwrap_or_else(|| "inactive".into()),
+            )]);
+        }
         if props.contains(&"ActiveState") && self.fail_shows.get() > 0 {
             self.fail_shows.set(self.fail_shows.get() - 1);
+            return Err("systemctl show: a transient error".into());
+        }
+        if props == ["MainPID", "ExecMainStartTimestampMonotonic"] && self.fail_before.get() > 0 {
+            self.fail_before.set(self.fail_before.get() - 1);
             return Err("systemctl show: a transient error".into());
         }
         let u = self.unit.borrow();
@@ -327,6 +389,8 @@ impl Systemd for FakeSystemd {
                     out.push((p.to_string(), u.start_mono.to_string()));
                 }
                 "MainPID" => out.push((p.to_string(), u.main_pid.to_string())),
+                "User" => out.push((p.to_string(), u.user.clone())),
+                "Group" => out.push((p.to_string(), u.group.clone())),
                 other => panic!("unexpected property {other}"),
             }
         }
@@ -353,6 +417,21 @@ impl Systemd for FakeSystemd {
     fn start(&self, unit: &str) -> Result<(), String> {
         self.starts.borrow_mut().push(unit.into());
         Ok(())
+    }
+    fn daemon_reload(&self) -> Result<(), String> {
+        self.call("daemon-reload")
+    }
+    fn enable_now(&self, units: &[&str]) -> Result<(), String> {
+        self.call(&format!("enable --now {}", units.join(" ")))
+    }
+    fn disable_now(&self, units: &[&str]) -> Result<(), String> {
+        self.call(&format!("disable --now {}", units.join(" ")))
+    }
+    fn restart_units(&self, units: &[&str]) -> Result<(), String> {
+        self.call(&format!("restart {}", units.join(" ")))
+    }
+    fn stop_units(&self, units: &[&str]) -> Result<(), String> {
+        self.call(&format!("stop {}", units.join(" ")))
     }
 }
 
@@ -393,8 +472,19 @@ impl Clock for TestClock {
     }
 }
 
+/// `p` with `mode`, and each parent it creates with 0755 whatever the umask (a user's umask 002
+/// would leave them group-writable, which the trust walk refuses).
 pub(crate) fn mkdir(p: &Path, mode: u32) {
-    std::fs::create_dir_all(p).unwrap();
+    let mut missing = Vec::new();
+    let mut cur = Some(p);
+    while let Some(d) = cur.filter(|d| !d.exists()) {
+        missing.push(d);
+        cur = d.parent();
+    }
+    for d in missing.iter().rev() {
+        std::fs::create_dir(d).unwrap();
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
@@ -425,7 +515,12 @@ impl Fixture {
         let root = dir.path().to_path_buf();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         let owner = std::fs::metadata(&root).unwrap().uid();
-        for d in ["usr/local/bin", "etc/wrendns", "var/lib"] {
+        for d in [
+            "usr/local/bin",
+            "etc/wrendns",
+            "etc/systemd/system",
+            "var/lib",
+        ] {
             mkdir(&root.join(d), 0o755);
         }
         let paths = Paths {
@@ -436,10 +531,15 @@ impl Fixture {
             default_config: root.join("etc/wrendns/wrendns.toml"),
             legacy_config: root.join("etc/telltale/telltale.toml"),
             running_exe: root.join("usr/local/bin/wrendns"),
+            passwd: root.join("etc/passwd"),
+            group: root.join("etc/group"),
+            units_dir: root.join("etc/systemd/system"),
         };
         let old = script(&version_line("1.4.0", OLD_COMMIT));
         write(&paths.exe(), &old, 0o755);
         write(&paths.default_config, b"[updates]\ncheck = true\n", 0o640);
+        write(&paths.passwd, PASSWD.as_bytes(), 0o644);
+        write(&paths.group, GROUP.as_bytes(), 0o644);
         State::allocate(&paths).unwrap();
         State::open(&paths).unwrap().record_units(1).unwrap();
         let signer = Signer::new(7);
@@ -480,7 +580,16 @@ impl Fixture {
     pub(crate) fn root(&self) -> PathBuf {
         self.dir.path().to_path_buf()
     }
+}
 
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        // A stored permit: the server ends even when it is not waiting yet.
+        self.server.stop.notify_one();
+    }
+}
+
+impl Fixture {
     pub(crate) fn helper(&self) -> Helper<'_> {
         Helper {
             build: self.build.clone(),
