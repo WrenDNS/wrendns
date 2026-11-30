@@ -8,7 +8,9 @@
 # Downloads the static binary for this machine, verifies the release signature (minisign)
 # and the binary's SHA-256, creates the `wrendns` system user, installs a hardened systemd
 # unit and a starter config (an existing config is never overwritten), and starts the
-# service. Re-running it upgrades the binary (or use `wrendns self-update`).
+# service. Re-running it upgrades the binary (or use `wrendns self-update`). It also installs
+# the root update helper behind the web UI's Update button (`wrendns update-helper install`:
+# its socket and timer units and the system user `wrendns-upd`), on every install and re-run.
 #
 # In a terminal, a new install first asks: the recommended settings (press Enter), or a walk
 # through the options (builds, upstreams, blocklists, the listen address, systemd-resolved, the
@@ -22,7 +24,10 @@
 #   --disable-resolved-stub  turn off systemd-resolved's stub listener on 127.0.0.53:53
 #                            (needed when it holds port 53; asked interactively otherwise)
 #   --no-start               install but don't enable or start the service
-#   --uninstall              stop and remove the service, its unit, and the binary; offers to
+#   --no-update-helper       don't install the update helper (the web UI's Update button then
+#                            shows the root command instead)
+#   --uninstall              stop and remove the service, its unit, the binary, the update
+#                            helper (its units, its user, wrendns.prev); offers to
 #                            restore systemd-resolved if the install changed it, and keeps
 #                            /etc/wrendns and /var/lib/wrendns unless you say otherwise
 #   --purge                  with --uninstall: also delete the config, the data, and the user
@@ -45,6 +50,7 @@ CONFIG_ONLY=
 UNINSTALL=no
 PURGE=ask
 RESTORE_RESOLVER=ask
+UPDATE_HELPER=yes
 
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -54,6 +60,7 @@ while [ $# -gt 0 ]; do
     --edge) CHANNEL=edge ;;
     --disable-resolved-stub) DISABLE_STUB=yes ;;
     --no-start) START=no ;;
+    --no-update-helper) UPDATE_HELPER=no ;;
     --yes|-y) INTERACTIVE=no ;;
     --interactive) INTERACTIVE=yes ;;
     --config-only) shift; [ $# -gt 0 ] || die "--config-only needs a file"; CONFIG_ONLY=$1 ;;
@@ -71,6 +78,36 @@ if [ -z "$CONFIG_ONLY" ]; then
   [ "$(uname -s)" = Linux ] || die "Linux only"
   command -v systemctl >/dev/null || die "systemd is required (or use the container image)"
 fi
+
+# REQ: OPS-904 (T43.3; ADR-1124 point 6, design 4.6) — the update helper's lock. When the
+# installed binary has the helper, an update job from the web UI that is still open stops the
+# install before it changes any file (the message is self-update's), and the binary is replaced
+# through `update-helper install-binary`, under the lock, as self-update does.
+JOB_OPEN_MSG="an update from the UI is in probation: run 'sudo wrendns update-helper status', then 'sudo wrendns self-update --close-probation' to keep it or '--rollback' to go back"
+HELPER_UNITS="wrendns-update.socket wrendns-update-job.socket wrendns-update-recover.timer"
+HELPER_FILES="wrendns-update.socket wrendns-update@.service wrendns-update-job.socket wrendns-update-job@.service wrendns-update-recover.service wrendns-update-recover.timer"
+INSTALLED="$PREFIX/bin/wrendns"
+HAS_HELPER=no
+if [ -z "$CONFIG_ONLY" ] && [ -x "$INSTALLED" ] \
+   && "$INSTALLED" update-helper install-binary --help >/dev/null 2>&1; then
+  HAS_HELPER=yes
+fi
+# Stops when a job is open (`update-helper status` exits 3). Without `lenient`, a status that
+# cannot be read stops too.
+stop_if_job_open() { # [lenient]
+  [ "$HAS_HELPER" = yes ] || return 0
+  rc=0
+  out="$("$INSTALLED" update-helper status 2>&1)" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) printf '%s\n' "$out" >&2; die "$JOB_OPEN_MSG" ;;
+    *)
+      [ "${1:-}" = lenient ] && return 0
+      printf '%s\n' "$out" >&2
+      die "the update helper's state cannot be read ($INSTALLED update-helper status): nothing was changed"
+      ;;
+  esac
+}
 
 # Questions only for a new install, and only in a terminal (or with --interactive).
 ASK=no
@@ -143,6 +180,9 @@ restore_resolver() {
 # data; without a terminal (or with --yes), restores the resolver and keeps the config and data.
 uninstall() {
   [ "$(id -u)" -eq 0 ] || die "run as root (sudo sh install.sh --uninstall)"
+  # REQ: OPS-904 (T43.3) — not while an update job from the web UI is open (as `update-helper
+  # remove`); a state that cannot be read does not stop an uninstall.
+  stop_if_job_open lenient
   asking=no
   case "$INTERACTIVE" in
     yes) asking=yes ;;
@@ -168,12 +208,24 @@ uninstall() {
     say "Stopping and removing the wrendns service"
     systemctl disable --now wrendns >/dev/null 2>&1 || true
   fi
+  # REQ: OPS-904 (T43.3; design 7.1) — the update helper: its units (through the binary while it
+  # has the command, then by name), its user, its state, and the two kept binaries below.
+  if [ "$HAS_HELPER" = yes ]; then "$INSTALLED" update-helper remove >/dev/null 2>&1 || true; fi
+  # shellcheck disable=SC2086
+  systemctl disable --now $HELPER_UNITS >/dev/null 2>&1 || true
+  for f in $HELPER_FILES; do rm -f "/etc/systemd/system/$f"; done
+  userdel wrendns-upd >/dev/null 2>&1 || deluser wrendns-upd >/dev/null 2>&1 || true
+  groupdel wrendns-upd >/dev/null 2>&1 || delgroup wrendns-upd >/dev/null 2>&1 || true
+  rm -rf /var/lib/wrendns-update
   rm -f /etc/systemd/system/wrendns.service
   rm -rf /etc/systemd/system/wrendns.service.d
   systemctl daemon-reload
   systemctl reset-failed wrendns >/dev/null 2>&1 || true
-  rm -f "$PREFIX/bin/wrendns" "$PREFIX/bin/wrendns.old" "$PREFIX/bin/wrendns.new"
-  say "Removed $PREFIX/bin/wrendns"
+  systemctl reset-failed 'wrendns-update*' >/dev/null 2>&1 || true
+  rm -f "$PREFIX/bin/wrendns" "$PREFIX/bin/wrendns.prev" "$PREFIX/bin/wrendns.old" \
+    "$PREFIX/bin/wrendns.new" "$PREFIX/bin/.wrendns.new" "$PREFIX/bin/.wrendns.prev.tmp" \
+    "$PREFIX/bin/.wrendns.restore.tmp"
+  say "Removed $PREFIX/bin/wrendns, the update helper and its user"
 
   if [ -f "$RESOLVED_DROPIN" ]; then
     if [ "$RESTORE_RESOLVER" = yes ]; then
@@ -198,6 +250,7 @@ if [ "$UNINSTALL" = yes ]; then
   uninstall
   exit 0
 fi
+[ -n "$CONFIG_ONLY" ] || stop_if_job_open
 
 # Defaults: what a plain `sudo sh install.sh` has always installed.
 UPSTREAMS=1
@@ -496,8 +549,15 @@ chmod 755 "$TMP/$ASSET"
 say "Verified $("$TMP/$ASSET" --version) (signature and SHA-256)"
 
 install -d -m 0755 "$PREFIX/bin"
-install -m 0755 "$TMP/$ASSET" "$PREFIX/bin/wrendns.new"
-mv -f "$PREFIX/bin/wrendns.new" "$PREFIX/bin/wrendns"   # atomic swap
+if [ "$HAS_HELPER" = yes ]; then
+  # REQ: OPS-904, OPS-004 (T43.3; design 4.6) — under the helper's lock: a `cli` journal entry,
+  # wrendns.prev kept, no job marker left; refused (and nothing changed) while a job is open.
+  "$INSTALLED" update-helper install-binary "$TMP/$ASSET" \
+    || die "the binary was not replaced ($INSTALLED update-helper install-binary): see the error above"
+else
+  install -m 0755 "$TMP/$ASSET" "$PREFIX/bin/wrendns.new"
+  mv -f "$PREFIX/bin/wrendns.new" "$PREFIX/bin/wrendns"   # atomic swap
+fi
 
 # ADR-1028 (T33.2): an install made before the rename is moved to the new names first: paths,
 # unit, user, and the old command as a link. Running it again changes nothing.
@@ -552,6 +612,20 @@ if [ "$ADMIN" = create ]; then
   ADMIN_PASS=
 fi
 systemctl daemon-reload
+
+# REQ: OPS-904 (T43.3; ADR-1124 point 9, design 7.1) — the update helper, on every install and
+# re-run (`--no-update-helper` leaves it out). A refusal is reported and does not stop the
+# install: the node runs without the Update button until it is fixed.
+if [ "$UPDATE_HELPER" = yes ]; then
+  if "$PREFIX/bin/wrendns" update-helper install --help >/dev/null 2>&1; then
+    say "Installing the update helper (the web UI's Update button)"
+    if ! "$PREFIX/bin/wrendns" update-helper install; then
+      say "warning: the update helper was not installed (see above): fix the cause, then run sudo $PREFIX/bin/wrendns update-helper install"
+    fi
+  else
+    say "This release has no update helper: the web UI shows the update command instead"
+  fi
+fi
 
 # systemd-resolved's stub listener holds 127.0.0.53:53, which blocks binding 0.0.0.0:53.
 if systemctl is-active --quiet systemd-resolved 2>/dev/null \
@@ -612,7 +686,8 @@ if [ "$START" = yes ]; then
   Web UI:      http://${ip:-<this machine>}:8053/
   First admin: $first
   Test:        dig @${ip:-127.0.0.1} example.com
-  Updates:     sudo wrendns self-update --restart   (--channel edge for builds from main)
+  Updates:     the Update button in the web UI, or sudo wrendns self-update --restart
+               (--channel edge for builds from main)
   Then point your router's DHCP DNS setting at ${ip:-this machine}.
 EOF
 fi
