@@ -115,7 +115,6 @@
   }
   // Why the page has no places, or fewer (the API's `locationUnavailable`).
   let unplaced = $state<string | null>(null);
-  const unplacedWhy = $derived(locate ? whyNotPlaced(unplaced) : null);
 
   let rows = $state<S['QueryRow'][]>([]);
   let cursor = $state<string | undefined>();
@@ -124,6 +123,7 @@
   let loading = $state(false);
   let error = $state<unknown>(null);
   let live = $state(false);
+  const unplacedWhy = $derived(locate ? whyNotPlaced(unplaced, live) : null);
   let why = $state<S['QueryRow'] | null>(null);
   let explained = $state<S['Explanation'] | null>(null);
   let whyError = $state<unknown>(null);

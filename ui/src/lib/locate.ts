@@ -29,7 +29,7 @@ export interface Unplaced {
 }
 
 /** Why a page asked to place its rows has none, or fewer (`locationUnavailable` of the API). */
-export function whyNotPlaced(code: string | null | undefined): Unplaced | null {
+export function whyNotPlaced(code: string | null | undefined, live = false): Unplaced | null {
   switch (code) {
     case 'geoip_off':
       return {
@@ -50,6 +50,14 @@ export function whyNotPlaced(code: string | null | undefined): Unplaced | null {
         admin: false,
       };
     case 'budget':
+      // A live stream has its own limits (1,024 addresses kept, 200 new places a second), not a page's.
+      if (live) {
+        return {
+          title: 'Some live rows were not placed',
+          body: 'Live rows are placed at a limited rate, so that DNS is never slowed, and some are shown without a place. The stored log places them: turn Live off to see them.',
+          admin: false,
+        };
+      }
       return {
         title: 'Some destinations were not placed',
         body: 'This node gives each request at most 1,000 addresses and a quarter of a second at the databases, so that DNS is never slowed. The rows past that have no place; search again or narrow the search.',

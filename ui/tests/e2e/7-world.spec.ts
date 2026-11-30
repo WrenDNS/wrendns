@@ -1381,6 +1381,14 @@ test('obs_902 a place and the reasons it is missing are worded', () => {
     expect(w?.admin, code).toBe(admin);
     expect(w?.body.length, code).toBeGreaterThan(40);
   }
+  // Live mode has its own words for the budget; the stored page's limits (1,000 addresses, a quarter of a second) do not describe a stream.
+  const liveBudget = whyNotPlaced('budget', true);
+  expect(liveBudget?.title).toBe('Some live rows were not placed');
+  expect(liveBudget?.body).toContain('Live rows are placed at a limited rate');
+  expect(liveBudget?.body).not.toContain('1,000');
+  expect(liveBudget?.body).not.toContain('quarter of a second');
+  expect(whyNotPlaced('budget', false)?.body).toContain('1,000 addresses');
+  for (const code of ['geoip_off', 'geoip_missing', 'privacy'] as const) expect(whyNotPlaced(code, true), code).toEqual(whyNotPlaced(code, false));
   expect(whyNotPlaced(null)).toBeNull();
   expect(whyNotPlaced('nonsense')).toBeNull();
   expect(whyRowNotPlaced('budget')).toContain('200 new addresses a second');
