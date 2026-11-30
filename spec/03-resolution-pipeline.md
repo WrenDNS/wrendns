@@ -66,7 +66,7 @@ Each shard follows a 1-in-16 sample of keys (fingerprint bits 32–35 clear) aft
 - **Stub zones** (DNS-022, ADR-153): `[upstream.recursive] stub_zone` + `stub_servers` make names at or under the zone start at those servers (RD=0) instead of the root; their referrals are followed with the usual bailiwick and glue rules. A cached cut at or above the stub zone (the public view) never wins over it; cuts below it do. Stub names don't trigger root priming. Names an answer leads outside the zone (CNAME targets, out-of-zone server names) start from the root.
 
 ## 7. Response synthesis rules
-- Blocked A/AAAA in `null` mode: A `0.0.0.0` / AAAA `::`, TTL `block_ttl` (default 10 s; short so unblocking is fast).
+- Blocked A/AAAA in `null` mode: A `0.0.0.0` / AAAA `::`, TTL `block_ttl` (default 60 s, per group, `docs/config-schema.json`; corrected by ADR-1123: an earlier line said 10 s).
 - Blocked other qtypes in `null` mode: NODATA (NOERROR, empty answer, SOA in authority with negative TTL = `block_ttl`).
 - For HTTPS/SVCB (type 65/64) of a blocked name: NODATA, so browsers don't learn ECH/alt endpoints.
 - EDE text format: `"blocked by <list-name>#<rule-id>"`. Configurable to `"blocked"` only for privacy.
