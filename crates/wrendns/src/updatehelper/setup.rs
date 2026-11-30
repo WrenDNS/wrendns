@@ -442,25 +442,24 @@ impl Helper<'_> {
         use std::fmt::Write as _;
         self.require_root("status")?;
         let mut out = String::new();
-        let Ok(Some(_)) =
-            super::trust::open_dir(&self.paths.trust_root, self.paths.owner, &self.paths.state)
-        else {
-            if super::trust::open_dir(&self.paths.trust_root, self.paths.owner, &self.paths.state)
-                .is_err()
-            {
+        match super::trust::open_dir(&self.paths.trust_root, self.paths.owner, &self.paths.state) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Ok(StatusText {
+                    text: format!(
+                        "update helper: not installed (no {}); run sudo wrendns update-helper install\n",
+                        self.paths.state.display()
+                    ),
+                    job_open: false,
+                });
+            }
+            Err(e) => {
                 return Err(Refusal::new(
                     Code::StateUnwritable,
-                    format!("{} cannot be trusted", self.paths.state.display()),
+                    format!("the helper's state cannot be trusted: {e}"),
                 ));
             }
-            return Ok(StatusText {
-                text: format!(
-                    "update helper: not installed (no {}); run sudo wrendns update-helper install\n",
-                    self.paths.state.display()
-                ),
-                job_open: false,
-            });
-        };
+        }
         let st = State::open(&self.paths)?;
         let lock = st.lock(self.limits.lock_wait);
         let busy = lock.is_err();
@@ -499,10 +498,33 @@ impl Helper<'_> {
                 let _ = writeln!(out, "last job: none");
             }
         }
-        let live = self.unit_props().and_then(|p| self.inputs(&st, &p));
+        self.status_inputs(&st, report.file.as_ref(), &mut out);
+        if let Some(r) = report.file.as_ref().and_then(|f| f.last_refusal.as_ref()) {
+            let _ = writeln!(out, "last refusal: {}: {}", r.code.as_str(), r.sentence);
+        }
+        if let Some(n) = &report.note {
+            let _ = writeln!(out, "{} ({}): {}", n.health, n.severity, n.sentence);
+        }
+        if open {
+            let _ = writeln!(out, "{}", super::cli::JOB_OPEN);
+        }
+        drop(lock);
+        Ok(StatusText {
+            text: out,
+            job_open: open,
+        })
+    }
+}
+
+impl Helper<'_> {
+    /// The off switches and the configuration files, read live from systemd's view and the
+    /// files (the last `status.json`'s switches when that cannot be read), for the status.
+    fn status_inputs(&self, st: &State, file: Option<&super::state::StatusFile>, out: &mut String) {
+        use std::fmt::Write as _;
+        let live = self.unit_props().and_then(|p| self.inputs(st, &p));
         let switches = match &live {
             Ok(i) => i.switches,
-            Err(_) => report.file.as_ref().map(|f| f.switches).unwrap_or_default(),
+            Err(_) => file.map(|f| f.switches).unwrap_or_default(),
         };
         let on = |b: bool| if b { "set" } else { "not set" };
         let _ = writeln!(
@@ -526,20 +548,6 @@ impl Helper<'_> {
                 );
             }
         }
-        if let Some(r) = report.file.as_ref().and_then(|f| f.last_refusal.as_ref()) {
-            let _ = writeln!(out, "last refusal: {}: {}", r.code.as_str(), r.sentence);
-        }
-        if let Some(n) = &report.note {
-            let _ = writeln!(out, "{} ({}): {}", n.health, n.severity, n.sentence);
-        }
-        if open {
-            let _ = writeln!(out, "{}", super::cli::JOB_OPEN);
-        }
-        drop(lock);
-        Ok(StatusText {
-            text: out,
-            job_open: open,
-        })
     }
 }
 

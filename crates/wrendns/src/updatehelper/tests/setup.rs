@@ -53,16 +53,15 @@ impl AddUser for FakeAccounts {
 
 /// The node's accounts without `wrendns-upd`, as on a node before the step.
 fn without_update_user(fx: &Fixture) {
-    let p: String = PASSWD
-        .lines()
-        .filter(|l| !l.starts_with("wrendns-upd:"))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    let g: String = GROUP
-        .lines()
-        .filter(|l| !l.starts_with("wrendns-upd:"))
-        .map(|l| format!("{l}\n"))
-        .collect();
+    let keep = |text: &str| {
+        let mut out = String::new();
+        for l in text.lines().filter(|l| !l.starts_with("wrendns-upd:")) {
+            out.push_str(l);
+            out.push('\n');
+        }
+        out
+    };
+    let (p, g) = (keep(PASSWD), keep(GROUP));
     write(&fx.paths.passwd, p.as_bytes(), 0o644);
     write(&fx.paths.group, g.as_bytes(), 0o644);
 }
@@ -87,9 +86,13 @@ fn refused_cleanly(fx: &Fixture, add: &FakeAccounts, code: Code) {
     let units_before = fx.state().units();
     let r = fx.helper().setup_install(add).unwrap_err();
     assert_eq!(r.code, code, "{r}");
-    assert!(unit_files(fx).is_empty(), "a unit was written: {r}");
+    assert_eq!(
+        unit_files(fx),
+        Vec::<String>::new(),
+        "a unit was written: {r}"
+    );
     assert_eq!(add.calls.get(), 0, "a user was created: {r}");
-    assert!(calls(fx).is_empty(), "systemd was asked: {r}");
+    assert_eq!(calls(fx), Vec::<String>::new(), "systemd was asked: {r}");
     assert_eq!(fx.state().units(), units_before);
 }
 
@@ -188,7 +191,7 @@ fn ops_904_install_refuses_before_writing_anything() {
         .unwrap_err();
     assert_eq!(r.code, Code::UnsafeUser);
     assert!(r.sentence.contains("in the group wrendns"), "{r}");
-    assert!(unit_files(&fx).is_empty());
+    assert_eq!(unit_files(&fx), Vec::<String>::new());
 
     // A user the system tool makes unsafe is never used either.
     let fx = Fixture::new();
@@ -197,7 +200,7 @@ fn ops_904_install_refuses_before_writing_anything() {
     bad.line = "wrendns-upd:x:989:990:x:/nonexistent:/usr/sbin/nologin\n".into();
     let r = fx.helper().setup_install(&bad).unwrap_err();
     assert_eq!(r.code, Code::UnsafeUser, "{r}");
-    assert!(unit_files(&fx).is_empty());
+    assert_eq!(unit_files(&fx), Vec::<String>::new());
 
     // A container, and a host with no wrendns.service.
     let mut fx = Fixture::new();
@@ -215,7 +218,7 @@ fn ops_904_install_refuses_before_writing_anything() {
         .setup_install(&FakeAccounts::new(&fx))
         .unwrap_err();
     assert!(r.sentence.contains("run it as root"), "{r}");
-    assert!(unit_files(&fx).is_empty());
+    assert_eq!(unit_files(&fx), Vec::<String>::new());
 }
 
 // REQ: OPS-904 (T43.3 AC 4 and 5; design 4.1 "units are never written while a job is open") —
@@ -239,7 +242,7 @@ fn ops_904_install_and_remove_wait_for_an_open_job() {
     assert_eq!(r.code, Code::Busy, "{r}");
     assert_eq!(unit_files(&fx), written);
     assert_eq!(std::fs::read(&probe).unwrap(), b"# kept\n");
-    assert!(calls(&fx).is_empty(), "{:?}", calls(&fx));
+    assert_eq!(calls(&fx), Vec::<String>::new());
     assert_eq!(fx.state().units(), 1);
 }
 
@@ -253,7 +256,7 @@ fn ops_904_remove_takes_the_units_away() {
     fx.helper().setup_install(&add).unwrap();
     fx.systemd.calls.borrow_mut().clear();
     fx.helper().setup_remove().unwrap();
-    assert!(unit_files(&fx).is_empty());
+    assert_eq!(unit_files(&fx), Vec::<String>::new());
     assert_eq!(
         calls(&fx),
         vec![
@@ -614,7 +617,7 @@ fn ops_904_install_refuses_a_prefix_a_unit_cannot_carry() {
         matches!(r.code, Code::UnsafePrefix | Code::ConfigUntrusted),
         "{r}"
     );
-    assert!(unit_files(&fx).is_empty());
+    assert_eq!(unit_files(&fx), Vec::<String>::new());
 }
 
 // REQ: OPS-904 (T43.3; design 7.1) — root's commands on the command line: `install`, `remove`,
