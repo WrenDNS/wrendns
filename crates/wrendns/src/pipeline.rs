@@ -1554,7 +1554,10 @@ impl Pipeline {
             let q = parse_query(&req).ok()?;
             let bytes = if let Some((b, v4)) = this.dns64_synthesize(&req, &d, transport).await {
                 // A rewritten answer (safe search, a name rewrite) records no address.
-                if !oc.no_answer {
+                // A cached offset the copy of the outcome holds is the target's message's.
+                if oc.no_answer {
+                    oc.answer_at = 0;
+                } else {
                     oc.answer_at = SYNTH_ANSWER;
                     oc.synth = v4;
                 }
@@ -5766,6 +5769,64 @@ groups = ["kids"]
                 "{name}: a rewritten answer records no address: {got:?}"
             );
         }
+    }
+
+    /// REQ: OBS-902 (ADR-1122 section 1) — a rewritten answer for a DNS64 client whose target's
+    /// cached AAAA holds only excluded records and whose A is not cached: the synthesis is
+    /// deferred, and the offset of the cached (excluded) AAAA must not be read from the message
+    /// the synthesis made.
+    #[tokio::test]
+    async fn obs_902_rewritten_dns64_answer_deferred_after_a_hit_records_no_address() {
+        let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = s.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut b = [0u8; 512];
+            while let Ok((n, from)) = s.recv_from(&mut b).await {
+                let q = parse_query(&b[..n]).unwrap();
+                let mut out = [0u8; 512];
+                let mut r = ResponseBuilder::new(&q, &mut out, rcode::NOERROR).unwrap();
+                r.answer_a(60, Ipv4Addr::new(198, 51, 100, 8)).unwrap();
+                let len = r.finish(None).unwrap();
+                let _ = s.send_to(&out[..len], from).await;
+            }
+        });
+        let cfg = format!(
+            "[[upstream]]\nname = \"u\"\nurl = \"udp://{addr}\"\n\
+             [[upstream_group]]\nname = \"default\"\nmembers = [\"u\"]\n\
+             [[group]]\nname = \"default\"\n\
+             [[group]]\nname = \"v6\"\nnetworks = [\"192.168.20.0/24\"]\n\
+             dns64 = true\ndns64_exclude = [\"2001:db8:bad::/48\"]\n\
+             [[group.rewrite]]\ndomain = \"tv.example\"\nanswer = \"cdn.example\"\n"
+        );
+        let p = pipeline_with(&cfg, "||nothing.example^\n");
+        let mut d = p.telemetry.drainer();
+        cache_records(
+            &p,
+            "cdn.example",
+            rtype::AAAA,
+            &[(rtype::AAAA, v6("2001:db8:bad::1"))],
+        );
+        let meta = RequestMeta {
+            peer: "192.168.20.9:1000".parse().unwrap(),
+            local: None,
+            transport: Transport::Udp,
+            client_id: None,
+            gated: false,
+        };
+        let mut out = [0u8; 4096];
+        let Response::Deferred(f) = Handler(Arc::clone(&p)).handle(
+            &query("tv.example", rtype::AAAA, true),
+            &meta,
+            &mut out,
+        ) else {
+            panic!("the A is not cached: the synthesis is deferred");
+        };
+        assert!(f.await.is_some());
+        let got = answers_logged(&mut d);
+        assert!(
+            !got.is_empty() && got.iter().all(Option::is_none),
+            "a rewritten answer records no address: {got:?}"
+        );
     }
 
     /// REQ: OBS-902 (ADR-1122 section 1) — DNS64 is needed but the synthesis fails (no A record
