@@ -131,6 +131,8 @@ pub enum ExchangeError {
     BadResponse,
     #[error("could not resolve the upstream's hostname")]
     Unresolved,
+    #[error("the resolver's key is not usable (low order)")]
+    UnusableKey,
 }
 
 /// Our advertised EDNS payload toward upstreams (DNS Flag Day 2020).
@@ -1256,7 +1258,7 @@ impl Upstream {
             },
             Err(ExchangeError::Timeout) => Outcome::Timeout,
             Err(ExchangeError::Io(_)) => Outcome::Network,
-            Err(ExchangeError::BadResponse) => Outcome::BadResponse,
+            Err(ExchangeError::BadResponse | ExchangeError::UnusableKey) => Outcome::BadResponse,
             Err(ExchangeError::Unresolved) => Outcome::Unresolved,
         };
         // A failure that is no answer counts as the whole timeout (a dead upstream sorts behind
