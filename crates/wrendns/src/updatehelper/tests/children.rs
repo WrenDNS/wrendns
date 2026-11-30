@@ -4,7 +4,8 @@
 //! The tests that drop to another uid need root: they are `#[ignore]`d, so a run that is not
 //! root shows them as ignored instead of passing them unrun, and fail when run without root.
 //! The build container and the `native` CI job run them as root with `--ignored`. Each uses its
-//! own unused uid, so they do not see each other's processes. The case inside the real unit with
+//! own unused uid, mapped in this user namespace (`tests/support/test_ids.rs`), so they do not
+//! see each other's processes. The case inside the real unit with
 //! `ProtectProc=invisible` is the systemd runner's (`e2e.sh`).
 
 use std::os::unix::fs::PermissionsExt as _;
@@ -42,9 +43,18 @@ fn require_root() {
     );
 }
 
-/// An unused uid for one test.
+/// The ids the tests in this module use: 16 consecutive ids chosen once per process, each
+/// mapped for the user and the group in this user namespace and unused (`test_ids.rs`; ADR-1125
+/// point 18c), at `61_000 + (pid % 500) * 16` when those qualify.
+const TEST_IDS: u32 = 16;
+
+/// An unused uid (and gid) for one test: `offset` below [`TEST_IDS`], one per test.
 fn test_uid(offset: u32) -> u32 {
-    61_000 + (std::process::id() % 500) * 16 + offset
+    static BASE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    assert!(offset < TEST_IDS, "test_uid({offset}) is outside the block");
+    *BASE.get_or_init(|| {
+        super::test_ids::unused_ids(61_000 + (std::process::id() % 500) * TEST_IDS, TEST_IDS)
+    }) + offset
 }
 
 fn account(uid: u32) -> Account {
@@ -593,6 +603,63 @@ fn ops_903_the_cgroup_path_is_plain() {
     for bad in ["system.slice/x", "/a/../b", "/a/./b", ""] {
         assert!(cgroup_procs_of(bad).is_err(), "{bad}");
     }
+}
+
+// REQ: OPS-903 (ADR-1125 point 18c) — the ids the root tests drop to are mapped in this user
+// namespace for both the user and the group, and unused. With the 65536 ids a container's user
+// namespace maps, a preferred block above them (as `61_000 + (pid % 500) * 16` is for a pid of
+// 22414: `setgid` to it fails with `EINVAL`, CI 2026-11-30) is replaced by one inside, not
+// listed and not live; a namespace that maps only root (`unshare --map-root-user`) has none, and
+// the sentence says so.
+#[test]
+fn ops_903_the_test_ids_are_mapped_and_unused() {
+    use super::test_ids::choose;
+    let none = std::collections::BTreeSet::new();
+    // No user namespace in the way: the preferred block.
+    let all = "0 0 4294967295\n";
+    assert_eq!(
+        choose(Some(all), Some(all), &none, 61_000, 16, 7),
+        Ok(61_000)
+    );
+    assert_eq!(choose(None, None, &none, 61_000, 16, 7), Ok(61_000));
+    // A container's 65536 ids: a preferred block that runs past them is replaced.
+    let container = "         0     100000      65536\n";
+    let preferred = 61_000 + (22_414 % 500) * 16;
+    let base = choose(
+        Some(container),
+        Some(container),
+        &none,
+        preferred,
+        16,
+        22_414,
+    )
+    .unwrap();
+    assert!(base >= 1000 && base + 16 <= 65_535, "{base}");
+    // Listed or live ids are never chosen, nor 0 or 65535.
+    let taken: std::collections::BTreeSet<u64> = (1000..65_000).collect();
+    let base = choose(Some(container), Some(container), &taken, preferred, 16, 3).unwrap();
+    assert!((65_000..=65_519).contains(&base), "{base}");
+    // The user and the group maps must both hold the block.
+    let users = "0 100000 65536\n70000 300000 1000\n";
+    let groups = "0 100000 65536\n";
+    let base = choose(Some(users), Some(groups), &none, 70_100, 16, 1).unwrap();
+    assert!(base + 16 <= 65_535, "{base}");
+    // Only root mapped: no block, and the sentence says so.
+    let root = "0 0 1\n";
+    let e = choose(Some(root), Some(root), &none, preferred, 16, 1).unwrap_err();
+    assert!(
+        e.contains("no block of 16 unused id(s) is mapped for both the user and the group")
+            && e.contains("uid_map: 0 0 1")
+            && e.contains("cannot run here"),
+        "{e}"
+    );
+    // A small map with room for one id but not sixteen.
+    let small = "0 0 1\n5000 5000 8\n";
+    assert!(choose(Some(small), Some(small), &none, 62_000, 16, 1).is_err());
+    assert_eq!(
+        choose(Some(small), Some(small), &none, 62_000, 1, 1).map(|b| (5000..5008).contains(&b)),
+        Ok(true)
+    );
 }
 
 // REQ: OPS-903 (ADR-1125 point 15) — the count the sweep relies on: live processes of one uid,

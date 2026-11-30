@@ -13,6 +13,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+// REQ: OPS-903 (ADR-1125 point 18c) — the ids a root test drops to, shared with the unit tests.
+#[path = "support/test_ids.rs"]
+mod test_ids;
+
 fn wrendns() -> Command {
     Command::new(env!("CARGO_BIN_EXE_wrendns"))
 }
@@ -300,7 +304,8 @@ fn ops_903_update_helper_sweep_check_counts_its_own_uid() {
     let check = sweep_check;
     assert!(is_root(), "this test needs root");
     assert_eq!(check(None).0, Some(2), "as root it refuses");
-    let uid = 62_000 + std::process::id() % 1000;
+    // An id mapped in this user namespace and unused (ADR-1125 point 18c), this one when it is.
+    let uid = test_ids::unused_ids(62_000 + std::process::id() % 1000, 1);
     assert_eq!(check(Some(uid)), (Some(0), "0\n".to_owned()));
     let mut sleeper = {
         use std::os::unix::process::CommandExt as _;

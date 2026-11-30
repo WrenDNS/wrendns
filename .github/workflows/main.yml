@@ -797,7 +797,13 @@ jobs:
       # REQ: OPS-903 (T43.1, AC 12) — the update helper's refusal, configuration and probation
       # tests on aarch64 too, under QEMU user emulation. The wrendns crate is too large to build
       # inside an emulated container within this job's time, so it is cross-built here and each
-      # test binary runs through qemu-aarch64.
+      # test binary runs through qemu-aarch64. One test at a time (ADR-1125 point 18e): qemu runs
+      # glibc's `posix_spawn` clone as a plain fork, so an exec error is the child's exit status
+      # 127 instead of an error the spawn returns. The `ETXTBSY` that another test thread's fork
+      # can cause on a file just written (which the test runs retry natively) then reads as a
+      # binary that does not run (CI 2026-11-30: `ops_903_recovery_finishes_an_interrupted_restore`
+      # refused `wont_run`, "exited with exit status: 127"). With one test thread nothing else
+      # forks while a file is written and run.
       - name: Update helper tests, aarch64 under QEMU
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
@@ -809,7 +815,7 @@ jobs:
           # `qemu-user`, not `qemu-user-static`: the runner image no longer carries the static package.
           sh .github/scripts/apt-install.sh qemu-user gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
           rustup target add aarch64-unknown-linux-gnu
-          cargo test -j 4 --target aarch64-unknown-linux-gnu --target-dir target/aarch64 -p wrendns --bin wrendns -- updatehelper:: config_paths::
+          cargo test -j 4 --target aarch64-unknown-linux-gnu --target-dir target/aarch64 -p wrendns --bin wrendns -- --test-threads=1 updatehelper:: config_paths::
 
   # The jobs below run only when the `changes` job says their paths changed (always, for a dispatch
   # or the `ci:full` label). They call the reusable workflows nightly.yml calls too (ADR-1073).

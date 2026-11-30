@@ -52,20 +52,46 @@ fn ops_904_the_helper_step_after_a_swap_needs_no_path_of_the_running_binary() {
         .find(|p| std::path::Path::new(p).is_file())
         .unwrap();
     std::fs::copy(sleep, &exe).unwrap();
+    let running = std::fs::canonicalize(&exe).unwrap();
     // A file just written can be busy for an instant while another test thread's fork still
     // holds a copy of its write descriptor (ETXTBSY), as in `DirectRun`: try again a few times.
+    // Under QEMU user emulation (the aarch64 CI step) `spawn` returns before the child has
+    // executed the copy, and an exec error is the child's exit status 127, not an error here:
+    // qemu runs glibc's `posix_spawn` clone as a plain fork, so the parent neither waits for the
+    // exec nor sees its error, and `/proc/<pid>/exe` names `qemu-aarch64` until the exec
+    // (CI 2026-11-30, ADR-1125 point 18d). So the copy counts as running once the child's
+    // `/proc/<pid>/exe` names it; a child that exited first is started again.
     let mut tries = 0;
     let mut child = loop {
-        match std::process::Command::new(&exe)
+        tries += 1;
+        assert!(tries <= 40, "the copy never ran");
+        let mut child = match std::process::Command::new(&exe)
             .args(["-c", "sleep 5; :"])
             .spawn()
         {
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 40 => {
-                tries += 1;
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
                 std::thread::sleep(Duration::from_millis(25));
+                continue;
             }
-            other => break other.unwrap(),
+            other => other.unwrap(),
+        };
+        let started = std::time::Instant::now();
+        let ran = loop {
+            if std::fs::read_link(format!("/proc/{}/exe", child.id())).ok() == Some(running.clone())
+            {
+                break true;
+            }
+            if child.try_wait().unwrap().is_some() || started.elapsed() > Duration::from_secs(10) {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        if ran {
+            break child;
         }
+        let _ = child.kill();
+        let _ = child.wait();
+        std::thread::sleep(Duration::from_millis(25));
     };
     let other = dir.path().join("wrendns.new");
     std::fs::copy(sleep, &other).unwrap();
