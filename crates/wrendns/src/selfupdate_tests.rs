@@ -74,6 +74,30 @@ fn old_binary(dir: &Path) -> PathBuf {
     exe
 }
 
+// REQ: OPS-904 — self-update's channel defaults to the build's own channel (ADR-1124 point 23).
+#[test]
+fn ops_904_edge_build_without_flag_picks_edge() {
+    assert_eq!(channel_for(None, "edge"), Channel::Edge);
+}
+
+#[test]
+fn ops_904_stable_build_without_flag_picks_stable() {
+    assert_eq!(channel_for(None, "stable"), Channel::Stable);
+}
+
+#[test]
+fn ops_904_dev_build_without_flag_picks_stable() {
+    assert_eq!(channel_for(None, "dev"), Channel::Stable);
+}
+
+#[test]
+fn ops_904_explicit_channel_wins_on_every_build() {
+    for build in ["edge", "stable", "dev"] {
+        assert_eq!(channel_for(Some(Channel::Stable), build), Channel::Stable);
+        assert_eq!(channel_for(Some(Channel::Edge), build), Channel::Edge);
+    }
+}
+
 #[test]
 fn ops_004_signature_and_checksums() {
     let sums = fixture("SHA256SUMS");

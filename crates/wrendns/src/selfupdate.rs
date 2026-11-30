@@ -31,6 +31,17 @@ pub(crate) enum Channel {
     Edge,
 }
 
+/// The channel `self-update` follows (REQ: OPS-904, ADR-1124 point 23). An explicit
+/// `--channel` always wins; without one, the channel stamped into this build: an edge build
+/// stays on edge, and a stable or dev build follows stable.
+pub(crate) fn channel_for(explicit: Option<Channel>, build_channel: &str) -> Channel {
+    explicit.unwrap_or(if build_channel == "edge" {
+        Channel::Edge
+    } else {
+        Channel::Stable
+    })
+}
+
 #[derive(Debug)]
 pub(crate) struct Options {
     pub(crate) channel: Channel,

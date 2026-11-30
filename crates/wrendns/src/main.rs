@@ -416,9 +416,10 @@ enum Command {
     /// image). Verifies the release signature and checksum before replacing anything.
     // REQ: OPS-004
     SelfUpdate {
-        /// Which releases to follow.
-        #[arg(long, value_enum, default_value = "stable")]
-        channel: selfupdate::Channel,
+        /// Which releases to follow. Without it, the channel this build was made from: `edge`
+        /// on a build from main, `stable` otherwise (a dev build follows `stable`).
+        #[arg(long, value_enum)]
+        channel: Option<selfupdate::Channel>,
         /// Only report whether an update is available.
         #[arg(long)]
         check: bool,
@@ -1715,7 +1716,8 @@ fn health(url: &str) -> Result<(), String> {
     }
 }
 
-fn run_self_update(channel: selfupdate::Channel, check: bool, restart: bool) -> ExitCode {
+fn run_self_update(channel: Option<selfupdate::Channel>, check: bool, restart: bool) -> ExitCode {
+    let channel = selfupdate::channel_for(channel, build_info::CHANNEL);
     let opts = selfupdate::Options {
         channel,
         check,
