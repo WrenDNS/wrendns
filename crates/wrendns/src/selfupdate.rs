@@ -5,10 +5,15 @@
 //! signature, verifies the signature against the release key built into this binary, compares
 //! this binary's SHA-256 with the release's, and only if they differ downloads the new
 //! binary, checks its SHA-256, test-runs it (`--version`), and swaps it in with an atomic
-//! rename (the previous binary stays next to it as `wrendns.old`). Containers are refused:
-//! they update by pulling a new image.
+//! rename (the previous binary stays next to it as `wrendns.prev`, ADR-1124 point 6).
+//! Containers are refused: they update by pulling a new image.
+//!
+//! REQ: OPS-903 (T43.1) — the staging, the test run, the swap, the lock and the journal are the
+//! update helper's (`updatehelper`), with the signed `SHA256SUMS`'s hash as the expected one:
+//! `self-update` refuses while an update from the UI is open, writes an `origin: cli` journal
+//! entry that ends `committed`, and leaves no job marker. `--rollback` and `--close-probation`
+//! act under the same lock.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,6 +48,7 @@ pub(crate) fn channel_for(explicit: Option<Channel>, build_channel: &str) -> Cha
 }
 
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Options {
     pub(crate) channel: Channel,
     /// Only report whether an update is available.
@@ -53,6 +59,14 @@ pub(crate) struct Options {
     pub(crate) base_url: Option<String>,
     /// The binary to replace (default: this one).
     pub(crate) exe: Option<PathBuf>,
+    /// Put `wrendns.prev` back (under the helper's lock; during an open job, under its hash
+    /// rule).
+    pub(crate) rollback: bool,
+    /// End an open job from the UI as committed, without running `wrendns.prev`.
+    pub(crate) close_probation: bool,
+    /// Where the helper's state and trust walk are (tests); default: the installed layout.
+    #[cfg(unix)]
+    pub(crate) paths: Option<crate::updatehelper::Paths>,
 }
 
 /// What happened.
@@ -61,6 +75,8 @@ pub(crate) enum Outcome {
     UpToDate,
     Available { sha256: String },
     Updated { previous: PathBuf },
+    RolledBack,
+    ProbationClosed,
 }
 
 /// This build's release asset name.
@@ -103,23 +119,80 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             .and_then(std::fs::canonicalize)
             .map_err(|e| format!("cannot locate this binary: {e}"))?,
     };
+    #[cfg(unix)]
+    if o.rollback {
+        with_helper(o, &exe, |h| h.cli_rollback(o.restart))?;
+        return Ok(Outcome::RolledBack);
+    }
+    #[cfg(unix)]
+    if o.close_probation {
+        #[allow(clippy::redundant_closure_for_method_calls)]
+        with_helper(o, &exe, |h| h.cli_close_probation())?;
+        return Ok(Outcome::ProbationClosed);
+    }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     let outcome = rt.block_on(update(o, &exe, asset, RELEASE_KEY))?;
     if o.restart && matches!(outcome, Outcome::Updated { .. }) {
-        let status = scrubbed("systemctl")
-            .args(["restart", "wrendns"])
-            .status()
-            .map_err(|e| format!("updated, but `systemctl restart wrendns` failed: {e}"))?;
-        if !status.success() {
-            return Err(format!(
-                "updated, but `systemctl restart wrendns` exited with {status}"
-            ));
-        }
+        restart_service()?;
     }
     Ok(outcome)
+}
+
+/// REQ: OPS-903 (design 4.6 step 0) — `systemctl restart wrendns`, by an absolute path.
+#[cfg(unix)]
+fn restart_service() -> Result<(), String> {
+    use crate::updatehelper::Systemd as _;
+    let sd = crate::updatehelper::Systemctl::find()
+        .ok_or("updated, but systemctl was not found at /usr/bin/systemctl or /bin/systemctl")?;
+    sd.restart("wrendns")
+        .map_err(|e| format!("updated, but `systemctl restart wrendns` failed: {e}"))
+}
+
+#[cfg(not(unix))]
+fn restart_service() -> Result<(), String> {
+    Err("updated, but there is no systemd here".into())
+}
+
+/// Runs `f` on the update helper's core for the binary `exe`.
+#[cfg(unix)]
+fn with_helper<T>(
+    o: &Options,
+    exe: &Path,
+    f: impl FnOnce(&crate::updatehelper::Helper<'_>) -> Result<T, crate::updatehelper::Refusal>,
+) -> Result<T, String> {
+    use crate::updatehelper as uh;
+    let paths = if let Some(p) = &o.paths {
+        p.clone()
+    } else {
+        if exe.file_name().and_then(|n| n.to_str()) != Some("wrendns") {
+            return Err(format!(
+                "{} is not named wrendns: self-update replaces $PREFIX/bin/wrendns",
+                exe.display()
+            ));
+        }
+        uh::Paths::installed(exe.parent().ok_or("binary has no parent directory")?)
+    };
+    let systemctl = uh::Systemctl::find();
+    let systemd: &dyn uh::Systemd = match &systemctl {
+        Some(s) => s,
+        None => &uh::NoSystemd,
+    };
+    let h = uh::Helper {
+        build: uh::Build::this(),
+        paths,
+        limits: uh::Limits::default(),
+        systemd,
+        clock: &uh::SystemClock,
+        fetch: &uh::InProcess,
+        test_run: &uh::DirectRun,
+        in_container: o.exe.is_none() && uh::in_container(),
+        #[cfg(test)]
+        crash_after: std::cell::Cell::new(None),
+    };
+    f(&h).map_err(|r| r.sentence)
 }
 
 /// Verifies and installs the release binary for `asset` over `exe`.
@@ -146,7 +219,7 @@ pub(crate) async fn update(
     if sha256_hex(&new) != want {
         return Err(format!("{asset}: checksum mismatch, not installed"));
     }
-    let previous = install(exe, &new)?;
+    let previous = install(o, exe, &new, &want)?;
     Ok(Outcome::Updated { previous })
 }
 
@@ -191,49 +264,22 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
         })
 }
 
-/// Writes `new` beside `exe`, test-runs it, keeps the current binary as `<exe>.old`, and
-/// renames the new one over `exe` (atomic on one filesystem). Returns the backup's path.
-fn install(exe: &Path, new: &[u8]) -> Result<PathBuf, String> {
-    let dir = exe.parent().ok_or("binary has no parent directory")?;
-    let name = exe
-        .file_name()
-        .ok_or("binary has no file name")?
-        .to_string_lossy();
-    let staged = dir.join(format!(".{name}.new"));
-    let backup = dir.join(format!("{name}.old"));
-    let err = |what: &str, e: std::io::Error| format!("{what} in {}: {e}", dir.display());
-    {
-        let mut f = std::fs::File::create(&staged).map_err(|e| err("cannot write", e))?;
-        f.write_all(new).map_err(|e| err("cannot write", e))?;
-        f.sync_all().map_err(|e| err("cannot sync", e))?;
-    }
-    set_executable(&staged).map_err(|e| err("cannot chmod", e))?;
-    // A binary that can't even print its version (wrong arch, truncated) never goes live.
-    let ok = scrubbed(&staged)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !ok {
-        let _ = std::fs::remove_file(&staged);
-        return Err("the downloaded binary doesn't run on this system: not installed".into());
-    }
-    let _ = std::fs::remove_file(&backup);
-    std::fs::hard_link(exe, &backup)
-        .or_else(|_| std::fs::copy(exe, &backup).map(|_| ()))
-        .map_err(|e| err("cannot keep the previous binary", e))?;
-    std::fs::rename(&staged, exe).map_err(|e| err("cannot replace the binary", e))?;
-    Ok(backup)
-}
-
+/// REQ: OPS-004, OPS-903 — installs `new` (whose SHA-256 is `want`) over `exe` through the
+/// update helper's shared steps. Returns the kept binary's path (`wrendns.prev`).
 #[cfg(unix)]
-fn set_executable(p: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755))
+fn install(o: &Options, exe: &Path, new: &[u8], want: &str) -> Result<PathBuf, String> {
+    with_helper(o, exe, |h| h.cli_install(new, want))
 }
 
 #[cfg(not(unix))]
-fn set_executable(_: &Path) -> std::io::Result<()> {
-    Ok(())
+fn install(_: &Options, _: &Path, _: &[u8], _: &str) -> Result<PathBuf, String> {
+    Err("self-update runs on Linux".into())
+}
+
+#[cfg(all(test, unix))]
+fn set_executable(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755))
 }
 
 /// REQ: OPS-014, API-014 (ADR-903 §3) — a command that doesn't inherit the secrets keys, the

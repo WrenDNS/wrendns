@@ -25,6 +25,7 @@ mod checks;
 mod cloud;
 mod cluster;
 mod cmdb;
+mod config_paths;
 mod credential_rules;
 #[cfg(test)]
 mod credential_rules_tests;
@@ -144,6 +145,9 @@ mod support_log;
 mod tail;
 mod technitium;
 mod traces;
+// REQ: OPS-903 (T43.1, ADR-1124) — the update helper's core, shared with `self-update`.
+#[cfg(unix)]
+mod updatehelper;
 mod updates;
 mod upgrade_gate;
 mod upstream_checks;
@@ -428,6 +432,16 @@ enum Command {
         /// Restart the `wrendns` systemd service after updating.
         #[arg(long)]
         restart: bool,
+        /// Put the previous binary (`wrendns.prev`) back. During an update from the web UI,
+        /// only when the binaries are the ones its journal names.
+        // REQ: OPS-904, OPS-903 (ADR-1124 point 6)
+        #[arg(long, conflicts_with_all = ["check", "close_probation"])]
+        rollback: bool,
+        /// Keep the release an update from the web UI installed: end its probation now,
+        /// without running the previous binary.
+        // REQ: OPS-904, OPS-903 (ADR-1124 point 7)
+        #[arg(long, conflicts_with_all = ["check", "restart"])]
+        close_probation: bool,
     },
     /// REQ: DSC-002 (T25.3, ADR-908) — a network-inventory worker process: started by the node
     /// (never by hand), it reads the stdin frames and answers them on stdout. `--import` is the
@@ -1069,7 +1083,15 @@ fn main() -> ExitCode {
             channel,
             check,
             restart,
-        } => Ok(run_self_update(channel, check, restart)),
+            rollback,
+            close_probation,
+        } => Ok(run_self_update(
+            channel,
+            check,
+            restart,
+            rollback,
+            close_probation,
+        )),
         // REQ: DSC-002 (T25.3) — the worker's exit code says why it stopped (discovery::worker).
         Command::DiscoveryWorker { import } => Ok(ExitCode::from(
             u8::try_from(discovery::worker::main(import)).unwrap_or(1),
@@ -1718,7 +1740,14 @@ fn health(url: &str) -> Result<(), String> {
     }
 }
 
-fn run_self_update(channel: Option<selfupdate::Channel>, check: bool, restart: bool) -> ExitCode {
+#[allow(clippy::fn_params_excessive_bools)]
+fn run_self_update(
+    channel: Option<selfupdate::Channel>,
+    check: bool,
+    restart: bool,
+    rollback: bool,
+    close_probation: bool,
+) -> ExitCode {
     let channel = selfupdate::channel_for(channel, build_info::CHANNEL);
     let opts = selfupdate::Options {
         channel,
@@ -1726,6 +1755,10 @@ fn run_self_update(channel: Option<selfupdate::Channel>, check: bool, restart: b
         restart,
         base_url: None,
         exe: None,
+        rollback,
+        close_probation,
+        #[cfg(unix)]
+        paths: None,
     };
     let msg = match selfupdate::run(&opts) {
         Ok(selfupdate::Outcome::UpToDate) => {
@@ -1746,6 +1779,16 @@ fn run_self_update(channel: Option<selfupdate::Channel>, check: bool, restart: b
                 m.push_str("\nRestart the service to use it: systemctl restart wrendns");
             }
             m
+        }
+        Ok(selfupdate::Outcome::RolledBack) => {
+            let mut m = "The previous binary is back in place.".to_owned();
+            if !restart {
+                m.push_str("\nRestart the service to use it: systemctl restart wrendns");
+            }
+            m
+        }
+        Ok(selfupdate::Outcome::ProbationClosed) => {
+            "The update's probation is closed: this node keeps the release it runs.".to_owned()
         }
         Err(e) => {
             eprintln!("error: {e}");
@@ -1802,20 +1845,26 @@ fn init_logging() {
 }
 
 fn config_files(cli: Vec<PathBuf>) -> Vec<PathBuf> {
+    // REQ: OPS-006 (ADR-1028), OPS-903 (ADR-1124 point 3) — the shared resolver the update
+    // helper also uses: every `-c`, else `WRENDNS_CONFIG`, else the default or, while the new
+    // one doesn't exist, the pre-rename path.
     if !cli.is_empty() {
         return cli;
     }
-    if let Ok(p) = std::env::var("WRENDNS_CONFIG") {
-        return vec![PathBuf::from(p)];
-    }
-    // REQ: OPS-006 (ADR-1028) — the pre-rename path, while the new one doesn't exist.
-    if let Some((path, old)) = legacy::default_config(DEFAULT_CONFIG, Path::exists) {
-        if old {
+    let env = std::env::var("WRENDNS_CONFIG").ok();
+    let r = config_paths::resolve(
+        &[],
+        env.as_deref(),
+        Path::new(DEFAULT_CONFIG),
+        Path::new(legacy::LEGACY_CONFIG),
+        Path::exists,
+    );
+    if r.legacy {
+        for path in &r.files {
             warn!(path = %path.display(), "{}", legacy::config_warning(DEFAULT_CONFIG));
         }
-        return vec![path];
     }
-    Vec::new()
+    r.files
 }
 
 fn run(config: Vec<PathBuf>) -> io::Result<ExitCode> {

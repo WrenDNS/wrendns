@@ -64,7 +64,29 @@ fn options(base: String, check: bool) -> Options {
         restart: false,
         base_url: Some(base),
         exe: None,
+        rollback: false,
+        close_probation: false,
+        paths: None,
     }
+}
+
+/// The helper's layout inside a test directory (REQ: OPS-903): the binary in `dir`, the state
+/// in `dir/state`, the trust walk starting at `dir` with its owner as "root".
+fn test_paths(dir: &Path) -> crate::updatehelper::Paths {
+    use std::os::unix::fs::MetadataExt as _;
+    crate::updatehelper::Paths {
+        bin: dir.to_path_buf(),
+        state: dir.join("state"),
+        trust_root: dir.to_path_buf(),
+        owner: std::fs::metadata(dir).unwrap().uid(),
+        default_config: dir.join("etc/wrendns.toml"),
+        legacy_config: dir.join("etc/telltale.toml"),
+    }
+}
+
+fn in_dir(mut o: Options, dir: &Path) -> Options {
+    o.paths = Some(test_paths(dir));
+    o
 }
 
 fn old_binary(dir: &Path) -> PathBuf {
@@ -125,6 +147,9 @@ fn index_base(build: &str, flag: Option<Channel>) -> String {
         restart: false,
         base_url: None,
         exe: None,
+        rollback: false,
+        close_probation: false,
+        paths: None,
     })
 }
 
@@ -178,16 +203,26 @@ async fn ops_004_update_check_and_swap() {
     let base = serve(release()).await;
 
     // --check reports the update and changes nothing.
-    let out = update(&options(base.clone(), true), &exe, ASSET, TEST_KEY)
-        .await
-        .unwrap();
+    let out = update(
+        &in_dir(options(base.clone(), true), dir.path()),
+        &exe,
+        ASSET,
+        TEST_KEY,
+    )
+    .await
+    .unwrap();
     assert!(matches!(out, Outcome::Available { .. }));
     assert_eq!(std::fs::read(&exe).unwrap(), b"#!/bin/sh\necho old\n");
 
     // The update swaps the binary in and keeps the old one.
-    let out = update(&options(base.clone(), false), &exe, ASSET, TEST_KEY)
-        .await
-        .unwrap();
+    let out = update(
+        &in_dir(options(base.clone(), false), dir.path()),
+        &exe,
+        ASSET,
+        TEST_KEY,
+    )
+    .await
+    .unwrap();
     let Outcome::Updated { previous } = out else {
         panic!("{out:?}")
     };
@@ -196,9 +231,14 @@ async fn ops_004_update_check_and_swap() {
     assert!(!dir.path().join(".wrendns.new").exists());
 
     // Now it matches the release.
-    let out = update(&options(base, false), &exe, ASSET, TEST_KEY)
-        .await
-        .unwrap();
+    let out = update(
+        &in_dir(options(base, false), dir.path()),
+        &exe,
+        ASSET,
+        TEST_KEY,
+    )
+    .await
+    .unwrap();
     assert_eq!(out, Outcome::UpToDate);
 }
 
@@ -210,18 +250,28 @@ async fn ops_004_refuses_bad_signature_or_checksum() {
 
     // Wrong key: nothing is downloaded or changed.
     let base = serve(release()).await;
-    let err = update(&options(base, false), &exe, ASSET, RELEASE_KEY)
-        .await
-        .unwrap_err();
+    let err = update(
+        &in_dir(options(base, false), dir.path()),
+        &exe,
+        ASSET,
+        RELEASE_KEY,
+    )
+    .await
+    .unwrap_err();
     assert!(err.contains("signature"), "{err}");
 
     // Signed checksums, but the binary was swapped on the server.
     let mut files = release();
     files[2].1 = b"#!/bin/sh\necho evil\n".to_vec();
     let base = serve(files).await;
-    let err = update(&options(base, false), &exe, ASSET, TEST_KEY)
-        .await
-        .unwrap_err();
+    let err = update(
+        &in_dir(options(base, false), dir.path()),
+        &exe,
+        ASSET,
+        TEST_KEY,
+    )
+    .await
+    .unwrap_err();
     assert!(err.contains("checksum mismatch"), "{err}");
     assert_eq!(std::fs::read(&exe).unwrap(), b"#!/bin/sh\necho old\n");
 
@@ -230,9 +280,14 @@ async fn ops_004_refuses_bad_signature_or_checksum() {
     files.remove(1);
     let base = serve(files).await;
     assert!(
-        update(&options(base, false), &exe, ASSET, TEST_KEY)
-            .await
-            .is_err()
+        update(
+            &in_dir(options(base, false), dir.path()),
+            &exe,
+            ASSET,
+            TEST_KEY
+        )
+        .await
+        .is_err()
     );
 }
 

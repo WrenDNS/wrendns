@@ -48,6 +48,12 @@ miniz_oxide = "0.8"
 zstd = { version = "0.14.0", default-features = false }
 # SHA-256 for self-update (already in the tree through rustls).
 ring = "0.17.14"
+# REQ: OPS-903 (T43.1, ADR-1124 points 3, 6 to 8) — the update helper opens each directory and
+# file with O_NOFOLLOW and checks the descriptor (`openat`, `fstat`), holds its lock (`flock`),
+# reads the free space beside the binary (`statvfs`) and CLOCK_BOOTTIME, all without unsafe code.
+# Already a runtime dependency of wrendns-cluster (`time`) and in the tree through tempfile
+# (`fs`), so the binary gains features, not a crate.
+rustix = { version = "1.1.5", features = ["fs", "time"] }
 # REQ: OPS-014 (ADR-903) — wipes secret values and keys when dropped; already in the tree
 # through RustCrypto (argon2, rustls).
 zeroize = "1.9.0"
@@ -112,6 +118,9 @@ geoip-probe = []
 # REQ: NFR-002 — the whole-pipeline allocation test (`pipeline.rs`).
 allocation-counter = "0.8.1"
 tempfile = "3.27.0"
+# REQ: OPS-903 (T43.1) — the update helper's tests sign throwaway release indexes in minisign's
+# prehashed form (BLAKE2b-512); test builds only, already in the tree through argon2.
+blake2 = "0.11.0"
 # REQ: DNS-902 — the pipeline's offline signed-root fixture (NSEC3 iteration limit, `pipeline.rs`);
 # test builds only, the same crates and features `wrendns-upstream`'s own tests use.
 hickory-net = { version = "0.26.3", default-features = false, features = ["dnssec-ring", "tokio"] }
