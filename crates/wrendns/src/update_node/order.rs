@@ -4,24 +4,30 @@
 //!
 //! **Who is believed.** A node takes an order only from the member it knows as primary at the
 //! order's epoch: the one connected member whose heartbeat announces `primary` at the highest epoch
-//! this node has seen (none, or two, means no order is taken), which its own registry lists as
-//! eligible, not a witness and not ephemeral, and which is not an emergency primary (a `GitOps`
+//! this node has seen (none, or two, means no order is taken; only members its own registry lists
+//! as eligible, not a witness and not ephemeral, count as announcing), which is itself such a
+//! member, and which is not an emergency primary (one whose heartbeat says so, or a `GitOps`
 //! cluster's member that is not Git-managed). The order's epoch must be that epoch, and the order
-//! at most 30 s old (or ahead) by this node's clock. Its own order (the primary updated in place) is
-//! taken only while this node is the primary (not an emergency one) holding its lease, at its epoch.
-//! The `maint.set` pattern (any full member) is refused here.
+//! at most 30 s old (or ahead) by this node's clock. A node that is itself primary (or an emergency
+//! primary) takes no order from a peer. Its own order (the primary updated in place) is taken only
+//! while this node is the primary (not an emergency one) holding its lease, at its epoch. The
+//! `maint.set` pattern (any full member) is refused here.
 //!
 //! **What the node checks itself before an install.** The rollout record it holds (from that
-//! primary's heartbeat, stamped at the order's epoch) names this node as the current step with this
-//! step number; no other member's heartbeat shows a mid-job state, except a member the record marks
+//! primary's heartbeat, stamped at the order's epoch) is `running` and names this node as the
+//! current step with this step number, a step that awaits its install (no job ID yet and not in an
+//! ended state); no other member's heartbeat shows a mid-job state, except a member the record marks
 //! skipped and a claim for one job ID first seen more than 3 hours ago; another full member serves
 //! DNS and is out of maintenance (a node outside a cluster excepted); and its own `[updates]
 //! from_ui`, the switch the UI sets included, is on. `commit`, `restore` and `extend` are taken only
 //! for the job the record names for this node. Otherwise the answer is `step_refused` with the
-//! reason, audited as `update.step_refused`, and nothing is asked of the helper.
+//! reason, audited as `update.step_refused`, and nothing is asked of the helper. Refusals are
+//! audited and logged at most once a minute per sender and reason (the row counts the ones left
+//! out), off the async workers, with the sending node as the actor; an order's strings are bounded
+//! when it is parsed.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,6 +55,15 @@ pub(crate) const STALE_MS: u64 = 30_000;
 /// node's clock, is ignored: no honest job lasts longer (the probation's cap).
 pub(crate) const CLAIM_MAX_MS: u64 = 3 * 3600 * 1000;
 
+/// REQ: CLU-902 (ADR-1125 point 19k) — the longest ID, version or commit an order may carry, and
+/// the longest `by`: anything longer is `bad_order`, so a sender cannot fill the audit with it.
+pub(crate) const ORDER_FIELD_MAX: usize = 64;
+pub(crate) const ORDER_BY_MAX: usize = 128;
+
+/// REQ: CLU-902 (ADR-1125 point 19k) — a refusal is audited and logged at most once per sender and
+/// reason in this time; the next row counts the ones left out.
+pub(crate) const REFUSAL_AUDIT_EVERY_MS: u64 = 60_000;
+
 /// An order on the cluster channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +87,21 @@ pub(crate) struct Order {
     pub(crate) by: String,
 }
 
+impl Order {
+    /// Every string within its bound (ADR-1125 point 19k).
+    pub(crate) fn bounded(&self) -> bool {
+        [
+            self.rollout.as_str(),
+            self.job.as_deref().unwrap_or_default(),
+            self.target_version.as_str(),
+            self.target_commit.as_str(),
+        ]
+        .iter()
+        .all(|f| f.len() <= ORDER_FIELD_MAX)
+            && self.by.len() <= ORDER_BY_MAX
+    }
+}
+
 /// Why an order is refused (`step_refused` with this reason).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Reason {
@@ -93,6 +123,10 @@ pub(crate) enum Reason {
     EmergencyPrimary,
     /// This node's own order while it is not the primary holding its lease.
     NotPrimaryHere,
+    /// A peer's order while this node is itself primary (or an emergency primary).
+    PrimaryHere,
+    /// The record's rollout is not `running` (cancelled, stopped, paused or finished).
+    RolloutNotRunning,
     /// The record this node holds is missing, another rollout's, or not stamped at the epoch.
     NoRecord,
     /// The record does not name this node as the current step with this number.
@@ -123,6 +157,8 @@ impl Reason {
             Self::EpochMismatch => "epoch_mismatch".into(),
             Self::EmergencyPrimary => "emergency_primary".into(),
             Self::NotPrimaryHere => "not_primary_here".into(),
+            Self::PrimaryHere => "primary_here".into(),
+            Self::RolloutNotRunning => "rollout_not_running".into(),
             Self::NoRecord => "no_record".into(),
             Self::NotThisStep => "not_this_step".into(),
             Self::JobNotNamed => "job_not_named".into(),
@@ -200,11 +236,28 @@ fn sender_record<'a>(
     if !rec.eligible {
         return Err(Reason::NotEligible);
     }
+    // A node that is primary itself knows who the primary is: a peer's order is never taken there
+    // (a peer announcing primary at the same epoch would otherwise be the only announcer it counts).
+    if matches!(s.role, Role::Primary | Role::Emergency) {
+        return Err(Reason::PrimaryHere);
+    }
+    // Only a member that may be primary counts as announcing: one that never can (a witness, an
+    // ephemeral pod, an ineligible or unregistered member) does not veto every order by announcing.
+    let may_be_primary = |id: &str| {
+        s.registry
+            .iter()
+            .any(|r| r.node_id == id && r.eligible && !r.witness && !r.ephemeral)
+    };
     let announcing: Vec<&Member> = s
         .members
         .iter()
         .filter(|m| {
-            m.node_id != s.me && m.connected && m.up(s.now_ms) && m.primary && m.epoch == s.epoch
+            m.node_id != s.me
+                && m.connected
+                && m.up(s.now_ms)
+                && m.primary
+                && m.epoch == s.epoch
+                && may_be_primary(&m.node_id)
         })
         .collect();
     let primary = match announcing.as_slice() {
@@ -218,7 +271,7 @@ fn sender_record<'a>(
     if epoch != s.epoch {
         return Err(Reason::EpochMismatch);
     }
-    if s.authority_gitops && primary.config_source != "gitops" {
+    if primary.emergency || (s.authority_gitops && primary.config_source != "gitops") {
         return Err(Reason::EmergencyPrimary);
     }
     Ok(primary.update.rollout.as_ref())
@@ -237,11 +290,20 @@ fn record_for<'a>(
 pub(crate) fn check_step(s: &Snapshot, sender: &str, o: &Order) -> Result<(), Reason> {
     fresh(s, o)?;
     let rec = record_for(sender_record(s, sender, o.epoch)?, o)?;
+    // After Cancel (or a stop, a pause, the end) no new step starts (design 6.7).
+    if rec.state != "running" {
+        return Err(Reason::RolloutNotRunning);
+    }
+    // The step awaits its install: no job reported for it and not ended (a repeated order for a
+    // step under way or done never reaches the helper).
     let named = rec.current == o.step
-        && rec
-            .steps
-            .iter()
-            .any(|st| st.number == o.step && st.node_id == s.me && !st.skipped);
+        && rec.steps.iter().any(|st| {
+            st.number == o.step
+                && st.node_id == s.me
+                && !st.skipped
+                && st.job_id.is_empty()
+                && !STEP_ENDED.contains(&st.state.as_str())
+        });
     if !named {
         return Err(Reason::NotThisStep);
     }
@@ -269,6 +331,17 @@ pub(crate) fn check_step(s: &Snapshot, sender: &str, o: &Order) -> Result<(), Re
     }
     Ok(())
 }
+
+/// REQ: CLU-902 (design 6.4, 6.7) — a step's states after which no install is asked for it.
+pub(crate) const STEP_ENDED: [&str; 7] = [
+    "updated",
+    "failed",
+    "restored",
+    "restore_failed",
+    "timed_out",
+    "cancelled",
+    "skipped",
+];
 
 /// REQ: CLU-902 (design 6.1) — another full member (in the registry, not a witness, not ephemeral)
 /// is connected, serving DNS and out of maintenance, in this node's own view.
@@ -340,7 +413,8 @@ pub(crate) fn snapshot(src: &crate::http::Sources, cluster: &Cluster) -> Snapsho
         epoch: role_epoch.max(cluster.local_state().epoch),
         role,
         lease: cluster.may_publish(),
-        authority_gitops: cluster.identity.meta.config_authority == "gitops",
+        // As it is on disk now: the authority learned after this process started counts.
+        authority_gitops: cluster.identity.reload().meta.config_authority == "gitops",
         members,
         registry: cluster.identity.registry(),
         own_record: cluster.local_state().update.rollout,
@@ -355,6 +429,13 @@ fn refused(reason: &Reason) -> Value {
     json!({"ok": false, "code": "step_refused", "reason": reason.as_str()})
 }
 
+/// The order in a body: `None` when it does not parse or a string is over its bound.
+pub(crate) fn parse(body: &[u8]) -> Option<Order> {
+    serde_json::from_slice::<Order>(body)
+        .ok()
+        .filter(Order::bounded)
+}
+
 /// REQ: CLU-902, OPS-903 (T43.4) — one order from `peer` (whose ID the stream's certificate proved;
 /// this node's own ID for its own step). Checked, audited, and only then sent to the helper.
 pub(crate) async fn handle(
@@ -364,17 +445,46 @@ pub(crate) async fn handle(
     kind: String,
     body: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
-    let snap = snapshot(&src, &cluster);
-    let answer = match serde_json::from_slice::<Order>(&body) {
-        Err(_) => {
+    // The snapshot reads the registry and the identity from disk: off the async workers.
+    let snap = {
+        let (src, cluster) = (Arc::clone(&src), Arc::clone(&cluster));
+        tokio::task::spawn_blocking(move || snapshot(&src, &cluster))
+            .await
+            .map_err(|e| format!("update order worker failed: {e}"))?
+    };
+    let answer = match parse(&body) {
+        None => {
             let r = Reason::BadOrder;
-            audit_refusal(&src, &peer, &kind, None, &r);
-            record_order(&cluster, None, &kind, "refused", &r.as_str(), "");
+            refuse(&src, &cluster, &peer, &kind, None, &r).await;
             refused(&r)
         }
-        Ok(o) => take(&src, &cluster, &snap, &peer, &kind, &o).await,
+        Some(o) => take(&src, &cluster, &snap, &peer, &kind, &o).await,
     };
     serde_json::to_vec(&answer).map_err(|e| e.to_string())
+}
+
+/// A refused order: the heartbeat's order field always; the audit row and the log line at most once
+/// a minute per sender and reason.
+async fn refuse(
+    src: &Arc<crate::http::Sources>,
+    cluster: &Cluster,
+    peer: &str,
+    kind: &str,
+    o: Option<&Order>,
+    r: &Reason,
+) {
+    record_order(cluster, o, kind, "refused", &r.as_str(), "");
+    let Some(left_out) = refusal_due(peer, &r.as_str(), crate::maintenance::now_ms()) else {
+        return;
+    };
+    tracing::warn!(
+        from = peer,
+        kind,
+        reason = %r.as_str(),
+        left_out,
+        "update order refused: nothing was asked of the update helper"
+    );
+    audit_refusal(src, peer, kind, o, &r.as_str(), "", left_out).await;
 }
 
 /// The checks, then the helper.
@@ -393,14 +503,7 @@ async fn take(
     };
     let job = match checked {
         Err(r) => {
-            audit_refusal(src, peer, kind, Some(o), &r);
-            record_order(cluster, Some(o), kind, "refused", &r.as_str(), "");
-            tracing::warn!(
-                from = peer,
-                kind,
-                reason = %r.as_str(),
-                "update order refused: nothing was asked of the update helper"
-            );
+            refuse(src, cluster, peer, kind, Some(o), &r).await;
             return refused(&r);
         }
         Ok(job) => job,
@@ -408,11 +511,26 @@ async fn take(
     let paths = super::paths();
     match job {
         None => {
-            audit(src, peer, o, "update.node.install", &json!({}));
+            // The row records the request made of the helper (`asked`): the helper answers only after
+            // it restarted this node, and a refusal it gives is audited as `update.step_refused`.
+            audit(
+                src,
+                peer,
+                o,
+                "update.node.install",
+                &json!({"outcome": "asked"}),
+            )
+            .await;
             record_order(cluster, Some(o), kind, "asked", "", "");
             // The helper answers after the restart, which ends this process: the request runs on its
             // own task and its outcome reaches the primary through the heartbeat.
-            let (cluster, o, kind) = (Arc::clone(cluster), o.clone(), kind.to_owned());
+            let (src, cluster, o, kind, peer) = (
+                Arc::clone(src),
+                Arc::clone(cluster),
+                o.clone(),
+                kind.to_owned(),
+                peer.to_owned(),
+            );
             tokio::spawn(async move {
                 let r = client::ask(
                     &paths.main_socket,
@@ -420,7 +538,7 @@ async fn take(
                     client::INSTALL_WAIT,
                 )
                 .await;
-                note_answer(&cluster, &o, &kind, &r, "job");
+                note_answer(&src, &cluster, &peer, &o, &kind, &r, "job").await;
             });
             json!({"ok": true, "outcome": "asked"})
         }
@@ -433,7 +551,8 @@ async fn take(
                     o,
                     &format!("update.node.{verb}"),
                     &json!({"job": job}),
-                );
+                )
+                .await;
             }
             let r = client::ask(
                 &paths.job_socket,
@@ -441,7 +560,7 @@ async fn take(
                 client::JOB_WAIT,
             )
             .await;
-            note_answer(cluster, o, kind, &r, "");
+            note_answer(src, cluster, peer, o, kind, &r, "").await;
             match r {
                 Ok(v) => json!({"ok": client::refusal(&v).is_none(), "helper": v}),
                 Err(e) => json!({"ok": false, "code": e.code(), "sentence": e.to_string()}),
@@ -450,9 +569,12 @@ async fn take(
     }
 }
 
-/// Records what the helper said to an order in the heartbeat's order field.
-fn note_answer(
+/// Records what the helper said to an order in the heartbeat's order field; a refusal (or no
+/// answer) is also audited as `update.step_refused` with the reason `helper_refused` and its code.
+pub(crate) async fn note_answer(
+    src: &Arc<crate::http::Sources>,
     cluster: &Cluster,
+    peer: &str,
     o: &Order,
     kind: &str,
     r: &Result<Value, AskError>,
@@ -473,6 +595,10 @@ fn note_answer(
         Err(e) => ("helper_refused", e.code().to_owned(), String::new()),
     };
     record_order(cluster, Some(o), kind, outcome, &code, &job);
+    if outcome == "helper_refused" {
+        tracing::warn!(from = peer, kind, code = %code, "the update helper refused the order");
+        audit_refusal(src, peer, kind, Some(o), "helper_refused", &code, 0).await;
+    }
 }
 
 /// Sets the heartbeat's last order.
@@ -500,7 +626,48 @@ fn record_order(
     cluster.set_update(|u| u.order = Some(msg));
 }
 
-/// The actor of an order: who started the rollout, through which node.
+/// REQ: CLU-902 (ADR-1125 point 19k) — how many refusals per sender and reason were left out of
+/// the audit since its last row, and when that row was written.
+#[derive(Debug, Default)]
+pub(crate) struct RefusalLimit {
+    seen: HashMap<(String, String), (u64, u64)>,
+}
+
+impl RefusalLimit {
+    /// The most `(sender, reason)` pairs kept: the senders are members the cluster's CA certified.
+    const KEEP: usize = 1024;
+
+    /// `Some(left_out)` when a row is due for this refusal (the count of the ones left out since the
+    /// last row), `None` when it is left out.
+    pub(crate) fn due(&mut self, peer: &str, reason: &str, now_ms: u64) -> Option<u64> {
+        let key = (peer.to_owned(), reason.to_owned());
+        if let Some((at, left_out)) = self.seen.get_mut(&key)
+            && now_ms.saturating_sub(*at) < REFUSAL_AUDIT_EVERY_MS
+        {
+            *left_out += 1;
+            return None;
+        }
+        if self.seen.len() >= Self::KEEP {
+            self.seen
+                .retain(|_, (at, _)| now_ms.saturating_sub(*at) < REFUSAL_AUDIT_EVERY_MS);
+        }
+        let left_out = self.seen.insert(key, (now_ms, 0)).map_or(0, |(_, n)| n);
+        Some(left_out)
+    }
+}
+
+static REFUSALS: Mutex<Option<RefusalLimit>> = Mutex::new(None);
+
+fn refusal_due(peer: &str, reason: &str, now_ms: u64) -> Option<u64> {
+    REFUSALS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(RefusalLimit::default)
+        .due(peer, reason, now_ms)
+}
+
+/// The actor of an order the node took: who started the rollout, through which node. A refused
+/// order's actor is the sending node only (`by` is the sender's word).
 fn actor(peer: &str, o: Option<&Order>) -> wrendns_api::auth::Actor {
     let by = o.map(|o| o.by.as_str()).filter(|b| !b.is_empty());
     wrendns_api::auth::Actor {
@@ -514,41 +681,76 @@ fn actor(peer: &str, o: Option<&Order>) -> wrendns_api::auth::Actor {
     }
 }
 
-fn audit(src: &crate::http::Sources, peer: &str, o: &Order, action: &str, extra: &Value) {
-    if let Some(auth) = src.auth.get() {
-        let mut detail = json!({
-            "rollout": o.rollout,
-            "step": o.step,
-            "target": o.target_version,
-            "sender": peer,
-        });
-        if let (Value::Object(d), Value::Object(x)) = (&mut detail, extra) {
-            d.extend(x.clone());
-        }
-        auth.record(&actor(peer, Some(o)), action, &o.rollout, &detail);
+/// Writes one audit row off the async workers (a synchronous database append).
+async fn write_audit(
+    src: &crate::http::Sources,
+    actor: wrendns_api::auth::Actor,
+    action: String,
+    target: String,
+    detail: Value,
+) {
+    let Some(auth) = src.auth.get().map(Arc::clone) else {
+        return;
+    };
+    if let Err(e) =
+        tokio::task::spawn_blocking(move || auth.record(&actor, &action, &target, &detail)).await
+    {
+        tracing::warn!("update order audit worker failed: {e}");
     }
 }
 
-/// REQ: CLU-902 (design 8.2) — `update.step_refused` with the sender and the reason.
-fn audit_refusal(
+async fn audit(src: &crate::http::Sources, peer: &str, o: &Order, action: &str, extra: &Value) {
+    let mut detail = json!({
+        "rollout": o.rollout,
+        "step": o.step,
+        "target": o.target_version,
+        "sender": peer,
+    });
+    if let (Value::Object(d), Value::Object(x)) = (&mut detail, extra) {
+        d.extend(x.clone());
+    }
+    write_audit(
+        src,
+        actor(peer, Some(o)),
+        action.to_owned(),
+        o.rollout.clone(),
+        detail,
+    )
+    .await;
+}
+
+/// REQ: CLU-902 (design 8.2) — `update.step_refused` with the sender and the reason (and the
+/// helper's code when the helper refused), the actor the sending node.
+async fn audit_refusal(
     src: &crate::http::Sources,
     peer: &str,
     kind: &str,
     o: Option<&Order>,
-    r: &Reason,
+    reason: &str,
+    code: &str,
+    left_out: u64,
 ) {
-    if let Some(auth) = src.auth.get() {
-        auth.record(
-            &actor(peer, o),
-            "update.step_refused",
-            o.map_or("", |o| o.rollout.as_str()),
-            &json!({
-                "order": kind,
-                "sender": peer,
-                "reason": r.as_str(),
-                "step": o.map(|o| o.step),
-                "job": o.and_then(|o| o.job.clone()),
-            }),
-        );
+    let mut detail = json!({
+        "order": kind,
+        "sender": peer,
+        "reason": reason,
+        "step": o.map(|o| o.step),
+        "job": o.and_then(|o| o.job.clone()),
+    });
+    if let Value::Object(d) = &mut detail {
+        if !code.is_empty() {
+            d.insert("code".into(), json!(code));
+        }
+        if left_out > 0 {
+            d.insert("left_out".into(), json!(left_out));
+        }
     }
+    write_audit(
+        src,
+        actor(peer, None),
+        "update.step_refused".into(),
+        o.map(|o| o.rollout.clone()).unwrap_or_default(),
+        detail,
+    )
+    .await;
 }

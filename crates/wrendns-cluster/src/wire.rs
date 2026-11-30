@@ -250,6 +250,12 @@ pub struct Heartbeat {
     /// carried by the primary only. A node reads it from the member it knows as primary.
     #[prost(message, optional, tag = "46")]
     pub update_rollout: Option<UpdateRolloutMsg>,
+    /// REQ: CLU-902 (T43.4, ADR-1124 point 11, ADR-1125 point 19d) - whether the sender is an
+    /// emergency primary now (`Role::Emergency`, ADR-048). The Hello's `config_source` stays as it
+    /// was when the stream opened, so a promotion to emergency primary after that is seen only here.
+    /// Absent from older nodes (`None`): the flag a peer already holds stays.
+    #[prost(bool, optional, tag = "47")]
+    pub emergency: Option<bool>,
 }
 
 /// REQ: OPS-903, CLU-902 (T43.4, design 6.2) - a node's update helper as the node reads it: the
@@ -637,6 +643,7 @@ mod tests {
                     skipped: false,
                 }],
             }),
+            emergency: Some(true),
             ..Heartbeat::default()
         };
         let bytes = hb.encode_to_vec();
@@ -657,6 +664,7 @@ mod tests {
         assert_eq!(from_old.update_job, None);
         assert_eq!(from_old.update_order, None);
         assert_eq!(from_old.update_rollout, None);
+        assert_eq!(from_old.emergency, None);
         assert!(from_old.ready);
     }
 

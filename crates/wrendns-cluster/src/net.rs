@@ -546,6 +546,9 @@ pub struct Member {
     /// REQ: OPS-903, CLU-902 (T43.4) — its update helper, job, last order and (the primary's)
     /// rollout record, from its heartbeats (empty from older nodes).
     pub update: UpdateMark,
+    /// REQ: CLU-902 (T43.4, ADR-1125 point 19d) — it said in its last heartbeat that it is an
+    /// emergency primary (ADR-048); false from older nodes until one says so.
+    pub emergency: bool,
 }
 
 /// REQ: OPS-903, CLU-902 (T43.4, design 6.2) — what a node reports about updates in its
@@ -2749,6 +2752,7 @@ impl Cluster {
                 update_job: l.update.job.clone(),
                 update_order: l.update.order.clone(),
                 update_rollout: l.update.rollout.clone(),
+                emergency: Some(matches!(self.role().0, Role::Emergency)),
             })),
         }
     }
@@ -2851,6 +2855,8 @@ impl Cluster {
                         drill: prev.as_ref().and_then(|p| p.drill.clone()),
                         secrets: prev.as_ref().map(|p| p.secrets.clone()).unwrap_or_default(),
                         update: prev.as_ref().map(|p| p.update.clone()).unwrap_or_default(),
+                        // Kept across a new stream until a heartbeat says otherwise.
+                        emergency: prev.as_ref().is_some_and(|p| p.emergency),
                     },
                 );
                 drop(members);
@@ -2955,6 +2961,11 @@ impl Cluster {
                     // REQ: CLU-005 — a promotion after the stream opened: the Hello's flag is stale.
                     if let Some(primary) = hb.primary {
                         m.primary = primary;
+                    }
+                    // REQ: CLU-902 (T43.4, ADR-1125 point 19d) — an emergency primary now (absent
+                    // from an older node: the flag held stays).
+                    if let Some(emergency) = hb.emergency {
+                        m.emergency = emergency;
                     }
                     m.applied_seq = hb.applied_seq;
                     m.qps = hb.qps;

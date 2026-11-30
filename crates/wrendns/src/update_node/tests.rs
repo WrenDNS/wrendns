@@ -42,7 +42,8 @@ fn member(id: &str, primary: bool, epoch: u64) -> Member {
     }
 }
 
-/// The record the primary pi-a stamps at epoch 5: pi-c done, pi-b the current step (2).
+/// The record the primary pi-a stamps at epoch 5: pi-c done, pi-b the current step (2), awaiting
+/// its install (no job yet).
 fn record() -> UpdateRolloutMsg {
     UpdateRolloutMsg {
         id: "r1".into(),
@@ -62,11 +63,18 @@ fn record() -> UpdateRolloutMsg {
                 number: 2,
                 node_id: "pi-b".into(),
                 state: "running".into(),
-                job_id: JOB_B.into(),
+                job_id: String::new(),
                 skipped: false,
             },
         ],
     }
+}
+
+/// [`snap`] once pi-b reported its step's job (`JOB_B`): the record the job verbs are judged by.
+fn job_snap() -> Snapshot {
+    let mut s = snap();
+    s.members[0].update.rollout.as_mut().unwrap().steps[1].job_id = JOB_B.into();
+    s
 }
 
 /// pi-b, a replica at epoch 5; pi-a the primary carrying the record; pi-c a replica serving DNS.
@@ -132,7 +140,7 @@ fn clu_902_orders_are_taken_only_from_the_known_primary() {
     let s = snap();
     assert_eq!(check_step(&s, "pi-a", &order()), Ok(()));
     assert_eq!(
-        check_job_verb(&s, "pi-a", &job_order()),
+        check_job_verb(&job_snap(), "pi-a", &job_order()),
         Ok(JOB_B.to_owned())
     );
 
@@ -276,7 +284,7 @@ fn clu_902_a_step_the_record_does_not_name_is_refused() {
 // not name (or none) change nothing: refused before the helper is asked.
 #[test]
 fn clu_902_a_job_verb_for_another_job_is_refused() {
-    let s = snap();
+    let s = job_snap();
     for job in [
         Some(JOB_C.to_owned()),
         Some("d".repeat(32)),
@@ -886,9 +894,11 @@ async fn clu_902_a_refused_order_is_audited_and_reported() {
         .audit_page(None, 10, Some("update.step_refused"), None)
         .unwrap();
     assert_eq!(rows.len(), 3);
+    // The actor is the sending node only: `by` is the sender's word (ADR-1125 point 19k).
     assert!(rows.iter().any(|r| r.detail.contains("not_registered")
         && r.detail.contains("\"sender\":\"stranger\"")
-        && r.actor.contains("alice")));
+        && r.actor.contains("node stranger")
+        && !r.actor.contains("alice")));
     assert!(
         rows.iter()
             .any(|r| r.detail.contains("no_record") && r.detail.contains("update.restore"))
@@ -998,4 +1008,282 @@ fn clu_902_set_update_marks_the_local_state() {
         };
     });
     assert_eq!(c.local_state().update.helper.unwrap().state, "absent");
+}
+
+// REQ: CLU-902 (T43.4 AC 4, ADR-1124 point 11, design 6.1) — a node that is itself the primary (or
+// an emergency primary) takes no order from a peer, even one that announces primary at the same
+// epoch, is eligible, and carries a record naming this node's step: on the primary only its own
+// order applies.
+#[test]
+fn clu_902_a_primary_takes_no_order_from_a_peer() {
+    for role in [Role::Primary, Role::Emergency] {
+        let mut s = job_snap();
+        s.role = role;
+        s.lease = true;
+        assert_eq!(
+            check_step(&s, "pi-a", &order()),
+            Err(Reason::PrimaryHere),
+            "{role:?}"
+        );
+        assert_eq!(
+            check_job_verb(&s, "pi-a", &job_order()),
+            Err(Reason::PrimaryHere),
+            "{role:?}"
+        );
+    }
+}
+
+// REQ: CLU-902 (T43.4 AC 4, ADR-1125 point 19d) — an emergency primary is recognised from its
+// heartbeat's flag too (a promotion after its Hello), whatever the cluster's authority this node
+// holds.
+#[test]
+fn clu_902_an_emergency_primary_by_its_heartbeat_never_orders() {
+    let mut s = snap();
+    s.members[0].emergency = true;
+    assert_eq!(
+        check_step(&s, "pi-a", &order()),
+        Err(Reason::EmergencyPrimary)
+    );
+    s.members[0].config_source = "gitops".into();
+    s.authority_gitops = true;
+    assert_eq!(
+        check_step(&s, "pi-a", &order()),
+        Err(Reason::EmergencyPrimary)
+    );
+}
+
+// REQ: CLU-902 (ADR-1125 point 19d) — the cluster's configuration authority is read as it is on
+// disk at each order: one learned after the process started (a joiner, an authority change) makes
+// a non-Git-managed primary an emergency one at once.
+#[test]
+fn clu_902_the_authority_learned_after_start_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = lone_primary(dir.path());
+    let src = sources_with(dir.path(), Some(Arc::clone(&c)), true);
+    assert!(!order::snapshot(&src, &c).authority_gitops);
+    c.identity.save_authority("gitops").unwrap();
+    assert!(order::snapshot(&src, &c).authority_gitops);
+}
+
+// REQ: CLU-902 (design 6.7, ADR-1125 point 19e) — after Cancel (or a stop, a pause, the end) no
+// new step starts, and a step under way (its job reported) or ended never reaches the helper again.
+#[test]
+fn clu_902_a_rollout_not_running_or_a_step_under_way_starts_nothing() {
+    for state in [
+        "cancelled",
+        "stopped",
+        "paused",
+        "finished",
+        "finished_with_skips",
+        "",
+    ] {
+        let mut s = snap();
+        s.members[0].update.rollout.as_mut().unwrap().state = state.into();
+        assert_eq!(
+            check_step(&s, "pi-a", &order()),
+            Err(Reason::RolloutNotRunning),
+            "{state}"
+        );
+    }
+    // The job verbs still reach a cancelled rollout's step in progress (design 6.7: it finishes).
+    let mut s = job_snap();
+    s.members[0].update.rollout.as_mut().unwrap().state = "cancelled".into();
+    assert_eq!(
+        check_job_verb(&s, "pi-a", &job_order()),
+        Ok(JOB_B.to_owned())
+    );
+    // A step whose job is reported, or which ended, is not awaiting its install.
+    assert_eq!(
+        check_step(&job_snap(), "pi-a", &order()),
+        Err(Reason::NotThisStep)
+    );
+    for state in order::STEP_ENDED {
+        let mut s = snap();
+        s.members[0].update.rollout.as_mut().unwrap().steps[1].state = state.into();
+        assert_eq!(
+            check_step(&s, "pi-a", &order()),
+            Err(Reason::NotThisStep),
+            "{state}"
+        );
+    }
+}
+
+// REQ: CLU-902 (T43.4 AC 4, ADR-1125 point 19d) — a member that can never be primary (a witness,
+// an ephemeral pod, an ineligible or unregistered member) announcing primary at this node's epoch
+// does not count: it neither vetoes the known primary's order nor becomes one.
+#[test]
+fn clu_902_members_that_cannot_be_primary_do_not_count_as_announcing() {
+    for id in ["wit", "pod", "plain", "stranger"] {
+        let mut s = snap();
+        s.members.push(member(id, true, 5));
+        assert_eq!(check_step(&s, "pi-a", &order()), Ok(()), "{id}");
+    }
+    // Two members that may be primary both announcing still give no order.
+    let mut s = snap();
+    s.members[1].primary = true;
+    assert_eq!(check_step(&s, "pi-a", &order()), Err(Reason::TwoPrimaries));
+}
+
+// REQ: CLU-902 (ADR-1125 point 19k) — an order whose strings are over their bounds does not parse
+// (`bad_order`): a sender cannot fill the audit with a long `by`.
+#[test]
+fn clu_902_an_orders_strings_are_bounded() {
+    let ok = serde_json::to_vec(&order()).unwrap();
+    assert!(order::parse(&ok).is_some());
+    let at_bound = Order {
+        by: "a".repeat(order::ORDER_BY_MAX),
+        rollout: "r".repeat(order::ORDER_FIELD_MAX),
+        ..order()
+    };
+    assert!(order::parse(&serde_json::to_vec(&at_bound).unwrap()).is_some());
+    let long_by = Order {
+        by: "a".repeat(order::ORDER_BY_MAX + 1),
+        ..order()
+    };
+    assert!(order::parse(&serde_json::to_vec(&long_by).unwrap()).is_none());
+    for f in [
+        Order {
+            rollout: "r".repeat(65),
+            ..order()
+        },
+        Order {
+            job: Some("j".repeat(65)),
+            ..order()
+        },
+        Order {
+            target_version: "1".repeat(65),
+            ..order()
+        },
+        Order {
+            target_commit: "c".repeat(65),
+            ..order()
+        },
+    ] {
+        assert!(order::parse(&serde_json::to_vec(&f).unwrap()).is_none());
+    }
+}
+
+// REQ: CLU-902 (ADR-1125 point 19k) — a refusal is audited at most once a minute per sender and
+// reason; the next row counts the ones left out; another sender or reason has its own minute.
+#[test]
+fn clu_902_refusal_audits_are_limited_per_sender_and_reason() {
+    let mut l = order::RefusalLimit::default();
+    assert_eq!(l.due("pi-c", "not_primary", 1_000), Some(0));
+    assert_eq!(l.due("pi-c", "not_primary", 2_000), None);
+    assert_eq!(l.due("pi-c", "not_primary", 60_999), None);
+    assert_eq!(l.due("pi-c", "stale_order", 3_000), Some(0));
+    assert_eq!(l.due("pi-d", "not_primary", 3_000), Some(0));
+    assert_eq!(l.due("pi-c", "not_primary", 61_000), Some(2));
+    assert_eq!(l.due("pi-c", "not_primary", 61_001), None);
+}
+
+// REQ: CLU-902 (ADR-1125 point 19k) — a flood of refused orders from one sender writes one audit
+// row a minute, while every refusal still reaches the heartbeat's order field.
+#[tokio::test]
+async fn clu_902_a_flood_of_refused_orders_writes_one_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = lone_primary(dir.path());
+    let src = sources_with(dir.path(), Some(Arc::clone(&c)), true);
+    for step in 1..=20 {
+        let body = serde_json::to_vec(&Order {
+            sent_ms: crate::maintenance::now_ms(),
+            step,
+            ..order()
+        })
+        .unwrap();
+        let a = order::handle(
+            Arc::clone(&src),
+            Arc::clone(&c),
+            "flooder".into(),
+            order::KIND_STEP.into(),
+            body,
+        )
+        .await
+        .unwrap();
+        let a: serde_json::Value = serde_json::from_slice(&a).unwrap();
+        assert_eq!(a["reason"], "not_registered");
+        assert_eq!(c.local_state().update.order.unwrap().step, step);
+    }
+    let rows = src
+        .auth
+        .get()
+        .unwrap()
+        .state()
+        .audit_page(None, 50, Some("update.step_refused"), None)
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.detail.contains("\"sender\":\"flooder\""))
+            .count(),
+        1
+    );
+}
+
+// REQ: CLU-902, OPS-903 (ADR-1125 point 19k) — the helper's refusal of an order the node took is
+// audited as `update.step_refused` with the reason `helper_refused` and the helper's code, and
+// reaches the heartbeat's order field: the `update.node.install` row (`asked`) is not left alone.
+#[tokio::test]
+async fn clu_902_a_helper_refusal_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = lone_primary(dir.path());
+    let src = sources_with(dir.path(), Some(Arc::clone(&c)), true);
+    let answer: Result<serde_json::Value, client::AskError> = Ok(serde_json::json!({
+        "ok": false, "code": "rate_limited", "sentence": "at most one request a minute"
+    }));
+    order::note_answer(&src, &c, "pi-a", &order(), order::KIND_STEP, &answer, "job").await;
+    let mark = c.local_state().update.order.unwrap();
+    assert_eq!(
+        (mark.outcome.as_str(), mark.code.as_str()),
+        ("helper_refused", "rate_limited")
+    );
+    let rows = src
+        .auth
+        .get()
+        .unwrap()
+        .state()
+        .audit_page(None, 10, Some("update.step_refused"), None)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].detail.contains("\"reason\":\"helper_refused\""));
+    assert!(rows[0].detail.contains("\"code\":\"rate_limited\""));
+    // An answer that is not a refusal writes nothing more.
+    let fine: Result<serde_json::Value, client::AskError> =
+        Ok(serde_json::json!({"ok": true, "job": JOB_B}));
+    order::note_answer(&src, &c, "pi-a", &order(), order::KIND_STEP, &fine, "job").await;
+    let rows = src
+        .auth
+        .get()
+        .unwrap()
+        .state()
+        .audit_page(None, 10, Some("update.step_refused"), None)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(c.local_state().update.order.unwrap().job_id, JOB_B);
+}
+
+// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 19f) — before the cluster's streams open, the
+// node seeds its heartbeat's job from `status.json`, so a node its helper just restarted is mid-job
+// from its first heartbeat; nothing on a container or Helm install, nor without a job.
+#[test]
+fn clu_902_the_first_heartbeat_carries_the_helpers_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = test_paths(dir.path());
+    std::fs::write(
+        &p.status,
+        r#"{"version":1,"units":1,"job":{"id":"0123456789abcdef0123456789abcdef","state":"waiting_ready","from_version":"1.3.0","to_version":"1.4.0","started":100}}"#,
+    )
+    .unwrap();
+    let c = lone_primary(dir.path());
+    seed_at(&p, false, &c);
+    assert_eq!(c.local_state().update.job, None);
+    seed_at(&p, true, &c);
+    let j = c.local_state().update.job.unwrap();
+    assert_eq!(
+        (j.id.as_str(), j.state.as_str()),
+        ("0123456789abcdef0123456789abcdef", "waiting_ready")
+    );
+    let other = tempfile::tempdir().unwrap();
+    let c2 = lone_primary(other.path());
+    seed_at(&test_paths(other.path()), true, &c2);
+    assert_eq!(c2.local_state().update.job, None);
 }

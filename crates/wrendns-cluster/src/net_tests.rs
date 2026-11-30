@@ -2269,7 +2269,9 @@ fn obs_010_t24_5_primary_silence_counts_from_start_when_none_was_heard() {
 /// from the heartbeats: the Hello's flag is stale after a promotion, so its URL was left out of the
 /// fetch list and a replica followed a dead primary (found by the 3-node failover run). An older
 /// node's heartbeat has no flag, and leaves the one the replica holds.
+// One replica's view through a promotion, then an emergency one: one scenario.
 #[test]
+#[allow(clippy::too_many_lines)]
 fn clu_005_a_promotion_reaches_a_replica_in_the_heartbeats() {
     let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let old = "https://127.0.0.1:1".to_owned();
@@ -2375,6 +2377,31 @@ fn clu_005_a_promotion_reaches_a_replica_in_the_heartbeats() {
         )
         .unwrap();
     assert!(!replica.primary_urls().contains(&new));
+
+    // REQ: CLU-902 (T43.4, ADR-1125 point 19d) — a promotion to emergency primary after the
+    // stream opened reaches the replica in the heartbeats too; an older node's (no flag) keeps it.
+    let emergency = |flag: Option<bool>| Frame {
+        body: Some(Body::Heartbeat(Heartbeat {
+            ts_ms: 1,
+            epoch: 3,
+            primary: Some(true),
+            emergency: flag,
+            ..Heartbeat::default()
+        })),
+    };
+    let is_emergency = || {
+        replica
+            .members()
+            .iter()
+            .any(|m| m.node_id == "new" && m.emergency)
+    };
+    assert!(!is_emergency());
+    for (flag, want) in [(Some(true), true), (None, true), (Some(false), false)] {
+        replica
+            .on_frame(&mut peer, emergency(flag), "outbound", &EchoSlot::default())
+            .unwrap();
+        assert_eq!(is_emergency(), want, "{flag:?}");
+    }
 }
 
 /// REQ: CLU-001 (ADR-960) — a replica with a stream only to its primary (manual failover) learns

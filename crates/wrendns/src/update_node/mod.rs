@@ -63,7 +63,8 @@ pub(crate) fn paths() -> Paths {
 const TICK: Duration = wrendns_cluster::net::HEARTBEAT;
 /// REQ: OPS-903 (ADR-1125 point 19) — how often the main socket is asked `status` while no job is
 /// under way, so a stopped socket is seen (`unreachable`). Each connection starts a root helper
-/// instance, so it is not every heartbeat.
+/// instance, so it is not every heartbeat; a socket restarted by hand therefore reads `unreachable`
+/// for up to this long (ADR-1125 point 19c).
 const PROBE_EVERY: Duration = Duration::from_mins(5);
 /// REQ: OPS-903 (design 4.6) — `ready` is sent for at most the helper's start check and a margin.
 const READY_FOR: Duration = Duration::from_secs(210);
@@ -153,7 +154,11 @@ pub(crate) fn helper_msg(v: &HelperView) -> UpdateHelperMsg {
 
 /// REQ: OPS-903, CLU-902 (design 6.2) — the heartbeat's job field.
 pub(crate) fn job_msg(v: &HelperView) -> Option<UpdateJobMsg> {
-    v.job().map(|j| UpdateJobMsg {
+    v.job().map(job_msg_of)
+}
+
+fn job_msg_of(j: &view::JobView) -> UpdateJobMsg {
+    UpdateJobMsg {
         id: j.id.clone(),
         state: j.state.clone(),
         code: j.code.clone().unwrap_or_default(),
@@ -161,7 +166,28 @@ pub(crate) fn job_msg(v: &HelperView) -> Option<UpdateJobMsg> {
         to_version: j.to_version.clone().unwrap_or_default(),
         started_s: j.started,
         probation_until_s: j.probation().unwrap_or(0),
-    })
+    }
+}
+
+/// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 19f) — before the cluster's streams open, the
+/// heartbeat's job field from `status.json`, so a node its helper just restarted reports its job
+/// (`waiting_ready`, `probation`) from its first heartbeat: until [`run`] first publishes, the
+/// others would otherwise read no job on it and forget its claim. Nothing on a container or Helm
+/// install.
+pub(crate) fn seed(cluster: &wrendns_cluster::net::Cluster) {
+    let native = crate::build_info::api().install == "native";
+    seed_at(&paths(), native, cluster);
+}
+
+/// [`seed`] with the helper's paths and the install type given (tests).
+pub(crate) fn seed_at(p: &Paths, native: bool, cluster: &wrendns_cluster::net::Cluster) {
+    if !native {
+        return;
+    }
+    if let Some(job) = view::read_status(&p.status).and_then(|s| s.job) {
+        let job = job_msg_of(&job);
+        cluster.set_update(|u| u.job = Some(job));
+    }
 }
 
 /// REQ: OPS-903, API-910 (T43.4) — the API's view of the helper (read-only).
