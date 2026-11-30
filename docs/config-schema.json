@@ -505,7 +505,8 @@
       "description": "Whether to check for newer builds (OPS-004, ADR-046).",
       "$ref": "#/$defs/UpdatesConfig",
       "default": {
-        "check": true
+        "check": true,
+        "from_ui": true
       }
     },
     "upstream": {
@@ -5156,6 +5157,11 @@
       "properties": {
         "check": {
           "description": "Read this build's channel's signed release index once a day to see whether a newer\nbuild exists. `false`: nothing leaves the node, and the status is `off`.",
+          "type": "boolean",
+          "default": true
+        },
+        "from_ui": {
+          "description": "`false` turns off updates from the web UI on this node: the root update helper reads\nthis key from the root-owned configuration files and refuses every install\n(`disabled`). `sudo wrendns self-update` is unaffected.",
           "type": "boolean",
           "default": true
         },
