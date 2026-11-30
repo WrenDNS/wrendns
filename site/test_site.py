@@ -390,8 +390,8 @@ class Decisions(unittest.TestCase):
 
     def test_an_adr_mention_links_to_its_part_page(self):
         out = build.md_inline("See ADR-040 and ADR-1000.", {"ADR-040", "ADR-1000"})
-        self.assertIn('<a href="decisions-1.html#adr-040">ADR-040</a>', out)
-        self.assertIn('<a href="decisions-20.html#adr-1000">ADR-1000</a>', out)
+        self.assertIn('<a href="decisions-4.html#adr-040">ADR-040</a>', out)
+        self.assertIn('<a href="decisions-100.html#adr-1000">ADR-1000</a>', out)
 
     def test_the_hash_redirect_takes_four_digits(self):
         self.assertIn(r"/^#(adr-\d{3,4})$/", read("assets", "decisions.js"))
