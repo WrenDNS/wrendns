@@ -25,7 +25,47 @@ enum Reply {
         body: Vec<u8>,
         drop_at: Option<usize>,
         dropped: Arc<std::sync::atomic::AtomicBool>,
+        /// How a request with `Range` is answered.
+        range: Rm,
+        /// Every answer is cut after this many bytes (a link that drops on every request).
+        step: Option<usize>,
     },
+    /// A chunked body with no length: `body` sent `repeat` times; `free` is set to the number
+    /// after the first copy (the volume fills while the body arrives).
+    Chunked {
+        body: Vec<u8>,
+        repeat: usize,
+        free: Option<(Arc<AtomicU64>, u64)>,
+    },
+    /// Announces twice the body, sends the first half and then says nothing.
+    Stall {
+        body: Vec<u8>,
+    },
+}
+
+/// How the fake source answers a request with `Range`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rm {
+    /// `206` with the right `Content-Range`.
+    Honour,
+    /// `200` with the whole body (the validator did not match).
+    Ignore,
+    /// `416`.
+    Gone,
+    /// `206` with a `Content-Range` that starts elsewhere.
+    Wrong,
+}
+
+impl Reply {
+    fn resumable(body: Vec<u8>, drop_at: Option<usize>) -> Self {
+        Self::Resumable {
+            body,
+            drop_at,
+            dropped: Arc::default(),
+            range: Rm::Honour,
+            step: None,
+        }
+    }
 }
 
 struct Source {
@@ -92,31 +132,84 @@ async fn source() -> Source {
                     body,
                     drop_at,
                     dropped,
+                    range,
+                    step,
                 }) = &reply
                 {
                     let n = body.len();
-                    let (code, from) = if start > 0 {
-                        ("206 Partial Content", start)
+                    if start > 0 && *range == Rm::Gone {
+                        let _ = tls
+                            .write_all(
+                                b"HTTP/1.1 416 Range Not Satisfiable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                            )
+                            .await;
+                        let _ = tls.shutdown().await;
+                        return;
+                    }
+                    let ranged = start > 0 && *range != Rm::Ignore;
+                    let from = if ranged { start } else { 0 };
+                    let said = if *range == Rm::Wrong { from + 1 } else { from };
+                    let code = if ranged {
+                        "206 Partial Content"
                     } else {
-                        ("200 OK", 0)
+                        "200 OK"
                     };
                     let mut out = format!(
                         "HTTP/1.1 {code}\r\netag: \"v1\"\r\ncontent-length: {}\r\n{}connection: close\r\n\r\n",
                         n - from,
-                        if start > 0 {
-                            format!("content-range: bytes {from}-{}/{n}\r\n", n - 1)
+                        if ranged {
+                            format!("content-range: bytes {said}-{}/{n}\r\n", n - 1)
                         } else {
                             String::new()
                         }
                     )
                     .into_bytes();
-                    let cut = match drop_at {
-                        Some(at) if start == 0 && !dropped.swap(true, Ordering::SeqCst) => *at,
+                    let cut = match (step, drop_at) {
+                        (Some(k), _) => (from + k).min(n),
+                        (None, Some(at)) if start == 0 && !dropped.swap(true, Ordering::SeqCst) => {
+                            *at
+                        }
                         _ => n,
                     };
                     out.extend_from_slice(&body[from..cut.max(from)]);
                     let _ = tls.write_all(&out).await;
                     let _ = tls.shutdown().await;
+                    return;
+                }
+                if let Some(Reply::Chunked { body, repeat, free }) = &reply {
+                    let _ = tls
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n",
+                        )
+                        .await;
+                    'send: for i in 0..*repeat {
+                        for piece in body.chunks(64 * 1024) {
+                            let mut c = format!("{:x}\r\n", piece.len()).into_bytes();
+                            c.extend_from_slice(piece);
+                            c.extend_from_slice(b"\r\n");
+                            if tls.write_all(&c).await.is_err() {
+                                break 'send;
+                            }
+                        }
+                        if i == 0
+                            && let Some((f, v)) = free
+                        {
+                            f.store(*v, Ordering::SeqCst);
+                        }
+                    }
+                    let _ = tls.write_all(b"0\r\n\r\n").await;
+                    let _ = tls.shutdown().await;
+                    return;
+                }
+                if let Some(Reply::Stall { body }) = &reply {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len() * 2
+                    );
+                    let mut out = head.into_bytes();
+                    out.extend_from_slice(body);
+                    let _ = tls.write_all(&out).await;
+                    tokio::time::sleep(Duration::from_secs(120)).await;
                     return;
                 }
                 let out: Vec<u8> = match reply {
@@ -137,7 +230,9 @@ async fn source() -> Source {
                         "HTTP/1.1 {code} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
                     )
                     .into_bytes(),
-                    Some(Reply::Resumable { .. }) => Vec::new(),
+                    Some(Reply::Resumable { .. } | Reply::Chunked { .. } | Reply::Stall { .. }) => {
+                        Vec::new()
+                    }
                     None => b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
                         .to_vec(),
                 };
@@ -535,11 +630,7 @@ async fn obs_902_geoip_resume_after_a_dropped_link() {
     let body = gzip(csv().as_bytes());
     s.set(
         "/db.csv.gz",
-        Reply::Resumable {
-            body: body.clone(),
-            drop_at: Some(body.len() / 2),
-            dropped: Arc::default(),
-        },
+        Reply::resumable(body.clone(), Some(body.len() / 2)),
     );
     let dir = tempfile::tempdir().unwrap();
     let g = service(&s);
@@ -874,4 +965,277 @@ async fn obs_902_geoip_status_carries_progress_and_space() {
     // Off: no free-space figure is made.
     let off = config(dir.path(), None, false);
     assert_eq!(g.status(&off.map.geoip, NOW).free_bytes, None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// T26.9 review fixes: what a failed download leaves, and the resume paths
+
+fn part_exists(dir: &Path) -> bool {
+    disk::part_path(&geo_dir(dir), ttgeo::PART).exists()
+}
+
+fn no_part_files(dir: &Path) {
+    let left: Vec<String> = files_in(&geo_dir(dir))
+        .into_iter()
+        .filter(|f| f.contains(".part"))
+        .collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+}
+
+/// REQ: OBS-902 (T26.9) - a chunked body with no length that grows past `max_size` is refused as
+/// `too_large` and the bytes written so far are deleted, not kept for a resume.
+#[tokio::test]
+async fn obs_902_geoip_chunked_body_past_max_size_leaves_no_part() {
+    let s = source().await;
+    s.set(
+        "/db.csv.gz",
+        Reply::Chunked {
+            body: vec![7u8; 512],
+            repeat: 8,
+            free: None,
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let mut cfg = config(dir.path(), Some(format!("{}/db.csv.gz", s.url)), true);
+    cfg.map.geoip.max_size = wrendns_config::ByteSize(1024);
+    g.tick(&cfg, NOW).await;
+    let st = g.status(&cfg.map.geoip, NOW);
+    assert_eq!(st.last_error.as_deref(), Some("too_large"), "{st:?}");
+    no_part_files(dir.path());
+}
+
+/// REQ: OBS-902 (T26.9) - a body with no length is judged by the reserve as it arrives: when the
+/// volume fills below it the download stops as `no_space` and the `.part` is deleted.
+#[tokio::test]
+async fn obs_902_geoip_chunked_body_is_stopped_by_the_reserve() {
+    let s = source().await;
+    let free = Arc::new(AtomicU64::new(u64::MAX / 2));
+    s.set(
+        "/db.csv.gz",
+        Reply::Chunked {
+            body: vec![7u8; 9 * 1024 * 1024],
+            repeat: 2,
+            free: Some((Arc::clone(&free), 0)),
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let g = service_free(&s, &free);
+    let cfg = config(dir.path(), Some(format!("{}/db.csv.gz", s.url)), true);
+    g.tick(&cfg, NOW).await;
+    let st = g.status(&cfg.map.geoip, NOW);
+    assert_eq!(st.last_error.as_deref(), Some("no_space"), "{st:?}");
+    no_part_files(dir.path());
+}
+
+/// REQ: OBS-902 (T26.9) - a `200` to a request with `Range` (the file changed) starts again from
+/// nothing: the digest is reset (the pin of the whole file still matches) and the build succeeds.
+#[tokio::test]
+async fn obs_902_geoip_a_200_to_a_range_request_restarts_the_file() {
+    let s = source().await;
+    let body = gzip(csv().as_bytes());
+    s.set(
+        "/db.csv.gz",
+        Reply::Resumable {
+            body: body.clone(),
+            drop_at: Some(body.len() / 2),
+            dropped: Arc::default(),
+            range: Rm::Ignore,
+            step: None,
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let mut cfg = config(dir.path(), Some(format!("{}/db.csv.gz", s.url)), true);
+    let pin = hex(ring::digest::digest(&ring::digest::SHA256, &body).as_ref());
+    cfg.map.geoip.sha256 = Some(SafeString::new(pin).unwrap());
+    g.tick(&cfg, NOW).await;
+    let st = g.status(&cfg.map.geoip, NOW);
+    assert_eq!(st.state, State::Ready, "{st:?}");
+    assert_eq!(s.hits.load(Ordering::SeqCst), 2);
+    assert!(s.heads.lock().unwrap()[1].contains("range: bytes="));
+    no_part_files(dir.path());
+}
+
+/// REQ: OBS-902 (T26.9) - a `416` starts again once; a second `416` is an error and leaves no
+/// `.part`.
+#[tokio::test]
+async fn obs_902_geoip_a_416_restarts_once() {
+    let s = source().await;
+    let body = gzip(csv().as_bytes());
+    s.set(
+        "/once.csv.gz",
+        Reply::Resumable {
+            body: body.clone(),
+            drop_at: Some(body.len() / 2),
+            dropped: Arc::default(),
+            range: Rm::Gone,
+            step: None,
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let cfg = config(dir.path(), Some(format!("{}/once.csv.gz", s.url)), true);
+    g.tick(&cfg, NOW).await;
+    assert_eq!(g.status(&cfg.map.geoip, NOW).state, State::Ready);
+    assert_eq!(s.hits.load(Ordering::SeqCst), 3, "cut, 416, whole");
+    no_part_files(dir.path());
+
+    // Cut on every request: the second `416` ends it.
+    s.hits.store(0, Ordering::SeqCst);
+    s.set(
+        "/twice.csv.gz",
+        Reply::Resumable {
+            body: body.clone(),
+            drop_at: None,
+            dropped: Arc::default(),
+            range: Rm::Gone,
+            step: Some(10),
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let cfg = config(dir.path(), Some(format!("{}/twice.csv.gz", s.url)), true);
+    g.tick(&cfg, NOW).await;
+    let st = g.status(&cfg.map.geoip, NOW);
+    assert_eq!(st.state, State::Failed, "{st:?}");
+    assert_eq!(s.hits.load(Ordering::SeqCst), 4, "cut, 416, cut, 416");
+    no_part_files(dir.path());
+}
+
+/// REQ: OBS-902 (T26.9) - a `206` whose `Content-Range` does not start where asked is refused and
+/// the `.part` is deleted.
+#[tokio::test]
+async fn obs_902_geoip_a_wrong_content_range_is_refused() {
+    let s = source().await;
+    let body = gzip(csv().as_bytes());
+    s.set(
+        "/db.csv.gz",
+        Reply::Resumable {
+            body: body.clone(),
+            drop_at: Some(body.len() / 2),
+            dropped: Arc::default(),
+            range: Rm::Wrong,
+            step: None,
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let cfg = config(dir.path(), Some(format!("{}/db.csv.gz", s.url)), true);
+    g.tick(&cfg, NOW).await;
+    let st = g.status(&cfg.map.geoip, NOW);
+    assert_eq!(st.state, State::Failed, "{st:?}");
+    assert_eq!(s.hits.load(Ordering::SeqCst), 2);
+    no_part_files(dir.path());
+}
+
+/// REQ: OBS-902 (T26.9) - a link that drops on every request is resumed three times and then
+/// given up: four requests, a failed status, and the bytes kept for the next try.
+#[tokio::test]
+async fn obs_902_geoip_the_resume_cap_holds() {
+    let s = source().await;
+    let body = gzip(csv().as_bytes());
+    s.set(
+        "/db.csv.gz",
+        Reply::Resumable {
+            body,
+            drop_at: None,
+            dropped: Arc::default(),
+            range: Rm::Honour,
+            step: Some(10),
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let cfg = config(dir.path(), Some(format!("{}/db.csv.gz", s.url)), true);
+    g.tick(&cfg, NOW).await;
+    let st = g.status(&cfg.map.geoip, NOW);
+    assert_eq!(st.state, State::Failed, "{st:?}");
+    assert_eq!(
+        s.hits.load(Ordering::SeqCst),
+        4,
+        "one try and three resumes"
+    );
+    // A dropped link is what a later try can use: the bytes are kept (and only those).
+    assert!(part_exists(dir.path()));
+}
+
+/// REQ: OBS-902 (T26.9) - a body that stalls ends at the idle limit as `timeout`; the bytes
+/// that arrived are kept for a resume.
+#[tokio::test]
+async fn obs_902_geoip_a_stalled_body_times_out() {
+    let s = source().await;
+    s.set(
+        "/db.csv.gz",
+        Reply::Stall {
+            body: gzip(csv().as_bytes()),
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let g = Arc::new(GeoIp::new(
+        Options {
+            limits: Limits::TEST,
+            extra_roots: vec![s.cert.clone()],
+            free: None,
+            retry_pause: Duration::ZERO,
+            idle: Duration::from_millis(300),
+        },
+        0,
+    ));
+    let cfg = config(dir.path(), Some(format!("{}/db.csv.gz", s.url)), true);
+    let t = Instant::now();
+    g.tick(&cfg, NOW).await;
+    assert!(t.elapsed() < Duration::from_secs(20));
+    let st = g.status(&cfg.map.geoip, NOW);
+    assert_eq!(st.last_error.as_deref(), Some("timeout"), "{st:?}");
+    assert!(part_exists(dir.path()));
+}
+
+/// REQ: OBS-902 (T26.9) - the country source has a cap of its own (64 MiB), whatever `max_size`
+/// says: a body that grows past it is refused as `too_large` and leaves no `.part`.
+#[tokio::test]
+async fn obs_902_geoip_the_country_file_has_its_own_cap() {
+    let s = source().await;
+    s.set(
+        "/db.csv.gz",
+        Reply::Chunked {
+            body: vec![7u8; 1024 * 1024],
+            repeat: 70,
+            free: None,
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let mut cfg = config(dir.path(), Some(format!("{}/db.csv.gz", s.url)), true);
+    cfg.map.geoip.max_size = wrendns_config::ByteSize(2 * 1024 * 1024 * 1024);
+    g.tick(&cfg, NOW).await;
+    let st = g.status(&cfg.map.geoip, NOW);
+    assert_eq!(st.last_error.as_deref(), Some("too_large"), "{st:?}");
+    assert!(st.downloaded_bytes <= 64 * 1024 * 1024, "{st:?}");
+    no_part_files(dir.path());
+}
+
+/// REQ: OBS-902 (T26.9) - the last download's size survives a restart: a new service on the same
+/// directory still holds a scheduled update that is far from it; a stray temporary record is
+/// removed with the `.part`.
+#[tokio::test]
+async fn obs_902_geoip_the_last_size_survives_a_restart() {
+    let s = source().await;
+    s.set("/db.csv.gz", Reply::Body(gzip(csv().as_bytes())));
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path(), Some(format!("{}/db.csv.gz", s.url)), true);
+    service(&s).tick(&cfg, NOW).await;
+    s.set(
+        "/db.csv.gz",
+        Reply::Body(vec![7u8; gzip(csv().as_bytes()).len() * 5]),
+    );
+    let g = service(&s);
+    let later = NOW + 40 * 86_400;
+    g.tick(&cfg, later).await;
+    let st = g.status(&cfg.map.geoip, later);
+    assert_eq!(st.last_error.as_deref(), Some("needs_download"), "{st:?}");
+    let stray = geo_dir(dir.path()).join("country.part.json.tmp");
+    std::fs::write(&stray, b"{").unwrap();
+    disk::remove_part(&geo_dir(dir.path()), ttgeo::PART);
+    assert!(!stray.exists());
 }

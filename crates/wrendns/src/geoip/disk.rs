@@ -28,6 +28,10 @@ pub(crate) const SYNC_EVERY: u64 = 8 * MIB;
 const MIN_RESERVE: u64 = 64 * MIB;
 /// A scheduled update goes ahead on its own only within this percent of the last download.
 pub(crate) const AUTO_WITHIN_PCT: u64 = 30;
+/// The most a country CSV download may be, whatever `max_size` says (the file is about 5 MB).
+pub(crate) const CSV_MAX: u64 = 64 * MIB;
+/// The file that keeps the last download's size across a restart.
+const LAST_FILE: &str = "country.ttgeo.last";
 /// `keep_previous = auto` keeps the old file up to this size.
 const KEEP_AUTO_UP_TO: u64 = 256 * MIB;
 /// The most the gzip header may take (a longer one is corrupt).
@@ -436,10 +440,30 @@ fn meta_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.part.json"))
 }
 
+/// Records the size of the last download, so the 30 % rule has a baseline after a restart.
+pub(crate) fn write_last(dir: &Path, size: u64) {
+    let _ = fs::write(dir.join(LAST_FILE), size.to_string());
+}
+
+/// The size `write_last` recorded.
+pub(crate) fn read_last(dir: &Path) -> Option<u64> {
+    fs::read_to_string(dir.join(LAST_FILE))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Forgets the recorded size.
+pub(crate) fn remove_last(dir: &Path) {
+    let _ = fs::remove_file(dir.join(LAST_FILE));
+}
+
 /// Removes the `.part` and its record.
 pub(crate) fn remove_part(dir: &Path, name: &str) {
     let _ = fs::remove_file(part_path(dir, name));
     let _ = fs::remove_file(meta_path(dir, name));
+    let _ = fs::remove_file(dir.join(format!("{name}.part.json.tmp")));
 }
 
 /// What `<name>.part.json` says: enough to ask for the rest of the file.

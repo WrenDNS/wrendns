@@ -617,6 +617,7 @@ pub(crate) fn publish_with(
 /// Removes the database, its previous copy and any half-written or half-downloaded file.
 pub(crate) fn remove_all(dir: &Path) -> io::Result<()> {
     super::disk::remove_part(dir, PART);
+    super::disk::remove_last(dir);
     for p in [path(dir), prev_path(dir), tmp_path(dir)] {
         match fs::remove_file(&p) {
             Ok(()) => {}

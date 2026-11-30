@@ -572,6 +572,9 @@ impl GeoIp {
                 i.last_error = None;
                 i.last_error_detail = None;
                 i.last_download = announced;
+                if let Some(a) = announced {
+                    disk::write_last(dir, a);
+                }
                 i.failures = 0;
                 i.next_check = Some(now + CHECK_EVERY + self.jitter);
                 drop(i);
@@ -659,7 +662,7 @@ impl GeoIp {
         };
         Gate {
             kind: Kind::Csv,
-            max_size: g.max_size.bytes(),
+            max_size: g.max_size.bytes().min(disk::CSV_MAX),
             min_free: g.min_free.map(wrendns_config::ByteSize::bytes),
             dir: dir.to_owned(),
             data_dir: self.data_dir(),
@@ -669,7 +672,8 @@ impl GeoIp {
             last_download: if manual || current.is_none() {
                 None
             } else {
-                self.inner().last_download
+                // After a restart the memory is empty: the figure kept beside the database.
+                self.inner().last_download.or_else(|| disk::read_last(dir))
             },
         }
     }
@@ -811,10 +815,9 @@ impl GeoIp {
             // A refusal made before the first byte (size, space, the schedule's rule) carries its
             // own code and words.
             if m.contains(disk::SEP) {
-                if sink.len() == 0 {
-                    drop(sink);
-                    disk::remove_part(dir, ttgeo::PART);
-                }
+                // Too large, no space, a size that does not fit: a resume cannot use the bytes.
+                drop(sink);
+                disk::remove_part(dir, ttgeo::PART);
                 return Err(m.to_owned());
             }
             // REQ: UPS-009, OBS-902 (T26.8) - a failure our own block list explains is named,
@@ -836,7 +839,9 @@ impl GeoIp {
                 tokio::time::sleep(self.opts.retry_pause).await;
                 continue;
             }
-            if sink.len() == 0 {
+            // Only a dropped link leaves bytes a later try can resume from; any other failure
+            // (a refusal, an unexpected answer) deletes the `.part` so it cannot sit on the disk.
+            if !err.retryable || sink.len() == 0 {
                 drop(sink);
                 disk::remove_part(dir, ttgeo::PART);
             }
