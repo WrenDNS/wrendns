@@ -313,6 +313,9 @@ systemctl reset-failed wrendns 2>/dev/null || true
 systemctl restart wrendns   # the drop-in is gone: a restart doesn't need it
 for _ in $(seq 1 20); do /usr/local/bin/wrendns health --url http://127.0.0.1:8053/readyz >/dev/null 2>&1 && break; sleep 0.5; done
 /usr/local/bin/wrendns health --url http://127.0.0.1:8053/readyz
+# The guided install's output is for this step's failures only: a later failure must not show it
+# as the installer's output (CI 2026-11-30 showed its closing message under another step's FAIL).
+rm -f "$WORK/guided.out"
 
 echo "== tampered release is refused"
 cp "$BIN" "$WORK/evil" && printf 'x' >> "$WORK/evil"
@@ -322,6 +325,9 @@ publish "$BIN"
 printf 'x' >> "$REL/SHA256SUMS"   # checksums changed after signing
 if sh "$HERE/install.sh" --no-start >/dev/null 2>&1; then fail "bad signature accepted"; fi
 cmp -s "$BIN" /usr/local/bin/wrendns || { fail "binary changed by a refused install"; }
+# The release is good again for the installs below (CI 2026-11-30: the --no-update-helper
+# install read the tampered SHA256SUMS: "the release signature doesn't verify").
+publish "$BIN"
 
 # REQ: OPS-004 (T9.21) — uninstall: the service, unit, and binary go; systemd-resolved is put
 # back as the first install found it; the config and data stay; --purge removes them too.
@@ -365,14 +371,28 @@ id wrendns >/dev/null 2>&1 && fail "the wrendns user is still there"
 # REQ: OPS-904 (T43.3 AC 7) — install.sh --no-update-helper installs no unit of the helper and no
 # user. (That the node then reports the helper absent is T43.4's.)
 echo "== ops_904: install.sh --no-update-helper"
-sh "$HERE/install.sh" --no-update-helper --no-start --yes >/dev/null
+out="$(sh "$HERE/install.sh" --no-update-helper --no-start --yes 2>&1)" \
+  || fail "install.sh --no-update-helper failed: $(tail -n 5 <<<"$out" | tr '\n' ' ')"
 [ -x /usr/local/bin/wrendns ] || fail "--no-update-helper did not install the binary"
 for f in $HELPER_FILES; do
   [ -e "/etc/systemd/system/$f" ] && fail "--no-update-helper installed $f"
 done
 id wrendns-upd >/dev/null 2>&1 && fail "--no-update-helper created wrendns-upd"
-/usr/local/bin/wrendns update-helper status | grep -q "units not installed\|not installed" \
-  || fail "the status does not say the helper is absent"
+grep -q "Installing the update helper" <<<"$out" && fail "--no-update-helper ran the helper's install: $out"
+# Exit 0 and "not installed" with no helper state: captured first, so neither `pipefail` nor an
+# early-exiting `grep -q` decides the result.
+rc=0
+st="$(/usr/local/bin/wrendns update-helper status 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] || fail "update-helper status exited $rc with no helper installed: $st"
+grep -q "not installed" <<<"$st" || fail "the status does not say the helper is absent: $st"
+# Started, the closing message offers the root command, not the Update button the node lacks.
+# DNS on 127.0.0.1:53 for the reason given at the first install (systemd-resolved is back).
+printf '\n[[listen]]\nproto = "udp"\naddr = "127.0.0.1:53"\n\n[[listen]]\nproto = "tcp"\naddr = "127.0.0.1:53"\n' \
+  >> /etc/wrendns/wrendns.toml
+out="$(sh "$HERE/install.sh" --no-update-helper --yes 2>&1)" \
+  || fail "install.sh --no-update-helper (started) failed: $(tail -n 5 <<<"$out" | tr '\n' ' ')"
+grep -q "the Update button in the web UI" <<<"$out" && fail "the closing message offers the Update button with no helper: $out"
+grep -q "sudo wrendns self-update --restart" <<<"$out" || fail "the closing message gives no update command: $out"
 sh "$HERE/install.sh" --uninstall --purge --yes
 
 echo "PASS"

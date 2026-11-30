@@ -726,12 +726,22 @@ if [ "$START" = yes ]; then
   ip="$(hostname -I 2>/dev/null | cut -d' ' -f1)"
   if [ "$ADMIN" = create ]; then first="sign in as $ADMIN_USER"
   else first="sudo -u wrendns $PREFIX/bin/wrendns auth setup-token -c /etc/wrendns/wrendns.toml"; fi
+  # REQ: OPS-904 (design 7.1 and 7.2: a node without the helper shows the root command, not the
+  # Update button) — the Update button is offered only when the helper's socket is enabled
+  # (installed now or by an earlier run); with --no-update-helper, a refused helper install, or a
+  # release without the helper, the command is the way to update.
+  if systemctl is-enabled --quiet wrendns-update.socket 2>/dev/null; then
+    updates="the Update button in the web UI, or sudo wrendns self-update --restart"
+  else
+    updates="sudo wrendns self-update --restart (no update helper on this machine, so the web UI
+               shows this command; sudo $PREFIX/bin/wrendns update-helper install adds its Update button)"
+  fi
   cat <<EOF
 
   Web UI:      http://${ip:-<this machine>}:8053/
   First admin: $first
   Test:        dig @${ip:-127.0.0.1} example.com
-  Updates:     the Update button in the web UI, or sudo wrendns self-update --restart
+  Updates:     $updates
                (--channel edge for builds from main)
   Then point your router's DHCP DNS setting at ${ip:-this machine}.
 EOF

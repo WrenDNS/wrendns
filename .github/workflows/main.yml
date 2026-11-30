@@ -519,8 +519,9 @@ jobs:
     permissions:
       contents: read
     # The cluster e2e's maintenance steps (T13.4) add about six minutes; the moved part took about
-    # 23 minutes on a hosted runner.
-    timeout-minutes: 70
+    # 23 minutes on a hosted runner. The update helper's root step (T43.2) builds the unit tests
+    # in this profile: about 28 minutes more on a self-hosted runner (CI 2026-11-30).
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -537,13 +538,23 @@ jobs:
       # ignored, never passed unrun) and run here as root, with the module's other tests and the
       # real `update-helper fetch` and `sweep-check` (ADR-1125 point 17i). A filter that matches
       # nothing passes with 0 tests, so each run must report tests passed.
+      # `--color never`: the job sets CARGO_TERM_COLOR=always, and cargo's coloured "Executable"
+      # does not match the pattern (CI 2026-11-30: both paths empty, then "sudo: '': command not
+      # found"). `--features wedge-test` as in the build above, so the integration test reuses
+      # the binary built there instead of linking another. Each path is checked on its own:
+      # `set -e` does not stop on the first command of an `&&` list.
       - name: update helper children (as root)
         run: |
-          exe=$(cargo test --profile bench-fast -p wrendns --bin wrendns --no-run 2>&1 \
-            | sed -n 's|.*Executable unittests src/main.rs (\(.*\))|\1|p')
-          it=$(cargo test --profile bench-fast -p wrendns --test update_helper_children --no-run 2>&1 \
-            | sed -n 's|.*Executable tests/update_helper_children.rs (\(.*\))|\1|p')
-          test -n "$exe" && test -n "$it"
+          built="$RUNNER_TEMP/update-helper-tests-build.log"
+          cargo test --color never --profile bench-fast -p wrendns --features wedge-test \
+            --bin wrendns --test update_helper_children --no-run > "$built" 2>&1 \
+            || { cat "$built"; exit 1; }
+          exe=$(sed -n 's|.*Executable unittests src/main.rs (\(.*\))|\1|p' "$built")
+          it=$(sed -n 's|.*Executable tests/update_helper_children.rs (\(.*\))|\1|p' "$built")
+          [ -n "$exe" ] || cat "$built"
+          [ -n "$exe" ] || { echo "::error::no unit test binary found"; exit 1; }
+          [ -n "$it" ] || { echo "::error::no update_helper_children test binary found"; exit 1; }
+          [ -x "$exe" ] && [ -x "$it" ] || { echo "::error::a test binary is not executable: $exe $it"; exit 1; }
           as_root() {
             log="$RUNNER_TEMP/update-helper-root.log"
             sudo "$@" 2>&1 | tee "$log"

@@ -148,6 +148,10 @@ pub(crate) struct Server {
     /// Bodies are cut short: the `Content-Length` promises more than is sent.
     pub(crate) truncate: Arc<AtomicBool>,
     pub(crate) addr: String,
+    /// Ends the server's thread (its listener and runtime): the [`Fixture`] signals it when
+    /// dropped, so a test process does not keep one server per test it ran (with a soft limit
+    /// of 1024 descriptors, a run of the module ran out of them: "Too many open files").
+    pub(crate) stop: Arc<tokio::sync::Notify>,
 }
 
 impl Server {
@@ -166,8 +170,15 @@ impl Server {
                 .unwrap();
             rt.block_on(async move {
                 let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+                let stop = Arc::clone(&me.stop);
+                let stopped = stop.notified();
+                tokio::pin!(stopped);
                 loop {
-                    let Ok((sock, _)) = listener.accept().await else {
+                    let accepted = tokio::select! {
+                        a = listener.accept() => a,
+                        () = &mut stopped => return,
+                    };
+                    let Ok((sock, _)) = accepted else {
                         return;
                     };
                     tokio::spawn(me.clone().answer(sock));
@@ -461,8 +472,19 @@ impl Clock for TestClock {
     }
 }
 
+/// `p` with `mode`, and each parent it creates with 0755 whatever the umask (a user's umask 002
+/// would leave them group-writable, which the trust walk refuses).
 pub(crate) fn mkdir(p: &Path, mode: u32) {
-    std::fs::create_dir_all(p).unwrap();
+    let mut missing = Vec::new();
+    let mut cur = Some(p);
+    while let Some(d) = cur.filter(|d| !d.exists()) {
+        missing.push(d);
+        cur = d.parent();
+    }
+    for d in missing.iter().rev() {
+        std::fs::create_dir(d).unwrap();
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
@@ -558,7 +580,16 @@ impl Fixture {
     pub(crate) fn root(&self) -> PathBuf {
         self.dir.path().to_path_buf()
     }
+}
 
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        // A stored permit: the server ends even when it is not waiting yet.
+        self.server.stop.notify_one();
+    }
+}
+
+impl Fixture {
     pub(crate) fn helper(&self) -> Helper<'_> {
         Helper {
             build: self.build.clone(),

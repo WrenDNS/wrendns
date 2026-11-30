@@ -50,7 +50,18 @@ fn ops_904_the_helper_step_after_a_swap_needs_no_path_of_the_running_binary() {
         .find(|p| std::path::Path::new(p).is_file())
         .unwrap();
     std::fs::copy(sleep, &exe).unwrap();
-    let mut child = std::process::Command::new(&exe).arg("5").spawn().unwrap();
+    // A file just written can be busy for an instant while another test thread's fork still
+    // holds a copy of its write descriptor (ETXTBSY), as in `DirectRun`: try again a few times.
+    let mut tries = 0;
+    let mut child = loop {
+        match std::process::Command::new(&exe).arg("5").spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 40 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            other => break other.unwrap(),
+        }
+    };
     let other = dir.path().join("wrendns.new");
     std::fs::copy(sleep, &other).unwrap();
     std::fs::rename(&other, &exe).unwrap();

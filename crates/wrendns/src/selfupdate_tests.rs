@@ -94,6 +94,10 @@ fn in_dir(mut o: Options, dir: &Path) -> Options {
 }
 
 fn old_binary(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    // The test directory is the trust walk's root: 0755 whatever the umask (a user's umask 002
+    // leaves it group-writable, which the walk refuses).
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     let exe = dir.join("wrendns");
     std::fs::write(&exe, b"#!/bin/sh\necho old\n").unwrap();
     set_executable(&exe).unwrap();
