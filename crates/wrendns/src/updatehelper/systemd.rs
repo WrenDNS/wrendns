@@ -6,8 +6,9 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
-use super::SYSTEMCTL_PATHS;
+use super::{SYSTEMCTL_LIMIT, SYSTEMCTL_PATHS};
 
 /// The most output read from one `systemctl` call.
 const OUTPUT_MAX: u64 = 256 * 1024;
@@ -27,6 +28,8 @@ pub(crate) trait Systemd {
 #[derive(Debug, Clone)]
 pub(crate) struct Systemctl {
     pub(crate) path: PathBuf,
+    /// The longest one call may take (`SYSTEMCTL_LIMIT`; tests shorten it).
+    pub(crate) limit: Duration,
 }
 
 impl Systemctl {
@@ -40,6 +43,7 @@ impl Systemctl {
             .find(|p| p.is_absolute() && p.is_file())
             .map(|p| Self {
                 path: p.to_path_buf(),
+                limit: SYSTEMCTL_LIMIT,
             })
     }
 
@@ -55,18 +59,55 @@ impl Systemctl {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("{}: {e}", self.path.display()))?;
-        let mut out = Vec::new();
-        if let Some(stdout) = child.stdout.take() {
-            stdout
-                .take(OUTPUT_MAX)
-                .read_to_end(&mut out)
-                .map_err(|e| e.to_string())?;
-        }
-        let status = child.wait().map_err(|e| e.to_string())?;
+        // The output is read to its end on a thread (what passes the bound is dropped, so a
+        // long output never blocks the child on a full pipe), and the call has a time limit.
+        let stdout = child.stdout.take();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            if let Some(mut s) = stdout {
+                let kept = (&mut s).take(OUTPUT_MAX).read_to_end(&mut out);
+                let rest = std::io::copy(&mut s, &mut std::io::sink());
+                let _ = tx.send(kept.and(rest).map(|_| out));
+            } else {
+                let _ = tx.send(Ok(out));
+            }
+        });
+        let what = format!("systemctl {}", args.join(" "));
+        let status = wait_within(&mut child, self.limit)
+            .ok_or_else(|| format!("{what} did not finish within {} s", self.limit.as_secs()))?
+            .map_err(|e| e.to_string())?;
         if !status.success() {
-            return Err(format!("systemctl {} exited with {status}", args.join(" ")));
+            return Err(format!("{what} exited with {status}"));
         }
+        let out = rx
+            .recv_timeout(OUTPUT_WAIT)
+            .map_err(|_| format!("{what}'s output did not end"))?
+            .map_err(|e| e.to_string())?;
         String::from_utf8(out).map_err(|_| "systemctl wrote something that is not UTF-8".into())
+    }
+}
+
+/// How long the output may stay open after `systemctl` exited.
+const OUTPUT_WAIT: Duration = Duration::from_secs(5);
+
+/// Waits for `child` at most `limit`; past it the child is killed and `None` returned.
+pub(crate) fn wait_within(
+    child: &mut std::process::Child,
+    limit: Duration,
+) -> Option<std::io::Result<std::process::ExitStatus>> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(Ok(status)),
+            Ok(None) if started.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Some(Err(e)),
+        }
     }
 }
 

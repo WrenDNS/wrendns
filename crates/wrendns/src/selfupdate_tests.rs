@@ -81,6 +81,7 @@ fn test_paths(dir: &Path) -> crate::updatehelper::Paths {
         owner: std::fs::metadata(dir).unwrap().uid(),
         default_config: dir.join("etc/wrendns.toml"),
         legacy_config: dir.join("etc/telltale.toml"),
+        running_exe: dir.join("wrendns"),
     }
 }
 
@@ -289,6 +290,32 @@ async fn ops_004_refuses_bad_signature_or_checksum() {
         .await
         .is_err()
     );
+}
+
+/// REQ: OPS-004, OPS-903 — the lock, open-job and prefix checks run before the binary is
+/// downloaded: with the asset missing on the server, a prefix writable by others is refused
+/// for the prefix, not for the download.
+#[cfg(unix)]
+#[tokio::test]
+async fn ops_004_self_update_checks_the_prefix_before_the_download() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = old_binary(dir.path());
+    let mut files = release();
+    files.remove(2);
+    let base = serve(files).await;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let err = update(
+        &in_dir(options(base, false), dir.path()),
+        &exe,
+        ASSET,
+        TEST_KEY,
+    )
+    .await
+    .unwrap_err();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(err.contains("writable by its group or by others"), "{err}");
+    assert_eq!(std::fs::read(&exe).unwrap(), b"#!/bin/sh\necho old\n");
 }
 
 /// REQ: OPS-014, API-014 (ADR-903 §3) — the self-update's checks and restart don't inherit the

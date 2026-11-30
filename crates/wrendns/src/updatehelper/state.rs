@@ -171,6 +171,9 @@ pub(crate) struct Probation {
     pub(crate) start: Stamp,
     /// The probation's length from `start` (90 minutes, `extend` up to 3 hours).
     pub(crate) until_secs: u64,
+    /// Runs of the judgment in a row that could not read systemd's view (ADR-1125 point 10).
+    #[serde(default)]
+    pub(crate) unreadable: u32,
 }
 
 /// The rate counters (design 4.5): recent `install` requests and jobs.
@@ -313,9 +316,12 @@ impl State {
             return Ok(None);
         };
         let mut bytes = Vec::new();
-        f.take(STATE_MAX)
+        f.take(STATE_MAX + 1)
             .read_to_end(&mut bytes)
             .map_err(unwritable)?;
+        if bytes.len() as u64 > STATE_MAX {
+            return Err(unknown("is larger than 256 KiB"));
+        }
         let value: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|_| unknown("does not parse"))?;
         if value.get("version").and_then(serde_json::Value::as_u64)
@@ -372,6 +378,13 @@ impl State {
         self.private
             .write_atomic(UNITS, format!("{v}\n").as_bytes(), 0o600)
             .map_err(unwritable)
+    }
+
+    /// REQ: OPS-903 (design 4.3) — the root marker `disabled`, read through the checked state
+    /// directory: anything at its name, a link included, or an error other than "not found"
+    /// reads as set (fail closed).
+    pub(crate) fn marker_set(&self) -> bool {
+        self.top.present("disabled".as_ref())
     }
 
     /// The job marker `private/swapped` (the units' `ConditionPathExists=`).

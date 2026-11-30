@@ -8,11 +8,13 @@
 use std::time::Duration;
 
 use super::clock::Stamp;
-use super::install::{EXE, PREV, RESTORE_TMP, STAGED};
+use super::install::{EXE, OLD, PREV, PREV_TMP, RESTORE_TMP, STAGED, hash_of};
 use super::state::{Job, JobState, Journal, Lock, Origin, Phase, Probation, Restart, State};
 use super::systemd::{UnitState, unit_state};
-use super::trust::{Dir, hash_file};
-use super::{Code, Helper, PROBATION, PROBATION_CAP, Refusal, SERVICE, STATE_VERSION};
+use super::trust::Dir;
+use super::{
+    Code, Helper, JUDGE_UNREADABLE_MAX, PROBATION, PROBATION_CAP, Refusal, SERVICE, STATE_VERSION,
+};
 
 /// How often the start check looks again.
 const POLL: Duration = Duration::from_secs(1);
@@ -26,17 +28,12 @@ pub(crate) enum Verdict {
     Over,
     /// Not active, restarted without the helper, or the host rebooted.
     Failed(String),
+    /// systemd's view could not be read this time, probation not over: read again next run.
+    Unreadable,
 }
 
 fn no_job() -> Refusal {
     Refusal::new(Code::NoJob, "no update job is open")
-}
-
-fn hash_of(bin: &Dir, name: &str) -> Option<String> {
-    bin.open_read(name)
-        .ok()
-        .flatten()
-        .and_then(|f| hash_file(f).ok())
 }
 
 impl Helper<'_> {
@@ -44,12 +41,6 @@ impl Helper<'_> {
         let st = State::open(&self.paths)?;
         let lock = st.lock(self.limits.lock_wait)?;
         Ok((st, lock))
-    }
-
-    fn bin(&self) -> Result<Dir, Refusal> {
-        super::trust::open_dir(&self.paths.trust_root, self.paths.owner, &self.paths.bin)
-            .map_err(|e| Refusal::new(Code::UnsafePrefix, e))?
-            .ok_or_else(|| Refusal::new(Code::UnsafePrefix, "the binary's directory is gone"))
     }
 
     fn save(&self, st: &State, job: &Job) -> Result<(), Refusal> {
@@ -118,10 +109,21 @@ impl Helper<'_> {
             let Some(r) = job.restart.clone() else {
                 return self.start_failed(&st, &mut job);
             };
+            // An unreadable view is read again until the limit, not taken as a restart; a
+            // baseline the restart could not read is taken from the first view that reads.
             let us = unit_state(self.systemd, SERVICE).ok();
+            if let Some(u) = us.as_ref().filter(|_| r.nrestarts == u64::MAX) {
+                let mut base = r.clone();
+                (base.nrestarts, base.start_mono, base.main_pid) =
+                    (u.nrestarts, u.start_mono, u.main_pid);
+                job.restart = Some(base.clone());
+                job.helper_restarts.push(base);
+                self.save(&st, &job)?;
+                continue;
+            }
             let restarted = us
                 .as_ref()
-                .is_none_or(|u| u.nrestarts != r.nrestarts || u.start_mono != r.start_mono);
+                .is_some_and(|u| u.nrestarts != r.nrestarts || u.start_mono != r.start_mono);
             let timed_out = !r.at.same_boot(&now) || r.at.age(&now) >= self.limits.start_check;
             match us {
                 Some(u) if !restarted && job.ready && u.active == "active" => {
@@ -150,7 +152,7 @@ impl Helper<'_> {
     ) -> Result<JobState, Refusal> {
         if job.phase == Phase::Restore {
             let sentence = "the previous binary is back and running";
-            self.close(st, job, JobState::Restored, job.code, sentence);
+            self.close(st, job, JobState::Restored, job.code, sentence)?;
             return Ok(JobState::Restored);
         }
         let p = Probation {
@@ -164,6 +166,7 @@ impl Helper<'_> {
             },
             start: now,
             until_secs: PROBATION.as_secs(),
+            unreadable: 0,
         };
         st.write_probation(&p)?;
         job.state = JobState::Probation;
@@ -179,7 +182,7 @@ impl Helper<'_> {
     fn start_failed(&self, st: &State, job: &mut Job) -> Result<JobState, Refusal> {
         if job.phase == Phase::Restore {
             let sentence = "the previous binary did not start either: run sudo systemctl status wrendns, then sudo wrendns self-update --rollback";
-            self.close(st, job, JobState::RestoreFailed, job.code, sentence);
+            self.close(st, job, JobState::RestoreFailed, job.code, sentence)?;
             return Ok(JobState::RestoreFailed);
         }
         self.restore_locked(st, job, Some(Code::StartFailed))
@@ -195,7 +198,7 @@ impl Helper<'_> {
         job: &mut Job,
         reason: Option<Code>,
     ) -> Result<JobState, Refusal> {
-        let bin = self.bin()?;
+        let bin = self.bin_dir()?;
         if let Err(r) = Self::check_hash_rule(&bin, job) {
             self.publish(st, Some(job), None, None, Some(&r));
             return Err(r);
@@ -269,8 +272,7 @@ impl Helper<'_> {
             JobState::Committed,
             Some(Code::Committed),
             "committed",
-        );
-        Ok(())
+        )
     }
 
     /// REQ: OPS-903 — `restore` from the node, only during the probation (`not_in_probation`
@@ -306,8 +308,18 @@ impl Helper<'_> {
         if !p.start.same_boot(now) {
             return Verdict::Failed("the host restarted inside the probation".into());
         }
+        let over = p
+            .start
+            .strict_elapsed(now)
+            .is_none_or(|e| e >= Duration::from_secs(p.until_secs));
         let Ok(u) = unit_state(self.systemd, SERVICE) else {
-            return Verdict::Failed("systemd's view of the unit cannot be read".into());
+            // Not seen running at the end: no commit. Inside the probation, read again.
+            if over {
+                return Verdict::Failed(
+                    "systemd's view of the unit cannot be read at the end of the probation".into(),
+                );
+            }
+            return Verdict::Unreadable;
         };
         if u.active != "active" {
             return Verdict::Failed(format!("the unit is {}", u.active));
@@ -323,22 +335,44 @@ impl Helper<'_> {
         if !same(u.nrestarts, u.start_mono) && !by_helper {
             return Verdict::Failed("the unit restarted inside the probation".into());
         }
-        match p.start.strict_elapsed(now) {
-            None => Verdict::Over,
-            Some(e) if e >= Duration::from_secs(p.until_secs) => Verdict::Over,
-            Some(_) => Verdict::Running,
+        if over {
+            Verdict::Over
+        } else {
+            Verdict::Running
         }
     }
 
     /// Judges an open probation and acts: a restore (`service_failed`) on a failure, the close
     /// `committed_unjudged` at its end, nothing while it runs.
     fn judge_and_act(&self, st: &State, job: &mut Job) -> Result<JobState, Refusal> {
-        let Some(p) = st.probation()?.filter(|p| p.job == job.id) else {
+        if job.state != JobState::Probation {
             return Ok(job.state);
+        }
+        let Some(mut p) = st.probation()?.filter(|p| p.job == job.id) else {
+            // A probation with no record of its own cannot be judged or ended by its clock:
+            // judged failed, so it never stays open for ever (restored under the hash rule).
+            "the probation's record is missing".clone_into(&mut job.sentence);
+            return self.restore_locked(st, job, Some(Code::ServiceFailed));
         };
         let now = self.clock.now();
         match self.judge(job, &p, &now) {
-            Verdict::Running => Ok(JobState::Probation),
+            Verdict::Running => {
+                if p.unreadable != 0 {
+                    p.unreadable = 0;
+                    st.write_probation(&p)?;
+                }
+                Ok(JobState::Probation)
+            }
+            Verdict::Unreadable => {
+                p.unreadable = p.unreadable.saturating_add(1);
+                if p.unreadable >= JUDGE_UNREADABLE_MAX {
+                    "systemd's view of the unit could not be read at three runs in a row"
+                        .clone_into(&mut job.sentence);
+                    return self.restore_locked(st, job, Some(Code::ServiceFailed));
+                }
+                st.write_probation(&p)?;
+                Ok(JobState::Probation)
+            }
             Verdict::Over => {
                 let sentence = "the probation ended with no judgment from the cluster; systemd showed the release running throughout";
                 self.close(
@@ -347,7 +381,7 @@ impl Helper<'_> {
                     JobState::CommittedUnjudged,
                     Some(Code::CommittedUnjudged),
                     sentence,
-                );
+                )?;
                 Ok(JobState::CommittedUnjudged)
             }
             Verdict::Failed(why) => {
@@ -382,14 +416,14 @@ impl Helper<'_> {
         };
         let state = match job.state {
             JobState::Downloading | JobState::Verifying => {
-                let _ = self.bin().map(|b| b.unlink(STAGED));
+                let _ = self.bin_dir().map(|b| b.unlink(STAGED));
                 self.close(
                     &st,
                     &mut job,
                     JobState::Failed,
                     Some(Code::Interrupted),
                     "the job stopped before the swap",
-                );
+                )?;
                 JobState::Failed
             }
             JobState::Installing => self.recover_swap(&st, &mut job)?,
@@ -403,8 +437,11 @@ impl Helper<'_> {
         Ok((Some(state), pending))
     }
 
-    fn recover_swap(&self, st: &State, job: &mut Job) -> Result<JobState, Refusal> {
-        let bin = self.bin()?;
+    pub(crate) fn recover_swap(&self, st: &State, job: &mut Job) -> Result<JobState, Refusal> {
+        let bin = self.bin_dir()?;
+        if job.origin == Origin::Cli {
+            return self.recover_cli(st, &bin, job, true);
+        }
         let (exe, staged, prev) = (
             hash_of(&bin, EXE),
             hash_of(&bin, STAGED),
@@ -428,31 +465,83 @@ impl Helper<'_> {
             self.swap(st, &bin)?;
         } else if !done && exe.is_some() && exe == from {
             let _ = bin.unlink(STAGED);
-            let _ = bin.unlink(super::install::PREV_TMP);
+            let _ = bin.unlink(PREV_TMP);
             self.close(
                 st,
                 job,
                 JobState::Failed,
                 Some(Code::Interrupted),
                 "an interrupted swap was undone; the binary did not change",
-            );
+            )?;
             return Ok(JobState::Failed);
         } else if !done {
             return Err(self.mismatch(st, job));
         }
-        if job.origin == Origin::Cli {
-            self.close(
-                st,
-                job,
-                JobState::Committed,
-                Some(Code::Committed),
-                "an interrupted swap was finished",
-            );
-            return Ok(JobState::Committed);
-        }
         st.set_swapped(true)?;
         self.restart_service(st, job)?;
         Ok(JobState::WaitingReady)
+    }
+
+    /// REQ: OPS-903, OPS-004 (design 4.6, "What a CLI install leaves") — an open `cli` entry (a
+    /// `self-update` or `--rollback` that died): its swap finished or undone by the hashes, and
+    /// the entry always closed, never start-checked, restored or left open (the operator
+    /// judges, and an open `cli` entry would refuse every later `self-update`). `finish`: a
+    /// swap whose staged file is whole may be completed (recovery of a dead command); a live
+    /// command whose swap just failed only undoes it.
+    pub(crate) fn recover_cli(
+        &self,
+        st: &State,
+        bin: &Dir,
+        job: &mut Job,
+        finish: bool,
+    ) -> Result<JobState, Refusal> {
+        let (exe, staged) = (hash_of(bin, EXE), hash_of(bin, STAGED));
+        let (from, to) = (job.from_sha256.clone(), job.to_sha256.clone());
+        let is = |h: &Option<String>, want: &Option<String>| h.is_some() && h == want;
+        let rollback = job.phase == Phase::Restore;
+        let (state, code, sentence) = if is(&exe, &to) {
+            let _ = bin.unlink(STAGED);
+            if rollback {
+                let _ = bin.unlink(RESTORE_TMP);
+                (
+                    JobState::Restored,
+                    Code::Operator,
+                    "an interrupted self-update --rollback was finished",
+                )
+            } else {
+                let _ = bin.unlink(OLD);
+                (
+                    JobState::Committed,
+                    Code::Committed,
+                    "an interrupted self-update was finished",
+                )
+            }
+        } else if finish && is(&exe, &from) && !rollback && is(&staged, &to) {
+            self.swap(st, bin)?;
+            let _ = bin.unlink(OLD);
+            (
+                JobState::Committed,
+                Code::Committed,
+                "an interrupted self-update was finished",
+            )
+        } else if is(&exe, &from) {
+            for name in [STAGED, PREV_TMP, RESTORE_TMP] {
+                let _ = bin.unlink(name);
+            }
+            (
+                JobState::Failed,
+                Code::Interrupted,
+                "an interrupted self-update was undone; the binary did not change",
+            )
+        } else {
+            (
+                JobState::Failed,
+                Code::RestoreMismatch,
+                "the binaries are not the ones the self-update's entry names: nothing was changed",
+            )
+        };
+        self.close(st, job, state, Some(code), sentence)?;
+        Ok(state)
     }
 
     fn mismatch(&self, st: &State, job: &Job) -> Refusal {

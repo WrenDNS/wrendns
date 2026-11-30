@@ -1780,9 +1780,11 @@ fn run_self_update(
             }
             m
         }
-        Ok(selfupdate::Outcome::RolledBack) => {
+        Ok(selfupdate::Outcome::RolledBack { restarted }) => {
             let mut m = "The previous binary is back in place.".to_owned();
-            if !restart {
+            if restarted {
+                m.push_str(" The service was restarted.");
+            } else {
                 m.push_str("\nRestart the service to use it: systemctl restart wrendns");
             }
             m

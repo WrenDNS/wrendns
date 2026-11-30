@@ -151,13 +151,15 @@ fn words(value: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// One `NAME=value`. The error never quotes the text: an environment file is often root's
+/// alone and may hold secrets, and the sentence reaches `status.json` (0644).
 fn assignment(word: &str) -> Result<(String, String), String> {
     let (k, v) = word.split_once('=').ok_or("an assignment with no `=`")?;
     let ok = !k.is_empty()
         && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !k.as_bytes()[0].is_ascii_digit();
     if !ok {
-        return Err(format!("`{k}` is not a variable name"));
+        return Err("an assignment whose name is not a variable name".into());
     }
     Ok((k.to_owned(), v.to_owned()))
 }
@@ -168,30 +170,36 @@ pub(crate) fn parse_environment(value: &str) -> Result<Vec<(String, String)>, St
 }
 
 /// An `EnvironmentFile=`: `KEY=VALUE` lines, `#` and `;` comments, values quoted or plain. A
-/// line continuation or an escape in a plain value is refused (fail closed).
+/// line continuation or an escape in a plain value is refused (fail closed). An error names
+/// the line by its number only, never its content (REQ: OPS-903, ADR-1124 point 8).
 pub(crate) fn parse_env_file(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
-    for line in text.lines() {
+    for (n, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        let (k, v) = line.split_once('=').ok_or("a line with no `=`")?;
-        let v = v.trim();
-        let value = if v.starts_with('"') || v.starts_with('\'') {
-            let w = words(v)?;
-            if w.len() != 1 {
-                return Err("a quoted value followed by more text".into());
-            }
-            w.into_iter().next().unwrap_or_default()
-        } else if v.contains('\\') {
-            return Err("an escape or line continuation".into());
-        } else {
-            v.to_owned()
-        };
-        out.push(assignment(&format!("{}={value}", k.trim()))?);
+        let pair = env_file_line(line).map_err(|why| format!("line {}: {why}", n + 1))?;
+        out.push(pair);
     }
     Ok(out)
+}
+
+fn env_file_line(line: &str) -> Result<(String, String), String> {
+    let (k, v) = line.split_once('=').ok_or("a line with no `=`")?;
+    let v = v.trim();
+    let value = if v.starts_with('"') || v.starts_with('\'') {
+        let w = words(v).map_err(|_| "a value with quoting this helper does not reproduce")?;
+        if w.len() != 1 {
+            return Err("a quoted value followed by more text".into());
+        }
+        w.into_iter().next().unwrap_or_default()
+    } else if v.contains('\\') {
+        return Err("an escape or line continuation".into());
+    } else {
+        v.to_owned()
+    };
+    assignment(&format!("{}={value}", k.trim()))
 }
 
 /// `systemctl show-environment`: `KEY=VALUE` a line; a value systemd shows in `$'...'` form is
@@ -231,11 +239,19 @@ fn boolean(v: &str) -> Option<bool> {
 
 /// REQ: OPS-903 — an index URL the helper may use: `https`, a host, no whitespace or control
 /// characters, no query or fragment (the asset's URL is the index's directory plus its name).
+/// An `@` anywhere is refused with a sentence that does not quote the URL (ADR-1125 point 9):
+/// it may carry a password (one with an unencoded `/` would pass a split at the first `/`),
+/// and the HTTP client refuses user information in any case.
 pub(crate) fn check_index_url(url: &str) -> Result<(), Refusal> {
+    if url.contains('@') {
+        return Err(untrusted(
+            "index_url carries user information (an `@`): not used, and not shown here",
+        ));
+    }
     let host = url
         .strip_prefix("https://")
         .map(|r| &r[..r.find('/').unwrap_or(r.len())]);
-    let ok = host.is_some_and(|h| !h.is_empty() && !h.ends_with('@'))
+    let ok = host.is_some_and(|h| !h.is_empty())
         && url.contains("://")
         && url[8..].contains('/')
         && !url.contains(['?', '#'])
@@ -258,11 +274,6 @@ struct FileKeys {
 }
 
 impl Helper<'_> {
-    /// The root marker: anything at its name, a link included, means off (fail closed).
-    pub(crate) fn marker_set(&self) -> bool {
-        std::fs::symlink_metadata(self.paths.marker()).is_ok()
-    }
-
     fn read_trusted(&self, path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
         super::trust::read_file(&self.paths.trust_root, self.paths.owner, path, FILE_MAX)
             .map_err(untrusted)
@@ -287,6 +298,13 @@ impl Helper<'_> {
             let path = v.rsplit_once(" (").map_or(v.as_str(), |(p, _)| p).trim();
             if path.is_empty() {
                 continue;
+            }
+            // systemd expands a glob here, and `systemctl show` prints it unexpanded: a list the
+            // helper cannot reproduce (fail closed, design 4.3).
+            if path.contains(['*', '?', '[']) {
+                return Err(untrusted(format!(
+                    "the EnvironmentFile= {path} is a glob this helper does not expand"
+                )));
             }
             let p = Path::new(path);
             if let Some(bytes) = self.read_trusted(p)? {
@@ -355,7 +373,11 @@ impl Helper<'_> {
     /// REQ: OPS-903 (ADR-1124 point 3) — the configuration files the node reads, its index URL
     /// and the off switches, from root's inputs only. `unit_mismatch` when the unit runs another
     /// binary; `config_untrusted` when anything cannot be trusted or reproduced.
-    pub(crate) fn inputs(&self, props: &[(String, String)]) -> Result<Inputs, Refusal> {
+    pub(crate) fn inputs(
+        &self,
+        st: &super::state::State,
+        props: &[(String, String)],
+    ) -> Result<Inputs, Refusal> {
         let execs: Vec<ExecCmd> = props
             .iter()
             .filter(|(k, _)| k == "ExecStart")
@@ -383,7 +405,9 @@ impl Helper<'_> {
             env.get("WRENDNS_CONFIG").map(String::as_str),
             &self.paths.default_config,
             &self.paths.legacy_config,
-            |p| std::fs::symlink_metadata(p).is_ok(),
+            // Through the trust walk, not a path check: a default file a node user could
+            // remove from a directory it may write reads as there, so reading it refuses.
+            |p| super::trust::present(&self.paths.trust_root, self.paths.owner, p),
         )
         .files;
         if let Some(bad) = files.iter().find(|p| !p.is_absolute()) {
@@ -409,7 +433,7 @@ impl Helper<'_> {
             files,
             index_url,
             switches: Switches {
-                marker: self.marker_set(),
+                marker: st.marker_set(),
                 file: keys.from_ui == Some(false),
                 environment: env_from_ui == Some(false),
             },

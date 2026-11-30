@@ -139,6 +139,8 @@ pub(crate) struct Server {
     pub(crate) files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
     pub(crate) requests: Arc<Mutex<Vec<String>>>,
     pub(crate) stall: Arc<AtomicBool>,
+    /// Bodies are cut short: the `Content-Length` promises more than is sent.
+    pub(crate) truncate: Arc<AtomicBool>,
     pub(crate) addr: String,
 }
 
@@ -182,9 +184,14 @@ impl Server {
         }
         let body = self.files.lock().unwrap().get(&path).cloned();
         let (status, body) = body.map_or(("404 Not Found", Vec::new()), |b| ("200 OK", b));
+        let extra = if self.truncate.load(Ordering::SeqCst) {
+            1000
+        } else {
+            0
+        };
         let head = format!(
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
+            body.len() + extra
         );
         let _ = s.write_all(head.as_bytes()).await;
         let _ = s.write_all(&body).await;
@@ -254,6 +261,10 @@ pub(crate) struct FakeSystemd {
     pub(crate) starts: RefCell<Vec<String>>,
     /// What the restarted unit looks like (`active` by default).
     pub(crate) after_restart: RefCell<String>,
+    /// `systemctl restart` fails (and changes nothing).
+    pub(crate) fail_restart: Cell<bool>,
+    /// The next this many reads of the unit's run state fail, as a transient error would.
+    pub(crate) fail_shows: Cell<u32>,
 }
 
 impl FakeSystemd {
@@ -273,6 +284,8 @@ impl FakeSystemd {
             restarts: Cell::new(0),
             starts: RefCell::new(Vec::new()),
             after_restart: RefCell::new("active".into()),
+            fail_restart: Cell::new(false),
+            fail_shows: Cell::new(0),
         }
     }
     pub(crate) fn set(&self, f: impl FnOnce(&mut Unit)) {
@@ -291,6 +304,10 @@ pub(crate) fn exec_line(exe: &Path, args: &str) -> String {
 impl Systemd for FakeSystemd {
     fn show(&self, unit: &str, props: &[&str]) -> Result<Vec<(String, String)>, String> {
         assert_eq!(unit, "wrendns.service");
+        if props.contains(&"ActiveState") && self.fail_shows.get() > 0 {
+            self.fail_shows.set(self.fail_shows.get() - 1);
+            return Err("systemctl show: a transient error".into());
+        }
         let u = self.unit.borrow();
         let mut out = Vec::new();
         for p in props {
@@ -317,6 +334,9 @@ impl Systemd for FakeSystemd {
     }
     fn restart(&self, unit: &str) -> Result<(), String> {
         assert_eq!(unit, "wrendns.service");
+        if self.fail_restart.get() {
+            return Err("Job for wrendns.service failed".into());
+        }
         self.restarts.set(self.restarts.get() + 1);
         let mut u = self.unit.borrow_mut();
         u.start_mono += 1_000_000;
@@ -409,6 +429,7 @@ impl Fixture {
             owner,
             default_config: root.join("etc/wrendns/wrendns.toml"),
             legacy_config: root.join("etc/telltale/telltale.toml"),
+            running_exe: root.join("usr/local/bin/wrendns"),
         };
         let old = script(&version_line("1.4.0", OLD_COMMIT));
         write(&paths.exe(), &old, 0o755);

@@ -91,6 +91,15 @@ pub(crate) const SERVICE: &str = "wrendns.service";
 pub(crate) const RECOVER_TIMER: &str = "wrendns-update-recover.timer";
 /// How long a job verb or the CLI waits for the lock before it answers `busy`.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(10);
+/// REQ: OPS-903 (ADR-1125 point 9) — the longest sentence a refusal carries into the journal,
+/// `status.json`, the answer and the log: text from the network or from a file is cut here.
+pub(crate) const SENTENCE_MAX: usize = 300;
+/// REQ: OPS-903 (ADR-1125 point 10) — runs of the judgment in a row that may find systemd's
+/// view unreadable before the probation restores: one failed `systemctl show` is read again.
+pub(crate) const JUDGE_UNREADABLE_MAX: u32 = 3;
+/// REQ: OPS-903 (ADR-1125 point 10) — the longest one `systemctl` call may take (above
+/// systemd's default start and stop timeouts together); it is killed after it.
+pub(crate) const SYSTEMCTL_LIMIT: Duration = Duration::from_mins(5);
 
 /// Every code the helper answers with (ADR-1124 points 4, 7 and 8; design 4.5 and 4.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,12 +198,29 @@ pub(crate) struct Refusal {
 }
 
 impl Refusal {
+    /// A refusal whose sentence is at most [`SENTENCE_MAX`] characters with no control
+    /// characters, whatever text (a server's error, a file's name) went into it.
     pub(crate) fn new(code: Code, sentence: impl Into<String>) -> Self {
         Self {
             code,
-            sentence: sentence.into(),
+            sentence: bounded(&sentence.into()),
         }
     }
+}
+
+/// REQ: OPS-903 (ADR-1125 point 9) — `s` with control characters replaced by spaces and cut
+/// to [`SENTENCE_MAX`] characters.
+pub(crate) fn bounded(s: &str) -> String {
+    let mut out: String = s
+        .chars()
+        .take(SENTENCE_MAX)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if s.chars().nth(SENTENCE_MAX).is_some() {
+        out.pop();
+        out.push('…');
+    }
+    out
 }
 
 impl std::fmt::Display for Refusal {
@@ -254,6 +280,9 @@ pub(crate) struct Paths {
     /// The node's default configuration file and the pre-rename one (ADR-1028).
     pub(crate) default_config: PathBuf,
     pub(crate) legacy_config: PathBuf,
+    /// The image this process runs (`/proc/self/exe`): an install is refused unless it is the
+    /// file at `$PREFIX/bin/wrendns`, whose stamp every check compares with.
+    pub(crate) running_exe: PathBuf,
 }
 
 impl Paths {
@@ -267,6 +296,7 @@ impl Paths {
             owner: 0,
             default_config: PathBuf::from("/etc/wrendns/wrendns.toml"),
             legacy_config: PathBuf::from(crate::legacy::LEGACY_CONFIG),
+            running_exe: PathBuf::from("/proc/self/exe"),
         }
     }
     pub(crate) fn exe(&self) -> PathBuf {
@@ -376,25 +406,16 @@ pub(crate) fn in_container() -> bool {
 }
 
 /// The URL with any user information removed (ADR-1124 point 8): what `status.json`, the
-/// answers and the log show of `index_url`.
+/// answers and the log show of `index_url`. An `index_url` with an `@` anywhere is refused
+/// before it is shown (`check_index_url`); this stays as a second guard.
 pub(crate) fn redact_url(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return "(not a URL)".into();
     };
-    let end = rest.find('/').unwrap_or(rest.len());
-    let (authority, path) = rest.split_at(end);
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    format!("{scheme}://{host}{path}")
-}
-
-/// The user information of `url` (`user:password`), so a message that quotes it can drop it.
-pub(crate) fn userinfo(url: &str) -> Option<&str> {
-    let rest = url.split_once("://")?.1;
-    let authority = &rest[..rest.find('/').unwrap_or(rest.len())];
-    authority
-        .rsplit_once('@')
-        .map(|(u, _)| u)
-        .filter(|u| !u.is_empty())
+    // Everything up to the last `@` is dropped, so a password with an unencoded `/` is never
+    // shown (a path with an `@` loses its start, which is safe).
+    let host_and_path = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+    bounded(&format!("{scheme}://{host_and_path}"))
 }
 
 /// SHA-256 of `data` in lowercase hex.

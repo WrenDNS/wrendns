@@ -222,6 +222,15 @@ impl Dir {
         rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW).is_ok()
     }
 
+    /// Fail closed: false only when nothing has the name (`ENOENT`); a link, or any other
+    /// error reading it (`EACCES`, `EIO`), counts as there.
+    pub(crate) fn present(&self, name: &OsStr) -> bool {
+        !matches!(
+            rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW),
+            Err(Errno::NOENT)
+        )
+    }
+
     /// Free bytes for an unprivileged writer in this directory's file system.
     pub(crate) fn free_space(&self) -> std::io::Result<u64> {
         let s = rustix::fs::fstatvfs(&self.fd)?;
@@ -272,6 +281,26 @@ pub(crate) fn hash_file(mut f: File) -> std::io::Result<String> {
             let _ = write!(s, "{b:02x}");
             s
         }))
+}
+
+/// True when `a` and `b` are the same file (device and inode).
+pub(crate) fn same_file(a: &File, b: &File) -> std::io::Result<bool> {
+    let (a, b) = (rustix::fs::fstat(a)?, rustix::fs::fstat(b)?);
+    Ok(a.st_dev == b.st_dev && a.st_ino == b.st_ino)
+}
+
+/// REQ: OPS-903 (ADR-1124 point 3) — whether a configuration file at `path` is there, by the
+/// trust walk: a directory above it that fails the walk counts as there (so reading it
+/// refuses with the walk's reason), as does any error other than "not found".
+pub(crate) fn present(root: &Path, owner: u32, path: &Path) -> bool {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return true;
+    };
+    match open_dir(root, owner, parent) {
+        Err(_) => true,
+        Ok(None) => false,
+        Ok(Some(d)) => d.present(name),
+    }
 }
 
 /// The mode bits of an opened file.

@@ -83,12 +83,11 @@ fn crashed() -> Refusal {
     )
 }
 
-/// Removes a user part of the index URL from a message that might quote it.
-fn scrub(msg: &str, url: &str) -> String {
-    match super::userinfo(url) {
-        Some(u) => msg.replace(u, "…"),
-        None => msg.to_owned(),
-    }
+pub(crate) fn hash_of(bin: &Dir, name: &str) -> Option<String> {
+    bin.open_read(name)
+        .ok()
+        .flatten()
+        .and_then(|f| super::trust::hash_file(f).ok())
 }
 
 impl Helper<'_> {
@@ -204,8 +203,65 @@ impl Helper<'_> {
         out
     }
 
+    /// REQ: OPS-903 (design 4.7, recovery) — under the lock, an open job that has not reached
+    /// its swap (`downloading`, `verifying`) has no live holder: every step before the swap
+    /// runs under the lock. It is closed `failed` (`interrupted`) and its staged file removed,
+    /// so a helper killed mid-download does not leave every later install `busy`.
+    pub(crate) fn settle_unswapped(&self, st: &State) -> Result<(), Refusal> {
+        let Some(mut job) = st.journal()?.open_job().cloned() else {
+            return Ok(());
+        };
+        if job.origin == Origin::Helper
+            && matches!(job.state, JobState::Downloading | JobState::Verifying)
+        {
+            if let Ok(bin) = self.bin_dir() {
+                let _ = bin.unlink(STAGED);
+            }
+            self.close(
+                st,
+                &mut job,
+                JobState::Failed,
+                Some(Code::Interrupted),
+                "the job stopped before the swap",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `$PREFIX/bin` through the trust walk.
+    pub(crate) fn bin_dir(&self) -> Result<Dir, Refusal> {
+        super::trust::open_dir(&self.paths.trust_root, self.paths.owner, &self.paths.bin)
+            .map_err(|e| Refusal::new(Code::UnsafePrefix, e))?
+            .ok_or_else(|| Refusal::new(Code::UnsafePrefix, "the binary's directory is gone"))
+    }
+
+    /// REQ: OPS-903 (design 4.3) — the stamp every check compares with is this process's, so
+    /// this process must run the file at `$PREFIX/bin/wrendns` (same device and inode): an
+    /// instance started from an older image, or from `wrendns.prev`, installs nothing.
+    fn check_running_image(&self, bin: &Dir) -> Result<(), Refusal> {
+        let mismatch = || {
+            Refusal::new(
+                Code::UnitMismatch,
+                format!(
+                    "this process does not run {}: its version stamp is not the installed binary's",
+                    self.paths.exe().display()
+                ),
+            )
+        };
+        let running = std::fs::File::open(&self.paths.running_exe).map_err(|_| mismatch())?;
+        let installed = bin
+            .open_checked(EXE.as_ref(), self.paths.owner)
+            .map_err(|e| Refusal::new(Code::UnsafePrefix, e))?
+            .ok_or_else(mismatch)?;
+        match super::trust::same_file(&running, &installed) {
+            Ok(true) => Ok(()),
+            _ => Err(mismatch()),
+        }
+    }
+
     /// The checks before the network, in the design's order (4.5 step 1 and 2).
     fn precheck(&self, st: &State) -> Result<(Inputs, Dir), Refusal> {
+        self.settle_unswapped(st)?;
         let journal = st.journal()?;
         st.probation()?;
         let counters = st.counters()?;
@@ -215,7 +271,7 @@ impl Helper<'_> {
                 "an update job is open on this node",
             ));
         }
-        if self.marker_set() {
+        if st.marker_set() {
             return Err(Refusal::new(
                 Code::Disabled,
                 "updates from the web UI are turned off by root (update-helper disable)",
@@ -228,7 +284,7 @@ impl Helper<'_> {
             ));
         }
         let props = self.unit_props()?;
-        let inputs = self.inputs(&props)?;
+        let inputs = self.inputs(st, &props)?;
         if inputs.switches.any() {
             return Err(Refusal::new(
                 Code::Disabled,
@@ -236,6 +292,7 @@ impl Helper<'_> {
             ));
         }
         let bin = self.check_prefix()?;
+        self.check_running_image(&bin)?;
         if st.units() < self.build.units {
             return Err(Refusal::new(
                 Code::UnitsOutdated,
@@ -249,11 +306,7 @@ impl Helper<'_> {
 
     fn install_locked(&self, st: &State, expect: &str) -> Result<Accepted, Refusal> {
         let (inputs, bin) = self.precheck(st)?;
-        let from_sha = bin
-            .open_read(EXE)
-            .ok()
-            .flatten()
-            .and_then(|f| super::trust::hash_file(f).ok())
+        let from_sha = hash_of(&bin, EXE)
             .ok_or_else(|| Refusal::new(Code::UnsafePrefix, "the binary cannot be read"))?;
         let now = self.clock.now();
         let mut job = Job {
@@ -278,21 +331,77 @@ impl Helper<'_> {
             ready: false,
             start_check_boots: vec![now.boot_id.clone()],
         };
+        // REQ: OPS-903 (design 4.5 step 2) — the job is counted before its intent is
+        // written, so a failed count leaves no open job behind.
+        self.count_job(st)?;
+        match self.run_job(st, &bin, &inputs, expect, &mut job) {
+            Ok(a) => Ok(a),
+            Err(r) => self.abandon(st, &bin, &mut job, r),
+        }
+    }
+
+    /// The job from its intent to the restart; every error goes through [`Self::abandon`].
+    fn run_job(
+        &self,
+        st: &State,
+        bin: &Dir,
+        inputs: &Inputs,
+        expect: &str,
+        job: &mut Job,
+    ) -> Result<Accepted, Refusal> {
         st.write_journal(&Journal {
             version: STATE_VERSION,
             job: Some(job.clone()),
         })?;
-        self.count_job(st)?;
-        self.publish(st, Some(&job), None, Some(&inputs), None);
+        self.publish(st, Some(job), None, Some(inputs), None);
         info!(job = %job.id, index = %redact_url(&inputs.index_url), "update job started");
-        match self.fetch_and_stage(st, &bin, &inputs, expect, &mut job) {
-            Ok(staged) => self.swap_and_restart(st, &bin, &mut job, &staged),
-            Err(r) => {
-                let _ = bin.unlink(STAGED);
-                self.close(st, &mut job, JobState::Refused, Some(r.code), &r.sentence);
-                Err(r)
-            }
+        let staged = self.fetch_and_stage(st, bin, inputs, expect, job)?;
+        self.swap_and_restart(st, bin, job, &staged)
+    }
+
+    /// REQ: OPS-903 (design 4.6, "every refusal leaves the binary as it was") — an error after
+    /// the job's intent: while the binary is still the journal's "from", the staged files and
+    /// the job marker are removed and the job closed (`refused` before the swap began,
+    /// `failed` after), so no open job is left; once the binary is the "to", the job goes on
+    /// to the restart and the start check, as the swap did happen. With neither, the job stays
+    /// open for recovery, which reports `restore_mismatch`.
+    fn abandon(
+        &self,
+        st: &State,
+        bin: &Dir,
+        job: &mut Job,
+        r: Refusal,
+    ) -> Result<Accepted, Refusal> {
+        if r.code == Code::Interrupted {
+            // A simulated crash: nothing more runs, as after a real one.
+            return Err(r);
         }
+        let exe = hash_of(bin, EXE);
+        if exe.is_some() && exe == job.to_sha256 && job.to_sha256 != job.from_sha256 {
+            warn!(job = %job.id, "the swap reported an error after the binary changed ({r}): the job goes on");
+            if let Err(e) = st.set_swapped(true) {
+                warn!("the job marker was not written: {e}");
+            }
+            self.restart_service(st, job)?;
+            return Ok(Accepted {
+                job: job.id.clone(),
+            });
+        }
+        if exe.is_some() && exe == job.from_sha256 {
+            let _ = bin.unlink(STAGED);
+            let _ = bin.unlink(PREV_TMP);
+            let state = if matches!(job.state, JobState::Downloading | JobState::Verifying) {
+                JobState::Refused
+            } else {
+                JobState::Failed
+            };
+            if let Err(e) = self.close(st, job, state, Some(r.code), &r.sentence) {
+                warn!(job = %job.id, "the refused job could not be closed: {e}");
+            }
+            return Err(r);
+        }
+        warn!(job = %job.id, "the binary is neither the job's from nor its to ({r}): left for recovery");
+        Err(r)
     }
 
     fn get(&self, url: &str, max: u64, deadline: Instant) -> Result<Vec<u8>, FetchError> {
@@ -309,7 +418,9 @@ impl Helper<'_> {
             FetchError::TimedOut => {
                 format!("it did not arrive within {} s", self.limits.fetch.as_secs())
             }
-            FetchError::Failed(m) => scrub(m, url),
+            // The client's message may quote what a server sent (a redirect's `Location`):
+            // `Refusal::new` cuts the sentence to `SENTENCE_MAX` and drops control characters.
+            FetchError::Failed(m) => m.clone(),
         };
         Refusal::new(
             Code::FetchFailed,
@@ -538,10 +649,12 @@ impl Helper<'_> {
             job: Some(job.clone()),
         })?;
         self.publish(st, Some(job), None, None, None);
-        self.swap(st, bin)?;
+        // Started before the swap, so an error or a crash anywhere in it is recovered (the
+        // timer's condition on the job marker keeps it a no-op until the marker exists).
         if let Err(e) = self.systemd.start(RECOVER_TIMER) {
             warn!("the recovery timer did not start: {e}");
         }
+        self.swap(st, bin)?;
         self.restart_service(st, job)?;
         Ok(Accepted {
             job: job.id.clone(),
@@ -583,7 +696,9 @@ impl Helper<'_> {
         Ok(())
     }
 
-    /// Ends a job in a terminal state, removes the job marker and the probation record.
+    /// Ends a job in a terminal state, then removes the probation record and the job marker.
+    /// A journal that cannot be written is `state_unwritable` and nothing else is removed, so
+    /// the job stays open with its record (recovery and the next verb see it as it was).
     pub(crate) fn close(
         &self,
         st: &State,
@@ -591,19 +706,22 @@ impl Helper<'_> {
         state: JobState,
         code: Option<Code>,
         sentence: &str,
-    ) {
-        job.state = state;
-        job.code = code;
-        sentence.clone_into(&mut job.sentence);
-        job.ended = Some(self.clock.now());
-        let _ = st.write_journal(&Journal {
+    ) -> Result<(), Refusal> {
+        let mut ended = job.clone();
+        ended.state = state;
+        ended.code = code;
+        sentence.clone_into(&mut ended.sentence);
+        ended.ended = Some(self.clock.now());
+        st.write_journal(&Journal {
             version: STATE_VERSION,
-            job: Some(job.clone()),
-        });
-        let _ = st.clear_probation();
-        let _ = st.set_swapped(false);
+            job: Some(ended.clone()),
+        })?;
+        *job = ended;
+        st.clear_probation()?;
+        st.set_swapped(false)?;
         self.publish(st, Some(job), None, None, None);
         info!(job = %job.id, state = state.as_str(), code = code.map_or("", Code::as_str), "update job ended");
+        Ok(())
     }
 
     /// Writes `status.json`: the job, the probation's end, the switches and the index as last

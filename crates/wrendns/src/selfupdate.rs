@@ -73,9 +73,16 @@ pub(crate) struct Options {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     UpToDate,
-    Available { sha256: String },
-    Updated { previous: PathBuf },
-    RolledBack,
+    Available {
+        sha256: String,
+    },
+    Updated {
+        previous: PathBuf,
+    },
+    /// `restarted`: the unit was restarted (asked with `--restart`, or always during a job).
+    RolledBack {
+        restarted: bool,
+    },
     ProbationClosed,
 }
 
@@ -121,8 +128,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     };
     #[cfg(unix)]
     if o.rollback {
-        with_helper(o, &exe, |h| h.cli_rollback(o.restart))?;
-        return Ok(Outcome::RolledBack);
+        let restarted = with_helper(o, &exe, |h| h.cli_rollback(o.restart))?;
+        return Ok(Outcome::RolledBack { restarted });
     }
     #[cfg(unix)]
     if o.close_probation {
@@ -215,6 +222,7 @@ pub(crate) async fn update(
     if o.check {
         return Ok(Outcome::Available { sha256: want });
     }
+    precheck(o, exe)?;
     let new = fetch(&client, &format!("{base}/{asset}"), MAX_BINARY).await?;
     if sha256_hex(&new) != want {
         return Err(format!("{asset}: checksum mismatch, not installed"));
@@ -269,6 +277,19 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
 #[cfg(unix)]
 fn install(o: &Options, exe: &Path, new: &[u8], want: &str) -> Result<PathBuf, String> {
     with_helper(o, exe, |h| h.cli_install(new, want))
+}
+
+/// REQ: OPS-004, OPS-903 — the lock, open-job and prefix checks before the binary is
+/// downloaded, so a refusal costs no download.
+#[cfg(unix)]
+fn precheck(o: &Options, exe: &Path) -> Result<(), String> {
+    #[allow(clippy::redundant_closure_for_method_calls)]
+    with_helper(o, exe, |h| h.cli_precheck())
+}
+
+#[cfg(not(unix))]
+fn precheck(_: &Options, _: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(not(unix))]

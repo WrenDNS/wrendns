@@ -10,4 +10,5 @@ mod index;
 mod install;
 mod probation;
 mod recovery;
+mod review;
 mod selfupdate;

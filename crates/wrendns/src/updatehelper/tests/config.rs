@@ -237,7 +237,7 @@ fn ops_903_two_config_files_merge_in_order() {
         &format!("run -c {} --config={}", a.display(), b.display()),
     );
     let h = fx.helper();
-    let inputs = h.inputs(&h.unit_props().unwrap()).unwrap();
+    let inputs = h.inputs(&fx.state(), &h.unit_props().unwrap()).unwrap();
     assert_eq!(inputs.files, vec![a.clone(), b.clone()]);
     refused(&fx, Code::Disabled);
     write(&a, b"[updates]\nfrom_ui = false\n", 0o640);
@@ -377,4 +377,56 @@ fn ops_903_systemd_view_parsers() {
     assert!(parse_manager_env("WRENDNS_CONFIG=$'/a\\nb'\n").is_err());
     assert_eq!(parse_manager_env("X=$'ok'\n").unwrap().len(), 1);
     let _ = Duration::ZERO;
+}
+
+// REQ: OPS-903 (design 4.3) — an `EnvironmentFile=` glob, which systemd expands and `systemctl
+// show` prints unexpanded, is a list the helper cannot reproduce: `config_untrusted`, never
+// "unset" (its files may hold `WRENDNS_UPDATES_FROM_UI=false`).
+#[test]
+fn ops_903_environment_file_glob_is_untrusted() {
+    let fx = Fixture::new();
+    let d = fx.root().join("etc/wrendns/env.d");
+    mkdir(&d, 0o755);
+    write(&d.join("a.conf"), b"WRENDNS_UPDATES_FROM_UI=false\n", 0o600);
+    for pattern in ["*.conf", "a.con?", "[a].conf"] {
+        let p = d.join(pattern);
+        fx.systemd
+            .set(|u| u.env_files = vec![format!("{} (ignore_errors=yes)", p.display())]);
+        refused(&fx, Code::ConfigUntrusted);
+    }
+}
+
+// REQ: OPS-903 (ADR-1124 point 8) — a line of an `EnvironmentFile=` that is not an assignment
+// is refused by its number; nothing of its content reaches the sentence.
+#[test]
+fn ops_903_environment_file_errors_quote_no_content() {
+    let fx = Fixture::new();
+    let envf = fx.root().join("etc/wrendns/env");
+    write(&envf, b"# secrets\nexport TOKEN=s3cr3t-value\n", 0o600);
+    fx.systemd
+        .set(|u| u.env_files = vec![format!("{} (ignore_errors=no)", envf.display())]);
+    fx.later();
+    let r = fx.refused("1.5.0", Code::ConfigUntrusted);
+    assert!(r.sentence.contains("line 2"), "{r}");
+    assert!(
+        !r.sentence.contains("TOKEN") && !r.sentence.contains("s3cr3t"),
+        "{r}"
+    );
+    let e = parse_env_file("A=1\nB C=x\n").unwrap_err();
+    assert!(e.starts_with("line 2:") && !e.contains("B C"), "{e}");
+}
+
+// REQ: OPS-903 (ADR-1124 point 3) — with no `-c` and no `WRENDNS_CONFIG`, a default file
+// absent from a directory the node user could write is not "unset": the directory is walked
+// and refused, so removing the file cannot turn the off switch off.
+#[test]
+fn ops_903_absent_default_file_in_an_untrusted_directory() {
+    let fx = Fixture::new();
+    set_args(&fx, "run");
+    std::fs::remove_file(&fx.paths.default_config).unwrap();
+    installs_then_back(&fx);
+    mkdir(fx.paths.default_config.parent().unwrap(), 0o775);
+    refused(&fx, Code::ConfigUntrusted);
+    mkdir(fx.paths.default_config.parent().unwrap(), 0o755);
+    installs(&fx);
 }

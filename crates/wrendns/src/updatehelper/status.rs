@@ -63,7 +63,7 @@ impl Helper<'_> {
             file: st.status(),
             job_state: journal.job.as_ref().map(|j| j.state),
             units: st.units(),
-            marker: self.marker_set(),
+            marker: st.marker_set(),
             note,
         })
     }

@@ -485,27 +485,38 @@ fn ops_903_good_install_swaps_and_waits_for_ready() {
     );
 }
 
-// REQ: OPS-903 — the user part of `index_url` is in no status, answer or journal line; the
-// lock, journal, probation record and counters are in a `0700` directory.
+// REQ: OPS-903 — the user part of `index_url` is in no status, answer or journal line (an
+// `index_url` with user information is `config_untrusted` before any request, and its
+// sentence quotes no part of it, a password with an unencoded `/` included); the lock,
+// journal, probation record and counters are in a `0700` directory.
 #[test]
 fn ops_903_index_credentials_are_never_written() {
     let fx = Fixture::new();
-    let url = "https://mirror-user:s3cr3t-pw@releases.example.net/stable/releases.json";
-    write(
-        &fx.paths.default_config,
-        format!("[updates]\nindex_url = \"{url}\"\n").as_bytes(),
-        0o640,
+    for url in [
+        "https://mirror-user:s3cr3t-pw@releases.example.net/stable/releases.json",
+        "https://mirror-user:s3cr3t/pw@releases.example.net/stable/releases.json",
+    ] {
+        write(
+            &fx.paths.default_config,
+            format!("[updates]\nindex_url = \"{url}\"\n").as_bytes(),
+            0o640,
+        );
+        let before = fx.server.count();
+        let r = fx.refused("1.5.0", Code::ConfigUntrusted);
+        assert_eq!(fx.server.count(), before);
+        assert!(
+            !r.sentence.contains("s3cr3t") && !r.sentence.contains("mirror-user"),
+            "{r}"
+        );
+        let text = std::fs::read_to_string(fx.paths.status_file()).unwrap();
+        assert!(!text.contains("s3cr3t") && !text.contains("mirror-user"));
+        fx.later();
+    }
+    assert_eq!(
+        crate::updatehelper::redact_url("https://u:p/w@h.example.net/r.json"),
+        "https://h.example.net/r.json"
     );
-    fx.server.stall.store(true, Ordering::SeqCst);
-    let mut fx = fx;
-    fx.limits.fetch = Duration::from_millis(200);
-    let r = fx.helper().install("1.5.0").unwrap_err();
-    assert!(
-        !r.sentence.contains("s3cr3t") && !r.sentence.contains("mirror-user"),
-        "{r}"
-    );
-    fx.server.stall.store(false, Ordering::SeqCst);
-    fx.later();
+    write(&fx.paths.default_config, b"[updates]\n", 0o640);
     fx.helper().install("1.5.0").unwrap();
     for f in [
         "status.json",

@@ -49,27 +49,24 @@ impl TestRun for DirectRun {
             }
         };
         let mut stdout = child.stdout.take();
-        let reader = std::thread::spawn(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
             let mut out = Vec::new();
             if let Some(s) = stdout.as_mut() {
                 let _ = s.take(OUTPUT_MAX).read_to_end(&mut out);
             }
-            out
+            let _ = tx.send(out);
         });
         let started = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if started.elapsed() >= limit => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("did not finish within {} s", limit.as_secs()));
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(e) => return Err(e.to_string()),
-            }
-        };
-        let out = reader.join().unwrap_or_default();
+        let late = || format!("did not finish within {} s", limit.as_secs());
+        let status = super::systemd::wait_within(&mut child, limit)
+            .ok_or_else(late)?
+            .map_err(|e| e.to_string())?;
+        // REQ: OPS-903 (ADR-1124 point 5) — the output too is waited for only within the
+        // limit: a process the binary left behind holding the pipe cannot hang the caller.
+        let out = rx
+            .recv_timeout(limit.saturating_sub(started.elapsed()))
+            .map_err(|_| late())?;
         if !status.success() {
             return Err(format!("exited with {status}"));
         }
