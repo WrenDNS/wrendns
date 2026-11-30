@@ -26,8 +26,8 @@
     upstreamsOnly,
     whyUnavailable,
     type World,
-    HOME_COUNTRY_LINK,
   } from '../lib/world';
+  import { HOME_COUNTRY_LINK } from '../lib/home-link';
 
   const nodeFilter = $derived(route.params.get('node') ?? '');
   const healthFilter = $derived((HEALTH_ORDER as string[]).find((h) => h === route.params.get('health')) ?? '');

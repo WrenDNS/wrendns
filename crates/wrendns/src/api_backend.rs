@@ -2939,7 +2939,7 @@ impl Backend for ApiBackend {
         if !cfg.map.geoip.enabled {
             return Err(
                 Problem::new(Code::Conflict, "GeoIP is off: turn on [map.geoip] first")
-                    .hint("Settings, Query handling, GeoIP: the toggle (an admin's)."),
+                    .hint("Settings, Query handling, GeoIP database: the toggle (an admin's)."),
             );
         }
         if !self.src.geoip.request_update() {

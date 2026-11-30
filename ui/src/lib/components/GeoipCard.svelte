@@ -10,7 +10,7 @@
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
   import { route, navigate } from '../router.svelte';
-  import { HOME_COUNTRY_LINK } from '../world';
+  import { HOME_COUNTRY_LINK } from '../home-link';
 
   type Status = S['GeoipStatus'];
   type Geo = { enabled?: boolean; source_url?: string | null; sha256?: string | null; home_country?: string | null };
@@ -20,6 +20,8 @@
   let { onsaved }: { onsaved?: () => void } = $props();
   let status = $state<Status | null>(null);
   let map = $state<Record<string, unknown> | null>(null);
+  // Set once the first read has finished, whether or not it worked.
+  let loaded = $state(false);
   let error = $state<unknown>(null);
   let notice = $state('');
   let busy = $state(false);
@@ -42,6 +44,7 @@
     } catch {
       // Shown through the status call's error, if it fails too.
     }
+    loaded = true;
   }
   // Every 10 s, every 3 s while a download runs or is about to.
   const downloading = $derived(status?.state === 'downloading');
@@ -72,13 +75,23 @@
   // The `focus` mark is taken off the address after use, so a reload does not repeat it.
   let homeInput = $state<HTMLInputElement>();
   let marked = $state(false);
+  let markTimer: ReturnType<typeof setTimeout> | undefined;
+  // Clears the timer when the card goes away; a separate effect, so the focus effect's re-runs do not clear it.
+  $effect(() => () => clearTimeout(markTimer));
   $effect(() => {
-    if (!homeInput || !seeded || route.params.get('focus') !== HOME_COUNTRY_LINK.focus) return;
-    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    homeInput.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
-    homeInput.focus({ preventScroll: true });
-    marked = true;
-    setTimeout(() => (marked = false), 4000);
+    if (route.params.get('focus') !== HOME_COUNTRY_LINK.focus) return;
+    if (homeInput && seeded) {
+      const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      homeInput.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
+      homeInput.focus({ preventScroll: true });
+      marked = true;
+      clearTimeout(markTimer);
+      markTimer = setTimeout(() => (marked = false), 4000);
+    } else if (!loaded || (isAdmin && seeded)) {
+      return; // the field is not in yet: wait for the card to load
+    }
+    // Taken off the address once used, or when there is no field to bring into view (not an admin,
+    // or [map] could not be read), so a reload does not repeat it and the page does not keep asking.
     const rest = Object.fromEntries([...route.params].filter(([k]) => k !== 'focus'));
     navigate(route.path, rest, true);
   });

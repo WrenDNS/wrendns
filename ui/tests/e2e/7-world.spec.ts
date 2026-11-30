@@ -10,7 +10,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { BASE_URL, PORTS } from './ports';
-import { arcPath, countryName, countryPoint, groupUpstreams, HOME_COUNTRY_LINK, landPath, place, placeMarkers, project, upstreamsOnly, whyUnavailable, MAP_H, MAP_W, type World } from '../../src/lib/world';
+import { HOME_COUNTRY_LINK } from '../../src/lib/home-link';
+import { arcPath, countryName, countryPoint, groupUpstreams, landPath, place, placeMarkers, project, upstreamsOnly, whyUnavailable, MAP_H, MAP_W, type World } from '../../src/lib/world';
 import { COUNTRY_DATA, GRID, LAND_MASK } from '../../src/lib/world-data';
 
 test.describe.configure({ mode: 'serial' });
@@ -598,7 +599,9 @@ test('obs_902 your network is drawn only when a home country is set', async ({ b
   // An admin gets the way to the setting, and the link lands on the Home country field itself.
   await expect(o.page.getByTestId('world-set-location')).toHaveText('Set your home country');
   await o.page.getByTestId('world-set-location').click();
-  await expect(o.page).toHaveURL(/#\/settings\?tab=queries&focus=home-country$/);
+  // The address carries the link's tab; the `focus` mark is taken off after use (checked below), so it
+  // is not asserted here: that would race with the card removing it.
+  await expect(o.page).toHaveURL(/#\/settings\?tab=queries/);
   const home = o.page.getByTestId('geoip-home');
   await expect(home).toBeFocused();
   await expect(home).toBeInViewport();
