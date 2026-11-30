@@ -504,6 +504,31 @@ fn ops_903_status_json_is_read_leniently() {
     assert_eq!(read_status(&dir.path().join("missing.json")), None);
 }
 
+// REQ: OPS-903, CLU-902 (T43.4 AC 2, the node's part) — a job the helper restored is reported as
+// `restored` with the helper's code (`start_failed`, `service_failed`) in the heartbeat and the API,
+// and a committed one with no probation's end.
+#[test]
+fn ops_903_a_restored_job_is_reported_with_its_code() {
+    let dir = tempfile::tempdir().unwrap();
+    for code in ["start_failed", "service_failed"] {
+        let p = status_json(
+            dir.path(),
+            &format!(
+                r#"{{"version":1,"helper_version":"1.3.0","units":1,"job":{{"id":"aa","origin":"helper","state":"restored",
+                "code":"{code}","sentence":"x","from_version":"1.3.0","to_version":"1.4.0","started":100,"ended":200}}}}"#
+            ),
+        );
+        let v = derive(true, true, Probe::Answered, read_status(&p), true, None);
+        let j = job_msg(&v).unwrap();
+        assert_eq!((j.state.as_str(), j.code.as_str()), ("restored", code));
+        assert_eq!(j.probation_until_s, 0);
+        assert!(!v.job().unwrap().mid_job());
+        let api = api_status(&v).job.unwrap();
+        assert_eq!(api.code.as_deref(), Some(code));
+        assert_eq!(v.probation_until(), None);
+    }
+}
+
 fn status_with(units: u32, marker: bool, file: bool, environment: bool) -> StatusView {
     StatusView {
         version: 1,
