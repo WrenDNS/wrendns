@@ -103,7 +103,7 @@ fn backend(
 fn event(ts_us: u64) -> QueryEvent {
     QueryEvent {
         ts_us,
-        client_ip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 168, 1, 9],
+        client_ip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 198, 51, 100, 9],
         client_ref: 0,
         group: 0,
         qtype: 1,

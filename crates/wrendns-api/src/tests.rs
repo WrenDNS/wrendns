@@ -601,7 +601,7 @@ impl Backend for Fake {
             let row = |i: u64, answer: Option<&str>| QueryRow {
                 time: "2026-10-04T12:00:00.000Z".into(),
                 ts_unix_micros: from_us + i,
-                client: "192.168.1.20".into(),
+                client: "198.51.100.20".into(),
                 client_name: None,
                 group: None,
                 name: format!("h{i}.example"),
@@ -688,7 +688,7 @@ impl Backend for Fake {
                 tx.try_send(crate::model::TailItem::Query(Box::new(QueryRow {
                     time: "2026-10-04T12:00:00.000Z".into(),
                     ts_unix_micros: 1_791_072_000_000_000 + i as u64,
-                    client: "192.168.1.20".into(),
+                    client: "198.51.100.20".into(),
                     client_name: None,
                     group: None,
                     name: format!("h{i}.example"),
@@ -990,7 +990,7 @@ impl Backend for Fake {
         let mut v = vec![AnomalyFinding {
             id: fake_finding_id(),
             kind: "rate_spike".into(),
-            client: "192.168.1.20".into(),
+            client: "198.51.100.20".into(),
             client_name: Some("tablet".into()),
             domain: None,
             window_start: "2026-10-04T11:00:00.000Z".into(),
@@ -6181,7 +6181,7 @@ fn obs_902_locate_page_reports_privacy_and_budget_and_caps_addresses() {
     let row = |i: u32, answer: String| QueryRow {
         time: String::new(),
         ts_unix_micros: u64::from(i),
-        client: "192.168.1.20".into(),
+        client: "198.51.100.20".into(),
         client_name: None,
         group: None,
         name: format!("h{i}.example"),
@@ -6288,7 +6288,7 @@ fn stream_row(answer: Option<&str>) -> QueryRow {
     QueryRow {
         time: String::new(),
         ts_unix_micros: 1,
-        client: "192.168.1.20".into(),
+        client: "198.51.100.20".into(),
         client_name: None,
         group: None,
         name: "a.example".into(),

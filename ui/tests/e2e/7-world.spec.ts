@@ -856,7 +856,7 @@ test('obs_902 world view by country against the real node', async ({ browser }) 
 // the API gives, and a link to the setting only where an admin's setting is the way out.
 test('obs_902 query log says why destinations are not placed', async ({ browser }) => {
   const row = (answer: string | null) => ({
-    time: '2026-11-18T12:00:00.000Z', tsUnixMicros: 1_795_000_000_000_000, client: '192.168.1.20', name: 'a.example', qtype: 'A', status: 'forwarded',
+    time: '2026-11-18T12:00:00.000Z', tsUnixMicros: 1_795_000_000_000_000, client: '198.51.100.20', name: 'a.example', qtype: 'A', status: 'forwarded',
     rcode: 'NOERROR', proto: 'udp', totalMs: 1, upstreamMs: 0.5, responseBytes: 40, answers: 1, ...(answer ? { answer } : {}),
   });
   for (const [reason, words, link] of [
@@ -892,7 +892,7 @@ test('obs_902 query log shows place names as text', async ({ browser }) => {
       json: {
         items: [
           {
-            time: '2026-11-18T12:00:00.000Z', tsUnixMicros: 1_795_000_000_000_000, client: '192.168.1.20', name: 'a.example', qtype: 'A', status: 'forwarded',
+            time: '2026-11-18T12:00:00.000Z', tsUnixMicros: 1_795_000_000_000_000, client: '198.51.100.20', name: 'a.example', qtype: 'A', status: 'forwarded',
             rcode: 'NOERROR', proto: 'udp', totalMs: 1, upstreamMs: 0.5, responseBytes: 40, answers: 1, answer: '192.0.2.7',
             location: { country: 'IE', city: evil, networkOwner: '<b>Owner</b>', asn: 64500, db: 'test 2026-11' },
           },
