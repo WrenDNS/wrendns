@@ -1483,6 +1483,18 @@ Metrics: `wrendns_queries_total{status="blocked"}` (including CNAME blocks), `wr
 time() - wrendns_list_last_success_timestamp_seconds > 172800
 ```
 
+### The node's own downloads and its own block lists
+The node itself fetches things: list files, the GeoIP database, update checks, alert and telemetry endpoints, and the DNS provider, router and Kubernetes APIs. Each of them finds its server's address through one resolver, in this order:
+
+1. the `bootstrap` servers that your upstreams name (`[[upstream]] bootstrap`);
+2. your configured upstreams, asked directly, with no filter and no policy (the way a cache miss reaches them);
+3. the system's name servers (`/etc/resolv.conf`, read at each lookup) minus this node's own listen addresses;
+4. the operating system's resolver, as the last resort.
+
+Step 2 comes before step 3 on purpose. On many nodes `/etc/resolv.conf` points at a peer node, the cluster's address, a local stub (`127.0.0.53`) or CoreDNS that forwards to WrenDNS. None of these is one of this node's own addresses, so they would still reach a resolver with the same block lists, and a list that blocks the host the node needs (the GeoIP source, an update server) stopped the node's own work. An answer of `0.0.0.0` or `::`, or of an address this node itself listens on, is a block answer and is not used.
+
+The switch is `[filter] own_fetches_bypass_lists` (on by default) and the card **The node's own downloads** on the **Upstreams** page (operators). The key is under `[filter]` and not under `[upstream]` because `upstream` is the array of `[[upstream]]` tables. Turn it off when you block, on purpose, a host the node itself contacts: its fetches then follow the block lists (steps 3 and 4 only). Either way a fetch that fails because one of this node's lists blocks the host reports `blocked_by_own_list` with the list's name: the GeoIP card (`lastError`, `blockedHost`, `blockedList` in `GET /api/v1/map/geoip`), the Lists page and the log show it, with the action **Allow this name** (an operator's quick rule for the name; it allows the name for every device).
+
 ### Lists that stopped changing
 A list whose maintainer gave up can keep answering HTTP 200 with the same content forever: it downloads fine, so nothing fails, but it stops keeping up. A URL list whose content hasn't changed in 30 days is called **stale**:
 - the **Lists** page says *unchanged for N days*, the health icon shows `list_stale` (degraded), and the alert rule `list_stale` can tell you;
