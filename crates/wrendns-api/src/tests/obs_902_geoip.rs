@@ -30,6 +30,7 @@ fn status(enabled: bool, state: &str) -> GeoipStatus {
         download_total_bytes: 0,
         free_bytes: Some(5_000_000_000),
         free_checked: true,
+        editions: Vec::new(),
     }
 }
 
@@ -49,6 +50,7 @@ fn req(method: &str, uri: &str, bearer: &str) -> Request<Body> {
 /// ADR-959 section 2: everyone who sees the map sees the status; only an admin fetches or
 /// deletes, and no agent does, whatever its scopes. Unsigned requests get nothing.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one app, every route, every role
 async fn obs_902_geoip_admin_only() {
     let (app, fake) = app();
     *fake.geoip.lock().unwrap() = Some((status(true, "ready"), Vec::new()));
@@ -155,6 +157,45 @@ async fn obs_902_geoip_admin_only() {
             .unwrap();
         assert_eq!(audit.len(), 1, "{action}: {audit:?}");
     }
+
+    // REQ: OBS-902 (T26.10) - `?edition=` names the city or the network owner database, reaches the
+    // backend as given, is audited with it, and any other word is a 400.
+    for (verb, path, what) in [
+        ("POST", "update", "geoip update"),
+        ("POST", "check", "geoip check"),
+        ("DELETE", "", "geoip delete"),
+    ] {
+        for edition in ["city", "network_owner"] {
+            let uri = if path.is_empty() {
+                format!("/api/v1/map/geoip?edition={edition}")
+            } else {
+                format!("/api/v1/map/geoip/{path}?edition={edition}")
+            };
+            let (s, _, v) = send(&app, req(verb, &uri, &app.bearer)).await;
+            assert!(s.is_success(), "{uri}: {s} {v}");
+            let seen = fake.seen.lock().unwrap().clone();
+            assert!(seen.contains(&format!("{what} {edition}")), "{seen:?}");
+            // an agent still may not
+            let (s, _, _) = send(&app, req(verb, &uri, &agent)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{uri}");
+        }
+        let uri = if path.is_empty() {
+            "/api/v1/map/geoip?edition=bogus".to_owned()
+        } else {
+            format!("/api/v1/map/geoip/{path}?edition=bogus")
+        };
+        let (s, _, v) = send(&app, req(verb, &uri, &app.bearer)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{uri}: {v}");
+    }
+    let audit = app
+        .auth
+        .state()
+        .audit_page(None, 50, Some("map.geoip.update"), None)
+        .unwrap();
+    assert!(
+        audit.iter().any(|a| a.detail.contains("network_owner")),
+        "{audit:?}"
+    );
 
     // A backend with no database (a resolver pod) answers 404 to the status.
     *fake.geoip.lock().unwrap() = None;

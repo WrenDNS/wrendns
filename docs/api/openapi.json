@@ -10299,6 +10299,17 @@
         "summary": "Delete the GeoIP database.",
         "description": "Removes this node's copy (and its `.prev`). While `[map.geoip]` stays on nothing is fetched\nagain until an admin presses Update now or turns it off and on; the world view says\n`geoip_missing`. Admin only (never an agent); audited as `map.geoip.delete`.",
         "operationId": "delete_geoip",
+        "parameters": [
+          {
+            "name": "edition",
+            "in": "query",
+            "description": "`country` (the default), `city` or `network_owner`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The status after the delete.",
@@ -10321,6 +10332,17 @@
         "summary": "Check the GeoIP download.",
         "description": "Asks the source how long the download is, without taking it, and reports what an install would\nneed: the download, the unpacked file (an estimate: 8 times a CSV, 3 times a MaxMind-format\nfile), the old file kept as `.prev`, and the reserve (`min_free`, or the larger of 64 MiB and\n10 % of the rest), against the free space on the database's volume. `ok` is false, with a\n`code` (`too_large`, `no_space`, `dir_unwritable`), when the install would be refused. Nothing\nis written. Admin only (never an agent); audited as `map.geoip.check`.",
         "operationId": "check_geoip",
+        "parameters": [
+          {
+            "name": "edition",
+            "in": "query",
+            "description": "`country` (the default), `city` or `network_owner`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The size and the space.",
@@ -10351,8 +10373,19 @@
           "map"
         ],
         "summary": "Fetch the GeoIP database now.",
-        "description": "Starts a download on this node, in the background, even when the day's check is not due (it\nalso lifts a \"Delete database\"). The status shows `downloading`, then `ready` or `failed` with\nthe error's code; a failed fetch keeps the old database. Admin only (never an agent); audited\nas `map.geoip.update`. 409 `conflict` when a fetch is running or the toggle is off.",
+        "description": "Starts a download on this node, in the background, even when the day's check is not due (it\nalso lifts a \"Delete database\"). The status shows `downloading`, then `ready` or `failed` with\nthe error's code; a failed fetch keeps the old database. Admin only (never an agent); audited\nas `map.geoip.update`. 409 `conflict` when a fetch is running or the toggle is off. `?edition=`\nis `country` (the default), `city` or `network_owner` (DB-IP's MMDB files, T26.10).",
         "operationId": "update_geoip",
+        "parameters": [
+          {
+            "name": "edition",
+            "in": "query",
+            "description": "`country` (the default), `city` or `network_owner`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "202": {
             "description": "The fetch was started.",
@@ -24545,6 +24578,137 @@
           }
         }
       },
+      "GeoipEditionStatus": {
+        "type": "object",
+        "description": "REQ: OBS-902 (T26.10, ADR-1122 section 4) - one edition of this node's GeoIP database.",
+        "required": [
+          "edition",
+          "enabled",
+          "state",
+          "sizeBytes",
+          "old",
+          "attribution"
+        ],
+        "properties": {
+          "attribution": {
+            "type": "string",
+            "description": "The attribution this edition's licence asks for."
+          },
+          "blockedHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The host and list of a `blocked_by_own_list` error, as `GeoipStatus`."
+          },
+          "blockedList": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "databaseType": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file's `database_type` (a MaxMind-format file only)."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file's `description` in English (a MaxMind-format file only)."
+          },
+          "downloadTotalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "downloadedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes of this edition's running (or last) download that are on disk, and its announced length.",
+            "minimum": 0
+          },
+          "edition": {
+            "type": "string",
+            "description": "`country`, `city` or `network_owner`."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "`[map.geoip] enabled` and this edition's switch in `databases`."
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A stable code, as `GeoipStatus.lastError`."
+          },
+          "lastErrorDetail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The words that explain `lastError`."
+          },
+          "nextCheckAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the next check is due."
+          },
+          "nodeCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Nodes of the file's search tree (a MaxMind-format file only).",
+            "minimum": 0
+          },
+          "old": {
+            "type": "boolean",
+            "description": "More than 90 days old."
+          },
+          "recordSize": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The tree's record size in bits: 24, 28 or 32 (a MaxMind-format file only).",
+            "minimum": 0
+          },
+          "sizeBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The file's size on disk.",
+            "minimum": 0
+          },
+          "sourceMonth": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The month of the source, `YYYY-MM`."
+          },
+          "state": {
+            "type": "string",
+            "description": "`off`, `missing`, `downloading`, `ready` or `failed`, as the country file's."
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the file was built (a MaxMind-format file: its `build_epoch`)."
+          }
+        }
+      },
       "GeoipStatus": {
         "type": "object",
         "description": "REQ: OBS-902 (T26.4, ADR-959 section 6) - this node's GeoIP database: whether it is on, what\nit holds, and how the last fetch went. Everyone who can see the map sees it.",
@@ -24586,6 +24750,13 @@
             "format": "int64",
             "description": "Bytes of the running (or last) download that are on disk.",
             "minimum": 0
+          },
+          "editions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GeoipEditionStatus"
+            },
+            "description": "REQ: OBS-902 (T26.10) - one entry per edition (`country`, `city`, `network_owner`): whether\nit is switched on, its state, size and last error. The fields above are the country\nfile's, as before."
           },
           "enabled": {
             "type": "boolean",

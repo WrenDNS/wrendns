@@ -116,7 +116,6 @@ pub(crate) enum Kind {
     /// The country CSV: inflates about 7 times (4.6 MB to 32.5 MB), so the estimate is 8.
     Csv,
     /// A MaxMind-format file: about 2 to 3 times.
-    #[allow(dead_code)] // T26.10 reads these; the estimate is fixed here with the rest
     Mmdb,
 }
 
@@ -452,6 +451,25 @@ pub(crate) fn read_last(dir: &Path) -> Option<u64> {
         .trim()
         .parse()
         .ok()
+}
+
+/// `write_last` for an edition: `<name>.last`.
+pub(crate) fn write_last_for(dir: &Path, name: &str, size: u64) {
+    let _ = fs::write(dir.join(format!("{name}.last")), size.to_string());
+}
+
+/// The size `write_last_for` recorded.
+pub(crate) fn read_last_for(dir: &Path, name: &str) -> Option<u64> {
+    fs::read_to_string(dir.join(format!("{name}.last")))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Forgets an edition's recorded size.
+pub(crate) fn remove_last_for(dir: &Path, name: &str) {
+    let _ = fs::remove_file(dir.join(format!("{name}.last")));
 }
 
 /// Forgets the recorded size.
@@ -874,7 +892,6 @@ fn read_up_to<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<usize> {
 /// Inflates a gzip stream into `out`, paced and kept out of the page cache like the download:
 /// every 8 MiB the written range is synced and dropped. The file an unpacked MMDB makes
 /// (`<edition>.mmdb.tmp`) is written this way.
-#[allow(dead_code)] // the MMDB install (T26.10) is its caller; tests exercise it now
 pub(crate) fn inflate_to_file<R: Read>(
     r: R,
     out: &mut File,

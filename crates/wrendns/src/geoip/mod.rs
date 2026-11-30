@@ -16,6 +16,8 @@ use wrendns_config::{Config, MapGeoipConfig};
 use wrendns_filter::fetch::{Client, Conditional, Streamed};
 
 pub(crate) mod disk;
+pub(crate) mod editions;
+pub(crate) mod mmdb;
 pub(crate) mod ttgeo;
 
 use disk::{Gate, Kind, PartSink, Progress, split_code};
@@ -65,6 +67,9 @@ impl State {
     }
 }
 
+/// The attribution of DB-IP's files (CC BY 4.0), shown on the card and in the world view.
+pub(crate) const ATTRIBUTION: &str = "IP geolocation by DB-IP.com (CC BY 4.0)";
+
 /// A snapshot of the service for the API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Status {
@@ -109,6 +114,9 @@ pub(crate) struct Options {
     pub(crate) retry_pause: Duration,
     /// No byte for this long ends the attempt.
     pub(crate) idle: Duration,
+    /// A test's stand-in for `https://download.db-ip.com/free/`, the folder the city and network
+    /// owner files are fetched from. Never set outside a test.
+    pub(crate) edition_base: Option<String>,
 }
 
 impl Default for Options {
@@ -119,18 +127,27 @@ impl Default for Options {
             free: None,
             retry_pause: Duration::from_secs(2),
             idle: IDLE_TIMEOUT,
+            edition_base: None,
         }
     }
 }
 
 impl Options {
-    /// The harness's allowance: `WRENDNS_GEOIP_TEST=1` accepts a small fake database and
-    /// `WRENDNS_GEOIP_TEST_CA=<pem file>` trusts the fake source's certificate. Debug builds
-    /// only.
+    /// The harness's allowance: `WRENDNS_GEOIP_TEST=1` accepts a small fake database,
+    /// `WRENDNS_GEOIP_TEST_CA=<pem file>` trusts the fake source's certificate and
+    /// `WRENDNS_GEOIP_TEST_EDITION_BASE=<https folder>` replaces DB-IP's folder of the city and network
+    /// owner files. Debug builds only.
     pub(crate) fn from_env() -> Self {
         let mut o = Self::default();
         if cfg!(debug_assertions) && std::env::var_os("WRENDNS_GEOIP_TEST").is_some() {
             o.limits = Limits::TEST;
+        }
+        // REQ: OBS-902 (T26.10) - a debug build fetches the city and network owner files from this
+        // folder (the e2e harness's fake source) instead of DB-IP's.
+        if cfg!(debug_assertions)
+            && let Some(b) = std::env::var_os("WRENDNS_GEOIP_TEST_EDITION_BASE")
+        {
+            o.edition_base = Some(b.to_string_lossy().into_owned());
         }
         // REQ: OBS-902 (ADR-1008 (h)) - the bench build (`--features geoip-probe`) trusts the
         // fake source too, with the production limits, so the build is measured as shipped.
@@ -207,6 +224,8 @@ pub(crate) struct GeoIp {
     /// A test hook: the write stops after this many bytes (a crash).
     crash_after: Mutex<Option<u64>>,
     busy: AtomicBool,
+    /// REQ: OBS-902 (T26.10) - the city and network owner databases (`MaxMind` DB format).
+    editions: [editions::Edition; 2],
 }
 
 impl Default for GeoIp {
@@ -241,6 +260,7 @@ impl GeoIp {
             jitter: jitter % JITTER_MAX,
             crash_after: Mutex::new(None),
             busy: AtomicBool::new(false),
+            editions: editions::Edition::both(),
         }
     }
 
@@ -294,7 +314,8 @@ impl GeoIp {
     pub(crate) fn status(&self, g: &MapGeoipConfig, now: u64) -> Status {
         let inner = self.inner();
         let db = self.current();
-        let state = if !g.enabled {
+        // REQ: OBS-902 (T26.10) - the country file's own switch in `databases`.
+        let state = if !(g.enabled && g.databases.country) {
             State::Off
         } else if inner.downloading || inner.manual {
             State::Downloading
@@ -347,8 +368,14 @@ impl GeoIp {
         if !g.enabled {
             return Err(Unavailable::Off);
         }
-        let db = self.current().ok_or(Unavailable::Missing)?;
-        Ok(ips.iter().map(|ip| db.lookup(*ip).ok().flatten()).collect())
+        if g.databases.country
+            && let Some(db) = self.current()
+        {
+            return Ok(ips.iter().map(|ip| db.lookup(*ip).ok().flatten()).collect());
+        }
+        // REQ: OBS-902 (T26.10) - with the country file switched off, the city file's country
+        // answers (a city record holds one); no other database holds a country.
+        self.locate_in_city(ips).ok_or(Unavailable::Missing)
     }
 
     /// "Update now": the task fetches at its next tick. False when a fetch is running.
@@ -421,7 +448,8 @@ impl GeoIp {
             blocked_host: block.as_ref().map(|b| b.host.clone()),
             blocked_list: block.map(|b| b.list),
             old: s.old,
-            attribution: "IP geolocation by DB-IP.com (CC BY 4.0)".to_owned(),
+            attribution: ATTRIBUTION.to_owned(),
+            editions: self.edition_models(g, now),
         }
     }
 
@@ -464,8 +492,18 @@ impl GeoIp {
             // The directory setting changed: the file there is a different one.
             self.inner().probed = false;
             self.store(None);
+            for e in &self.editions {
+                e.forget();
+            }
         }
-        if !g.enabled {
+        // REQ: OBS-902 (T26.10) - the country file follows its own switch in `databases` as well.
+        self.tick_country(g, &dir, now).await;
+        self.tick_editions(g, &dir, now).await;
+    }
+
+    /// The country file's part of a look at the settings.
+    async fn tick_country(self: &Arc<Self>, g: &MapGeoipConfig, dir: &Path, now: u64) {
+        if !(g.enabled && g.databases.country) {
             let mut i = self.inner();
             if i.was_enabled {
                 i.was_enabled = false;
@@ -489,7 +527,7 @@ impl GeoIp {
             first || !i.probed
         };
         if first {
-            self.probe(&dir).await;
+            self.probe(dir).await;
         }
         let want = {
             let i = self.inner();
@@ -509,7 +547,7 @@ impl GeoIp {
                         }))
         };
         if want && !self.busy.swap(true, Ordering::AcqRel) {
-            self.attempt(g, &dir, now).await;
+            self.attempt(g, dir, now).await;
             self.busy.store(false, Ordering::Release);
         }
     }
@@ -612,7 +650,20 @@ impl GeoIp {
         now: u64,
         manual: bool,
     ) -> Result<(Db, Option<u64>), String> {
-        let (this, g, dir) = (Arc::clone(self), g.clone(), dir.to_owned());
+        let (g, dir) = (g.clone(), dir.to_owned());
+        self.apart(move |this| async move { this.fetch_and_build(&g, &dir, now, manual).await })
+            .await
+    }
+
+    /// Runs `job` on a thread of its own with a one-thread runtime that ends with it, then hands
+    /// the heap back (`fetch_and_build_apart`'s reason). The job's value crosses back.
+    pub(crate) async fn apart<T, F, Fut>(self: &Arc<Self>, job: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<Self>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, String>>,
+    {
+        let this = Arc::clone(self);
         let (tx, rx) = tokio::sync::oneshot::channel();
         let spawned = std::thread::Builder::new()
             .name("geoip-build".to_owned())
@@ -622,13 +673,12 @@ impl GeoIp {
                     .build()
                 {
                     Ok(rt) => {
-                        let out = rt.block_on(this.fetch_and_build(&g, &dir, now, manual));
+                        let out = rt.block_on(job(this));
                         drop(rt);
                         out
                     }
                     Err(_) => Err("build_failed".to_owned()),
                 };
-                drop((g, dir));
                 wrendns_net::allocator_collect();
                 // The code the download and the build ran (once a month) stops counting too.
                 crate::server::trim_code_pages("geoip build");
@@ -698,7 +748,11 @@ impl GeoIp {
             if !url.starts_with("https://") {
                 return Err("not_https".to_owned());
             }
-            match self.download(&client, url, g, dir, &gate).await {
+            let target = Target {
+                part: ttgeo::PART,
+                progress: &self.progress,
+            };
+            match self.download(&target, &client, url, g, dir, &gate).await {
                 Ok(done) => {
                     got = Some((done, *month));
                     break;
@@ -751,46 +805,42 @@ impl GeoIp {
     /// time or a total time that grows with the size.
     async fn download(
         &self,
+        target: &Target<'_>,
         client: &Client,
         url: &str,
         g: &MapGeoipConfig,
         dir: &Path,
         gate: &Gate,
     ) -> Result<disk::Done, String> {
+        let (part, progress) = (target.part, target.progress);
         let rate = g.write_rate.bytes();
         let started = Instant::now();
         let mut resumed = 0u32;
         let mut restarted = false;
         loop {
-            let (mut sink, resume) = PartSink::open(
-                dir,
-                ttgeo::PART,
-                url,
-                gate.clone(),
-                rate,
-                Arc::clone(&self.progress),
-            )
-            .map_err(|_| "write_failed".to_owned())?;
+            let (mut sink, resume) =
+                PartSink::open(dir, part, url, gate.clone(), rate, Arc::clone(progress))
+                    .map_err(|_| "write_failed".to_owned())?;
             let cond = Conditional {
                 etag: resume.etag.clone(),
                 last_modified: resume.last_modified.clone(),
                 range_from: resume.range_from,
             };
-            self.progress.touch();
+            progress.touch();
             let got = tokio::select! {
                 r = client.get_into(url, &cond, gate.max_size, &mut sink) => Some(r),
-                () = disk::watchdog(&self.progress, self.opts.idle, started) => None,
+                () = disk::watchdog(progress, self.opts.idle, started) => None,
             };
             let err = match got {
                 Some(Ok(Streamed::Body { .. } | Streamed::Partial { .. })) => {
                     let sha256 = sink.finish().map_err(|_| "write_failed".to_owned())?;
                     let total = {
-                        let t = self.progress.total.load(Ordering::Relaxed);
+                        let t = progress.total.load(Ordering::Relaxed);
                         (t > 0).then_some(t)
                     };
                     let len = sink.len();
                     drop(sink);
-                    let isize = std::fs::File::open(disk::part_path(dir, ttgeo::PART))
+                    let isize = std::fs::File::open(disk::part_path(dir, part))
                         .and_then(|mut f| disk::gzip_isize(&mut f))
                         .ok()
                         .flatten();
@@ -817,7 +867,7 @@ impl GeoIp {
             if m.contains(disk::SEP) {
                 // Too large, no space, a size that does not fit: a resume cannot use the bytes.
                 drop(sink);
-                disk::remove_part(dir, ttgeo::PART);
+                disk::remove_part(dir, part);
                 return Err(m.to_owned());
             }
             // REQ: UPS-009, OBS-902 (T26.8) - a failure our own block list explains is named,
@@ -830,7 +880,7 @@ impl GeoIp {
             if resume.range_from.is_some() && m.contains("416") && !restarted {
                 restarted = true;
                 drop(sink);
-                disk::remove_part(dir, ttgeo::PART);
+                disk::remove_part(dir, part);
                 continue;
             }
             if err.retryable && sink.len() > 0 && resumed < RESUMES {
@@ -843,7 +893,7 @@ impl GeoIp {
             // (a refusal, an unexpected answer) deletes the `.part` so it cannot sit on the disk.
             if !err.retryable || sink.len() == 0 {
                 drop(sink);
-                disk::remove_part(dir, ttgeo::PART);
+                disk::remove_part(dir, part);
             }
             return Err(error_code(m));
         }
@@ -857,7 +907,20 @@ impl GeoIp {
         let gate = self.gate(g, &dir, true);
         let urls = Self::candidate_urls(g, now);
         let custom = g.source_url.is_some();
+        self.check_with(&dir, &gate, urls, custom)
+    }
+
+    /// `check` for any source: the urls to ask, and the gate that judges the answer.
+    pub(crate) fn check_with(
+        &self,
+        dir: &Path,
+        gate: &Gate,
+        urls: Vec<(String, u32)>,
+        custom: bool,
+    ) -> Check {
+        let dir = dir.to_owned();
         let roots = self.opts.extra_roots.clone();
+        let max = gate.max_size;
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("geoip-check".to_owned())
@@ -870,7 +933,7 @@ impl GeoIp {
                         rt.block_on(async {
                             tokio::time::timeout(
                                 Duration::from_secs(30),
-                                probe_urls(&urls, custom, &roots, gate.max_size),
+                                probe_urls(&urls, custom, &roots, max),
                             )
                             .await
                             .unwrap_or_else(|_| Err("timeout".to_owned()))
@@ -933,6 +996,12 @@ impl GeoIp {
         }
         c
     }
+}
+
+/// Where one download keeps its `.part` and its progress: the country file's, or an edition's.
+struct Target<'a> {
+    part: &'a str,
+    progress: &'a Arc<Progress>,
 }
 
 /// What "Check" found.

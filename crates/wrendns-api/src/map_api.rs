@@ -100,6 +100,27 @@ pub struct MapParams {
     pub node: Option<String>,
 }
 
+/// REQ: OBS-902 (T26.10) - which edition of the GeoIP database a request is about.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct EditionParam {
+    /// `country` (the default), `city` or `network_owner`.
+    pub edition: Option<String>,
+}
+
+impl EditionParam {
+    /// The edition asked for; a word that is none of the three is a 400.
+    fn word(&self) -> Result<String, Problem> {
+        match self.edition.as_deref() {
+            None => Ok("country".to_owned()),
+            Some(e @ ("country" | "city" | "network_owner")) => Ok(e.to_owned()),
+            Some(_) => Err(Problem::invalid(
+                "edition is `country`, `city` or `network_owner`",
+            )),
+        }
+    }
+}
+
 /// `GET /api/v1/map/world` filters. Answer prefixes are counted per node, not per device, so the
 /// network, group and device filters of the map have nothing to narrow here.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
@@ -321,19 +342,31 @@ pub(crate) async fn get_geoip(
 /// Starts a download on this node, in the background, even when the day's check is not due (it
 /// also lifts a "Delete database"). The status shows `downloading`, then `ready` or `failed` with
 /// the error's code; a failed fetch keeps the old database. Admin only (never an agent); audited
-/// as `map.geoip.update`. 409 `conflict` when a fetch is running or the toggle is off.
-#[utoipa::path(post, path = "/api/v1/map/geoip/update", tag = "map",
+/// as `map.geoip.update`. 409 `conflict` when a fetch is running or the toggle is off. `?edition=`
+/// is `country` (the default), `city` or `network_owner` (DB-IP's MMDB files, T26.10).
+#[utoipa::path(post, path = "/api/v1/map/geoip/update", tag = "map", params(EditionParam),
     responses(
         (status = 202, body = crate::model::GeoipStatus, description = "The fetch was started."),
         (status = 409, body = Problem, description = "A fetch is running already, or `[map.geoip]` is off.")))]
 pub(crate) async fn update_geoip(
     State((backend, auth)): State<(Shared, Arc<crate::auth::Auth>)>,
+    Query(p): Query<EditionParam>,
     headers: axum::http::HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
-    geoip_action(backend, auth, headers, ext, "map.geoip.update", |b| {
-        b.geoip_update()
-    })
+    let edition = match p.word() {
+        Ok(e) => e,
+        Err(e) => return e.into_response(),
+    };
+    geoip_action(
+        backend,
+        auth,
+        headers,
+        ext,
+        "map.geoip.update",
+        edition,
+        Backend::geoip_update,
+    )
     .await
 }
 
@@ -345,12 +378,13 @@ pub(crate) async fn update_geoip(
 /// 10 % of the rest), against the free space on the database's volume. `ok` is false, with a
 /// `code` (`too_large`, `no_space`, `dir_unwritable`), when the install would be refused. Nothing
 /// is written. Admin only (never an agent); audited as `map.geoip.check`.
-#[utoipa::path(post, path = "/api/v1/map/geoip/check", tag = "map",
+#[utoipa::path(post, path = "/api/v1/map/geoip/check", tag = "map", params(EditionParam),
     responses(
         (status = 200, body = crate::model::GeoipCheck, description = "The size and the space."),
         (status = 404, body = Problem, description = "This node has no GeoIP database (a resolver pod).")))]
 pub(crate) async fn check_geoip(
     State((backend, auth)): State<(Shared, Arc<crate::auth::Auth>)>,
+    Query(q): Query<EditionParam>,
     headers: axum::http::HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
@@ -360,9 +394,14 @@ pub(crate) async fn check_geoip(
         Err(e) => return e.into_response(),
     };
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let edition = match q.word() {
+        Ok(e) => e,
+        Err(e) => return e.into_response(),
+    };
     let found = tokio::task::spawn_blocking({
         let b = Arc::clone(&backend);
-        move || b.geoip_check()
+        let edition = edition.clone();
+        move || b.geoip_check(&edition)
     })
     .await
     .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))));
@@ -371,7 +410,7 @@ pub(crate) async fn check_geoip(
         Err(e) => return e.into_response(),
     };
     let a2 = Arc::clone(&auth);
-    let detail = serde_json::json!({ "ok": found.ok, "code": found.code });
+    let detail = serde_json::json!({ "edition": edition, "ok": found.ok, "code": found.code });
     let _ =
         tokio::task::spawn_blocking(move || a2.record(&actor, "map.geoip.check", "geoip", &detail))
             .await;
@@ -383,16 +422,27 @@ pub(crate) async fn check_geoip(
 /// Removes this node's copy (and its `.prev`). While `[map.geoip]` stays on nothing is fetched
 /// again until an admin presses Update now or turns it off and on; the world view says
 /// `geoip_missing`. Admin only (never an agent); audited as `map.geoip.delete`.
-#[utoipa::path(delete, path = "/api/v1/map/geoip", tag = "map",
+#[utoipa::path(delete, path = "/api/v1/map/geoip", tag = "map", params(EditionParam),
     responses((status = 200, body = crate::model::GeoipStatus, description = "The status after the delete.")))]
 pub(crate) async fn delete_geoip(
     State((backend, auth)): State<(Shared, Arc<crate::auth::Auth>)>,
+    Query(p): Query<EditionParam>,
     headers: axum::http::HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
-    geoip_action(backend, auth, headers, ext, "map.geoip.delete", |b| {
-        b.geoip_delete()
-    })
+    let edition = match p.word() {
+        Ok(e) => e,
+        Err(e) => return e.into_response(),
+    };
+    geoip_action(
+        backend,
+        auth,
+        headers,
+        ext,
+        "map.geoip.delete",
+        edition,
+        Backend::geoip_delete,
+    )
     .await
 }
 
@@ -402,7 +452,8 @@ async fn geoip_action(
     headers: axum::http::HeaderMap,
     ext: axum::http::Extensions,
     action: &'static str,
-    run: fn(&dyn Backend) -> Result<crate::model::GeoipStatus, Problem>,
+    edition: String,
+    run: fn(&dyn Backend, &str) -> Result<crate::model::GeoipStatus, Problem>,
 ) -> Response {
     use crate::auth::routes::{principal, reason, remote};
     let p = match principal(&ext) {
@@ -412,7 +463,8 @@ async fn geoip_action(
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
     let status = tokio::task::spawn_blocking({
         let b = Arc::clone(&backend);
-        move || run(&*b)
+        let edition = edition.clone();
+        move || run(&*b, &edition)
     })
     .await
     .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))));
@@ -421,7 +473,7 @@ async fn geoip_action(
         Err(e) => return e.into_response(),
     };
     let a2 = Arc::clone(&auth);
-    let detail = serde_json::json!({ "state": status.state });
+    let detail = serde_json::json!({ "edition": edition, "state": status.state });
     let _ = tokio::task::spawn_blocking(move || a2.record(&actor, action, "geoip", &detail)).await;
     let code = if action == "map.geoip.update" {
         axum::http::StatusCode::ACCEPTED

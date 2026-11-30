@@ -2514,6 +2514,28 @@
         "name"
       ]
     },
+    "GeoipDatabases": {
+      "description": "REQ: OBS-902 (T26.10, ADR-1122 section 4) - the editions of the GeoIP database a node keeps.\nEach is its own file in the database directory and has its own status; the switches are read\nonly while `[map.geoip] enabled` is on.",
+      "type": "object",
+      "properties": {
+        "city": {
+          "description": "DB-IP's \"IP to City Lite\" in the `MaxMind` DB format (about 60 MB to download and 127 MB\nunpacked; CC BY 4.0): region, city and coordinates. Off by default.",
+          "type": "boolean",
+          "default": false
+        },
+        "country": {
+          "description": "The country file (`source_url`'s CSV, DB-IP's \"IP to Country Lite\" by default; 5.9 MB on\ndisk). On by default.",
+          "type": "boolean",
+          "default": true
+        },
+        "network_owner": {
+          "description": "DB-IP's \"IP to ASN Lite\" in the `MaxMind` DB format (about 5 MB to download and 10 MB\nunpacked; CC BY 4.0): the network owner and its AS number. Off by default.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
     "GeoipKeepPrevious": {
       "description": "REQ: OBS-902 (T26.9) - when the database in use is kept as `.prev` during an install.",
       "oneOf": [
@@ -3373,6 +3395,10 @@
       "description": "REQ: OBS-902 (T26.4, ADR-959) - the optional country database for the world view: nothing is\ndownloaded until an admin turns this on, and it is never bundled. Each node that serves the\nconsole fetches its own copy from the source below, at most once a day, in the background.",
       "type": "object",
       "properties": {
+        "databases": {
+          "description": "REQ: OBS-902 (T26.10, ADR-1122 section 4) - which databases this node keeps: the country\nfile (the default), DB-IP's City Lite and its ASN Lite (the network owner). Left out of the\nstored entry while it is the default, so a member that does not know the key still reads it.",
+          "$ref": "#/$defs/GeoipDatabases"
+        },
         "dir": {
           "description": "Where the database is kept: an absolute path this node can write. Unset: `geoip` in the\ndata directory. A Pi can keep it on a USB disk.",
           "type": [
