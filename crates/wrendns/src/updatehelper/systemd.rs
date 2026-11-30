@@ -176,6 +176,26 @@ pub(crate) const STATE_PROPS: [&str; 4] = [
     "MainPID",
 ];
 
+/// REQ: OPS-903 (ADR-1125 point 10) — the unit's main process as `(MainPID, start time)`,
+/// read just before the helper's restart: a later view with the same pair shows the restart did
+/// not happen.
+pub(crate) fn main_process(sd: &dyn Systemd, unit: &str) -> Result<(u32, u64), String> {
+    let props = sd.show(unit, &["MainPID", "ExecMainStartTimestampMonotonic"])?;
+    let num = |k: &str| -> Result<u64, String> {
+        props
+            .iter()
+            .rev()
+            .find(|(n, _)| n == k)
+            .ok_or_else(|| format!("systemctl show gave no {k}"))?
+            .1
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| format!("systemctl show: {k} is not a number"))
+    };
+    let pid = u32::try_from(num("MainPID")?).map_err(|_| "MainPID is out of range")?;
+    Ok((pid, num("ExecMainStartTimestampMonotonic")?))
+}
+
 /// Reads `wrendns.service`'s state; a value that does not parse is an error.
 pub(crate) fn unit_state(sd: &dyn Systemd, unit: &str) -> Result<UnitState, String> {
     let props = sd.show(unit, &STATE_PROPS)?;

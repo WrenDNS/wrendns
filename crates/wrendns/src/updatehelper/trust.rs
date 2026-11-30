@@ -225,10 +225,17 @@ impl Dir {
     /// Fail closed: false only when nothing has the name (`ENOENT`); a link, or any other
     /// error reading it (`EACCES`, `EIO`), counts as there.
     pub(crate) fn present(&self, name: &OsStr) -> bool {
-        !matches!(
-            rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW),
-            Err(Errno::NOENT)
-        )
+        self.presence(name) != Some(false)
+    }
+
+    /// Whether something has the name: `None` when that cannot be read (an error other than
+    /// `ENOENT`).
+    pub(crate) fn presence(&self, name: &OsStr) -> Option<bool> {
+        match rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Some(true),
+            Err(Errno::NOENT) => Some(false),
+            Err(_) => None,
+        }
     }
 
     /// Free bytes for an unprivileged writer in this directory's file system.

@@ -32,6 +32,17 @@ pub(crate) enum Verdict {
     Unreadable,
 }
 
+/// Updates from the web UI, as recovery reads them before it finishes an interrupted swap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Switch {
+    /// Every switch read, none set.
+    On,
+    /// The root marker or an off switch is set.
+    Off,
+    /// The marker or the inputs could not be read or trusted (treated as off).
+    Unreadable,
+}
+
 fn no_job() -> Refusal {
     Refusal::new(Code::NoJob, "no update job is open")
 }
@@ -114,11 +125,34 @@ impl Helper<'_> {
             // only when that view's main process started no later than the helper's restart
             // was recorded (ADR-1125 point 10): one started after it is a restart since.
             let us = unit_state(self.systemd, SERVICE).ok();
+            // REQ: OPS-903 (ADR-1125 point 10) — a restart that returned an error or passed its
+            // limit, or a view that still shows the main process from before the restart (same
+            // `MainPID` and start time), did not put the binary into service: `start_failed`.
+            let not_restarted = r.failed
+                || us
+                    .as_ref()
+                    .is_some_and(|u| r.before == Some((u.main_pid, u.start_mono)));
+            if not_restarted {
+                "systemctl restart did not start the service again".clone_into(&mut job.sentence);
+                let state = self.start_failed(&st, &mut job)?;
+                if state != JobState::WaitingReady {
+                    return Ok(state);
+                }
+                continue;
+            }
+            // A baseline the recovery unit could not take at a new boot (the unit not yet
+            // active, or unreadable) is taken from the first view in which the unit is active,
+            // so the node's normal first start is not a restart.
             let unknown_base = r.nrestarts == u64::MAX;
-            if let Some(u) = us
-                .as_ref()
-                .filter(|u| unknown_base && Self::started_by(u, &r, &now))
-            {
+            let boot_wait = unknown_base && r.at_boot;
+            if let Some(u) = us.as_ref().filter(|u| {
+                unknown_base
+                    && if r.at_boot {
+                        u.active == "active" && r.at.same_boot(&now)
+                    } else {
+                        Self::started_by(u, &r, &now)
+                    }
+            }) {
                 let mut base = r.clone();
                 (base.nrestarts, base.start_mono, base.main_pid) =
                     (u.nrestarts, u.start_mono, u.main_pid);
@@ -127,10 +161,12 @@ impl Helper<'_> {
                 self.save(&st, &job)?;
                 continue;
             }
-            let restarted = us
-                .as_ref()
-                .is_some_and(|u| u.nrestarts != r.nrestarts || u.start_mono != r.start_mono);
-            // (With an unknown baseline, a readable view reaching here started after it.)
+            let restarted = !boot_wait
+                && us
+                    .as_ref()
+                    .is_some_and(|u| u.nrestarts != r.nrestarts || u.start_mono != r.start_mono);
+            // (With an unknown baseline after a restart, a readable view reaching here started
+            // after it; at a new boot, the unit is not active yet and the check waits.)
             let timed_out = !r.at.same_boot(&now) || r.at.age(&now) >= self.limits.start_check;
             match us {
                 Some(u) if !restarted && job.ready && u.active == "active" => {
@@ -179,6 +215,9 @@ impl Helper<'_> {
                 start_mono: u.start_mono,
                 main_pid: u.main_pid,
                 at: now.clone(),
+                before: None,
+                failed: false,
+                at_boot: false,
             },
             start: now,
             until_secs: PROBATION.as_secs(),
@@ -479,48 +518,67 @@ impl Helper<'_> {
             }
             return Err(self.mismatch(st, job));
         }
-        let done = exe.is_some() && exe == to;
-        // REQ: OPS-903 (ADR-1125 point 11, owner ruling 2026-11-30) — updates turned off since
-        // the job began: a swap whose new binary is not yet in place is undone, never finished;
-        // one whose new binary is in place goes on to the restart and the start check.
-        let off = !done && self.updates_off(st);
-        if !done && !off && exe.is_some() && exe == from && staged.is_some() && staged == to {
-            self.swap(st, &bin)?;
-        } else if !done && exe.is_some() && exe == from {
-            let _ = bin.unlink(STAGED);
-            let _ = bin.unlink(PREV_TMP);
-            let (code, sentence) = if off {
-                (
-                    Code::Disabled,
-                    "an interrupted swap was undone because updates from the web UI are now turned off; the binary did not change",
-                )
-            } else {
-                (
+        let is = |h: &Option<String>, want: &Option<String>| h.is_some() && h == want;
+        if !is(&exe, &to) {
+            if !is(&exe, &from) {
+                return Err(self.mismatch(st, job));
+            }
+            // REQ: OPS-903 (ADR-1125 point 11, owner ruling 2026-11-30) — updates turned off
+            // since the job began: a swap whose new binary is not yet in place is undone, never
+            // finished; one whose new binary is in place goes on to the restart and the start
+            // check. The code `disabled` names a switch that is truly set and stopped a swap
+            // that could otherwise have been finished; an undo that would have happened anyway,
+            // or one because the switches cannot be read, is `interrupted`.
+            let finishable = is(&staged, &to);
+            let mut undo = |code: Code, sentence: &str| -> Result<JobState, Refusal> {
+                let _ = bin.unlink(STAGED);
+                let _ = bin.unlink(PREV_TMP);
+                self.close(st, job, JobState::Failed, Some(code), sentence)?;
+                Ok(JobState::Failed)
+            };
+            if !finishable {
+                return undo(
                     Code::Interrupted,
                     "an interrupted swap was undone; the binary did not change",
-                )
-            };
-            self.close(st, job, JobState::Failed, Some(code), sentence)?;
-            return Ok(JobState::Failed);
-        } else if !done {
-            return Err(self.mismatch(st, job));
+                );
+            }
+            match self.updates_switch(st) {
+                Switch::On => self.swap(st, &bin)?,
+                Switch::Off => {
+                    return undo(
+                        Code::Disabled,
+                        "an interrupted swap was undone because updates from the web UI are now turned off; the binary did not change",
+                    );
+                }
+                Switch::Unreadable => {
+                    return undo(
+                        Code::Interrupted,
+                        "an interrupted swap was undone because the switches for updates from the web UI could not be read (they count as off); the binary did not change",
+                    );
+                }
+            }
         }
         st.set_swapped(true)?;
         self.restart_service(st, job)?;
         Ok(JobState::WaitingReady)
     }
 
-    /// REQ: OPS-903 (design 4.3; ADR-1125 point 11) — updates from the web UI are off now: the
-    /// root marker, `from_ui = false` in the files, or `WRENDNS_UPDATES_FROM_UI` false in the
-    /// service's environment. Inputs that cannot be read or trusted read as off (fail closed):
-    /// the caller then only undoes, which leaves the binary as it was.
-    pub(crate) fn updates_off(&self, st: &State) -> bool {
-        st.marker_set()
-            || self
-                .unit_props()
-                .and_then(|p| self.inputs(st, &p))
-                .ok()
-                .is_none_or(|i| i.switches.any())
+    /// REQ: OPS-903 (design 4.3; ADR-1125 point 11) — whether updates from the web UI are off
+    /// now: the root marker, `from_ui = false` in the files, or `WRENDNS_UPDATES_FROM_UI` false
+    /// in the service's environment. Inputs that cannot be read or trusted are `Unreadable`,
+    /// which the caller treats as off (fail closed): it only undoes, which leaves the binary as
+    /// it was.
+    pub(crate) fn updates_switch(&self, st: &State) -> Switch {
+        match st.marker_read() {
+            Some(true) => return Switch::Off,
+            None => return Switch::Unreadable,
+            Some(false) => {}
+        }
+        match self.unit_props().and_then(|p| self.inputs(st, &p)) {
+            Ok(i) if i.switches.any() => Switch::Off,
+            Ok(_) => Switch::On,
+            Err(_) => Switch::Unreadable,
+        }
     }
 
     /// REQ: OPS-903, OPS-004 (design 4.6, "What a CLI install leaves") — an open `cli` entry (a
@@ -603,12 +661,20 @@ impl Helper<'_> {
             "the host restarted twice during the start check".clone_into(&mut job.sentence);
             return self.start_failed(st, job);
         }
-        let us = unit_state(self.systemd, SERVICE).ok();
+        // REQ: OPS-903 (ADR-1125 point 10) — the baseline is taken only from a view in which
+        // the unit is active; otherwise the start check takes it from the first such view
+        // (`at_boot`), so the node's normal first start after this run is not a restart.
+        let us = unit_state(self.systemd, SERVICE)
+            .ok()
+            .filter(|u| u.active == "active");
         job.restart = Some(Restart {
             nrestarts: us.as_ref().map_or(u64::MAX, |u| u.nrestarts),
             start_mono: us.as_ref().map_or(u64::MAX, |u| u.start_mono),
             main_pid: us.as_ref().map_or(0, |u| u.main_pid),
             at: now,
+            before: None,
+            failed: false,
+            at_boot: true,
         });
         job.ready = false;
         self.save(st, job)?;

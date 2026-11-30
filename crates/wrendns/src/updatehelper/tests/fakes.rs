@@ -263,6 +263,8 @@ pub(crate) struct FakeSystemd {
     pub(crate) after_restart: RefCell<String>,
     /// `systemctl restart` fails (and changes nothing).
     pub(crate) fail_restart: Cell<bool>,
+    /// `systemctl restart` returns success but changes nothing (the old process still runs).
+    pub(crate) quiet_restart: Cell<bool>,
     /// The next this many reads of the unit's run state fail, as a transient error would.
     pub(crate) fail_shows: Cell<u32>,
 }
@@ -285,6 +287,7 @@ impl FakeSystemd {
             starts: RefCell::new(Vec::new()),
             after_restart: RefCell::new("active".into()),
             fail_restart: Cell::new(false),
+            quiet_restart: Cell::new(false),
             fail_shows: Cell::new(0),
         }
     }
@@ -338,6 +341,9 @@ impl Systemd for FakeSystemd {
             return Err("Job for wrendns.service failed".into());
         }
         self.restarts.set(self.restarts.get() + 1);
+        if self.quiet_restart.get() {
+            return Ok(());
+        }
         let mut u = self.unit.borrow_mut();
         u.start_mono += 1_000_000;
         u.main_pid += 1;

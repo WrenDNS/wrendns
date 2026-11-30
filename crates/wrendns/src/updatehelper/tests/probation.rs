@@ -243,6 +243,9 @@ fn ops_903_helper_restart_is_not_counted() {
         start_mono: u.start_mono,
         main_pid: u.main_pid,
         at: now.clone(),
+        before: None,
+        failed: false,
+        at_boot: false,
     });
     assert_eq!(
         fx.helper().judge(&job, &p, &now),

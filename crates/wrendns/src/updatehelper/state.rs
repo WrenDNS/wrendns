@@ -103,6 +103,20 @@ pub(crate) struct Restart {
     pub(crate) start_mono: u64,
     pub(crate) main_pid: u32,
     pub(crate) at: Stamp,
+    /// REQ: OPS-903 (ADR-1125 point 10) — the unit's `MainPID` and start time read just before
+    /// the helper's `systemctl restart`, when they could be read: a later view that shows the
+    /// same process means the restart did not happen (`start_failed`).
+    #[serde(default)]
+    pub(crate) before: Option<(u32, u64)>,
+    /// REQ: OPS-903 (ADR-1125 point 10) — `systemctl restart` returned an error or passed its
+    /// limit: the start check fails at once (`start_failed`).
+    #[serde(default)]
+    pub(crate) failed: bool,
+    /// REQ: OPS-903 (ADR-1125 point 10) — taken by the recovery unit at a new boot, not after a
+    /// restart: an unknown baseline is taken from the first view in which the unit is active,
+    /// so the node's normal first start is not read as a restart.
+    #[serde(default)]
+    pub(crate) at_boot: bool,
 }
 
 /// One job: what it moves from and to, with both binaries' hashes, and what happened.
@@ -386,6 +400,11 @@ impl State {
     /// reads as set (fail closed).
     pub(crate) fn marker_set(&self) -> bool {
         self.top.present("disabled".as_ref())
+    }
+
+    /// The root marker as read: `None` when its presence cannot be read.
+    pub(crate) fn marker_read(&self) -> Option<bool> {
+        self.top.presence("disabled".as_ref())
     }
 
     /// The job marker `private/swapped` (the units' `ConditionPathExists=`).

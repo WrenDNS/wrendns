@@ -188,7 +188,8 @@ impl Helper<'_> {
 
     /// REQ: OPS-903 — an `install` request (ADR-1124 point 4): `Ok` once the new binary is in
     /// place and the unit restarted, the job in `waiting_ready`; every refusal leaves the binary
-    /// as it was and asks no restart.
+    /// as it was and asks no restart (what a dead holder left is only undone or closed here,
+    /// never finished, [`Self::settle_dead`]).
     pub(crate) fn install(&self, expect: &str) -> Result<Accepted, Refusal> {
         let st = State::open(&self.paths)?;
         self.count_request(&st)?;
@@ -215,12 +216,16 @@ impl Helper<'_> {
     ///   is still the journal's "from", the swap is undone and the job closed `failed`
     ///   (`interrupted`); a binary that is already the "to" gets the marker, so the recovery
     ///   units run the restart and the start check;
-    /// - an open `cli` entry is finished or undone by the hashes and closed;
+    /// - an open `cli` entry is settled by the hashes and closed: with `finish` (root's own
+    ///   commands) a swap whose staged file is whole may be completed; without it (the node's
+    ///   `install`, ADR-1125 point 11, the maintainer's decision of 2026-11-30) the swap is undone
+    ///   while the binary is the "from" and the entry only closed once it is the "to", so a
+    ///   request from the node never completes a swap;
     /// - a job marker with no open job is removed.
     ///
     /// So a helper or a `self-update` killed at any step never leaves every later install
     /// `busy`, nor `self-update` refused.
-    pub(crate) fn settle_dead(&self, st: &State) -> Result<(), Refusal> {
+    pub(crate) fn settle_dead(&self, st: &State, finish: bool) -> Result<(), Refusal> {
         let Some(mut job) = st.journal()?.open_job().cloned() else {
             if st.swapped() {
                 st.set_swapped(false)?;
@@ -228,7 +233,8 @@ impl Helper<'_> {
             return Ok(());
         };
         if job.origin == Origin::Cli {
-            self.recover_swap(st, &mut job)?;
+            let bin = self.bin_dir()?;
+            self.recover_cli(st, &bin, &mut job, finish)?;
             return Ok(());
         }
         match job.state {
@@ -310,7 +316,8 @@ impl Helper<'_> {
 
     /// The checks before the network, in the design's order (4.5 step 1 and 2).
     fn precheck(&self, st: &State) -> Result<(Inputs, Dir), Refusal> {
-        self.settle_dead(st)?;
+        // REQ: OPS-903 (ADR-1125 point 11) — a request from the node never completes a swap.
+        self.settle_dead(st, false)?;
         let journal = st.journal()?;
         st.probation()?;
         let counters = st.counters()?;
@@ -722,13 +729,23 @@ impl Helper<'_> {
 
     /// REQ: OPS-903 (design 4.6 step 5) — `systemctl restart wrendns.service`, then the unit's
     /// `NRestarts`, start time and `MainPID` in the journal (a helper restart the judgment does
-    /// not count), and `waiting_ready`.
+    /// not count), and `waiting_ready`. The main process before the restart is recorded too, and
+    /// a restart that returned an error or passed its limit, or after which the unit shows that
+    /// same process, is marked failed: the start check then fails (`start_failed`, ADR-1125
+    /// point 10), so the old process can never pass it for a release that never ran.
     pub(crate) fn restart_service(&self, st: &State, job: &mut Job) -> Result<(), Refusal> {
-        if let Err(e) = self.systemd.restart(SERVICE) {
+        let before = super::systemd::main_process(self.systemd, SERVICE).ok();
+        let restarted = self.systemd.restart(SERVICE);
+        if let Err(e) = &restarted {
             warn!("systemctl restart wrendns.service failed: {e}");
         }
         let now = self.clock.now();
-        let us = unit_state(self.systemd, SERVICE).unwrap_or(super::systemd::UnitState {
+        let seen = unit_state(self.systemd, SERVICE).ok();
+        let unchanged = before.is_some_and(|(pid, start)| {
+            seen.as_ref()
+                .is_some_and(|u| u.main_pid == pid && u.start_mono == start)
+        });
+        let us = seen.unwrap_or(super::systemd::UnitState {
             active: "unknown".into(),
             nrestarts: u64::MAX,
             start_mono: u64::MAX,
@@ -739,6 +756,9 @@ impl Helper<'_> {
             start_mono: us.start_mono,
             main_pid: us.main_pid,
             at: now.clone(),
+            before,
+            failed: restarted.is_err() || unchanged,
+            at_boot: false,
         };
         job.restart = Some(r.clone());
         job.helper_restarts.push(r);
