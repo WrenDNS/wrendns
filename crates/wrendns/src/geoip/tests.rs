@@ -1675,12 +1675,52 @@ fn peak_kib() -> u64 {
         .unwrap_or(0)
 }
 
+/// The install of a real DB-IP file, from its gzip: `WRENDNS_MMDB_REAL_GZ=<path>` and
+/// `WRENDNS_MMDB_REAL_EDITION=city|network_owner`. Prints the time and the peak resident memory
+/// (Linux). The providers' files are never kept in the repository, so this is run by hand.
+#[test]
+#[ignore = "needs a real gzip database; WRENDNS_MMDB_REAL_GZ=<path>"]
+fn obs_902_mmdb_real_install() {
+    let Some(gz) = std::env::var_os("WRENDNS_MMDB_REAL_GZ") else {
+        return;
+    };
+    let id = if std::env::var("WRENDNS_MMDB_REAL_EDITION").is_ok_and(|e| e == "network_owner") {
+        super::editions::EditionId::NetworkOwner
+    } else {
+        super::editions::EditionId::City
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let geo = geo_dir(dir.path());
+    std::fs::create_dir_all(&geo).unwrap();
+    std::fs::copy(&gz, disk::part_path(&geo, id.word())).unwrap();
+    let (before, t) = (peak_kib(), Instant::now());
+    let db = super::editions::install_mmdb(&super::editions::Install {
+        dir: &geo,
+        id,
+        max_size: 4 * 1024 * 1024 * 1024,
+        rate: 1 << 30,
+        isize: None,
+        keep: false,
+    })
+    .unwrap();
+    println!(
+        "REAL {} install_ms={} file_bytes={} nodes={} record_size={} peak_kib_before={before} after={}",
+        id.word(),
+        t.elapsed().as_millis(),
+        db.size(),
+        db.meta.node_count,
+        db.meta.record_size,
+        peak_kib()
+    );
+}
+
 /// The nightly run (`M26_SYNTH_MIB`, default 256; the nightly job sets 4095): a synthetic city file
 /// of that many MiB (a real tree and records in front, zero bytes in the data section) is
 /// installed from its gzip `.part` (inflated to disk, the tree read once, swapped in), then looked
 /// up cold and warm. Time and peak resident memory are printed; the peak must not follow the file.
 #[test]
 #[ignore = "writes a file as big as M26_SYNTH_MIB: run by hand and by the nightly job"]
+#[allow(clippy::too_many_lines)] // one run: build, install, look up, report
 fn obs_902_mmdb_synthetic_install() {
     use super::mmdb::build as mb;
     let mib: u64 = std::env::var("M26_SYNTH_MIB")

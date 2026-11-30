@@ -812,6 +812,7 @@ fn obs_902_mmdb_lookup_not_resident() {
 /// run by default (the files are the providers' and are never kept in the repository).
 #[test]
 #[ignore = "needs a real database; WRENDNS_MMDB_REAL=<path>"]
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)] // a one-off survey
 fn obs_902_mmdb_real_file() {
     let Some(p) = std::env::var_os("WRENDNS_MMDB_REAL") else {
         return;
@@ -832,4 +833,62 @@ fn obs_902_mmdb_real_file() {
     ] {
         println!("{a}: {:?}", db.lookup(ip(a), &mut pages));
     }
+    // Every distinct record the tree points at is decoded: no error, and how the keys fall.
+    let mut seen = std::collections::HashSet::new();
+    let mut pages = Pages::new();
+    for n in 0..db.meta.node_count {
+        let (l, r) = db.node(&mut pages, n).unwrap();
+        for v in [l, r] {
+            if let Next::Data(o) = db.next(v).unwrap() {
+                seen.insert(o);
+            }
+        }
+    }
+    let (mut bad, mut with, mut without) = (0u64, 0u64, 0u64);
+    let (
+        mut city,
+        mut region,
+        mut region_code,
+        mut coords,
+        mut accuracy,
+        mut asn,
+        mut owner,
+        mut country,
+    ) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let t = Instant::now();
+    for o in &seen {
+        let mut d = Dec {
+            src: &*db.src,
+            pages: &mut pages,
+            base: db.data_start,
+            len: db.data_len,
+            ops: 0,
+            ptrs: 0,
+        };
+        match d.decode(*o, 0, &LOCATION) {
+            Ok((v, _)) => {
+                let l = Location::from_val(&v);
+                if l == Location::default() {
+                    without += 1;
+                } else {
+                    with += 1;
+                }
+                city += u64::from(l.city.is_some());
+                region += u64::from(l.region.is_some());
+                region_code += u64::from(l.region_code.is_some());
+                coords += u64::from(l.lat.is_some() && l.lon.is_some());
+                accuracy += u64::from(l.accuracy_km.is_some());
+                asn += u64::from(l.asn.is_some());
+                owner += u64::from(l.owner.is_some());
+                country += u64::from(l.country.is_some());
+            }
+            Err(_) => bad += 1,
+        }
+    }
+    println!(
+        "records {} decoded in {:?}: {bad} refused, {with} with a location, {without} with none; country {country}, region {region}, region code {region_code}, city {city}, coordinates {coords}, accuracy radius {accuracy}, asn {asn}, owner {owner}",
+        seen.len(),
+        t.elapsed()
+    );
+    assert_eq!(bad, 0, "the real file has records the reader refuses");
 }
