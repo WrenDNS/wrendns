@@ -4,6 +4,8 @@
 //! clock. Every test runs in its own directory, which stands for `/` (its owner standing for
 //! root), so the suite runs as any user.
 
+mod boundary;
+mod children;
 mod config;
 mod fakes;
 mod index;

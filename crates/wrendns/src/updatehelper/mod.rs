@@ -14,16 +14,18 @@
 //!
 //! The steps, the checks in their order and the probation are in [`install`] and [`job`]; the
 //! CLI's swap (`self-update`, `--rollback`, `--close-probation`) in [`cli`]; the status with
-//! its live `restore_mismatch` check in [`status`]. What this task does not build, and the seam
-//! each later task fills: the line reader on the sockets, the peer check and the children as
-//! `wrendns-upd` ([`Fetch`] and [`TestRun`] are traits; T43.2), the units and the user
+//! its live `restore_mismatch` check in [`status`]. The trigger boundary (T43.2): the six
+//! embedded units ([`units`]), `update-helper serve`, `serve-job` and `recover` with the line
+//! reader, the peer check and the verbs per socket ([`serve`]), the accounts ([`users`]) and
+//! the children as `wrendns-upd` with their group kills and the sweep by user ID ([`child`]).
+//! Left to later tasks: `update-helper install|remove|status|...` writing the units and the user
 //! (T43.3), the node's calls (T43.4).
 
-// The verbs (`install`, `ready`, `commit`, `restore`, `extend`, `recover`, `status`) are driven
-// by library calls in this task; their callers, `update-helper serve|serve-job|recover|status`,
-// are T43.2's and T43.3's. Until they land only `self-update` calls this module outside tests.
+// Some of the library calls (`update-helper status`, the units' rendering) get their callers in
+// T43.3.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub(crate) mod child;
 pub(crate) mod cli;
 mod clock;
 mod fetch;
@@ -31,12 +33,15 @@ pub(crate) mod index;
 pub(crate) mod install;
 pub(crate) mod job;
 pub(crate) mod request;
+pub(crate) mod serve;
 pub(crate) mod state;
 pub(crate) mod status;
 mod systemd;
 mod testrun;
 pub(crate) mod trust;
+pub(crate) mod units;
 pub(crate) mod unitview;
+pub(crate) mod users;
 pub(crate) mod version;
 
 use std::path::{Path, PathBuf};
@@ -80,9 +85,9 @@ pub(crate) const SPACE_MARGIN: u64 = 64 * 1024 * 1024;
 /// REQ: OPS-903 (design 4.7) — the format version of the journal, the probation record, the
 /// counters and `status.json`. A file with another version refuses installs (`state_unknown`).
 pub(crate) const STATE_VERSION: u32 = 1;
-/// REQ: OPS-903 (design 4.10, 7.3) — the helper-units version this binary's units have. The
-/// units themselves are embedded by T43.2; `update-helper install` (T43.3) records the version
-/// it writes with [`state::State::record_units`].
+/// REQ: OPS-903 (design 4.10, 7.3) — the helper-units version of the units embedded in this
+/// binary ([`units`]); `update-helper install` (T43.3) records the version it writes with
+/// [`state::State::record_units`].
 pub(crate) const UNITS_VERSION: u32 = 1;
 /// REQ: OPS-903 (design 4.6 step 0) — where `systemctl` may be, never found through `PATH`.
 pub(crate) const SYSTEMCTL_PATHS: [&str; 2] = ["/usr/bin/systemctl", "/bin/systemctl"];
@@ -115,6 +120,7 @@ pub(crate) enum Code {
     ConfigUntrusted,
     UnitMismatch,
     UnsafePrefix,
+    UnsafeUser,
     StateUnwritable,
     UnitsOutdated,
     BadVersion,
@@ -161,6 +167,7 @@ impl Code {
             Self::ConfigUntrusted => "config_untrusted",
             Self::UnitMismatch => "unit_mismatch",
             Self::UnsafePrefix => "unsafe_prefix",
+            Self::UnsafeUser => "unsafe_user",
             Self::StateUnwritable => "state_unwritable",
             Self::UnitsOutdated => "units_outdated",
             Self::BadVersion => "bad_version",
@@ -284,6 +291,10 @@ pub(crate) struct Paths {
     /// The image this process runs (`/proc/self/exe`): an install is refused unless it is the
     /// file at `$PREFIX/bin/wrendns`, whose stamp every check compares with.
     pub(crate) running_exe: PathBuf,
+    /// REQ: OPS-903 (design 4.9) — root's account files, read through the trust walk for the
+    /// node's uid and `wrendns-upd` (`users.rs`).
+    pub(crate) passwd: PathBuf,
+    pub(crate) group: PathBuf,
 }
 
 impl Paths {
@@ -298,6 +309,8 @@ impl Paths {
             default_config: PathBuf::from("/etc/wrendns/wrendns.toml"),
             legacy_config: PathBuf::from(crate::legacy::LEGACY_CONFIG),
             running_exe: PathBuf::from("/proc/self/exe"),
+            passwd: PathBuf::from("/etc/passwd"),
+            group: PathBuf::from("/etc/group"),
         }
     }
     pub(crate) fn exe(&self) -> PathBuf {

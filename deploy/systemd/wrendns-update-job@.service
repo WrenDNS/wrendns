@@ -1,0 +1,51 @@
+# REQ: OPS-903, NFR-003 (ADR-1124 points 1, 5 and 9; design docs/design/ui-updates.md 4.1 and
+# 4.7) — one connection to the job socket, served as root by `wrendns.prev`: the code that
+# started the open job, so the release under judgment never judges or restores itself. It runs
+# only while a job is open and the previous binary is there; otherwise the conditions fail and
+# systemd closes the connection. The command line is fixed for every units version. Embedded in
+# the binary (units version 1); @PREFIX@ is the install prefix.
+[Unit]
+Description=WrenDNS update helper (the open job)
+Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
+ConditionPathExists=/var/lib/wrendns-update/private/swapped
+ConditionPathExists=@PREFIX@/bin/wrendns.prev
+
+[Service]
+Type=simple
+ExecStart=@PREFIX@/bin/wrendns.prev update-helper serve-job
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=root
+Group=root
+
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL
+NoNewPrivileges=yes
+
+ProtectSystem=strict
+ReadWritePaths=@PREFIX@/bin
+StateDirectory=wrendns-update
+StateDirectoryMode=0755
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @module @reboot @swap @raw-io @clock @debug @cpu-emulation @obsolete
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=128M
+TasksMax=16
+RuntimeMaxSec=30min
+UMask=0077

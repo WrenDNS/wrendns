@@ -25,6 +25,12 @@ pub(crate) const INDEX: &str = "https://releases.example.net/stable/releases.jso
 pub(crate) const TARGET: &str = "x86_64-unknown-linux-musl";
 pub(crate) const ASSET: &str = "wrendns-x86_64-linux";
 pub(crate) const OLD_COMMIT: &str = "aaaaaaaaaaaa";
+/// The node's user (uid 990) and a safe `wrendns-upd` (uid 989), as `install.sh` and T43.3 make
+/// them.
+pub(crate) const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\
+wrendns:x:990:990:WrenDNS:/var/lib/wrendns:/usr/sbin/nologin\n\
+wrendns-upd:x:989:989:WrenDNS updates:/nonexistent:/usr/sbin/nologin\n";
+pub(crate) const GROUP: &str = "root:x:0:\nwrendns:x:990:\nwrendns-upd:x:989:\n";
 pub(crate) const NEW_COMMIT: &str = "bbbbbbbbbbbb0123456789";
 
 /// A throwaway minisign key (never the release key).
@@ -267,6 +273,9 @@ pub(crate) struct FakeSystemd {
     pub(crate) quiet_restart: Cell<bool>,
     /// The next this many reads of the unit's run state fail, as a transient error would.
     pub(crate) fail_shows: Cell<u32>,
+    /// The next this many reads of the main process alone (the read just before a restart)
+    /// fail.
+    pub(crate) fail_before: Cell<u32>,
 }
 
 impl FakeSystemd {
@@ -289,6 +298,7 @@ impl FakeSystemd {
             fail_restart: Cell::new(false),
             quiet_restart: Cell::new(false),
             fail_shows: Cell::new(0),
+            fail_before: Cell::new(0),
         }
     }
     pub(crate) fn set(&self, f: impl FnOnce(&mut Unit)) {
@@ -309,6 +319,10 @@ impl Systemd for FakeSystemd {
         assert_eq!(unit, "wrendns.service");
         if props.contains(&"ActiveState") && self.fail_shows.get() > 0 {
             self.fail_shows.set(self.fail_shows.get() - 1);
+            return Err("systemctl show: a transient error".into());
+        }
+        if props == ["MainPID", "ExecMainStartTimestampMonotonic"] && self.fail_before.get() > 0 {
+            self.fail_before.set(self.fail_before.get() - 1);
             return Err("systemctl show: a transient error".into());
         }
         let u = self.unit.borrow();
@@ -436,10 +450,14 @@ impl Fixture {
             default_config: root.join("etc/wrendns/wrendns.toml"),
             legacy_config: root.join("etc/telltale/telltale.toml"),
             running_exe: root.join("usr/local/bin/wrendns"),
+            passwd: root.join("etc/passwd"),
+            group: root.join("etc/group"),
         };
         let old = script(&version_line("1.4.0", OLD_COMMIT));
         write(&paths.exe(), &old, 0o755);
         write(&paths.default_config, b"[updates]\ncheck = true\n", 0o640);
+        write(&paths.passwd, PASSWD.as_bytes(), 0o644);
+        write(&paths.group, GROUP.as_bytes(), 0o644);
         State::allocate(&paths).unwrap();
         State::open(&paths).unwrap().record_units(1).unwrap();
         let signer = Signer::new(7);

@@ -349,6 +349,8 @@ impl Helper<'_> {
         }
         let bin = self.check_prefix()?;
         self.check_running_image(&bin)?;
+        // REQ: OPS-903 (design 4.5, 4.9) — `wrendns-upd` checked at every install.
+        self.check_user()?;
         if st.units() < self.build.units {
             return Err(Refusal::new(
                 Code::UnitsOutdated,
@@ -583,6 +585,14 @@ impl Helper<'_> {
             }
             Err(e) => return Err(self.fetch_failed(&asset.name, url, &e)),
         };
+        // REQ: OPS-903 (design 4.9) — no process of the fetch's user is left alive when the
+        // test child starts; one that survives refuses the install.
+        self.fetch.sweep().map_err(|why| {
+            Refusal::new(
+                Code::FetchFailed,
+                format!("the fetch left a process that could not be stopped: {why}"),
+            )
+        })?;
         let to_sha = Self::stage(bin, &data, &asset.sha256, self.job_space(data.len()))?;
         self.test_staged(bin, Some((&index.version, &index.commit)))?;
         Ok(Staged { index, to_sha })
@@ -735,6 +745,10 @@ impl Helper<'_> {
     /// point 10), so the old process can never pass it for a release that never ran.
     pub(crate) fn restart_service(&self, st: &State, job: &mut Job) -> Result<(), Refusal> {
         let before = super::systemd::main_process(self.systemd, SERVICE).ok();
+        // REQ: OPS-903 (ADR-1125 point 15) — with no readable view before the restart, the
+        // boot-time clock just before it stands in: a main process that started earlier is the
+        // old one.
+        let before_ms = before.is_none().then(|| self.clock.now().boottime_ms);
         let restarted = self.systemd.restart(SERVICE);
         if let Err(e) = &restarted {
             warn!("systemctl restart wrendns.service failed: {e}");
@@ -759,6 +773,7 @@ impl Helper<'_> {
             before,
             failed: restarted.is_err() || unchanged,
             at_boot: false,
+            before_ms,
         };
         job.restart = Some(r.clone());
         job.helper_restarts.push(r);

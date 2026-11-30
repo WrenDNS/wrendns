@@ -82,6 +82,8 @@ fn test_paths(dir: &Path) -> crate::updatehelper::Paths {
         default_config: dir.join("etc/wrendns.toml"),
         legacy_config: dir.join("etc/telltale.toml"),
         running_exe: dir.join("wrendns"),
+        passwd: dir.join("etc/passwd"),
+        group: dir.join("etc/group"),
     }
 }
 

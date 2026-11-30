@@ -1,0 +1,22 @@
+# REQ: OPS-903 (ADR-1124 points 1 and 9; design docs/design/ui-updates.md 4.1) — the update
+# helper's job socket: one root `wrendns-update-job@.service` per connection, run by
+# `wrendns.prev`, for `ready`, `commit`, `restore` and `extend`. With no open job the service's
+# conditions fail and the connection is closed (the node reads `no_job`). Embedded in the binary
+# (units version 1) and written only by root; @PREFIX@ is the install prefix.
+[Unit]
+Description=WrenDNS update helper socket (the open job)
+Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
+
+[Socket]
+ListenStream=/run/wrendns-update-job.sock
+SocketUser=root
+SocketGroup=wrendns
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+# Not the rate control (see wrendns-update.socket).
+TriggerLimitIntervalSec=10s
+TriggerLimitBurst=1000
+
+[Install]
+WantedBy=sockets.target

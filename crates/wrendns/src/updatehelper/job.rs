@@ -128,10 +128,18 @@ impl Helper<'_> {
             // REQ: OPS-903 (ADR-1125 point 10) — a restart that returned an error or passed its
             // limit, or a view that still shows the main process from before the restart (same
             // `MainPID` and start time), did not put the binary into service: `start_failed`.
+            // REQ: OPS-903 (ADR-1125 point 15) — when that process could not be read before the
+            // restart, a view whose main process started before the boot-time stamp taken just
+            // before it shows the same: the restart changed nothing.
+            let started_before = |u: &UnitState| {
+                r.before.is_none()
+                    && r.at.same_boot(&now)
+                    && r.before_ms.is_some_and(|ms| u.start_mono / 1000 < ms)
+            };
             let not_restarted = r.failed
-                || us
-                    .as_ref()
-                    .is_some_and(|u| r.before == Some((u.main_pid, u.start_mono)));
+                || us.as_ref().is_some_and(|u| {
+                    r.before == Some((u.main_pid, u.start_mono)) || started_before(u)
+                });
             if not_restarted {
                 "systemctl restart did not start the service again".clone_into(&mut job.sentence);
                 let state = self.start_failed(&st, &mut job)?;
@@ -218,6 +226,7 @@ impl Helper<'_> {
                 before: None,
                 failed: false,
                 at_boot: false,
+                before_ms: None,
             },
             start: now,
             until_secs: PROBATION.as_secs(),
@@ -675,6 +684,7 @@ impl Helper<'_> {
             before: None,
             failed: false,
             at_boot: true,
+            before_ms: None,
         });
         job.ready = false;
         self.save(st, job)?;

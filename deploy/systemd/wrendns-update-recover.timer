@@ -1,0 +1,17 @@
+# REQ: OPS-903 (ADR-1124 points 1 and 7; design docs/design/ui-updates.md 4.1) — runs the
+# recovery 30 s after boot and at the start of every minute, whatever state the service is in
+# (no OnUnitInactiveSec=: a timer whose service a failed condition keeps skipping may never
+# re-arm). The installing instance also starts it when it creates the job marker. Embedded in
+# the binary (units version 1).
+[Unit]
+Description=WrenDNS update helper recovery timer
+Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
+
+[Timer]
+OnBootSec=30s
+OnCalendar=minutely
+AccuracySec=1s
+Unit=wrendns-update-recover.service
+
+[Install]
+WantedBy=timers.target

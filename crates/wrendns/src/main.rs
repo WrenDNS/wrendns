@@ -443,6 +443,14 @@ enum Command {
         #[arg(long, conflicts_with_all = ["check", "restart"])]
         close_probation: bool,
     },
+    /// The root update helper behind the update button (native installs). Its commands are run
+    /// by its systemd units, never by hand.
+    // REQ: OPS-903 (T43.2, ADR-1124 points 1, 2 and 5)
+    #[command(hide = true)]
+    UpdateHelper {
+        #[command(subcommand)]
+        command: UpdateHelperCommand,
+    },
     /// REQ: DSC-002 (T25.3, ADR-908) — a network-inventory worker process: started by the node
     /// (never by hand), it reads the stdin frames and answers them on stdout. `--import` is the
     /// scan-import parser, with no credentials (ADR-913).
@@ -452,6 +460,25 @@ enum Command {
         #[arg(long)]
         import: bool,
     },
+}
+
+/// REQ: OPS-903 (T43.2, ADR-1124 points 1 and 9) — the units' fixed command lines: no command
+/// takes an argument.
+#[derive(Debug, Subcommand)]
+enum UpdateHelperCommand {
+    /// Serve one connection on the main socket (`wrendns-update@.service`).
+    Serve,
+    /// Serve one connection on the job socket (`wrendns-update-job@.service`, as `wrendns.prev`).
+    ServeJob,
+    /// One run of the recovery unit (`wrendns-update-recover.service`, as `wrendns.prev`).
+    Recover,
+    /// The fetch child, started by the helper as `wrendns-upd` (the URL on standard input).
+    #[command(hide = true)]
+    Fetch,
+    /// Counts the update user's live processes, started by the helper as `wrendns-upd` after
+    /// each kill of the sweep.
+    #[command(hide = true)]
+    SweepCheck,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1092,6 +1119,8 @@ fn main() -> ExitCode {
             rollback,
             close_probation,
         )),
+        // REQ: OPS-903 (T43.2) — the update helper's units and its fetch child.
+        Command::UpdateHelper { command } => Ok(ExitCode::from(run_update_helper(&command))),
         // REQ: DSC-002 (T25.3) — the worker's exit code says why it stopped (discovery::worker).
         Command::DiscoveryWorker { import } => Ok(ExitCode::from(
             u8::try_from(discovery::worker::main(import)).unwrap_or(1),
@@ -1738,6 +1767,25 @@ fn health(url: &str) -> Result<(), String> {
         b"200" => Ok(()),
         code => Err(format!("status {}", String::from_utf8_lossy(code))),
     }
+}
+
+/// REQ: OPS-903 (T43.2) — `wrendns update-helper ...` (Linux only: systemd and `SO_PEERCRED`).
+#[cfg(unix)]
+fn run_update_helper(command: &UpdateHelperCommand) -> u8 {
+    use updatehelper::serve::{Socket, main as serve, recover_main};
+    match command {
+        UpdateHelperCommand::Serve => serve(Socket::Main),
+        UpdateHelperCommand::ServeJob => serve(Socket::Job),
+        UpdateHelperCommand::Recover => recover_main(),
+        UpdateHelperCommand::Fetch => updatehelper::child::fetch_child_main(),
+        UpdateHelperCommand::SweepCheck => updatehelper::child::sweep_check_main(),
+    }
+}
+
+#[cfg(not(unix))]
+fn run_update_helper(_command: &UpdateHelperCommand) -> u8 {
+    eprintln!("the update helper runs only on Linux with systemd");
+    1
 }
 
 #[allow(clippy::fn_params_excessive_bools)]

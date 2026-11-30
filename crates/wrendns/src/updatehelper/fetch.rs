@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Getting bytes from the network (REQ: OPS-903; ADR-1124 point 5). The helper only ever hands
 //! a URL and a size bound to a [`Fetch`] and gets raw bytes back, which root checks (signature
-//! over the index, hash over the asset) before it parses or keeps anything. T43.2 puts the
-//! fetch in a child process as `wrendns-upd`; [`InProcess`] is the fetch `self-update` has
-//! always used, and what the tests drive against the local fake release server.
+//! over the index, hash over the asset) before it parses or keeps anything. The helper's units
+//! fetch in a child process as `wrendns-upd` (`child.rs`, T43.2); [`InProcess`] is the fetch
+//! `self-update` has always used, the fetch child's own, and what the tests drive against the
+//! local fake release server.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +23,12 @@ pub(crate) enum FetchError {
 /// GETs `url`, at most `max` bytes, within `limit`.
 pub(crate) trait Fetch {
     fn get(&self, url: &str, max: u64, limit: Duration) -> Result<Vec<u8>, FetchError>;
+    /// REQ: OPS-903 (design 4.9) — before the test child starts and when the instance ends:
+    /// nothing the fetch started is left running (`child.rs` kills every process of its user).
+    /// An error refuses the install (`fetch_failed`). A fetch in this process leaves nothing.
+    fn sweep(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The fetcher's HTTP client in this process, on a runtime of its own.

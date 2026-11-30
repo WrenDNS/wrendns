@@ -117,6 +117,12 @@ pub(crate) struct Restart {
     /// so the node's normal first start is not read as a restart.
     #[serde(default)]
     pub(crate) at_boot: bool,
+    /// REQ: OPS-903 (T43.2; ADR-1125 point 15) — `CLOCK_BOOTTIME` (ms) just before the helper's
+    /// `systemctl restart`, kept when the unit's main process could not be read then (`before`
+    /// is `None`): a view whose main process started before it shows the restart did not
+    /// happen (`start_failed`).
+    #[serde(default)]
+    pub(crate) before_ms: Option<u64>,
 }
 
 /// One job: what it moves from and to, with both binaries' hashes, and what happened.

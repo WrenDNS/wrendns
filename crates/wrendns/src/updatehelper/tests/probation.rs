@@ -246,6 +246,7 @@ fn ops_903_helper_restart_is_not_counted() {
         before: None,
         failed: false,
         at_boot: false,
+        before_ms: None,
     });
     assert_eq!(
         fx.helper().judge(&job, &p, &now),

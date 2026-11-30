@@ -97,12 +97,24 @@ pub(crate) fn wait_within(
     child: &mut std::process::Child,
     limit: Duration,
 ) -> Option<std::io::Result<std::process::ExitStatus>> {
+    wait_within_with(child, limit, |c| {
+        let _ = c.kill();
+    })
+}
+
+/// [`wait_within`], with `kill` doing the kill past the limit (a child's whole process group,
+/// `child.rs`).
+pub(crate) fn wait_within_with(
+    child: &mut std::process::Child,
+    limit: Duration,
+    kill: impl FnOnce(&mut std::process::Child),
+) -> Option<std::io::Result<std::process::ExitStatus>> {
     let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(Ok(status)),
             Ok(None) if started.elapsed() >= limit => {
-                let _ = child.kill();
+                kill(child);
                 let _ = child.wait();
                 return None;
             }
