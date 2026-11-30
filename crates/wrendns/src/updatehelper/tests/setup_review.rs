@@ -45,7 +45,9 @@ fn ops_904_the_helper_step_after_a_swap_needs_no_path_of_the_running_binary() {
     let exe = dir.path().join("wrendns");
 
     // What the kernel shows for a running binary renamed over.
-    let sleep = ["/bin/sleep", "/usr/bin/sleep"]
+    // A shell, not `sleep`: where the core utilities are one multi-call binary, a copy of
+    // `sleep` under another name exits at once. The `:` keeps the shell from replacing itself.
+    let sleep = ["/bin/sh", "/usr/bin/sh"]
         .into_iter()
         .find(|p| std::path::Path::new(p).is_file())
         .unwrap();
@@ -54,7 +56,10 @@ fn ops_904_the_helper_step_after_a_swap_needs_no_path_of_the_running_binary() {
     // holds a copy of its write descriptor (ETXTBSY), as in `DirectRun`: try again a few times.
     let mut tries = 0;
     let mut child = loop {
-        match std::process::Command::new(&exe).arg("5").spawn() {
+        match std::process::Command::new(&exe)
+            .args(["-c", "sleep 5; :"])
+            .spawn()
+        {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 40 => {
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(25));

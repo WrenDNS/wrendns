@@ -221,17 +221,47 @@ fn ops_903_the_fetch_child_holds_the_body_once() {
 
 /// Runs the real `update-helper sweep-check`, as `uid` when given: its exit status and output.
 fn sweep_check(uid: Option<u32>) -> (Option<i32>, String) {
-    let mut c = wrendns();
-    c.args(["update-helper", "sweep-check"])
-        .env_clear()
-        .current_dir("/")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    if let Some(u) = uid {
-        use std::os::unix::process::CommandExt as _;
-        c.uid(u).gid(u);
+    // Another uid cannot reach a build directory under the runner's home, so it runs a copy
+    // placed where every user can execute it.
+    let copy = uid.map(|_| {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("wrendns-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exe = dir.join("wrendns");
+        std::fs::copy(env!("CARGO_BIN_EXE_wrendns"), &exe).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, exe)
+    });
+    let mut tries = 0;
+    let out = loop {
+        let mut c = match &copy {
+            Some((_, exe)) => Command::new(exe),
+            None => wrendns(),
+        };
+        c.args(["update-helper", "sweep-check"])
+            .env_clear()
+            .current_dir("/")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(u) = uid {
+            use std::os::unix::process::CommandExt as _;
+            c.uid(u).gid(u);
+        }
+        match c.output() {
+            // A file just written can be busy for an instant (ETXTBSY) while another thread's
+            // fork still holds a copy of its write descriptor.
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 40 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            other => break other.unwrap(),
+        }
+    };
+    if let Some((dir, _)) = &copy {
+        let _ = std::fs::remove_dir_all(dir);
     }
-    let out = c.output().unwrap();
     (
         out.status.code(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
