@@ -20,6 +20,7 @@
   import Picker, { type PickItem } from '../lib/components/Picker.svelte';
   import { loadWorkloads, workloads } from '../lib/workloads.svelte';
   import { deviceItems as buildDeviceItems, typedClient } from '../lib/devices';
+  import { placeShort, placeTitle, whyNotPlaced, whyRowNotPlaced } from '../lib/locate';
 
   const STATUSES = ['blocked', 'cached', 'refreshed', 'forwarded', 'local', 'stale', 'special', 'refused', 'servfail', 'rate_limited'];
   const RANGES = [
@@ -102,6 +103,20 @@
     answerQ = p.get('answer') ?? '';
   });
 
+  // REQ: OBS-902, OBS-003 (T26.12, ADR-1122 section 6) - "Where answers point": the node places each row's
+  // destination when the page is read (and each live row, 200 new addresses a second at most). The choice is
+  // in the URL like the filters, and a search keeps it.
+  const locate = $derived(route.params.get('locate') === 'true');
+  function setLocate(on: boolean) {
+    const p: Record<string, string | undefined> = {};
+    for (const [k, v] of route.params.entries()) p[k] = v;
+    p.locate = on ? 'true' : undefined;
+    navigate('/queries', p, true);
+  }
+  // Why the page has no places, or fewer (the API's `locationUnavailable`).
+  let unplaced = $state<string | null>(null);
+  const unplacedWhy = $derived(locate ? whyNotPlaced(unplaced) : null);
+
   let rows = $state<S['QueryRow'][]>([]);
   let cursor = $state<string | undefined>();
   let scanned = $state<S['ScanStats'] | null>(null);
@@ -116,7 +131,7 @@
   function query(): Record<string, string> {
     const q = route.params;
     const o: Record<string, string> = {};
-    for (const k of ['name', 'match', 'nameNot', 'client', 'clientNot', 'status', 'statusNot', 'qtype', 'qtypeNot', 'rcode', 'rcodeNot', 'from', 'minLatencyMs', 'group', 'answer', 'trace']) {
+    for (const k of ['name', 'match', 'nameNot', 'client', 'clientNot', 'status', 'statusNot', 'qtype', 'qtypeNot', 'rcode', 'rcodeNot', 'from', 'minLatencyMs', 'group', 'answer', 'trace', 'locate']) {
       const v = q.get(k);
       if (v) o[k] = v;
     }
@@ -141,6 +156,7 @@
       const page = await api.queries({ ...query(), limit: PAGE, cursor: more ? cursor : undefined });
       if (seq !== loadSeq) return;
       rows = more ? [...rows, ...page.items] : page.items;
+      unplaced = page.locationUnavailable ?? null;
       cursor = page.nextCursor ?? undefined;
       scanned = page.scanned;
       missing = page.missingNodes ?? [];
@@ -161,7 +177,7 @@
   function streamParams(): string {
     const q = query();
     const p = new URLSearchParams();
-    for (const k of ['name', 'match', 'nameNot', 'client', 'clientNot', 'status', 'statusNot', 'qtype', 'qtypeNot', 'minLatencyMs']) if (q[k]) p.set(k, q[k]);
+    for (const k of ['name', 'match', 'nameNot', 'client', 'clientNot', 'status', 'statusNot', 'qtype', 'qtypeNot', 'minLatencyMs', 'locate']) if (q[k]) p.set(k, q[k]);
     return p.toString();
   }
 
@@ -221,6 +237,7 @@
       minLatencyMs: minLatency || undefined,
       group: group || undefined,
       answer: answerQ.split(',').map((t) => t.trim()).filter(Boolean).join(',') || undefined,
+      locate: locate ? 'true' : undefined,
     });
   }
 
@@ -308,6 +325,11 @@
     <h1>Query log<HelpButton id="query-log" /></h1>
     <!-- REQ: OBS-003 (T27.5, ADR-1007) — the store, its retention and its privacy level: an admin's. -->
     <TuningSettings which="qlog" onclose={settingsClosed} />
+    <!-- REQ: OBS-902 (T26.12) - place each destination (country, city, owner) with this node's GeoIP databases. -->
+    <span class="switch-track live-toggle">
+      <label class="switch"><input type="checkbox" role="switch" data-testid="locate-toggle" checked={locate} onchange={(e) => setLocate(e.currentTarget.checked)} />Where answers point</label>
+      <HelpButton id="query-log-locate" />
+    </span>
     <span class="switch-track live-toggle">
       <label class="switch"><input type="checkbox" role="switch" bind:checked={live} />Live</label>
       <HelpButton id="live-view" />
@@ -328,8 +350,14 @@
       <HelpButton id="query-log-answer" />
     </p>
   {/if}
-  {#if live}
-    <p class="muted small" data-testid="live-no-destination">The live view does not carry destinations; the Destination column fills in the stored log.</p>
+  {#if unplacedWhy}
+    <div class="notice small" data-testid="locate-unavailable" data-reason={unplaced} role="status">
+      <b>{unplacedWhy.title}.</b>
+      {unplacedWhy.body}
+      {#if unplacedWhy.admin && can('admin')}
+        <a class="pill-link" href={href('/settings', { tab: 'queries' })} data-testid="locate-setting-link">Open the GeoIP setting</a>
+      {/if}
+    </div>
   {/if}
   {#if liveIgnores}
     <div class="notice warn small">The live view ignores the Rcode, Since, Group, and Destination filters; it shows new queries as they happen.</div>
@@ -436,7 +464,7 @@
                 </td>
                 <td class="name mono"><span class="nmi"><DomainIcon name={r.name} quiet={r.status === 'blocked'} /><span>{r.name}</span></span></td>
                 <td>{r.qtype}</td>
-                <td class="mono small nowrap" data-testid="answer-cell">{#if r.answer}<a href={href('/queries', { answer: r.answer, from: 'all' })} title="Every query whose answer was this address">{r.answer}</a>{:else}<span class="muted">–</span>{/if}</td>
+                <td class="mono small nowrap" data-testid="answer-cell">{#if r.answer}<a href={href('/queries', { answer: r.answer, from: 'all' })} title="Every query whose answer was this address">{r.answer}</a>{#if locate}{#if r.location}{' '}<span class="place" data-testid="place" title={placeTitle(r.location)}>{placeShort(r.location) || '?'}{#if r.location.city}<span class="sr-only">, {r.location.city}</span>{/if}</span>{:else if r.locationUnavailable}{' '}<span class="muted" data-testid="place-unavailable" title={whyRowNotPlaced(r.locationUnavailable)}>·</span>{/if}{/if}{:else}<span class="muted">–</span>{/if}</td>
                 <td>
                   <StatusBadge value={r.status} />
                   {#if r.rcode && r.rcode !== 'NOERROR'}<div><StatusBadge value={r.rcode} /></div>{/if}
@@ -575,6 +603,16 @@
   }
   .nowrap {
     white-space: nowrap;
+  }
+  /* The place of a destination: its country code, the rest on hover (and for a screen reader). */
+  .place {
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: var(--radius-full);
+    background: var(--surface-2);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text);
   }
   .name {
     word-break: break-all;

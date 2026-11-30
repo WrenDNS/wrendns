@@ -14,7 +14,8 @@ import { BASE_URL, PORTS } from './ports';
 import { query } from './dns';
 import { city, mmdb, owner } from './mmdb';
 import { HOME_COUNTRY_LINK } from '../../src/lib/home-link';
-import { arcPath, countryName, countryPoint, groupUpstreams, landPath, place, placeMarkers, project, upstreamsOnly, whyUnavailable, MAP_H, MAP_W, type World } from '../../src/lib/world';
+import { placeShort, placeTitle, whyNotPlaced, whyRowNotPlaced } from '../../src/lib/locate';
+import { arcPath, cityDots, cityRows, countryName, countryPoint, groupUpstreams, landPath, place, placeMarkers, project, upstreamsOnly, whyUnavailable, MAP_H, MAP_W, type World } from '../../src/lib/world';
 import { COUNTRY_DATA, GRID, LAND_MASK } from '../../src/lib/world-data';
 
 test.describe.configure({ mode: 'serial' });
@@ -62,7 +63,10 @@ test.beforeAll(async () => {
                 { cidr: '192.0.2.0/24', record: city('IE', 'Dublin', 53.3, -6.3) },
               ])
             : Buffer.from('this is not a MaxMind database '.repeat(40))
-          : mmdb('Test-ASN-Lite', [{ cidr: '8.8.8.0/24', record: owner(15169, 'Example Org') }]);
+          : mmdb('Test-ASN-Lite', [
+              { cidr: '8.8.8.0/24', record: owner(15169, 'Example Org') },
+              { cidr: '192.0.2.0/24', record: owner(64500, 'Example Hosting') },
+            ]);
         const body = gzipSync(file);
         res.writeHead(200, { 'content-type': 'application/gzip', 'content-length': String(body.length) });
         res.end(body);
@@ -564,6 +568,84 @@ test('obs_902 admin turns on the city database', async ({ browser }) => {
   await o.ctx.close();
 });
 
+
+// REQ: OBS-902, OBS-003, API-901 (T26.12, ADR-1122 sections 2 and 6) - the Query log's "Where answers point" against
+// the real node: rows are placed when the page is read, with the city and network owner databases the card turned on
+// (the test source puts 192.0.2.0/24 in Dublin, IE, owned by AS64500), and live rows are placed too.
+test('obs_902 query log shows where answers point', async ({ browser }) => {
+  test.setTimeout(120_000);
+  // The city and network owner databases on, beside the country file.
+  const c = await card(browser);
+  await c.page.getByTestId('geoip-db-city').check();
+  await c.page.getByTestId('geoip-db-network-owner').check();
+  await c.page.getByTestId('geoip-save').click();
+  await expect(c.page.getByTestId('geoip-notice')).toContainText('Saved');
+  await expect(c.page.getByTestId('geoip-city-state')).toContainText('Ready', { timeout: 30_000 });
+  await expect(c.page.getByTestId('geoip-owner-state')).toContainText('Ready', { timeout: 30_000 });
+  await c.ctx.close();
+  // Lookups the stub upstream answers with 192.0.2.7: the log keeps the address, not the place.
+  const names = Array.from({ length: 3 }, (_, i) => `loc${i}.cache.e2e.test`);
+  for (const n of names) expect(await query(n)).toBe(0);
+  const o = await open(browser, null, { mock: false });
+  const asked: string[] = [];
+  o.page.on('request', (r) => {
+    if (r.url().includes('/api/v1/queries') && !r.url().includes('/stream')) asked.push(new URL(r.url()).search);
+  });
+  await o.page.goto('/#/queries?name=loc&match=substring&from=all');
+  const cells = o.page.getByTestId('answer-cell');
+  await expect(cells.first()).toHaveText('192.0.2.7', { timeout: 15_000 });
+  // Off by default: the page asks for no place and shows none.
+  await expect(o.page.getByTestId('locate-toggle')).not.toBeChecked();
+  await expect(o.page.getByTestId('place')).toHaveCount(0);
+  expect(asked.every((q) => !q.includes('locate')), `no locate yet: ${asked}`).toBe(true);
+  // On: the country code beside the address, the city, owner and database on hover.
+  await o.page.getByTestId('locate-toggle').check();
+  await expect(o.page).toHaveURL(/locate=true/);
+  await expect(o.page.getByTestId('place').first()).toHaveText(/IE/, { timeout: 15_000 });
+  const title = (await o.page.getByTestId('place').first().getAttribute('title')) ?? '';
+  expect(title).toContain('Dublin');
+  expect(title).toContain('Example Hosting (AS64500)');
+  expect(title).toMatch(/database test-city-lite \d{4}-\d{2}/);
+  expect(asked.some((q) => q.includes('locate=true'))).toBe(true);
+  await expect(o.page.getByTestId('locate-unavailable')).toHaveCount(0);
+  // A search keeps the choice, and the node says the same through the API.
+  await o.page.getByTestId('answer-filter').fill('192.0.2.7');
+  await o.page.getByRole('button', { name: 'Search' }).click();
+  await expect(o.page).toHaveURL(/locate=true/);
+  await expect(o.page.getByTestId('place').first()).toHaveText(/IE/);
+  const api = await (await o.page.request.get('/api/v1/queries?name=loc&locate=true&limit=5')).json();
+  expect(api.items[0].location).toMatchObject({ country: 'IE', city: 'Dublin', asn: 64500, networkOwner: 'Example Hosting' });
+  expect(api.items[0].location.db).toMatch(/^test-city-lite \d{4}-\d{2}$/);
+  expect(api.locationUnavailable).toBeUndefined();
+  const plain = await (await o.page.request.get('/api/v1/queries?name=loc&limit=5')).json();
+  expect(plain.items[0].location, 'the stored row has no place').toBeUndefined();
+  // Live: a row that arrives is placed by the stream (the first lookup of the address is the stream's own).
+  await o.page.getByRole('switch', { name: 'Live' }).check();
+  await expect(o.page.getByText('streaming')).toBeVisible({ timeout: 15_000 });
+  expect(await query('liveloc.cache.e2e.test')).toBe(0);
+  await expect(o.page.getByTestId('place').first()).toHaveText(/IE/, { timeout: 15_000 });
+  await expect(o.page.getByTestId('answer-cell').first()).toContainText('192.0.2.7');
+  await o.page.getByRole('switch', { name: 'Live' }).uncheck();
+  // The toggle has its help line.
+  await o.page.getByRole('button', { name: 'Help: See where answers point' }).click();
+  await expect(o.page.getByTestId('help-panel')).toContainText('Where answers point');
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
+  // Back to the country file only, and no city or owner file on the disk (the later tests start from there).
+  const back = await card(browser);
+  for (const id of ['city', 'owner']) {
+    await back.page.getByTestId(`geoip-${id}-delete`).click();
+    await back.page.getByTestId(`geoip-${id}-delete-confirm`).click();
+    await expect(back.page.getByTestId(`geoip-${id}-notice`)).toContainText('Deleted');
+  }
+  await back.page.getByTestId('geoip-db-city').uncheck();
+  await back.page.getByTestId('geoip-db-network-owner').uncheck();
+  await back.page.getByTestId('geoip-save').click();
+  await expect(back.page.getByTestId('geoip-notice')).toContainText('Saved');
+  await back.page.waitForTimeout(6_000);
+  await back.ctx.close();
+});
+
 // REQ: OBS-902, NFR-003 (T26.10) - a file that is not a MaxMind-format database is refused with a code that
 // says which check failed; and with GeoIP on, at least one database must stay switched on.
 test('obs_902 admin sees a damaged city file refused', async ({ browser }) => {
@@ -767,6 +849,179 @@ test('obs_902 world view by country against the real node', async ({ browser }) 
   await expect(o.page.getByTestId('world-table')).toContainText('IE');
   expect(o.problems).toEqual([]);
   await o.ctx.close();
+});
+
+// ================================================================== located rows, cities and owners (T26.12)
+// REQ: OBS-902 (T26.12) - what the Query log says when a page asked to be placed cannot be: the words for each reason
+// the API gives, and a link to the setting only where an admin's setting is the way out.
+test('obs_902 query log says why destinations are not placed', async ({ browser }) => {
+  const row = (answer: string | null) => ({
+    time: '2026-11-18T12:00:00.000Z', tsUnixMicros: 1_795_000_000_000_000, client: '192.168.1.20', name: 'a.example', qtype: 'A', status: 'forwarded',
+    rcode: 'NOERROR', proto: 'udp', totalMs: 1, upstreamMs: 0.5, responseBytes: 40, answers: 1, ...(answer ? { answer } : {}),
+  });
+  for (const [reason, words, link] of [
+    ['geoip_off', 'GeoIP is off', true],
+    ['geoip_missing', 'not on this node yet', true],
+    ['privacy', 'Privacy level above 0', false],
+    ['budget', 'Some destinations were not placed', false],
+  ] as const) {
+    const o = await open(browser, null, { mock: false });
+    await o.page.route(/\/api\/v1\/queries(\?.*)?$/, (route) =>
+      route.fulfill({ json: { items: [row('192.0.2.7'), row(null)], scanned: { segments: 1, blocksRead: 1, blocksTotal: 1, rowsScanned: 2 }, locationUnavailable: reason } }),
+    );
+    await o.page.goto('/#/queries?from=all&locate=true');
+    await expect(o.page.getByTestId('locate-unavailable')).toContainText(words, { timeout: 15_000 });
+    await expect(o.page.getByTestId('locate-unavailable')).toHaveAttribute('data-reason', reason);
+    await expect(o.page.getByTestId('locate-setting-link')).toHaveCount(link ? 1 : 0);
+    await expect(o.page.getByTestId('place')).toHaveCount(0);
+    // Without the toggle the page says nothing of it.
+    await o.page.goto('/#/queries?from=all');
+    await expect(o.page.getByTestId('answer-cell').first()).toHaveText('192.0.2.7');
+    await expect(o.page.getByTestId('locate-unavailable')).toHaveCount(0);
+    expect(o.problems).toEqual([]);
+    await o.ctx.close();
+  }
+});
+
+// REQ: OBS-902 (T26.12) - text from a database file is shown as text: a place whose name is markup is not parsed.
+test('obs_902 query log shows place names as text', async ({ browser }) => {
+  const o = await open(browser, null, { mock: false });
+  const evil = '<img src=x onerror="window.__pwned=1">Dublin';
+  await o.page.route(/\/api\/v1\/queries(\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            time: '2026-11-18T12:00:00.000Z', tsUnixMicros: 1_795_000_000_000_000, client: '192.168.1.20', name: 'a.example', qtype: 'A', status: 'forwarded',
+            rcode: 'NOERROR', proto: 'udp', totalMs: 1, upstreamMs: 0.5, responseBytes: 40, answers: 1, answer: '192.0.2.7',
+            location: { country: 'IE', city: evil, networkOwner: '<b>Owner</b>', asn: 64500, db: 'test 2026-11' },
+          },
+        ],
+        scanned: { segments: 1, blocksRead: 1, blocksTotal: 1, rowsScanned: 1 },
+      },
+    }),
+  );
+  await o.page.goto('/#/queries?from=all&locate=true');
+  await expect(o.page.getByTestId('place')).toHaveText(/IE/, { timeout: 15_000 });
+  await expect(o.page.getByTestId('place')).toHaveAttribute('title', new RegExp('<b>Owner</b> \\(AS64500\\)'));
+  await expect(o.page.locator('table.log img')).toHaveCount(0);
+  expect(await o.page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
+});
+
+const withCities = (): World =>
+  world({
+    regions: [
+      { cc: 'US', name: 'US', qps: 8, count: 480, slowPct: 4, health: 'green', cities: [
+        { name: 'Ashburn', lat: 39.04, lon: -77.49, weighted: 400 },
+        { name: 'San Francisco', lat: 37.77, lon: -122.42, weighted: 80 },
+      ] },
+      { cc: 'IE', name: 'IE', qps: 0.5, count: 30, slowPct: 0, health: 'idle', cities: [{ name: 'Dublin', lat: 53.35, lon: -6.26, weighted: 30 }] },
+      { cc: 'DE', name: 'DE', qps: 2, count: 120, slowPct: 22, health: 'yellow' },
+    ],
+  });
+
+// REQ: OBS-902 (T26.12, ADR-1122 section 6) - with a city database the world view has a Cities layer: a dot at each
+// city, bigger for more lookups, switched by a layer control and listed in the table; without one it says what is
+// missing. A city's name is text, never markup.
+test('obs_902 world view city layer', async ({ browser }) => {
+  const o = await open(browser, withCities());
+  await goWorld(o);
+  await expect(o.page.locator('[data-city]')).toHaveCount(3);
+  await expect(o.page.locator('[data-city="Ashburn"]')).toHaveAttribute('aria-label', /Ashburn, United States: 400 lookups/);
+  // Bigger for more lookups.
+  const r = async (n: string) => Number(await o.page.locator(`[data-city="${n}"]`).getAttribute('r'));
+  expect(await r('Ashburn')).toBeGreaterThan(await r('Dublin'));
+  expect(await r('Dublin')).toBeGreaterThanOrEqual(2);
+  expect(await r('Ashburn')).toBeLessThanOrEqual(5);
+  // The layer switch is in the URL; the arcs stay.
+  await expect(o.page.getByTestId('cities-note')).toHaveCount(0);
+  await o.page.getByTestId('layer-cities').uncheck();
+  await expect(o.page.locator('[data-city]')).toHaveCount(0);
+  await expect(o.page).toHaveURL(/cities=0/);
+  await expect(o.page.locator('[data-arc]')).toHaveCount(3);
+  await o.page.getByTestId('layer-cities').check();
+  await expect(o.page.locator('[data-city]')).toHaveCount(3);
+  // The table lists them, busiest first, with the country.
+  await o.page.getByTestId('view-table').click();
+  const rows = o.page.locator('[data-city-row]');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText('Ashburn');
+  await expect(rows.nth(0)).toContainText('United States');
+  await expect(rows.nth(2)).toContainText('Dublin');
+  // The layer's help line.
+  await o.page.getByRole('button', { name: 'Help: Show cities on the world view' }).first().click();
+  await expect(o.page.getByTestId('help-panel')).toContainText('city database');
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
+
+  // Without a city database: no layer switch, and the page says what turns it on.
+  const none = await open(browser, world());
+  await goWorld(none);
+  await expect(none.page.locator('[data-city]')).toHaveCount(0);
+  await expect(none.page.getByTestId('layer-cities')).toHaveCount(0);
+  await expect(none.page.getByTestId('cities-note')).toContainText('needs the city database');
+  expect(none.problems).toEqual([]);
+  await none.ctx.close();
+
+  // A name that is markup is drawn and listed as text.
+  const evil = '<img src=x onerror="window.__pwned=1">Dublin';
+  const w = withCities();
+  (w.regions[1].cities ?? [])[0].name = evil;
+  const bad = await open(browser, w);
+  await goWorld(bad);
+  await expect(bad.page.locator('[data-city-cc="IE"]')).toHaveAttribute('aria-label', /<img src=x onerror="window.__pwned=1">Dublin, Ireland/);
+  await bad.page.getByTestId('view-table').click();
+  await expect(bad.page.locator('[data-city-row]').nth(2)).toContainText(evil);
+  await expect(bad.page.locator('[data-testid="world-table"] img')).toHaveCount(0);
+  expect(await bad.page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+  expect(bad.problems).toEqual([]);
+  await bad.ctx.close();
+});
+
+// REQ: OBS-902 (T26.12, ADR-1122 section 6) - with a network owner database the world view has an Owners table: AS
+// number, owner, lookups and the share that was slow, busiest first; without one it says so; a node whose time ran
+// out says the lists can be short. A name is text.
+test('obs_902 world view owners table', async ({ browser }) => {
+  const owners = [
+    { asn: 15133, name: 'Edgecast', weighted: 400, slow: 40 },
+    { asn: 54113, name: '<b>Fastly</b>', weighted: 90, slow: 0 },
+  ];
+  const o = await open(browser, withCities());
+  o.world.body = { ...withCities(), owners, partial: true };
+  await goWorld(o);
+  await expect(o.page.getByTestId('world-partial')).toContainText('ran out of time');
+  await o.page.getByTestId('view-owners').click();
+  await expect(o.page).toHaveURL(/view=owners/);
+  const table = o.page.getByTestId('world-owners');
+  await expect(table).toBeVisible();
+  const rows = table.locator('[data-owner-row]');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('AS15133');
+  await expect(rows.nth(0)).toContainText('Edgecast');
+  await expect(rows.nth(0)).toContainText('400');
+  await expect(rows.nth(0)).toContainText('10%');
+  await expect(rows.nth(1)).toContainText('<b>Fastly</b>');
+  await expect(table.locator('b')).toHaveCount(0);
+  await o.page.getByRole('button', { name: 'Help: See who owns the networks' }).click();
+  await expect(o.page.getByTestId('help-panel')).toContainText('network owner database');
+  await o.page.keyboard.press('Escape');
+  await expect(o.page.getByTestId('help-panel')).toHaveCount(0);
+  // Map and Table are the same page: the tabs switch, the URL keeps the choice.
+  await o.page.getByTestId('view-map').click();
+  await expect(o.page.getByTestId('world-figure')).toBeVisible();
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
+
+  // No owners: the tab says why, with the admin's link.
+  const none = await open(browser, world());
+  await goWorld(none, '#/world?view=owners');
+  await expect(none.page.getByTestId('owners-empty')).toContainText('network owner database is not on');
+  await expect(none.page.getByTestId('owners-empty').getByRole('link')).toBeVisible();
+  await expect(none.page.getByTestId('world-partial')).toHaveCount(0);
+  expect(none.problems).toEqual([]);
+  await none.ctx.close();
 });
 
 test('obs_902 admin deletes the database', async ({ browser }) => {
@@ -1083,6 +1338,51 @@ test('obs_902 each reason has its own words, and only the setting ones link to a
 
 // REQ: OBS-902 - the link the World view offers for a missing home country names the Home country field
 // (GeoipCard reads `focus`), so the two cannot drift apart.
+// REQ: OBS-902 (T26.12) - a place is worded from its fields (the hover of a destination), each reason a page or a
+// live row can carry has its own words, and the Cities layer drops a coordinate that is not on the globe.
+test('obs_902 a place and the reasons it is missing are worded', () => {
+  expect(placeShort({ country: 'IE', db: 'x 2026-11' })).toBe('IE');
+  expect(placeShort(undefined)).toBe('');
+  expect(placeTitle({ country: 'IE', region: 'Leinster', city: 'Dublin', asn: 64500, networkOwner: 'Example Hosting', accuracyKm: 50, db: 'dbip-city-lite 2026-11' })).toBe(
+    'Dublin, Leinster, IE · Example Hosting (AS64500) · within about 50 km · database dbip-city-lite 2026-11',
+  );
+  expect(placeTitle({ country: 'IE', asn: 64500, db: 'x' })).toBe('IE · AS64500 · database x');
+  expect(placeTitle(null)).toBe('');
+  for (const [code, words, admin] of [
+    ['geoip_off', 'GeoIP is off', true],
+    ['geoip_missing', 'not on this node yet', true],
+    ['privacy', 'Privacy level above 0', false],
+    ['budget', 'Some destinations were not placed', false],
+  ] as const) {
+    const w = whyNotPlaced(code);
+    expect(w?.title, code).toContain(words);
+    expect(w?.admin, code).toBe(admin);
+    expect(w?.body.length, code).toBeGreaterThan(40);
+  }
+  expect(whyNotPlaced(null)).toBeNull();
+  expect(whyNotPlaced('nonsense')).toBeNull();
+  expect(whyRowNotPlaced('budget')).toContain('200 new addresses a second');
+  expect(whyRowNotPlaced('privacy')).toBe('Privacy level above 0');
+  expect(whyRowNotPlaced(undefined)).toBe('');
+  const w = world({
+    regions: [
+      { cc: 'US', name: 'US', qps: 1, count: 10, slowPct: 0, health: 'green', cities: [
+        { name: 'A', lat: 10, lon: 10, weighted: 9 },
+        { name: 'Off the globe', lat: 120, lon: 10, weighted: 5 },
+        { name: 'B', lat: -10, lon: -10, weighted: 1 },
+      ] },
+    ],
+  });
+  const dots = cityDots(w);
+  expect(dots.map((d) => d.name)).toEqual(['A', 'B']);
+  expect(dots[0].r).toBe(5);
+  expect(dots[1].r).toBeGreaterThanOrEqual(2);
+  expect(dots[1].r).toBeLessThan(dots[0].r);
+  expect(cityRows(w).map((r) => r.city.name)).toEqual(['A', 'Off the globe', 'B']);
+  expect(cityRows(w, 2)).toHaveLength(2);
+  expect(cityDots(world())).toEqual([]);
+});
+
 test('obs_902 the set-home-country link names the home country field', () => {
   expect(new URLSearchParams({ ...HOME_COUNTRY_LINK }).toString()).toBe('tab=queries&focus=home-country');
 });
