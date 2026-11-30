@@ -12,9 +12,11 @@
 //! socket is `bad_request`. `ready` carries the peer's pid, which the helper compares with the
 //! unit's `MainPID`. After an `install` (or a node's `restore`) the instance runs the start check,
 //! for which another instance on the job socket records the node's `ready` in the journal; and
-//! before it ends it kills whatever its fetch children left (`child.rs`).
+//! before it ends it kills whatever its children left (`child.rs`). Systemd's descriptors
+//! from 3 up are made close-on-exec first, so no child inherits the connection.
 
 use std::io::{Read as _, Write as _};
+use std::net::Shutdown;
 use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -23,7 +25,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
-use super::child::{ChildFetch, ChildRun};
+use super::child::{ChildFetch, ChildRun, end_instance};
 use super::request::{Request, parse};
 use super::state::JobState;
 use super::status::Report;
@@ -179,8 +181,24 @@ pub(crate) fn answer(h: &Helper<'_>, socket: Socket, peer: Peer, line: &[u8]) ->
 
 /// REQ: OPS-903 (ADR-1124 points 1 and 2) — serves one connection: the peer check (a peer whose
 /// uid is not `node_uid`, or with no known node user, is closed with no answer), the line within
-/// `limit`, the answer. Returns what the instance does next.
+/// `limit`, the answer. Returns what the instance does next. The connection is shut down in
+/// both directions before it returns (ADR-1125 point 15d): systemd's descriptors 0 and 1 stay
+/// open to it until the instance exits, after the start check and the sweep, and the peer must
+/// see the end of the answer at once.
 pub(crate) fn serve_conn(
+    h: &Helper<'_>,
+    socket: Socket,
+    node_uid: &Result<u32, String>,
+    peer: Peer,
+    stream: &mut UnixStream,
+    limit: Duration,
+) -> Then {
+    let then = serve_conn_inner(h, socket, node_uid, peer, stream, limit);
+    let _ = stream.shutdown(Shutdown::Both);
+    then
+}
+
+fn serve_conn_inner(
     h: &Helper<'_>,
     socket: Socket,
     node_uid: &Result<u32, String>,
@@ -254,11 +272,27 @@ fn bin_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "this binary has no directory".into())
 }
 
+/// REQ: OPS-903, NFR-003 (design 4.9; ADR-1125 point 15k) — every descriptor this process
+/// was given from 3 up made close-on-exec, before any child starts: for an `Accept=yes`
+/// service systemd passes the connection as descriptor 3 (`LISTEN_FDS`, named `connection`)
+/// as well as on standard input and output, and a child that inherited it could write to the
+/// node.
+pub(crate) fn seal_inherited_descriptors() -> Result<(), String> {
+    wrendns_net::close_on_exec_from(3)
+        .map(|_| ())
+        .map_err(|e| format!("the inherited descriptors cannot be made close-on-exec: {e}"))
+}
+
 /// REQ: OPS-903 — `wrendns update-helper serve` (`Socket::Main`) and `serve-job`
 /// (`Socket::Job`): the connection on standard input, served once.
 pub(crate) fn main(socket: Socket) -> u8 {
     use super as uh;
     init_log();
+    // Fails closed: the connection is closed with no answer and no child is started.
+    if let Err(e) = seal_inherited_descriptors() {
+        warn!("{e}");
+        return 1;
+    }
     let bin = match bin_dir() {
         Ok(b) => b,
         Err(e) => {
@@ -289,7 +323,7 @@ pub(crate) fn main(socket: Socket) -> u8 {
     // child.
     let account = users.and_then(|u| check_upd(&u, &paths.trust_root));
     let fetch = ChildFetch::new(paths.exe(), account.clone());
-    let run = ChildRun { account };
+    let run = ChildRun::new(account);
     let systemctl = uh::Systemctl::find();
     let systemd: &dyn uh::Systemd = match &systemctl {
         Some(s) => s,
@@ -315,8 +349,9 @@ pub(crate) fn main(socket: Socket) -> u8 {
             Err(r) => warn!(job = %job, "start check: {r}"),
         }
     }
-    // REQ: OPS-903 (design 4.9) — when the instance ends, nothing its fetch started is alive.
-    if let Err(e) = h.fetch.sweep() {
+    // REQ: OPS-903 (design 4.9) — when the instance ends, nothing its children started is
+    // alive (the test child's leftovers too, ADR-1125 point 15j).
+    if let Err(e) = end_instance(&fetch, &run) {
         warn!("a process of the update user could not be stopped: {e}");
         return 1;
     }

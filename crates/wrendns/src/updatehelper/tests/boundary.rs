@@ -272,6 +272,45 @@ fn ops_903_serve_takes_ready_only_from_the_main_process() {
 
 // REQ: OPS-903 (ADR-1124 points 1 and 2) — the main socket's `install` answers the job and asks
 // for the start check; `status` answers the status; the job socket's verbs act on the job.
+// REQ: OPS-903 (ADR-1125 point 15d) — the peer sees the end of the connection right after the
+// answer, although the instance keeps systemd's descriptors 0 and 1 open to it (here a
+// duplicate of the server's end) through the start check and the sweep; and a peer of another
+// uid sees the end at once too.
+#[test]
+fn ops_903_the_connection_ends_with_the_answer() {
+    let fx = Fixture::new();
+    for (uid, answered) in [(NODE_UID, true), (0, false)] {
+        let (mut server, mut client) = UnixStream::pair().unwrap();
+        let kept = server.try_clone().unwrap();
+        client.write_all(b"{\"op\":\"status\"}\n").unwrap();
+        let peer = Peer {
+            uid,
+            pid: Some(4242),
+        };
+        let _ = serve_conn(
+            &fx.helper(),
+            Socket::Main,
+            &Ok(NODE_UID),
+            peer,
+            &mut server,
+            READ_LIMIT,
+        );
+        drop(server);
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut out = Vec::new();
+        let read = client.read_to_end(&mut out);
+        assert!(
+            read.is_ok(),
+            "uid {uid}: no end of file while the instance holds the connection: {read:?}"
+        );
+        let text = String::from_utf8_lossy(&out);
+        assert_eq!(text.contains("\"ok\":true"), answered, "uid {uid}: {text}");
+        drop(kept);
+    }
+}
+
 #[test]
 fn ops_903_serve_routes_each_verb_to_its_socket() {
     let fx = Fixture::new();
@@ -478,6 +517,9 @@ fn ops_903_embedded_units_are_fixed() {
             ("TasksMax", "16"),
             ("UMask", "0077"),
             ("StandardError", "journal"),
+            // REQ: OPS-903 (ADR-1125 point 15j) — the last line of defence stated, not a default:
+            // whatever is left in the unit's cgroup is killed when the instance stops.
+            ("KillMode", "control-group"),
         ] {
             assert_eq!(values(&t, k), vec![v], "{name} {k}");
         }
@@ -549,7 +591,9 @@ fn ops_903_embedded_timer_and_sockets_are_fixed() {
             assert_eq!(values(&t, k), vec![v], "{name} {k}");
         }
     }
-    for cmd in ["serve", "serve-job", "recover"] {
+    // REQ: OPS-903 (ADR-1125 point 15e) — the two hidden children the helper starts take no
+    // argument either; their real runs are in `tests/update_helper_children.rs`.
+    for cmd in ["serve", "serve-job", "recover", "fetch", "sweep-check"] {
         assert!(crate::Cli::try_parse_from(["wrendns", "update-helper", cmd]).is_ok());
         assert!(
             crate::Cli::try_parse_from(["wrendns", "update-helper", cmd, "--x"]).is_err(),

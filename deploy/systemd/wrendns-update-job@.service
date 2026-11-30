@@ -49,3 +49,6 @@ MemoryMax=128M
 TasksMax=16
 RuntimeMaxSec=30min
 UMask=0077
+# Anything left in the unit's cgroup is killed when the instance ends (stated, not left to the
+# default).
+KillMode=control-group

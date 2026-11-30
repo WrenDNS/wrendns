@@ -50,7 +50,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use clock::{Clock, SystemClock};
-pub(crate) use fetch::{Fetch, FetchError, InProcess};
+pub(crate) use fetch::{Fetch, FetchError, InProcess, Memory, Sink, StreamError};
 pub(crate) use systemd::{NoSystemd, Systemctl, Systemd};
 pub(crate) use testrun::{DirectRun, TestRun};
 

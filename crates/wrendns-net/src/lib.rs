@@ -150,6 +150,24 @@ pub fn trim_executable_pages() -> u64 {
     }
 }
 
+/// REQ: OPS-903, NFR-003 (T43.2; ADR-1125 point 15k) — marks every open descriptor of this
+/// process numbered `first` or above close-on-exec, so no child it starts inherits one. The
+/// update helper calls it before anything else: systemd passes an `Accept=yes` connection as
+/// descriptor 3 as well as on standard input. Returns how many descriptors it changed. Lives
+/// here because it needs `fcntl` on a descriptor number, and only this crate may use `unsafe`.
+/// Off Linux, nothing.
+pub fn close_on_exec_from(first: i32) -> std::io::Result<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        sys::close_on_exec_from(first)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = first;
+        Ok(0)
+    }
+}
+
 /// REQ: CLU-008 (T6.11) — the size and free space (for unprivileged users) of the filesystem
 /// holding `path`, in bytes: `(total, available)`. `None` off Linux or when it can't be read.
 /// Lives here because it needs a syscall, and only this crate may use `unsafe`.

@@ -52,3 +52,5 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 MemoryMax=128M
 TasksMax=16
 UMask=0077
+# Anything left in the unit's cgroup is killed when the run ends (stated, not left to the default).
+KillMode=control-group
