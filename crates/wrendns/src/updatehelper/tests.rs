@@ -6,6 +6,7 @@
 
 mod boundary;
 mod children;
+mod closure;
 mod config;
 mod fakes;
 mod index;

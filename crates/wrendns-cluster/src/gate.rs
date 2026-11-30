@@ -60,11 +60,15 @@ pub enum Feature {
     /// refuses a stored `[telemetry.qlog]` entry that names `record_answers`, so the first `false`
     /// waits for every member.
     QlogAnswers,
+    /// `own_fetches_bypass_lists` in the stored `[filter]` entry (UPS-009, T26.8, ADR-1127,
+    /// CLU-010): `filter` refuses unknown fields, so an older member refuses an entry that names
+    /// the key, and the first `false` waits for every member.
+    OwnFetchBypass,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 14] = [
+    pub const ALL: [Feature; 15] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -79,6 +83,7 @@ impl Feature {
         Self::DnsProviderDelegation,
         Self::GuardedConfirmRelay,
         Self::QlogAnswers,
+        Self::OwnFetchBypass,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -98,6 +103,7 @@ impl Feature {
             Self::DnsProviderDelegation => "dns_provider_delegation",
             Self::GuardedConfirmRelay => "guarded_confirm_relay",
             Self::QlogAnswers => "qlog_answers",
+            Self::OwnFetchBypass => "own_fetch_bypass",
         }
     }
 
@@ -120,6 +126,7 @@ impl Feature {
             Self::DnsProviderDelegation => "delegated DNS providers",
             Self::GuardedConfirmRelay => "the confirm relayed by the primary",
             Self::QlogAnswers => "answer addresses in the query log (segment version 2)",
+            Self::OwnFetchBypass => "the switch for the node's own downloads past its block lists",
         }
     }
 }
@@ -134,7 +141,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 14] = [
+const ANNOUNCED: [Feature; 15] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -149,6 +156,7 @@ const ANNOUNCED: [Feature; 14] = [
     Feature::DnsProviderDelegation,
     Feature::GuardedConfirmRelay,
     Feature::QlogAnswers,
+    Feature::OwnFetchBypass,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -289,7 +297,8 @@ mod tests {
                 "otlp_options".to_owned(),
                 "dns_provider_delegation".to_owned(),
                 "guarded_confirm_relay".to_owned(),
-                "qlog_answers".to_owned()
+                "qlog_answers".to_owned(),
+                "own_fetch_bypass".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

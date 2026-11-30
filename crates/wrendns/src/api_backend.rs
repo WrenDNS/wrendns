@@ -3005,6 +3005,33 @@ impl Backend for ApiBackend {
             .model(&cfg.map.geoip, crate::pipeline::unix_now()))
     }
 
+    // REQ: OBS-902, API-901 (T26.9) - "Check": the size the source announces, and the space.
+    fn geoip_check(&self) -> Result<wrendns_api::model::GeoipCheck, Problem> {
+        let cfg = self.src.config.load();
+        if cfg.node.role == wrendns_config::Role::Resolver {
+            return Err(Problem::not_found("this node keeps no GeoIP database"));
+        }
+        let c = self
+            .src
+            .geoip
+            .check(&cfg.map.geoip, crate::pipeline::unix_now());
+        Ok(wrendns_api::model::GeoipCheck {
+            url: c.url,
+            size_bytes: c.size,
+            inflated_estimate_bytes: c.inflated_estimate,
+            need_bytes: c.need.map(|n| n.total()),
+            min_free_bytes: c.need.map(|n| n.min_free),
+            free_checked: c.free.is_some(),
+            free_bytes: c.free,
+            max_size_bytes: c.max_size,
+            ok: c.ok,
+            code: c.code,
+            detail: c.detail,
+            dir: c.dir,
+            dir_writable: c.dir_writable,
+        })
+    }
+
     fn geoip_delete(&self) -> Result<wrendns_api::model::GeoipStatus, Problem> {
         let cfg = self.src.config.load();
         if cfg.node.role == wrendns_config::Role::Resolver {
@@ -6884,6 +6911,23 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
                         .any(|k| k == "telemetry.qlog.record_answers")) =>
         {
             Some(wrendns_cluster::gate::Feature::QlogAnswers)
+        }
+        // REQ: UPS-009, CLU-010 (T26.8, ADR-1127) - likewise `own_fetches_bypass_lists = false`
+        // in the stored `[filter]` entry (`FilterConfig` refuses unknown fields); on is left out.
+        ManagedKind::Filter
+            if w.body
+                .as_ref()
+                .and_then(|b| b.get("own_fetches_bypass_lists"))
+                .is_some_and(|v| v == &serde_json::Value::Bool(false))
+                || (w.body.is_some()
+                    && src
+                        .file_config
+                        .load_full()
+                        .file_set
+                        .iter()
+                        .any(|k| k == "filter.own_fetches_bypass_lists")) =>
+        {
+            Some(wrendns_cluster::gate::Feature::OwnFetchBypass)
         }
         _ => None,
     };

@@ -92,9 +92,8 @@ fn oidc_fetch() -> io::Result<wrendns_api::auth::oidc::Fetch> {
     if let Some(f) = FETCH.get() {
         return Ok(Arc::clone(f));
     }
-    let client =
-        wrendns_filter::fetch::Client::new(Arc::new(wrendns_filter::fetch::SystemResolver), &[])
-            .map_err(io::Error::other)?;
+    let client = wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[])
+        .map_err(io::Error::other)?;
     let fetch: Fetch = Arc::new(move |req| {
         let client = client.clone();
         Box::pin(async move {

@@ -110,6 +110,24 @@ impl Backend for Fake {
         self.geoip_status()
             .ok_or_else(|| Problem::not_found("no database"))
     }
+    fn geoip_check(&self) -> Result<crate::model::GeoipCheck, Problem> {
+        self.seen.lock().unwrap().push("geoip check".into());
+        Ok(crate::model::GeoipCheck {
+            url: Some("https://mirror.example/db.csv.gz".into()),
+            size_bytes: Some(4_900_000),
+            inflated_estimate_bytes: Some(39_200_000),
+            need_bytes: Some(120_000_000),
+            min_free_bytes: Some(67_108_864),
+            free_bytes: Some(5_000_000_000),
+            free_checked: true,
+            max_size_bytes: 2_147_483_648,
+            ok: true,
+            code: None,
+            detail: None,
+            dir: "/var/lib/wrendns/geoip".into(),
+            dir_writable: true,
+        })
+    }
     fn geoip_delete(&self) -> Result<crate::model::GeoipStatus, Problem> {
         self.seen.lock().unwrap().push("geoip delete".into());
         self.geoip_status()
@@ -2261,7 +2279,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 209 with CLD-904's /dns-providers/{name}/verify (T36.10b step b5).
     // 210 with API-904's POST /guarded/pending/{id}/confirm-relay (T27.14g).
     // 211 with OBS-902's POST /system/notices/{id}/dismiss (T26.7 stage B).
-    assert_eq!(paths.len(), 211);
+    // 212 with OBS-902's POST /map/geoip/check (T26.9).
+    assert_eq!(paths.len(), 212);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

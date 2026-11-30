@@ -196,7 +196,7 @@ fn prepare(c: &SinkConfig) -> Result<Ready, String> {
             }
         }
         SinkKind::Webhook => {
-            wrendns_filter::fetch::Client::new(Arc::new(wrendns_filter::fetch::SystemResolver), &[])
+            wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[])
                 .map(|cl| Ready::Webhook(Box::new(cl)))
         }
     }

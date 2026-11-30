@@ -1522,8 +1522,7 @@ pub(crate) async fn run(
     src: Arc<crate::http::Sources>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) {
-    let resolver: Arc<dyn wrendns_filter::fetch::Resolve> =
-        Arc::new(wrendns_filter::fetch::SystemResolver);
+    let resolver: Arc<dyn wrendns_filter::fetch::Resolve> = crate::node_resolver::shared();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Done>();
     let mut slots: HashMap<String, Slot> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
@@ -1707,8 +1706,7 @@ pub(crate) async fn check_draft(
             credential_sent = false;
         }
     }
-    let resolver: Arc<dyn wrendns_filter::fetch::Resolve> =
-        Arc::new(wrendns_filter::fetch::SystemResolver);
+    let resolver: Arc<dyn wrendns_filter::fetch::Resolve> = crate::node_resolver::shared();
     let out = match read_one(&r, &resolver, &src.secrets, Keep::default()).await {
         Ok(Read::Routed(p)) => RouterCheck {
             ok: true,

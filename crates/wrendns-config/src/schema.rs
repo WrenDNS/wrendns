@@ -2044,6 +2044,23 @@ pub struct FilterConfig {
     /// REQ: FLT-901 (T24.29) — the size of the Ad Block category: `light`, `pro` (default, the
     /// list the bundles used to name by hand), `pro_plus` or `ultimate`.
     pub ads_tier: AdsTier,
+    /// REQ: UPS-009, OBS-902, API-901 (T26.8, ADR-1122 section 7, owner decision 2026-11-29) - the
+    /// node's own fetches (the update check, the GeoIP download, list downloads, alert and sink
+    /// endpoints, provider and router clients) find their servers through the configured
+    /// upstreams and the system's name servers, not through this node's own block lists. On by
+    /// default. Turn it off when you block a host on purpose that this node itself contacts: its
+    /// fetches then follow the block lists, and one that fails because of them says so
+    /// (`blocked_by_own_list`, with the list's name). The key sits here and not under `[upstream]`
+    /// because `upstream` is the array of `[[upstream]]` tables and cannot also be a table
+    /// (ADR-1127). Written to the shared configuration only when off, so a build that does not
+    /// know it still reads the file (CLU-010).
+    #[serde(skip_serializing_if = "own_fetches_bypass_is_on")]
+    pub own_fetches_bypass_lists: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // the signature serde's `skip_serializing_if` requires
+fn own_fetches_bypass_is_on(on: &bool) -> bool {
+    *on
 }
 
 /// REQ: FLT-901 (T24.29) — which of `HaGeZi`'s ad and tracker lists the `ads` category uses.
@@ -2087,6 +2104,7 @@ impl Default for FilterConfig {
             stale_after_days: 30,
             entry_budget: 1_000_000,
             ads_tier: AdsTier::Pro,
+            own_fetches_bypass_lists: true,
         }
     }
 }
@@ -2325,7 +2343,7 @@ pub struct MapConfig {
 /// REQ: OBS-902 (T26.4, ADR-959) - the optional country database for the world view: nothing is
 /// downloaded until an admin turns this on, and it is never bundled. Each node that serves the
 /// console fetches its own copy from the source below, at most once a day, in the background.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct MapGeoipConfig {
     /// Off (the default): nothing is fetched and the world view says GeoIP is off. On: this node
@@ -2343,6 +2361,51 @@ pub struct MapGeoipConfig {
     /// Two-letter country code arcs start from. Unset: arcs start at "Your network".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub home_country: Option<SafeString>,
+    /// REQ: OBS-902, NFR-001 (T26.9, ADR-1122 section 5) - the largest file a download may be
+    /// (16 MiB to 4 GiB; default 2 GiB). A file whose announced length is above it is refused
+    /// before a byte is written, with both numbers.
+    pub max_size: ByteSize,
+    /// The space that must stay free on the database's disk after an install (0 to 64 GiB).
+    /// Unset: the larger of 64 MiB and 10 % of the space the install needs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_free: Option<ByteSize>,
+    /// Keep the database in use as `.prev` while a new one is installed: `auto` (up to 256 MiB),
+    /// `always` or `never`.
+    pub keep_previous: GeoipKeepPrevious,
+    /// Where the database is kept: an absolute path this node can write. Unset: `geoip` in the
+    /// data directory. A Pi can keep it on a USB disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<SafeString>,
+    /// The most bytes a second an install writes (1 MiB/s to 1 GiB/s; default 8 MiB/s), so the
+    /// page cache and the disk's queue stay free for DNS.
+    pub write_rate: ByteSize,
+}
+
+/// REQ: OBS-902 (T26.9) - when the database in use is kept as `.prev` during an install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GeoipKeepPrevious {
+    /// On up to 256 MiB.
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+impl Default for MapGeoipConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            source_url: None,
+            sha256: None,
+            home_country: None,
+            max_size: ByteSize::gib(2),
+            min_free: None,
+            keep_previous: GeoipKeepPrevious::Auto,
+            dir: None,
+            write_rate: ByteSize::mib(8),
+        }
+    }
 }
 
 impl Default for MapConfig {

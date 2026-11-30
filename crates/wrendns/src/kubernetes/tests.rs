@@ -493,9 +493,7 @@ async fn flt_017_watcher_against_a_fake_api_server() {
     let dir = tempfile::tempdir().unwrap();
     let token = dir.path().join("token");
     std::fs::write(&token, "first\n").unwrap();
-    let client =
-        wrendns_filter::fetch::Client::new(Arc::new(wrendns_filter::fetch::SystemResolver), &[])
-            .unwrap();
+    let client = wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[]).unwrap();
     let api = Arc::new(Api::new(
         format!("http://{addr}"),
         token.clone(),
@@ -602,9 +600,7 @@ async fn flt_017_dns_answers_under_a_failing_watcher() {
     let dir = tempfile::tempdir().unwrap();
     let token = dir.path().join("token");
     std::fs::write(&token, "t").unwrap();
-    let client =
-        wrendns_filter::fetch::Client::new(Arc::new(wrendns_filter::fetch::SystemResolver), &[])
-            .unwrap();
+    let client = wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[]).unwrap();
     let api = Arc::new(Api::new(
         format!("http://{addr}"),
         token,

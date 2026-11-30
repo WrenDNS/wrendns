@@ -1123,10 +1123,8 @@ impl Api {
         } else {
             host
         };
-        let client = wrendns_filter::fetch::Client::with_ca_file(
-            Arc::new(wrendns_filter::fetch::SystemResolver),
-            CA_PATH,
-        )?;
+        let client =
+            wrendns_filter::fetch::Client::with_ca_file(crate::node_resolver::shared(), CA_PATH)?;
         Ok(Self::new(
             format!("https://{host}:{port}"),
             PathBuf::from(TOKEN_PATH),

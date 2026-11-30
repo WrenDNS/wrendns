@@ -170,6 +170,8 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
             "stale_after_days",
             "entry_budget",
             "ads_tier",
+            // REQ: UPS-009 (T26.8) - the node's own fetches skip its own block lists.
+            "own_fetches_bypass_lists",
         ],
         ManagedKind::Drill => &["schedule", "nodes"],
         ManagedKind::Access => &["allowed_networks"],
@@ -256,6 +258,9 @@ pub(crate) fn section_json(kind: ManagedKind, cfg: &Config) -> Value {
         // (T27.5) - `[probe] targets` likewise: an empty list, not null, is what the field holds.
         let missing = if matches!(*k, "snmp_agent" | "snmp_credential" | "targets") {
             Value::Array(Vec::new())
+        } else if *k == "own_fetches_bypass_lists" {
+            // REQ: UPS-009 (T26.8) - left out of a serialization while on (the default).
+            Value::Bool(true)
         } else {
             Value::Null
         };
@@ -972,7 +977,7 @@ pub(crate) fn impact(kind: ManagedKind, put: bool) -> String {
         (ManagedKind::Dnssec, true) => "Applies on every node within a few seconds (the next reload), with no restart. Answers already cached keep their status until they expire.".into(),
         (ManagedKind::Dnssec, false) => "The config file's DNSSEC settings (or the defaults) apply again on every node within a few seconds.".into(),
         // REQ: FLT-004 (T27.11) - the list fetcher reads [filter] at start (restart_only_changes).
-        (ManagedKind::Filter, true) => "The entry budget and the ad block size apply on every node within seconds (a new size downloads the other list); the refresh and stale settings take effect after a restart of every node: the list fetcher reads them at start.".into(),
+        (ManagedKind::Filter, true) => "The entry budget, the ad block size and the switch for the node's own downloads apply on every node within seconds (a new size downloads the other list); the refresh and stale settings take effect after a restart of every node: the list fetcher reads them at start.".into(),
         (ManagedKind::Filter, false) => "The config file's list settings (or the defaults) apply again after a restart of every node.".into(),
         // REQ: CLU-014 (T27.11) - the drill scheduler reads the schedule on each check.
         (ManagedKind::Drill, true) => "Applies without a restart: the drill schedule is read again at each check (within a minute).".into(),
@@ -1046,6 +1051,39 @@ entry_budget = 500000
             )
             .is_err()
         );
+    }
+
+    /// REQ: UPS-009 (T26.8) - the switch for the node's own downloads is an editable field of the
+    /// filter kind: on by default and not written when on, off when stored, and the file wins.
+    #[test]
+    fn ups_009_filter_settings_carry_the_own_fetch_switch() {
+        let file = cfg("", "file");
+        assert!(file.filter.own_fetches_bypass_lists, "on by default");
+        let stored = normalize(
+            ManagedKind::Filter,
+            &body_of(&[("own_fetches_bypass_lists", Value::Bool(false))]),
+        )
+        .unwrap();
+        let mut merged = file.clone();
+        overlay(&mut merged, &file, ManagedKind::Filter, &stored).unwrap();
+        assert!(!merged.filter.own_fetches_bypass_lists);
+        // On is the default: the shared section does not carry the key (a build that lacks it still reads the file).
+        let json = serde_json::to_value(&file.filter).unwrap();
+        assert!(json.get("own_fetches_bypass_lists").is_none());
+        let off = cfg("[filter]\nown_fetches_bypass_lists = false\n", "file");
+        let mut kept = off.clone();
+        overlay(
+            &mut kept,
+            &off,
+            ManagedKind::Filter,
+            &normalize(
+                ManagedKind::Filter,
+                &body_of(&[("own_fetches_bypass_lists", Value::Bool(true))]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!kept.filter.own_fetches_bypass_lists, "the file wins");
     }
 
     /// REQ: DNS-019 (T24.12) — the stored `[special]` section lays over the defaults, a field

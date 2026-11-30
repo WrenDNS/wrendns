@@ -435,3 +435,42 @@ test.describe('flt_906 rpz lists', () => {
     }
   });
 });
+
+// REQ: UPS-009, OBS-902, API-901 (T26.8) - the switch that lets the node's own downloads skip its own
+// block lists, on the Upstreams page.
+test.describe('obs_902 own fetches', () => {
+  test('obs_902 admin turns the own-fetch bypass off', async ({ browser }) => {
+    const page = await signedIn(browser, ADMIN, 'upstreams');
+    try {
+      const card = page.getByTestId('own-fetches-card');
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      // On by default, and nothing to save until it changes.
+      const box = card.getByTestId('own-fetches-bypass');
+      await expect(box).toBeChecked();
+      await expect(card.getByTestId('own-fetches-save')).toBeDisabled();
+      await box.uncheck();
+      const put = page.waitForRequest((r) => r.url().includes('/filter-settings/default') && r.method() === 'PUT');
+      await card.getByTestId('own-fetches-save').click();
+      expect((await put).postDataJSON()).toMatchObject({ own_fetches_bypass_lists: false });
+      await expect(card.getByTestId('own-fetches-notice')).toContainText('follow its block lists');
+      // It persists, and the Lists page's own form does not put it back.
+      await page.reload();
+      await expect(page.getByTestId('own-fetches-bypass')).not.toBeChecked({ timeout: 30_000 });
+      await page.goto('/#/lists');
+      const lists = page.getByTestId('filter-settings-card');
+      await expect(lists).toBeVisible({ timeout: 30_000 });
+      await lists.getByTestId('filter-settings-edit').click();
+      await lists.getByRole('button', { name: 'Check' }).click();
+      await lists.getByRole('button', { name: 'Apply' }).click();
+      await expect(lists.getByTestId('filter-settings-edit')).toBeVisible();
+      await page.goto('/#/upstreams');
+      await expect(page.getByTestId('own-fetches-bypass')).not.toBeChecked({ timeout: 30_000 });
+      // Back on, for the tests after this one.
+      await page.getByTestId('own-fetches-bypass').check();
+      await page.getByTestId('own-fetches-save').click();
+      await expect(page.getByTestId('own-fetches-notice')).toContainText('skip its block lists');
+    } finally {
+      await page.context().close();
+    }
+  });
+});

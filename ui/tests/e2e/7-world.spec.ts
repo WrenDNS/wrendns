@@ -42,8 +42,15 @@ test.beforeAll(async () => {
     (req, res) => {
       hits++;
       if (req.url === '/dbip.csv.gz') {
-        res.writeHead(200, { 'content-type': 'application/gzip' });
-        res.end(gzipSync(Buffer.from(CSV + '\n')));
+        // A real source announces its length: Check and the space gate go by it.
+        const body = gzipSync(Buffer.from(CSV + '\n'));
+        res.writeHead(200, { 'content-type': 'application/gzip', 'content-length': String(body.length) });
+        res.end(body);
+      } else if (req.url === '/big.csv.gz') {
+        // REQ: OBS-902 (T26.9) - a file of 20 MiB: over the 16 MiB smallest `max_size`, so Check refuses it
+        // from the response's length alone (the node closes the request without reading the body).
+        res.writeHead(200, { 'content-type': 'application/gzip', 'content-length': String(20 * 1024 * 1024) });
+        res.end(Buffer.alloc(20 * 1024 * 1024, 1));
       } else {
         res.writeHead(404);
         res.end();
@@ -56,6 +63,9 @@ test.afterAll(async () => {
   await new Promise<void>((ok) => source.close(() => ok()));
 });
 const SOURCE_URL = `https://127.0.0.1:${PORTS.geoipSource}/dbip.csv.gz`;
+const BIG_URL = `https://127.0.0.1:${PORTS.geoipSource}/big.csv.gz`;
+// Every control of the GeoIP card an admin has and nobody else does (T26.9 added the check and the limits).
+const GEOIP_CONTROLS = ['geoip-toggle', 'geoip-url', 'geoip-sha', 'geoip-home', 'geoip-save', 'geoip-update', 'geoip-delete', 'geoip-check-btn', 'geoip-limits', 'geoip-max-size', 'geoip-min-free', 'geoip-keep-previous', 'geoip-dir', 'geoip-write-rate'];
 
 let adminState: Awaited<ReturnType<BrowserContext['storageState']>>;
 test.beforeAll(async ({ browser }) => {
@@ -372,14 +382,102 @@ test('obs_902 geoip toggle and status', async ({ browser }) => {
 
 test('obs_902 admin updates now', async ({ browser }) => {
   const o = await card(browser);
+  // Download is offered once Check has shown the size and the space (T26.9).
+  await expect(o.page.getByTestId('geoip-update')).toBeDisabled();
+  await o.page.getByTestId('geoip-check-btn').click();
+  await expect(o.page.getByTestId('geoip-check-verdict')).toContainText('can go ahead');
   const before = hits;
   await expect(o.page.getByTestId('geoip-update')).toBeEnabled();
   await o.page.getByTestId('geoip-update').click();
-  await expect(o.page.getByTestId('geoip-notice')).toContainText('Fetching now');
+  await expect(o.page.getByTestId('geoip-notice')).toContainText('Downloading now');
   // The node fetches (a second request to the source) and the status returns to Ready.
   await expect.poll(() => hits, { timeout: 30_000 }).toBe(before + 1);
   await expect(o.page.getByTestId('geoip-state')).toContainText('Ready', { timeout: 30_000 });
   expect(await (await o.page.request.get('/api/v1/map/geoip')).json()).toMatchObject({ state: 'ready' });
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
+});
+
+// REQ: OBS-902, NFR-001, API-901 (T26.9) - "Check" asks the source for the size and shows it with the space
+// before anything is downloaded; a file over the limit is refused with both numbers, and Download waits for a
+// check that says the install can go ahead.
+test('obs_902 admin checks the size before download', async ({ browser }) => {
+  const o = await card(browser);
+  await expect(o.page.getByTestId('geoip-check')).toHaveCount(0);
+  await expect(o.page.getByTestId('geoip-update')).toBeDisabled();
+  const free = await o.page.getByTestId('geoip-free').textContent();
+  expect(free).toMatch(/(KiB|MiB|GiB) on the volume|not checked/);
+  // The check: the size, what the install needs, the space, the verdict. Nothing is downloaded.
+  const before = hits;
+  await o.page.getByTestId('geoip-check-btn').click();
+  await expect(o.page.getByTestId('geoip-check-size')).toContainText('KiB');
+  await expect(o.page.getByTestId('geoip-check-need')).toContainText('free');
+  await expect(o.page.getByTestId('geoip-check-free')).toContainText('geoip');
+  await expect(o.page.getByTestId('geoip-check-verdict')).toContainText('can go ahead');
+  await expect(o.page.getByTestId('geoip-check')).toHaveAttribute('data-ok', 'true');
+  await expect(o.page.getByTestId('geoip-update')).toBeEnabled();
+  expect(hits - before, 'one request, the check, and no download').toBe(1);
+  const status = await (await o.page.request.get('/api/v1/map/geoip')).json();
+  expect(status.state).toBe('ready');
+  // A file longer than the limit: the source says 20 MiB, the limit is its smallest, 16 MiB.
+  await o.page.getByTestId('geoip-url').fill(BIG_URL);
+  await o.page.getByTestId('geoip-max-size').fill('16MiB');
+  await o.page.getByTestId('geoip-save').click();
+  await expect(o.page.getByTestId('geoip-notice')).toContainText('Saved');
+  await expect(o.page.getByTestId('geoip-check')).toHaveCount(0);
+  await o.page.getByTestId('geoip-check-btn').click();
+  const verdict = o.page.getByTestId('geoip-check-verdict');
+  await expect(verdict).toContainText('too_large');
+  await expect(verdict).toContainText('20.0 MiB');
+  await expect(verdict).toContainText('16.0 MiB');
+  await expect(o.page.getByTestId('geoip-check')).toHaveAttribute('data-ok', 'false');
+  await expect(o.page.getByTestId('geoip-update')).toBeDisabled();
+  // The scheduled path refuses it too: the status says so with the same numbers, and keeps the database.
+  await expect(o.page.getByTestId('geoip-error')).toContainText('too_large', { timeout: 30_000 });
+  await expect(o.page.getByTestId('geoip-error-detail')).toContainText('16.0 MiB');
+  await expect(o.page.getByTestId('geoip-state')).toContainText('Ready');
+  // Put the source back so the next tests find the small database.
+  await o.page.getByTestId('geoip-url').fill(SOURCE_URL);
+  await o.page.getByTestId('geoip-max-size').fill('2GiB');
+  await o.page.getByTestId('geoip-save').click();
+  await expect(o.page.getByTestId('geoip-notice')).toContainText('Saved');
+  await expect(o.page.getByTestId('geoip-state')).toContainText('Ready', { timeout: 30_000 });
+  await expect(o.page.getByTestId('geoip-size')).toContainText('6 rows', { timeout: 30_000 });
+  for (let i = o.problems.length - 1; i >= 0; i--) if (/status of [45]\d\d \(/.test(o.problems[i])) o.problems.splice(i, 1);
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
+});
+
+// REQ: OBS-902, NFR-001 (T26.9) - the limits are an admin's: an admin edits them in the card and they persist
+// with the rest of `[map.geoip]` (the source and the pin are kept when a limit is saved).
+test('obs_902 admin sets geoip limits', async ({ browser }) => {
+  const o = await card(browser);
+  await expect(o.page.getByTestId('geoip-max-size')).toHaveValue('2GiB');
+  await expect(o.page.getByTestId('geoip-write-rate')).toHaveValue('8MiB');
+  await o.page.getByTestId('geoip-max-size').fill('1GiB');
+  await o.page.getByTestId('geoip-min-free').fill('128MiB');
+  await o.page.getByTestId('geoip-keep-previous').selectOption('never');
+  await o.page.getByTestId('geoip-write-rate').fill('16MiB');
+  await o.page.getByTestId('geoip-save').click();
+  await expect(o.page.getByTestId('geoip-notice')).toContainText('Saved');
+  const entry = await (await o.page.request.get('/api/v1/map-settings/default')).json();
+  expect(entry.definition.geoip).toMatchObject({ max_size: '1GiB', min_free: '128MiB', keep_previous: 'never', write_rate: '16MiB', source_url: SOURCE_URL, home_country: 'NL' });
+  // A value out of range is refused with the field's name; nothing was changed.
+  await o.page.getByTestId('geoip-max-size').fill('8GiB');
+  await o.page.getByTestId('geoip-save').click();
+  await expect(o.page.getByRole('alert')).toContainText('map.geoip.max_size');
+  // Back to the defaults.
+  await o.page.reload();
+  await o.page.getByTestId('geoip-max-size').fill('2GiB');
+  await o.page.getByTestId('geoip-min-free').fill('');
+  await o.page.getByTestId('geoip-keep-previous').selectOption('auto');
+  await o.page.getByTestId('geoip-write-rate').fill('8MiB');
+  await o.page.getByTestId('geoip-save').click();
+  await expect(o.page.getByTestId('geoip-notice')).toContainText('Saved');
+  const back = await (await o.page.request.get('/api/v1/map-settings/default')).json();
+  expect(back.definition.geoip).toMatchObject({ max_size: '2GiB', keep_previous: 'auto', write_rate: '8MiB' });
+  expect(back.definition.geoip.min_free ?? null).toBeNull();
+  for (let i = o.problems.length - 1; i >= 0; i--) if (/status of [45]\d\d \(/.test(o.problems[i])) o.problems.splice(i, 1);
   expect(o.problems).toEqual([]);
   await o.ctx.close();
 });
@@ -396,7 +494,7 @@ test('obs_902 viewer sees geoip read-only', async ({ browser }) => {
   await expect(page.getByTestId('geoip-state')).toContainText('Ready');
   await expect(page.getByTestId('geoip-attribution')).toContainText('DB-IP.com');
   await expect(page.getByTestId('geoip-readonly')).toContainText('Only an admin changes this');
-  for (const id of ['geoip-toggle', 'geoip-url', 'geoip-sha', 'geoip-home', 'geoip-save', 'geoip-update', 'geoip-delete']) await expect(page.getByTestId(id)).toHaveCount(0);
+  for (const id of GEOIP_CONTROLS) await expect(page.getByTestId(id)).toHaveCount(0);
   await ctx.close();
 });
 
@@ -416,7 +514,7 @@ test('obs_902 operator sees geoip read-only', async ({ browser }) => {
   // The status is shown; no control is.
   await expect(page.getByTestId('geoip-state')).toContainText('Ready');
   await expect(page.getByTestId('geoip-readonly')).toContainText('Only an admin changes this');
-  for (const id of ['geoip-toggle', 'geoip-url', 'geoip-sha', 'geoip-home', 'geoip-save', 'geoip-update', 'geoip-delete']) await expect(page.getByTestId(id)).toHaveCount(0);
+  for (const id of GEOIP_CONTROLS) await expect(page.getByTestId(id)).toHaveCount(0);
   // The server says no whatever a script does: not the toggle, not the actions, nor a bare PUT of `[map]` that touches it.
   const csrf = (await (await ctx.request.get('/api/v1/auth/status')).json()).csrfToken as string;
   const h = { 'x-csrf-token': csrf };
@@ -444,6 +542,80 @@ test('obs_902 operator sees geoip read-only', async ({ browser }) => {
   await expect(page.getByTestId('world-setting-link')).toHaveCount(0);
   for (let i = problems.length - 1; i >= 0; i--) if (/status of [45]\d\d \(/.test(problems[i])) problems.splice(i, 1);
   expect(problems).toEqual([]);
+  await ctx.close();
+});
+
+// REQ: OBS-902, NFR-001 (T26.9) - an operator reads the limits and cannot change them or run a check.
+test('obs_902 operator sees geoip limits read-only', async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto('/#/settings?tab=queries');
+  await page.getByLabel('Username', { exact: true }).fill(OPERATOR.user);
+  await page.getByLabel('Password', { exact: true }).fill(OPERATOR.pass);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByTestId('geoip-card')).toBeVisible({ timeout: 30_000 });
+  const limits = page.getByTestId('geoip-limits-readonly');
+  await expect(limits).toContainText('largest file 2GiB');
+  await expect(limits).toContainText('write rate 8MiB');
+  await expect(limits).toContainText('keep it up to 256 MiB');
+  for (const id of GEOIP_CONTROLS) await expect(page.getByTestId(id)).toHaveCount(0);
+  // The server refuses whatever a script does: the check, and a change of a limit.
+  const csrf = (await (await ctx.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+  const h = { 'x-csrf-token': csrf };
+  expect((await ctx.request.post('/api/v1/map/geoip/check', { headers: h })).status()).toBe(403);
+  const raise = await ctx.request.put('/api/v1/map-settings/default', { headers: h, data: { geoip: { max_size: '4GiB' } } });
+  expect(raise.status()).toBe(403);
+  expect(await raise.text()).toContain('geoip');
+  const entry = await (await ctx.request.get('/api/v1/map-settings/default')).json();
+  expect(entry.definition.geoip.max_size, 'the limit was not changed').toBe('2GiB');
+  await ctx.close();
+});
+
+// REQ: UPS-009, OBS-902 (T26.8) - a download that failed because one of the node's own lists blocks the
+// source's host names the list and the host, and an operator may allow the name (a quick rule, audited
+// like any change); a viewer reads it and is told who can.
+test('obs_902 geoip card names a block by our own list', async ({ browser }) => {
+  const failed = {
+    enabled: true,
+    state: 'failed',
+    rows: 0,
+    sizeBytes: 0,
+    old: false,
+    attribution: 'IP geolocation by DB-IP.com (CC BY 4.0)',
+    lastError: 'blocked_by_own_list',
+    blockedHost: 'download.db-ip.com',
+    blockedList: 'Ads and trackers',
+  };
+  const mock = async (page: Page) => {
+    await page.route(/\/api\/v1\/map\/geoip$/, (route) => (route.request().method() === 'GET' ? route.fulfill({ json: failed }) : route.fallback()));
+  };
+  // The admin: the list and the host are named, and the action sends one allow rule for the host.
+  const admin = await open(browser, null, { mock: false });
+  await mock(admin.page);
+  const rule: unknown[] = [];
+  await admin.page.route(/\/api\/v1\/rules\/own-fetch-download-db-ip-com$/, async (route) => {
+    rule.push(route.request().postDataJSON());
+    await route.fulfill({ json: { impact: 'Allowed.', warnings: [] } });
+  });
+  await admin.page.goto('/#/settings?tab=queries');
+  await expect(admin.page.getByTestId('geoip-card')).toBeVisible();
+  await expect(admin.page.getByTestId('geoip-own-block-list')).toHaveText('Ads and trackers');
+  await expect(admin.page.getByTestId('geoip-own-block-host')).toHaveText('download.db-ip.com');
+  await admin.page.getByTestId('geoip-own-block-allow').click();
+  await expect(admin.page.getByTestId('geoip-own-block-allowed')).toBeVisible();
+  expect(rule).toEqual([expect.objectContaining({ action: 'allow', domain: 'download.db-ip.com' })]);
+  await admin.ctx.close();
+  // A viewer reads the same words and has no action.
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await mock(page);
+  await page.goto('/#/settings?tab=queries');
+  await page.getByLabel('Username', { exact: true }).fill(VIEWER.user);
+  await page.getByLabel('Password', { exact: true }).fill(VIEWER.pass);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByTestId('geoip-own-block-list')).toHaveText('Ads and trackers', { timeout: 30_000 });
+  await expect(page.getByTestId('geoip-own-block-allow')).toHaveCount(0);
+  await expect(page.getByTestId('geoip-own-block-ask')).toContainText('An operator can allow this name');
   await ctx.close();
 });
 
@@ -500,8 +672,11 @@ test('obs_902 admin deletes the database', async ({ browser }) => {
   expect(hits, 'it was not fetched again').toBe(before);
   await o.page.goto('/#/world');
   await expect(o.page.getByTestId('world-unavailable')).toHaveAttribute('data-reason', 'geoip_missing');
-  // Update now brings it back; then turning it off stops everything and the world view says it is off.
+  // Download brings it back (after a check of the size, T26.9); then turning it off stops everything and the
+  // world view says it is off.
   await o.page.goto('/#/settings?tab=queries');
+  await o.page.getByTestId('geoip-check-btn').click();
+  await expect(o.page.getByTestId('geoip-check-verdict')).toContainText('can go ahead');
   await o.page.getByTestId('geoip-update').click();
   await expect(o.page.getByTestId('geoip-state')).toContainText('Ready', { timeout: 30_000 });
   await o.page.getByTestId('geoip-toggle').uncheck();

@@ -216,6 +216,12 @@ ingress:
 persistence:
   # Filter snapshots, downloaded lists, the query log, rollups, users (state.db).
   enabled: true
+  # The query log shares this volume (its retention is 2 GiB by default). The country GeoIP database
+  # needs about 64 MiB free for an update. A city or larger GeoIP edition (`[map.geoip]` `databases`,
+  # T26.10) is kept here too and needs its download, its unpacked file and its `.prev` on top: raise
+  # this to at least 3 times the file for a city edition (about 0.5 Gi for 130 MB) and 3 times a
+  # 1 GiB file (about 3 Gi), or give the database a volume of its own with `[map.geoip] dir`. The
+  # GeoIP card's Check shows what an edition needs before it is turned on.
   size: 2Gi
   storageClass: ""
   accessModes: [ReadWriteOnce]

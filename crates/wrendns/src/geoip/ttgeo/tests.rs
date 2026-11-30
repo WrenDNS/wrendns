@@ -256,7 +256,6 @@ fn obs_902_geoip_verification_rules() {
     // The production limits are the ADR's.
     assert_eq!(Limits::PRODUCTION.min_rows, 100_000);
     assert_eq!(Limits::PRODUCTION.min_countries, 150);
-    assert_eq!(Limits::PRODUCTION.max_download, 32 * 1024 * 1024);
     assert_eq!(Limits::PRODUCTION.max_inflated, 96 * 1024 * 1024);
     // The row count may change by 30% against the database it replaces.
     let mut c = Collector::default();
@@ -623,4 +622,52 @@ fn obs_902_geoip_real_file_shape_builds_under_production_limits() {
     // is below the 16 MiB file cap (about 12 MB here; the real file merges, 5.9 MB).
     assert!(t.file_len() < MAX_FILE, "{} bytes", t.file_len());
     assert!(t.v4.len() >= 362_998 && t.v6.len() >= 369_798);
+}
+
+/// REQ: OBS-902 (T26.9, ADR-1122 section 5 point 7) - the swap is `fsync` the new file, link the
+/// current file as `.prev` (when kept), one rename over the current name, `fsync` the directory.
+/// A crash before any of the four steps leaves a database under the current name that opens, the
+/// old one until the rename and the new one after it, never neither; the next install then goes
+/// through. `.prev` is there afterwards only when it is kept.
+#[test]
+fn obs_902_geoip_swap_survives_a_crash_at_each_step() {
+    for keep in [true, false] {
+        for step in [Step::SyncNew, Step::LinkPrev, Step::Rename, Step::SyncDir] {
+            let dir = tempfile::tempdir().unwrap();
+            let old = build(dir.path());
+            assert_eq!(old.month, 202_611);
+            drop(old);
+            let t = table_of(&csv()).unwrap();
+            let tmp = write_tmp(dir.path(), &t, 202_612, 2_000, None).unwrap();
+            let e = publish_with(dir.path(), &tmp, keep, Some(step)).unwrap_err();
+            assert!(e.to_string().contains("stopped"), "{step:?}: {e}");
+            // Whatever happened, the current name holds a whole database.
+            let now = Db::open_file(&path(dir.path())).unwrap();
+            let want = if step == Step::SyncDir {
+                202_612
+            } else {
+                202_611
+            };
+            assert_eq!(now.month, want, "keep {keep}, stopped before {step:?}");
+            drop(now);
+            // The retry (the temporary file is gone if the rename happened).
+            let tmp = if tmp.exists() {
+                tmp
+            } else {
+                write_tmp(dir.path(), &t, 202_612, 2_000, None).unwrap()
+            };
+            publish_with(dir.path(), &tmp, keep, None).unwrap();
+            assert_eq!(Db::open(dir.path()).unwrap().month, 202_612);
+            let prev = Db::open_file(&prev_path(dir.path()));
+            if keep && step != Step::SyncDir {
+                assert_eq!(prev.unwrap().month, 202_611, "the old file is the .prev");
+            } else if keep {
+                // The rename had happened: the retry kept the new file as `.prev` (a reinstall).
+                assert!(prev.is_ok());
+            } else {
+                assert!(prev.is_err(), "no .prev when it is not kept");
+            }
+            assert!(!tmp_path(dir.path()).exists());
+        }
+    }
 }

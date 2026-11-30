@@ -262,8 +262,7 @@ async fn ask_raw(url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
 /// REQ: API-003 (ADR-149) — `GET` the web UI's `/livez` over HTTPS. Certificate checks are
 /// off, as for the DNS probes: it connects by IP, and the certificate is read from its file.
 async fn ask_https(url: &str, timeout: Duration) -> Result<Duration, String> {
-    let client =
-        wrendns_filter::fetch::Client::insecure(Arc::new(wrendns_filter::fetch::SystemResolver))?;
+    let client = wrendns_filter::fetch::Client::insecure(crate::node_resolver::shared())?;
     let req = http::Request::get(url)
         .body(Vec::new())
         .map_err(|e| e.to_string())?;

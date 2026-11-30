@@ -3544,6 +3544,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/map/geoip/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check the GeoIP download.
+         * @description Asks the source how long the download is, without taking it, and reports what an install would
+         *     need: the download, the unpacked file (an estimate: 8 times a CSV, 3 times a MaxMind-format
+         *     file), the old file kept as `.prev`, and the reserve (`min_free`, or the larger of 64 MiB and
+         *     10 % of the rest), against the free space on the database's volume. `ok` is false, with a
+         *     `code` (`too_large`, `no_space`, `dir_unwritable`), when the install would be refused. Nothing
+         *     is written. Admin only (never an agent); audited as `map.geoip.check`.
+         */
+        post: operations["check_geoip"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/map/geoip/update": {
         parameters: {
             query?: never;
@@ -8644,19 +8669,101 @@ export interface components {
             stub?: boolean;
         };
         /**
+         * @description REQ: OBS-902, API-901 (T26.9) - what "Check" found: the size the source announces and what an
+         *     install would need, before anything is written.
+         */
+        GeoipCheck: {
+            /** @description Why not: `too_large`, `no_space`, `dir_unwritable`, `not_found`, `blocked_by_own_list`, ... */
+            code?: string | null;
+            /** @description The numbers behind `code`. */
+            detail?: string | null;
+            /** @description The directory the database is kept in. */
+            dir: string;
+            dirWritable: boolean;
+            /**
+             * Format: int64
+             * @description Free bytes on the volume; absent where the space is not checked.
+             */
+            freeBytes?: number | null;
+            /** @description False where the free space is not checked (Windows). */
+            freeChecked: boolean;
+            /**
+             * Format: int64
+             * @description The estimated unpacked size (8 times a CSV, 3 times a MaxMind-format file).
+             */
+            inflatedEstimateBytes?: number | null;
+            /**
+             * Format: int64
+             * @description `[map.geoip] max_size`.
+             */
+            maxSizeBytes: number;
+            /**
+             * Format: int64
+             * @description The reserve that must stay free (`min_free`, or its scaled default).
+             */
+            minFreeBytes?: number | null;
+            /**
+             * Format: int64
+             * @description Everything the install needs free: download, unpacked file, the kept old file and the
+             *     reserve.
+             */
+            needBytes?: number | null;
+            /** @description The install could go ahead. */
+            ok: boolean;
+            /**
+             * Format: int64
+             * @description The announced length of the download in bytes (absent: the server did not say).
+             */
+            sizeBytes?: number | null;
+            /** @description The address that answered. */
+            url?: string | null;
+        };
+        /**
          * @description REQ: OBS-902 (T26.4, ADR-959 section 6) - this node's GeoIP database: whether it is on, what
          *     it holds, and how the last fetch went. Everyone who can see the map sees it.
          */
         GeoipStatus: {
             /** @description The attribution the database's licence (CC BY 4.0) asks for. */
             attribution: string;
+            /**
+             * @description REQ: UPS-009, OBS-902 (T26.8) - with `lastError` `blocked_by_own_list`: the host the
+             *     download could not reach, which this node's own block list blocks.
+             */
+            blockedHost?: string | null;
+            /**
+             * @description With `lastError` `blocked_by_own_list`: the name of the list that blocks `blockedHost`.
+             *     "Allow this name" adds a quick rule for the host.
+             */
+            blockedList?: string | null;
+            /**
+             * Format: int64
+             * @description The length that download announced (0: not known yet).
+             */
+            downloadTotalBytes?: number;
+            /**
+             * Format: int64
+             * @description Bytes of the running (or last) download that are on disk.
+             */
+            downloadedBytes?: number;
             /** @description `[map.geoip] enabled`. */
             enabled: boolean;
+            /**
+             * Format: int64
+             * @description Free bytes on the volume the database is kept on.
+             */
+            freeBytes?: number | null;
+            /** @description False where the free space is not checked (Windows): the card says so. */
+            freeChecked?: boolean;
             /**
              * @description A stable code (`digest_mismatch`, `overlapping_ranges`, `not_found`, ...), never a
              *     response body.
              */
             lastError?: string | null;
+            /**
+             * @description REQ: OBS-902 (T26.9) - the words that explain `lastError` when it has some: the numbers of a
+             *     refusal (`too_large`, `no_space`, `needs_download`), never a response body.
+             */
+            lastErrorDetail?: string | null;
             /** @description When the next check is due (a check runs at most once a day). */
             nextCheckAt?: string | null;
             /** @description The database is more than 90 days old (it still works). */
@@ -22053,6 +22160,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GeoipStatus"];
+                };
+            };
+        };
+    };
+    check_geoip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The size and the space. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeoipCheck"];
+                };
+            };
+            /** @description This node has no GeoIP database (a resolver pod). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };

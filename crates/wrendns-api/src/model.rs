@@ -5295,10 +5295,75 @@ pub struct GeoipStatus {
     /// response body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// REQ: UPS-009, OBS-902 (T26.8) - with `lastError` `blocked_by_own_list`: the host the
+    /// download could not reach, which this node's own block list blocks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_host: Option<String>,
+    /// With `lastError` `blocked_by_own_list`: the name of the list that blocks `blockedHost`.
+    /// "Allow this name" adds a quick rule for the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_list: Option<String>,
     /// The database is more than 90 days old (it still works).
     pub old: bool,
     /// The attribution the database's licence (CC BY 4.0) asks for.
     pub attribution: String,
+    /// REQ: OBS-902 (T26.9) - the words that explain `lastError` when it has some: the numbers of a
+    /// refusal (`too_large`, `no_space`, `needs_download`), never a response body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_detail: Option<String>,
+    /// Bytes of the running (or last) download that are on disk.
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    /// The length that download announced (0: not known yet).
+    #[serde(default)]
+    pub download_total_bytes: u64,
+    /// Free bytes on the volume the database is kept on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
+    /// False where the free space is not checked (Windows): the card says so.
+    #[serde(default)]
+    pub free_checked: bool,
+}
+
+/// REQ: OBS-902, API-901 (T26.9) - what "Check" found: the size the source announces and what an
+/// install would need, before anything is written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GeoipCheck {
+    /// The address that answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The announced length of the download in bytes (absent: the server did not say).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    /// The estimated unpacked size (8 times a CSV, 3 times a MaxMind-format file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inflated_estimate_bytes: Option<u64>,
+    /// Everything the install needs free: download, unpacked file, the kept old file and the
+    /// reserve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need_bytes: Option<u64>,
+    /// The reserve that must stay free (`min_free`, or its scaled default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_free_bytes: Option<u64>,
+    /// Free bytes on the volume; absent where the space is not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
+    /// False where the free space is not checked (Windows).
+    pub free_checked: bool,
+    /// `[map.geoip] max_size`.
+    pub max_size_bytes: u64,
+    /// The install could go ahead.
+    pub ok: bool,
+    /// Why not: `too_large`, `no_space`, `dir_unwritable`, `not_found`, `blocked_by_own_list`, ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The numbers behind `code`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The directory the database is kept in.
+    pub dir: String,
+    pub dir_writable: bool,
 }
 
 /// REQ: DNS-006, OPS-011, OPS-012 (T27.2, T27.11, ADR-1006) — `GET /api/v1/node-settings/{node}`:

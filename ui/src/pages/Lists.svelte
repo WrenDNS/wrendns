@@ -13,6 +13,7 @@
   // REQ: FLT-004 (T27.11) — the list refresh and stale settings, above the lists.
   import FilterSettings from '../lib/components/FilterSettings.svelte';
   import { classifyListError } from '../lib/list-failure';
+  import AllowOwnFetch from '../lib/components/AllowOwnFetch.svelte';
   // REQ: FLT-901 (T24.29) - the Categories tab, and the lists the categories own.
   import Tabs, { activeTab, type TabItem } from '../lib/components/Tabs.svelte';
   import TabPanel from '../lib/components/TabPanel.svelte';
@@ -519,7 +520,12 @@
                   {#if advanced}<div class="muted small src">{l.source}</div>{/if}
                   {#if l.error}<div class="small err" data-testid="list-error">{l.error}</div>{/if}
                   <!-- REQ: T24.27 — a failure says what to do about it. -->
-                  {#if failure?.kind === 'too_large'}
+                  {#if failure?.kind === 'blocked_by_own_list'}
+                    <!-- REQ: UPS-009, OBS-902 (T26.8) — the node's own list blocks this list's host. -->
+                    <div class="small fix" data-testid="list-blocked-by-own-list">
+                      <AllowOwnFetch host={failure.host} list={failure.list} testid="list-own-block" />
+                    </div>
+                  {:else if failure?.kind === 'too_large'}
                     <div class="small fix" data-testid="list-too-large">
                       This list is bigger than its {bytes(failure.limit)} limit{failure.seen ? ` (the server says ${bytes(failure.seen)})` : ''}; the last good copy, if any, is still used.<HelpButton id="list-too-large" />
                       {#if can('operator') && failure.suggestedMiB}

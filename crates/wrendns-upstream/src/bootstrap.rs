@@ -40,6 +40,14 @@ impl Bootstrap {
         Self::new(parse_resolv_conf(&text, exclude))
     }
 
+    /// REQ: UPS-009 (T26.8) - the `nameserver` lines of `path`, minus `exclude`; a file that cannot be
+    /// read gives no servers. `system` reads `/etc/resolv.conf` once; the node's own fetches read it
+    /// again on every lookup, so a change of the resolver configuration is seen at the next fetch.
+    pub fn from_resolv_conf(path: &std::path::Path, exclude: &[SocketAddr]) -> Self {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        Self::new(parse_resolv_conf(&text, exclude))
+    }
+
     pub fn servers(&self) -> &[SocketAddr] {
         &self.servers
     }

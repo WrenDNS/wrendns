@@ -96,10 +96,13 @@ impl Fetch for InProcess {
     }
 }
 
-/// The same fetch from async code (`self-update` runs in a runtime already).
+/// The same fetch from async code (`self-update` runs in a runtime already). Root's own
+/// processes (`self-update`, the root commands, the recovery unit) never call
+/// `node_resolver::configure`, so the shared resolver asks only the system's name servers and
+/// the OS resolver there (ADR-1125 point 17a); the fetch child uses [`child_resolver`].
 pub(crate) async fn get_async(url: &str, max: u64, limit: Duration) -> Result<Vec<u8>, FetchError> {
-    use wrendns_filter::fetch::{Client, Conditional, Response, SystemResolver};
-    let client = Client::new(Arc::new(SystemResolver), &[]).map_err(FetchError::Failed)?;
+    use wrendns_filter::fetch::{Client, Conditional, Response};
+    let client = Client::new(crate::node_resolver::shared(), &[]).map_err(FetchError::Failed)?;
     match tokio::time::timeout(limit, client.get(url, &Conditional::default(), max)).await {
         Err(_) => Err(FetchError::TimedOut),
         Ok(Err(e)) if e.message.starts_with("larger than the") => Err(FetchError::TooLarge),
@@ -149,16 +152,27 @@ impl wrendns_filter::fetch::BodySink for Blocks {
     }
 }
 
+/// REQ: OPS-903, UPS-009 (ADR-1125 point 17a) — the resolver the fetch child finds the release
+/// server through: [`crate::node_resolver::Unconfigured`], built here from constants. The child
+/// runs as `wrendns-upd` at the request of a node that may be compromised, reads no
+/// configuration and calls no `node_resolver::configure`, and this resolver does not read the
+/// process-wide state that call sets either: it asks the system's name servers
+/// (`/etc/resolv.conf`, root's file) and then the OS resolver, never the node's upstreams,
+/// bootstrap servers or block lists, so nothing the node can write chooses the address.
+pub(crate) fn child_resolver() -> crate::node_resolver::Unconfigured {
+    crate::node_resolver::unconfigured()
+}
+
 /// REQ: OPS-903 (ADR-1125 point 15h) — the fetch child's GET: as [`get_async`], with the body
-/// in [`Blocks`], on a runtime of its own.
+/// in [`Blocks`], on a runtime of its own, resolved through [`child_resolver`].
 pub(crate) fn get_blocks(url: &str, max: u64, limit: Duration) -> Result<Blocks, FetchError> {
-    use wrendns_filter::fetch::{Client, Conditional, Streamed, SystemResolver};
+    use wrendns_filter::fetch::{Client, Conditional, Streamed};
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| FetchError::Failed(e.to_string()))?;
     rt.block_on(async move {
-        let client = Client::new(Arc::new(SystemResolver), &[]).map_err(FetchError::Failed)?;
+        let client = Client::new(Arc::new(child_resolver()), &[]).map_err(FetchError::Failed)?;
         let mut body = Blocks::default();
         let got = tokio::time::timeout(
             limit,
@@ -172,6 +186,10 @@ pub(crate) fn get_blocks(url: &str, max: u64, limit: Duration) -> Result<Blocks,
             Ok(Ok(Streamed::Body { .. })) if body.len > max => Err(FetchError::TooLarge),
             Ok(Ok(Streamed::Body { .. })) => Ok(body),
             Ok(Ok(Streamed::NotModified)) => Err(FetchError::Failed("unexpected 304".into())),
+            // No range is asked for (`Conditional::default()`), so a partial answer is refused.
+            Ok(Ok(Streamed::Partial { .. })) => {
+                Err(FetchError::Failed("unexpected partial response".into()))
+            }
         }
     })
 }

@@ -15,10 +15,9 @@
 //! act under the same lock.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
-use wrendns_filter::fetch::{Client, Conditional, Response, SystemResolver};
+use wrendns_filter::fetch::{Client, Conditional, Response};
 
 /// The release signing key (`deploy/release/wrendns-release.pub`).
 pub(crate) const RELEASE_KEY: &str = "RWRXU7+PSlC/THqf7tUqrCWT0rNnxIU3Z+bxy85CoSNkTzYQzOa+qMln";
@@ -298,7 +297,7 @@ pub(crate) async fn update(
     key: &str,
 ) -> Result<Outcome, String> {
     let base = base_url(o);
-    let client = Client::new(Arc::new(SystemResolver), &[])?;
+    let client = Client::new(crate::node_resolver::shared(), &[])?;
     let sums = fetch(&client, &format!("{base}/SHA256SUMS"), MAX_SUMS).await?;
     let sig = fetch(&client, &format!("{base}/SHA256SUMS.minisig"), MAX_SUMS).await?;
     verify_signature(key, &sums, &sig)?;

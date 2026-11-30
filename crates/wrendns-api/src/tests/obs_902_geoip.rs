@@ -21,8 +21,15 @@ fn status(enabled: bool, state: &str) -> GeoipStatus {
         size_bytes: 4_000_000,
         next_check_at: None,
         last_error: None,
+        blocked_host: None,
+        blocked_list: None,
         old: false,
         attribution: "IP geolocation by DB-IP.com (CC BY 4.0)".into(),
+        last_error_detail: None,
+        downloaded_bytes: 0,
+        download_total_bytes: 0,
+        free_bytes: Some(5_000_000_000),
+        free_checked: true,
     }
 }
 
@@ -72,6 +79,8 @@ async fn obs_902_geoip_admin_only() {
         assert_eq!(s, StatusCode::FORBIDDEN, "update");
         let (s, _, _) = send(&app, req("DELETE", "/api/v1/map/geoip", who)).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "delete");
+        let (s, _, _) = send(&app, req("POST", "/api/v1/map/geoip/check", who)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "check");
     }
     assert!(
         fake.seen
@@ -109,6 +118,8 @@ async fn obs_902_geoip_admin_only() {
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     let (s, _, v) = send(&app, req("DELETE", "/api/v1/map/geoip", &agent)).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    let (s, _, v) = send(&app, req("POST", "/api/v1/map/geoip/check", &agent)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     assert!(
         fake.seen
             .lock()
@@ -123,10 +134,20 @@ async fn obs_902_geoip_admin_only() {
     assert_eq!(v["state"], "ready");
     let (s, _, v) = send(&app, req("DELETE", "/api/v1/map/geoip", &app.bearer)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    // REQ: OBS-902, API-901 (T26.9) - Check answers the size and the space, and is audited.
+    let (s, _, v) = send(&app, req("POST", "/api/v1/map/geoip/check", &app.bearer)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["sizeBytes"], 4_900_000);
+    assert_eq!(v["needBytes"], 120_000_000);
+    assert_eq!(v["freeBytes"], 5_000_000_000u64);
+    assert_eq!(v["freeChecked"], true);
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["maxSizeBytes"], 2_147_483_648u64);
     let seen = fake.seen.lock().unwrap().clone();
+    assert!(seen.contains(&"geoip check".to_owned()), "{seen:?}");
     assert!(seen.contains(&"geoip update".to_owned()), "{seen:?}");
     assert!(seen.contains(&"geoip delete".to_owned()), "{seen:?}");
-    for action in ["map.geoip.update", "map.geoip.delete"] {
+    for action in ["map.geoip.update", "map.geoip.delete", "map.geoip.check"] {
         let audit = app
             .auth
             .state()
@@ -204,6 +225,7 @@ async fn obs_902_world_over_http() {
         ("/api/v1/map/geoip", "get"),
         ("/api/v1/map/geoip", "delete"),
         ("/api/v1/map/geoip/update", "post"),
+        ("/api/v1/map/geoip/check", "post"),
     ] {
         assert!(v["paths"][p][m].is_object(), "{m} {p}");
     }
