@@ -316,7 +316,10 @@
         "error_pct": 25,
         "event_rate": 200,
         "geoip": {
-          "enabled": false
+          "enabled": false,
+          "keep_previous": "auto",
+          "max_size": "2GiB",
+          "write_rate": "8MiB"
         },
         "min_sample": 20,
         "warn_blocked_pct": 60,
@@ -2510,6 +2513,23 @@
         "name"
       ]
     },
+    "GeoipKeepPrevious": {
+      "description": "REQ: OBS-902 (T26.9) - when the database in use is kept as `.prev` during an install.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "always",
+            "never"
+          ]
+        },
+        {
+          "description": "On up to 256 MiB.",
+          "type": "string",
+          "const": "auto"
+        }
+      ]
+    },
     "GitSourceConfig": {
       "description": "`[cluster.git]`: the cluster's configuration from a file in a Git repository (ADR-049).",
       "type": "object",
@@ -3302,7 +3322,10 @@
           "description": "REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database the world view places answers with.\nAdmin-only: an operator's change to it is refused, and a request that leaves it out keeps\nthe current one.",
           "$ref": "#/$defs/MapGeoipConfig",
           "default": {
-            "enabled": false
+            "enabled": false,
+            "keep_previous": "auto",
+            "max_size": "2GiB",
+            "write_rate": "8MiB"
           }
         },
         "min_sample": {
@@ -3349,6 +3372,14 @@
       "description": "REQ: OBS-902 (T26.4, ADR-959) - the optional country database for the world view: nothing is\ndownloaded until an admin turns this on, and it is never bundled. Each node that serves the\nconsole fetches its own copy from the source below, at most once a day, in the background.",
       "type": "object",
       "properties": {
+        "dir": {
+          "description": "Where the database is kept: an absolute path this node can write. Unset: `geoip` in the\ndata directory. A Pi can keep it on a USB disk.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
         "enabled": {
           "description": "Off (the default): nothing is fetched and the world view says GeoIP is off. On: this node\ndownloads the database and keeps it current.",
           "type": "boolean",
@@ -3361,6 +3392,46 @@
             "null"
           ],
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "keep_previous": {
+          "description": "Keep the database in use as `.prev` while a new one is installed: `auto` (up to 256 MiB),\n`always` or `never`.",
+          "$ref": "#/$defs/GeoipKeepPrevious",
+          "default": "auto"
+        },
+        "max_size": {
+          "description": "REQ: OBS-902, NFR-001 (T26.9, ADR-1122 section 5) - the largest file a download may be\n(16 MiB to 4 GiB; default 2 GiB). A file whose announced length is above it is refused\nbefore a byte is written, with both numbers.",
+          "default": "2GiB",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*[0-9]+\\s*(B|K|k|KiB|M|MiB|G|GiB|T|TiB|KB|kB|MB|GB|TB)?\\s*$"
+            }
+          ]
+        },
+        "min_free": {
+          "description": "The space that must stay free on the database's disk after an install (0 to 64 GiB).\nUnset: the larger of 64 MiB and 10 % of the space the install needs.",
+          "anyOf": [
+            {
+              "description": "Byte count: an integer, or a string with a unit such as \"32MiB\".",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*[0-9]+\\s*(B|K|k|KiB|M|MiB|G|GiB|T|TiB|KB|kB|MB|GB|TB)?\\s*$"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "sha256": {
           "description": "Pin the download to this SHA-256 (64 hex digits). Useful only with a fixed mirror URL\nwhose content you control: the publisher's monthly file changes digest every month.",
@@ -3377,6 +3448,20 @@
             "null"
           ],
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "write_rate": {
+          "description": "The most bytes a second an install writes (1 MiB/s to 1 GiB/s; default 8 MiB/s), so the\npage cache and the disk's queue stay free for DNS.",
+          "default": "8MiB",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*[0-9]+\\s*(B|K|k|KiB|M|MiB|G|GiB|T|TiB|KB|kB|MB|GB|TB)?\\s*$"
+            }
+          ]
         }
       },
       "additionalProperties": false

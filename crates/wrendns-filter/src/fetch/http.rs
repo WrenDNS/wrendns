@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{
-    ACCEPT_ENCODING, ETAG, HOST, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, LOCATION,
-    USER_AGENT,
+    ACCEPT_ENCODING, ETAG, HOST, IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED,
+    LOCATION, RANGE, USER_AGENT,
 };
 use http::{Request, StatusCode, Uri};
 use http_body_util::{BodyExt, Empty};
@@ -56,6 +56,10 @@ impl Resolve for SystemResolver {
 pub struct Conditional {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    /// REQ: OBS-902 (T26.9) - resume a download: ask for `bytes=N-`, with the validator above as
+    /// `If-Range` (so a changed file comes back whole, as a 200). It needs a validator: without
+    /// one the request is sent whole, and the conditional headers are not sent with a range.
+    pub range_from: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -73,10 +77,30 @@ pub enum Response {
 /// REQ: FLT-901 (T24.29, design 2.4) — where a response body goes as it arrives: a list too big
 /// to hold in memory is written to disk piece by piece instead of being collected first.
 pub trait BodySink: Send {
+    /// REQ: OBS-902 (T26.9) - the response is a success and its body is about to start: how long
+    /// the whole file is (from `Content-Length`, or `Content-Range` for a 206) and where this
+    /// body starts. An `Err` ends the request before a byte is read, so a caller can refuse a
+    /// file by its size. The default accepts everything.
+    fn begin(&mut self, info: &BodyInfo) -> Result<(), String> {
+        let _ = info;
+        Ok(())
+    }
     /// A body starts (again: a retry or a redirect): forget anything received so far.
     fn reset(&mut self) -> Result<(), String>;
     /// The next piece of the body.
     fn chunk(&mut self, data: &[u8]) -> Result<(), String>;
+}
+
+/// What a success response says about its body (see [`BodySink::begin`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyInfo {
+    /// The whole file's length, when the response says.
+    pub total: Option<u64>,
+    /// Where this body starts: 0 for a 200, the range's start for a 206.
+    pub start: u64,
+    /// The response's `ETag` and `Last-Modified`, to resume with later.
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
 }
 
 /// What a streamed GET came back with (the body went to the sink).
@@ -88,6 +112,13 @@ pub enum Streamed {
     Body {
         etag: Option<String>,
         last_modified: Option<String>,
+    },
+    /// 206: the body continues from `start` and was appended to the sink (not reset).
+    Partial {
+        etag: Option<String>,
+        last_modified: Option<String>,
+        start: u64,
+        total: Option<u64>,
     },
 }
 
@@ -322,6 +353,8 @@ impl Client {
                 etag,
                 last_modified,
             }),
+            // A whole-body read never asks for a range.
+            Streamed::Partial { .. } => Err(HttpError::fatal("unexpected partial response")),
         }
     }
 
@@ -357,6 +390,7 @@ impl Client {
         )))
     }
 
+    #[allow(clippy::too_many_lines)] // one request: connect, send, judge the head, stream the body
     async fn get_once(
         &self,
         uri: &Uri,
@@ -383,17 +417,12 @@ impl Client {
         let tcp = self.connect(bare_host, port).await?;
 
         let path = uri.path_and_query().map_or("/", |p| p.as_str());
-        let mut req = Request::get(path)
+        let req = Request::get(path)
             .header(HOST, host_header(uri, host))
             .header(USER_AGENT, &self.user_agent)
             // Lists are text; asking for identity keeps the size cap meaningful.
             .header(ACCEPT_ENCODING, "identity");
-        if let Some(etag) = &cond.etag {
-            req = req.header(IF_NONE_MATCH, etag);
-        }
-        if let Some(lm) = &cond.last_modified {
-            req = req.header(IF_MODIFIED_SINCE, lm);
-        }
+        let (req, range) = conditional_headers(req, cond);
         let req = req
             .body(Empty::<Bytes>::new())
             .map_err(|e| HttpError::fatal(format!("bad request: {e}")))?;
@@ -442,14 +471,29 @@ impl Client {
             .get(http::header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<u64>().ok());
+        let (start, whole) = resume_point(
+            status,
+            range,
+            header(http::header::CONTENT_RANGE).as_deref(),
+            announced,
+        )?;
+        sink.begin(&BodyInfo {
+            total: whole,
+            start,
+            etag: etag.clone(),
+            last_modified: last_modified.clone(),
+        })
+        .map_err(HttpError::fatal)?;
         if let Some(len) = announced
-            && len > max_bytes
+            && start.saturating_add(len) > max_bytes
         {
-            return Err(HttpError::fatal(too_big(max_bytes, Some(len))));
+            return Err(HttpError::fatal(too_big(max_bytes, whole.or(Some(len)))));
         }
         let mut body = resp.into_body();
-        sink.reset().map_err(HttpError::fatal)?;
-        let mut total = 0u64;
+        if start == 0 {
+            sink.reset().map_err(HttpError::fatal)?;
+        }
+        let mut total = start;
         while let Some(frame) = body.frame().await {
             let frame = frame.map_err(|e| HttpError::retry(format!("reading body: {e}")))?;
             if let Some(chunk) = frame.data_ref() {
@@ -459,6 +503,14 @@ impl Client {
                 }
                 sink.chunk(chunk).map_err(HttpError::fatal)?;
             }
+        }
+        if start > 0 {
+            return Ok(Step::Done(Streamed::Partial {
+                etag,
+                last_modified,
+                start,
+                total: whole,
+            }));
         }
         Ok(Step::Done(Streamed::Body {
             etag,
@@ -643,6 +695,54 @@ impl Client {
     }
 }
 
+/// REQ: OBS-902 (T26.9) - the request's conditional headers: a resumed download is `Range` with
+/// `If-Range` (and returns the offset asked for); a range with no validator is not sent (the file
+/// could have changed under it); otherwise the usual `If-None-Match` and `If-Modified-Since`.
+fn conditional_headers(
+    mut req: http::request::Builder,
+    cond: &Conditional,
+) -> (http::request::Builder, Option<u64>) {
+    let validator = cond.etag.as_ref().or(cond.last_modified.as_ref());
+    let range = cond.range_from.filter(|&n| n > 0).zip(validator);
+    if let Some((n, v)) = range {
+        req = req.header(RANGE, format!("bytes={n}-")).header(IF_RANGE, v);
+    } else {
+        if let Some(etag) = &cond.etag {
+            req = req.header(IF_NONE_MATCH, etag);
+        }
+        if let Some(lm) = &cond.last_modified {
+            req = req.header(IF_MODIFIED_SINCE, lm);
+        }
+    }
+    (req, range.map(|(n, _)| n))
+}
+
+/// REQ: OBS-902 (T26.9) - where a success body starts and how long the whole file is: a 206 is
+/// accepted only for the range that was asked, and says the whole length in `Content-Range`; a 200
+/// starts at 0.
+fn resume_point(
+    status: StatusCode,
+    asked: Option<u64>,
+    content_range: Option<&str>,
+    announced: Option<u64>,
+) -> Result<(u64, Option<u64>), HttpError> {
+    if status != StatusCode::PARTIAL_CONTENT {
+        return Ok((0, announced));
+    }
+    match (asked, content_range.and_then(parse_content_range)) {
+        (Some(n), Some((s, total))) if s == n => Ok((n, total)),
+        _ => Err(HttpError::fatal("unexpected partial response")),
+    }
+}
+
+/// `bytes S-E/T` as `(S, Some(T))`; `T` may be `*`.
+fn parse_content_range(v: &str) -> Option<(u64, Option<u64>)> {
+    let rest = v.trim().strip_prefix("bytes ")?;
+    let (range, total) = rest.split_once('/')?;
+    let (s, _e) = range.split_once('-')?;
+    Some((s.trim().parse().ok()?, total.trim().parse().ok()))
+}
+
 enum Step {
     Done(Streamed),
     Redirect(String),
@@ -816,6 +916,60 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{e:?}").contains("link-local"), "{e:?}");
+    }
+
+    // REQ: OBS-902 (T26.9) - a resumed request is `Range` with the validator as `If-Range`, and with no
+    // validator no range is sent; a 206 is taken only for the range that was asked.
+    #[test]
+    fn obs_902_range_request_and_partial_response() {
+        let head = |cond: &Conditional| {
+            let (b, asked) = conditional_headers(Request::get("/x"), cond);
+            (b.body(()).unwrap().headers().clone(), asked)
+        };
+        let (h, asked) = head(&Conditional {
+            etag: Some("\"v1\"".to_owned()),
+            range_from: Some(100),
+            ..Conditional::default()
+        });
+        assert_eq!(asked, Some(100));
+        assert_eq!(h[RANGE], "bytes=100-");
+        assert_eq!(h[IF_RANGE], "\"v1\"");
+        assert!(
+            h.get(IF_NONE_MATCH).is_none(),
+            "a range replaces the conditional"
+        );
+        let (h, asked) = head(&Conditional {
+            range_from: Some(100),
+            ..Conditional::default()
+        });
+        assert_eq!(asked, None);
+        assert!(h.get(RANGE).is_none(), "no validator, no range");
+        let (h, _) = head(&Conditional {
+            etag: Some("\"v1\"".to_owned()),
+            ..Conditional::default()
+        });
+        assert_eq!(h[IF_NONE_MATCH], "\"v1\"");
+
+        assert_eq!(
+            parse_content_range("bytes 100-199/200"),
+            Some((100, Some(200)))
+        );
+        assert_eq!(parse_content_range("bytes 100-199/*"), Some((100, None)));
+        assert_eq!(parse_content_range("items 1-2/3"), None);
+        let ok = StatusCode::OK;
+        let partial = StatusCode::PARTIAL_CONTENT;
+        assert_eq!(
+            resume_point(ok, Some(100), None, Some(50)).unwrap(),
+            (0, Some(50))
+        );
+        assert_eq!(
+            resume_point(partial, Some(100), Some("bytes 100-199/200"), Some(100)).unwrap(),
+            (100, Some(200))
+        );
+        // Another range than the one asked, none asked, or no Content-Range: refused.
+        assert!(resume_point(partial, Some(100), Some("bytes 0-199/200"), None).is_err());
+        assert!(resume_point(partial, None, Some("bytes 100-199/200"), None).is_err());
+        assert!(resume_point(partial, Some(100), None, None).is_err());
     }
 
     #[test]

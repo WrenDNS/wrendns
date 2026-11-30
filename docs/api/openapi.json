@@ -10313,6 +10313,38 @@
         }
       }
     },
+    "/api/v1/map/geoip/check": {
+      "post": {
+        "tags": [
+          "map"
+        ],
+        "summary": "Check the GeoIP download.",
+        "description": "Asks the source how long the download is, without taking it, and reports what an install would\nneed: the download, the unpacked file (an estimate: 8 times a CSV, 3 times a MaxMind-format\nfile), the old file kept as `.prev`, and the reserve (`min_free`, or the larger of 64 MiB and\n10 % of the rest), against the free space on the database's volume. `ok` is false, with a\n`code` (`too_large`, `no_space`, `dir_unwritable`), when the install would be refused. Nothing\nis written. Admin only (never an agent); audited as `map.geoip.check`.",
+        "operationId": "check_geoip",
+        "responses": {
+          "200": {
+            "description": "The size and the space.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeoipCheck"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This node has no GeoIP database (a resolver pod).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/map/geoip/update": {
       "post": {
         "tags": [
@@ -24413,6 +24445,106 @@
         },
         "additionalProperties": false
       },
+      "GeoipCheck": {
+        "type": "object",
+        "description": "REQ: OBS-902, API-901 (T26.9) - what \"Check\" found: the size the source announces and what an\ninstall would need, before anything is written.",
+        "required": [
+          "freeChecked",
+          "maxSizeBytes",
+          "ok",
+          "dir",
+          "dirWritable"
+        ],
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why not: `too_large`, `no_space`, `dir_unwritable`, `not_found`, `blocked_by_own_list`, ..."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The numbers behind `code`."
+          },
+          "dir": {
+            "type": "string",
+            "description": "The directory the database is kept in."
+          },
+          "dirWritable": {
+            "type": "boolean"
+          },
+          "freeBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Free bytes on the volume; absent where the space is not checked.",
+            "minimum": 0
+          },
+          "freeChecked": {
+            "type": "boolean",
+            "description": "False where the free space is not checked (Windows)."
+          },
+          "inflatedEstimateBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The estimated unpacked size (8 times a CSV, 3 times a MaxMind-format file).",
+            "minimum": 0
+          },
+          "maxSizeBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`[map.geoip] max_size`.",
+            "minimum": 0
+          },
+          "minFreeBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The reserve that must stay free (`min_free`, or its scaled default).",
+            "minimum": 0
+          },
+          "needBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Everything the install needs free: download, unpacked file, the kept old file and the\nreserve.",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "The install could go ahead."
+          },
+          "sizeBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The announced length of the download in bytes (absent: the server did not say).",
+            "minimum": 0
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address that answered."
+          }
+        }
+      },
       "GeoipStatus": {
         "type": "object",
         "description": "REQ: OBS-902 (T26.4, ADR-959 section 6) - this node's GeoIP database: whether it is on, what\nit holds, and how the last fetch went. Everyone who can see the map sees it.",
@@ -24443,9 +24575,34 @@
             ],
             "description": "With `lastError` `blocked_by_own_list`: the name of the list that blocks `blockedHost`.\n\"Allow this name\" adds a quick rule for the host."
           },
+          "downloadTotalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The length that download announced (0: not known yet).",
+            "minimum": 0
+          },
+          "downloadedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes of the running (or last) download that are on disk.",
+            "minimum": 0
+          },
           "enabled": {
             "type": "boolean",
             "description": "`[map.geoip] enabled`."
+          },
+          "freeBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Free bytes on the volume the database is kept on.",
+            "minimum": 0
+          },
+          "freeChecked": {
+            "type": "boolean",
+            "description": "False where the free space is not checked (Windows): the card says so."
           },
           "lastError": {
             "type": [
@@ -24453,6 +24610,13 @@
               "null"
             ],
             "description": "A stable code (`digest_mismatch`, `overlapping_ranges`, `not_found`, ...), never a\nresponse body."
+          },
+          "lastErrorDetail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: OBS-902 (T26.9) - the words that explain `lastError` when it has some: the numbers of a\nrefusal (`too_large`, `no_space`, `needs_download`), never a response body."
           },
           "nextCheckAt": {
             "type": [

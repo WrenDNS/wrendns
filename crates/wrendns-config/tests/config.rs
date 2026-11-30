@@ -2925,3 +2925,48 @@ fn obs_006_otlp_effective_keeps_a_file_ca_without_a_destination() {
     assert!(o.tls_ca.is_none());
     assert_eq!(o.tls_ca_ref.as_deref(), Some("ui-ca"));
 }
+
+/// REQ: OBS-902, NFR-001 (T26.9, ADR-1122 section 3) - the GeoIP limits are settings with bounds:
+/// `max_size` 16 MiB to 4 GiB (default 2 GiB), `min_free` 0 to 64 GiB or empty, `keep_previous`
+/// `auto`, `always` or `never`, `dir` an absolute path, `write_rate` 1 MiB/s to 1 GiB/s (default
+/// 8 MiB/s).
+#[test]
+fn obs_902_geoip_limits_are_settings_with_bounds() {
+    let c = load_str("").unwrap().config;
+    let g = &c.map.geoip;
+    assert_eq!(g.max_size, ByteSize::gib(2));
+    assert_eq!(g.min_free, None);
+    assert_eq!(g.keep_previous, wrendns_config::GeoipKeepPrevious::Auto);
+    assert_eq!(g.dir, None);
+    assert_eq!(g.write_rate, ByteSize::mib(8));
+    let ok = load_str(
+        r#"
+[map.geoip]
+max_size = "4GiB"
+min_free = "1GiB"
+keep_previous = "never"
+dir = "/mnt/usb/geoip"
+write_rate = "1MiB"
+"#,
+    )
+    .unwrap()
+    .config;
+    assert_eq!(ok.map.geoip.max_size, ByteSize::gib(4));
+    assert_eq!(
+        ok.map.geoip.keep_previous,
+        wrendns_config::GeoipKeepPrevious::Never
+    );
+    for (bad, path) in [
+        ("max_size = \"15MiB\"", "map.geoip.max_size"),
+        ("max_size = \"5GiB\"", "map.geoip.max_size"),
+        ("min_free = \"65GiB\"", "map.geoip.min_free"),
+        ("write_rate = \"512KiB\"", "map.geoip.write_rate"),
+        ("write_rate = \"2GiB\"", "map.geoip.write_rate"),
+        ("dir = \"geoip\"", "map.geoip.dir"),
+        ("dir = \"/a/../b\"", "map.geoip.dir"),
+    ] {
+        let errs = load_str(&format!("[map.geoip]\n{bad}\n")).unwrap_err();
+        assert!(paths(&errs).contains(&path), "{bad}: {:?}", paths(&errs));
+    }
+    assert!(load_str("[map.geoip]\nkeep_previous = \"sometimes\"\n").is_err());
+}

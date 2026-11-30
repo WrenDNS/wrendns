@@ -3369,6 +3369,7 @@ dependencies = [
  "rcgen",
  "ring",
  "rusqlite",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
