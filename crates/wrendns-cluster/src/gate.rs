@@ -60,7 +60,7 @@ pub enum Feature {
     /// refuses a stored `[telemetry.qlog]` entry that names `record_answers`, so the first `false`
     /// waits for every member.
     QlogAnswers,
-    /// `own_fetches_bypass_lists` in the stored `[filter]` entry (UPS-009, T26.8, ADR-1130,
+    /// `own_fetches_bypass_lists` in the stored `[filter]` entry (UPS-009, T26.8, ADR-1127,
     /// CLU-010): `filter` refuses unknown fields, so an older member refuses an entry that names
     /// the key, and the first `false` waits for every member.
     OwnFetchBypass,

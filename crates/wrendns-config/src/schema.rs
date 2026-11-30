@@ -2052,7 +2052,7 @@ pub struct FilterConfig {
     /// fetches then follow the block lists, and one that fails because of them says so
     /// (`blocked_by_own_list`, with the list's name). The key sits here and not under `[upstream]`
     /// because `upstream` is the array of `[[upstream]]` tables and cannot also be a table
-    /// (ADR-1130). Written to the shared configuration only when off, so a build that does not
+    /// (ADR-1127). Written to the shared configuration only when off, so a build that does not
     /// know it still reads the file (CLU-010).
     #[serde(skip_serializing_if = "own_fetches_bypass_is_on")]
     pub own_fetches_bypass_lists: bool,
@@ -2666,6 +2666,12 @@ pub struct UpdatesConfig {
     /// with the release key built into the binary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index_url: Option<SafeString>,
+    /// `false` turns off updates from the web UI on this node: the root update helper reads
+    /// this key from the root-owned configuration files and refuses every install
+    /// (`disabled`). `sudo wrendns self-update` is unaffected.
+    // REQ: OPS-903 (ADR-1124 point 3, design 4.3) — the node only loads the key; the helper
+    // reads it itself (`updatehelper/unitview.rs`).
+    pub from_ui: bool,
 }
 
 impl Default for UpdatesConfig {
@@ -2673,6 +2679,7 @@ impl Default for UpdatesConfig {
         Self {
             check: true,
             index_url: None,
+            from_ui: true,
         }
     }
 }

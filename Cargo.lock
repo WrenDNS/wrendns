@@ -3354,6 +3354,7 @@ dependencies = [
  "argon2",
  "axum",
  "base64",
+ "blake2",
  "blake3",
  "bytes",
  "clap",

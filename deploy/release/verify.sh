@@ -44,6 +44,14 @@ for t in x86_64-linux aarch64-linux armv7-linux; do
 done
 grep -q "\"channel\": \"stable\"" "$tmp/releases.json" && grep -q "\"version\": \"$v\"" "$tmp/releases.json" &&
   ok "releases.json: channel stable, version $v" || bad "releases.json isn't stable $v"
+# REQ: OPS-903 (T43.1, ADR-1124 point 10) — the update helper's signed fields: upgrade_from (a
+# version or null), protocol and units (numbers).
+if grep -Eq '"upgrade_from": (null|"[0-9]+\.[0-9]+\.[0-9]+[^"]*")' "$tmp/releases.json" &&
+  grep -Eq '"protocol": [0-9]+' "$tmp/releases.json" && grep -Eq '"units": [0-9]+' "$tmp/releases.json"; then
+  ok "releases.json: upgrade_from, protocol and units ($(grep -Eo '"(upgrade_from|protocol|units)": [^,}]*' "$tmp/releases.json" | tr '\n' ' '))"
+else
+  bad "releases.json lacks upgrade_from, protocol or units"
+fi
 chmod +x "$tmp/wrendns-x86_64-linux"
 if "$tmp/wrendns-x86_64-linux" --version | grep -q "^wrendns $v (.*channel stable"; then
   ok "the binary says: $("$tmp/wrendns-x86_64-linux" --version | head -1)"

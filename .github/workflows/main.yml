@@ -739,7 +739,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 20
+    # 45: the update helper's aarch64 tests (cross-built, run under QEMU) share this job.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -761,6 +762,21 @@ jobs:
       - name: AES vectors, arm/v7 under QEMU
         run: |
           docker run --rm --platform linux/arm/v7 -v "$PWD":/src -w /src -e CARGO_TARGET_DIR=/tmp/t rust:1.99-bookworm cargo test -j 2 -p wrendns-snmp --lib aes_cfb
+      # REQ: OPS-903 (T43.1, AC 12) — the update helper's refusal, configuration and probation
+      # tests on aarch64 too, under QEMU user emulation. The wrendns crate is too large to build
+      # inside an emulated container within this job's time, so it is cross-built here and each
+      # test binary runs through qemu-aarch64.
+      - name: Update helper tests, aarch64 under QEMU
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64-static -L /usr/aarch64-linux-gnu
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+        run: |
+          sh .github/scripts/apt-install.sh qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
+          rustup target add aarch64-unknown-linux-gnu
+          cargo test -j 4 --target aarch64-unknown-linux-gnu --target-dir target/aarch64 -p wrendns --bin wrendns -- updatehelper:: config_paths::
 
   # The jobs below run only when the `changes` job says their paths changed (always, for a dispatch
   # or the `ci:full` label). They call the reusable workflows nightly.yml calls too (ADR-1073).

@@ -455,7 +455,9 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           sh .github/scripts/apt-install.sh minisign
-          # REQ: OPS-004 (ADR-046) — the release index nodes check for updates.
+          # REQ: OPS-004 (ADR-046), OPS-903 (ADR-1124 point 10) — the release index nodes check for
+          # updates, with the helper's signed upgrade_from, protocol and units (index.py reads the
+          # last two from the source; pass --upgrade-from X.Y.Z to set a lower bound).
           python3 deploy/release/index.py dist "$BUILD_CHANNEL" \
             "$BUILD_VERSION" "$BUILD_COMMIT" \
             "$BUILD_DATE" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/${GITHUB_REF_NAME/main/edge}" \

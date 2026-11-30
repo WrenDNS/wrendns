@@ -7,7 +7,7 @@
 //! REQ: OPS-005, OPS-006.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tracing::warn;
 
@@ -39,12 +39,16 @@ pub(crate) fn config_warning(new: &str) -> String {
 }
 
 /// The default configuration file: the new path if it exists, else the old one (with a warning
-/// the caller logs), else none.
-pub(crate) fn default_config(new: &str, exists: impl Fn(&Path) -> bool) -> Option<(PathBuf, bool)> {
-    if exists(Path::new(new)) {
-        return Some((PathBuf::from(new), false));
-    }
-    exists(Path::new(LEGACY_CONFIG)).then(|| (PathBuf::from(LEGACY_CONFIG), true))
+/// the caller logs), else none. The rule is `config_paths::resolve`'s (shared with the update
+/// helper, ADR-1124 point 3) with no `-c` and no `WRENDNS_CONFIG`.
+#[cfg(test)]
+pub(crate) fn default_config(
+    new: &str,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<(std::path::PathBuf, bool)> {
+    let r =
+        crate::config_paths::resolve(&[], None, Path::new(new), Path::new(LEGACY_CONFIG), exists);
+    r.files.into_iter().next().map(|p| (p, r.legacy))
 }
 
 /// When `data_dir` is the new default, that directory doesn't exist yet and the old one does,
@@ -88,6 +92,7 @@ pub(crate) fn group_label<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     /// REQ: OPS-006 — the old command name is recognised by its file name, with or without `.exe`.
     #[test]

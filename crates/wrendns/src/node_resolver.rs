@@ -6,7 +6,7 @@
 //! address of their server through [`NodeResolver`]. The order, with `bypass` on (the default,
 //! `[filter] own_fetches_bypass_lists`):
 //!
-//! 1. the `bootstrap` servers the configured upstreams name (there is no global key; see ADR-1130);
+//! 1. the `bootstrap` servers the configured upstreams name (there is no global key; see ADR-1127);
 //! 2. the configured upstreams, asked directly with no filter and no policy, the way a cache miss
 //!    reaches them, whenever at least one is configured;
 //! 3. the system's name servers minus our own listeners (`/etc/resolv.conf`, read at each lookup);
@@ -18,7 +18,7 @@
 //! the error says `blocked_by_own_list(host, list)` and the GeoIP card, the Lists page and the log
 //! show it with the action "Allow this name".
 //!
-//! Not through it (ADR-1130 consequences): the TCP and TLS syslog sink, the router certificate probe
+//! Not through it (ADR-1127 consequences): the TCP and TLS syslog sink, the router certificate probe
 //! and the redirect probe connect with the OS resolver, as they reach names the admin's own network
 //! answers.
 //!

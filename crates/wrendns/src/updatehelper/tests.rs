@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: OPS-903, OPS-004 (T43.1) — the update helper's core against a local fake release server
+//! whose indexes and assets are signed with a throwaway key, a fake `systemctl` and a test
+//! clock. Every test runs in its own directory, which stands for `/` (its owner standing for
+//! root), so the suite runs as any user.
+
+mod config;
+mod fakes;
+mod index;
+mod install;
+mod probation;
+mod recovery;
+mod review;
+mod review2;
+mod review3;
+mod selfupdate;

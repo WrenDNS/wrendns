@@ -6912,7 +6912,7 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
         {
             Some(wrendns_cluster::gate::Feature::QlogAnswers)
         }
-        // REQ: UPS-009, CLU-010 (T26.8, ADR-1130) - likewise `own_fetches_bypass_lists = false`
+        // REQ: UPS-009, CLU-010 (T26.8, ADR-1127) - likewise `own_fetches_bypass_lists = false`
         // in the stored `[filter]` entry (`FilterConfig` refuses unknown fields); on is left out.
         ManagedKind::Filter
             if w.body

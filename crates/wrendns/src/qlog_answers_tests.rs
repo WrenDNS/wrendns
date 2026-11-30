@@ -352,7 +352,7 @@ fn obs_003_answer_text_form_matches_client() {
     }
 }
 
-// REQ: UPS-009, CLU-010 (T26.8, ADR-1130) - the first `own_fetches_bypass_lists = false` in the filter
+// REQ: UPS-009, CLU-010 (T26.8, ADR-1127) - the first `own_fetches_bypass_lists = false` in the filter
 // settings waits for every member's build (`FilterConfig` refuses unknown fields, so an older member would
 // refuse the shared entry), a dry run too; on, or another field, is never held; a file that sets the key
 // makes every save of the entry wait, as `record_answers` does.
