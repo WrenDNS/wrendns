@@ -328,6 +328,7 @@ pub fn merge_queries(pages: Vec<NodePage>, limit: usize, prev: &Bounds) -> Query
         scanned,
         missing_nodes: Vec::new(),
         client_truncated,
+        location_unavailable: None,
     }
 }
 
@@ -514,6 +515,8 @@ mod tests {
             response_bytes: 40,
             answers: 1,
             answer: None,
+            location: None,
+            location_unavailable: None,
             node: None,
         }
     }
@@ -628,6 +631,7 @@ mod tests {
             scanned: ScanStats::default(),
             missing_nodes: Vec::new(),
             client_truncated: false,
+            location_unavailable: None,
         };
         let first = merge_queries(
             vec![

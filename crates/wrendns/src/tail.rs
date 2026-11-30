@@ -32,6 +32,9 @@ pub(crate) struct TailEvent {
     pub(crate) ev: QueryEvent,
     /// Wire-format name.
     pub(crate) name: Box<[u8]>,
+    /// REQ: OBS-902 (T26.12) - the first A or AAAA address of the answer sent (v4-mapped, as the
+    /// log keeps it), only at privacy level 0: levels 1 and above keep no answer address.
+    pub(crate) answer: Option<[u8; 16]>,
 }
 
 /// The node's live-tail hub.
@@ -91,7 +94,7 @@ pub(crate) struct TailSink {
 
 impl Sink for TailSink {
     fn record(&mut self, r: &Record) {
-        let Record::Query(e, name, _) = r else {
+        let Record::Query(e, name, answer) = r else {
             return;
         };
         if self.tx.receiver_count() == 0 {
@@ -107,7 +110,12 @@ impl Sink for TailSink {
         } else {
             name.as_wire().into()
         };
-        let _ = self.tx.send(Arc::new(TailEvent { ev, name }));
+        let answer = if self.privacy == 0 {
+            answer.mapped()
+        } else {
+            None
+        };
+        let _ = self.tx.send(Arc::new(TailEvent { ev, name, answer }));
     }
 }
 
@@ -456,6 +464,7 @@ mod tests {
                 answers: 1,
             },
             name: wire(name),
+            answer: None,
         }
     }
 

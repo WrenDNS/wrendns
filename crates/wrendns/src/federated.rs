@@ -2583,6 +2583,11 @@ impl Backend for Federated {
     fn geoip_locate(&self, ips: &[std::net::IpAddr]) -> wrendns_api::map::GeoAnswer {
         self.local.geoip_locate(ips)
     }
+    // REQ: OBS-902 (T26.12) - located rows are placed where the request is served, with this
+    // node's own databases (a peer's rows included).
+    fn geoip_place(&self, ips: &[std::net::IpAddr]) -> wrendns_api::locate::PlaceAnswer {
+        self.local.geoip_place(ips)
+    }
     // REQ: OBS-901 (ADR-958 section 6) — this node's part, and the peers' last good parts from
     // the cache. A read never waits on a peer: a separate task polls each one on its own
     // schedule with the deadline of every federated read and files the answer; a peer not heard
@@ -4234,6 +4239,8 @@ mod name_tests {
             response_bytes: 40,
             answers: 1,
             answer: None,
+            location: None,
+            location_unavailable: None,
             node: None,
         }
     }

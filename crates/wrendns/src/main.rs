@@ -70,6 +70,8 @@ mod key_gate;
 mod kubernetes;
 mod legacy;
 mod lists;
+#[cfg(test)]
+mod located_rows_tests;
 mod locations;
 #[cfg(test)]
 mod locations_api_tests;

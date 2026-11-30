@@ -716,6 +716,8 @@ impl ApiBackend {
                     answers: r.answers,
                     // REQ: OBS-902 (T26.7) - the one text form of `client`.
                     answer: r.answer.map(wrendns_telemetry::agg::client_text),
+                    location: None,
+                    location_unavailable: None,
                 }
             })
             .collect();
@@ -730,6 +732,7 @@ impl ApiBackend {
             },
             missing_nodes: Vec::new(),
             client_truncated: false,
+            location_unavailable: None,
         })
     }
 
@@ -1795,7 +1798,18 @@ impl Backend for ApiBackend {
                     upstream_ms: ms(u64::from(e.t_upstream_us)),
                     response_bytes: e.resp_size,
                     answers: e.answers,
-                    answer: None,
+                    // REQ: OBS-902 (T26.12) - a live row carries the answer address at privacy
+                    // level 0 with `record_answers` on, as a log row does (a located stream
+                    // places it); the tail event holds none otherwise.
+                    answer: t
+                        .answer
+                        .filter(|_| {
+                            let c = src.config.load();
+                            records_answers(true, &c)
+                        })
+                        .map(wrendns_telemetry::agg::client_text),
+                    location: None,
+                    location_unavailable: None,
                     node: None,
                 }
             },
@@ -3058,7 +3072,7 @@ impl Backend for ApiBackend {
     }
 
     fn geoip_locate(&self, ips: &[IpAddr]) -> wrendns_api::map::GeoAnswer {
-        use wrendns_api::map::{GeoAnswer, GeoState};
+        use wrendns_api::map::{GeoAnswer, GeoCity, GeoOwner, GeoState};
         let cfg = self.src.config.load();
         let home = cfg
             .map
@@ -3066,20 +3080,97 @@ impl Backend for ApiBackend {
             .home_country
             .as_ref()
             .map(|c| c.as_str().to_ascii_uppercase());
-        match self.src.geoip.locate(&cfg.map.geoip, ips) {
-            Ok(found) => GeoAnswer {
-                state: GeoState::Ready,
-                home,
-                countries: found
-                    .into_iter()
-                    .map(|c| c.map(|c| String::from_utf8_lossy(&c).into_owned()))
-                    .collect(),
-            },
+        let missing = |home| GeoAnswer {
+            state: GeoState::Missing,
+            home,
+            ..GeoAnswer::default()
+        };
+        // REQ: OBS-902 (T26.12) - the world view goes through the node's one set of locate permits
+        // and 250 ms budget, as the located rows do.
+        match self.src.geoip.place(&cfg.map.geoip, ips) {
+            Ok(p) if p.country_known => {
+                if p.cut {
+                    tracing::warn!(
+                        asked = ips.len(),
+                        "geoip: the lookup ran out of time; the addresses after it have no place"
+                    );
+                }
+                GeoAnswer {
+                    state: GeoState::Ready,
+                    home,
+                    countries: p
+                        .places
+                        .iter()
+                        .map(|x| {
+                            x.as_ref()
+                                .and_then(|x| x.country)
+                                .map(|c| String::from_utf8_lossy(&c).into_owned())
+                        })
+                        .collect(),
+                    cities: if p.has_city {
+                        p.places
+                            .iter()
+                            .map(|x| {
+                                let x = x.as_ref()?;
+                                Some(GeoCity {
+                                    name: x.city.clone()?,
+                                    lat: x.lat?,
+                                    lon: x.lon?,
+                                })
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                    owners: if p.has_owner {
+                        p.places
+                            .iter()
+                            .map(|x| {
+                                let x = x.as_ref()?;
+                                Some(GeoOwner {
+                                    asn: x.asn?,
+                                    name: x.owner.clone()?,
+                                })
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                    partial: p.cut,
+                }
+            }
+            Ok(_) | Err(crate::geoip::Unavailable::Missing) => missing(home),
             Err(crate::geoip::Unavailable::Off) => GeoAnswer::default(),
-            Err(crate::geoip::Unavailable::Missing) => GeoAnswer {
-                state: GeoState::Missing,
-                home,
-                countries: Vec::new(),
+        }
+    }
+
+    // REQ: OBS-902, OBS-003 (T26.12, ADR-1122 sections 2 and 6) - where answer addresses are, in this
+    // node's databases, now. Nothing is placed at a privacy level above 0 (an address is a stored
+    // answer; levels 1 and 2 keep only the map's prefixes, level 3 nothing).
+    fn geoip_place(&self, ips: &[IpAddr]) -> wrendns_api::locate::PlaceAnswer {
+        use wrendns_api::locate::{PlaceAnswer, PlaceState};
+        let cfg = self.src.config.load();
+        let state = |state| PlaceAnswer {
+            state,
+            ..PlaceAnswer::default()
+        };
+        if !cfg.map.geoip.enabled {
+            return state(PlaceState::Off);
+        }
+        if cfg.telemetry.qlog.privacy_level > 0 {
+            return state(PlaceState::Privacy);
+        }
+        match self.src.geoip.place(&cfg.map.geoip, ips) {
+            Err(crate::geoip::Unavailable::Off) => state(PlaceState::Off),
+            Err(crate::geoip::Unavailable::Missing) => state(PlaceState::Missing),
+            Ok(p) => PlaceAnswer {
+                state: PlaceState::Ready,
+                budget: p.cut,
+                places: p
+                    .places
+                    .into_iter()
+                    .map(|x| x.map(query_location))
+                    .collect(),
             },
         }
     }
@@ -6963,6 +7054,22 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
 }
 
 /// REQ: OBS-902 (T26.10) - the edition a GeoIP request names.
+/// REQ: OBS-902 (T26.12) - a database's place as the API's `location`.
+fn query_location(p: crate::geoip::place::Place) -> wrendns_api::model::QueryLocation {
+    let coords = p.lat.zip(p.lon);
+    wrendns_api::model::QueryLocation {
+        country: p.country.map(|c| String::from_utf8_lossy(&c).into_owned()),
+        region: p.region,
+        city: p.city,
+        lat: coords.map(|c| c.0),
+        lon: coords.map(|c| c.1),
+        accuracy_km: p.accuracy_km,
+        asn: p.asn,
+        network_owner: p.owner,
+        db: p.db,
+    }
+}
+
 fn geoip_edition(word: &str) -> Result<crate::geoip::editions::EditionId, Problem> {
     crate::geoip::editions::EditionId::parse(word)
         .ok_or_else(|| Problem::invalid("edition is `country`, `city` or `network_owner`"))

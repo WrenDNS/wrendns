@@ -725,6 +725,14 @@ pub struct QueryParams {
     /// REQ: OBS-017 (ADR-110) — the query a trace ID names (32 hex digits, from an exemplar
     /// on `/metrics` or an exported trace). Replaces `from` and `to`.
     pub trace: Option<String>,
+    /// REQ: OBS-902, OBS-003 (T26.12, ADR-1122 section 2) — place each row's `answer` with this
+    /// node's GeoIP databases, now (a newer database places an old row again; `location.db` says
+    /// which one did). Adds `location` to the rows that have an address with an entry, and
+    /// `locationUnavailable` to the page when nothing could be placed (`geoip_off`,
+    /// `geoip_missing`, `privacy`) or some rows were left out (`budget`: more than 1,000 addresses,
+    /// or the 250 ms the node gives a request ran out). Needs the same scopes as the page.
+    /// Default: false. Not forwarded to other nodes: the node that serves the request places.
+    pub locate: Option<bool>,
 }
 
 impl QueryParams {
@@ -783,9 +791,53 @@ pub struct QueryRow {
     /// `/system/info` says whether rows being written now carry one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    /// REQ: OBS-902 (T26.12, ADR-1122 section 2) — where `answer` is, with `locate=true`: found
+    /// when the row is read, in the databases of the node that serves the request, so a newer
+    /// database places an old row again (`location.db` says which database placed it). Absent when
+    /// the row has no `answer`, the databases have no entry for it, or `locationUnavailable` says
+    /// why. Text in it comes from the database file, cleaned: show it as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<QueryLocation>,
+    /// REQ: OBS-902 (T26.12) — on a live stream's row: why it has no `location` though it has an
+    /// `answer` (`budget`: the stream's 200 new addresses a second were used; `geoip_off`,
+    /// `geoip_missing`, `privacy`). A page says this once, in its own `locationUnavailable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_unavailable: Option<String>,
     /// The node that answered it (federated reads: its site).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+}
+
+/// REQ: OBS-902 (T26.12, ADR-1122 sections 2 and 6) — where an answer address is, as the databases
+/// of the node that serves the request say now. Every field but `db` may be absent: a country-only
+/// database has no city, DB-IP's files have no region code or accuracy radius, a network owner file
+/// holds only `asn` and `networkOwner`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, ToSchema, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryLocation {
+    /// ISO 3166-1 alpha-2, upper case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city: Option<String>,
+    /// Degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f64>,
+    /// The database's accuracy radius, kilometres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy_km: Option<u32>,
+    /// The autonomous system number (a network owner database).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asn: Option<u32>,
+    /// Who owns the network (a network owner database).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_owner: Option<String>,
+    /// The database and its date, such as `dbip-city-lite 2026-11`.
+    pub db: String,
 }
 
 /// A page of query-log rows, newest first.
@@ -805,6 +857,13 @@ pub struct QueryPage {
     /// addresses in the window: only the newest 64 were searched.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub client_truncated: bool,
+    /// REQ: OBS-902 (T26.12) — with `locate=true`, why rows have no `location`: `geoip_off` (the
+    /// switch is off), `geoip_missing` (no database on this node yet), `privacy` (the query-log
+    /// privacy level is above 0: no address is placed) or `budget` (some rows were left out: more
+    /// than 1,000 addresses on the page, or the 250 ms the node gives a request ran out; the rest
+    /// of the page is placed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, ToSchema, Deserialize)]
@@ -1894,6 +1953,11 @@ pub struct TailParams {
     /// `cluster` (default: every reachable node's queries, each row naming its node),
     /// `site:<name>`, `node:<id or site>`, or `node:local` (this node only).
     pub scope: Option<String>,
+    /// REQ: OBS-902 (T26.12, ADR-1122 section 6) — place each row's `answer` (see `locate` of
+    /// `GET /queries`). The stream keeps the last 1,024 addresses it placed and places at most 200
+    /// new ones a second; a row past that carries `locationUnavailable: "budget"`, and the next
+    /// row with its address is placed. Default: false.
+    pub locate: Option<bool>,
 }
 
 impl TailParams {
