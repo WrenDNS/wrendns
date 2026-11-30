@@ -90,6 +90,7 @@ mod node_managed;
 #[cfg(test)]
 mod node_managed_tests;
 mod node_removal;
+mod node_resolver;
 mod node_settings;
 #[cfg(test)]
 mod node_settings_tests;

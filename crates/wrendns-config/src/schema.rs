@@ -2044,6 +2044,23 @@ pub struct FilterConfig {
     /// REQ: FLT-901 (T24.29) — the size of the Ad Block category: `light`, `pro` (default, the
     /// list the bundles used to name by hand), `pro_plus` or `ultimate`.
     pub ads_tier: AdsTier,
+    /// REQ: UPS-009, OBS-902, API-901 (T26.8, ADR-1122 section 7, owner decision 2026-11-29) - the
+    /// node's own fetches (the update check, the GeoIP download, list downloads, alert and sink
+    /// endpoints, provider and router clients) find their servers through the configured
+    /// upstreams and the system's name servers, not through this node's own block lists. On by
+    /// default. Turn it off when you block a host on purpose that this node itself contacts: its
+    /// fetches then follow the block lists, and one that fails because of them says so
+    /// (`blocked_by_own_list`, with the list's name). The key sits here and not under `[upstream]`
+    /// because `upstream` is the array of `[[upstream]]` tables and cannot also be a table
+    /// (ADR-1130). Written to the shared configuration only when off, so a build that does not
+    /// know it still reads the file (CLU-010).
+    #[serde(skip_serializing_if = "own_fetches_bypass_is_on")]
+    pub own_fetches_bypass_lists: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // the signature serde's `skip_serializing_if` requires
+fn own_fetches_bypass_is_on(on: &bool) -> bool {
+    *on
 }
 
 /// REQ: FLT-901 (T24.29) — which of `HaGeZi`'s ad and tracker lists the `ads` category uses.
@@ -2087,6 +2104,7 @@ impl Default for FilterConfig {
             stale_after_days: 30,
             entry_budget: 1_000_000,
             ads_tier: AdsTier::Pro,
+            own_fetches_bypass_lists: true,
         }
     }
 }

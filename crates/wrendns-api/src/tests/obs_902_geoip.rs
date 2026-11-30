@@ -21,6 +21,8 @@ fn status(enabled: bool, state: &str) -> GeoipStatus {
         size_bytes: 4_000_000,
         next_check_at: None,
         last_error: None,
+        blocked_host: None,
+        blocked_list: None,
         old: false,
         attribution: "IP geolocation by DB-IP.com (CC BY 4.0)".into(),
     }

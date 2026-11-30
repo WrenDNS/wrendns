@@ -8,10 +8,10 @@
 //! echoed, so a credential, a token or a signature cannot reach an error through here.
 
 use std::fmt::Write as _;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use wrendns_filter::fetch::{Client, SystemResolver};
+use wrendns_filter::fetch::Client;
 
 use super::{ProviderError, ProviderErrorKind};
 
@@ -68,7 +68,7 @@ impl Reply {
 fn client() -> Result<Client, ProviderError> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     CLIENT
-        .get_or_init(|| Client::new(Arc::new(SystemResolver), &[]))
+        .get_or_init(|| Client::new(crate::node_resolver::shared(), &[]))
         .clone()
         .map_err(|e| ProviderError::new(ProviderErrorKind::Unavailable, e))
 }

@@ -5295,6 +5295,14 @@ pub struct GeoipStatus {
     /// response body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// REQ: UPS-009, OBS-902 (T26.8) - with `lastError` `blocked_by_own_list`: the host the
+    /// download could not reach, which this node's own block list blocks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_host: Option<String>,
+    /// With `lastError` `blocked_by_own_list`: the name of the list that blocks `blockedHost`.
+    /// "Allow this name" adds a quick rule for the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_list: Option<String>,
     /// The database is more than 90 days old (it still works).
     pub old: bool,
     /// The attribution the database's licence (CC BY 4.0) asks for.

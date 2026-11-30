@@ -281,8 +281,7 @@ pub(crate) async fn send_test(
         ),
         firing: true,
     };
-    let client =
-        wrendns_filter::fetch::Client::new(Arc::new(wrendns_filter::fetch::SystemResolver), &[])?;
+    let client = wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[])?;
     deliver(&client, d, "Test", &n, node, None, store).await
 }
 
@@ -1342,10 +1341,7 @@ pub(crate) async fn run(
         Some(f) => Arc::clone(f) as wrendns_api::Shared,
         None => local,
     };
-    let client = match wrendns_filter::fetch::Client::new(
-        Arc::new(wrendns_filter::fetch::SystemResolver),
-        &[],
-    ) {
+    let client = match wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[]) {
         Ok(c) => Arc::new(c),
         Err(e) => {
             warn!("alerts disabled: {e}");
@@ -2286,11 +2282,8 @@ mod tests {
         let mut d = pushover(&url);
         d.token_file = wrendns_config::SafeString::new(tf.to_str().unwrap()).ok();
         d.user_key_file = wrendns_config::SafeString::new(uf.to_str().unwrap()).ok();
-        let client = wrendns_filter::fetch::Client::new(
-            Arc::new(wrendns_filter::fetch::SystemResolver),
-            &[],
-        )
-        .unwrap();
+        let client =
+            wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[]).unwrap();
         let n = Notice {
             rule: 0,
             subject: "10.0.0.7".into(),

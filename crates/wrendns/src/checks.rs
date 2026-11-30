@@ -120,12 +120,9 @@ pub(crate) async fn list(cfg: &Config, body: serde_json::Value) -> Result<CheckR
     let l: FilterList = draft(body, "list")?;
     let started = Instant::now();
     let data: Vec<u8> = if let Some(url) = &l.url {
-        let client = wrendns_filter::fetch::Client::new(
-            std::sync::Arc::new(wrendns_filter::fetch::SystemResolver),
-            &[],
-        )
-        .map_err(|e| Problem::internal(format!("the download client: {e}")))?
-        .allow_link_local(cfg.filter.allow_link_local_urls);
+        let client = wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[])
+            .map_err(|e| Problem::internal(format!("the download client: {e}")))?
+            .allow_link_local(cfg.filter.allow_link_local_urls);
         let max = l.max_bytes.unwrap_or(cfg.filter.max_list_bytes).bytes();
         let timeout = Duration::from_secs(u64::from(cfg.filter.fetch_timeout_secs.max(1)));
         let got = tokio::time::timeout(

@@ -18,11 +18,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wrendns_config::DnsProviderConfig;
-use wrendns_filter::fetch::{Client, SystemResolver};
+use wrendns_filter::fetch::Client;
 use zeroize::Zeroizing;
 
 use super::sigv4;
@@ -299,7 +299,7 @@ impl Route53 {
 
     fn client(&self) -> Result<&Client, ProviderError> {
         self.client
-            .get_or_init(|| Client::new(Arc::new(SystemResolver), &[]))
+            .get_or_init(|| Client::new(crate::node_resolver::shared(), &[]))
             .as_ref()
             .map_err(|e| err(ProviderErrorKind::Unavailable, e.clone()))
     }

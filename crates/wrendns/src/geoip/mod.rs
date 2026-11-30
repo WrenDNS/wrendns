@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use tracing::{info, warn};
 use wrendns_config::{Config, MapGeoipConfig};
-use wrendns_filter::fetch::{Client, Conditional, Response, SystemResolver};
+use wrendns_filter::fetch::{Client, Conditional, Response};
 
 pub(crate) mod ttgeo;
 
@@ -331,6 +331,17 @@ impl GeoIp {
     /// The status in the API's words.
     pub(crate) fn model(&self, g: &MapGeoipConfig, now: u64) -> wrendns_api::model::GeoipStatus {
         let s = self.status(g, now);
+        // REQ: UPS-009, OBS-902 (T26.8) - the stored failure of a blocked fetch carries the host and
+        // the list; the status shows the code and the two names apart.
+        let block = s
+            .last_error
+            .as_deref()
+            .and_then(crate::node_resolver::Block::parse);
+        let last_error = if block.is_some() {
+            Some(crate::node_resolver::BLOCKED_CODE.to_owned())
+        } else {
+            s.last_error
+        };
         let at = |t: u64| wrendns_api::time::format_us(t.saturating_mul(1_000_000));
         wrendns_api::model::GeoipStatus {
             enabled: s.enabled,
@@ -342,7 +353,9 @@ impl GeoIp {
             rows: s.rows,
             size_bytes: s.size_bytes,
             next_check_at: s.next_check_at.map(at),
-            last_error: s.last_error,
+            last_error,
+            blocked_host: block.as_ref().map(|b| b.host.clone()),
+            blocked_list: block.map(|b| b.list),
             old: s.old,
             attribution: "IP geolocation by DB-IP.com (CC BY 4.0)".to_owned(),
         }
@@ -552,7 +565,7 @@ impl GeoIp {
         dir: &Path,
         now: u64,
     ) -> Result<Db, String> {
-        let client = Client::new(Arc::new(SystemResolver), &self.opts.extra_roots)
+        let client = Client::new(crate::node_resolver::shared(), &self.opts.extra_roots)
             .map_err(|_| "client_failed".to_owned())?;
         let custom = g.source_url.as_ref().map(|u| u.as_str().to_owned());
         let this = month_of(now);
@@ -582,6 +595,11 @@ impl GeoIp {
                 }
                 Ok(Ok(Response::NotModified)) => return Err("download_failed".to_owned()),
                 Ok(Err(e)) => {
+                    // REQ: UPS-009, OBS-902 (T26.8) - a failure our own block list explains is
+                    // named, with the host and the list, for the card's "Allow this name".
+                    if let Some(b) = crate::node_resolver::named_block(url, &e.message) {
+                        return Err(b.marker());
+                    }
                     last = error_code(&e.message);
                     // The new month's file may not be published yet: try the month before.
                     if custom.is_none() && last == "not_found" {

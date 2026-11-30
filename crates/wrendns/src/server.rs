@@ -930,12 +930,15 @@ fn restart_only_changes(old: &Config, new: &Config) -> Vec<&'static str> {
         v.push("[node]");
     }
     // REQ: FLT-901 (T24.29): `entry_budget` and `ads_tier` apply on a reload (the category lists
-    // are derived from the configuration each time); the rest of `[filter]` is read at start.
+    // are derived from the configuration each time), and so does `own_fetches_bypass_lists`
+    // (REQ: UPS-009, T26.8: the node's own resolver is set again at each reload); the rest of
+    // `[filter]` is read at start.
     let fixed = |f: &wrendns_config::FilterConfig| {
         let d = wrendns_config::FilterConfig::default();
         wrendns_config::FilterConfig {
             entry_budget: d.entry_budget,
             ads_tier: d.ads_tier,
+            own_fetches_bypass_lists: d.own_fetches_bypass_lists,
             ..f.clone()
         }
     };
@@ -1823,6 +1826,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     // REQ: FLT-004 — lists download in the background once DNS is up (rule 5: DNS never
     // waits for, or depends on, a list).
     // A synced replica gets them compiled from the primary instead (CLU-003).
+    // REQ: UPS-009 (T26.8) - the node's own fetches find their servers past its own block lists.
+    crate::node_resolver::configure(&cfg, &pipeline);
     let mut lists = if crate::replication::follows_primary(&cfg) {
         None
     } else {
@@ -2137,6 +2142,7 @@ async fn reload(
         *health = spawn_health_checks(&router);
     }
     pipeline.reload(router, policy);
+    crate::node_resolver::configure(&new, pipeline);
     pipeline.set_dnssec(&new);
     // REQ: API-016 (T23.7, ADR-922) — the router poll loop reads the new list at once.
     sources.routers_changed.notify_one();

@@ -24429,6 +24429,20 @@
             "type": "string",
             "description": "The attribution the database's licence (CC BY 4.0) asks for."
           },
+          "blockedHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: UPS-009, OBS-902 (T26.8) - with `lastError` `blocked_by_own_list`: the host the\ndownload could not reach, which this node's own block list blocks."
+          },
+          "blockedList": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `lastError` `blocked_by_own_list`: the name of the list that blocks `blockedHost`.\n\"Allow this name\" adds a quick rule for the host."
+          },
           "enabled": {
             "type": "boolean",
             "description": "`[map.geoip] enabled`."
