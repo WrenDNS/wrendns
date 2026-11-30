@@ -109,6 +109,28 @@ fn ops_005_env_override_applies() {
     assert_eq!(c.cache.max_bytes, ByteSize::mib(64));
 }
 
+// REQ: OPS-903 (design 4.3) — a node loads a file that sets the update helper's off switch,
+// `[updates] from_ui = false`, and the same switch from its environment; it is on by default.
+#[test]
+fn ops_903_updates_from_ui_switch_loads() {
+    assert!(load_str("").unwrap().config.updates.from_ui);
+    let loaded = load_str("[updates]\nfrom_ui = false\n").unwrap();
+    assert!(!loaded.config.updates.from_ui);
+    let loaded = Loader::new()
+        .env([("WRENDNS_UPDATES_FROM_UI", "false")])
+        .load()
+        .unwrap();
+    assert!(!loaded.config.updates.from_ui);
+    assert!(
+        !loaded
+            .warnings
+            .iter()
+            .any(|w| w.contains("WRENDNS_UPDATES_FROM_UI")),
+        "{:?}",
+        loaded.warnings
+    );
+}
+
 #[test]
 fn ops_005_env_override_bad_value_names_variable() {
     let errs = Loader::new()

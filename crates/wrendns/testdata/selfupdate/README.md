@@ -1,8 +1,6 @@
 Self-update test fixtures (not a real release): `SHA256SUMS` lists `release-binary` under
-each release asset name and is signed by a throwaway minisign key whose public half is
-`test.pub` (the secret half isn't kept). To regenerate, make a new key and replace `test.pub`:
-
-    minisign -G -W -p test.pub -s /tmp/test.key
-    printf '#!/bin/sh\necho "wrendns 9.9.9"\n' > release-binary
-    for a in x86_64 aarch64 armv7; do echo "$(sha256sum release-binary | cut -d' ' -f1)  wrendns-$a-linux"; done > SHA256SUMS
-    minisign -S -s /tmp/test.key -m SHA256SUMS -t "wrendns test release"
+each release asset name, and `releases.json` is a release index in `deploy/release/index.py`'s
+shape with the update helper's `upgrade_from`, `protocol` and `units` (ADR-1124 point 10). Both
+are signed by a throwaway minisign key whose public half is `test.pub` (the secret half isn't
+kept). To regenerate (needs Python's `cryptography` package), run `python make.py` here and paste
+the key it prints into `TEST_KEY` in `src/selfupdate_tests.rs`.

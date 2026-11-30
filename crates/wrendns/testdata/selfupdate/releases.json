@@ -1,0 +1,24 @@
+{
+  "channel": "stable",
+  "version": "9.9.9",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "date": "2026-11-29T00:00:00Z",
+  "notes": "https://releases.example.net/notes/v9.9.9",
+  "assets": {
+    "x86_64-unknown-linux-musl": {
+      "name": "wrendns-x86_64-linux",
+      "sha256": "599ef4313c8f561ddafe883fa51a583bb0bed24c1d42ed7da871e5cb24f58023"
+    },
+    "aarch64-unknown-linux-musl": {
+      "name": "wrendns-aarch64-linux",
+      "sha256": "599ef4313c8f561ddafe883fa51a583bb0bed24c1d42ed7da871e5cb24f58023"
+    },
+    "armv7-unknown-linux-musleabihf": {
+      "name": "wrendns-armv7-linux",
+      "sha256": "599ef4313c8f561ddafe883fa51a583bb0bed24c1d42ed7da871e5cb24f58023"
+    }
+  },
+  "upgrade_from": "9.0.0",
+  "protocol": 1,
+  "units": 1
+}

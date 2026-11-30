@@ -245,7 +245,7 @@ docker buildx build -t wrendns:dev .        # or the image (cross-compiles, no Q
 - **Helm:** `helm upgrade`, or bump the chart version in your GitOps values.
 - **A cluster:** upgrade the replicas first, then the primary; nodes of two versions run together through a rolling upgrade.
 
-`wrendns self-update` and `install.sh` install only a release whose `SHA256SUMS` and `releases.json` are signed with the WrenDNS release key built into the binary (minisign, key ID `4CBF504A8FBF5357`, [`deploy/release/wrendns-release.pub`](deploy/release/wrendns-release.pub); ADR-1034), then check the binary's SHA-256, test-run it, swap it in atomically and keep the previous binary as `wrendns.old`. Containers never update themselves: pull a new image. A node checks once a day for a new release and shows it in the sidebar and **Settings → System**; `[updates] check = false` turns that off. Verify an image with cosign:
+`wrendns self-update` and `install.sh` install only a release whose `SHA256SUMS` and `releases.json` are signed with the WrenDNS release key built into the binary (minisign, key ID `4CBF504A8FBF5357`, [`deploy/release/wrendns-release.pub`](deploy/release/wrendns-release.pub); ADR-1034), then check the binary's SHA-256, test-run it, swap it in atomically and keep the previous binary as `wrendns.prev`. Containers never update themselves: pull a new image. A node checks once a day for a new release and shows it in the sidebar and **Settings → System**; `[updates] check = false` turns that off. Verify an image with cosign:
 
 ```sh
 cosign verify ghcr.io/nbacheller/wrendns:<version> \
