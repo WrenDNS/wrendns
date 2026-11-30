@@ -4,7 +4,7 @@
 - Base path `/api/v1`. JSON (camelCase). Errors use RFC 9457 `application/problem+json` with a stable `code`.
 - OpenAPI 3.1 is generated from handler types (`utoipa`), served at `/api/v1/openapi.json`, and a CI test fails if the committed spec drifts.
 - Every list endpoint has cursor pagination (`?cursor=&limit=`). Every analytics endpoint accepts `scope=cluster|site:<s>|node:<id>` (default `cluster`, see `12 §6`) and `from`/`to` (RFC 3339 or relative `-24h`). Federated responses include `meta.missingNodes`.
-- Mutations accept `If-Match: <config-version>` for optimistic concurrency (`412` on conflict) and return the new version. Mutations on a replica are transparently forwarded to the primary. When no primary is reachable, they return `503 no_primary` with a `promote` hint.
+- Mutations accept `If-Match: <config-version>` for optimistic concurrency (`412` on conflict) and return the new version. Mutations on a replica are transparently forwarded to the primary. When no primary is reachable, they return 503 `unavailable` with a hint to retry when the primary is back or to make the change on the primary (`crates/wrendns/src/forward.rs`; corrected by ADR-1123, which adds the `reason` `primary_unreachable` to this answer for the device-link writes).
 - Auth: session cookie (UI) or `Authorization: Bearer <token>`.
 
 ## 2. Resource map

@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { BASE_URL, PORTS } from './ports';
 import { query } from './dns';
+import { HOME_COUNTRY_LINK } from '../../src/lib/home-link';
 import { arcPath, countryName, countryPoint, groupUpstreams, landPath, place, placeMarkers, project, upstreamsOnly, whyUnavailable, MAP_H, MAP_W, type World } from '../../src/lib/world';
 import { COUNTRY_DATA, GRID, LAND_MASK } from '../../src/lib/world-data';
 
@@ -628,15 +629,28 @@ test('obs_902 the list is keyboard reachable and keyed to the map points', async
   await o.ctx.close();
 });
 
-test('obs_902 your network is drawn only when a home location is set', async ({ browser }) => {
+test('obs_902 your network is drawn only when a home country is set', async ({ browser }) => {
   const o = await open(browser, six());
   await goWorld(o);
   await expect(o.page.getByTestId('world-home')).toHaveCount(0);
-  await expect(o.page.getByTestId('world-home-note')).toContainText('No location is set');
-  // An admin gets the way to the setting.
-  await expect(o.page.getByTestId('world-set-location')).toHaveText('Set your location');
+  await expect(o.page.getByTestId('world-home-note')).toContainText('No home country is set');
+  // An admin gets the way to the setting, and the link lands on the Home country field itself.
+  await expect(o.page.getByTestId('world-set-location')).toHaveText('Set your home country');
   await o.page.getByTestId('world-set-location').click();
-  await expect(o.page.getByTestId('geoip-card')).toBeVisible();
+  // The address carries the link's tab; the `focus` mark is taken off after use (checked below), so it
+  // is not asserted here: that would race with the card removing it.
+  await expect(o.page).toHaveURL(/#\/settings\?tab=queries/);
+  const home = o.page.getByTestId('geoip-home');
+  await expect(home).toBeFocused();
+  await expect(home).toBeInViewport();
+  await expect(o.page.getByTestId('geoip-card')).toHaveClass(/marked/);
+  // The focus mark is taken off the address after use, so a reload does not repeat it.
+  await expect(o.page).not.toHaveURL(/focus=/);
+  // Setting a code there is the change: the World view then draws the home point and stops offering the link.
+  await home.fill('de');
+  await o.page.getByTestId('geoip-save').click();
+  await expect(o.page.getByTestId('geoip-notice')).toBeVisible();
+  await expect(home).toHaveValue('DE');
   // With a home country the marker is on the map, on land, inside the drawing.
   o.world.body = six({ homeCountry: 'DE' });
   await goWorld(o);
@@ -773,4 +787,10 @@ test('obs_902 each reason has its own words, and only the setting ones link to a
   expect(upstreamsOnly(w0({ regions: [] }))).toBe(true);
   expect(upstreamsOnly(w0())).toBe(false);
   expect(upstreamsOnly(w0({ regions: [], markers: [] }))).toBe(false);
+});
+
+// REQ: OBS-902 - the link the World view offers for a missing home country names the Home country field
+// (GeoipCard reads `focus`), so the two cannot drift apart.
+test('obs_902 the set-home-country link names the home country field', () => {
+  expect(new URLSearchParams({ ...HOME_COUNTRY_LINK }).toString()).toBe('tab=queries&focus=home-country');
 });
