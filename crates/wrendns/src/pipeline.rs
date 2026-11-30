@@ -2525,6 +2525,11 @@ impl Pipeline {
                         *bytes = synth;
                         oc.answer_at = SYNTH_ANSWER;
                         oc.synth = v4;
+                    } else {
+                        // REQ: OBS-902 — nothing to synthesize from: the upstream's answer goes
+                        // out as it is, with no address recorded, as `dns64_after_cache` does
+                        // (the AAAA it holds may be one the exclusions took out).
+                        oc.answer_at = 0;
                     }
                 } else if let Some(filtered) = this.dns64_filter(&req, bytes, &d.exclude) {
                     // REQ: DNS-016 (T9.10) — excluded AAAA records dropped.
@@ -5860,6 +5865,59 @@ groups = ["kids"]
                 4096
             ),
             None
+        );
+    }
+
+    /// REQ: OBS-902 (ADR-1122 section 1) — the same on a miss: the upstream's AAAA holds only an
+    /// excluded record and the name has no A, so nothing is synthesized, the upstream's answer
+    /// goes out as it is, and no address is recorded.
+    #[tokio::test]
+    async fn obs_902_failed_dns64_synthesis_on_a_miss_records_no_address() {
+        let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = s.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut b = [0u8; 512];
+            while let Ok((n, from)) = s.recv_from(&mut b).await {
+                let q = parse_query(&b[..n]).unwrap();
+                let mut out = [0u8; 512];
+                let mut r = ResponseBuilder::new(&q, &mut out, rcode::NOERROR).unwrap();
+                if q.qtype == rtype::AAAA {
+                    r.answer_aaaa(60, "2001:db8:bad::1".parse().unwrap())
+                        .unwrap();
+                }
+                let len = r.finish(None).unwrap();
+                let _ = s.send_to(&out[..len], from).await;
+            }
+        });
+        let cfg = format!(
+            "[[upstream]]\nname = \"u\"\nurl = \"udp://{addr}\"\n\
+             [[upstream_group]]\nname = \"default\"\nmembers = [\"u\"]\n\
+             [[group]]\nname = \"default\"\n\
+             [[group]]\nname = \"v6\"\nnetworks = [\"192.168.20.0/24\"]\n\
+             dns64 = true\ndns64_exclude = [\"2001:db8:bad::/48\"]\n"
+        );
+        let p = pipeline_with(&cfg, "||nothing.example^\n");
+        let mut d = p.telemetry.drainer();
+        let meta = RequestMeta {
+            peer: "192.168.20.9:1000".parse().unwrap(),
+            local: None,
+            transport: Transport::Udp,
+            client_id: None,
+            gated: false,
+        };
+        let mut out = [0u8; 4096];
+        let Response::Deferred(f) = Handler(Arc::clone(&p)).handle(
+            &query("only-bad.example", rtype::AAAA, true),
+            &meta,
+            &mut out,
+        ) else {
+            panic!("nothing is cached: the answer is deferred");
+        };
+        assert!(f.await.is_some());
+        let got = answers_logged(&mut d);
+        assert!(
+            !got.is_empty() && got.iter().all(Option::is_none),
+            "a failed synthesis records no address: {got:?}"
         );
     }
 
