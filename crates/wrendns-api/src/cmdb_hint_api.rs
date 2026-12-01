@@ -138,8 +138,14 @@ pub struct CmdbHintAgent {
     pub group: Option<String>,
 }
 
-/// The longest `by` a stored hint takes, in bytes.
+/// The longest writer (`by`) a hint write takes, in bytes: the caller's actor name.
 const BY_MAX: usize = 256;
+
+/// The most bytes of the entry node's name the primary adds to a forwarded hint's writer.
+const VIA_MAX: usize = 64;
+
+/// The longest writer a stored hint takes: the actor name and ` via <entry node>`.
+const STORED_BY_MAX: usize = BY_MAX + " via ".len() + VIA_MAX;
 
 /// REQ: DSC-919, API-014 (review of T31.10a) - a hint write checked again by the node that stores
 /// it, whichever node it came through: the caller is an operator, or an agent with
@@ -147,7 +153,36 @@ const BY_MAX: usize = 256;
 /// [`check`] with the name already in its cleaned form; and `by` is a short actor name without
 /// control characters.
 /// A forwarded write is stored only if the entry node's own checks would have let it through.
+/// This is the check of a write as the caller (or a member) sent it; the store checks it again
+/// with [`recheck_stored`], once the primary has added the entry node ([`by_via`]).
 pub fn recheck(w: &CmdbHintWrite) -> Result<(), Problem> {
+    recheck_by(w, BY_MAX)
+}
+
+/// REQ: DSC-919, API-014 (review 2 of T31.10a) - [`recheck`] where the hint is stored: the same
+/// checks, with room in `by` for the ` via <entry node>` the primary adds to a forwarded write
+/// (checked as it came by [`recheck`] first), so a writer taken directly is taken through a
+/// member too.
+pub fn recheck_stored(w: &CmdbHintWrite) -> Result<(), Problem> {
+    recheck_by(w, STORED_BY_MAX)
+}
+
+/// REQ: DSC-919, CLU-002 (review 2 of T31.10a) - a forwarded hint's writer with the entry node it
+/// came through: the node's name without control characters and cut to [`VIA_MAX`] bytes (at a
+/// character boundary), so the result fits [`recheck_stored`] whenever `by` fits [`recheck`]. The
+/// audit record names the node in full.
+pub fn by_via(by: &str, via: &str) -> String {
+    let mut node = String::new();
+    for c in via.chars().filter(|c| !c.is_control()) {
+        if node.len() + c.len_utf8() > VIA_MAX {
+            break;
+        }
+        node.push(c);
+    }
+    format!("{by} via {node}")
+}
+
+fn recheck_by(w: &CmdbHintWrite, by_max: usize) -> Result<(), Problem> {
     let forbidden = |why: &str| Err(Problem::new(Code::Forbidden, why.to_owned()));
     match w.role {
         Some(r) if r >= Role::Operator => {}
@@ -178,7 +213,7 @@ pub fn recheck(w: &CmdbHintWrite) -> Result<(), Problem> {
             "`name`: must be sent in its cleaned form (no control or hidden characters, trimmed)",
         ));
     }
-    if w.by.trim().is_empty() || w.by.len() > BY_MAX || w.by.chars().any(char::is_control) {
+    if w.by.trim().is_empty() || w.by.len() > by_max || w.by.chars().any(char::is_control) {
         return Err(Problem::invalid(
             "the writer's name must be short and hold no control characters",
         ));
@@ -293,6 +328,11 @@ pub(crate) async fn put_cmdb_hint(
             group: a.group.clone(),
         }),
     };
+    // REQ: DSC-919 (review 2 of T31.10a) - the entry node's own check, with the writer as the
+    // caller is named (the store allows for the entry node the primary adds to a forwarded one).
+    if let Err(e) = recheck(&w) {
+        return e.into_response();
+    }
     match backend.write_cmdb_hint(w).await {
         Ok(c) => {
             auth.record(
@@ -488,6 +528,39 @@ mod tests {
         for (why, w) in bad {
             assert!(recheck(&w).is_err(), "{why}");
         }
+    }
+
+    // REQ: DSC-919, API-014 (review 2 of T31.10a) - the store takes a writer the entry check takes
+    // once the entry node is added, and the node's name is cut at a character and cleaned.
+    #[test]
+    fn dsc_919_a_stored_writer_has_room_for_the_entry_node() {
+        let w = |by: String| CmdbHintWrite {
+            id: "dev_0123456789abcdef0123456789abcdef".to_owned(),
+            uid: UID.to_owned(),
+            name: "Office printer".to_owned(),
+            class: None,
+            by,
+            role: Some(Role::Operator),
+            agent: None,
+        };
+        let full = "a".repeat(BY_MAX);
+        assert!(recheck(&w(full.clone())).is_ok());
+        for via in ["pi".to_owned(), "é".repeat(100), "pi\u{0007}\nb".repeat(40)] {
+            let by = by_via(&full, &via);
+            assert!(recheck_stored(&w(by.clone())).is_ok(), "{by:?}");
+            assert!(
+                recheck(&w(by.clone())).is_err(),
+                "the entry check stays strict"
+            );
+            assert!(by.starts_with(&format!("{full} via ")));
+            assert!(by.len() <= STORED_BY_MAX);
+        }
+        assert_eq!(by_via("bob", "pi"), "bob via pi");
+        assert_eq!(
+            by_via("bob", &"é".repeat(100)),
+            format!("bob via {}", "é".repeat(32))
+        );
+        assert!(recheck_stored(&w("b".repeat(STORED_BY_MAX + 1))).is_err());
     }
 
     // REQ: DSC-919 - the body refuses fields it does not know (the companion's view of a device

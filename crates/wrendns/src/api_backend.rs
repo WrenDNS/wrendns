@@ -5423,8 +5423,10 @@ impl Backend for ApiBackend {
         w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
     ) -> BoxFuture<Result<wrendns_api::cmdb_hint_api::CmdbHintChange, Problem>> {
         // REQ: DSC-919, API-014 (review of T31.10a) - checked again here, where it is stored: a
-        // write forwarded by a member passes the entry node's checks or is refused.
-        if let Err(p) = wrendns_api::cmdb_hint_api::recheck(&w) {
+        // write forwarded by a member passes the entry node's checks or is refused. (The writer
+        // may carry the ` via <entry node>` the primary added; the API and the forward check it
+        // without that first.)
+        if let Err(p) = wrendns_api::cmdb_hint_api::recheck_stored(&w) {
             return Box::pin(async move { Err(p) });
         }
         if let Some(p) = self.replica_read_only() {

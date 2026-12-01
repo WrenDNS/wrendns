@@ -542,9 +542,14 @@ async fn apply_cmdb_hint(
     via: &str,
     mut w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
 ) -> Answer {
+    // REQ: DSC-919, API-014 (review 2 of T31.10a) - checked as it came, before the entry node is
+    // added to the writer, so a writer taken directly is taken through a member too.
+    if let Err(p) = wrendns_api::cmdb_hint_api::recheck(&w) {
+        return Answer::Err(p.into());
+    }
     let by = w.by.clone();
     let id = w.id.clone();
-    w.by = format!("{by} via {via}");
+    w.by = wrendns_api::cmdb_hint_api::by_via(&by, via);
     let r = local.write_cmdb_hint(w).await;
     if let (Ok(c), Some(auth)) = (&r, src.auth.get()) {
         let actor = Actor {
@@ -1418,5 +1423,53 @@ mod tests {
         assert!(!logged.contains("Alex"), "{logged}");
         assert!(logged.contains("<set>"), "{logged}");
         assert!(logged.contains("192.0.2.60"), "{logged}");
+    }
+
+    /// REQ: DSC-919, API-014 (review 2 of T31.10a) - the primary checks a forwarded hint as it
+    /// came, before it adds the entry node to the writer: an actor name the primary takes
+    /// directly (up to 256 bytes) is taken through a member too, one longer is refused, and an
+    /// entry node's long name is cut, not a reason to refuse.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dsc_919_a_forwarded_hint_takes_the_writers_full_name() {
+        use wrendns_api::cmdb_hint_api::CmdbHintWrite;
+        let h = crate::credential_tests::harness(
+            "[[client]]\nname = \"printer\"\nmatch = [\"192.0.2.70\"]\nid = \"dev_abababababababababababababababab\"\n",
+        );
+        let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        });
+        let w = |by: String| CmdbHintWrite {
+            id: "dev_abababababababababababababababab".into(),
+            uid: "ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0".into(),
+            name: "Office printer".into(),
+            class: None,
+            by,
+            role: Some(Role::Operator),
+            agent: None,
+        };
+        let long_via = "n".repeat(10_000);
+        for via in ["pi", long_via.as_str()] {
+            let a = apply(
+                &h.src,
+                &local,
+                "node-b",
+                via,
+                Write::CmdbHint(w("a".repeat(256))),
+            )
+            .await;
+            assert!(matches!(a, Answer::Ok(_)), "via {} bytes: {a:?}", via.len());
+        }
+        let a = apply(
+            &h.src,
+            &local,
+            "node-b",
+            "pi",
+            Write::CmdbHint(w("a".repeat(257))),
+        )
+        .await;
+        let Answer::Err(p) = a else {
+            panic!("a 257-byte writer was taken")
+        };
+        assert_eq!(Problem::from(p).code, Code::InvalidParameter);
     }
 }

@@ -588,16 +588,18 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
 }
 
 /// REQ: DSC-919, DSC-901 (review of T31.10a) - the uses of the `cmdb_hint` module in the source
-/// `text` of the file `rel` (outside its `#[cfg(test)]` module), as `(file, item)`: each
-/// `cmdb_hint::<item>`; a braced or glob import (`cmdb_hint::{..}`, `cmdb_hint::*`) or the bare
-/// module (`use crate::cmdb_hint;`, `crate::cmdb_hint as h`) as the item `<module>`; and the kind's
-/// literal (`"cmdb_hint"`) as `<literal>`, so a file cannot read the rows by the kind's name.
-/// `main.rs`'s `mod cmdb_hint;` is not a use, nor the API crate's `cmdb_hint_api` module or a name
-/// that only contains the text (`write_cmdb_hint`).
+/// `text` of the file `rel` (outside its comments and its `#[cfg(test)]` modules, wherever they
+/// stand), as `(file, item)`: each `cmdb_hint::<item>`; the kind's literal (`"cmdb_hint"`) as
+/// `<literal>`, so a file cannot read the rows by the kind's name; and every other mention of the
+/// name as the item `<module>`: a braced or glob import (`cmdb_hint::{..}`, `cmdb_hint::*`), the
+/// module imported whole or aliased, alone or in a group (`use crate::cmdb_hint;`,
+/// `use crate::{cmdb_hint as h, x};`).
+/// Not a use (review 2): `main.rs`'s `mod cmdb_hint;`, a name that only contains the text
+/// (`write_cmdb_hint`, the API crate's `cmdb_hint_api`), a field (`info.cmdb_hint`,
+/// `cmdb_hint: None`), a dotted string (`"client.cmdb_hint"`), a function of that name
+/// (`fn cmdb_hint(`) and that function called (`forward::cmdb_hint(`).
 fn hint_uses(rel: &str, text: &str) -> Vec<(String, String)> {
-    let text = text
-        .find("#[cfg(test)]\nmod tests")
-        .map_or(text, |at| text.get(..at).unwrap_or(text));
+    let text = &code_outside_tests(text);
     let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut out = Vec::new();
     for (at, _) in text.match_indices("cmdb_hint") {
@@ -610,9 +612,6 @@ fn hint_uses(rel: &str, text: &str) -> Vec<(String, String)> {
             out.push((rel.to_owned(), "<literal>".to_owned()));
             continue;
         }
-        if before.ends_with("mod ") && rel == "main.rs" {
-            continue;
-        }
         if let Some(rest) = after.strip_prefix("::") {
             let item: String = rest.chars().take_while(|c| ident(*c)).collect();
             out.push((
@@ -623,16 +622,124 @@ fn hint_uses(rel: &str, text: &str) -> Vec<(String, String)> {
                     item
                 },
             ));
-        } else if ["crate::", "super::", "self::"]
-            .iter()
-            .any(|p| before.ends_with(p))
-        {
-            // The module named as a path's last part: imported or aliased whole. (Another
-            // module's item of the same name, `forward::cmdb_hint`, is not this module.)
+            continue;
+        }
+        let module_decl = before.ends_with("mod ") && rel == "main.rs";
+        let field = before.ends_with('.') || after.trim_start().starts_with(':');
+        let other_fn = before.ends_with("fn ") || before.ends_with("forward::");
+        if !(module_decl || field || other_fn) {
             out.push((rel.to_owned(), "<module>".to_owned()));
         }
     }
     out
+}
+
+/// The source `text` without its comments and without each `#[cfg(test)] mod <name> { .. }`,
+/// wherever it stands (code after an inline test module is kept). String and character
+/// literals are kept, and skipped whole when the braces are counted.
+fn code_outside_tests(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut depth = 0usize; // > 0 inside a test module
+    let mut kept = 0; // the start of the text not yet copied
+    while i < b.len() {
+        let rest = text.get(i..).unwrap_or_default();
+        let skip = if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if rest.starts_with("/*") {
+            rest.find("*/").map_or(rest.len(), |e| e + 2)
+        } else if rest.starts_with('"') || rest.starts_with("r\"") || rest.starts_with("r#") {
+            literal_len(rest)
+        } else if rest.starts_with('\'') {
+            let mut ch = rest.char_indices().skip(1);
+            match (ch.next(), ch.next()) {
+                // `'\n'`, `'\''`, `'\u{7}'`: the quote after the escaped character.
+                (Some((_, '\\')), _) => rest
+                    .get(3..)
+                    .and_then(|r| r.find('\''))
+                    .map_or(1, |e| e + 4),
+                (Some(_), Some((e, '\''))) => e + 1,
+                _ => 1, // a lifetime
+            }
+        } else {
+            0
+        };
+        if skip > 0 {
+            let comment = rest.starts_with("//") || rest.starts_with("/*");
+            if depth == 0 {
+                out.push_str(text.get(kept..i).unwrap_or_default());
+                if !comment {
+                    out.push_str(text.get(i..i + skip).unwrap_or_default());
+                }
+                kept = i + skip;
+            }
+            i += skip;
+            continue;
+        }
+        if depth == 0 && rest.starts_with("#[cfg(test)]") {
+            let tail = rest["#[cfg(test)]".len()..].trim_start();
+            if let Some(m) = tail.strip_prefix("mod ") {
+                let name_len = m
+                    .trim_start()
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+                let open = name_len.map(|n| m.trim_start()[n..].trim_start());
+                if open.is_some_and(|o| o.starts_with('{')) {
+                    out.push_str(text.get(kept..i).unwrap_or_default());
+                    let brace = i + rest.find('{').unwrap_or(0);
+                    i = brace + 1;
+                    depth = 1;
+                    continue;
+                }
+            }
+        }
+        if depth > 0 {
+            match b[i] {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        kept = i + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += text
+            .get(i..)
+            .and_then(|r| r.chars().next())
+            .map_or(1, char::len_utf8);
+    }
+    if depth == 0 {
+        out.push_str(text.get(kept..).unwrap_or_default());
+    }
+    out
+}
+
+/// The length of the string literal (plain or raw) at the start of `s`.
+fn literal_len(s: &str) -> usize {
+    if let Some(raw) = s.strip_prefix('r') {
+        let hashes = raw.chars().take_while(|c| *c == '#').count();
+        if raw.get(hashes..).is_some_and(|r| r.starts_with('"')) {
+            let close = format!("\"{}", "#".repeat(hashes));
+            let body = 1 + hashes + 1;
+            return s
+                .get(body..)
+                .and_then(|r| r.find(&close))
+                .map_or(s.len(), |e| body + e + close.len());
+        }
+        return 1; // `r#ident` or a name starting with `r`
+    }
+    let mut esc = false;
+    for (k, c) in s.char_indices().skip(1) {
+        match c {
+            _ if esc => esc = false,
+            '\\' => esc = true,
+            '"' => return k + 1,
+            _ => {}
+        }
+    }
+    s.len()
 }
 
 /// Whether the file `rel` may use the item `item` of `cmdb_hint`: the device list reads the
@@ -686,6 +793,34 @@ fn dsc_901_the_hint_scan_catches_other_imports() {
         ),
         ["display"]
     );
+    // REQ: DSC-901 (review 2 of T31.10a) - a grouped import, aliased or not, and code after an
+    // inline test module.
+    assert_eq!(
+        flagged("devices.rs", "use crate::{cmdb_hint as h, x};"),
+        ["<module>"]
+    );
+    assert_eq!(
+        flagged("devices.rs", "use crate::{cmdb_hint, x};"),
+        ["<module>"]
+    );
+    assert_eq!(
+        flagged("devices.rs", "use crate::{\n    x,\n    cmdb_hint,\n};"),
+        ["<module>"]
+    );
+    assert_eq!(
+        flagged(
+            "devices.rs",
+            "#[cfg(test)]\nmod tests {\n    fn t() { let s = \"}}\"; let c = '{'; }\n}\nfn f() { crate::cmdb_hint::display(None, &c, true, 0, 0) }"
+        ),
+        ["display"]
+    );
+    assert_eq!(
+        flagged(
+            "devices.rs",
+            "#[cfg(test)]\nmod t {\n    // }\n    fn t<'a>() { let q = '\\''; let r = r#\"}\"#; let e = '\\u{7d}'; }\n}\nuse crate::{x, cmdb_hint as h};"
+        ),
+        ["<module>"]
+    );
     // What is allowed, and what is not a use.
     for (rel, text) in [
         (
@@ -696,6 +831,17 @@ fn dsc_901_the_hint_scan_catches_other_imports() {
         ("main.rs", "mod cmdb_hint;"),
         ("federated.rs", "Box::pin(crate::forward::cmdb_hint("),
         ("api_backend.rs", "fn write_cmdb_hint("),
+        (
+            "api_backend.rs",
+            "info.cmdb_hint = hints.get(c.name.as_str()).cloned();",
+        ),
+        ("api_backend.rs", "        cmdb_hint: None,"),
+        ("forward.rs", "pub(crate) async fn cmdb_hint("),
+        ("forward.rs", "            \"client.cmdb_hint\","),
+        (
+            "forward.rs",
+            "let c = '}';\n/* the hint (`cmdb_hint`) */ fn f() {}",
+        ),
         (
             "forward.rs",
             "w: wrendns_api::cmdb_hint_api::CmdbHintWrite,",
