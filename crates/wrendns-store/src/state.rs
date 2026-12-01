@@ -202,7 +202,18 @@ const MIGRATIONS: &[&str] = &[
     // issuer's sessions nor maps its subjects onto existing users. NULL: made before this.
     "ALTER TABLE users ADD COLUMN oidc_issuer TEXT;
     ALTER TABLE sessions ADD COLUMN oidc_issuer TEXT;",
+    // 16: REQ: API-910 (T43.6, ADR-1124 point 18) — when the account's authenticator was stored
+    // (Unix seconds), set by every call that stores a TOTP secret, so a code from an authenticator
+    // added less than 24 hours ago is no proof for an update. NULL: stored before this build, which
+    // counts as stored when this node first ran it (`TOTP_BASELINE`, written here once).
+    "ALTER TABLE users ADD COLUMN totp_enrolled_at INTEGER;
+    INSERT OR IGNORE INTO meta (key, value)
+        VALUES ('totp_enrolled_baseline', CAST(strftime('%s', 'now') AS TEXT));",
 ];
+
+/// REQ: API-910 (T43.6, ADR-1124 point 18) — the `meta` key holding when this node first ran a
+/// build that records `totp_enrolled_at` (Unix seconds): a row without it counts as enrolled then.
+pub const TOTP_BASELINE: &str = "totp_enrolled_baseline";
 
 /// REQ: API-014 — the migration that purges the old idempotency records.
 const PURGE_IDEMPOTENCY: usize = 10;
@@ -290,6 +301,9 @@ pub struct User {
     pub oidc_provider: Option<String>,
     /// The issuer that link was made at (`None`: made before issuers were recorded).
     pub oidc_issuer: Option<String>,
+    /// REQ: API-910 (T43.6, ADR-1124 point 18) — when the TOTP secret was stored (Unix seconds;
+    /// `None`: stored before this build, see [`TOTP_BASELINE`]).
+    pub totp_enrolled_at: Option<u64>,
 }
 
 /// A session row (the session ID itself is never stored, only its hash).
@@ -565,7 +579,8 @@ impl State {
     }
 
     const USER_COLS: &'static str = "id, username, password_hash, role, totp_secret, totp_enabled, \
-        totp_last_step, allow_basic_api, disabled, created, password_changed, oidc_provider, oidc_issuer";
+        totp_last_step, allow_basic_api, disabled, created, password_changed, oidc_provider, oidc_issuer, \
+        totp_enrolled_at";
 
     fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
         Ok(User {
@@ -582,6 +597,7 @@ impl State {
             password_changed: u(r.get(10)?),
             oidc_provider: r.get(11)?,
             oidc_issuer: r.get(12)?,
+            totp_enrolled_at: r.get::<_, Option<i64>>(13)?.map(u),
         })
     }
 
@@ -681,15 +697,34 @@ impl State {
         })
     }
 
-    /// Sets (or clears) the TOTP secret and whether it's enforced.
-    pub fn set_totp(&self, id: i64, secret: Option<&[u8]>, enabled: bool) -> Result<bool> {
+    /// Sets (or clears) the TOTP secret and whether it's enforced. REQ: API-910 (T43.6, ADR-1124
+    /// point 18) — every call that stores a secret records `now` as `totp_enrolled_at` (a reset by
+    /// another administrator included), so a re-enrolment starts the 24 hours again; clearing the
+    /// secret clears the time.
+    pub fn set_totp(
+        &self,
+        id: i64,
+        secret: Option<&[u8]>,
+        enabled: bool,
+        now: u64,
+    ) -> Result<bool> {
         self.with(|c| {
             c.execute(
-                "UPDATE users SET totp_secret = ?2, totp_enabled = ?3, totp_last_step = 0 WHERE id = ?1",
-                params![id, secret, enabled],
+                "UPDATE users SET totp_secret = ?2, totp_enabled = ?3, totp_last_step = 0,
+                 totp_enrolled_at = ?4 WHERE id = ?1",
+                params![id, secret, enabled, secret.map(|_| i(now))],
             )
             .map(|n| n == 1)
         })
+    }
+
+    /// REQ: API-910 (T43.6, ADR-1124 point 18) — when this node first ran a build that records
+    /// `totp_enrolled_at` ([`TOTP_BASELINE`]); `None` when it can't be read, and a row without the
+    /// time then never counts as old enough.
+    pub fn totp_baseline(&self) -> Result<Option<u64>> {
+        Ok(self
+            .meta_get(TOTP_BASELINE)?
+            .and_then(|v| v.trim().parse::<u64>().ok()))
     }
 
     /// Records an accepted TOTP step; false if `step` isn't newer (a replay).
@@ -1318,7 +1353,7 @@ mod tests {
         );
 
         // TOTP steps only move forward.
-        s.set_totp(a.id, Some(b"secret"), true).unwrap();
+        s.set_totp(a.id, Some(b"secret"), true, 100).unwrap();
         assert!(s.advance_totp_step(a.id, 10).unwrap());
         assert!(!s.advance_totp_step(a.id, 10).unwrap(), "replay");
         assert!(!s.advance_totp_step(a.id, 9).unwrap());
@@ -1370,6 +1405,68 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(v, MIGRATIONS.len().to_string());
+        }
+    }
+
+    /// REQ: API-910 (T43.6 AC 4, ADR-1124 point 18) — the upgrade to `totp_enrolled_at`: a
+    /// database of the build before (schema 15) with an enrolled authenticator keeps its row with
+    /// no time, and the node records once when it first ran this build (a later open keeps it);
+    /// every call that stores a secret from then on records its time, and clearing the secret
+    /// clears it.
+    #[test]
+    fn api_910_totp_enrolled_at_migration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+                [],
+            )
+            .unwrap();
+            for sql in &MIGRATIONS[..15] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute("INSERT INTO meta (key, value) VALUES ('schema', '15')", [])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO users (username, password_hash, role, totp_secret, totp_enabled, created, password_changed)
+                 VALUES ('bob', 'h', 'admin', X'0102', 1, 1, 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let before = SystemTimeNow::secs();
+        let s = State::open(&path).unwrap();
+        let bob = s.user_by_name("bob").unwrap().unwrap();
+        assert_eq!(bob.totp_enrolled_at, None, "enrolled before this build");
+        assert!(bob.totp_enabled);
+        let base = s.totp_baseline().unwrap().unwrap();
+        assert!(
+            base >= before.saturating_sub(5) && base <= SystemTimeNow::secs() + 5,
+            "{base}"
+        );
+        s.meta_set(TOTP_BASELINE, Some("1000")).unwrap();
+        drop(s);
+        let s = State::open(&path).unwrap();
+        assert_eq!(s.totp_baseline().unwrap(), Some(1000), "written once");
+        s.set_totp(bob.id, Some(b"new"), true, 5000).unwrap();
+        assert_eq!(
+            s.user(bob.id).unwrap().unwrap().totp_enrolled_at,
+            Some(5000)
+        );
+        s.set_totp(bob.id, None, false, 6000).unwrap();
+        assert_eq!(s.user(bob.id).unwrap().unwrap().totp_enrolled_at, None);
+    }
+
+    struct SystemTimeNow;
+
+    impl SystemTimeNow {
+        fn secs() -> u64 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
         }
     }
 

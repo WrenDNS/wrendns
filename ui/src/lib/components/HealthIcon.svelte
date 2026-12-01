@@ -52,6 +52,15 @@
       'This node started with locations, device pins or DNS providers in its configuration while the other cluster members had not all been heard from. It answers without them, and does not publish them, until every member is heard and knows them. They are then applied without a restart and this reason clears. Upgrade a member that is named here.',
   };
 
+  // REQ: API-910 (T43.6, design 8.2) — an `info` reason (such as `update_helper_units_outdated`)
+  // is a note, not a fault: its own shape, colour and word, and the level stays healthy.
+  function reasonLevel(l: string): 'severe' | 'degraded' | 'info' {
+    return l === 'severe' ? 'severe' : l === 'info' ? 'info' : 'degraded';
+  }
+  function reasonWord(l: string): string {
+    return { severe: 'Severe', degraded: 'Degraded', info: 'Information' }[reasonLevel(l)];
+  }
+
   function outside(e: MouseEvent) {
     const t = e.target as Node;
     if (open && wrap && !wrap.contains(t) && !panel?.contains(t)) open = false;
@@ -83,7 +92,7 @@
         <ul>
           {#each h.reasons as r, i (i)}
             <li class={r.level}>
-              <span class="lvl" role="img" aria-label={r.level === 'severe' ? 'Severe' : 'Degraded'}><Icon name={`health-${r.level === 'severe' ? 'severe' : 'degraded'}`} size={16} /></span>
+              <span class="lvl" role="img" aria-label={reasonWord(r.level)} data-testid={`health-reason-${r.code}`} data-level={reasonLevel(r.level)}><Icon name={`health-${reasonLevel(r.level)}`} size={16} /></span>
               <span class="small grow">{#if r.node}<strong>{r.node}</strong>: {/if}{r.summary}{#if help[r.code]}<br /><span class="muted" data-testid={`health-help-${r.code}`}>{help[r.code]}</span>{/if}</span>
               {#if r.link}<a class="small" href={r.link} onclick={() => (open = false)}>Look</a>{/if}
             </li>
@@ -169,6 +178,9 @@
   }
   .panel li.severe .lvl {
     color: var(--bad);
+  }
+  .panel li.info .lvl {
+    color: var(--info);
   }
   .grow {
     flex: 1;
