@@ -241,7 +241,7 @@ impl State {
                     rep.signed_out.push(id);
                 }
                 tx.execute(
-                    // REQ: API-910 (T43.6, ADR-1125 point 26) — the primary's enrolment time; an
+                    // REQ: API-910 (T43.6, ADR-1125 point 29) — the primary's enrolment time; an
                     // older primary sends none: the row keeps its own while the secret is the same
                     // (the right-hand sides read the row as it was), and a changed secret counts
                     // as enrolled now.
@@ -562,7 +562,7 @@ mod tests {
         );
     }
 
-    /// REQ: API-910, CLU-003 (T43.6, ADR-1125 point 26) — N-1: a document from a primary of the
+    /// REQ: API-910, CLU-003 (T43.6, ADR-1125 point 29) — N-1: a document from a primary of the
     /// build before (no `totp_enrolled_at`) decodes, and a document from this build decodes on a
     /// node of the build before (it ignores the field). Imported from an older primary, a row keeps
     /// its own time while the secret is the same; a new or changed secret counts as enrolled at the

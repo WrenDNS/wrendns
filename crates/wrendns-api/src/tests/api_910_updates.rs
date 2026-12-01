@@ -823,7 +823,7 @@ async fn api_910_proof_oidc_begins_with_a_binding_cookie() {
 #[tokio::test]
 async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
     let (app, fake) = app();
-    // Each return carries a binding this node's begin issued (point 28a).
+    // Each return carries a binding this node's begin issued (point 31a).
     let issue = || {
         app.auth
             .update_bindings()
@@ -927,7 +927,7 @@ async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
     assert_eq!(fake.oidc_returns.lock().unwrap().len(), before);
 }
 
-// REQ: API-910 (ADR-1124 point 18, ADR-1125 points 27f, 27g and 28a) - the callback needs no sign-in,
+// REQ: API-910 (ADR-1124 point 18, ADR-1125 points 30f, 30g and 31a) - the callback needs no sign-in,
 // so a return goes to the primary only with a state of the exact shape the primary makes, a code and
 // a binding cookie this node's own begin issued, once; one through the cloud's tunnel sends nothing
 // (`remote_not_allowed`).
@@ -998,7 +998,7 @@ async fn api_910_the_callback_sends_only_well_formed_returns() {
     assert_eq!(fake.oidc_returns.lock().unwrap().len(), 1);
 }
 
-// REQ: API-910 (design 8.1 step 2, ADR-1125 point 28a) - anyone can reach the callback without a
+// REQ: API-910 (design 8.1 step 2, ADR-1125 point 31a) - anyone can reach the callback without a
 // sign-in, but a made-up binding cookie sends nothing and uses up nothing: 31 returns with made-up
 // cookies (and any state of the right shape) reach no primary, and an admin's real return through
 // the same node afterwards still goes to the primary. The binding the begin route sets is the one
@@ -1111,7 +1111,7 @@ async fn api_910_proof_code_takes_the_code_cookie() {
     assert!(!v.to_string().contains("654321"), "{v}");
 }
 
-// REQ: API-910 (ADR-1125 point 26) - every caller that is not an admin's own shares 24 update plans
+// REQ: API-910 (ADR-1125 point 29) - every caller that is not an admin's own shares 24 update plans
 // a minute through a node, so admins keep 6 of the primary's 30 for this node however many
 // operators plan at once.
 #[tokio::test]
@@ -1168,7 +1168,7 @@ async fn api_910_operators_together_leave_the_admin_a_share_of_plans() {
     }
 }
 
-// REQ: API-910 (ADR-1125 point 26, the last closure check's LOW item) - a line written on a blocking
+// REQ: API-910 (ADR-1125 point 29, the last closure check's LOW item) - a line written on a blocking
 // thread while a request is answered (the entry node's audit row is written there) goes to the
 // request's own subscriber, so the capture of `api_910_the_entry_node_logs_and_audits_no_secret`
 // covers it.

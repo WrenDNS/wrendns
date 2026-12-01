@@ -2212,7 +2212,7 @@ fn time_param(text: Option<&str>, default_s: u64, now_s: u64, name: &str) -> Res
     }
 }
 
-/// Runs a blocking backend call off the async runtime. REQ: API-910 (T43.6, ADR-1125 point 26) —
+/// Runs a blocking backend call off the async runtime. REQ: API-910 (T43.6, ADR-1125 point 29) —
 /// under the caller's log subscriber: a line written on the blocking thread (an audit row's) goes
 /// where the request's own lines go, so a test that captures them sees it too.
 async fn blocking<T: Send + 'static>(

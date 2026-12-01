@@ -155,7 +155,7 @@ pub fn fresh_sign_in(auth_time: u64, now: u64, started: u64) -> bool {
         && auth_time.saturating_add(30) >= started
 }
 
-/// REQ: API-910 (T43.6, ADR-1125 point 26) — the redirect URI an entry node names for its callback:
+/// REQ: API-910 (T43.6, ADR-1125 point 29) — the redirect URI an entry node names for its callback:
 /// `http(s)://host[:port]/api/v1/auth/oidc/{id}/callback` for the flow's own provider, the path
 /// every node registers at the provider (ADR-062), with no user information, query or fragment.
 /// The provider holds the registered list; this keeps a compromised entry node from naming any
@@ -276,7 +276,7 @@ impl Oidc {
             };
             flows.remove(&oldest);
         }
-        // REQ: API-910 (design 8.1 step 2, ADR-1125 point 27b) — a store full of sign-ins does not
+        // REQ: API-910 (design 8.1 step 2, ADR-1125 point 30b) — a store full of sign-ins does not
         // refuse a begin: anyone can start a sign-in without signing in, so a refusal would let them
         // keep every OIDC admin from beginning. Update flows are bounded per admin above; when the
         // store is full, the oldest sign-in in progress goes (that person starts it again).
@@ -448,7 +448,7 @@ impl Oidc {
     }
 }
 
-/// REQ: API-910 (design 8.1 step 2, ADR-1125 point 27b) — room for one update flow in a store that
+/// REQ: API-910 (design 8.1 step 2, ADR-1125 point 30b) — room for one update flow in a store that
 /// is full: the oldest sign-ins in progress go. `Busy` only when every flow is an update flow.
 fn make_room(flows: &mut std::collections::HashMap<String, Flow>) -> Result<(), UpdateFlowError> {
     while flows.len() >= MAX_FLOWS {
@@ -527,7 +527,7 @@ mod tests {
         assert!(!fresh_sign_in(now + 120, now, started), "2 minutes ahead");
     }
 
-    /// REQ: API-910 (T43.6, ADR-1125 point 26) — an entry node's redirect URI is its OIDC callback
+    /// REQ: API-910 (T43.6, ADR-1125 point 29) — an entry node's redirect URI is its OIDC callback
     /// for the flow's own provider, nothing else of a registered host.
     #[test]
     fn api_910_a_callback_of_the_registered_shape() {
@@ -553,7 +553,7 @@ mod tests {
     }
 
     /// REQ: API-910 (T43.6 AC 4) — every reason a flow ends without a sign-in is a `reauth_failed`
-    /// reason of ADR-1124 point 19 or ADR-1125 point 26, except an unreachable provider.
+    /// reason of ADR-1124 point 19 or ADR-1125 point 29, except an unreachable provider.
     #[test]
     fn api_910_flow_errors_and_their_reasons() {
         assert_eq!(
