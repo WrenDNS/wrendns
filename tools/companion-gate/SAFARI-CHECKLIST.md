@@ -25,10 +25,11 @@ section 5 ("The hand run on macOS"). In a real click, BT-A3's link and form took
 away, where the automated run saw a new tab; the hand run counts. **Still to run by hand:**
 
 - on the Mac, in a normal window: **M9 on a plain-HTTP origin that is not loopback** (step 54; the
-  run of 2026-12-01 opened only the loopback link of step 53, which does not count as H), and
-  **BT-A3's popup rows on the shell side** (steps 10 and 11; that run's page ended at the link
-  step, which the stub page now goes on from);
-- the iPhone and iPad run (all of it).
+  run of 2026-12-01 opened only the loopback link of step 53, which does not count as H), with
+  the HTTPS echo of step 55, and **BT-A3's popup rows on the shell side** (steps 10 and 11; that
+  run's page ended at the link step; the stub now goes on in a new tab, step 8);
+- **a real iPhone and iPad** (all of it). An iOS simulator was run by hand on 2026-12-01
+  (section I); it does not stand in for a real device.
 
 **Reading the page text.** Copy each line by hand, or, on a Mac, read the page text with
 AppleScript, text only: `osascript -e 'tell application "Safari" to get text of document 1'` (or
@@ -112,8 +113,8 @@ on `https://<ip>:18441/`.
 | 5 | In the list, tap **BT-A2** | "done", and six PASS lines |
 | 6 | In the list, tap **BT-A3** | `bt-a3.frame_cannot_navigate_top` is PASS, and the page asks you to tap **Leave by script** |
 | 7 | Tap **Leave by script** inside the frame | The page stays the test page, and `bt-a3.frame_cannot_navigate_top_on_click_script` is PASS. If the CMDB page with a DIFFERS line shows instead, write that down and go back |
-| 8 | Tap **Leave by link** inside the frame | The page stays, and `…_on_click_link` is PASS. If the tab goes to the CMDB page with `bt-a3.the_shell_tab_was_navigated_away … DIFFERS` instead (Safari on macOS did, 2026-12-01), write that down, then tap **Back to BT-A3** on that page (or the Back button, in the same tab). The test page shows the lines so far, `…_on_click_link` as DIFFERS, and goes on from step 9 |
-| 9 | Tap **Leave by form** inside the frame | The page stays, `…_on_click_form` is PASS, and the page asks you to tap **Open a popup**. If the tab is taken away, do as in step 8; the page goes on from step 10 |
+| 8 | Tap **Leave by link** inside the frame | The page stays, and `…_on_click_link` is PASS. If the tab goes to the CMDB page with `bt-a3.the_shell_tab_was_navigated_away … DIFFERS` instead (Safari on macOS and the iOS simulator did, 2026-12-01), write that down. Optionally tap **check whether this tab is sandboxed** there and write down `bt-a3.gone_tab_confirm_returned` (press OK if a dialog shows). Then open the address the page shows (`…/?case=bt-a3&run=…`) in a **new tab**, typed or pasted (on a simulator, `xcrun simctl openurl booted '<address>'`), not by a link from that page: Safari blocked every way back into the taken tab with "Navigation was blocked by Cross-Origin-Opener-Policy". The new tab shows the lines so far, `…_on_click_link` as DIFFERS, and goes on from step 9 |
+| 9 | Tap **Leave by form** inside the frame | The page stays, `…_on_click_form` is PASS, and the page asks you to tap **Open a popup**. If the tab is taken away, do as in step 8; the new tab goes on from step 10 |
 | 10 | Tap **Open a popup** inside the frame | A new tab opens and says "You can close this tab" |
 | 11 | Go back to the first tab | It is still the test page: "done", and six PASS lines, including `bt-a3.popup_has_no_opener` and `…cannot_navigate_shell` |
 | 12 | In the list, tap **BT-A4** | "done" after about 6 s. `bt-a4.node_request_not_delayed` is PASS and shows the time in ms |
@@ -159,6 +160,7 @@ on `https://<ip>:18441/`.
 | 52 | Go back to the first tab | The BT26 page |
 | 53 | Tap the **M9** link (`http://<ip>:18443`) | Three lines about the `__Host-` cookie and `Sec-Fetch-Site` on plain HTTP, and `m9.origin`. If `m9.origin` is `http://127.0.0.1:18443` (the tunnel run), this is loopback and does not count as H: do step 54 |
 | 54 | Only when the stubs run on loopback (`--lan 127.0.0.1`): go back to the first tab and tap the second link, **M9 on a name** (`http://pi-01.home.example.test:18443`, through the proxy) | The same lines, with `m9.origin` `http://pi-01.home.example.test:18443`. These are the H reading: write them down |
+| 55 | On that M9 page (on a name, or on a LAN address), tap the HTTPS echo link under the lines (`https://<same name>:18441/m9/echo`) | A line of JSON. Write down whether `"__Host-m9"` is in its `cookies` list: if it is, the browser kept the `__Host-` cookie set on plain HTTP (cookies ignore ports). `host_cookie_stored_on_http` above cannot show that, because a plain-HTTP page is never shown a `Secure` cookie |
 
 ## F. Clean up
 
@@ -206,6 +208,7 @@ on `https://<ip>:18441/`.
 | M7 `escaped_popup_opener_null`, and the tab stayed | | |
 | M8 `referer_sent_to_other_origin` | | |
 | M9 (three lines; with `m9.origin`, which must not be loopback) | | |
+| M9, the HTTPS echo on the same name (step 55): `__Host-m9` listed? | | |
 | M10 (ms) | | |
 
 ## H. The Mac through an SSH tunnel (how the run of 2026-12-01 went)
@@ -219,3 +222,32 @@ set the Mac's automatic proxy to `http://127.0.0.1:18440/proxy.pac`. Then `<ip>`
 **M9 on a name**, `http://pi-01.home.example.test:18443`, reached through the proxy: a plain-HTTP
 origin that is not loopback for the browser (step 54). Trust the CA as in B2 to B8; everything
 else is the same.
+
+## I. An iOS simulator on the Mac, by hand (how the run of 2026-12-01 went)
+
+An iOS simulator is **not a real iPhone or iPad**: its Safari runs on the Mac's network stack and
+hardware. Its results go in the design's section 5 as "the iOS simulator", and a real device run
+is still needed. The run of 2026-12-01 used an iPhone 17 simulator (iOS 27.2) from Xcode 27.2.
+
+1. **Stubs and tunnel** as in section H (`node stubs/start.mjs --lan 127.0.0.1`, ports 18440 to
+   18443 forwarded to the Mac's loopback). The simulator reaches the Mac's loopback as its own.
+2. **Proxy on the Mac.** The simulator uses the Mac's network settings, so the Mac's automatic
+   proxy (`http://127.0.0.1:18440/proxy.pac`, section H) also serves the simulator. Nothing is
+   set inside the simulated device.
+3. **The CA into the simulated device only.** Check the CA's SHA-256 against the stubs' start
+   line, then `xcrun simctl keychain booted add-root-cert <path to ca.cer>`. The Mac's own
+   keychain is not touched, and no profile or trust switch is needed in the simulated device.
+4. **Open pages with `xcrun simctl openurl booted '<address>'`** and tap in the simulator
+   window. Steps that ask for a new tab (step 8 for BT-A3) use `openurl` too. On 2026-12-01 the
+   M5, M6 and M9 pages were opened this way as fresh top-level loads instead of by their links;
+   that does not change those pages' own lines.
+5. **Read the results** from screenshots of the simulated device (`xcrun simctl io booted
+   screenshot <file>`). Scroll for lines below the fold: BT-A7's line 8 was missed this way.
+6. **Afterwards**: shut the simulator down and **erase it** (`xcrun simctl shutdown <device>`,
+   `xcrun simctl erase <device>`). That removes the CA, any defaults set in it and Safari's data.
+   Turn the Mac's proxy off and delete the temporary files.
+
+The automated runner has `--simulator` (and `--device <name>`), but on 2026-12-01 safaridriver
+refused every simulator session ("Could not find any session hosts that match the requested
+capabilities."), with Xcode a private copy selected by `DEVELOPER_DIR` and the system developer
+directory the Command Line Tools. The cause is unconfirmed (README.md).

@@ -100,6 +100,61 @@ test('BT-A3 no top navigation and no opener into the shell', async ({ page, cont
   record(browser, info, checks);
 });
 
+// The bench, not a browser property: Safari's link or form took the shell tab away and then
+// blocked every way back into it (COOP, 2026-12-01), so BT-A3 must go on in a NEW tab from the
+// state kept on the stub server. No engine here takes the tab away, so the leave is played by
+// loading the companion's a3-gone page for the run in a page of its own; a second page in the
+// same context (its own sessionStorage) stands in for the new tab.
+test('BT-A3 resume harness: a new tab goes on from the run kept on the stub server', async ({ context }) => {
+  const run = newRun();
+  const shellUrl = `${O().ss}/?case=bt-a3&run=${run}`;
+  const p1 = await fresh(context);
+  await p1.goto(shellUrl);
+  await p1.locator('li.check[data-id="bt-a3.frame_cannot_navigate_top"]').waitFor({ timeout: 30_000 });
+  await p1.frameLocator('iframe').locator('#top-script').click();
+  await p1.locator('li.check[data-id="bt-a3.frame_cannot_navigate_top_on_click_script"]').waitFor({ timeout: 10_000 });
+  const state = () => p1.evaluate(async (u) => (await fetch(u, { cache: 'no-store' })).json(), `/stub/a3-state?run=${run}`);
+  await expect.poll(async () => (await state())?.done?.includes('script'), { timeout: 10_000 }).toBe(true);
+  await p1.close();
+
+  // The leave at the link step. The page says to open the shell in a new tab, and a write from
+  // the companion's origin (a cross-origin request) cannot clear the run's state.
+  const gone = await fresh(context);
+  await gone.goto(`${O().comp}/t/a3-gone.html?run=${run}&via=link`);
+  await done(gone);
+  expect(await gone.locator('#a3-resume-url').textContent()).toBe(shellUrl);
+  await gone.evaluate(async ([u, r]) => {
+    await fetch(`${u}/stub/a3-state?run=${r}`, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ seq: 999, clear: true }) }).catch(() => null);
+  }, [O().ss, run]);
+  await gone.close();
+
+  const p2 = await fresh(context);
+  await p2.goto(shellUrl);
+  await p2.getByText('Continuing from checklist step 9').waitFor({ timeout: 30_000 });
+  await p2.getByText('inside the frame below').waitFor({ timeout: 30_000 });
+  await p2.frameLocator('iframe').locator('#top-form-submit').click();
+  await p2.locator('li.check[data-id="bt-a3.frame_cannot_navigate_top_on_click_form"]').waitFor({ timeout: 10_000 });
+  const pop = context.waitForEvent('page', { timeout: 15_000 }).catch(() => null);
+  await p2.frameLocator('iframe').locator('#open-popup').click();
+  const pp = await pop;
+  await done(p2);
+  const got = Object.fromEntries((await readChecks(p2)).map((c) => [c.id, c.verdict]));
+  expect(got).toEqual({
+    'bt-a3.frame_cannot_navigate_top': 'pass',
+    'bt-a3.frame_cannot_navigate_top_on_click_script': 'pass',
+    'bt-a3.frame_cannot_navigate_top_on_click_link': 'differs',
+    'bt-a3.frame_cannot_navigate_top_on_click_form': 'pass',
+    'bt-a3.popup_has_no_opener': 'pass',
+    'bt-a3.popup_cannot_navigate_shell': 'pass',
+  });
+  if (pp) await pp.close();
+  // The finished run's state is cleared.
+  await expect
+    .poll(async () => (await p2.evaluate(async (u) => (await fetch(u, { cache: 'no-store' })).json(), `/stub/a3-state?run=${run}`))?.lines?.length ?? 0, { timeout: 10_000 })
+    .toBe(0);
+  await p2.close();
+});
+
 test('BT-A4 six slow requests in the frame do not delay the node page', async ({ page, browser }, info) => {
   record(browser, info, await runCase(page, O().ss, 'bt-a4'));
 });
