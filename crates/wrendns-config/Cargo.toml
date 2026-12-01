@@ -24,6 +24,9 @@ thiserror = "2.0.21"
 # parser the router client trusts it through (already in the tree through rustls).
 rustls-pki-types = "1.16"
 toml = "1.1.6"
+# REQ: DSC-918 (T31.9a, ADR-1118 note (a)) — `SafeString` moved to the crate the CMDB companion
+# shares; re-exported from `types.rs`.
+wrendns-observation = { path = "../wrendns-observation" }
 # REQ: FLT-010 (T7.10) — schedule time zones from the system tz database (/usr/share/zoneinfo;
 # the image ships it). Small, no bundled tzdb.
 wrendns-snmp = { path = "../wrendns-snmp" }

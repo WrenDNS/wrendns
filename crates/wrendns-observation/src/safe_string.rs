@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Untrusted text: `SafeString` (moved from `wrendns-config`'s `types.rs`, which re-exports it)
+//! and the DSC-015 cleaning of device-supplied strings.
+//!
+//! REQ: DSC-918, DSC-015 (T31.9a; ADR-1118 note (a) of 2026-11-30) — the companion links this
+//! crate and not the configuration crate, so both live here.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::ops::Deref;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::de;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// A string that contains no control characters (newlines, tabs, NUL, DEL, ...).
+///
+/// REQ: 08 §6 — config values with newlines/control characters are rejected at the schema
+/// layer, which closes the newline-injection class of bugs at the source.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct SafeString(String);
+
+impl SafeString {
+    /// Validates and wraps `s`.
+    pub fn new(s: impl Into<String>) -> Result<Self, String> {
+        let s = s.into();
+        if let Some(c) = s.chars().find(|c| c.is_control()) {
+            return Err(format!(
+                "control character U+{:04X} is not allowed",
+                u32::from(c)
+            ));
+        }
+        Ok(Self(s))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for SafeString {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SafeString {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SafeString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.0, f)
+    }
+}
+
+impl fmt::Display for SafeString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&'static str> for SafeString {
+    /// For compile-time constants only; panics in debug builds on control characters.
+    fn from(s: &'static str) -> Self {
+        debug_assert!(!s.chars().any(char::is_control));
+        Self(s.to_owned())
+    }
+}
+
+impl Serialize for SafeString {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for SafeString {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        SafeString::new(s).map_err(de::Error::custom)
+    }
+}
+
+impl JsonSchema for SafeString {
+    fn schema_name() -> Cow<'static, str> {
+        "SafeString".into()
+    }
+    fn inline_schema() -> bool {
+        true
+    }
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        })
+    }
+}
+
+/// Names are cut to this many bytes in the inventory (DSC-015).
+pub const SHORT_TEXT_MAX: usize = 64;
+/// Other device strings are cut to this many bytes (DSC-015).
+pub const TEXT_MAX: usize = 255;
+
+/// REQ: DSC-015 — cleans a device-supplied string: control characters removed, then cut to `max`
+/// bytes on a character boundary, then trimmed. The same rule as the node's inventory
+/// (`discovery::inventory::sanitize`), which keeps its own copy until the producer (T31.9b) uses
+/// this one.
+pub fn clean_text(raw: &str, max: usize) -> String {
+    let mut out = String::new();
+    for c in raw.chars().filter(|c| !c.is_control()) {
+        let Some(next) = out.len().checked_add(c.len_utf8()) else {
+            break;
+        };
+        if next > max {
+            break;
+        }
+        out.push(c);
+    }
+    out.trim().to_owned()
+}
+
+/// [`clean_text`], with an empty result read as no value.
+pub fn clean_opt(raw: &str, max: usize) -> Option<String> {
+    let s = clean_text(raw, max);
+    (!s.is_empty()).then_some(s)
+}
