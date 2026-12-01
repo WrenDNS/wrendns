@@ -27,6 +27,8 @@ mod client_names;
 mod cloud;
 mod cluster;
 mod cmdb;
+#[cfg(test)]
+mod cmdb_credential_tests;
 mod config_paths;
 mod credential_rules;
 #[cfg(test)]
