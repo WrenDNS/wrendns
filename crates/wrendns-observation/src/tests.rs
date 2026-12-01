@@ -383,9 +383,13 @@ fn dsc_918_schema_round_trip() {
     assert_eq!(v["parent"]["relation"], "contained_in");
     assert_eq!(v["kind"], "full");
     assert_eq!(v["ci_category"], "device");
-    // Read back: the same record, and written again: the same JSON.
+    // Read back: the same record, and written again: the same JSON, except `ingested_at`, which
+    // the companion sets after reading and never takes from the sender.
     let back: Observation = serde_json::from_value(v.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&back).unwrap(), v);
+    assert_eq!(back.ingested_at, None);
+    let mut no_ingest = v.clone();
+    no_ingest.as_object_mut().unwrap().remove("ingested_at");
+    assert_eq!(serde_json::to_value(&back).unwrap(), no_ingest);
 
     // A `wren_app` record: the claimed identity serial is asset, fqdn and stable_keys go.
     let mut app = Observation::new(
@@ -416,7 +420,20 @@ fn dsc_918_schema_round_trip() {
     wire["name_kind"] = json!("client_name");
     wire["manufacturer"] = json!("Example");
     wire["attrs"]["resolvers"] = json!(["192.0.2.53"]);
+    wire["raw"] = json!({
+        "hostName": {"value": "laptop"},
+        "resolvers": [{"address": "192.0.2.53"}],
+        "encryptedDns": {"os": {"state": "on", "server": "dns.example"}},
+        "server": "dns.example"
+    });
     let read: Observation = serde_json::from_value(wire).unwrap();
+    assert_eq!(
+        read.raw
+            .as_ref()
+            .map(|r| r.keys().map(String::as_str).collect::<Vec<_>>()),
+        Some(vec!["hostName"]),
+        "a wren_app raw record keeps no resolvers and no server"
+    );
     assert_eq!(read.serials[0].rank, SerialRank::Asset);
     assert_eq!(read.fqdn, None);
     assert_eq!(read.stable_keys, Vec::new());
@@ -547,9 +564,9 @@ fn dsc_918_reader_rules() {
 fn dsc_918_limits() {
     let mut o = Observation::new(
         SourceSystem::new("import").unwrap(),
-        &"i".repeat(300),
+        "c1/import-1",
         "node-a",
-        &"r".repeat(400),
+        "import-1|7",
         1,
         0,
         Kind::Full,
@@ -583,8 +600,6 @@ fn dsc_918_limits() {
     o.name = Some("n".repeat(400));
     o.model = Some("m".repeat(400));
     let o = o.finish().unwrap();
-    assert_eq!(o.source_instance.len(), record::INSTANCE_MAX);
-    assert_eq!(o.source_record_id.len(), record::RECORD_ID_MAX);
     assert_eq!(o.macs.len(), record::MAX_MACS);
     assert_eq!(o.serials.len(), record::MAX_SERIALS);
     assert_eq!(o.addresses.len(), record::MAX_ADDRESSES);
@@ -592,4 +607,302 @@ fn dsc_918_limits() {
     assert_eq!(o.attrs.len(), record::MAX_ATTRS);
     assert_eq!(o.name.as_ref().unwrap().len(), 255);
     assert_eq!(o.model.as_ref().unwrap().len(), record::FIELD_MAX);
+}
+
+fn app_record() -> Observation {
+    let mut app = Observation::new(
+        SourceSystem::new(SourceSystem::WREN_APP).unwrap(),
+        "c1/link-1",
+        "node-a",
+        "dev_0001",
+        1_700_000_000_000,
+        1_700_000_000,
+        Kind::Full,
+    );
+    app.name = Some("laptop".into());
+    app.os_name = Some("windows".into());
+    app
+}
+
+/// DSC-918 (T31.9a review) — a producer's `finish()` refuses the MACs a reader refuses, even
+/// when it builds a `Mac` directly.
+#[test]
+fn dsc_918_finish_drops_refused_macs() {
+    let mut o = Observation::new(
+        SourceSystem::new("lease").unwrap(),
+        "c1/dhcp",
+        "node-a",
+        "rec1",
+        1,
+        0,
+        Kind::Full,
+    );
+    let good = Mac([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+    o.macs = vec![
+        Mac([0; 6]),
+        Mac([0xff; 6]),
+        Mac([0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb]),
+        Mac([0x00, 0x00, 0x5e, 0x00, 0x01, 0x01]),
+        Mac([0x00, 0x00, 0x0c, 0x07, 0xac, 0x01]),
+        good,
+    ];
+    let o = o.finish().unwrap();
+    assert_eq!(o.macs, vec![good]);
+    assert_eq!(Mac([0; 6]).check(), Err(MacRefused::AllZeros));
+    assert_eq!(good.check(), Ok(good));
+}
+
+/// DSC-918, DSC-922 (T31.9a review; design section 3.1) — a `wren_app` record's raw record holds
+/// only the report's listed fields: never its resolvers, its encrypted-DNS state, a `server`, or
+/// anything else, on write and on read.
+#[test]
+fn dsc_918_wren_app_raw_allow_list() {
+    let raw = json!({
+        "schema": 1,
+        "hostName": {"value": "laptop", "since": "2026-11-30T10:00:00Z", "extra": "x"},
+        "os": {"family": "windows", "version": "11", "server": "dns.example"},
+        "appVersion": "1.0.0",
+        "serial": {"value": "PF1ABCDE", "since": "2026-11-30T10:00:00Z"},
+        "adapters": [{
+            "name": "Ethernet",
+            "kind": "ethernet",
+            "mac": {"value": "001122334455", "since": "s", "randomised": false, "server": "x"},
+            "addresses": [{"address": "192.0.2.7", "prefixLength": 24, "since": "s",
+                           "server": "dns.example"}],
+            "server": "dns.example"
+        }],
+        "resolvers": [{"address": "192.0.2.53", "adapter": 0, "source": "dhcp"}],
+        "encryptedDns": {"os": {"state": "on", "server": "dns.example"}},
+        "server": "dns.example",
+        "token": "secret-token",
+        "blob": "y".repeat(100_000)
+    });
+    let want = json!({
+        "hostName": {"value": "laptop", "since": "2026-11-30T10:00:00Z"},
+        "os": {"family": "windows", "version": "11"},
+        "appVersion": "1.0.0",
+        "serial": {"value": "PF1ABCDE", "since": "2026-11-30T10:00:00Z"},
+        "adapters": [{
+            "mac": {"value": "001122334455", "since": "s", "randomised": false},
+            "addresses": [{"address": "192.0.2.7", "prefixLength": 24, "since": "s"}]
+        }]
+    });
+    let mut app = app_record();
+    app.raw = raw.as_object().cloned();
+    let o = app.clone().finish().unwrap();
+    assert_eq!(Value::Object(o.raw.clone().unwrap()), want, "on write");
+    let mut wire = serde_json::to_value(app.finish().unwrap()).unwrap();
+    wire["raw"] = raw;
+    let read: Observation = serde_json::from_value(wire).unwrap();
+    assert_eq!(Value::Object(read.raw.unwrap()), want, "on read");
+}
+
+/// DSC-918, DSC-922 (T31.9a review; design sections 3.1, 5.2 and 5.6) — a `wren_app` record
+/// claims no serial role, status, class or category.
+#[test]
+fn dsc_918_wren_app_claims_no_role_status_or_class() {
+    let mut app = app_record();
+    app.serials = vec![Serial {
+        value: "PF1ABCDE".into(),
+        rank: SerialRank::Identity,
+        role: SerialRole::Stack,
+    }];
+    app.status = Status::Operational;
+    app.ci_class = Some("switch".into());
+    app.ci_category = Some(CiCategory::Node);
+    let mut wire = serde_json::to_value(app.finish().unwrap()).unwrap();
+    assert_eq!(wire["serials"][0]["role"], "unknown");
+    assert!(wire.get("status").is_none());
+    assert!(wire.get("ci_class").is_none() && wire.get("ci_category").is_none());
+    wire["serials"][0]["role"] = json!("stack");
+    wire["status"] = json!("OPERATIONAL");
+    wire["ci_class"] = json!("switch");
+    wire["ci_category"] = json!("node");
+    let read: Observation = serde_json::from_value(wire).unwrap();
+    assert_eq!(read.serials[0].role, SerialRole::Unknown);
+    assert_eq!(read.serials[0].rank, SerialRank::Asset);
+    assert_eq!(read.status, Status::Unknown);
+    assert_eq!(read.ci_class, None);
+    assert_eq!(read.ci_category, None);
+}
+
+/// DSC-918 (T31.9a review; design section 3.2) — a raw record is at most 16 KiB: past that the
+/// largest fields that are not identity fields go first and `raw_truncated` is set, on write and
+/// on read; a record under the cap is unchanged, and a capped record reads back to itself.
+#[test]
+fn dsc_918_raw_cap() {
+    let mut o = Observation::new(
+        SourceSystem::new("external_netbox").unwrap(),
+        "c1/netbox",
+        "netbox-sync",
+        "dcim.device.42",
+        1,
+        0,
+        Kind::Full,
+    );
+    let small = json!({"mac": "00:11:22:33:44:55", "serial": "ABC1234", "site": "home"});
+    o.raw = small.as_object().cloned();
+    let kept = o.clone().finish().unwrap();
+    assert_eq!(
+        Value::Object(kept.raw.unwrap()),
+        small,
+        "under the cap: unchanged"
+    );
+
+    let big = json!({
+        "mac": "00:11:22:33:44:55",
+        "serial": "ABC1234",
+        "comments": "c".repeat(5_000_000),
+        "notes": "n".repeat(20_000),
+        "site": "home"
+    });
+    o.raw = big.as_object().cloned();
+    let capped = o.clone().finish().unwrap();
+    let raw = capped.raw.clone().unwrap();
+    assert!(serde_json::to_vec(&raw).unwrap().len() <= record::RAW_MAX);
+    assert_eq!(raw.get(record::RAW_TRUNCATED), Some(&Value::Bool(true)));
+    assert_eq!(raw.get("mac"), big.get("mac"), "an identity field stays");
+    assert_eq!(
+        raw.get("serial"),
+        big.get("serial"),
+        "an identity field stays"
+    );
+    assert_eq!(raw.get("site"), big.get("site"), "a small field stays");
+    assert!(!raw.contains_key("comments") && !raw.contains_key("notes"));
+    // On read: the same rule; and a capped record reads back to itself.
+    let mut wire = serde_json::to_value(&capped).unwrap();
+    let again: Observation = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(again.raw, capped.raw);
+    wire["raw"] = big;
+    let read: Observation = serde_json::from_value(wire).unwrap();
+    assert_eq!(read.raw, capped.raw);
+    // Identity fields alone over the cap: they go too, largest first.
+    o.raw = json!({"serial": "s".repeat(40_000), "mac": "00:11:22:33:44:55"})
+        .as_object()
+        .cloned();
+    let raw = o.finish().unwrap().raw.unwrap();
+    assert!(serde_json::to_vec(&raw).unwrap().len() <= record::RAW_MAX);
+    assert!(!raw.contains_key("serial") && raw.contains_key("mac"));
+}
+
+/// DSC-918 (T31.9a review) — the `serial_refused` marker is never pushed out by other `attrs`,
+/// and a marker that is not `true` is dropped.
+#[test]
+fn dsc_918_serial_refused_marker() {
+    let mut o = Observation::new(
+        SourceSystem::new("import").unwrap(),
+        "c1/import-1",
+        "node-a",
+        "import-1|7",
+        1,
+        0,
+        Kind::Full,
+    );
+    o.serials = vec![Serial {
+        value: "NONE".into(),
+        rank: SerialRank::Asset,
+        role: SerialRole::Unknown,
+    }];
+    o.attrs = (0..25).map(|i| (format!("a{i:02}"), json!(i))).collect();
+    let done = o.clone().finish().unwrap();
+    assert_eq!(done.attrs.len(), record::MAX_ATTRS);
+    assert_eq!(done.attrs.get("serial_refused"), Some(&Value::Bool(true)));
+    let back: Observation = serde_json::from_value(serde_json::to_value(&done).unwrap()).unwrap();
+    assert_eq!(back.attrs, done.attrs, "reads back to itself");
+    o.serials.clear();
+    o.attrs = BTreeMap::from([("serial_refused".to_owned(), json!("yes"))]);
+    assert!(
+        o.finish().unwrap().attrs.is_empty(),
+        "a marker that is not true"
+    );
+}
+
+/// DSC-918 (T31.9a review) — the envelope's identifiers are refused, not cut or stripped, when
+/// they are too long or hold a control character, so two records never share an id by cutting;
+/// a serial longer than 64 characters is refused, not cut.
+#[test]
+fn dsc_918_envelope_refused_not_cut() {
+    let make = |instance: &str, collector: &str, id: &str| {
+        Observation::new(
+            SourceSystem::new("import").unwrap(),
+            instance,
+            collector,
+            id,
+            1,
+            0,
+            Kind::Full,
+        )
+        .finish()
+    };
+    assert!(make("c1/i", "node-a", &"r".repeat(record::RECORD_ID_MAX)).is_ok());
+    assert!(make("c1/i", "node-a", &"r".repeat(record::RECORD_ID_MAX + 1)).is_err());
+    assert!(make(&"i".repeat(record::INSTANCE_MAX + 1), "node-a", "r").is_err());
+    assert!(make("c1/i", &"n".repeat(record::COLLECTOR_MAX + 1), "r").is_err());
+    assert!(make("c1/i", "node-a", "re\u{1}c1\u{0}  ").is_err());
+    assert!(make("c1/i", "node-a", " rec1").is_err());
+    assert!(make("c1\u{0}/i", "node-a", "rec1").is_err());
+    assert!(make("c1/i", "node\na", "rec1").is_err());
+    let long = "A1".repeat(33);
+    assert_eq!(normalise_serial(&long), Err(SerialRefused::TooLong));
+    assert_eq!(
+        normalise_serial(&"A1".repeat(32)).as_deref(),
+        Ok("A1".repeat(32).as_str())
+    );
+}
+
+/// DSC-918 (T31.9a review) — a reader's refusal does not echo the sender's text whole.
+#[test]
+fn dsc_918_schema_refusal_is_clean() {
+    let mut w = every_field();
+    w["schema"] = json!(format!(
+        "evil\n2026 level=ERROR forged\u{1b}[31m{}",
+        "x".repeat(2_000_000)
+    ));
+    let e = serde_json::from_value::<Observation>(w)
+        .unwrap_err()
+        .to_string();
+    assert!(!e.contains('\n') && !e.contains('\u{1b}'), "{e:?}");
+    assert!(e.len() < 512, "{} bytes", e.len());
+}
+
+/// DSC-918 (T31.9a review; design section 3.1) — `ingested_at` is set by the companion, never
+/// taken from the sender.
+#[test]
+fn dsc_918_ingested_at_not_read() {
+    let mut w = every_field();
+    w["ingested_at"] = json!(9_999_999_999_999_i64);
+    let o: Observation = serde_json::from_value(w).unwrap();
+    assert_eq!(o.ingested_at, None);
+}
+
+/// DSC-918 (T31.9a review) — FQDN: a long input is refused before any work, an `xn--` label goes
+/// through IDNA in the ASCII path too, and a hex last label is an address.
+#[test]
+fn dsc_918_fqdn_review_cases() {
+    assert_eq!(normalise_fqdn("xn--a.com"), Err(FqdnRefused::Idna));
+    assert_eq!(
+        normalise_fqdn("XN--BCHER-KVA.example").as_deref(),
+        Ok("xn--bcher-kva.example")
+    );
+    assert_eq!(normalise_fqdn("1.2.3.0x4"), Err(FqdnRefused::Address));
+    assert_eq!(normalise_fqdn("host.0xff"), Err(FqdnRefused::Address));
+    let huge = format!("{}.example", "ü".repeat(600));
+    assert_eq!(normalise_fqdn(&huge), Err(FqdnRefused::TooLong));
+    assert_eq!(
+        normalise_fqdn(&format!("{}example", "a.".repeat(600))),
+        Err(FqdnRefused::TooLong)
+    );
+}
+
+/// DSC-918, DSC-015 (T31.9a review; ADR-1118 note (j)) — the bidirectional, zero-width and
+/// line-separator characters are removed with the control characters.
+#[test]
+fn dsc_918_string_cleaning_format_characters() {
+    assert_eq!(
+        clean_text(
+            "ad\u{202e}min\u{200b}\u{2028}\u{feff}\u{7}x\u{85}\u{61c}\u{200e}\u{2066}\u{2060}",
+            255
+        ),
+        "adminx"
+    );
 }

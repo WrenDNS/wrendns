@@ -20,6 +20,9 @@ pub enum SerialRefused {
     Repeated,
     /// On the placeholder list ([`PLACEHOLDER_SERIALS`]).
     Placeholder,
+    /// Longer than [`SERIAL_MAX`] characters after normalisation (refused, not cut, so two
+    /// serials never become one by cutting).
+    TooLong,
 }
 
 impl fmt::Display for SerialRefused {
@@ -28,25 +31,31 @@ impl fmt::Display for SerialRefused {
             Self::TooShort => "fewer than 4 characters",
             Self::Repeated => "one character repeated",
             Self::Placeholder => "a placeholder",
+            Self::TooLong => "longer than 64 characters",
         })
     }
 }
 
 impl std::error::Error for SerialRefused {}
 
-/// Serials longer than this are cut (the design gives no limit for a serial; the record's other
-/// identifiers are at most 255 bytes, and no real serial comes near 64).
+/// Serials longer than this, after normalisation, are refused (the design gives no limit for a
+/// serial; no real serial comes near 64). Refused rather than cut, so two serials that differ
+/// only past the limit never become one (T31.9a review, ADR-1118 note (j)).
 pub const SERIAL_MAX: usize = 64;
 
 /// REQ: DSC-918 — a serial: upper case, every character that is not A to Z or 0 to 9 removed;
-/// refused when shorter than 4, one character repeated (all zeros included) or a placeholder.
+/// refused when shorter than 4, longer than [`SERIAL_MAX`], one character repeated (all zeros
+/// included) or a placeholder.
 pub fn normalise_serial(raw: &str) -> Result<String, SerialRefused> {
     let s: String = raw
         .chars()
         .map(|c| c.to_ascii_uppercase())
         .filter(char::is_ascii_alphanumeric)
-        .take(SERIAL_MAX)
+        .take(SERIAL_MAX + 1)
         .collect();
+    if s.len() > SERIAL_MAX {
+        return Err(SerialRefused::TooLong);
+    }
     if s.len() < 4 {
         return Err(SerialRefused::TooShort);
     }
@@ -117,7 +126,13 @@ impl Mac {
         for (i, o) in b.iter_mut().enumerate() {
             *o = (hex[2 * i] << 4) | hex[2 * i + 1];
         }
-        let mac = Self(b);
+        Self(b).check()
+    }
+
+    /// REQ: DSC-918 — the refusal rules of [`Mac::normalise`] applied to a `Mac` already built
+    /// (a producer may build one directly; `finish()` checks it with this).
+    pub fn check(self) -> Result<Self, MacRefused> {
+        let b = self.0;
         if b == [0; 6] {
             return Err(MacRefused::AllZeros);
         }
@@ -127,11 +142,11 @@ impl Mac {
         if b[0] & 0x01 != 0 {
             return Err(MacRefused::Multicast);
         }
-        let text = mac.to_string();
+        let text = self.to_string();
         if REFUSED_MAC_PREFIXES.iter().any(|p| text.starts_with(p)) {
             return Err(MacRefused::VirtualRouter);
         }
-        Ok(mac)
+        Ok(self)
     }
 
     /// Whether the locally administered bit is set (a randomised address, ADR-910).
@@ -175,15 +190,15 @@ pub enum FqdnRefused {
     /// Empty, or a label empty, over 63 bytes, or holding a character outside `a-z`, `0-9`, `-`
     /// and `_`, or starting or ending with `-`.
     BadLabel,
-    /// IDNA processing failed.
+    /// IDNA processing failed, or an `xn--` label is not valid Punycode.
     Idna,
-    /// Longer than 253 bytes.
+    /// Longer than 253 bytes, or the input longer than [`FQDN_INPUT_MAX`] bytes.
     TooLong,
     /// Fewer than two labels.
     SingleLabel,
     /// A `.local` mDNS name: that is a `name`, not an FQDN.
     MdnsLocal,
-    /// An address literal, or a last label of digits only.
+    /// An address literal, or a last label of digits only or of `0x` and hex digits.
     Address,
 }
 
@@ -205,9 +220,20 @@ impl std::error::Error for FqdnRefused {}
 /// The longest FQDN kept, in bytes, without the trailing dot.
 pub const FQDN_MAX: usize = 253;
 
+/// An input longer than this, in bytes, is refused before any work (no name of at most
+/// [`FQDN_MAX`] bytes as A-labels is longer than this as U-labels in practice; the bound keeps
+/// IDNA's work small, T31.9a review).
+pub const FQDN_INPUT_MAX: usize = 1024;
+
 /// REQ: DSC-918 — an FQDN: lower case, IDNA A-labels, the trailing dot removed, at most 253
-/// bytes, at least two labels; a `.local` name and an address are refused.
+/// bytes, at least two labels; a `.local` name and an address (a literal, or a last label of
+/// digits or of `0x` and hex digits) are refused. An input over [`FQDN_INPUT_MAX`] bytes is
+/// refused first, and an ASCII name with an `xn--` label goes through IDNA as a non-ASCII name
+/// does, so both meet the same rules.
 pub fn normalise_fqdn(raw: &str) -> Result<String, FqdnRefused> {
+    if raw.len() > FQDN_INPUT_MAX {
+        return Err(FqdnRefused::TooLong);
+    }
     let t = raw.trim();
     let t = t.strip_suffix('.').unwrap_or(t);
     if t.is_empty() {
@@ -217,7 +243,14 @@ pub fn normalise_fqdn(raw: &str) -> Result<String, FqdnRefused> {
         return Err(FqdnRefused::Address);
     }
     let ascii = if t.is_ascii() {
-        t.to_ascii_lowercase()
+        let lower = t.to_ascii_lowercase();
+        if lower.split('.').any(|l| l.starts_with("xn--")) {
+            let checked = idna::domain_to_ascii(&lower).map_err(|_| FqdnRefused::Idna)?;
+            if checked != lower {
+                return Err(FqdnRefused::Idna);
+            }
+        }
+        lower
     } else {
         idna::domain_to_ascii(t).map_err(|_| FqdnRefused::Idna)?
     };
@@ -243,7 +276,10 @@ pub fn normalise_fqdn(raw: &str) -> Result<String, FqdnRefused> {
     if last == "local" {
         return Err(FqdnRefused::MdnsLocal);
     }
-    if last.bytes().all(|b| b.is_ascii_digit()) {
+    let hex_number = last
+        .strip_prefix("0x")
+        .is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+    if last.bytes().all(|b| b.is_ascii_digit()) || hex_number {
         return Err(FqdnRefused::Address);
     }
     Ok(ascii)

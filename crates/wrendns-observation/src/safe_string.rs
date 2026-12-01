@@ -104,13 +104,33 @@ pub const SHORT_TEXT_MAX: usize = 64;
 /// Other device strings are cut to this many bytes (DSC-015).
 pub const TEXT_MAX: usize = 255;
 
-/// REQ: DSC-015 — cleans a device-supplied string: control characters removed, then cut to `max`
-/// bytes on a character boundary, then trimmed. The same rule as the node's inventory
-/// (`discovery::inventory::sanitize`), which keeps its own copy until the producer (T31.9b) uses
-/// this one.
+/// Whether `c` is a character that changes how text around it is shown without being shown
+/// itself: the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to
+/// U+2069), the zero-width characters (U+200B to U+200D, U+2060), the line and paragraph
+/// separators (U+2028, U+2029) and the byte-order mark (U+FEFF).
+pub const fn is_hidden_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
+/// REQ: DSC-015, DSC-918 — cleans a device-supplied string: control characters and the hidden
+/// format characters of [`is_hidden_format`] removed, then cut to `max` bytes on a character
+/// boundary, then trimmed. The node's inventory (`discovery::inventory::sanitize`) removes only
+/// the control characters and keeps its own copy until the producer (T31.9b) uses this one
+/// (the wider rule is ADR-1118 note (j), Proposed).
 pub fn clean_text(raw: &str, max: usize) -> String {
     let mut out = String::new();
-    for c in raw.chars().filter(|c| !c.is_control()) {
+    for c in raw
+        .chars()
+        .filter(|&c| !c.is_control() && !is_hidden_format(c))
+    {
         let Some(next) = out.len().checked_add(c.len_utf8()) else {
             break;
         };

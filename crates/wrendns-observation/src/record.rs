@@ -4,10 +4,14 @@
 //!
 //! Reading a record (`Deserialize`) always normalises it, so a record from an external system
 //! meets the same rules as a node's: strings cleaned and cut (DSC-015), MACs and serials
-//! normalised (refused ones dropped), FQDNs checked, the limits applied, `obs_id` checked against
-//! its inputs, and the `wren_app` rules enforced whatever the record claims. A producer builds a
-//! record with [`Observation::new`], sets the fields, and calls [`Observation::finish`], which
-//! applies the same normalisation and sets `obs_id` and, for a `full` record, `body_hash`.
+//! normalised (refused ones dropped), FQDNs checked, the limits applied, the envelope's
+//! identifiers refused when too long or unclean, `obs_id` checked against its inputs, `raw`
+//! capped at 16 KiB, `ingested_at` cleared, and the `wren_app` rules (its raw record's
+//! allow-list included) enforced whatever the record claims. A producer builds a record with
+//! [`Observation::new`], sets the fields, and calls [`Observation::finish`], which applies the
+//! same normalisation (a `Mac` built directly is checked as a read one is) and sets `obs_id`
+//! and, for a `full` record, `body_hash`. Not here: the redaction of credentials in `raw` and
+//! the privacy-level hashing, which are the producer's (T31.9b).
 //!
 //! Within a major version fields are only added: a reader ignores a field it does not know, and
 //! reads a `name_kind` it does not know as unknown. `outbound` and `echo_of` are added by T44.4.
@@ -53,6 +57,10 @@ pub const MAX_ATTR_LIST: usize = 16;
 pub const ATTR_SERIAL_REFUSED: &str = "serial_refused";
 /// The `attrs` key a `wren_app` record carries the app's version in.
 pub const ATTR_APP_VERSION: &str = "app_version";
+/// `raw`, at most this many bytes as compact JSON (design section 3.2).
+pub const RAW_MAX: usize = 16 * 1024;
+/// The key set to `true` in `raw` when fields were dropped to meet [`RAW_MAX`].
+pub const RAW_TRUNCATED: &str = "raw_truncated";
 
 /// Why a record was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,6 +189,10 @@ impl<'de> Deserialize<'de> for ObsId {
 
 /// `body_hash`: 64 bits of SHA-256 over the normalised body (not the raw record), as 16 lower
 /// hex, so a `seen` refers to a body the companion already has.
+///
+/// **Unauthenticated.** A reader keeps the value it is sent (a newer minor version may hash
+/// fields it does not know), so a source can claim any value. Use it only scoped to the record's
+/// `(source_system, source_instance, source_record_id)`, never as a global key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct BodyHash(pub [u8; 8]);
 
@@ -494,7 +506,7 @@ pub struct Observation {
     pub source_record_id: String,
     /// Unix ms, UTC.
     pub observed_at: i64,
-    /// Unix ms, UTC; set by the companion.
+    /// Unix ms, UTC; set by the companion. The reader never takes it from the sender.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ingested_at: Option<i64>,
     /// Unix s: the start of the observation window.
@@ -559,8 +571,11 @@ pub struct Observation {
     pub port: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub attrs: BTreeMap<String, Value>,
-    /// The source's record as it said it, after redaction (section 3.2; redaction and the 16 KiB
-    /// cap are the producer's, T31.9b). Only with `kind = full`.
+    /// The source's record as it said it, after redaction (section 3.2). Only with `kind = full`.
+    /// The 16 KiB cap ([`RAW_MAX`], `raw_truncated` set inside it) and a `wren_app` record's
+    /// allow-list are enforced here, by `finish()` and by the reader; the redaction of
+    /// credentials and the privacy-level hashing are the producer's (T31.9b), so a reader cannot
+    /// tell whether an external source redacted its raw record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<Map<String, Value>>,
 }
@@ -682,31 +697,24 @@ impl Observation {
 
     /// REQ: DSC-918, DSC-015 — applies every rule of design section 3.1 in place and sets
     /// `obs_id`. Values that fail a rule are dropped (a refused serial leaves `serial_refused`
-    /// in `attrs`); a missing envelope field is an error.
+    /// in `attrs`); an empty, too long or unclean envelope identifier is an error.
     pub fn normalise(&mut self) -> Result<(), ObservationError> {
         SCHEMA.clone_into(&mut self.schema);
-        self.source_instance = clean_text(&self.source_instance, INSTANCE_MAX);
-        self.collector = clean_text(&self.collector, COLLECTOR_MAX);
-        self.source_record_id = clean_text(&self.source_record_id, RECORD_ID_MAX);
-        if self.source_instance.is_empty() {
-            return Err(ObservationError::new("source_instance", "empty"));
-        }
-        if self.collector.is_empty() {
-            return Err(ObservationError::new("collector", "empty"));
-        }
-        if self.source_record_id.is_empty() {
-            return Err(ObservationError::new("source_record_id", "empty"));
-        }
+        // The envelope's identifiers are refused, never cut or stripped: two ids made equal by
+        // cutting would share an `obs_id` and a crosswalk key (T31.9a review, note (j)).
+        check_ident("source_instance", &self.source_instance, INSTANCE_MAX)?;
+        check_ident("collector", &self.collector, COLLECTOR_MAX)?;
+        check_ident("source_record_id", &self.source_record_id, RECORD_ID_MAX)?;
         self.location = self.location.take().filter(|l| is_location_slug(l));
         self.ci_class = self.ci_class.take().filter(|c| is_token(c));
         self.name = self.name.take().and_then(|n| clean_opt(&n, RECORD_ID_MAX));
         if self.name.is_none() {
             self.name_kind = None;
         }
-        self.normalise_serials();
+        let serial_refused = self.normalise_serials();
         self.stack_id = opt_clean(self.stack_id.take(), FIELD_MAX);
         let mut seen = std::collections::HashSet::new();
-        self.macs.retain(|m| seen.insert(*m));
+        self.macs.retain(|m| m.check().is_ok() && seen.insert(*m));
         self.macs.truncate(MAX_MACS);
         self.addresses.retain(|a| (1..=5).contains(&a.class));
         self.addresses.truncate(MAX_ADDRESSES);
@@ -739,18 +747,31 @@ impl Observation {
             .take(MAX_STABLE_KEYS)
             .collect();
         self.port = opt_clean(self.port.take(), TEXT_MAX);
-        self.attrs = clean_attrs(std::mem::take(&mut self.attrs));
+        // The marker is kept when it is `true` (a record re-read must read back to itself), and
+        // always has room: the other entries are cut to make it (T31.9a review).
+        let mut attrs = std::mem::take(&mut self.attrs);
+        let claimed = attrs.remove(ATTR_SERIAL_REFUSED) == Some(Value::Bool(true));
+        let marker = serial_refused || claimed;
+        self.attrs = clean_attrs(attrs, MAX_ATTRS - usize::from(marker));
+        if marker {
+            self.attrs
+                .insert(ATTR_SERIAL_REFUSED.to_owned(), Value::Bool(true));
+        }
         if self.kind != Kind::Full {
             self.raw = None;
         }
         if self.source_system.is_wren_app() {
             self.apply_wren_app_rules();
         }
+        if let Some(raw) = self.raw.as_mut() {
+            cap_raw(raw);
+        }
         self.obs_id = self.compute_obs_id();
         Ok(())
     }
 
-    fn normalise_serials(&mut self) {
+    /// Normalises the serials; whether one was refused.
+    fn normalise_serials(&mut self) -> bool {
         let mut refused = false;
         let mut out: Vec<Serial> = Vec::new();
         for s in std::mem::take(&mut self.serials) {
@@ -764,23 +785,27 @@ impl Observation {
             }
         }
         self.serials = out;
-        if refused {
-            self.attrs
-                .insert(ATTR_SERIAL_REFUSED.to_owned(), Value::Bool(true));
-        }
+        refused
     }
 
-    /// REQ: DSC-918, DSC-922 (owner decision 2026-11-30; ADR-1118 note (g)) — a `wren_app`
-    /// record is a claim: its serial is always `asset`, its host name is `device_report`, and it
-    /// carries only the host name, OS, app version, serial and the adapters' MACs and addresses:
-    /// no `fqdn` and no `stable_keys`, whatever the record says.
+    /// REQ: DSC-918, DSC-922 (owner decision 2026-11-30; ADR-1118 notes (g) and (j)) — a
+    /// `wren_app` record is a claim: its serial is always `asset` with role `unknown`, its host
+    /// name is `device_report`, and it carries only the host name, OS, app version, serial and
+    /// the adapters' MACs and addresses: no `fqdn`, no `stable_keys`, no status, class or
+    /// category, and a raw record of the report's listed fields only ([`wren_app_raw`]), whatever
+    /// the record says.
     fn apply_wren_app_rules(&mut self) {
         for s in &mut self.serials {
             s.rank = SerialRank::Asset;
+            s.role = SerialRole::Unknown;
         }
         if self.name.is_some() {
             self.name_kind = Some(NameKind::DeviceReport);
         }
+        self.status = Status::Unknown;
+        self.ci_class = None;
+        self.ci_category = None;
+        self.raw = self.raw.as_ref().map(wren_app_raw);
         self.fqdn = None;
         self.stable_keys.clear();
         self.stack_id = None;
@@ -805,9 +830,162 @@ fn opt_clean(v: Option<String>, max: usize) -> Option<String> {
     v.and_then(|s| clean_opt(&s, max))
 }
 
+/// An envelope identifier: not empty, at most `max` bytes, and unchanged by the DSC-015
+/// cleaning (no control or hidden format character, no leading or trailing space); refused
+/// otherwise, never cut.
+fn check_ident(field: &'static str, v: &str, max: usize) -> Result<(), ObservationError> {
+    if v.is_empty() {
+        return Err(ObservationError::new(field, "empty"));
+    }
+    if v.len() > max {
+        return Err(ObservationError::new(
+            field,
+            format!("longer than {max} bytes"),
+        ));
+    }
+    if clean_text(v, max) != v {
+        return Err(ObservationError::new(
+            field,
+            "holds a control or format character, or a leading or trailing space",
+        ));
+    }
+    Ok(())
+}
+
+/// The report fields (DSC-922, `docs/design/device-link.md`) a `wren_app` raw record keeps, each
+/// with the keys kept inside it; every other key, `resolvers`, `encryptedDns` and every `server`
+/// among them, is dropped (design section 3.1).
+const WREN_APP_RAW_OBJECTS: &[(&str, &[&str])] = &[
+    ("hostName", &["value", "since"]),
+    ("os", &["family", "version"]),
+    ("serial", &["value", "since"]),
+];
+/// An adapter's MAC keys and an address's keys, in a `wren_app` raw record.
+const WREN_APP_RAW_MAC: &[&str] = &["value", "since", "randomised"];
+const WREN_APP_RAW_ADDRESS: &[&str] = &["address", "prefixLength", "since"];
+/// At most this many adapters, and addresses per adapter, as the report allows.
+const WREN_APP_RAW_LIST_MAX: usize = 16;
+
+/// A JSON object with only the listed keys whose values are scalars (text, number, boolean,
+/// null); `None` when the value is not an object.
+fn keep_scalars(v: &Value, keys: &[&str]) -> Option<Value> {
+    let o = v.as_object()?;
+    Some(Value::Object(
+        o.iter()
+            .filter(|(k, x)| keys.contains(&k.as_str()) && !(x.is_object() || x.is_array()))
+            .map(|(k, x)| (k.clone(), x.clone()))
+            .collect(),
+    ))
+}
+
+/// REQ: DSC-918, DSC-922 (design section 3.1; T31.9a review, ADR-1118 note (j)) — a `wren_app`
+/// raw record rebuilt from an allow-list: `hostName`, `os`, `appVersion`, `serial` and each
+/// adapter's `mac` and `addresses`, nothing else.
+fn wren_app_raw(raw: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (key, inner) in WREN_APP_RAW_OBJECTS {
+        if let Some(v) = raw.get(*key).and_then(|v| keep_scalars(v, inner)) {
+            out.insert((*key).to_owned(), v);
+        }
+    }
+    if let Some(v @ Value::String(_)) = raw.get("appVersion") {
+        out.insert("appVersion".to_owned(), v.clone());
+    }
+    if let Some(adapters) = raw.get("adapters").and_then(Value::as_array) {
+        let kept: Vec<Value> = adapters
+            .iter()
+            .filter_map(Value::as_object)
+            .take(WREN_APP_RAW_LIST_MAX)
+            .map(|a| {
+                let mut o = Map::new();
+                if let Some(m) = a.get("mac").and_then(|m| keep_scalars(m, WREN_APP_RAW_MAC)) {
+                    o.insert("mac".to_owned(), m);
+                }
+                if let Some(list) = a.get("addresses").and_then(Value::as_array) {
+                    o.insert(
+                        "addresses".to_owned(),
+                        Value::Array(
+                            list.iter()
+                                .filter_map(|x| keep_scalars(x, WREN_APP_RAW_ADDRESS))
+                                .take(WREN_APP_RAW_LIST_MAX)
+                                .collect(),
+                        ),
+                    );
+                }
+                Value::Object(o)
+            })
+            .collect();
+        out.insert("adapters".to_owned(), Value::Array(kept));
+    }
+    out
+}
+
+/// The size of a value as compact JSON.
+fn json_len(v: &impl Serialize) -> usize {
+    serde_json::to_vec(v).map_or(usize::MAX, |b| b.len())
+}
+
+/// REQ: DSC-918 (design section 3.2; T31.9a review, ADR-1118 note (j)) — `raw` at most
+/// [`RAW_MAX`] bytes as compact JSON. Over it, top-level fields are dropped, the largest first,
+/// those that are not identity fields ([`RAW_IDENTITY_KEYS`]) before those that are, until the
+/// record with `raw_truncated: true` fits. A record at or under the cap is unchanged, so a capped
+/// record reads back to itself.
+fn cap_raw(raw: &mut Map<String, Value>) {
+    if json_len(&*raw) <= RAW_MAX {
+        return;
+    }
+    raw.remove(RAW_TRUNCATED);
+    // Each entry's share of the object: `"key":value` and a comma.
+    let mut entries: Vec<(bool, usize, String)> = raw
+        .iter()
+        .map(|(k, v)| {
+            let identity = is_raw_identity_key(k);
+            (identity, json_len(k) + 1 + json_len(v) + 1, k.clone())
+        })
+        .collect();
+    // Non-identity first, then the largest first.
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    let marker = json_len(&RAW_TRUNCATED) + 1 + json_len(&true) + 1;
+    let mut total = 2 + marker + entries.iter().map(|e| e.1).sum::<usize>();
+    for (_, size, key) in entries {
+        if total <= RAW_MAX {
+            break;
+        }
+        raw.remove(&key);
+        total = total.saturating_sub(size);
+    }
+    raw.insert(RAW_TRUNCATED.to_owned(), Value::Bool(true));
+}
+
+/// Raw keys read as identity fields when the cap drops fields (compared in lower case with `_`
+/// and `-` removed): the keys a source's MAC, serial, host name or own id are commonly under.
+pub const RAW_IDENTITY_KEYS: &[&str] = &[
+    "id",
+    "uuid",
+    "mac",
+    "macs",
+    "macaddress",
+    "serial",
+    "serials",
+    "serialnumber",
+    "serialno",
+    "hostname",
+    "name",
+    "fqdn",
+];
+
+fn is_raw_identity_key(k: &str) -> bool {
+    let n: String = k
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    RAW_IDENTITY_KEYS.contains(&n.as_str())
+}
+
 /// `attrs`: keys `[a-z0-9_]{1,32}`; values text (cut to 255 bytes), numbers, booleans or lists of
-/// text; anything else (an object, `null`) dropped; at most 24 entries.
-fn clean_attrs(attrs: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+/// text; anything else (an object, `null`) dropped; at most `max` entries.
+fn clean_attrs(attrs: BTreeMap<String, Value>, max: usize) -> BTreeMap<String, Value> {
     attrs
         .into_iter()
         .filter(|(k, _)| is_token(k))
@@ -825,7 +1003,7 @@ fn clean_attrs(attrs: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
             };
             Some((k, v))
         })
-        .take(MAX_ATTRS)
+        .take(max)
         .collect()
 }
 
@@ -872,8 +1050,7 @@ struct Wire {
     collector: String,
     source_record_id: String,
     observed_at: i64,
-    #[serde(default)]
-    ingested_at: Option<i64>,
+    // `ingested_at` is not read: the companion sets it (design section 3.1).
     window: i64,
     kind: Kind,
     #[serde(default)]
@@ -943,9 +1120,10 @@ impl TryFrom<Wire> for Observation {
 
     fn try_from(w: Wire) -> Result<Self, Self::Error> {
         if w.schema != SCHEMA {
+            // The sender's value only cleaned and cut: it reaches logs and answers.
             return Err(ObservationError::new(
                 "schema",
-                format!("`{}` is not {SCHEMA}", w.schema),
+                format!("`{}` is not {SCHEMA}", clean_text(&w.schema, 64)),
             ));
         }
         let mut o = Self {
@@ -956,7 +1134,8 @@ impl TryFrom<Wire> for Observation {
             collector: w.collector,
             source_record_id: w.source_record_id,
             observed_at: w.observed_at,
-            ingested_at: w.ingested_at,
+            // Set by the companion after reading (design section 3.1), never the sender's.
+            ingested_at: None,
             window: w.window,
             kind: w.kind,
             body_hash: w.body_hash.unwrap_or_default(),
