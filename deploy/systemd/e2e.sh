@@ -91,11 +91,14 @@ T432_TRIGGER_HOLDER=""
 # a socket disabled or stopped by hand, and the restart timer: put back as installed.
 T430_DROPIN=""
 T430_DROPINS="/run/systemd/system/wrendns-update.socket.d/90-e2e-trip.conf /run/systemd/system/wrendns-update-job.socket.d/90-e2e-trip.conf"
+# The restart service's drop-in that holds it in its run (point 30i), and root's marker.
+T430_SLOW=/run/systemd/system/wrendns-update-restart.service.d/90-e2e-slow.conf
 t430_restore() {
   if [ -n "$T430_DROPIN" ]; then
     systemctl stop wrendns-update-restart.timer 2>/dev/null || true
     # shellcheck disable=SC2086
-    rm -f $T430_DROPINS || true
+    rm -f $T430_DROPINS "$T430_SLOW" || true
+    /usr/local/bin/wrendns update-helper enable > /dev/null 2>&1 || true
     systemctl daemon-reload || true
     systemctl enable wrendns-update.socket wrendns-update-job.socket 2>/dev/null || true
     systemctl reset-failed wrendns-update.socket wrendns-update-job.socket wrendns-update-restart.service 2>/dev/null || true
@@ -900,6 +903,106 @@ systemctl is-active --quiet wrendns-update-job.socket || fail "the job socket, n
 out="$(uh_node ask "$MAIN_SOCK" "$STATUS_LINE")" || true
 grep -q '^ANSWER {.*"ok":true' <<<"$out" || ufail "$MAIN_UNITS" "the node user is not served after the restart: $out"
 /usr/local/bin/wrendns update-helper status >/dev/null || fail "update-helper status does not exit 0 after the restart"
+
+# REQ: OPS-903 (ADR-1125 point 30i; the fix review's MEDIUM finding) — a socket that fails while
+# the restart service runs is restarted by the next run. A timer stays active while its service
+# runs, so such a failure started nothing and the socket stayed failed; the service now stops its
+# timer first. A drop-in holds the service in its run (ExecStartPost=/bin/sleep 8) so the job
+# socket can be tripped during it on any host.
+echo "== ops_903: a socket that fails while the restart service runs starts the timer again"
+install -d -m 0755 "$(dirname "$T430_SLOW")"
+printf '[Service]\nExecStartPost=/bin/sleep 8\n' > "$T430_SLOW"
+systemctl daemon-reload
+uh_node pace "$MAIN_SOCK" 20 1 x > /dev/null || true
+for _ in $(seq 1 50); do
+  [ "$(systemctl show -p Result --value wrendns-update.socket)" = trigger-limit-hit ] && break
+  sleep 0.1
+done
+[ "$(systemctl show -p ActiveState --value wrendns-update.socket)" = failed ] || fail "the third storm did not trip the main socket"
+systemctl is-active --quiet "$RESTART_TIMER" || ufail "$RESTART_TIMER" "the main socket's failure did not start the restart timer"
+up=""
+for _ in $(seq 1 200); do
+  if systemctl is-active --quiet wrendns-update.socket; then up=1; break; fi
+  sleep 0.5
+done
+[ -n "$up" ] || ufail "$RESTART_SERVICE" "the tripped main socket did not listen again within 100 s"
+[ "$(systemctl show -p ActiveState --value "$RESTART_SERVICE")" = activating ] \
+  || ufail "$RESTART_SERVICE" "the restart service is not in its run after the restart: the case cannot trip a socket during it"
+systemctl is-active --quiet "$RESTART_TIMER" && ufail "$RESTART_SERVICE" "the restart timer is still active while its service runs (point 30i)"
+uh_node pace "$JOB_SOCK" 20 1 x > /dev/null || true
+for _ in $(seq 1 50); do
+  [ "$(systemctl show -p Result --value wrendns-update-job.socket)" = trigger-limit-hit ] && break
+  sleep 0.1
+done
+tripped="$(date +%s)"
+[ "$(systemctl show -p ActiveState --value wrendns-update-job.socket)" = failed ] || fail "20 connections did not trip the job socket"
+[ "$(systemctl show -p ActiveState --value "$RESTART_SERVICE")" = activating ] \
+  || fail "the job socket tripped after the restart service's run ended: the case did not test a failure during the run"
+systemctl is-active --quiet "$RESTART_TIMER" \
+  || ufail "$RESTART_TIMER" "a socket that failed while the restart service ran did not start the restart timer (point 30i)"
+rm -f "$T430_SLOW"
+systemctl daemon-reload
+back=""
+for _ in $(seq 1 100); do
+  if systemctl is-active --quiet wrendns-update-job.socket; then back="$(date +%s)"; break; fi
+  sleep 1
+done
+[ -n "$back" ] || ufail "$RESTART_SERVICE" "the job socket tripped during the run did not listen again within 100 s"
+elapsed=$(( back - tripped ))
+echo "ops_903 measurement: the job socket tripped during the restart service's run listened again ${elapsed} s after it failed"
+{ [ "$elapsed" -ge 45 ] && [ "$elapsed" -le 90 ]; } \
+  || ufail "$RESTART_SERVICE" "the job socket came back after ${elapsed} s, not within the 60 s cadence (45 to 90 s)"
+systemctl is-active --quiet wrendns-update.socket || fail "the main socket is not listening after the second run"
+/usr/local/bin/wrendns update-helper status >/dev/null || fail "update-helper status does not exit 0 after the second run"
+
+# REQ: OPS-903 (ADR-1125 point 30j; the fix review's first LOW finding) — with root's marker set
+# the restart service leaves a tripped socket failed: status promises no restart, and
+# `update-helper enable` starts the restart timer, which brings the socket back about a minute
+# later (not at once: systemd keeps the trigger limit's count across a restart, so a socket
+# started inside the window that tripped it fails again on its next connection).
+echo "== ops_903: a socket tripped while root's marker is set: status promises nothing, enable starts the restart timer"
+/usr/local/bin/wrendns update-helper disable > /dev/null || fail "update-helper disable failed"
+uh_node pace "$MAIN_SOCK" 20 1 x > /dev/null || true
+for _ in $(seq 1 50); do
+  [ "$(systemctl show -p Result --value wrendns-update.socket)" = trigger-limit-hit ] && break
+  sleep 0.1
+done
+[ "$(systemctl show -p ActiveState --value wrendns-update.socket)" = failed ] || fail "the storm with root's marker set did not trip the main socket"
+rc=0
+st="$(/usr/local/bin/wrendns update-helper status 2>&1)" || rc=$?
+[ "$rc" -eq 6 ] || fail "update-helper status exited $rc with a failed socket and root's marker set, not 6: $st"
+grep -qF "not restarted by itself while root's marker is set" <<<"$st" || fail "the status does not say root's marker keeps the socket down: $st"
+grep -qF "restarts it within about a minute" <<<"$st" && fail "the status promises a restart with root's marker set: $st"
+# The restart service's run while the marker is set (the timer would run it the same way).
+systemctl stop "$RESTART_TIMER"
+t0="$(date +%s)"
+systemctl start "$RESTART_SERVICE" || ufail "$RESTART_SERVICE" "the restart service failed with root's marker set"
+journal_wait "$t0" "$RESTART_SERVICE" "root turned updates from the web UI off" 2 \
+  || ufail "$RESTART_SERVICE" "the restart service did not leave both sockets for root's marker"
+[ "$(systemctl show -p ActiveState --value wrendns-update.socket)" = failed ] || fail "a socket tripped with root's marker set was restarted"
+systemctl is-active --quiet "$RESTART_TIMER" && fail "the restart timer is active after its run with root's marker set"
+out="$(/usr/local/bin/wrendns update-helper enable 2>&1)" || fail "update-helper enable failed: $out"
+enabled="$(date +%s)"
+grep -qF "wrendns-update.socket: systemd stopped it after too many connections; $RESTART_TIMER restarts it within about a minute." <<<"$out" \
+  || fail "update-helper enable did not say the tripped socket comes back: $out"
+systemctl is-active --quiet "$RESTART_TIMER" || ufail "$RESTART_TIMER" "update-helper enable did not start the restart timer"
+rc=0
+st="$(/usr/local/bin/wrendns update-helper status 2>&1)" || rc=$?
+[ "$rc" -eq 6 ] || fail "update-helper status exited $rc after update-helper enable with the socket still failed, not 6: $st"
+grep -qF "$RESTART_TIMER restarts it within about a minute" <<<"$st" || fail "the status does not promise the restart after update-helper enable: $st"
+back=""
+for _ in $(seq 1 100); do
+  if systemctl is-active --quiet wrendns-update.socket; then back="$(date +%s)"; break; fi
+  sleep 1
+done
+[ -n "$back" ] || ufail "$RESTART_SERVICE" "the socket tripped with root's marker set did not listen again within 100 s of update-helper enable"
+elapsed=$(( back - enabled ))
+echo "ops_903 measurement: the socket tripped with root's marker set listened again ${elapsed} s after update-helper enable"
+{ [ "$elapsed" -ge 45 ] && [ "$elapsed" -le 90 ]; } \
+  || ufail "$RESTART_SERVICE" "the socket came back ${elapsed} s after update-helper enable, not within the 60 s cadence (45 to 90 s)"
+out="$(uh_node ask "$MAIN_SOCK" "$STATUS_LINE")" || true
+grep -q '^ANSWER {.*"ok":true' <<<"$out" || ufail "$MAIN_UNITS" "the node user is not served after update-helper enable: $out"
+/usr/local/bin/wrendns update-helper status >/dev/null || fail "update-helper status does not exit 0 after update-helper enable"
 
 echo "== ops_903: a socket stopped by hand, or tripped and disabled, is not restarted"
 systemctl stop wrendns-update-job.socket

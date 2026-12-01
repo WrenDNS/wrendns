@@ -694,7 +694,7 @@ impl Helper<'_> {
                 format!("units version {installed} installed")
             }
         );
-        let socket_down = installed != 0 && self.status_sockets(&mut out);
+        let socket_down = installed != 0 && self.status_sockets(&st, &mut out);
         let _ = writeln!(
             out,
             "binary: wrendns {} ({})",
@@ -740,16 +740,42 @@ impl Helper<'_> {
     /// installed units, each socket that is not listening, with its state and `Result` and the way
     /// it comes back; one whose state cannot be read is said so and not counted as down. Returns
     /// whether a socket is down.
-    fn status_sockets(&self, out: &mut String) -> bool {
+    fn status_sockets(&self, st: &State, out: &mut String) -> bool {
+        use super::sockets::Restart;
         use std::fmt::Write as _;
         let mut down = false;
         let mut lines = Vec::new();
+        // REQ: OPS-903 (ADR-1125 point 30j) — a restart is promised only when one is coming:
+        // root's marker not set and the restart timer active (read once, only for a tripped
+        // socket; a timer whose state cannot be read counts as not active).
+        let pending = std::cell::OnceCell::new();
+        let pending = || {
+            *pending.get_or_init(|| {
+                if st.marker_set() {
+                    return Restart::MarkerSet;
+                }
+                let active = self
+                    .systemd
+                    .show(RESTART_TIMER, &["ActiveState"])
+                    .is_ok_and(|p| p.iter().any(|(k, v)| k == "ActiveState" && v == "active"));
+                if active {
+                    Restart::Pending
+                } else {
+                    Restart::NotPending
+                }
+            })
+        };
         for view in self.socket_views() {
             match view {
                 Ok(v) if v.up() => {}
                 Ok(v) => {
                     down = true;
-                    lines.push(v.status_line());
+                    let p = if v.tripped() {
+                        pending()
+                    } else {
+                        Restart::NotPending
+                    };
+                    lines.push(v.status_line(p));
                 }
                 Err(e) => lines.push(format!("a socket's state cannot be read: {e}")),
             }
@@ -876,6 +902,35 @@ pub(crate) fn root_main(cmd: &RootCommand) -> u8 {
     run_root(&h, cmd, &SystemAccounts, &mut std::io::stdout().lock())
 }
 
+/// REQ: OPS-903 (ADR-1125 point 30j) — after `update-helper enable`: a socket systemd stopped for
+/// its trigger limit while the marker was set was left failed by the restart service, and nothing
+/// would start the restart timer again, so `enable` starts it ([`Helper::rearm_after_enable`]).
+/// Exit status 0, or 1 when systemd could not be asked or the timer not started (the marker is
+/// removed all the same).
+fn enable_restart(h: &Helper<'_>, out: &mut dyn std::io::Write) -> u8 {
+    match h.rearm_after_enable() {
+        Ok(tripped) => {
+            for unit in tripped {
+                let _ = writeln!(
+                    out,
+                    "{unit}: systemd stopped it after too many connections; {} restarts it within about a minute.",
+                    super::sockets::RESTART_TIMER
+                );
+            }
+            0
+        }
+        Err(r) => {
+            eprintln!(
+                "error: {}: the root marker is removed, but a socket systemd stopped may not come back by itself: {} (restart it: {})",
+                r.code.as_str(),
+                r.sentence,
+                super::sockets::RESTART_BY_HAND
+            );
+            1
+        }
+    }
+}
+
 /// [`root_main`] on a given helper, writing to `out` (the tests' entry).
 pub(crate) fn run_root(
     h: &Helper<'_>,
@@ -941,7 +996,7 @@ pub(crate) fn run_root(
                             "Another update action is running: the helper reads the marker at once, and status.json shows it when that action ends."
                         );
                     }
-                    0
+                    if off { 0 } else { enable_restart(h, out) }
                 }
                 Err(r) => refused(&r),
             }

@@ -1,9 +1,10 @@
 # REQ: OPS-903, NFR-003 (ADR-1125 point 30; owner decision 2026-12-01, point 26f option 3; design
 # docs/design/ui-updates.md 4.1 and 4.9) — run once by wrendns-update-restart.timer after a helper
-# socket failed: as root, the installed binary restarts each of the two sockets that systemd
+# socket failed: as root, the installed binary first stops that timer (so a socket failing during
+# this run starts it anew, point 30i), then restarts each of the two sockets that systemd
 # stopped for its trigger limit (Result=trigger-limit-hit) and that is still enabled, with
 # `systemctl reset-failed` and `systemctl start` of exactly those sockets, unless the units are
-# not installed or root's marker is set. A socket an administrator stopped, disabled or masked is
+# not installed or root's marker is set. A socket an administrator stopped while it listened, disabled or masked is
 # left alone. The command line is fixed and takes no input from the node user. Embedded in the
 # binary (units version 3); @PREFIX@ is the install prefix.
 [Unit]

@@ -14,7 +14,7 @@ use crate::updatehelper::setup::{
     AddUser, ENABLED, EXIT_JOB_OPEN, EXIT_SOCKET_DOWN, RootCommand, job_line, run_root,
 };
 use crate::updatehelper::sockets::{
-    RESTART_SERVICE, RESTART_TIMER, SOCKETS, SocketOutcome, TRIGGER_LIMIT_HIT,
+    RESTART_SERVICE, RESTART_TIMER, RESTART_UNITS_SINCE, SOCKETS, SocketOutcome, TRIGGER_LIMIT_HIT,
 };
 use crate::updatehelper::units::{UNITS, render, values};
 use crate::updatehelper::{Code, sha256_hex};
@@ -27,16 +27,23 @@ impl AddUser for NoAccounts {
     }
 }
 
-/// A fixture with the helper's units installed and no systemd call recorded yet.
+/// A fixture with the helper's units installed, recorded as version 3 (the version that brought
+/// the restart units; the fixture's build asks for 1), and no systemd call recorded yet.
 fn installed() -> Fixture {
     let fx = Fixture::new();
     fx.helper().setup_install(&NoAccounts).unwrap();
+    fx.state().record_units(RESTART_UNITS_SINCE).unwrap();
     fx.systemd.calls.borrow_mut().clear();
     fx
 }
 
 fn calls(fx: &Fixture) -> Vec<String> {
     fx.systemd.calls.borrow().clone()
+}
+
+/// The first call of every `restart-sockets` run on units of version 3 (ADR-1125 point 30i).
+fn stop_timer() -> String {
+    format!("stop {RESTART_TIMER}")
 }
 
 /// `update-helper status` through the root entry: its exit status and output.
@@ -194,7 +201,11 @@ fn ops_903_restart_sockets_restarts_only_a_tripped_socket() {
     assert!(matches!(done[1], (u, SocketOutcome::Left(_)) if u == job));
     assert_eq!(
         calls(&fx),
-        vec![format!("reset-failed {main}"), format!("start {main}")]
+        vec![
+            stop_timer(),
+            format!("reset-failed {main}"),
+            format!("start {main}")
+        ]
     );
     // Both tripped: both restarted, in order.
     fx.systemd.calls.borrow_mut().clear();
@@ -207,16 +218,17 @@ fn ops_903_restart_sockets_restarts_only_a_tripped_socket() {
     assert_eq!(
         calls(&fx),
         vec![
+            stop_timer(),
             format!("reset-failed {main}"),
             format!("start {main}"),
             format!("reset-failed {job}"),
             format!("start {job}"),
         ]
     );
-    // Both healthy now: a run asks nothing.
+    // Both healthy now: a run only stops its own timer.
     fx.systemd.calls.borrow_mut().clear();
     fx.helper().restart_sockets().unwrap();
-    assert_eq!(calls(&fx), Vec::<String>::new());
+    assert_eq!(calls(&fx), vec![stop_timer()]);
 }
 
 // REQ: OPS-903 (ADR-1125 point 30) — what an administrator did is never undone: a socket stopped
@@ -246,7 +258,7 @@ fn ops_903_restart_sockets_leaves_what_an_administrator_did() {
                 .all(|(_, o)| matches!(o, SocketOutcome::Left(_))),
             "{active} {result} {file}: {done:?}"
         );
-        assert_eq!(calls(&fx), Vec::<String>::new(), "{active} {result} {file}");
+        assert_eq!(calls(&fx), vec![stop_timer()], "{active} {result} {file}");
     }
 }
 
@@ -281,10 +293,11 @@ fn ops_903_restart_sockets_respects_remove_and_the_root_marker() {
             |(_, o)| matches!(o, SocketOutcome::Left(w) if w.contains("update-helper disable"))
         )
     );
-    assert_eq!(calls(&fx), Vec::<String>::new());
+    assert_eq!(calls(&fx), vec![stop_timer()]);
     fx.helper().setup_switch(false).unwrap();
+    fx.systemd.calls.borrow_mut().clear();
     assert_eq!(fx.helper().restart_sockets().unwrap().len(), 2);
-    assert_eq!(calls(&fx).len(), 4);
+    assert_eq!(calls(&fx).len(), 5);
 
     let fx = installed();
     tripped(&fx);
@@ -317,7 +330,133 @@ fn ops_903_restart_sockets_reports_a_failed_restart() {
     *fx.systemd.unreadable_socket.borrow_mut() = Some(SOCKETS[1].into());
     let r = fx.helper().restart_sockets().unwrap_err();
     assert_eq!(r.code, Code::SystemdFailed, "{r}");
+    assert_eq!(calls(&fx), vec![stop_timer()]);
+}
+
+// REQ: OPS-903 (ADR-1125 point 30i; the fix review's MEDIUM finding) — a run stops its own timer
+// before it reads a socket. While the run lasts the timer is active, so a socket that failed then
+// started nothing and stayed failed with no restart pending (measured on systemd 252, 255 and
+// 257); stopped first, the timer is inactive and that failure starts it afresh. Units older than
+// version 3 have no such timer and nothing is stopped; a failed stop is an error, and the sockets
+// are still restarted.
+#[test]
+fn ops_903_restart_sockets_stops_its_timer_before_it_reads() {
+    let fx = installed();
+    fx.systemd
+        .socket(SOCKETS[1], "failed", "failed", TRIGGER_LIMIT_HIT, "enabled");
+    fx.systemd.order.borrow_mut().clear();
+    fx.helper().restart_sockets().unwrap();
+    let order = fx.systemd.order.borrow().clone();
+    assert_eq!(
+        order,
+        vec![
+            stop_timer(),
+            format!("show {}", SOCKETS[0]),
+            format!("show {}", SOCKETS[1]),
+            format!("reset-failed {}", SOCKETS[1]),
+            format!("start {}", SOCKETS[1]),
+        ]
+    );
+
+    // Root's marker set: the timer is stopped all the same.
+    let fx = installed();
+    fx.helper().setup_switch(true).unwrap();
+    fx.systemd.order.borrow_mut().clear();
+    fx.helper().restart_sockets().unwrap();
+    assert_eq!(fx.systemd.order.borrow().clone(), vec![stop_timer()]);
+
+    // Units of version 2: no restart timer to stop.
+    let fx = installed();
+    fx.state().record_units(2).unwrap();
+    fx.systemd
+        .socket(SOCKETS[0], "failed", "failed", TRIGGER_LIMIT_HIT, "enabled");
+    fx.helper().restart_sockets().unwrap();
+    assert!(
+        !calls(&fx).iter().any(|c| c.contains(RESTART_TIMER)),
+        "{:?}",
+        calls(&fx)
+    );
+    assert!(calls(&fx).contains(&format!("start {}", SOCKETS[0])));
+
+    // A failed stop: reported, and the tripped socket still restarted.
+    let fx = installed();
+    fx.systemd
+        .socket(SOCKETS[0], "failed", "failed", TRIGGER_LIMIT_HIT, "enabled");
+    *fx.systemd.fail_call.borrow_mut() = Some(stop_timer());
+    let r = fx.helper().restart_sockets().unwrap_err();
+    assert_eq!(r.code, Code::SystemdFailed, "{r}");
+    assert!(r.sentence.contains(RESTART_TIMER), "{r}");
+    assert!(calls(&fx).contains(&format!("start {}", SOCKETS[0])));
+}
+
+// REQ: OPS-903 (ADR-1125 point 30j; the fix review's first LOW finding) — a socket tripped while
+// root's marker was set is left failed by the restart service, and nothing would start the
+// restart timer again: `update-helper enable` starts it (not the socket at once: systemd keeps
+// the trigger limit's count across a restart, so a socket started inside the window that
+// tripped it fails again on its next connection), says so, and the status then promises the
+// restart; with nothing tripped, or units older than version 3, it asks systemd nothing; a
+// timer that cannot be started exits 1 with the marker removed all the same.
+#[test]
+fn ops_903_enable_starts_the_restart_timer_for_a_socket_tripped_while_the_marker_was_set() {
+    let enable = |fx: &Fixture| {
+        let mut out = Vec::new();
+        let code = run_root(&fx.helper(), &RootCommand::Enable, &NoAccounts, &mut out);
+        (code, String::from_utf8(out).unwrap())
+    };
+    let start_timer = format!("start {RESTART_TIMER}");
+    let fx = installed();
+    fx.helper().setup_switch(true).unwrap();
+    fx.systemd
+        .socket(SOCKETS[0], "failed", "failed", TRIGGER_LIMIT_HIT, "enabled");
+    // The restart service's run with the marker set leaves the socket failed.
+    fx.helper().restart_sockets().unwrap();
+    fx.systemd.calls.borrow_mut().clear();
+    let (code, text) = enable(&fx);
+    assert_eq!(code, 0, "{text}");
+    assert!(!fx.paths.marker().exists());
+    assert!(
+        text.contains(
+            "wrendns-update.socket: systemd stopped it after too many connections; wrendns-update-restart.timer restarts it within about a minute."
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("wrendns-update-job.socket"), "{text}");
+    assert_eq!(calls(&fx), vec![start_timer.clone()]);
+    let (code, text) = status(&fx);
+    assert_eq!(code, EXIT_SOCKET_DOWN, "{text}");
+    assert!(
+        text.contains("wrendns-update-restart.timer restarts it within about a minute"),
+        "{text}"
+    );
+
+    // Nothing tripped: nothing asked of systemd beyond the sockets' state.
+    let fx = installed();
+    fx.helper().setup_switch(true).unwrap();
+    let (code, text) = enable(&fx);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("too many connections"), "{text}");
     assert_eq!(calls(&fx), Vec::<String>::new());
+
+    // Units older than version 3 have no restart timer.
+    let fx = installed();
+    fx.state().record_units(2).unwrap();
+    fx.helper().setup_switch(true).unwrap();
+    fx.systemd
+        .socket(SOCKETS[0], "failed", "failed", TRIGGER_LIMIT_HIT, "enabled");
+    let (code, text) = enable(&fx);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(calls(&fx), Vec::<String>::new());
+
+    // A timer that cannot be started.
+    let fx = installed();
+    fx.helper().setup_switch(true).unwrap();
+    fx.systemd
+        .socket(SOCKETS[1], "failed", "failed", TRIGGER_LIMIT_HIT, "enabled");
+    *fx.systemd.fail_call.borrow_mut() = Some(start_timer.clone());
+    let (code, text) = enable(&fx);
+    assert_eq!(code, 1, "{text}");
+    assert!(!fx.paths.marker().exists());
+    assert_eq!(calls(&fx), vec![start_timer]);
 }
 
 // REQ: OPS-903, OPS-904 (ADR-1125 point 30) — `update-helper remove` stops the restart timer
@@ -368,6 +507,31 @@ fn ops_904_status_reports_a_socket_that_is_down() {
 
     fx.systemd
         .socket(SOCKETS[0], "failed", "failed", TRIGGER_LIMIT_HIT, "enabled");
+    // REQ: OPS-903 (ADR-1125 point 30j) — a restart is promised only when the timer is active
+    // and root's marker is not set.
+    let promise = "wrendns-update-restart.timer restarts it within about a minute";
+    let (code, text) = status(&fx);
+    assert_eq!(code, EXIT_SOCKET_DOWN, "{text}");
+    assert!(!text.contains(promise), "{text}");
+    assert!(
+        text.contains(
+            "socket wrendns-update.socket: failed (failed, Result=trigger-limit-hit): systemd stopped it after too many connections, and no restart is pending (wrendns-update-restart.timer is not active)"
+        ),
+        "{text}"
+    );
+    fx.helper().setup_switch(true).unwrap();
+    fx.systemd
+        .others
+        .borrow_mut()
+        .insert(RESTART_TIMER.into(), "active".into());
+    let (code, text) = status(&fx);
+    assert_eq!(code, EXIT_SOCKET_DOWN, "{text}");
+    assert!(!text.contains(promise), "{text}");
+    assert!(
+        text.contains("not restarted by itself while root's marker is set"),
+        "{text}"
+    );
+    fx.helper().setup_switch(false).unwrap();
     let (code, text) = status(&fx);
     assert_eq!(code, EXIT_SOCKET_DOWN, "{text}");
     assert_eq!(EXIT_SOCKET_DOWN, 6);
