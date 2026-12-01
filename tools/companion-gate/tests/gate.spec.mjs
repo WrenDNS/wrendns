@@ -74,11 +74,26 @@ test('BT-A3 no top navigation and no opener into the shell', async ({ page, cont
   await page.goto(`${O().ss}/?case=bt-a3`);
   const shellUrl = page.url();
   await page.locator('li.check[data-id="bt-a3.frame_cannot_navigate_top"]').waitFor({ timeout: 30_000 });
+  // The top navigation again, each with user activation (a real click in the frame).
+  const clicked = [];
+  for (const [id, via] of [['#top-script', 'script'], ['#top-link', 'link'], ['#top-form-submit', 'form']]) {
+    await page.frameLocator('iframe').locator(id).click();
+    await page.waitForTimeout(2000);
+    const stayed = page.url() === shellUrl;
+    clicked.push({ id: `bt-a3.click_${via}.shell_url_unchanged`, value: stayed, expected: true, verdict: stayed ? 'pass' : 'differs', text: `bt-a3: after a click on ${id} the top page is ${page.url()}` });
+    if (!stayed) {
+      const left = await readChecks(page).catch(() => []);
+      record(browser, info, [...left, ...clicked]);
+      return;
+    }
+    await page.locator(`li.check[data-id="bt-a3.frame_cannot_navigate_top_on_click_${via}"]`).waitFor({ timeout: 10_000 });
+  }
   const popup = context.waitForEvent('page', { timeout: 15_000 }).catch(() => null);
   await page.frameLocator('iframe').locator('#open-popup').click();
   const p = await popup;
   await done(page);
   const checks = await readChecks(page);
+  checks.push(...clicked);
   checks.push({ id: 'bt-a3.popup_opened', value: !!p, verdict: p ? 'pass' : 'differs', text: 'bt-a3.popup_opened' });
   checks.push({ id: 'bt-a3.shell_url_unchanged', value: page.url() === shellUrl, verdict: page.url() === shellUrl ? 'pass' : 'differs', text: 'bt-a3.shell_url_unchanged' });
   if (p) await p.close();
@@ -104,7 +119,11 @@ test('BT-A6 the handoff, and messages reach only the exact targetOrigin', async 
 
 test('BT-A7 the gate refuses same-site requests; planted cookies', async ({ page, browser }, info) => {
   await signIn(page, O().ss);
-  record(browser, info, await runCase(page, O().ss, 'bt-a7'));
+  const signedIn = await runCase(page, O().ss, 'bt-a7');
+  // The 400 above signed the browser out; the signed-out pass plants the old name alone.
+  const alone = await runCase(page, O().ss, 'bt-a7-alone');
+  await page.context().clearCookies();
+  record(browser, info, [...signedIn, ...alone]);
 });
 
 test("BT-A8 a cookie flood gives the node's 431 page", async ({ page, browser }, info) => {

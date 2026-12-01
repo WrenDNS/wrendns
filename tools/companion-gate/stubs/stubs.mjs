@@ -221,14 +221,15 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
       authenticated: !!session,
       headerBytes: headerBytes(req),
     };
-    const finish = (status) => log(run, { ...entry, status });
+    // `code` is the refusal code of an error answer, so a test can tell which check refused.
+    const finish = (status, code = null) => log(run, { ...entry, status, code });
 
     if (entry.headerBytes > MAX_HEADER_BYTES) {
       finish(431);
       return page431(res);
     }
     if (all.length > 1) {
-      finish(400);
+      finish(400, 'duplicate_session_cookie');
       return err(res, 400, 'duplicate_session_cookie', { 'Set-Cookie': clearingCookies(url.hostname, path) });
     }
 
@@ -237,20 +238,20 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
       const corp = { 'Cross-Origin-Resource-Policy': 'same-origin' };
       const navDoc = req.method === 'GET' && sfm === 'navigate' && sfd === 'document';
       if ((sfs === 'same-site' || sfs === 'cross-site') && !navDoc) {
-        finish(403);
+        finish(403, 'cross_site_refused');
         return err(res, 403, 'cross_site_refused', corp);
       }
       if (['iframe', 'frame', 'object', 'embed'].includes(sfd)) {
-        finish(403);
+        finish(403, 'cross_site_refused');
         return err(res, 403, 'cross_site_refused', corp);
       }
       if (req.method !== 'GET' && origin && !shellOrigins.includes(origin)) {
-        finish(403);
+        finish(403, 'origin_refused');
         return err(res, 403, 'origin_refused', corp);
       }
       if (path === '/api/v1/me') {
         if (!session) {
-          finish(401);
+          finish(401, 'unauthenticated');
           return err(res, 401, 'unauthenticated', corp);
         }
         finish(200);
@@ -258,11 +259,11 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
       }
       if (path === '/api/v1/stub-write' && req.method === 'POST') {
         if (!session) {
-          finish(401);
+          finish(401, 'unauthenticated');
           return err(res, 401, 'unauthenticated', corp);
         }
         if (req.headers['x-csrf-token'] !== session.csrf) {
-          finish(403);
+          finish(403, 'csrf');
           return err(res, 403, 'csrf', corp);
         }
         finish(200);
@@ -270,30 +271,30 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
       }
       if (path === '/api/v1/companions/cmdb/ticket' && req.method === 'POST') {
         if (!session) {
-          finish(401);
+          finish(401, 'unauthenticated');
           return err(res, 401, 'unauthenticated', corp);
         }
         if (req.headers['x-csrf-token'] !== session.csrf) {
-          finish(403);
+          finish(403, 'csrf');
           return err(res, 403, 'csrf', corp);
         }
         if (sfs !== 'same-origin') {
-          finish(403);
+          finish(403, 'cross_site_refused');
           return err(res, 403, 'cross_site_refused', corp);
         }
         if (!https) {
-          finish(403);
+          finish(403, 'companion_needs_https');
           return err(res, 403, 'companion_needs_https', corp);
         }
         let b;
         try {
           b = JSON.parse(await body(req));
         } catch {
-          finish(400);
+          finish(400, 'bad_request');
           return err(res, 400, 'bad_request', corp);
         }
         if (typeof b.nonce !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(b.nonce)) {
-          finish(400);
+          finish(400, 'bad_nonce');
           return err(res, 400, 'bad_nonce', corp);
         }
         const exp = Math.floor(session.exp / 1000);
@@ -308,14 +309,14 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
         finish(200);
         return json(res, 200, { ticket, sid: session.sid, expires_at: Math.floor(Date.now() / 1000) + 60, session_exp: exp }, corp);
       }
-      finish(404);
+      finish(404, 'not_found');
       return err(res, 404, 'not_found', corp);
     }
 
     if (path === '/stub-login' && req.method === 'POST') {
       // Same-origin form only (the gate's rules, for a write).
       if (sfs && sfs !== 'same-origin') {
-        finish(403);
+        finish(403, 'cross_site_refused');
         return err(res, 403, 'cross_site_refused');
       }
       const form = new URLSearchParams(await body(req));

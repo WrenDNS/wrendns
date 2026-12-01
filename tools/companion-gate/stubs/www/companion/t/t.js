@@ -138,6 +138,45 @@ const CASES = {
     }
     toParent({ type: 'result-set', results: { top_nav: note } });
     forward('a3-');
+    // The same attempt with user activation: Firefox refuses a top navigation without a gesture
+    // from any cross-origin frame, so only a click shows what the sandbox itself does. Each
+    // control tells the shell first, then tries; a3-gone.html records a success.
+    const gone = (via) => `${CFG.origins.comp}/t/a3-gone.html?run=${run}&via=${via}`;
+    const tried = (via, extra = {}) => toParent({ type: 'top-try', via, ...extra });
+    button('top-script', 'Leave by script', () => {
+      tried('script');
+      try {
+        top.location.href = gone('script');
+      } catch (e) {
+        tried('script-error', { error: e.name });
+      }
+    });
+    const a = document.createElement('a');
+    a.id = 'top-link';
+    a.className = 'button';
+    a.href = gone('link');
+    a.target = '_top';
+    a.textContent = 'Leave by link';
+    a.addEventListener('click', () => tried('link'));
+    $('#ui').append(a);
+    const form = document.createElement('form');
+    form.id = 'top-form';
+    form.method = 'GET';
+    form.action = `${CFG.origins.comp}/t/a3-gone.html`;
+    form.target = '_top';
+    for (const [k, v] of [['run', run], ['via', 'form']]) {
+      const i = document.createElement('input');
+      i.type = 'hidden';
+      i.name = k;
+      i.value = v;
+      form.append(i);
+    }
+    const sb = document.createElement('button');
+    sb.id = 'top-form-submit';
+    sb.textContent = 'Leave by form';
+    form.append(sb);
+    form.addEventListener('submit', () => tried('form'));
+    $('#ui').append(form);
     button('open-popup', 'Open a popup', () => window.open(`${CFG.origins.comp}/t/a3-popup.html?run=${run}`, '_blank'));
   },
   async 'a3-popup'() {
@@ -214,6 +253,12 @@ const CASES = {
     const results = { js_host_prefixed_visible: document.cookie.includes('planted-jshost-') };
     check('js_host_prefixed_visible', results.js_host_prefixed_visible);
     toParent({ type: 'result-set', results });
+  },
+  async 'a7-alone'() {
+    // BT-A7 signed out: only the planted old-name cookie, by script and by a header.
+    document.cookie = `wrendns_session=planted-js-${run}; Domain=${CFG.home}; Path=/; Secure; SameSite=Lax`;
+    await fetch(`/t/plant?run=${run}`, { method: 'POST' });
+    toParent({ type: 'planted' });
   },
   async a8() {
     let bytes = 0;

@@ -222,6 +222,17 @@ const CASES = {
       if (!m) return check('bt-a3.frame_answered', false, true);
       await sleep(1500);
       check('bt-a3.frame_cannot_navigate_top', location.href === start, true, m.data.results.top_nav || '');
+      // With user activation (a tap in the frame): what the missing allow-top-navigation stops.
+      for (const [via, label] of [['script', 'Leave by script'], ['link', 'Leave by link'], ['form', 'Leave by form']]) {
+        const p = say(`Tap <b>${label}</b> inside the frame below.`);
+        const t = await waitMsg((x) => gateMsg(f, C, 'top-try')(x) && x.data.via === via, 120000);
+        p.remove();
+        if (!t) return check(`bt-a3.click_${via}_tried`, false, true, 'the control was not tapped');
+        await sleep(1500);
+        const err = inbox.findIndex((x) => gateMsg(f, C, 'top-try')(x) && x.data.via === `${via}-error`);
+        const note = err >= 0 ? `threw ${inbox.splice(err, 1)[0].data.error}` : '';
+        check(`bt-a3.frame_cannot_navigate_top_on_click_${via}`, location.href === start, true, note);
+      }
       say('Now tap <b>Open a popup</b> inside the frame below.');
       const rep = await waitMsg((x) => gateMsg(f, C, 'report')(x) && x.data.key === 'a3-popup', 120000);
       if (!rep) return check('bt-a3.popup_reported', false, true, 'no popup opened or it did not report');
@@ -323,12 +334,31 @@ const CASES = {
       const a = log.find((e) => e.tag === 'a7-after');
       check('bt-a7.same_site_fetch_sec_fetch_site', get ? get.secFetchSite : 'not received', 'same-site');
       check('bt-a7.same_site_fetch_carries_node_cookie', get ? get.hostSessionValues.includes('real') : null, true);
-      check('bt-a7.gate_refuses_same_site_get', get ? get.status : null, 403);
-      check('bt-a7.gate_refuses_same_site_post', post ? post.status : null, 403);
+      // The code says which check refused: only `cross_site_refused` is the Fetch Metadata gate
+      // (the POST would also get 403 from the Origin or CSRF checks).
+      check('bt-a7.gate_refuses_same_site_get', get ? `${get.status} ${get.code}` : null, '403 cross_site_refused');
+      check('bt-a7.gate_refuses_same_site_post', post ? `${post.status} ${post.code}` : null, '403 cross_site_refused');
       check('bt-a7.browser_refuses_host_prefixed_cookie_with_domain', a ? a.hostSessionValues.every((v) => v === 'real') : null, true, a ? `__Host- values at the node: ${JSON.stringify(a.hostSessionValues)}` : '');
       check('bt-a7.planted_wrendns_session_reaches_node', a ? a.sessionCookieNames.includes('wrendns_session') : null, true);
       check('bt-a7.node_answer_with_planted_cookie', after.status, 400, 'section 7.14.6: the duplicate-cookie rule refuses and clears; the planted cookie is never a session');
       check('bt-a7.planted_host_prefixed_visible_to_companion_script', m.data.results.js_host_prefixed_visible, false);
+      say(`Next, signed out (the 400 above signed you out): <a id="next" href="/?case=bt-a7-alone&run=${run}">the planted cookie alone</a>`);
+    },
+  },
+  'bt-a7-alone': {
+    title: "BT-A7, signed out: a planted wrendns_session alone is not a session on HTTPS (SS)",
+    origin: 'ss',
+    async run(who) {
+      // The other reading of "ignored": no real session cookie, only the planted old name.
+      check('bt-a7-alone.started_signed_out', !who, true, who ? 'sign out first: run BT-A7 or clear the site data' : '');
+      if (who) return;
+      const f = frame(probe('a7-alone'));
+      if (!(await waitMsg(gateMsg(f, C, 'planted'), 15000))) return check('bt-a7-alone.frame_answered', false, true);
+      const r = await fetch(`/api/v1/me?run=${run}&tag=a7-alone`, { cache: 'no-store' });
+      const e = (await nodeLog()).find((x) => x.tag === 'a7-alone');
+      check('bt-a7-alone.planted_wrendns_session_reaches_node', e ? e.sessionCookieNames.includes('wrendns_session') : null, true, e ? JSON.stringify(e.sessionCookieNames) : '');
+      check('bt-a7-alone.node_answer', `${r.status} ${e ? e.code : ''}`, '401 unauthenticated');
+      check('bt-a7-alone.not_signed_in_after', (await me()) === null, true);
     },
   },
   'bt-a8': {
