@@ -438,6 +438,57 @@ fn create_private(path: &Path) -> std::io::Result<()> {
     opts.open(path).map(|_| ())
 }
 
+/// REQ: DSC-919 (T42.1, ADR-1118 point 3) - the device CI a MAC selects in an existing `cmdb.db`,
+/// read without creating, migrating or writing anything: the interface CI that holds the MAC as a
+/// key, then the device it belongs to (or a device CI that holds the MAC itself). `None` for a MAC
+/// no CI holds, or one whose interface belongs to no device.
+#[derive(Debug)]
+pub struct DeviceLookup {
+    c: Connection,
+}
+
+impl DeviceLookup {
+    /// Opens `path` read-only; `Ok(None)` when there is no such file.
+    pub fn open(path: &Path) -> Result<Option<Self>> {
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let c = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        c.busy_timeout(Duration::from_secs(5))?;
+        Ok(Some(Self { c }))
+    }
+
+    /// The device CI `mac` (`aa:bb:cc:dd:ee:ff`, lower case) selects.
+    pub fn device_of_mac(&self, mac: &str) -> Result<Option<String>> {
+        let row: Option<(String, String, Option<String>)> = self
+            .c
+            .query_row(
+                "SELECT ci.id, ci.ty, ci.parent FROM ci_key JOIN ci ON ci.id = ci_key.ci
+                 WHERE ci_key.kind = 'mac' AND ci_key.value = ?1 ORDER BY ci.id LIMIT 1",
+                [mac],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((id, ty, parent)) = row else {
+            return Ok(None);
+        };
+        if ty == "device" {
+            return Ok(Some(id));
+        }
+        let Some(p) = parent else {
+            return Ok(None);
+        };
+        let ty: Option<String> = self
+            .c
+            .query_row("SELECT ty FROM ci WHERE id = ?1", [&p], |r| r.get(0))
+            .optional()?;
+        Ok((ty.as_deref() == Some("device")).then_some(p))
+    }
+}
+
 impl CmdbDb {
     /// Opens (creating if needed) `path` and applies pending migrations.
     pub fn open(path: &Path) -> Result<Self> {

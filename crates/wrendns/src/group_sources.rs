@@ -193,6 +193,13 @@ pub(crate) fn plan(
                             "devices: `{dname}` is a new device: give `match` (its MAC, address or name)"
                         )));
                     }
+                    // REQ: DSC-919 (review of T42.1) - as `PUT /clients/{id}`: a new device's name
+                    // must not read as another device's ID.
+                    if wrendns_config::is_device_id(dname) {
+                        return Err(invalid(format!(
+                            "devices: `{dname}` has the form of a device ID: name the device differently"
+                        )));
+                    }
                     let c = ClientConfig {
                         name: SafeString::new(dname).map_err(invalid)?,
                         match_keys: d
@@ -204,6 +211,9 @@ pub(crate) fn plan(
                         groups: vec![SafeString::new(name.clone()).map_err(invalid)?],
                         kind: None,
                         location: None,
+                        // REQ: DSC-919 (T42.1) - a new device gets its registry ID when it is
+                        // made, so the write that stores it is the only one.
+                        id: Some(crate::client_ids::new_safe_id()),
                     };
                     // Where the new device lands today: its address's network group, else default.
                     let (was, _) =

@@ -279,6 +279,8 @@ pub fn required(method: &Method, path: &str) -> Need {
             _ if secret_path(p) => return Need::Scope("config:read"),
             // REQ: FLT-006, API-010 (T24.30) — a device's effective policy is configuration.
             _ if policy_path(p) => return Need::Scope("config:read"),
+            // REQ: DSC-919, API-909 (T42.1) - one configured device, by its registry ID or name.
+            _ if client_path(p) => return Need::Scope("config:read"),
             // REQ: FLT-902 (T24.29) - a group's content.
             _ if content_path(p) => return Need::Scope("config:read"),
             // REQ: DSC-913 (T36.10a) - one location.
@@ -482,6 +484,13 @@ fn policy_path(p: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
+/// REQ: DSC-919, API-909 (T42.1) - `/api/v1/clients/{id}`, one configured device (the fixed
+/// reads under `/api/v1/clients/` are matched before this).
+fn client_path(p: &str) -> bool {
+    p.strip_prefix("/api/v1/clients/")
+        .is_some_and(|n| !n.is_empty() && !n.contains('/') && n != "identities" && n != "affinity")
+}
+
 /// Reads under `analytics:read` beyond the plain paths.
 fn analytics_extra(p: &str) -> bool {
     // REQ: OBS-025 — what kind of device each address is.
@@ -604,6 +613,8 @@ pub fn group_aware(method: &Method, path: &str) -> bool {
         "/mcp" => true,
         // REQ: FLT-006, API-010 (T24.30) — a device's policy: the handler narrows to the group.
         _ if read && policy_path(p) => true,
+        // REQ: DSC-919 (T42.1) - one device: the handler answers 404 outside the group.
+        _ if read && client_path(p) => true,
         _ => {
             (*method == Method::PUT || *method == Method::DELETE)
                 && p.strip_prefix("/api/v1/clients/")

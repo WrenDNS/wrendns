@@ -419,6 +419,12 @@ pub trait Backend: Send + Sync + 'static {
         self.groups()
     }
     fn clients(&self) -> Vec<ClientInfo>;
+    /// REQ: DSC-919, API-909 (T42.1) - the configured name of the device whose registry ID is
+    /// `id`, from the configuration in force (no cluster call: every member holds it).
+    fn client_name_of_id(&self, id: &str) -> Option<String> {
+        let _ = id;
+        None
+    }
     fn upstreams(&self) -> Vec<UpstreamInfo>;
     /// The configuration version (bumped by every change made through the API; ADR-040).
     /// Device anomaly findings whose window started at or after `since_s`, newest first.
@@ -1689,7 +1695,17 @@ pub struct ClientWrite {
     /// write changes the name: `admin_session`, `operator`, `agent`, `api_token` or `basic`
     /// ([`config_api::name_origin`]). `None` (an older entry node): `unknown`.
     pub origin: Option<String>,
+    /// REQ: DSC-919, API-909 (review of T42.1) - the registry ID the path named, when it named a
+    /// device by ID (`name` is then that device's name as the entry node saw it). The node that
+    /// applies the write finds the device by this ID again, under its write lock, and answers 404
+    /// when no device holds it there: a rename meanwhile never sends the write to another device.
+    pub id: Option<String>,
 }
+
+/// REQ: DSC-919 (review of T42.1) - the registry ID a `/clients/{id}` write's path named, kept in
+/// the request's extensions for [`ClientWrite::id`].
+#[derive(Debug, Clone)]
+pub(crate) struct PathDeviceId(pub(crate) String);
 
 /// The `/api/v1` routes (REQ: API-001, API-003). Everything except sign-in, first-run setup,
 /// and the OpenAPI document needs authentication; reads need `viewer`, user management
@@ -2073,7 +2089,7 @@ async fn fallback(
         auth::routes::create_user, auth::routes::update_user, auth::routes::delete_user,
         auth::routes::user_tokens, auth::routes::revoke_user_token,
         auth::routes::audit_log, auth::routes::audit_verify, auth::routes::oidc_start,
-        auth::routes::oidc_callback, config_api::put_client, config_api::delete_client,
+        auth::routes::oidc_callback, config_api::get_client, config_api::put_client, config_api::delete_client,
         local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
@@ -2226,6 +2242,31 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(move || tracing::dispatcher::with_default(&dispatch, f))
         .await
         .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
+}
+
+/// REQ: DSC-919, API-909 (T42.1, ADR-1123 point 12) - a `/api/v1/clients/{id}` segment as the
+/// paths below it take it: a device's registry ID names that device (its configured name is
+/// passed on), anything else is passed on as it is. An ID wins over a device named like one.
+pub(crate) fn device_key(b: &dyn Backend, key: String) -> String {
+    if !wrendns_config::is_device_id(&key) {
+        return key;
+    }
+    b.client_name_of_id(&key).unwrap_or(key)
+}
+
+/// [`device_key`] for a write: also the ID, whenever the segment has an ID's form (the applying node
+/// resolves it again, [`ClientWrite::id`]). REQ: DSC-919 (second review of T42.1) - even one no
+/// device holds here: a replica a few seconds behind its primary forwards it as the ID, and the
+/// primary that holds it applies the write to its device (the name is then the segment itself);
+/// one that holds it nowhere answers 404 (third review of T42.1).
+pub(crate) fn device_key_of_write(b: &dyn Backend, key: String) -> (String, Option<String>) {
+    if !wrendns_config::is_device_id(&key) {
+        return (key, None);
+    }
+    match b.client_name_of_id(&key) {
+        Some(name) => (name, Some(key)),
+        None => (key.clone(), Some(key)),
+    }
 }
 
 /// The configuration version as an `ETag` (ADR-040, for `If-Match`). A replica asks its

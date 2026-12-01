@@ -277,6 +277,16 @@
       "docs": "naming-devices-in-the-ui"
     },
     {
+      "id": "device-id",
+      "title": "The device's ID",
+      "term": "Device ID",
+      "summary": "Every configured device has an ID such as dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60, given once by WrenDNS and never given again. It stays the same when the device is renamed, gets another MAC address or moves to another group, so a script can find the same device later by its ID. Every /api/v1/clients/{id} path takes the ID as well as the name.",
+      "when": "A script or tool needs to refer to one device for good, whatever it is called.",
+      "example": "GET /api/v1/clients/dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60 gives the device that is now called \"Kids tablet\", even after it was renamed from \"Tablet\".",
+      "caution": "A device in a config file without an id line gets an ID that WrenDNS keeps for its name: renaming it in the file makes a new device with a new ID. Copy the offered id = \"…\" line into its [[client]] entry first. The ID means nothing by itself; never read anything into it.",
+      "docs": "device-ids"
+    },
+    {
       "id": "device-groups",
       "title": "Which rules this device gets",
       "term": "Group membership",

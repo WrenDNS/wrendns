@@ -170,7 +170,7 @@ pub const PRECEDENCE: [(&str, &str); 8] = [
 /// identification a query and `GET /explain` use, so the two agree. In a cluster a replica asks
 /// the primary. Needs `config:read` for an agent.
 #[utoipa::path(get, path = "/api/v1/clients/{id}/policy", tag = "config",
-    params(("id" = String, Path, description = "A device's name, an address, or a workload.")),
+    params(("id" = String, Path, description = "A device's registry ID or name, an address, or a workload.")),
     responses(
         (status = 200, body = ClientPolicy, description = "The effective policy."),
         (status = 404, body = Problem, description = "Neither a configured device, an address, nor a known workload."),
@@ -182,6 +182,8 @@ pub(crate) async fn client_policy(
 ) -> Result<Json<ClientPolicy>, Problem> {
     let b = crate::request_backend(&b);
     let p = crate::blocking(move || {
+        // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does.
+        let id = crate::device_key(b.as_ref(), id);
         let mut p = b.client_policy(&id)?;
         let missing = b.missing_nodes();
         if !missing.is_empty() {

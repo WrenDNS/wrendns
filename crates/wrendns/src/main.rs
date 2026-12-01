@@ -22,6 +22,7 @@ mod build_info;
 mod cache_history;
 mod cache_sizing;
 mod checks;
+mod client_ids;
 mod client_names;
 mod cloud;
 mod cluster;
@@ -2027,6 +2028,9 @@ fn run(config: Vec<PathBuf>) -> io::Result<ExitCode> {
     // with the lock: two processes would write over each other). From here on, lines reach them.
     if lock.is_some() {
         support_log::global().attach(data_dir, cfg.support.persist_logs);
+        // REQ: DSC-919 (review of T42.1) - this process gives the devices their registry IDs:
+        // the one that holds the data directory, never a command-line load.
+        client_ids::enable_minting();
     }
     // REQ: OBS-002 (T9.13) — restart counts, kept in the data directory (only with the lock:
     // two processes would count each other).
@@ -2052,6 +2056,14 @@ fn run(config: Vec<PathBuf>) -> io::Result<ExitCode> {
     );
 
     let data_dir = data_dir.to_owned();
+    // REQ: DSC-919 (second review of T42.1) - the build above was made before the lock, so it gave
+    // no device an ID: now that this process holds the data directory, they get theirs before
+    // anything is served.
+    let cfg = if lock.is_some() {
+        server::with_ids_at_start(&files, cfg)
+    } else {
+        cfg
+    };
     // REQ: API-902 (ADR-956 §4) — a confirmed guarded listener that can't bind at this start falls
     // back to the file's value, once, on a fresh runtime.
     let served = guarded::serve_with_fallback(
