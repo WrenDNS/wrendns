@@ -193,6 +193,13 @@ pub(crate) fn plan(
                             "devices: `{dname}` is a new device: give `match` (its MAC, address or name)"
                         )));
                     }
+                    // REQ: DSC-919 (review of T42.1) - as `PUT /clients/{id}`: a new device's name
+                    // must not read as another device's ID.
+                    if wrendns_config::is_device_id(dname) {
+                        return Err(invalid(format!(
+                            "devices: `{dname}` has the form of a device ID: name the device differently"
+                        )));
+                    }
                     let c = ClientConfig {
                         name: SafeString::new(dname).map_err(invalid)?,
                         match_keys: d

@@ -3956,15 +3956,19 @@ pub(crate) async fn put_client(
     Path(name): Path<String>,
     Query(q): Query<DryRun>,
     headers: HeaderMap,
-    ext: axum::http::Extensions,
+    mut ext: axum::http::Extensions,
     b: Result<Json<ClientInput>, JsonRejection>,
 ) -> Response {
     let input = match body(b) {
         Ok(i) => i,
         Err(p) => return p.into_response(),
     };
-    // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does.
-    let name = crate::device_key(backend.as_ref(), name);
+    // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does; the node that
+    // applies the write finds it by the ID again.
+    let (name, id) = crate::device_key_of_write(backend.as_ref(), name);
+    if let Some(id) = id {
+        ext.insert(crate::PathDeviceId(id));
+    }
     let request = format!("PUT /clients/{name} {}", json_of(&input));
     write(
         backend,
@@ -3999,10 +4003,14 @@ pub(crate) async fn delete_client(
     Path(name): Path<String>,
     Query(q): Query<DryRun>,
     headers: HeaderMap,
-    ext: axum::http::Extensions,
+    mut ext: axum::http::Extensions,
 ) -> Response {
-    // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does.
-    let name = crate::device_key(backend.as_ref(), name);
+    // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does; the node that
+    // applies the write finds it by the ID again.
+    let (name, id) = crate::device_key_of_write(backend.as_ref(), name);
+    if let Some(id) = id {
+        ext.insert(crate::PathDeviceId(id));
+    }
     let request = format!("DELETE /clients/{name}");
     write(
         backend,
@@ -4629,6 +4637,7 @@ async fn write_inner(
                 by: actor.name.clone(),
                 simulate: simulate.clone(),
                 origin: Some(name_origin(&p).to_owned()),
+                id: ext.get::<crate::PathDeviceId>().map(|d| d.0.clone()),
             })
             .await
             .map(|c| serde_json::to_value(c).unwrap_or_default()),

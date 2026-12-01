@@ -2020,6 +2020,9 @@ fn run(config: Vec<PathBuf>) -> io::Result<ExitCode> {
     // with the lock: two processes would write over each other). From here on, lines reach them.
     if lock.is_some() {
         support_log::global().attach(data_dir, cfg.support.persist_logs);
+        // REQ: DSC-919 (review of T42.1) - this process gives the devices their registry IDs:
+        // the one that holds the data directory, never a command-line load.
+        client_ids::enable_minting();
     }
     // REQ: OBS-002 (T9.13) — restart counts, kept in the data directory (only with the lock:
     // two processes would count each other).

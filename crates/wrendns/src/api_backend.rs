@@ -2496,11 +2496,7 @@ impl Backend for ApiBackend {
     // REQ: DSC-919, API-909 (T42.1) - the device a registry ID names, from the configuration in
     // force (the start-up hold's build while it stands, as the device list reads).
     fn client_name_of_id(&self, id: &str) -> Option<String> {
-        unheld_config(&self.src)
-            .client
-            .iter()
-            .find(|c| c.id.as_ref().is_some_and(|x| x.as_str() == id))
-            .map(|c| c.name.to_string())
+        device_of_id(&self.src, id)
     }
 
     // REQ: FLT-006, API-010 (T24.30, ADR-996) — a device's effective policy.
@@ -5264,6 +5260,15 @@ impl Backend for ApiBackend {
             // the next write looks (two writes planned on the same snapshot could each be
             // valid and together not: the reload would then fall back to the files alone).
             let one_at_a_time = src.config_writes.lock().await;
+            // REQ: DSC-919, API-909 (review of T42.1) - a write the path addressed by registry ID
+            // goes to the device that holds the ID here, now, under the write lock: the name the
+            // entry node resolved may be another device's after a rename meanwhile.
+            let mut w = w;
+            if let Some(id) = w.id.clone() {
+                w.name = device_of_id(&src, &id).ok_or_else(|| {
+                    Problem::not_found(format!("no device has the registry ID `{id}`"))
+                })?;
+            }
             let state = src
                 .auth
                 .get()
@@ -5300,6 +5305,13 @@ impl Backend for ApiBackend {
                     return Err(version_conflict(current));
                 }
                 let mut out = change(false, current);
+                // REQ: DSC-919 (review of T42.1) - a new device's ID is minted by the stored write
+                // only: a previewed one would never exist.
+                if plan.before.is_none()
+                    && let Some(a) = out.after.as_mut()
+                {
+                    a.id = None;
+                }
                 // REQ: OBS-024 — `simulate`: what the device change would have done. Other
                 // writes needn't wait for the replay.
                 drop(one_at_a_time);
@@ -5652,6 +5664,16 @@ fn unheld_config(src: &Sources) -> Arc<wrendns_config::Config> {
     } else {
         src.config.load_full()
     }
+}
+
+/// REQ: DSC-919 (T42.1) - the name of the device that holds registry ID `id` in the configuration
+/// a device write is judged against.
+fn device_of_id(src: &Sources, id: &str) -> Option<String> {
+    unheld_config(src)
+        .client
+        .iter()
+        .find(|c| c.id.as_ref().is_some_and(|x| x.as_str() == id))
+        .map(|c| c.name.to_string())
 }
 
 /// Checks a device write against the running configuration (ADR-040): files win, names are

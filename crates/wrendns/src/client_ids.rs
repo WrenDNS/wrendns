@@ -25,11 +25,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 use tracing::{info, warn};
 use wrendns_config::{ClientConfig, Config, MatchKey, SafeString, is_device_id};
-use wrendns_store::state::{Managed, State};
+use wrendns_store::state::{Managed, ManagedError, State};
 
 /// The node-managed kind of the name-to-ID map.
 pub(crate) const KIND: &str = "client_id";
@@ -119,59 +120,155 @@ pub(crate) type Row = (String, String, String);
 /// The device CI a MAC selects in the CMDB (the upgrade's read).
 pub(crate) type CiLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// The writes that give every device of `cfg` without an ID one: the stored row of a device made
-/// through the API (`api`, by name) gets the ID in its body, a file's device gets a map row. The ID
-/// is the map's for the name when it has one (a promoted primary's inherited map, or the blob's
-/// entries while older members held the IDs out of the shared configuration), else, when `cmdb` is
-/// given (the first run), the device CI one of its MACs selects, else a new `dev_` value. An ID
-/// another device holds is never taken.
+/// What [`plan`] settles: the rows to write, the map rows to remove, and the file devices left
+/// without an ID because their map entry's ID is another device's (`(name, id)`).
+#[derive(Debug, Default)]
+pub(crate) struct Plan {
+    pub(crate) puts: Vec<Row>,
+    pub(crate) removes: Vec<(String, String)>,
+    pub(crate) held: Vec<(String, String)>,
+}
+
+impl Plan {
+    fn is_empty(&self) -> bool {
+        self.puts.is_empty() && self.removes.is_empty()
+    }
+}
+
+/// Whether the stored device `r` is the device `c` in force: the same entry, apart from its `id`
+/// (which the build may clear or give from the map) and its `location` (which the start-up hold
+/// takes out of the configuration in force). A file's device of the same name that differs is the
+/// one in force, and the stored row is shadowed (the files win).
+fn same_device(r: &ClientConfig, c: &ClientConfig) -> bool {
+    let bare = |c: &ClientConfig| {
+        let mut c = c.clone();
+        c.id = None;
+        c.location = None;
+        c
+    };
+    bare(r) == bare(c)
+}
+
+/// The writes that give every device of `cfg` without an ID one, and keep the name-to-ID map to the
+/// devices the files define.
+///
+/// - A device in force from a stored row (`api`, by name; [`same_device`]) keeps its ID in that
+///   row: the row's own, else the one the build gave it from the map (a promoted primary's seeded
+///   entries, or the blob's while older members held the IDs out), else, when `cmdb` is given (the
+///   first run), the device CI one of its MACs selects, else a new `dev_` value. Its map row, if
+///   any, is removed in the same write: the map holds only the files' devices, so a deleted
+///   device's ID is never given to a later device of the same name.
+/// - A device a file defines without `id` gets a map row, never a write to a stored row of the same
+///   name that it shadows (REQ: DSC-919, review of T42.1): the map's ID for the name, else the
+///   shadowed row's ID (so a device moved from the API into a file keeps it), else the CMDB's, else
+///   a new one. When the map's ID for its name is another device's (an `id` line copied into the
+///   wrong entry), the device is left without one and the map row is kept, so removing the
+///   mistaken line gives it back (`held`).
+///
+/// An ID another device holds is never taken. `cfg` may be older than `api` and `map` (another
+/// writer stored IDs meanwhile): an ID already stored for the device is then kept, not replaced.
 pub(crate) fn plan(
     cfg: &Config,
     api: &[Managed],
     map: &[(String, String)],
     cmdb: Option<CiLookup<'_>>,
-) -> Vec<Row> {
+) -> Plan {
     let mut used: HashSet<String> = cfg
         .client
         .iter()
         .filter_map(|c| c.id.as_ref().map(ToString::to_string))
         .collect();
-    let mut rows = Vec::new();
-    for c in cfg.client.iter().filter(|c| c.id.is_none()) {
+    let mut out = Plan::default();
+    for c in &cfg.client {
         let name = c.name.as_str();
-        let from_map = map
+        let row = api.iter().find(|m| m.name == name);
+        let stored = row.and_then(|m| serde_json::from_str::<ClientConfig>(&m.body).ok());
+        let stored_id = stored
+            .as_ref()
+            .and_then(|r| r.id.as_ref())
+            .map(ToString::to_string)
+            .filter(|id| is_device_id(id));
+        let map_id = map
             .iter()
             .find(|(n, _)| n == name)
-            .map(|(_, id)| id.clone())
-            .filter(|id| !used.contains(id));
-        let from_cmdb = || {
+            .map(|(_, id)| id.clone());
+        let from_cmdb = |used: &HashSet<String>| {
             let look = cmdb?;
             macs_of(c)
                 .iter()
                 .filter_map(|m| look(m))
                 .find(|id| id.starts_with("ci_") && is_device_id(id) && !used.contains(id))
         };
-        let id = from_map.or_else(from_cmdb).unwrap_or_else(new_id);
-        used.insert(id.clone());
-        if let Some(row) = api.iter().find(|m| m.name == name) {
-            let Ok(Value::Object(mut body)) = serde_json::from_str::<Value>(&row.body) else {
-                continue;
+        let from_api = stored.as_ref().is_some_and(|r| same_device(r, c));
+        if from_api && let Some(row) = row {
+            let id = if let Some(id) = &c.id {
+                id.to_string()
+            } else {
+                let id = stored_id
+                    .clone()
+                    .filter(|id| !used.contains(id))
+                    .or_else(|| map_id.clone().filter(|id| !used.contains(id)))
+                    .or_else(|| from_cmdb(&used))
+                    .unwrap_or_else(new_id);
+                used.insert(id.clone());
+                id
             };
-            body.insert("id".to_owned(), Value::String(id));
-            rows.push((
-                crate::managed::CLIENT.to_owned(),
-                name.to_owned(),
-                Value::Object(body).to_string(),
-            ));
-        } else {
-            rows.push((
+            if stored_id.as_deref() != Some(id.as_str()) {
+                let Ok(Value::Object(mut body)) = serde_json::from_str::<Value>(&row.body) else {
+                    continue;
+                };
+                body.insert("id".to_owned(), Value::String(id));
+                out.puts.push((
+                    crate::managed::CLIENT.to_owned(),
+                    name.to_owned(),
+                    Value::Object(body).to_string(),
+                ));
+            }
+            if map_id.is_some() {
+                out.removes.push((KIND.to_owned(), name.to_owned()));
+            }
+            continue;
+        }
+        if c.id.is_some() {
+            continue;
+        }
+        if let Some(id) = &map_id
+            && used.contains(id)
+        {
+            out.held.push((name.to_owned(), id.clone()));
+            continue;
+        }
+        let id = map_id
+            .clone()
+            .or_else(|| stored_id.clone().filter(|id| !used.contains(id)))
+            .or_else(|| from_cmdb(&used))
+            .unwrap_or_else(new_id);
+        used.insert(id.clone());
+        if map_id.as_deref() != Some(id.as_str()) {
+            out.puts.push((
                 KIND.to_owned(),
                 name.to_owned(),
                 serde_json::json!({ "id": id }).to_string(),
             ));
         }
     }
-    rows
+    out
+}
+
+/// REQ: DSC-919 (review of T42.1) - set once the server process holds the data directory's lock:
+/// only that process mints IDs. A command-line load (`wrendns audit list`, `auth setup-token`, ...)
+/// applies the stored IDs and writes nothing, so it never races the server's own minting. Tests
+/// mint as the server does.
+static MINTS: AtomicBool = AtomicBool::new(cfg!(test));
+
+/// Lets this process mint IDs (the server, once it holds the data directory's lock).
+pub(crate) fn enable_minting() {
+    MINTS.store(true, Ordering::Relaxed);
+}
+
+/// Whether this process mints IDs.
+pub(crate) fn mints() -> bool {
+    MINTS.load(Ordering::Relaxed)
 }
 
 /// Gives every device of `cfg` (the configuration about to be in force on this node, which takes
@@ -194,52 +291,107 @@ pub(crate) fn mint(cfg: &Config) -> bool {
     mint_in(&state, cfg, data_dir)
 }
 
+/// How often [`mint_in`] plans again after another writer changed the configuration meanwhile.
+const ATTEMPTS: usize = 4;
+
 /// [`mint`] on an open `state`; `data_dir` holds `cmdb.db`, if there is one.
+///
+/// REQ: DSC-919 (review of T42.1) - first writer wins: the rows and the map are read, the plan made
+/// and the write refused unless the configuration version is still the one read, so two minters
+/// never store two IDs for one device; the loser plans again on what the winner stored, and keeps
+/// it.
 pub(crate) fn mint_in(state: &State, cfg: &Config, data_dir: &Path) -> bool {
     let first = matches!(state.meta_get(MINTED), Ok(None));
-    if !first && cfg.client.iter().all(|c| c.id.is_some()) {
-        return false;
-    }
-    let api = state.managed(crate::managed::CLIENT).unwrap_or_default();
-    let map = map_of(state);
     // REQ: DSC-919 (ADR-1118 point 3) - the CMDB's device CIs are read on the first run only.
     let lookup = if first {
         crate::cmdb::device_ids::lookup(data_dir)
     } else {
         None
     };
-    let rows = match &lookup {
-        Some(look) => plan(cfg, &api, &map, Some(look as CiLookup<'_>)),
-        None => plan(cfg, &api, &map, None),
-    };
     let mut wrote = false;
-    if !rows.is_empty() {
-        let refs: Vec<(&str, &str, &str)> = rows
-            .iter()
-            .map(|(k, n, b)| (k.as_str(), n.as_str(), b.as_str()))
-            .collect();
-        match state.put_managed_batch(&refs, None, now_secs(), BY) {
-            Ok(_) => {
-                let from_cmdb = rows
-                    .iter()
-                    .filter(|(_, _, b)| id_of_any(b).is_some_and(|id| id.starts_with("ci_")))
-                    .count();
-                info!(
-                    devices = rows.len(),
-                    from_cmdb, "configured devices were given their device IDs"
-                );
-                wrote = true;
-            }
+    let mut settled = false;
+    let mut held = Vec::new();
+    for _ in 0..ATTEMPTS {
+        let version = match state.config_version() {
+            Ok(v) => v,
             Err(e) => {
-                warn!("device IDs can't be stored now: {e}");
+                warn!("device IDs can't be given now: {e}");
                 return false;
             }
+        };
+        let api = state.managed(crate::managed::CLIENT).unwrap_or_default();
+        let map = map_of(state);
+        let p = match &lookup {
+            Some(look) => plan(cfg, &api, &map, Some(look as CiLookup<'_>)),
+            None => plan(cfg, &api, &map, None),
+        };
+        held.clone_from(&p.held);
+        if p.is_empty() {
+            settled = true;
+            break;
+        }
+        if store(state, &p, version) {
+            wrote = true;
+            settled = true;
+            break;
+        }
+        if !matches!(
+            state.config_version(),
+            Ok(v) if v != version
+        ) {
+            // Not another writer: the store failed, and said why.
+            return false;
         }
     }
-    if first && let Err(e) = state.meta_set(MINTED, Some("1")) {
+    for (name, id) in &held {
+        warn!(device = %name, id = %id, "a configured device has no registry ID: the ID this node keeps for it is written as another device's `id` in a config file (remove the mistaken line, or give this device its own `id`)");
+    }
+    if !settled {
+        warn!(
+            "device IDs can't be given now: the configuration kept changing; the next reload tries again"
+        );
+    }
+    if first
+        && settled
+        && let Err(e) = state.meta_set(MINTED, Some("1"))
+    {
         warn!("the first run of device IDs can't be recorded: {e}");
     }
     wrote
+}
+
+/// Stores `p` if the configuration version is still `version`; `false` on a conflict (another
+/// writer stored first) or a failure (logged).
+fn store(state: &State, p: &Plan, version: u64) -> bool {
+    let puts: Vec<(&str, &str, &str)> = p
+        .puts
+        .iter()
+        .map(|(k, n, b)| (k.as_str(), n.as_str(), b.as_str()))
+        .collect();
+    let removes: Vec<(&str, &str)> = p
+        .removes
+        .iter()
+        .map(|(k, n)| (k.as_str(), n.as_str()))
+        .collect();
+    match state.put_and_remove_managed(&puts, &removes, Some(version), now_secs(), BY, None) {
+        Ok(_) => {
+            let from_cmdb = p
+                .puts
+                .iter()
+                .filter(|(_, _, b)| id_of_any(b).is_some_and(|id| id.starts_with("ci_")))
+                .count();
+            info!(
+                devices = p.puts.len(),
+                from_cmdb, "configured devices were given their device IDs"
+            );
+            true
+        }
+        Err(ManagedError::VersionConflict { .. }) => false,
+        Err(e) => {
+            warn!("device IDs can't be stored now: {e}");
+            false
+        }
+    }
 }
 
 /// The `id` of a stored body (a map row or a device row).
@@ -248,15 +400,24 @@ fn id_of_any(body: &str) -> Option<String> {
 }
 
 /// REQ: DSC-919 (T42.1) - the shared configuration as published while a member does not know the
-/// IDs: every device without `id` (`client` refuses unknown fields on an older build).
-pub(crate) fn strip_shared(shared: &mut Value) {
+/// IDs: every device without `id` (`client` refuses unknown fields on an older build). Returns the
+/// IDs it took out, `(name, id)`: they travel in the node-managed blob meanwhile
+/// ([`crate::node_managed::strip_ids`]), so a member that knows them still gives every device its
+/// ID, a file's device with an `id` line included (review of T42.1).
+pub(crate) fn strip_shared(shared: &mut Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
     if let Some(list) = shared.get_mut("client").and_then(Value::as_array_mut) {
         for c in list {
-            if let Some(o) = c.as_object_mut() {
-                o.remove("id");
+            if let Some(o) = c.as_object_mut()
+                && let Some(id) = o.remove("id")
+                && let (Some(id), Some(name)) = (id.as_str(), o.get("name").and_then(Value::as_str))
+                && is_device_id(id)
+            {
+                out.push((name.to_owned(), id.to_owned()));
             }
         }
     }
+    out
 }
 
 /// The map rows of `entries` as `(name, id)`.

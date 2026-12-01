@@ -163,16 +163,18 @@ pub(crate) fn effective(file: &Config) -> Config {
             }
         }
     }
-    with_device_ids(file)
+    with_device_ids(file, crate::client_ids::mints())
 }
 
 /// REQ: DSC-919 (T42.1, ADR-1118 point 3) - [`unpinned`], after every configured device was given
 /// its registry ID: on the node that takes the writes (a standalone node or the primary), a device
 /// with none gets one, stored, and the configuration is built again with it. A replica, an
 /// emergency primary and a resolver pod mint nothing: they take the IDs the primary publishes.
-fn with_device_ids(file: &Config) -> Config {
+/// REQ: DSC-919 (review of T42.1) - nor does a process that does not hold the data directory
+/// (`mints` false: a command-line load), which applies the stored IDs and writes nothing.
+pub(crate) fn with_device_ids(file: &Config, mints: bool) -> Config {
     let cfg = unpinned(file);
-    if takes_writes(file) && crate::client_ids::mint(&cfg) {
+    if mints && takes_writes(file) && crate::client_ids::mint(&cfg) {
         return unpinned(file);
     }
     cfg
@@ -1358,6 +1360,8 @@ impl Primary {
     async fn gather(&mut self) -> Gather {
         let cfg = self.sources.config.load_full();
         let inherited = self.inherited.as_ref();
+        // REQ: DSC-919 (T42.1) - the IDs held out of the shared configuration, for the blob.
+        let mut shared_ids = Vec::new();
         // What to publish: this node's configuration and newest snapshot; an emergency
         // primary's last authoritative version unchanged; or a pinned version's content.
         let content = if self.emergency || self.ro.pinned.is_some() {
@@ -1399,7 +1403,7 @@ impl Primary {
             // refuses a device that carries one: the IDs stay out until every member knows
             // them, and travel in the node-managed blob meanwhile.
             if !self.ids_known() {
-                crate::client_ids::strip_shared(&mut shared_v);
+                shared_ids = crate::client_ids::strip_shared(&mut shared_v);
             }
             let shared = serde_json::to_vec(&shared_v).unwrap_or_default();
             let compiled = self.sources.lists.load_full().and_then(|l| {
@@ -1529,6 +1533,13 @@ impl Primary {
             // REQ: DSC-919 (T42.1, CLU-010) - and the devices' IDs move to their own entries
             // while a member does not know them.
             let ids_known = self.ids_known();
+            // The IDs held out of the shared configuration need a blob to travel in.
+            let blob = match blob {
+                None if !ids_known && !shared_ids.is_empty() => {
+                    Some(crate::node_managed::encode(&[]))
+                }
+                b => b,
+            };
             match blob {
                 Some(b) if crate::upgrade_gate::HOLD.active() || !ids_known => {
                     let mut held = b;
@@ -1536,7 +1547,7 @@ impl Primary {
                         held = crate::node_managed::strip_held(&held);
                     }
                     if !ids_known {
-                        held = crate::node_managed::strip_ids(&held);
+                        held = crate::node_managed::strip_ids(&held, &shared_ids);
                     }
                     let hh = hash(&held);
                     (Some(held), hh)

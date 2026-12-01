@@ -5,6 +5,7 @@
 //! by ID and by name, and carried to older members without the field.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -317,27 +318,288 @@ async fn dsc_919_a_rename_in_the_file_is_a_new_device() {
 }
 
 /// REQ: DSC-919 - [`overlay`] never gives two devices one ID, and [`plan`] never takes an ID
-/// another device holds.
+/// another device holds. A file's `id` line that holds the map's ID for another device (pasted
+/// into the wrong entry) leaves that device without an ID and its map entry as it was, so removing
+/// the mistaken line gives the ID back (review of T42.1).
 #[test]
 fn dsc_919_no_two_devices_share_an_id() {
     let mut cfg = crate::credential_tests::config(FILE_DEVICES);
     let id = "dev_0123456789abcdef0123456789abcdef".to_owned();
     cfg.client[1].id = Some(SafeString::new(&id).unwrap());
-    overlay(&mut cfg, &[("tv".to_owned(), id.clone())]);
+    let map = [("tv".to_owned(), id.clone())];
+    overlay(&mut cfg, &map);
     assert!(cfg.client[0].id.is_none(), "the ID is the nas's");
-    let rows = plan(&cfg, &[], &[("tv".to_owned(), id.clone())], None);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].1, "tv");
-    let got: Value = serde_json::from_str(&rows[0].2).unwrap();
-    assert_ne!(got["id"], id.as_str());
+    let p = plan(&cfg, &[], &map, None);
+    assert!(p.puts.is_empty(), "the map's entry is kept: {p:?}");
+    assert!(p.removes.is_empty(), "{p:?}");
+    assert_eq!(p.held, vec![("tv".to_owned(), id.clone())]);
+    // The mistaken line removed: the map's ID is the tv's again.
+    cfg.client[1].id = None;
+    overlay(&mut cfg, &map);
+    assert_eq!(cfg.client[0].id.as_deref(), Some(id.as_str()));
+    // A CI id another device holds is not taken.
+    let mut cfg = crate::credential_tests::config(FILE_DEVICES);
+    cfg.client[1].id = Some(SafeString::new(&id).unwrap());
     let look = |_: &str| Some(id.clone());
-    let rows = plan(&cfg, &[], &[], Some(&look));
-    let got: Value = serde_json::from_str(&rows[0].2).unwrap();
+    let p = plan(&cfg, &[], &[], Some(&look));
+    assert_eq!(p.puts.len(), 1, "{p:?}");
+    let got: Value = serde_json::from_str(&p.puts[0].2).unwrap();
     assert_ne!(
         got["id"],
         id.as_str(),
         "a CI id another device holds is not taken"
     );
+}
+
+/// The stored `client` row named `name`, as JSON.
+fn stored_row(h: &Harness, name: &str) -> Option<Value> {
+    h.auth
+        .state()
+        .managed(crate::managed::CLIENT)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.name == name)
+        .map(|m| serde_json::from_str(&m.body).unwrap())
+}
+
+/// REQ: DSC-919 (review of T42.1) - a file's device that shadows a stored device of the same name
+/// (the files win) gets its ID in the map, taken from the shadowed row, and the stored row is left
+/// as it is: one stable ID, and the configuration version moves at most once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_919_a_file_device_shadowing_a_stored_one_keeps_one_id() {
+    let x = "dev_cccccccccccccccccccccccccccccccc";
+    let h = node("[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.30\"]\n");
+    let row = json!({ "name": "tv", "match": ["192.0.2.31"], "groups": ["default"], "id": x });
+    h.auth
+        .state()
+        .put_managed(
+            crate::managed::CLIENT,
+            "tv",
+            &row.to_string(),
+            None,
+            None,
+            1,
+            "a test",
+        )
+        .unwrap();
+    let file = h.src.file_config.load_full();
+    let version = h.auth.state().config_version().unwrap();
+    let first = crate::replication::effective(&file);
+    let tv = first
+        .client
+        .iter()
+        .find(|c| c.name.as_str() == "tv")
+        .unwrap();
+    assert_eq!(tv.match_keys[0].as_str(), "192.0.2.30", "the file's device");
+    assert_eq!(tv.id.as_deref(), Some(x), "the shadowed row's ID, kept");
+    let second = crate::replication::effective(&file);
+    assert_eq!(ids(&second), ids(&first));
+    assert_eq!(
+        stored_row(&h, "tv"),
+        Some(row),
+        "the stored row is unchanged"
+    );
+    assert!(
+        h.auth.state().config_version().unwrap() <= version + 1,
+        "the version moved at most once"
+    );
+}
+
+/// REQ: DSC-919 (review of T42.1) - a stored device without an ID, whose ID the map holds (a
+/// promoted primary seeded the entry while an older member held the IDs out), takes it into its
+/// row, and the map entry goes: a later file device of the same name, after the stored one is
+/// deleted, never gets the deleted device's ID.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_919_a_stored_device_takes_its_id_out_of_the_map() {
+    let x = "dev_dddddddddddddddddddddddddddddddd";
+    let h = node("");
+    store_old_api_device(&h);
+    let st = h.auth.state();
+    st.put_managed(
+        KIND,
+        "laptop",
+        &json!({ "id": x }).to_string(),
+        None,
+        None,
+        1,
+        "a test",
+    )
+    .unwrap();
+    let file = h.src.file_config.load_full();
+    let cfg = crate::replication::effective(&file);
+    assert_eq!(ids(&cfg)["laptop"].as_deref(), Some(x));
+    assert_eq!(stored_row(&h, "laptop").unwrap()["id"], x, "in its row");
+    assert!(
+        map_of(st).is_empty(),
+        "the map holds only the files' devices"
+    );
+    // The stored device deleted, a file's device of the same name added.
+    st.delete_managed(crate::managed::CLIENT, "laptop", None)
+        .unwrap();
+    let mut later = (*file).clone();
+    later.client.push(
+        toml::from_str::<ClientConfig>("name = \"laptop\"\nmatch = [\"192.0.2.40\"]").unwrap(),
+    );
+    let got = ids(&crate::replication::effective(&later));
+    assert!(
+        got["laptop"].as_deref().is_some_and(|i| i != x),
+        "a new device, a new ID: {got:?}"
+    );
+}
+
+/// REQ: DSC-919 (review of T42.1) - minting on a configuration built before another writer stored
+/// IDs keeps the stored ones: the second minter writes nothing and replaces no ID.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_919_minting_twice_on_one_build_keeps_the_first_ids() {
+    let h = node(FILE_DEVICES);
+    store_old_api_device(&h);
+    let file = h.src.file_config.load_full();
+    // The build both minters started from: no device has an ID yet.
+    let stale = crate::replication::with_device_ids(&file, false);
+    assert!(
+        stale.client.iter().all(|c| c.id.is_none()),
+        "{:?}",
+        ids(&stale)
+    );
+    let st = h.auth.state();
+    let dir = Path::new(file.node.data_dir.as_str());
+    assert!(mint_in(st, &stale, dir), "the first minter stores the IDs");
+    let laptop = stored_row(&h, "laptop").unwrap()["id"].clone();
+    let map = map_of(st);
+    let version = st.config_version().unwrap();
+    assert!(!mint_in(st, &stale, dir), "the second writes nothing");
+    assert_eq!(st.config_version().unwrap(), version);
+    assert_eq!(stored_row(&h, "laptop").unwrap()["id"], laptop);
+    assert_eq!(map_of(st), map);
+}
+
+/// REQ: DSC-919 (review of T42.1) - a load that does not mint (a command-line command, which does
+/// not hold the data directory) applies the stored IDs and writes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_919_a_load_that_does_not_mint_writes_nothing() {
+    let h = node(FILE_DEVICES);
+    store_old_api_device(&h);
+    let file = h.src.file_config.load_full();
+    let st = h.auth.state();
+    let version = st.config_version().unwrap();
+    let read = crate::replication::with_device_ids(&file, false);
+    assert!(read.client.iter().all(|c| c.id.is_none()));
+    assert_eq!(st.config_version().unwrap(), version, "nothing written");
+    let minted = ids(&crate::replication::with_device_ids(&file, true));
+    assert_eq!(
+        ids(&crate::replication::with_device_ids(&file, false)),
+        minted
+    );
+}
+
+/// REQ: DSC-919 (review of T42.1) - a dry run of a new device previews no ID (the stored write
+/// mints it), and a new device's name of an ID's form is refused by the profile editor and skipped
+/// by the Pi-hole import, as `PUT /clients/{id}` refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_919_no_previewed_id_and_no_name_of_an_ids_form() {
+    let h = node("[[group]]\nname = \"kids\"\n");
+    let (s, v) = send(
+        &h,
+        put(
+            &h,
+            "/api/v1/clients/tablet?dryRun=true",
+            &json!({ "match": ["192.0.2.50"] }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["applied"], false, "{v}");
+    assert!(v["after"].get("id").is_none(), "{v}");
+    let like_id = "dev_22222222222222222222222222222222";
+    let (s, v) = send(
+        &h,
+        put(
+            &h,
+            "/api/v1/groups/kids/sources",
+            &json!({ "devices": [{ "name": like_id, "match": ["192.0.2.51"] }] }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert!(stored_row(&h, like_id).is_none());
+    let state = Arc::clone(h.auth.state());
+    let file = crate::api_backend::plan_files(&h.src);
+    let wire = crate::pihole_import::wire_for_test(&format!(
+        "[[client]]\nname = \"{like_id}\"\nmatch = [\"192.0.2.52\"]\n"
+    ));
+    let p = crate::pihole_import::build(&file, &state, wire, None, 1, "admin").unwrap();
+    let item = p.items.iter().find(|i| i.name == like_id).unwrap();
+    assert_eq!(item.action, "skip", "{item:?}");
+    assert!(p.writes.iter().all(|w| w.name != like_id));
+}
+
+/// REQ: DSC-919, API-909 (review of T42.1) - a write addressed by ID goes to the device that holds
+/// the ID when the write is applied, not to the device the entry node's older name now names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_919_a_write_by_id_follows_the_id() {
+    use wrendns_api::Backend as _;
+    let h = node("");
+    let (s, v) = send(
+        &h,
+        put(
+            &h,
+            "/api/v1/clients/tv",
+            &json!({ "match": ["192.0.2.60"] }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let first_id = v["after"]["id"].as_str().unwrap().to_owned();
+    // Renamed, and another device now has the old name.
+    let (s, v) = send(
+        &h,
+        put(
+            &h,
+            "/api/v1/clients/tv",
+            &json!({ "name": "old tv", "match": ["192.0.2.60"] }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = send(
+        &h,
+        put(
+            &h,
+            "/api/v1/clients/tv",
+            &json!({ "match": ["192.0.2.61"] }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let other_id = v["after"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(first_id, other_id);
+    // A delete the entry node resolved before the rename: the name it carries is `tv`.
+    let backend = crate::api_backend::ApiBackend {
+        src: Arc::clone(&h.src),
+    };
+    let delete_by = |id: &str| wrendns_api::ClientWrite {
+        name: "tv".to_owned(),
+        input: None,
+        dry_run: false,
+        expect: None,
+        by: "admin via node-b".to_owned(),
+        simulate: None,
+        origin: None,
+        id: Some(id.to_owned()),
+    };
+    backend.write_client(delete_by(&first_id)).await.unwrap();
+    assert!(stored_row(&h, "old tv").is_none(), "the ID's device went");
+    assert_eq!(
+        stored_row(&h, "tv").unwrap()["id"],
+        other_id.as_str(),
+        "the other stayed"
+    );
+    // An ID no device holds: 404.
+    let err = backend
+        .write_client(delete_by(&first_id))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, wrendns_api::problem::Code::NotFound, "{err:?}");
 }
 
 /// REQ: DSC-919, CLU-010 - while a member does not know the IDs, the shared configuration carries
@@ -371,7 +633,7 @@ fn dsc_919_ids_reach_members_and_an_older_build_skips_them() {
     let old = crate::node_managed::parse_kinds(&full, &older).unwrap();
     assert!(old.iter().all(|e| e.kind != KIND));
     // Held back from an older member: no `id` on any device row, each in its own entry.
-    let held = crate::node_managed::strip_ids(&full);
+    let held = crate::node_managed::strip_ids(&full, &[]);
     let shared = crate::node_managed::parse_shared(&held).unwrap().unwrap();
     let laptop = shared
         .iter()
@@ -399,5 +661,30 @@ fn dsc_919_ids_reach_members_and_an_older_build_skips_them() {
     assert_eq!(cfg.client[0].id.as_deref(), Some(id_api));
     assert_eq!(cfg.client[1].id.as_deref(), Some(id_file));
     // A blob that is not a document is returned as it was.
-    assert_eq!(crate::node_managed::strip_ids(b"nope"), b"nope".to_vec());
+    assert_eq!(
+        crate::node_managed::strip_ids(b"nope", &[]),
+        b"nope".to_vec()
+    );
+}
+
+/// REQ: DSC-919, CLU-010 (review of T42.1) - a file's device with an `id` line, held out of the
+/// shared configuration for an older member, reaches a member that knows the IDs through the blob:
+/// it has no stored row and no map entry to carry it otherwise.
+#[test]
+fn dsc_919_a_file_devices_own_id_reaches_members() {
+    let x = "dev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let primary = crate::credential_tests::config(&format!(
+        "[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.70\"]\nid = \"{x}\"\n"
+    ));
+    let mut part = wrendns_config::shared::shared_part(&primary);
+    let out = strip_shared(&mut part);
+    assert!(!part.to_string().contains(x), "{part}");
+    assert_eq!(out, vec![("tv".to_owned(), x.to_owned())]);
+    // The primary's blob: no rows at all for the device.
+    let held = crate::node_managed::strip_ids(&crate::node_managed::encode(&[]), &out);
+    // An aware member: the shared configuration without the `id`, the blob's entry put back.
+    let mut member =
+        crate::credential_tests::config("[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.70\"]\n");
+    crate::node_managed::overlay_blob(&mut member, &held);
+    assert_eq!(member.client[0].id.as_deref(), Some(x));
 }

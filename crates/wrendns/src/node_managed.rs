@@ -250,16 +250,27 @@ pub(crate) fn fold_pins(entries: Vec<Entry>) -> Vec<Entry> {
 /// refuses a `client` row with a field it does not know when it adopts the rows, and skips the
 /// kind it does not know), so a member that knows the kind still gives every device its ID, and a
 /// replica promoted meanwhile seeds the entries and gives each stored device its ID back.
-pub(crate) fn strip_ids(blob: &[u8]) -> Vec<u8> {
+/// `in_force` (`(name, id)`, what [`crate::client_ids::strip_shared`] took out of the shared
+/// configuration) gives every other device its entry too: a file's device with an `id` line has no
+/// row here, and its ID would otherwise reach no member (review of T42.1).
+pub(crate) fn strip_ids(blob: &[u8], in_force: &[(String, String)]) -> Vec<u8> {
     let Ok(mut doc) = serde_json::from_slice::<Doc>(blob) else {
         return blob.to_vec();
     };
-    let mut moved = Vec::new();
+    let mut moved: Vec<Entry> = in_force
+        .iter()
+        .map(|(name, id)| Entry {
+            kind: crate::client_ids::KIND.to_owned(),
+            name: name.clone(),
+            body: serde_json::json!({ "id": id }),
+        })
+        .collect();
     for e in &mut doc.entries {
         if e.kind == crate::managed::CLIENT
             && let Some(o) = e.body.as_object_mut()
             && let Some(id) = o.remove("id")
             && !id.is_null()
+            && !moved.iter().any(|m| m.name == e.name)
         {
             moved.push(Entry {
                 kind: crate::client_ids::KIND.to_owned(),

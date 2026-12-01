@@ -1254,7 +1254,9 @@ async fn start_http(
         {
             let (file, cfg) = (sources.file_config.load_full(), sources.config.load_full());
             let wrote = tokio::task::spawn_blocking(move || {
-                crate::replication::takes_writes(&file) && crate::client_ids::mint(&cfg)
+                crate::client_ids::mints()
+                    && crate::replication::takes_writes(&file)
+                    && crate::client_ids::mint(&cfg)
             })
             .await
             .unwrap_or(false);

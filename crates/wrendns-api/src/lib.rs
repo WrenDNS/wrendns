@@ -1621,7 +1621,17 @@ pub struct ClientWrite {
     /// write changes the name: `admin_session`, `operator`, `agent`, `api_token` or `basic`
     /// ([`config_api::name_origin`]). `None` (an older entry node): `unknown`.
     pub origin: Option<String>,
+    /// REQ: DSC-919, API-909 (review of T42.1) - the registry ID the path named, when it named a
+    /// device by ID (`name` is then that device's name as the entry node saw it). The node that
+    /// applies the write finds the device by this ID again, under its write lock, and answers 404
+    /// when no device holds it there: a rename meanwhile never sends the write to another device.
+    pub id: Option<String>,
 }
+
+/// REQ: DSC-919 (review of T42.1) - the registry ID a `/clients/{id}` write's path named, kept in
+/// the request's extensions for [`ClientWrite::id`].
+#[derive(Debug, Clone)]
+pub(crate) struct PathDeviceId(pub(crate) String);
 
 /// The `/api/v1` routes (REQ: API-001, API-003). Everything except sign-in, first-run setup,
 /// and the OpenAPI document needs authentication; reads need `viewer`, user management
@@ -2151,6 +2161,18 @@ pub(crate) fn device_key(b: &dyn Backend, key: String) -> String {
         return key;
     }
     b.client_name_of_id(&key).unwrap_or(key)
+}
+
+/// [`device_key`] for a write: also the ID, when the segment was one a device holds here (the
+/// applying node resolves it again, [`ClientWrite::id`]).
+pub(crate) fn device_key_of_write(b: &dyn Backend, key: String) -> (String, Option<String>) {
+    if !wrendns_config::is_device_id(&key) {
+        return (key, None);
+    }
+    match b.client_name_of_id(&key) {
+        Some(name) => (name, Some(key)),
+        None => (key, None),
+    }
 }
 
 /// The configuration version as an `ETag` (ADR-040, for `If-Match`). A replica asks its
