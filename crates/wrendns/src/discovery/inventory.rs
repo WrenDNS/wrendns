@@ -1145,35 +1145,7 @@ impl Inventory {
                 }),
             }
         }
-        if let Some((kind, raw)) = &o.name {
-            let label = sanitize(raw, NAME_MAX);
-            if !label.is_empty() {
-                let origin = o.name_origin.as_deref().map(|s| sanitize(s, NAME_MAX));
-                // REQ: DSC-008 — a name from the same kind and origin replaces the old one.
-                // REQ: DSC-925 - it keeps when its value last changed, apart from when it was
-                // last seen.
-                match entry
-                    .names
-                    .iter_mut()
-                    .find(|n| n.kind == *kind && n.origin == origin)
-                {
-                    Some(n) => {
-                        if n.label != label {
-                            n.label = label;
-                            n.changed = o.seen;
-                        }
-                        n.seen = n.seen.max(o.seen);
-                    }
-                    None => entry.names.push(NameEntry {
-                        kind: *kind,
-                        label,
-                        origin,
-                        changed: o.seen,
-                        seen: o.seen,
-                    }),
-                }
-            }
-        }
+        fold_name(entry, o);
         if o.vlan.is_some() {
             entry.vlan = o.vlan;
         }
@@ -1271,6 +1243,40 @@ impl Inventory {
                 other.normalize();
             }
         }
+    }
+}
+
+/// Folds an observation's name into the entry's names.
+fn fold_name(entry: &mut Entry, o: &Observation) {
+    let Some((kind, raw)) = &o.name else {
+        return;
+    };
+    let label = sanitize(raw, NAME_MAX);
+    if label.is_empty() {
+        return;
+    }
+    let origin = o.name_origin.as_deref().map(|s| sanitize(s, NAME_MAX));
+    // REQ: DSC-008 — a name from the same kind and origin replaces the old one.
+    // REQ: DSC-925 - it keeps when its value last changed, apart from when it was last seen.
+    match entry
+        .names
+        .iter_mut()
+        .find(|n| n.kind == *kind && n.origin == origin)
+    {
+        Some(n) => {
+            if n.label != label {
+                n.label = label;
+                n.changed = o.seen;
+            }
+            n.seen = n.seen.max(o.seen);
+        }
+        None => entry.names.push(NameEntry {
+            kind: *kind,
+            label,
+            origin,
+            changed: o.seen,
+            seen: o.seen,
+        }),
     }
 }
 

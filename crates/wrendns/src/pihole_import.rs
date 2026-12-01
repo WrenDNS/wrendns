@@ -1062,6 +1062,11 @@ async fn apply_stored(src: Arc<Sources>, id: String, by: String) -> Result<Value
             .map_err(|e| Problem::internal(format!("request worker failed: {e}")))??
     };
     crate::api_backend::provenance(&by, version);
+    // REQ: DSC-925 (T44.0) - the devices the import names: their names' origin is the import.
+    let data_dir = src.config.load().node.data_dir.to_string();
+    for w in plan.writes.iter().filter(|w| w.kind == managed::CLIENT) {
+        crate::client_names::hint(&data_dir, &w.name, crate::client_names::NameOrigin::Import);
+    }
     // The plan is spent once its change is stored, whatever the reload says.
     forget(&id);
     let (tx, rx) = tokio::sync::oneshot::channel();

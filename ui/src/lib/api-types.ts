@@ -6609,6 +6609,20 @@ export interface components {
             match: string[];
             name: string;
             /**
+             * Format: int64
+             * @description REQ: DSC-925 (T44.0) - when the name last changed (Unix seconds); absent when not known
+             *     (a name set before this was recorded). An edit of another field leaves it as it was.
+             * @example 1764460800
+             */
+            nameChangedAt?: number | null;
+            /**
+             * @description REQ: DSC-925 - what last changed the name: `admin_session`, `operator`, `agent`,
+             *     `api_token`, `basic`, `import`, `restore`, `config_file` (a configuration file read at
+             *     start or reload) or `unknown` (set before this was recorded).
+             * @example admin_session
+             */
+            nameOrigin?: string | null;
+            /**
              * @description `file` (defined in the config files: read-only here) or `api` (named in the UI or
              *     through the API: editable with `PUT /clients/{name}`).
              * @example api
@@ -9750,6 +9764,20 @@ export interface components {
                 /** @description IPs, CIDRs, MACs, or `id:<client-id>` this device is recognized by. */
                 match: string[];
                 name: string;
+                /**
+                 * Format: int64
+                 * @description REQ: DSC-925 (T44.0) - when the name last changed (Unix seconds); absent when not known
+                 *     (a name set before this was recorded). An edit of another field leaves it as it was.
+                 * @example 1764460800
+                 */
+                nameChangedAt?: number | null;
+                /**
+                 * @description REQ: DSC-925 - what last changed the name: `admin_session`, `operator`, `agent`,
+                 *     `api_token`, `basic`, `import`, `restore`, `config_file` (a configuration file read at
+                 *     start or reload) or `unknown` (set before this was recorded).
+                 * @example admin_session
+                 */
+                nameOrigin?: string | null;
                 /**
                  * @description `file` (defined in the config files: read-only here) or `api` (named in the UI or
                  *     through the API: editable with `PUT /clients/{name}`).

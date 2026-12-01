@@ -2447,10 +2447,25 @@ impl Backend for ApiBackend {
         // configuration has no pins; the devices are read from the unheld one, so an edit that
         // copies the entry back (the UI form, MCP) keeps the pin it has stored.
         let cfg = unheld_config(&self.src);
+        // REQ: DSC-925 (T44.0) - when each name last changed and what changed it.
+        let name_meta = self
+            .src
+            .auth
+            .get()
+            .map(|a| crate::client_names::all(a.state()))
+            .unwrap_or_default();
         cfg.client
             .iter()
             .map(|c| {
                 let mut info = client_info(c, &managed);
+                let meta = name_meta.get(c.name.as_str());
+                info.name_changed_at =
+                    meta.and_then(|m| m.changed_at.and_then(|t| i64::try_from(t).ok()));
+                info.name_origin = Some(
+                    meta.map_or(crate::client_names::NameOrigin::Unknown, |m| m.origin)
+                        .as_str()
+                        .to_owned(),
+                );
                 // ADR-050 — a device without its own groups takes its network's.
                 let (effective, from) = effective_groups(clients, c);
                 info.effective_groups = effective;
@@ -5313,6 +5328,17 @@ impl Backend for ApiBackend {
             })?;
             // Apply: the main loop re-reads the files and state.db, validates, and swaps.
             provenance(&w.by, version);
+            // REQ: DSC-925 (T44.0) - who set the name, read when the reload finds a name it has no
+            // record of (a new device or a rename; an edit of another field keeps the record).
+            if let Some(c) = &plan.after {
+                crate::client_names::hint(
+                    src.config.load().node.data_dir.as_str(),
+                    c.name.as_str(),
+                    crate::client_names::NameOrigin::parse(
+                        w.origin.as_deref().unwrap_or("unknown"),
+                    ),
+                );
+            }
             let (tx, rx) = tokio::sync::oneshot::channel();
             let applied = src.reload.send(tx).await.is_ok() && rx.await.unwrap_or(false);
             if !applied {
@@ -5422,6 +5448,8 @@ fn managed_names(src: &Sources) -> Vec<String> {
 
 fn client_info(c: &wrendns_config::ClientConfig, managed: &[String]) -> ClientInfo {
     ClientInfo {
+        name_changed_at: None,
+        name_origin: None,
         name: c.name.to_string(),
         matches: c.match_keys.iter().map(ToString::to_string).collect(),
         groups: c.groups.iter().map(ToString::to_string).collect(),

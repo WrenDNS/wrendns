@@ -1693,6 +1693,17 @@ pub struct ClientInfo {
     /// seen), without the evidence (`GET /api/v1/clients/{id}/identity` has it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<DeviceIdentity>,
+    /// REQ: DSC-925 (T44.0) - when the name last changed (Unix seconds); absent when not known
+    /// (a name set before this was recorded). An edit of another field leaves it as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 1_764_460_800)]
+    pub name_changed_at: Option<i64>,
+    /// REQ: DSC-925 - what last changed the name: `admin_session`, `operator`, `agent`,
+    /// `api_token`, `basic`, `import`, `restore`, `config_file` (a configuration file read at
+    /// start or reload) or `unknown` (set before this was recorded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "admin_session")]
+    pub name_origin: Option<String>,
 }
 
 /// REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,

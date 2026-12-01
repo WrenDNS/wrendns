@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: DSC-925 (T44.0, GitHub issue 225; ADR-1126 points 7 and 9) - when a configured client's
+//! name last changed, and what changed it.
+//!
+//! The record is kept per name, not per client: an edit of another field (groups, a matcher, the
+//! kind, a location pin) leaves it as it was, and a rename gives the new name a new record. It is
+//! settled in one place, after every configuration change is applied (a reload), by comparing the
+//! names in force with the names on record: a name not on record changed now, and the path that
+//! wrote it says who did (a hint it leaves just before the reload). A path that leaves no hint is
+//! a configuration file read at reload (the name is in the files) or `unknown`. A name set before
+//! this record existed reads `unknown` with no time; a restore marks every name `restore`.
+//!
+//! The record is a node-local note in `state.db` (`meta`, keys `client_name:<name>`), so it is
+//! never part of the configuration version, never replicated and never in a configuration export.
+//! The node that takes the writes (the primary, or a standalone node) keeps it; a replica answers
+//! from its own notes. DNS never waits on it (CLU-004).
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
+use serde::{Deserialize, Serialize};
+use wrendns_store::state::State;
+
+/// The `meta` key prefix of a name's record.
+const KEY_PREFIX: &str = "client_name:";
+/// Set once every name in force when this record first ran was marked `unknown`.
+const SEEDED: &str = "client_name_meta_seeded";
+/// Left in the data directory by a restore; the next reconcile marks every name `restore`.
+pub(crate) const RESTORE_MARKER: &str = "client-names.restored";
+
+/// What last changed a client's name (DSC-925).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NameOrigin {
+    /// An administrator's interactive session (the UI).
+    AdminSession,
+    /// An operator's interactive session.
+    Operator,
+    /// An agent token (MCP `apply_plan` included).
+    Agent,
+    /// A user's API token.
+    ApiToken,
+    /// Basic credentials.
+    Basic,
+    /// A configuration import (Pi-hole).
+    Import,
+    /// A backup restore.
+    Restore,
+    /// A configuration file, read at start or reload.
+    ConfigFile,
+    /// Set before this record existed, or by a path that says nothing.
+    Unknown,
+}
+
+impl NameOrigin {
+    /// The word the API answers.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::AdminSession => "admin_session",
+            Self::Operator => "operator",
+            Self::Agent => "agent",
+            Self::ApiToken => "api_token",
+            Self::Basic => "basic",
+            Self::Import => "import",
+            Self::Restore => "restore",
+            Self::ConfigFile => "config_file",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// The origin from its word; anything else is `unknown`.
+    pub(crate) fn parse(s: &str) -> Self {
+        serde_json::from_value(serde_json::Value::String(s.to_owned())).unwrap_or(Self::Unknown)
+    }
+}
+
+/// One name's record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NameMeta {
+    /// Unix seconds; `None` when not known (a name set before this record).
+    pub(crate) changed_at: Option<u64>,
+    pub(crate) origin: NameOrigin,
+}
+
+impl NameMeta {
+    const UNKNOWN: Self = Self {
+        changed_at: None,
+        origin: NameOrigin::Unknown,
+    };
+}
+
+/// One name in force, and whether a configuration file defines it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InForce {
+    pub(crate) name: String,
+    pub(crate) from_file: bool,
+}
+
+/// Hints kept at most; the oldest goes first (a write whose reload failed leaves one behind).
+const MAX_HINTS: usize = 1_024;
+
+/// The write paths' hints: `(data directory, name, origin)`, oldest first. Keyed by the data
+/// directory, so two nodes in one process (the tests) never read each other's.
+static HINTS: Mutex<Vec<(String, String, NameOrigin)>> = Mutex::new(Vec::new());
+
+/// Notes that the write about to be applied on the node with `data_dir` sets `name`, and what
+/// made it. Read by the next reconcile there; a hint for a name that is already on record (an
+/// edit of another field) changes nothing.
+pub(crate) fn hint(data_dir: &str, name: &str, origin: NameOrigin) {
+    let mut h = HINTS.lock().unwrap_or_else(PoisonError::into_inner);
+    h.retain(|(d, n, _)| !(d == data_dir && n == name));
+    if h.len() >= MAX_HINTS {
+        h.remove(0);
+    }
+    h.push((data_dir.to_owned(), name.to_owned(), origin));
+}
+
+/// Takes the hints left for `data_dir` since its last reconcile.
+fn take_hints(data_dir: &str) -> BTreeMap<String, NameOrigin> {
+    let mut h = HINTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut out = BTreeMap::new();
+    h.retain(|(d, n, o)| {
+        if d == data_dir {
+            out.insert(n.clone(), *o);
+            false
+        } else {
+            true
+        }
+    });
+    out
+}
+
+/// Every name's record, by name.
+pub(crate) fn all(state: &State) -> HashMap<String, NameMeta> {
+    state
+        .meta_prefix(KEY_PREFIX)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let name = k.strip_prefix(KEY_PREFIX)?.to_owned();
+            Some((name, serde_json::from_str(&v).unwrap_or(NameMeta::UNKNOWN)))
+        })
+        .collect()
+}
+
+fn put(state: &State, name: &str, meta: NameMeta) -> wrendns_store::state::Result<()> {
+    let v = serde_json::to_string(&meta).unwrap_or_default();
+    state.meta_set(&format!("{KEY_PREFIX}{name}"), Some(&v))
+}
+
+/// Brings the records in line with the names in force (see the module's notes). `hints` are the
+/// write paths' notes, `restored_at` the time of a restore that has not been reconciled yet.
+pub(crate) fn reconcile_with(
+    state: &State,
+    names: &[InForce],
+    hints: &BTreeMap<String, NameOrigin>,
+    restored_at: Option<u64>,
+    now: u64,
+) -> wrendns_store::state::Result<()> {
+    let seeded = state.meta_get(SEEDED)?.is_some();
+    let mut held = all(state);
+    if let Some(at) = restored_at {
+        for n in names {
+            put(
+                state,
+                &n.name,
+                NameMeta {
+                    changed_at: Some(at),
+                    origin: NameOrigin::Restore,
+                },
+            )?;
+            held.remove(&n.name);
+        }
+    } else {
+        for n in names {
+            if held.remove(&n.name).is_some() {
+                continue;
+            }
+            let meta = match hints.get(&n.name) {
+                Some(o) => NameMeta {
+                    changed_at: Some(now),
+                    origin: *o,
+                },
+                // The first run: names already in force were set before this record.
+                None if !seeded => NameMeta::UNKNOWN,
+                None if n.from_file => NameMeta {
+                    changed_at: Some(now),
+                    origin: NameOrigin::ConfigFile,
+                },
+                None => NameMeta {
+                    changed_at: Some(now),
+                    origin: NameOrigin::Unknown,
+                },
+            };
+            put(state, &n.name, meta)?;
+        }
+    }
+    // A name no longer in force loses its record.
+    for gone in held.keys() {
+        state.meta_set(&format!("{KEY_PREFIX}{gone}"), None)?;
+    }
+    if !seeded {
+        state.meta_set(SEEDED, Some("1"))?;
+    }
+    Ok(())
+}
+
+/// [`reconcile_with`] with the hints left since the last reconcile and a restore marker in
+/// `data_dir` (removed once it is applied). Logs and carries on when the state cannot be written.
+pub(crate) fn reconcile(state: &State, names: &[InForce], data_dir: &Path, now: u64) {
+    let hints = take_hints(&data_dir.to_string_lossy());
+    let marker = data_dir.join(RESTORE_MARKER);
+    let restored_at = std::fs::read_to_string(&marker)
+        .ok()
+        .map(|t| t.trim().parse::<u64>().unwrap_or(now));
+    match reconcile_with(state, names, &hints, restored_at, now) {
+        Ok(()) => {
+            if restored_at.is_some()
+                && let Err(e) = std::fs::remove_file(&marker)
+            {
+                tracing::warn!(error = %e, "the restore marker for device names could not be removed");
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "when device names changed could not be recorded");
+        }
+    }
+}
+
+/// [`reconcile`] for the configuration `cfg` now in force on this node: its devices, each marked
+/// as a configuration file's when no stored API entry has the name. Does nothing before the state
+/// database is open.
+pub(crate) fn reconcile_in(src: &crate::http::Sources, cfg: &wrendns_config::Config) {
+    let Some(auth) = src.auth.get() else {
+        return;
+    };
+    let state = auth.state();
+    let managed: std::collections::HashSet<String> = state
+        .managed(crate::managed::CLIENT)
+        .map(|m| m.into_iter().map(|e| e.name).collect())
+        .unwrap_or_default();
+    let names: Vec<InForce> = cfg
+        .client
+        .iter()
+        .map(|c| InForce {
+            name: c.name.as_str().to_owned(),
+            from_file: !managed.contains(c.name.as_str()),
+        })
+        .collect();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    reconcile(state, &names, Path::new(cfg.node.data_dir.as_str()), now);
+}
+
+/// Leaves the restore marker in a restored data directory (`at` in Unix seconds).
+pub(crate) fn mark_restored(data_dir: &Path, at: u64) -> std::io::Result<()> {
+    std::fs::write(data_dir.join(RESTORE_MARKER), at.to_string())
+}
+
+#[cfg(test)]
+#[path = "client_names_tests.rs"]
+mod tests;

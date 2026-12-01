@@ -22,19 +22,19 @@ pub(crate) struct LocalNames {
 /// The address a reverse name stands for: `10.1.168.192.in-addr.arpa` or the nibble form under
 /// `ip6.arpa`. Anything else (a partial reverse zone, a stray label) is `None`.
 pub(crate) fn parse_reverse(name: &str) -> Option<IpAddr> {
-    let n = name.trim().trim_end_matches('.').to_ascii_lowercase();
-    if let Some(rest) = n.strip_suffix(".in-addr.arpa") {
+    let lower = name.trim().trim_end_matches('.').to_ascii_lowercase();
+    if let Some(rest) = lower.strip_suffix(".in-addr.arpa") {
         let parts: Vec<u8> = rest
             .split('.')
             .map(str::parse::<u8>)
             .collect::<Result<_, _>>()
             .ok()?;
-        let [d, c, b, a] = parts.as_slice() else {
+        let [fourth, third, second, first] = parts.as_slice() else {
             return None;
         };
-        return Some(IpAddr::V4(Ipv4Addr::new(*a, *b, *c, *d)));
+        return Some(IpAddr::V4(Ipv4Addr::new(*first, *second, *third, *fourth)));
     }
-    let rest = n.strip_suffix(".ip6.arpa")?;
+    let rest = lower.strip_suffix(".ip6.arpa")?;
     let nibbles: Vec<u8> = rest
         .split('.')
         .map(|s| {
@@ -141,6 +141,8 @@ impl LocalNames {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     fn ip(s: &str) -> IpAddr {
@@ -188,7 +190,7 @@ mod tests {
         let a: Ipv6Addr = "2001:db8::5".parse().unwrap();
         let mut v6 = String::new();
         for b in a.octets().iter().rev() {
-            v6.push_str(&format!("{:x}.{:x}.", b & 0xF, b >> 4));
+            let _ = write!(v6, "{:x}.{:x}.", b & 0xF, b >> 4);
         }
         v6.push_str("ip6.arpa");
         assert_eq!(parse_reverse(&v6), Some(ip("2001:db8::5")));
