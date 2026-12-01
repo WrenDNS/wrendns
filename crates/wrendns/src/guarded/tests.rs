@@ -337,6 +337,8 @@ struct Fake {
     audits: Mutex<Vec<(String, String, Value)>>,
     audit_ok: AtomicBool,
     restarts: AtomicUsize,
+    /// REQ: API-910 (T43.4) — the end of an update's probation the helper reports (0: none).
+    probation_until: std::sync::atomic::AtomicU64,
     bind_fails: AtomicBool,
     /// What the node's own probe of a listener (`proto://addr`) answers; a listener not named
     /// answers.
@@ -565,6 +567,9 @@ impl Host for Fake {
         self.restarts.fetch_add(1, Ordering::SeqCst);
         Box::pin(std::future::ready(()))
     }
+    fn update_probation_until(&self) -> Option<u64> {
+        Some(self.probation_until.load(Ordering::SeqCst)).filter(|t| *t > 0)
+    }
     fn probe_dns(&self, probe: &DnsProbe) -> BoxFuture<Result<Kind, String>> {
         self.probe_calls.fetch_add(1, Ordering::SeqCst);
         let r = self
@@ -682,6 +687,7 @@ fn node_on(
         audits: Mutex::default(),
         audit_ok: AtomicBool::new(true),
         restarts: AtomicUsize::new(0),
+        probation_until: std::sync::atomic::AtomicU64::new(0),
         bind_fails: AtomicBool::new(false),
         probe_answers: Mutex::default(),
         probe_calls: AtomicUsize::new(0),
@@ -1866,6 +1872,62 @@ async fn api_902_restart_now_own_phrase_and_audit() {
     assert_eq!(rows[0]["supervisor"], "systemd");
     assert_eq!(rows[0]["reason"], "test");
     assert!(n.engine.status_local().restarting);
+}
+
+// REQ: API-910, OPS-903 (T43.4 AC 8, ADR-1124 point 7) — while the node's update helper reports a
+// probation, Restart now is refused (409 `update_running`, naming when the probation is judged), at
+// the preview and at the apply of a preview made before it began; nothing restarts; the guarded
+// status says until when; once the probation ends it is offered again.
+#[tokio::test(start_paused = true)]
+async fn api_910_restart_now_waits_for_the_probation() {
+    let n = solo();
+    let a = admin("alice", 5);
+    let early = preview(&n.engine, &a, RESTART_NOW, Value::Null)
+        .await
+        .unwrap();
+    // 2026-11-30T12:00:00Z.
+    n.host
+        .probation_until
+        .store(1_796_040_000, Ordering::SeqCst);
+    let e = preview(&n.engine, &a, RESTART_NOW, Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::UpdateRunning);
+    assert_eq!(e.status, 409);
+    assert!(e.detail.contains("in probation"), "{}", e.detail);
+    assert!(e.detail.contains("2026-11-30T12:00:00"), "{}", e.detail);
+    assert!(
+        e.hint
+            .as_deref()
+            .unwrap_or("")
+            .contains("--close-probation"),
+        "{e:?}"
+    );
+    assert_eq!(
+        code(
+            n.engine
+                .apply(&a, RESTART_NOW, apply_req(&early, Value::Null))
+                .await
+        ),
+        Code::UpdateRunning
+    );
+    assert_eq!(n.host.restarts.load(Ordering::SeqCst), 0);
+    assert!(!n.engine.status_local().restarting);
+    assert_eq!(
+        n.engine.status_local().update_probation_until,
+        Some(1_796_040_000)
+    );
+    // The probation ended: offered again.
+    n.host.probation_until.store(0, Ordering::SeqCst);
+    assert_eq!(n.engine.status_local().update_probation_until, None);
+    let p = preview(&n.engine, &a, RESTART_NOW, Value::Null)
+        .await
+        .unwrap();
+    n.engine
+        .apply(&a, RESTART_NOW, apply_req(&p, Value::Null))
+        .await
+        .unwrap();
+    assert_eq!(n.host.restarts.load(Ordering::SeqCst), 1);
 }
 
 // REQ: API-902 (ADR-956 §4a) — the restart needs a declared supervisor; nothing is guessed.

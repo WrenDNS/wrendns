@@ -63,6 +63,11 @@ pub(crate) struct Window {
     /// instead of resuming it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) drill: Option<String>,
+    /// REQ: CLU-902 (T43.5, ADR-1124 point 13) — an update rollout's step window (its rollout
+    /// ID): at most the step's 20 minutes, ended by the rollout when the step ends, and replaced or
+    /// ended early otherwise only by an administrator's session, never by a token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) update: Option<String>,
 }
 
 impl Window {
@@ -72,6 +77,7 @@ impl Window {
             since_ms: self.since_ms,
             reason: self.reason.clone(),
             by: self.by.clone(),
+            update: self.update.clone().unwrap_or_default(),
         }
     }
 }
@@ -432,6 +438,21 @@ pub(crate) fn apply_here(
 ) -> Result<MaintenanceResult, Problem> {
     let now = now_ms();
     let this = label(src);
+    // REQ: CLU-902 (T43.5, ADR-1124 point 13) — a window an update rollout owns is replaced or
+    // ended early only by the rollout (which does not come through here) or an admin's session.
+    let admin = match &w {
+        MaintenanceWrite::Start { admin_session, .. }
+        | MaintenanceWrite::End { admin_session, .. } => *admin_session,
+    };
+    if let Some(rollout) = src.maintenance.current(now).and_then(|w| w.update)
+        && !admin
+    {
+        return Err(Problem::new(
+            Code::UpdateRunning,
+            format!("{this} is in maintenance for a step of update rollout {rollout}"),
+        )
+        .hint("The window ends when the node's update step ends (at most 20 minutes). Only an administrator signed in to the web UI can end it early; a token cannot."));
+    }
     match w {
         MaintenanceWrite::Start {
             for_secs,
@@ -439,6 +460,7 @@ pub(crate) fn apply_here(
             reason,
             handover,
             by,
+            ..
         } => {
             let default = src.config.load().node.maintenance_default_secs;
             let secs = check_secs(for_secs.unwrap_or(default), max_secs)?;
@@ -454,6 +476,7 @@ pub(crate) fn apply_here(
                 by,
                 handover: step_down,
                 drill: None,
+                update: None,
             };
             src.maintenance
                 .start(w.clone())
@@ -538,6 +561,16 @@ fn read_request(body: &[u8], now: u64) -> Result<MaintenanceWrite, String> {
     Ok(write)
 }
 
+/// REQ: CLU-902, OPS-010 (ADR-1125 points 21g and 21i) — `peer` is a full member in this node's
+/// registry: registered, not a witness, not ephemeral. Only such a member serves a UI an
+/// administrator signs in to, so only its word counts for an administrator's session, and only it
+/// forwards an update operation.
+pub(crate) fn full_member(registry: &[wrendns_cluster::node::NodeRecord], peer: &str) -> bool {
+    registry
+        .iter()
+        .any(|n| n.node_id == peer && !n.witness && !n.ephemeral)
+}
+
 /// REQ: OPS-010 — a peer's request for this node: checked again, applied, and audited here
 /// with the user and the entry node.
 pub(crate) fn handle(
@@ -547,6 +580,14 @@ pub(crate) fn handle(
     body: &[u8],
 ) -> Result<Vec<u8>, String> {
     let w = read_request(body, now_ms())?;
+    // REQ: CLU-902 (ADR-1124 point 13, ADR-1125 point 21g) — the right to replace or end a window
+    // an update rollout owns is the sending member's word: a witness (or any member that is not a
+    // full one) serves no UI, so its claim of an administrator's session is dropped.
+    let w = if full_member(&cluster.identity.registry(), peer) {
+        w
+    } else {
+        without_admin_session(w)
+    };
     let via = cluster
         .members()
         .into_iter()
@@ -561,6 +602,7 @@ pub(crate) fn handle(
             reason,
             handover,
             by,
+            admin_session,
         } => (
             MaintenanceWrite::Start {
                 for_secs,
@@ -568,13 +610,15 @@ pub(crate) fn handle(
                 reason,
                 handover,
                 by: format!("{by} via {via}"),
+                admin_session,
             },
             by,
             "node.maintenance.start",
         ),
-        MaintenanceWrite::End { by } => (
+        MaintenanceWrite::End { by, admin_session } => (
             MaintenanceWrite::End {
                 by: format!("{by} via {via}"),
+                admin_session,
             },
             by,
             "node.maintenance.end",
@@ -600,6 +644,31 @@ pub(crate) fn handle(
         );
     }
     crate::forward::encode_answer(r)
+}
+
+/// The request with no claim of an administrator's session.
+pub(crate) fn without_admin_session(w: MaintenanceWrite) -> MaintenanceWrite {
+    match w {
+        MaintenanceWrite::Start {
+            for_secs,
+            max_secs,
+            reason,
+            handover,
+            by,
+            ..
+        } => MaintenanceWrite::Start {
+            for_secs,
+            max_secs,
+            reason,
+            handover,
+            by,
+            admin_session: false,
+        },
+        MaintenanceWrite::End { by, .. } => MaintenanceWrite::End {
+            by,
+            admin_session: false,
+        },
+    }
 }
 
 /// Whether `node` names this node (`local`, its ID, or its label).
@@ -657,6 +726,7 @@ mod tests {
             by: "alice".into(),
             handover: false,
             drill: None,
+            update: None,
         }
     }
 
@@ -714,6 +784,7 @@ mod tests {
             reason: "SD card swap".into(),
             handover: true,
             by: "alice".into(),
+            admin_session: false,
         };
         let body = serde_json::to_vec(&Envelope {
             write: w.clone(),

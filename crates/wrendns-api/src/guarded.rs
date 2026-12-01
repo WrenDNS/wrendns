@@ -181,6 +181,12 @@ pub struct GuardedNodeStatus {
     pub ignored: bool,
     /// The seconds a window change waits (`[api] confirm_window_secs`).
     pub confirm_window_secs: u32,
+    /// REQ: API-910, OPS-903 (T43.4, ADR-1124 point 7) - while the node's update helper reports a
+    /// probation: when it is judged at the latest (Unix seconds). **Restart now** is refused until
+    /// then (409 `update_running`), and a staged change waits for the next start after it. Absent
+    /// outside a probation and from an older build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_probation_until: Option<u64>,
 }
 
 /// The answer of `GET /api/v1/guarded`.

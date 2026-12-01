@@ -268,6 +268,75 @@ pub struct UpdateStatus {
     pub error: Option<String>,
     /// How to update this install, step by step.
     pub how: String,
+    /// REQ: OPS-903, API-910 (T43.4) — this node's update helper as the node reads it: the socket,
+    /// the helper's `status.json` and the node's own switch. Absent until the node has looked (and
+    /// from an older build).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub helper: Option<UpdateHelperStatus>,
+}
+
+/// REQ: OPS-903, API-910 (T43.4, design 4.3, 4.8, 8.4) — a node's update helper, read-only: the
+/// helper's own switches are root's (the marker and the files' `[updates] from_ui` are read by the
+/// helper, never written through the API), and `fromUi` is the node's switch, which is not a lock.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateHelperStatus {
+    /// `absent` (no helper on this node), `present`, `unreachable` (its socket refuses
+    /// connections), `off` (updates from the web UI are off: see `offBy`) or `units_outdated`.
+    pub state: String,
+    /// What turns updates from the web UI off on this node: `marker` (`sudo wrendns update-helper
+    /// disable`), `file` (`[updates] from_ui = false` in the configuration files), `environment`
+    /// (`WRENDNS_UPDATES_FROM_UI=false` in the service's environment) and `ui` (the switch
+    /// *Allow updates from the web UI*). The first three are locks root holds; `ui` is not.
+    pub off_by: Vec<String>,
+    /// The helper's switches as its `status.json` reports them (read-only).
+    pub switches: UpdateHelperSwitches,
+    /// `[updates] from_ui` as this node runs it (the files, then the switch set here).
+    pub from_ui: bool,
+    /// The helper's version and its installed units version, from `status.json`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub helper_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub units: Option<u32>,
+    /// The helper's last job.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job: Option<UpdateHelperJob>,
+    /// A severe note from the helper (`restore_mismatch`: nothing can be restored automatically).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// REQ: OPS-903 (T43.4) — the root switches as the helper's `status.json` reports them.
+#[derive(Debug, Clone, Copy, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateHelperSwitches {
+    /// `/var/lib/wrendns-update/disabled` (`sudo wrendns update-helper disable`).
+    pub marker: bool,
+    /// `[updates] from_ui = false` in the root-owned configuration files.
+    pub file: bool,
+    /// `WRENDNS_UPDATES_FROM_UI=false` in the service's environment.
+    pub environment: bool,
+}
+
+/// REQ: OPS-903 (T43.4, ADR-1124 point 8) — the helper's last job.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateHelperJob {
+    pub id: String,
+    /// `downloading`, `verifying`, `installing`, `waiting_ready` or `probation` while it runs;
+    /// `committed`, `committed_unjudged`, `restored`, `restore_failed`, `refused` or `failed` once
+    /// it ended.
+    pub state: String,
+    /// The helper's code (`start_failed`, `service_failed`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    pub from_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_version: Option<String>,
+    pub started_unix_seconds: u64,
+    /// While in probation: when it is judged at the latest. **Restart now** waits until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probation_until_unix_seconds: Option<u64>,
 }
 
 /// This node's cluster membership and the peers it holds a stream with.

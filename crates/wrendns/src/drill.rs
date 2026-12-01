@@ -684,6 +684,16 @@ pub(crate) async fn start_here(src: Arc<Sources>, req: Request) -> Result<DrillS
     } = req;
     let now = now_ms();
     let this = label(&src);
+    // REQ: CLU-014, CLU-902 (T43.5, ADR-1124 point 15) — no drill while a software update rollout
+    // runs (a rollout pauses for a drill; a drill does not start during one).
+    #[cfg(unix)]
+    if crate::update_rollout::running_here(&src) {
+        return Err(Problem::new(
+            Code::UpdateRunning,
+            format!("an update rollout is under way, so {this} starts no failover drill"),
+        )
+        .hint("Wait until the update rollout ends, or cancel it, then start the drill."));
+    }
     if src.drills.running().is_some_and(|s| s.until_ms > now) {
         return Err(Problem::new(
             Code::DrillActive,
@@ -778,6 +788,7 @@ pub(crate) async fn start_here(src: Arc<Sources>, req: Request) -> Result<DrillS
             by: by.clone(),
             handover: step_down,
             drill: Some(id.clone()),
+            update: None,
         })
         .map_err(|e| Problem::internal(format!("can't write the drill's window: {e}")))?;
     src.pipeline.drill.set(

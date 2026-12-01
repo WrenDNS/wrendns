@@ -74,6 +74,9 @@ pub(crate) struct Sources {
     pub(crate) config_files: Vec<std::path::PathBuf>,
     /// Update status from the signed release index (ADR-046).
     pub(crate) update: Arc<std::sync::Mutex<wrendns_api::model::UpdateStatus>>,
+    /// REQ: CLU-902 (ADR-1125 point 22f) — this process's limits on the cluster's update orders.
+    #[cfg(unix)]
+    pub(crate) update_limits: crate::update_node::order::Limits,
     /// Minute/hour/day rollups on disk (spec/06 §3), when they could be opened.
     pub(crate) rollups: Option<Arc<wrendns_store::rollup::Rollups>>,
     /// The live tail (OBS-008), unless the privacy level forbids it.
