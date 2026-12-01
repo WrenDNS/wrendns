@@ -18,13 +18,23 @@ person opened refuses the session ("Safari was not launched for automation"). Th
 section B's steps 9 to 12 with `http://127.0.0.1:18440/proxy.pac` (or `sudo networksetup
 -setautoproxyurl <service> http://127.0.0.1:18440/proxy.pac`). The macOS run of 2026-12-01 went
 this way with `--insecure` and took about 2 minutes; its results are in the design's section 5.
-What still needs a person: the trusted-certificate rows, the cookie and storage rows of the
-automation session (BT-A1, M3, M9, BT-A13) in a normal Safari window, and BT-A3's click steps
-(script, link and form, steps 7 to 9) by a real click, because the run's WebDriver clicks were not
-verified to carry user activation.
-What it could not show stays for this hand run on the Mac, in a normal Safari window: section B's
-trusted CA (the S origin) and the rows that an automation session may change (BT-A1 steps 1 to 4,
-BT-A13 steps 34 to 41, and M3 and M9 in steps 44 to 53). The iPhone and iPad run stays by hand.
+
+**The macOS hand run was done on 2026-12-01**, in a normal Safari window with the test CA trusted
+and real clicks, through the same SSH tunnel (section H below). Its results are in the design's
+section 5 ("The hand run on macOS"). In a real click, BT-A3's link and form took the shell tab
+away, where the automated run saw a new tab; the hand run counts. **Still to run by hand:**
+
+- on the Mac, in a normal window: **M9 on a plain-HTTP origin that is not loopback** (step 54; the
+  run of 2026-12-01 opened only the loopback link of step 53, which does not count as H), and
+  **BT-A3's popup rows on the shell side** (steps 10 and 11; that run's page ended at the link
+  step, which the stub page now goes on from);
+- the iPhone and iPad run (all of it).
+
+**Reading the page text.** Copy each line by hand, or, on a Mac, read the page text with
+AppleScript, text only: `osascript -e 'tell application "Safari" to get text of document 1'` (or
+`text of current tab of front window`). Use only `text of document`: no `do JavaScript`, and no
+Safari setting changed for it. macOS asks once whether Terminal may control Safari; allow it for
+the run. The run of 2026-12-01 read its results this way.
 
 ## A. Start (on the computer that runs the stubs)
 
@@ -90,7 +100,7 @@ finished. Go back to the list after each test, unless a step says otherwise.
 
 ## E. The tests
 
-Steps 1 to 20 and 30 to 53 are on `https://pi-01.home.example.test:18441/`; steps 21 to 29 are
+Steps 1 to 20 and 30 to 54 are on `https://pi-01.home.example.test:18441/`; steps 21 to 29 are
 on `https://<ip>:18441/`.
 
 | # | Action | What you see |
@@ -102,8 +112,8 @@ on `https://<ip>:18441/`.
 | 5 | In the list, tap **BT-A2** | "done", and six PASS lines |
 | 6 | In the list, tap **BT-A3** | `bt-a3.frame_cannot_navigate_top` is PASS, and the page asks you to tap **Leave by script** |
 | 7 | Tap **Leave by script** inside the frame | The page stays the test page, and `bt-a3.frame_cannot_navigate_top_on_click_script` is PASS. If the CMDB page with a DIFFERS line shows instead, write that down and go back |
-| 8 | Tap **Leave by link** inside the frame | The page stays, and `…_on_click_link` is PASS (as step 7 if not) |
-| 9 | Tap **Leave by form** inside the frame | The page stays, `…_on_click_form` is PASS, and the page asks you to tap **Open a popup** |
+| 8 | Tap **Leave by link** inside the frame | The page stays, and `…_on_click_link` is PASS. If the tab goes to the CMDB page with `bt-a3.the_shell_tab_was_navigated_away … DIFFERS` instead (Safari on macOS did, 2026-12-01), write that down, then tap **Back to BT-A3** on that page (or the Back button, in the same tab). The test page shows the lines so far, `…_on_click_link` as DIFFERS, and goes on from step 9 |
+| 9 | Tap **Leave by form** inside the frame | The page stays, `…_on_click_form` is PASS, and the page asks you to tap **Open a popup**. If the tab is taken away, do as in step 8; the page goes on from step 10 |
 | 10 | Tap **Open a popup** inside the frame | A new tab opens and says "You can close this tab" |
 | 11 | Go back to the first tab | It is still the test page: "done", and six PASS lines, including `bt-a3.popup_has_no_opener` and `…cannot_navigate_shell` |
 | 12 | In the list, tap **BT-A4** | "done" after about 6 s. `bt-a4.node_request_not_delayed` is PASS and shows the time in ms |
@@ -113,7 +123,7 @@ on `https://<ip>:18441/`.
 | 16 | In the list, tap **BT-A6 (with the planned CSP)** | "done", and one PASS line |
 | 17 | In the list, tap **BT-A7** (signed in) | "done", and eight PASS lines. The top bar now says "not signed in", which is expected |
 | 18 | Tap its **Next** link (the planted cookie alone) | "done", and four PASS lines, with `bt-a7-alone.node_answer` `401 unauthenticated` |
-| 19 | Tap **Sign in to the stub node as alice** | The top bar says "signed in as alice" |
+| 19 | Tap **Sign in to the stub node as alice** | The top bar says "signed in as alice". The first tap may answer `{"error":"duplicate_session_cookie"}` instead: this is expected (step 18 leaves its planted `wrendns_session` in place, and the node refuses two session cookie names and clears both, design section 7.14.6). Go back and tap **Sign in** again; the second tap signs in |
 | 20 | In the list, tap **BT-A8** | "done", and three PASS lines (431, the page's words, and 200 after clearing) |
 | 21 | Open `https://<ip>:18441/` | The list, and the top bar says "signed in as alice" (if not, do step D3) |
 | 22 | Tap **BT-A9 and BT-A10** | The page shows **Open CMDB in a new tab** and **Control: no meta** |
@@ -147,7 +157,8 @@ on `https://<ip>:18441/`.
 | 50 | Go back to the first tab | The BT26 page |
 | 51 | Tap the second **M6** link (without it) | A tab shows the same two lines |
 | 52 | Go back to the first tab | The BT26 page |
-| 53 | Tap the **M9** link (`http://<ip>:18443`) | Three lines about the `__Host-` cookie and `Sec-Fetch-Site` on plain HTTP |
+| 53 | Tap the **M9** link (`http://<ip>:18443`) | Three lines about the `__Host-` cookie and `Sec-Fetch-Site` on plain HTTP, and `m9.origin`. If `m9.origin` is `http://127.0.0.1:18443` (the tunnel run), this is loopback and does not count as H: do step 54 |
+| 54 | Only when the stubs run on loopback (`--lan 127.0.0.1`): go back to the first tab and tap the second link, **M9 on a name** (`http://pi-01.home.example.test:18443`, through the proxy) | The same lines, with `m9.origin` `http://pi-01.home.example.test:18443`. These are the H reading: write them down |
 
 ## F. Clean up
 
@@ -194,5 +205,17 @@ on `https://<ip>:18441/`.
 | M6 (both pages) | | |
 | M7 `escaped_popup_opener_null`, and the tab stayed | | |
 | M8 `referer_sent_to_other_origin` | | |
-| M9 (three lines) | | |
+| M9 (three lines; with `m9.origin`, which must not be loopback) | | |
 | M10 (ms) | | |
+
+## H. The Mac through an SSH tunnel (how the run of 2026-12-01 went)
+
+Instead of section A's LAN listener, the stubs can stay on loopback and the Mac reaches them
+through `ssh -R` (README.md, "Safari on macOS, automated", for the commands): run
+`node stubs/start.mjs --lan 127.0.0.1`, forward ports 18440 to 18443 to the Mac's loopback, and
+set the Mac's automatic proxy to `http://127.0.0.1:18440/proxy.pac`. Then `<ip>` in the steps is
+`127.0.0.1`: the cross-site shell is `https://127.0.0.1:18441`, and the M9 link of step 53 is
+`http://127.0.0.1:18443`, which is loopback and does not count as H. The shell then also shows
+**M9 on a name**, `http://pi-01.home.example.test:18443`, reached through the proxy: a plain-HTTP
+origin that is not loopback for the browser (step 54). Trust the CA as in B2 to B8; everything
+else is the same.
