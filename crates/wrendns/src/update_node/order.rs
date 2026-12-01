@@ -494,6 +494,14 @@ pub(crate) async fn handle(
         refuse(&src, Some(&cluster), false, &peer, &kind, Some(&o), &r).await;
         return serde_json::to_vec(&refused(&r)).map_err(|e| e.to_string());
     }
+    // REQ: CLU-902 (ADR-1125 point 23b) — an order from a member that cannot be the one this node
+    // knows as primary (by what it holds in memory: the members' heartbeats and its own role) is
+    // refused without the snapshot's disk reads; its reason comes from a registry read at most
+    // once every 5 s, so a flood of such orders costs no read each.
+    if let Some(r) = cheap_refusal(&src, &cluster, &peer, &o).await {
+        refuse(&src, Some(&cluster), false, &peer, &kind, Some(&o), &r).await;
+        return serde_json::to_vec(&refused(&r)).map_err(|e| e.to_string());
+    }
     // The snapshot reads the registry and the authority from disk: off the async workers.
     let snap = {
         let (src, cluster) = (Arc::clone(&src), Arc::clone(&cluster));
@@ -512,6 +520,70 @@ pub(crate) async fn handle(
     )
     .await;
     serde_json::to_vec(&answer).map_err(|e| e.to_string())
+}
+
+/// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 points 19d and 23b) — `peer` could be the member this
+/// node knows as primary, judged from memory alone: this node is not primary itself, and `peer` is a
+/// connected member heard within the `up` window that announces `primary` at the highest epoch this
+/// node has seen. When it could not, the full check ([`sender_record`]) refuses it too, whatever the
+/// registry says; when it could, the full check decides.
+pub(crate) fn could_be_known_primary(
+    members: &[Member],
+    me: &str,
+    role: Role,
+    epoch: u64,
+    peer: &str,
+    now_ms: u64,
+) -> bool {
+    !matches!(role, Role::Primary | Role::Emergency)
+        && peer != me
+        && members.iter().any(|m| {
+            m.node_id == peer && m.connected && m.up(now_ms) && m.primary && m.epoch == epoch
+        })
+}
+
+/// The refusal of an order whose sender [`could_be_known_primary`] says cannot be the known
+/// primary, with the reason the full check gives (from a registry at most 5 s old); `None` when the
+/// full check must decide.
+async fn cheap_refusal(
+    src: &Arc<crate::http::Sources>,
+    cluster: &Arc<Cluster>,
+    peer: &str,
+    o: &Order,
+) -> Option<Reason> {
+    let now_ms = crate::maintenance::now_ms();
+    let members = cluster.members();
+    let (role, role_epoch) = cluster.role();
+    let epoch = role_epoch.max(cluster.local_state().epoch);
+    let me = cluster.identity.meta.node_id.clone();
+    // This node's own order (the primary updated in place) is judged by the full check.
+    if peer == me || could_be_known_primary(&members, &me, role, epoch, peer, now_ms) {
+        return None;
+    }
+    let registry = {
+        let (src, cluster) = (Arc::clone(src), Arc::clone(cluster));
+        tokio::task::spawn_blocking(move || {
+            src.update_limits
+                .registry_for_refusal(|| cluster.identity.registry())
+        })
+        .await
+        .unwrap_or_default()
+    };
+    let s = Snapshot {
+        me,
+        clustered: true,
+        epoch,
+        role,
+        lease: false,
+        authority_gitops: true,
+        members,
+        registry,
+        own_record: None,
+        from_ui: false,
+        now_ms,
+        claims: HashMap::new(),
+    };
+    Some(sender_record(&s, peer, o.epoch).err().unwrap_or(Reason::NotPrimary))
 }
 
 /// REQ: CLU-902, OPS-903 (T43.5, design 6.5) — a single node's own order (no cluster): judged by the
@@ -590,13 +662,17 @@ pub(crate) fn start_step_window_at(
                 if w.until_ms >= until_ms {
                     return Ok(());
                 }
-                return src
-                    .maintenance
-                    .start(crate::maintenance::Window { until_ms, ..w })
-                    .map_err(|e| {
+                // REQ: CLU-902 (ADR-1125 point 23a) — the kept window's end only: no second
+                // `maintenance.entered` marker or "started" line for a repeated order.
+                // A window that ended in between is opened again below.
+                match src.maintenance.extend(until_ms) {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {}
+                    Err(e) => {
                         tracing::warn!("the update step's maintenance window: {e}");
-                        Reason::WindowUnwritable
-                    });
+                        return Err(Reason::WindowUnwritable);
+                    }
+                }
             }
             Some(_) => {}
         }
@@ -741,9 +817,18 @@ async fn take(
     paths: super::Paths,
 ) -> Value {
     let checked = if kind == KIND_STEP {
-        check_step(snap, peer, o)
-            .and_then(|()| start_step_window(src, o))
-            .map(|()| None)
+        match check_step(snap, peer, o) {
+            Err(r) => Err(r),
+            Ok(()) => {
+                // REQ: CLU-902 (ADR-1125 point 23a) — the window's file write and its sync run off
+                // the async workers.
+                let (s, ord) = (Arc::clone(src), o.clone());
+                tokio::task::spawn_blocking(move || start_step_window(&s, &ord))
+                    .await
+                    .unwrap_or(Err(Reason::WindowUnwritable))
+                    .map(|()| None)
+            }
+        }
     } else {
         check_job_verb(snap, peer, o).map(Some)
     };
@@ -788,7 +873,14 @@ async fn take(
                 }
                 note_answer(&src, cluster.as_ref(), &peer, &o, &kind, &r, "job").await;
                 if refused_busy(&r)
-                    && busy_settles(&src, &o.rollout, &paths.status, BUSY_READS, BUSY_EVERY).await
+                    && busy_settles(
+                        &src,
+                        &o.rollout,
+                        &paths.status,
+                        paths.busy_reads,
+                        paths.busy_every,
+                    )
+                    .await
                 {
                     end_step_window(
                         &src,
@@ -1006,7 +1098,17 @@ pub(crate) struct Limits {
     asks: Mutex<HashMap<(String, String), (u64, bool)>>,
     /// How many order snapshots were taken (the disk reads an order costs).
     pub(crate) snapshots: std::sync::atomic::AtomicU64,
+    /// REQ: CLU-902 (ADR-1125 point 23b) — the registry as last read for the reason of an order
+    /// refused before its snapshot, and when (this clock): read at most once per
+    /// [`REGISTRY_FOR_REFUSALS_MS`].
+    registry: Mutex<Option<(u64, Vec<NodeRecord>)>>,
+    /// How many times that registry was read from disk.
+    pub(crate) registry_reads: std::sync::atomic::AtomicU64,
 }
+
+/// REQ: CLU-902 (ADR-1125 point 23b) — how long the registry read for a cheap refusal's reason is
+/// used again.
+pub(crate) const REGISTRY_FOR_REFUSALS_MS: u64 = 5_000;
 
 impl std::fmt::Debug for Limits {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1047,7 +1149,30 @@ impl Limits {
             refusals: Mutex::new(RefusalLimit::default()),
             asks: Mutex::new(HashMap::new()),
             snapshots: std::sync::atomic::AtomicU64::new(0),
+            registry: Mutex::new(None),
+            registry_reads: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// REQ: CLU-902 (ADR-1125 point 23b) — the registry for a cheap refusal's reason: `read` (a disk
+    /// read) at most once per [`REGISTRY_FOR_REFUSALS_MS`]. Blocking when it reads.
+    pub(crate) fn registry_for_refusal(
+        &self,
+        read: impl FnOnce() -> Vec<NodeRecord>,
+    ) -> Vec<NodeRecord> {
+        let now = self.now_ms();
+        let mut g = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, r)) = g.as_ref()
+            && now >= *at
+            && now - at < REGISTRY_FOR_REFUSALS_MS
+        {
+            return r.clone();
+        }
+        let r = read();
+        self.registry_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *g = Some((now, r.clone()));
+        r
     }
 
     /// The limits' clock (Unix ms).
