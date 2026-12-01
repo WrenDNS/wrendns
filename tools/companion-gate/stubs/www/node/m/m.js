@@ -7,7 +7,10 @@
 const page = document.body.dataset.page;
 const q = new URLSearchParams(location.search);
 const run = q.get('run');
-const comp = q.get('comp');
+// The companion's origin: the query's value counts only if it is the bench's own companion origin
+// (from the data block the stub put in this page); the value used is that block's string.
+const OWN = JSON.parse(document.getElementById('gate-origins').textContent);
+const comp = [OWN.origins.comp].find((o) => o === q.get('comp')) ?? null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const toParent = (msg) => parent !== window && parent.postMessage({ gate: 1, ...msg }, '*');
 function show(id, value, note = '') {
@@ -99,7 +102,7 @@ function m7() {
   const b = document.createElement('button');
   b.id = 'm7-open';
   b.textContent = 'Open escaped popup';
-  b.addEventListener('click', () => window.open(`${comp}/t/m7-popup.html?run=${run}`, '_blank'));
+  b.addEventListener('click', () => comp && window.open(`${comp}/t/m7-popup.html?run=${run}`, '_blank'));
   document.getElementById('ui').append(b);
 }
 

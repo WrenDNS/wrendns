@@ -5,7 +5,7 @@
 
 const status = (t) => (document.getElementById('status').textContent = t);
 const raw = new URLSearchParams(location.search).get('route') || '/';
-const route = window.gateCheckRoute(raw) ? raw : '/t/handoff-landed.html';
+const route = window.gateSafeRoute(raw, '/t/handoff-landed.html');
 
 if (window.parent === window) {
   location.replace(route);

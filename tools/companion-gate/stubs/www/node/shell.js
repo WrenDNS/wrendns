@@ -33,11 +33,35 @@ function check(id, value, expected, note = '') {
     (note ? `. ${note}` : '');
   $('#checks').append(li);
 }
-function say(html) {
+// Text and elements only: `say` takes strings (shown as text) and nodes made by `bold` and `link`.
+function say(...parts) {
   const p = document.createElement('p');
-  p.innerHTML = html;
+  p.append(...parts);
   $('#ui').append(p);
   return p;
+}
+const bold = (text) => {
+  const b = document.createElement('b');
+  b.textContent = text;
+  return b;
+};
+// The bench's own origins, from the data block the stub put in this page (read as data).
+const OWN = JSON.parse(document.getElementById('gate-origins').textContent);
+const OWN_ORIGINS = [location.origin, ...Object.values(OWN.origins)];
+// A link to this shell or to one of the bench's own origins; any other target becomes `#`.
+function link(attrs, href, text) {
+  const a = document.createElement('a');
+  let u = null;
+  try {
+    u = new URL(href, location.origin);
+  } catch {
+    u = null;
+  }
+  const origin = u && OWN_ORIGINS.find((o) => o === u.origin);
+  a.href = origin ? origin + u.pathname + u.search + u.hash : '#';
+  for (const [k, v] of Object.entries(attrs)) a.setAttribute(k, v);
+  a.textContent = text;
+  return a;
 }
 function button(id, label, onclick) {
   const b = document.createElement('button');
@@ -177,7 +201,7 @@ const CASES = {
       check('bt-a1.ss.cookie_sent_on_frame_fetch', r.fetch_cookie, true);
       check('bt-a1.ss.local_storage_same_as_direct_visit', r.storage_same, true, `read ${JSON.stringify(r.storage_value)}`);
       check('bt-a1.ss.frame_navigation_sec_fetch_site', r.nav_sec_fetch_site);
-      say(`Next: <a id="next" href="${CFG.origins.xs}/?case=bt-a1-xs&run=${run}&prepared=1">the same test from the cross-site shell (${CFG.origins.xs})</a>`);
+      say('Next: ', link({ id: 'next' }, `${CFG.origins.xs}/?case=bt-a1-xs&run=${run}&prepared=1`, `the same test from the cross-site shell (${CFG.origins.xs})`));
     },
   },
   'bt-a1-xs': {
@@ -224,7 +248,7 @@ const CASES = {
       check('bt-a3.frame_cannot_navigate_top', location.href === start, true, m.data.results.top_nav || '');
       // With user activation (a tap in the frame): what the missing allow-top-navigation stops.
       for (const [via, label] of [['script', 'Leave by script'], ['link', 'Leave by link'], ['form', 'Leave by form']]) {
-        const p = say(`Tap <b>${label}</b> inside the frame below.`);
+        const p = say('Tap ', bold(label), ' inside the frame below.');
         const t = await waitMsg((x) => gateMsg(f, C, 'top-try')(x) && x.data.via === via, 120000);
         p.remove();
         if (!t) return check(`bt-a3.click_${via}_tried`, false, true, 'the control was not tapped');
@@ -233,7 +257,7 @@ const CASES = {
         const note = err >= 0 ? `threw ${inbox.splice(err, 1)[0].data.error}` : '';
         check(`bt-a3.frame_cannot_navigate_top_on_click_${via}`, location.href === start, true, note);
       }
-      say('Now tap <b>Open a popup</b> inside the frame below.');
+      say('Now tap ', bold('Open a popup'), ' inside the frame below.');
       const rep = await waitMsg((x) => gateMsg(f, C, 'report')(x) && x.data.key === 'a3-popup', 120000);
       if (!rep) return check('bt-a3.popup_reported', false, true, 'no popup opened or it did not report');
       check('bt-a3.popup_has_no_opener', rep.data.value.opener_null, true, rep.data.value.attempt || '');
@@ -266,7 +290,7 @@ const CASES = {
       if (!loaded) return;
       const m = await waitMsg(gateMsg(f, C, 'result-set'), 10000);
       check('bt-a5.node_refuses_to_be_framed', m ? !m.data.results.node_frameable : null, true);
-      say(`Next: <a id="next" href="${CFG.origins.xs}/?case=bt-a5-xs&run=${run}">the same frame from the cross-site shell</a>`);
+      say('Next: ', link({ id: 'next' }, `${CFG.origins.xs}/?case=bt-a5-xs&run=${run}`, 'the same frame from the cross-site shell'));
     },
   },
   'bt-a5-xs': {
@@ -342,7 +366,7 @@ const CASES = {
       check('bt-a7.planted_wrendns_session_reaches_node', a ? a.sessionCookieNames.includes('wrendns_session') : null, true);
       check('bt-a7.node_answer_with_planted_cookie', after.status, 400, 'section 7.14.6: the duplicate-cookie rule refuses and clears; the planted cookie is never a session');
       check('bt-a7.planted_host_prefixed_visible_to_companion_script', m.data.results.js_host_prefixed_visible, false);
-      say(`Next, signed out (the 400 above signed you out): <a id="next" href="/?case=bt-a7-alone&run=${run}">the planted cookie alone</a>`);
+      say('Next, signed out (the 400 above signed you out): ', link({ id: 'next' }, `/?case=bt-a7-alone&run=${run}`, 'the planted cookie alone'));
     },
   },
   'bt-a7-alone': {
@@ -372,7 +396,7 @@ const CASES = {
       const text = await r.text();
       check('bt-a8.node_answers_431', r.status, 431, `${m.data.bytes} bytes of cookies planted`);
       check('bt-a8.page_says_how_to_clear', /Too many cookies/.test(text) && /remove it/.test(text), true);
-      say(`Optional, by hand: open <a href="/?case=none" target="_blank" rel="noopener">the node in a new tab</a> now to see the page.`);
+      say('Optional, by hand: open ', link({ target: '_blank', rel: 'noopener' }, '/?case=none', 'the node in a new tab'), ' now to see the page.');
       f.contentWindow.postMessage({ gate: 1, type: 'unflood' }, C);
       await waitMsg(gateMsg(f, C, 'unflooded'), 10000);
       const r2 = await fetch(`/stub/ping?run=${run}&tag=a8-cleared`, { cache: 'no-store' });
@@ -386,9 +410,9 @@ const CASES = {
     async run() {
       const launch = (stub) =>
         `${C}/.well-known/wrendns-companion/v1/launch?return=${enc(location.origin)}&route=${enc(`/t/a9-landed.html?run=${run}`)}${stub ? '&stub=nometa' : ''}`;
-      say('Tap <b>Open CMDB in a new tab</b>. In the new tab tap <b>Open CMDB</b>; the results show there.');
+      say('Tap ', bold('Open CMDB in a new tab'), '. In the new tab tap ', bold('Open CMDB'), '; the results show there.');
       button('open-tab', 'Open CMDB in a new tab', () => window.open(launch(false), '_blank', 'noopener,noreferrer'));
-      say('Then the control without the referrer meta (BT-A10): tap <b>Control: no meta</b>.');
+      say('Then the control without the referrer meta (BT-A10): tap ', bold('Control: no meta'), '.');
       button('open-tab-control', 'Control: no meta', () => window.open(launch(true), '_blank', 'noopener,noreferrer'));
     },
   },
@@ -473,7 +497,7 @@ const CASES = {
 
 function a1Prepare() {
   const back = `${location.origin}/?case=${caseName}&run=${run}&prepared=1`;
-  say(`Step 1: <a id="prepare" href="${C}/t/a1-set.html?run=${run}&back=${enc(back)}">open CMDB directly</a> (it sets its cookie and storage, then links back here).`);
+  say('Step 1: ', link({ id: 'prepare' }, `${C}/t/a1-set.html?run=${run}&back=${enc(back)}`, 'open CMDB directly'), ' (it sets its cookie and storage, then links back here).');
   finish('waiting for step 1');
   return 'waiting';
 }
@@ -559,21 +583,21 @@ async function mRows() {
   const m4 = await waitMsg(opaqueMsg(m4f, 'result-set'), 15000);
   check('m4.connect_src_self_fetch_allowed', m4 ? m4.data.results.fetch_ok : null, undefined, 'measured: allowed in Chromium and Firefox, blocked in WebKit 27.2');
   // M5 (a redirect defeats a path-scoped script-src): measured in all three. By hand, in a tab.
-  say(`M5: <a id="m5" href="/m5.html?run=${run}" target="_blank" rel="noopener">open the M5 page</a>; it shows its own result.`);
+  say('M5: ', link({ id: 'm5', target: '_blank', rel: 'noopener' }, `/m5.html?run=${run}`, 'open the M5 page'), '; it shows its own result.');
   // M6 (a companion document at top level): by hand, links below.
-  say(`M6: <a id="m6a" href="/c/m/top.html?run=${run}" target="_blank" rel="noopener">with the sandbox header</a> and <a id="m6b" href="/c/m/top-nosandbox.html?run=${run}" target="_blank" rel="noopener">without it</a>; each shows its own result.`);
+  say('M6: ', link({ id: 'm6a', target: '_blank', rel: 'noopener' }, `/c/m/top.html?run=${run}`, 'with the sandbox header'), ' and ', link({ id: 'm6b', target: '_blank', rel: 'noopener' }, `/c/m/top-nosandbox.html?run=${run}`, 'without it'), '; each shows its own result.');
   // M7 (popups): the frame's popup buttons; the escape flag is a second frame.
   const f7 = document.createElement('iframe');
   f7.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox');
   f7.src = `/c/m/m7.html?run=${run}&comp=${enc(C)}`;
   $('#pane').append(f7);
-  say('M7: tap <b>Open escaped popup</b> in the M7 frame. The popup tries to navigate this tab; with COOP on HTTPS this tab should stay.');
+  say('M7: tap ', bold('Open escaped popup'), ' in the M7 frame. The popup tries to navigate this tab; with COOP on HTTPS this tab should stay.');
   // M8 (referrer): an image from the opaque frame to another origin with `unsafe-url` asked for.
   const img = log.find((e) => e.tag === 'm8-img');
   check('m8.referer_sent_to_other_origin', img ? img.referer : 'not received', undefined, 'measured: none in Chromium, the origin only in Firefox and WebKit; never the path');
   check('m8.referer_never_carries_the_path', img ? !(img.referer || '').includes('/c/m/') : null, true);
   // M9 (Fetch Metadata and __Host- on plain HTTP): by hand, on the H origin.
-  say(`M9: <a id="m9" href="${CFG.origins.plain}/m9.html?run=${run}" target="_blank" rel="noopener">open the plain-HTTP page</a>; it shows its own result.`);
+  say('M9: ', link({ id: 'm9', target: '_blank', rel: 'noopener' }, `${CFG.origins.plain}/m9.html?run=${run}`, 'open the plain-HTTP page'), '; it shows its own result.');
   // M10 (connections): six slow requests held by the opaque frame, then one of the node page's.
   const f10 = opaqueFrame(`/c/m/m10.html?run=${run}`);
   const ready = await waitMsg(opaqueMsg(f10, 'ready'), 15000);
@@ -608,11 +632,11 @@ async function index(who) {
     if (name === 'bt-a1-xs' || name === 'bt-a5-xs') continue;
     const li = document.createElement('li');
     const origin = CFG.origins[c.origin];
-    li.innerHTML = `<a href="${origin}/?case=${name}">${c.title}</a>${c.signIn ? ' (sign in first)' : ''}`;
+    li.append(link({}, `${origin}/?case=${name}`, c.title), c.signIn ? ' (sign in first)' : '');
     list.append(li);
   }
   $('#ui').append(list);
-  say(`Sign in on each shell origin you use: <a href="${CFG.origins.ss}/">${CFG.origins.ss}</a> and <a href="${CFG.origins.xs}/">${CFG.origins.xs}</a>.`);
+  say('Sign in on each shell origin you use: ', link({}, `${CFG.origins.ss}/`, CFG.origins.ss), ' and ', link({}, `${CFG.origins.xs}/`, CFG.origins.xs), '.');
   finish(who ? 'signed in' : 'not signed in');
 }
 

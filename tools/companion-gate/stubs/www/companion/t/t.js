@@ -10,6 +10,8 @@ const q = new URLSearchParams(location.search);
 const run = q.get('run');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let CFG;
+// The bench's own origins, from the data block the stub put in this page (read as data).
+const OWN = JSON.parse(document.getElementById('gate-origins').textContent);
 let parentOrigin = null;
 
 function check(id, value, expected, note = '') {
@@ -23,9 +25,9 @@ function check(id, value, expected, note = '') {
   li.textContent = `${id}: ${JSON.stringify(value ?? null)}${expected === undefined ? ' (recorded)' : ` (design: ${JSON.stringify(expected)}) ${verdict.toUpperCase()}`}${note ? `. ${note}` : ''}`;
   $('#checks').append(li);
 }
-function say(html) {
+function say(text) {
   const p = document.createElement('p');
-  p.innerHTML = html;
+  p.textContent = text;
   $('#ui').append(p);
 }
 function button(id, label, onclick) {
@@ -68,11 +70,19 @@ const CASES = {
       stored = `error ${e.name}`;
     }
     check('bt-a1.direct_visit_storage_written', stored, true);
-    const back = q.get('back') || '';
-    if ([CFG.origins.ss, CFG.origins.xs].some((o) => back.startsWith(`${o}/`))) {
+    // The link back goes only to one of the bench's own shell origins (rebuilt from the allow-list).
+    const backUrl = (() => {
+      try {
+        return new URL(q.get('back') || '');
+      } catch {
+        return null;
+      }
+    })();
+    const shellOrigin = backUrl && [OWN.origins.ss, OWN.origins.xs].find((o) => o === backUrl.origin);
+    if (shellOrigin) {
       const a = document.createElement('a');
       a.id = 'back';
-      a.href = back;
+      a.href = shellOrigin + backUrl.pathname + backUrl.search + backUrl.hash;
       a.textContent = 'Back to WrenDNS';
       $('#ui').append(a);
     }

@@ -4,11 +4,15 @@
 // passed on so the shell submits its form without the referrer meta (the BT-A10 control).
 
 const q = new URLSearchParams(location.search);
-const ret = q.get('return') || '';
+const ret = window.gateSafeOrigin(q.get('return'), window.gateOrigins().launchOrigins);
 const raw = q.get('route') || '/';
-const route = window.gateCheckRoute(raw) ? raw : '/t/a9-landed.html';
+const route = window.gateSafeRoute(raw, '/t/a9-landed.html');
 const nometa = q.get('stub') === 'nometa';
 (async () => {
+  if (!ret) {
+    document.getElementById('status').textContent = 'CMDB refused to start (return_origin).';
+    return;
+  }
   const r = await fetch('pre-session', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
