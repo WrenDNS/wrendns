@@ -1052,6 +1052,19 @@ async fn apply_stored(src: Arc<Sources>, id: String, by: String) -> Result<Value
         .ok_or_else(|| Problem::unavailable("the state database isn't open yet"))?;
     crate::api_backend::refuse_unadopted(&src, &state)?;
     let file = crate::api_backend::plan_files(&src);
+    // REQ: DSC-925 (T44.0) - the devices the import names: their names' origin is the import.
+    // Left before the store write, so a reload that runs between the write and this request's
+    // own reload (a timer, a file watcher) still finds it; withdrawn when the write fails.
+    let data_dir = src.config.load().node.data_dir.to_string();
+    let named: Vec<&str> = plan
+        .writes
+        .iter()
+        .filter(|w| w.kind == managed::CLIENT)
+        .map(|w| w.name.as_str())
+        .collect();
+    for n in &named {
+        crate::client_names::hint(&data_dir, n, crate::client_names::NameOrigin::Import);
+    }
     let version = {
         let state = Arc::clone(&state);
         let file = Arc::clone(&file);
@@ -1059,14 +1072,23 @@ async fn apply_stored(src: Arc<Sources>, id: String, by: String) -> Result<Value
         let plan = plan.clone();
         tokio::task::spawn_blocking(move || commit(&state, &file, &plan, &by, now()))
             .await
-            .map_err(|e| Problem::internal(format!("request worker failed: {e}")))??
+            .map_err(|e| Problem::internal(format!("request worker failed: {e}")))
+            .and_then(|r| r)
+    };
+    let version = match version {
+        Ok(v) => v,
+        Err(e) => {
+            for n in &named {
+                crate::client_names::withdraw(
+                    &data_dir,
+                    n,
+                    crate::client_names::NameOrigin::Import,
+                );
+            }
+            return Err(e);
+        }
     };
     crate::api_backend::provenance(&by, version);
-    // REQ: DSC-925 (T44.0) - the devices the import names: their names' origin is the import.
-    let data_dir = src.config.load().node.data_dir.to_string();
-    for w in plan.writes.iter().filter(|w| w.kind == managed::CLIENT) {
-        crate::client_names::hint(&data_dir, &w.name, crate::client_names::NameOrigin::Import);
-    }
     // The plan is spent once its change is stored, whatever the reload says.
     forget(&id);
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -1090,6 +1112,28 @@ async fn apply_stored(src: Arc<Sources>, id: String, by: String) -> Result<Value
         "counts": plan.counts,
         "source": plan.source,
     }))
+}
+
+/// REQ: DSC-925 (T44.0) - a kept plan for a conversion's TOML, as a preview of an upload would
+/// leave it; its ID, for [`apply`].
+#[cfg(test)]
+pub(crate) fn plan_for_test(src: &Sources, toml: &str, by: &str) -> String {
+    let state = src.auth.get().map(|a| Arc::clone(a.state())).unwrap();
+    let file = crate::api_backend::plan_files(src);
+    let wire = Wire {
+        ok: true,
+        error: None,
+        toml: toml.to_owned(),
+        version: "v5".into(),
+        notes: Vec::new(),
+        counts: String::new(),
+        samples: Vec::new(),
+    };
+    let at = now();
+    let plan = build(&file, &state, wire, None, at, by).unwrap();
+    let id = plan.id.clone();
+    keep(plan, at);
+    id
 }
 
 #[cfg(test)]

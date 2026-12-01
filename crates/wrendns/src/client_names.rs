@@ -6,7 +6,7 @@
 //! kind, a location pin) leaves it as it was, and a rename gives the new name a new record. It is
 //! settled in one place, after every configuration change is applied (a reload), by comparing the
 //! names in force with the names on record: a name not on record changed now, and the path that
-//! wrote it says who did (a hint it leaves just before the reload). A path that leaves no hint is
+//! wrote it says who did (a hint it leaves just before it stores the write). A path that leaves no hint is
 //! a configuration file read at reload (the name is in the files) or `unknown`. A name set before
 //! this record existed reads `unknown` with no time; a restore marks every name `restore`.
 //!
@@ -73,6 +73,20 @@ impl NameOrigin {
     pub(crate) fn parse(s: &str) -> Self {
         serde_json::from_value(serde_json::Value::String(s.to_owned())).unwrap_or(Self::Unknown)
     }
+
+    /// The origin a write's caller can carry (the entry node's word for its caller, which a
+    /// replica forwards): one of the five kinds of caller. Anything else, the node's own words
+    /// (`import`, `restore`, `config_file`) included, is `unknown`.
+    pub(crate) fn from_caller(s: &str) -> Self {
+        match Self::parse(s) {
+            o @ (Self::AdminSession
+            | Self::Operator
+            | Self::Agent
+            | Self::ApiToken
+            | Self::Basic) => o,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// One name's record.
@@ -106,8 +120,9 @@ const MAX_HINTS: usize = 1_024;
 static HINTS: Mutex<Vec<(String, String, NameOrigin)>> = Mutex::new(Vec::new());
 
 /// Notes that the write about to be applied on the node with `data_dir` sets `name`, and what
-/// made it. Read by the next reconcile there; a hint for a name that is already on record (an
-/// edit of another field) changes nothing.
+/// made it. Left before the write is stored, so any reload after the write finds it; taken by the
+/// first reconcile there that has `name` in force (a hint for a name already on record, an edit
+/// of another field, changes nothing). A write that is not stored withdraws it ([`withdraw`]).
 pub(crate) fn hint(data_dir: &str, name: &str, origin: NameOrigin) {
     let mut h = HINTS.lock().unwrap_or_else(PoisonError::into_inner);
     h.retain(|(d, n, _)| !(d == data_dir && n == name));
@@ -117,12 +132,19 @@ pub(crate) fn hint(data_dir: &str, name: &str, origin: NameOrigin) {
     h.push((data_dir.to_owned(), name.to_owned(), origin));
 }
 
-/// Takes the hints left for `data_dir` since its last reconcile.
-fn take_hints(data_dir: &str) -> BTreeMap<String, NameOrigin> {
+/// Withdraws the hint [`hint`] left for `name` with `origin` (its write was not stored).
+pub(crate) fn withdraw(data_dir: &str, name: &str, origin: NameOrigin) {
+    let mut h = HINTS.lock().unwrap_or_else(PoisonError::into_inner);
+    h.retain(|(d, n, o)| !(d == data_dir && n == name && *o == origin));
+}
+
+/// Takes the hints left for `data_dir` for the names in force. A hint for a name not in force
+/// (its write is not stored yet) stays for a later reconcile.
+fn take_hints(data_dir: &str, names: &[InForce]) -> BTreeMap<String, NameOrigin> {
     let mut h = HINTS.lock().unwrap_or_else(PoisonError::into_inner);
     let mut out = BTreeMap::new();
     h.retain(|(d, n, o)| {
-        if d == data_dir {
+        if d == data_dir && names.iter().any(|x| &x.name == n) {
             out.insert(n.clone(), *o);
             false
         } else {
@@ -210,7 +232,7 @@ pub(crate) fn reconcile_with(
 /// [`reconcile_with`] with the hints left since the last reconcile and a restore marker in
 /// `data_dir` (removed once it is applied). Logs and carries on when the state cannot be written.
 pub(crate) fn reconcile(state: &State, names: &[InForce], data_dir: &Path, now: u64) {
-    let hints = take_hints(&data_dir.to_string_lossy());
+    let hints = take_hints(&data_dir.to_string_lossy(), names);
     let marker = data_dir.join(RESTORE_MARKER);
     let restored_at = std::fs::read_to_string(&marker)
         .ok()

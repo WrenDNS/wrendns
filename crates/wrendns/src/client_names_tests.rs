@@ -252,22 +252,23 @@ async fn dsc_925_name_origin_per_write_path() {
     );
     h.src.file_config.store(Arc::new(file));
     reload(&h).await;
-    // An import: the Pi-hole import's write leaves its hint as it stores the devices.
-    let data_dir = h.src.config.load().node.data_dir.to_string();
-    let row =
-        serde_json::to_string(&json!({"name": "dev-import", "match": ["203.0.113.8"]})).unwrap();
-    st.put_managed(
-        crate::managed::CLIENT,
-        "dev-import",
-        &row,
-        None,
-        None,
-        now(),
-        "import",
-    )
-    .unwrap();
-    hint(&data_dir, "dev-import", NameOrigin::Import);
-    reload(&h).await;
+    // An import: a Pi-hole import plan with one device, applied as the import route applies it.
+    let id = crate::pihole_import::plan_for_test(
+        &h.src,
+        "[[client]]\nname = \"dev-import\"\nmatch = [\"203.0.113.8\"]\n",
+        "admin",
+    );
+    let out = crate::pihole_import::apply(Arc::clone(&h.src), id, "admin".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(out["applied"], true, "{out}");
+    assert!(
+        st.managed(crate::managed::CLIENT)
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "dev-import"),
+        "the import stored the device"
+    );
     for (name, want) in [
         ("dev-admin", "admin_session"),
         ("dev-operator", "operator"),
@@ -420,4 +421,105 @@ fn dsc_925_reconcile_rules() {
     );
     assert_eq!(NameOrigin::parse("api_token"), NameOrigin::ApiToken);
     assert_eq!(NameOrigin::parse("nonsense"), NameOrigin::Unknown);
+}
+
+/// REQ: DSC-925 - a write leaves its hint before it stores the name, so a reload that runs
+/// before the name is stored (a timer, a file watcher) leaves the hint for the reload that finds
+/// the name; a write that is not stored withdraws its hint.
+#[test]
+fn dsc_925_hint_outlives_a_reload_before_its_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = State::open(&dir.path().join("state.db")).unwrap();
+    let data_dir = dir.path().join("data");
+    let dd = data_dir.to_string_lossy().into_owned();
+    let inf = |n: &str| InForce {
+        name: n.to_owned(),
+        from_file: false,
+    };
+    // The first reconcile: nothing in force.
+    reconcile(&state, &[], &data_dir, 10);
+    hint(&dd, "laptop", NameOrigin::Agent);
+    // A reload runs before the write is stored: the name is not in force yet.
+    reconcile(&state, &[], &data_dir, 20);
+    // The write's own reload finds the name.
+    reconcile(&state, &[inf("laptop")], &data_dir, 30);
+    assert_eq!(
+        all(&state)["laptop"],
+        NameMeta {
+            changed_at: Some(30),
+            origin: NameOrigin::Agent
+        }
+    );
+    // A write that was not stored withdraws its hint: the name given later is not its caller's.
+    hint(&dd, "tablet", NameOrigin::Basic);
+    withdraw(&dd, "tablet", NameOrigin::Basic);
+    reconcile(&state, &[inf("laptop"), inf("tablet")], &data_dir, 40);
+    assert_eq!(all(&state)["tablet"].origin, NameOrigin::Unknown);
+}
+
+/// REQ: DSC-925 - a write that is refused when it is stored leaves no hint behind: the name a
+/// configuration file gives later is the file's, not the refused write's caller's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_925_failed_write_withdraws_its_hint() {
+    use wrendns_api::Backend as _;
+    let h = node();
+    reload(&h).await;
+    let backend = crate::api_backend::ApiBackend {
+        src: Arc::clone(&h.src),
+    };
+    // A stale expected version: the store refuses the write.
+    let r = backend
+        .write_client(wrendns_api::ClientWrite {
+            name: "kiosk".to_owned(),
+            input: Some(serde_json::from_value(device(40)).unwrap()),
+            dry_run: false,
+            expect: Some(999),
+            by: "admin".to_owned(),
+            simulate: None,
+            origin: Some("agent".to_owned()),
+        })
+        .await;
+    assert!(r.is_err(), "{r:?}");
+    let mut file = (*h.src.file_config.load_full()).clone();
+    file.client
+        .push(serde_json::from_value(json!({"name": "kiosk", "match": ["203.0.113.40"]})).unwrap());
+    h.src.file_config.store(Arc::new(file));
+    reload(&h).await;
+    assert_eq!(origin_of(&h, "kiosk").await.0, "config_file");
+}
+
+/// REQ: DSC-925 - the caller's word a replica forwards is taken only when it names one of the
+/// five kinds of caller; a member that says `restore`, `config_file` or `import` gets `unknown`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_925_forwarded_origin_only_names_a_caller() {
+    use wrendns_api::Backend as _;
+    let h = node();
+    reload(&h).await;
+    let backend = crate::api_backend::ApiBackend {
+        src: Arc::clone(&h.src),
+    };
+    for (n, name, said, want) in [
+        (50, "fw-restore", "restore", "unknown"),
+        (51, "fw-file", "config_file", "unknown"),
+        (52, "fw-import", "import", "unknown"),
+        (53, "fw-token", "api_token", "api_token"),
+    ] {
+        backend
+            .write_client(wrendns_api::ClientWrite {
+                name: name.to_owned(),
+                input: Some(serde_json::from_value(device(n)).unwrap()),
+                dry_run: false,
+                expect: None,
+                by: "admin via node-b".to_owned(),
+                simulate: None,
+                origin: Some(said.to_owned()),
+            })
+            .await
+            .unwrap();
+        let (origin, at) = origin_of(&h, name).await;
+        assert_eq!(origin, want, "{name}");
+        assert!(at.is_some(), "{name}: a change made now");
+    }
+    assert_eq!(NameOrigin::from_caller("agent"), NameOrigin::Agent);
+    assert_eq!(NameOrigin::from_caller("restore"), NameOrigin::Unknown);
 }

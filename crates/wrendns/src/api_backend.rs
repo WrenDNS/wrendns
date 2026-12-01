@@ -5295,6 +5295,25 @@ impl Backend for ApiBackend {
                 }
                 return Ok(out);
             }
+            // REQ: DSC-925 (T44.0) - who set the name, read when a reload finds a name it has no
+            // record of (a new device or a rename; an edit of another field keeps the record).
+            // Left before the store write, so a reload that runs between the write and this
+            // request's own (a timer, a file watcher) still finds it; withdrawn when the write
+            // fails. The caller's word comes from the entry node, which may be another member:
+            // only the five kinds of caller are taken from it.
+            let data_dir = src.config.load().node.data_dir.to_string();
+            let name_hint = plan.after.as_ref().map(|c| {
+                let origin = crate::client_names::NameOrigin::from_caller(
+                    w.origin.as_deref().unwrap_or("unknown"),
+                );
+                crate::client_names::hint(&data_dir, c.name.as_str(), origin);
+                (c.name.to_string(), origin)
+            });
+            let withdraw_hint = || {
+                if let Some((n, o)) = &name_hint {
+                    crate::client_names::withdraw(&data_dir, n, *o);
+                }
+            };
             let stored = {
                 let (state, w, after) = (Arc::clone(&state), w.clone(), plan.after.clone());
                 tokio::task::spawn_blocking(move || {
@@ -5319,26 +5338,18 @@ impl Backend for ApiBackend {
                     }
                 })
                 .await
-                .map_err(|e| Problem::internal(format!("request worker failed: {e}")))?
+                .map_err(|e| Problem::internal(format!("request worker failed: {e}")))
+                .inspect_err(|_| withdraw_hint())?
             };
-            let version = stored.map_err(|e| match e {
-                ManagedError::VersionConflict { current } => version_conflict(current),
-                ManagedError::NotFound { .. } => Problem::not_found(e.to_string()),
-                ManagedError::State(e) => Problem::internal(e.to_string()),
-            })?;
+            let version = stored
+                .map_err(|e| match e {
+                    ManagedError::VersionConflict { current } => version_conflict(current),
+                    ManagedError::NotFound { .. } => Problem::not_found(e.to_string()),
+                    ManagedError::State(e) => Problem::internal(e.to_string()),
+                })
+                .inspect_err(|_| withdraw_hint())?;
             // Apply: the main loop re-reads the files and state.db, validates, and swaps.
             provenance(&w.by, version);
-            // REQ: DSC-925 (T44.0) - who set the name, read when the reload finds a name it has no
-            // record of (a new device or a rename; an edit of another field keeps the record).
-            if let Some(c) = &plan.after {
-                crate::client_names::hint(
-                    src.config.load().node.data_dir.as_str(),
-                    c.name.as_str(),
-                    crate::client_names::NameOrigin::parse(
-                        w.origin.as_deref().unwrap_or("unknown"),
-                    ),
-                );
-            }
             let (tx, rx) = tokio::sync::oneshot::channel();
             let applied = src.reload.send(tx).await.is_ok() && rx.await.unwrap_or(false);
             if !applied {
