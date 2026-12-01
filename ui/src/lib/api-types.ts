@@ -26961,7 +26961,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many plans asked through this node (`rate_limited`). */
+            /** @description Too many plans asked by this caller or through this node (`rate_limited`). */
             429: {
                 headers: {
                     [name: string]: unknown;

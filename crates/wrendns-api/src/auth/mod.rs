@@ -389,6 +389,9 @@ pub struct Auth {
     password_checks: std::sync::atomic::AtomicU32,
     /// REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API's settings and sessions.
     pihole: crate::pihole_api::PiholeCompat,
+    /// REQ: API-910 (ADR-1125 point 24f) — update plans each caller asked through this node in its
+    /// current minute.
+    update_plans: crate::updates_api::PlanCallers,
 }
 
 /// A slot for one password check; given back when dropped.
@@ -477,7 +480,13 @@ impl Auth {
             identity_primary: Mutex::new(None),
             password_checks: std::sync::atomic::AtomicU32::new(0),
             audit_gap: Mutex::new(None),
+            update_plans: crate::updates_api::PlanCallers::default(),
         }
+    }
+
+    /// REQ: API-910 (ADR-1125 point 24f) — the per-caller count of update plans on this node.
+    pub fn update_plans(&self) -> &crate::updates_api::PlanCallers {
+        &self.update_plans
     }
 
     /// REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API.

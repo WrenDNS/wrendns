@@ -241,6 +241,79 @@ async fn api_910_a_forwarded_start_is_audited_at_the_entry_node() {
     assert!(!all.contains("hunter2") && !all.contains("654321"), "{all}");
 }
 
+/// Log lines written while a test runs on this thread.
+#[derive(Clone, Default)]
+struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// REQ: API-910 (T43.6 AC 2, ADR-1124 point 18) - the entry node's own path with every log line
+// captured (trace level): a start, a Retry and requests the entry node refuses, each with a password
+// and a code, pass through the route, the forward and the entry node's audit row; neither secret is
+// in a log line, the audit rows or an answer. The capture is checked to be on (a line of the test's
+// own is among those captured).
+#[tokio::test]
+async fn api_910_the_entry_node_logs_and_audits_no_secret() {
+    let (app, _) = app();
+    let out = Captured::default();
+    let w = out.clone();
+    let sub = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || w.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(sub);
+    tracing::callsite::rebuild_interest_cache();
+    tracing::warn!("capture on");
+    let mut answers = String::new();
+    for (uri, body) in [
+        (
+            OPS[0],
+            serde_json::json!({"planId": "p1", "reason": "monthly",
+                "password": "hunter2-secret", "totp": "654321"}),
+        ),
+        (
+            OPS[1],
+            serde_json::json!({"password": "hunter2-secret", "totp": "654321"}),
+        ),
+        (
+            OPS[0],
+            serde_json::json!({"planId": "p1", "password": "hunter2-secret",
+                "totp": "654321", "extra": "hunter2-secret"}),
+        ),
+        (
+            OPS[0],
+            serde_json::json!({"planId": "p1", "bakeSecs": 5,
+                "password": "hunter2-secret", "totp": "654321"}),
+        ),
+    ] {
+        let (_, h, v) = send(&app, app.signed_in("POST", uri, body)).await;
+        let _ = std::fmt::Write::write_fmt(&mut answers, format_args!("{h:?} "));
+        answers.push_str(&v.to_string());
+    }
+    let logs = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
+    assert!(logs.contains("capture on"), "the capture is on: {logs}");
+    let rows = app.auth.state().audit_page(None, 50, None, None).unwrap();
+    assert!(
+        rows.iter().any(|r| r.action == "update.start"),
+        "the entry node's row was written: {rows:?}"
+    );
+    let rows = format!("{rows:?}");
+    for secret in ["hunter2", "654321"] {
+        assert!(!logs.contains(secret), "log: {secret}: {logs}");
+        assert!(!rows.contains(secret), "audit: {secret}");
+        assert!(!answers.contains(secret), "answer: {secret}");
+    }
+}
+
 // REQ: API-910 (T43.6 AC 1, ADR-1124 point 18) - the guard, per credential: an agent token whatever
 // its scopes, an admin's token, Basic, a non-admin, a wall display, and the tunnel.
 #[test]
@@ -347,6 +420,125 @@ fn api_910_agents_read_and_plan_only() {
     let text = catalog.to_string();
     assert!(!text.contains("/api/v1/updates/rollout"));
     assert!(!text.contains("/api/v1/updates/proof"));
+}
+
+async fn mcp_call(
+    app: &TestApp,
+    token: &str,
+    id: u64,
+    name: &str,
+    args: serde_json::Value,
+) -> serde_json::Value {
+    let req = Request::post("/mcp")
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(Body::from(
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                   "params": {"name": name, "arguments": args}})
+            .to_string(),
+        ))
+        .unwrap();
+    let (_, _, v) = send(app, req).await;
+    v["result"].clone()
+}
+
+// REQ: API-910, AGT-004 (T43.6 AC 8, ADR-1124 point 19) - `apply_plan` with an update plan's ID
+// (three hex parts, as `plan_update_cluster` returns it) is refused with `agent_not_allowed` for an
+// agent token, even one that holds write scopes; an unknown ID of another shape keeps its old answer
+// (`not_found`), and nothing reaches the backend.
+#[tokio::test]
+async fn api_910_apply_plan_refuses_an_update_plan() {
+    let (app, fake) = app();
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "POST",
+            "/api/v1/tokens",
+            serde_json::json!({"name": "helper", "kind": "agent",
+                "scopes": ["config:read", "config:write:lists", "config:write:alerts", "cluster:admin"]}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let token = v["token"].as_str().unwrap().to_owned();
+    let r = mcp_call(
+        &app,
+        &token,
+        1,
+        "apply_plan",
+        serde_json::json!({"planId": "18f3a2b4c5d-a1b2c3-d4e5f6"}),
+    )
+    .await;
+    assert_eq!(r["isError"], true, "{r}");
+    assert_eq!(r["structuredContent"]["code"], "agent_not_allowed", "{r}");
+    assert_eq!(r["structuredContent"]["status"], 403, "{r}");
+    for other in [
+        "p-unknown",
+        "18f3a2b4c5d-a1b2c3",
+        "18f3a2b4c5d-a1b2c3-d4e5fg",
+    ] {
+        let r = mcp_call(
+            &app,
+            &token,
+            2,
+            "apply_plan",
+            serde_json::json!({"planId": other}),
+        )
+        .await;
+        assert_eq!(r["isError"], true, "{other}: {r}");
+        assert_eq!(r["structuredContent"]["code"], "not_found", "{other}: {r}");
+    }
+    assert!(fake.update_calls.lock().unwrap().is_empty());
+}
+
+// REQ: API-910 (ADR-1125 point 24f) - one caller asks at most 6 update plans a minute through a
+// node (429 `rate_limited` with the wait in Retry-After), so one operator cannot use the primary's
+// whole per-node budget: another caller (the admin) still plans through the same node.
+#[tokio::test]
+async fn api_910_plans_are_limited_per_caller_on_the_entry_node() {
+    let (app, _) = app();
+    let op = app
+        .auth
+        .create_user("olive", "correct horse battery", Role::Operator, false, NOW)
+        .unwrap();
+    let (cookie, csrf) = app.session_for(&op);
+    let plan = || {
+        with_session(
+            &cookie,
+            &csrf,
+            "POST",
+            "/api/v1/updates/plan",
+            serde_json::Value::Null,
+        )
+    };
+    for i in 0..crate::updates_api::PLANS_PER_CALLER {
+        // The fake backend has no plan (503): the route reached it.
+        let (s, _, v) = send(&app, plan()).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "plan {i}: {v}");
+    }
+    let (s, h, v) = send(&app, plan()).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some("rate_limited")),
+        "{v}"
+    );
+    let wait: u64 = h
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .unwrap();
+    assert!((1..=60).contains(&wait), "{wait}");
+    let (s, _, v) = send(
+        &app,
+        app.signed_in("POST", "/api/v1/updates/plan", serde_json::Value::Null),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the admin still plans: {v}"
+    );
 }
 
 // REQ: API-910 (T43.6, ADR-1125 points 19i and 23e) - turning `[updates] from_ui` on (a PUT that

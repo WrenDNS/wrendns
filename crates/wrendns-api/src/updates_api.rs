@@ -495,15 +495,64 @@ pub(crate) async fn update_status(
     responses(
         (status = 200, body = UpdatePlan, description = "The plan."),
         (status = 409, body = Problem, description = "No verified release index yet (`update_not_available`)."),
-        (status = 429, body = Problem, description = "Too many plans asked through this node (`rate_limited`)."),
+        (status = 429, body = Problem, description = "Too many plans asked by this caller or through this node (`rate_limited`)."),
         (status = 503, body = Problem, description = "The primary can't be reached (`primary_unreachable`)."),
     ))]
 pub(crate) async fn update_plan(
-    State((backend, _auth)): State<Ctx>,
+    State((backend, auth)): State<Ctx>,
     ext: axum::http::Extensions,
 ) -> Result<Json<UpdatePlan>, Problem> {
     let p = principal(&ext)?;
+    // REQ: API-910 (ADR-1125 point 24f) — one caller (a session's user or a token) uses at most
+    // [`PLANS_PER_CALLER`] of the primary's per-node budget a minute, so a reader cannot use all
+    // of it and keep an admin from planning through this node.
+    if let Err(wait) = auth
+        .update_plans()
+        .allow(&crate::plans::owner_key(&p), crate::plans::now())
+    {
+        return Err(Problem::new(
+            Code::RateLimited,
+            format!("too many update plans asked by you; try again in {wait} s"),
+        )
+        .retry_after(wait));
+    }
     backend.update_plan(p.username.clone()).await.map(Json)
+}
+
+/// REQ: API-910 (ADR-1125 point 24f) — the most update plans one caller asks through a node in a
+/// minute (the primary takes 30 a minute from each node).
+pub const PLANS_PER_CALLER: u32 = 6;
+
+/// How many update plans each caller asked through this node in its current minute.
+#[derive(Debug, Default)]
+pub struct PlanCallers(std::sync::Mutex<std::collections::HashMap<String, (u64, u32)>>);
+
+impl PlanCallers {
+    /// The most callers kept (sessions' users and tokens of this node).
+    const KEEP: usize = 4096;
+
+    /// One more plan for `caller` at `now` (Unix seconds), or the seconds to wait.
+    pub fn allow(&self, caller: &str, now: u64) -> Result<(), u64> {
+        let mut m = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if m.len() >= Self::KEEP && !m.contains_key(caller) {
+            m.retain(|_, (at, _)| now.saturating_sub(*at) < 60);
+            if m.len() >= Self::KEEP {
+                return Err(60);
+            }
+        }
+        let e = m.entry(caller.to_owned()).or_insert((now, 0));
+        if now.saturating_sub(e.0) >= 60 || now < e.0 {
+            *e = (now, 0);
+        }
+        if e.1 >= PLANS_PER_CALLER {
+            return Err((e.0 + 60).saturating_sub(now).max(1));
+        }
+        e.1 += 1;
+        Ok(())
+    }
 }
 
 async fn operate(

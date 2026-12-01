@@ -2771,6 +2771,10 @@ pub struct Mcp {
     /// REQ: API-003 (review 06-05) — the request being served came over HTTPS by the rules of
     /// `is_https`; its in-process REST calls say so (and only then).
     pub forwarded_https: bool,
+    /// REQ: API-910 (ADR-1125 points 23g and 24e) — the request being served arrived through the
+    /// cloud's tunnel ([`crate::auth::ThroughTunnel`]); its in-process REST calls carry the same
+    /// marker, so a refusal for the tunnel holds for a tool too.
+    pub through_tunnel: bool,
 }
 
 /// Who called: their plans key and how the audit log names them.
@@ -2955,6 +2959,9 @@ impl Mcp {
         }
         if let Some(ip) = self.on_behalf_of {
             req = req.extension(crate::auth::routes::OnBehalfOf(ip));
+        }
+        if self.through_tunnel {
+            req = req.extension(crate::auth::ThroughTunnel);
         }
         let req = match body {
             Some(b) => req
@@ -3674,6 +3681,7 @@ pub async fn post(
     let mcp = Mcp {
         on_behalf_of: Some(ip),
         forwarded_https: crate::auth::routes::is_https(&mcp.auth, &ext, &headers),
+        through_tunnel: ext.get::<crate::auth::ThroughTunnel>().is_some(),
         ..mcp
     };
     // The caller, for plans (AGT-007): the session or token, and its audit name.
@@ -4072,6 +4080,50 @@ mod dsc_910_merge_tests {
                 "lab"
             };
             assert_eq!(b["location"], want, "{}", w.summary);
+        }
+    }
+}
+
+#[cfg(test)]
+mod api_910_tunnel_tests {
+    use super::*;
+
+    // REQ: API-910 (ADR-1125 points 23g and 24e) — an MCP request that arrived through the tunnel
+    // makes its in-process REST calls through the tunnel too: the marker is copied, so a route's
+    // refusal for the tunnel (`remote_not_allowed`) holds for a tool; a request that did not arrive
+    // through it carries no marker.
+    #[tokio::test]
+    async fn api_910_the_tunnel_marker_reaches_the_in_process_calls() {
+        let api = Router::new().route(
+            "/probe",
+            axum::routing::get(|ext: axum::http::Extensions| async move {
+                if ext.get::<crate::auth::ThroughTunnel>().is_some() {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::OK
+                }
+            }),
+        );
+        let db = Arc::new(wrendns_store::state::State::in_memory().unwrap());
+        let auth = Arc::new(crate::auth::Auth::new(db, crate::auth::Settings::default()));
+        for (tunnel, want) in [(true, StatusCode::FORBIDDEN), (false, StatusCode::OK)] {
+            let m = Mcp {
+                api: api.clone(),
+                sessions: Arc::new(Sessions::default()),
+                auth: Arc::clone(&auth),
+                on_behalf_of: None,
+                forwarded_https: false,
+                through_tunnel: tunnel,
+            };
+            let (status, _) = m.get_status("/probe").await;
+            assert_eq!(status, want, "through the tunnel: {tunnel}");
+        }
+    }
+
+    impl Mcp {
+        async fn get_status(&self, path: &str) -> (StatusCode, Value) {
+            self.send("GET", path, None, &HeaderMap::new(), None, &[])
+                .await
         }
     }
 }

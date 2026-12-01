@@ -16220,7 +16220,7 @@
             }
           },
           "429": {
-            "description": "Too many plans asked through this node (`rate_limited`).",
+            "description": "Too many plans asked by this caller or through this node (`rate_limited`).",
             "content": {
               "application/json": {
                 "schema": {
