@@ -11864,6 +11864,12 @@ export interface components {
             /** Format: int64 */
             id: number;
             /**
+             * @description REQ: API-910 (T43.7, design 8.4) — the sign-in provider of a user created by OIDC sign-in
+             *     (no password here): the UI offers such an admin "Sign in again to update" instead of the
+             *     password at an update's click.
+             */
+            oidcProvider?: string | null;
+            /**
              * Format: int64
              * @description Unused recovery codes (when TOTP is on).
              */
@@ -14502,6 +14508,12 @@ export interface components {
         };
         /** @description One step of a rollout. */
         UpdateStepInfo: {
+            /**
+             * Format: int64
+             * @description REQ: API-910 (T43.7, design 8.4) — while it bakes: when its bake began (Unix seconds), so
+             *     the UI shows the time left of the rollout's `bakeSecs`.
+             */
+            bakeFromUnixSeconds?: number | null;
             /** @description Why it ended as it did (the helper's code, a node's refusal, a skip's reason). */
             code?: string;
             /** @description The node's update job. */

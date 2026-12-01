@@ -244,6 +244,10 @@ pub struct UpdateStepInfo {
     pub job_id: String,
     /// The primary's own step (last; a hand-over first unless it is updated in place).
     pub primary: bool,
+    /// REQ: API-910 (T43.7, design 8.4) — while it bakes: when its bake began (Unix seconds), so
+    /// the UI shows the time left of the rollout's `bakeSecs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bake_from_unix_seconds: Option<u64>,
 }
 
 /// A rollout, as the primary keeps it.

@@ -31931,6 +31931,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "oidcProvider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: API-910 (T43.7, design 8.4) — the sign-in provider of a user created by OIDC sign-in\n(no password here): the UI offers such an admin \"Sign in again to update\" instead of the\npassword at an update's click."
+          },
           "recoveryCodesLeft": {
             "type": "integer",
             "format": "int64",
@@ -38206,6 +38213,15 @@
           "primary"
         ],
         "properties": {
+          "bakeFromUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "REQ: API-910 (T43.7, design 8.4) — while it bakes: when its bake began (Unix seconds), so\nthe UI shows the time left of the rollout's `bakeSecs`.",
+            "minimum": 0
+          },
           "code": {
             "type": "string",
             "description": "Why it ended as it did (the helper's code, a node's refusal, a skip's reason)."

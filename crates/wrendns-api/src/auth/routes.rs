@@ -552,6 +552,11 @@ pub struct Me {
     /// the wall.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
+    /// REQ: API-910 (T43.7, design 8.4) — the sign-in provider of a user created by OIDC sign-in
+    /// (no password here): the UI offers such an admin "Sign in again to update" instead of the
+    /// password at an update's click.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc_provider: Option<String>,
 }
 
 /// Whether setup is needed and who is signed in (public).
@@ -821,6 +826,7 @@ fn me(auth: &Auth, u: &User, p: Option<&Principal>) -> Result<Me, Problem> {
         }
         .to_owned(),
         display: p.and_then(|p| p.display.clone()),
+        oidc_provider: u.oidc_provider.clone(),
     })
 }
 

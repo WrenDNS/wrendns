@@ -72,6 +72,7 @@ pub(crate) fn rollout_info(r: &UpdateRolloutMsg) -> UpdateRolloutInfo {
                 code: s.code.clone(),
                 job_id: s.job_id.clone(),
                 primary: s.primary,
+                bake_from_unix_seconds: (s.bake_from_s > 0).then_some(s.bake_from_s),
             })
             .collect(),
     }
