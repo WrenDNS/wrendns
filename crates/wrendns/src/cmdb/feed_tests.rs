@@ -650,15 +650,20 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
         placed["location"],
         crate::cmdb::view::shown("annas-place", 1).as_str()
     );
-    // What stays clear by design: a member's ID and address, a listener's key, a CIDR.
+    // What stays clear by design: a member's ID and address, a listener's key (its node's
+    // configured name hashed, owner decision 2026-12-01), a CIDR.
     let all = items.iter().map(Value::to_string).collect::<String>();
     for clear in [
-        "node:0a1b2c3d4e5f6071",
-        "192.0.2.53:8443",
-        "service:dns1|Udp:0.0.0.0:53",
+        "node:0a1b2c3d4e5f6071".to_owned(),
+        "192.0.2.53:8443".to_owned(),
+        format!(
+            "service:{}|Udp:0.0.0.0:53",
+            crate::cmdb::view::shown("dns1", 1)
+        ),
     ] {
-        assert!(all.contains(clear), "{clear} stays clear");
+        assert!(all.contains(&clear), "{clear} stays clear");
     }
+    assert!(!all.contains("dns1"), "the node's name is hashed: {all}");
     assert_eq!(placed["raw"]["lldp"].as_array().unwrap().len(), 1);
     let client = items
         .iter()
@@ -1012,6 +1017,9 @@ fn dsc_918_a_new_hash_key_is_a_new_epoch() {
 /// whatever its depth, and a name inside a list is hashed at level 1.
 #[test]
 fn dsc_918_raw_redaction_and_names_reach_into_lists() {
+    // REQ: DSC-918 (T31.9b ninth review) - names hashed now are compared with labels
+    // made later: the process-wide key must not change between.
+    let _key = crate::privacy::test_key_lock();
     for level in [0u8, 1] {
         let (feed, mut p) = running(2, level);
         let mut r = device("unifi:home", 4, "x");
@@ -1451,6 +1459,7 @@ fn dsc_918_producer_runs_with_discovery_off() {
         feed: Some(crate::cmdb::thread::FeedArgs {
             feed: Arc::clone(&feed),
             prefix: "c1".into(),
+            named_prefix: false,
             collector: "n1".into(),
         }),
     };

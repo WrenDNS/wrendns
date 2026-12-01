@@ -106,8 +106,10 @@ pub(crate) fn hides_address(record_key: &str) -> bool {
 /// client's `client:<name>`, an upstream's `upstream:<name>`, the name part of a network's
 /// `net:<cidr>|<name>`, which keeps its CIDR, and the workloads' `namespace/kind/name`), a key
 /// scoped by a configured source (a port's `<source>|<device>|<port>`) shows the source's label
-/// (`privacy::scoped_key`, owner decision 2026-12-01); the others
-/// (MACs, device ids, a node's id, a listener's `service:<node>|<address>`) stay. A record's `key`
+/// (`privacy::scoped_key`, owner decision 2026-12-01); a node's `node:<node>` and a listener's
+/// `service:<node>|<listener>` show the node by `privacy::node_label` (a cluster member's ID clear,
+/// the node's configured name hashed; owner decision 2026-12-01); the others (MACs, device ids,
+/// addresses, CIDRs) stay. A record's `key`
 /// attribute is shown by the same rule. The observation feed's `source_record_id` and raw `key`
 /// follow it too (`feed.rs`, DSC-918, ADR-1118 note (m)).
 pub(crate) fn shown_key(own: &SourceId, key: &str, level: u8) -> String {
@@ -450,6 +452,9 @@ mod tests {
     /// separator); a text that does not have the one form `apply.rs` writes is replaced.
     #[test]
     fn dsc_906_a_proposal_text_hides_names_holding_its_separator() {
+        // REQ: DSC-918 (T31.9b ninth review) - names hashed now are compared with labels
+        // made later: the process-wide key must not change between.
+        let _key = crate::privacy::test_key_lock();
         let text = |host: &str, net: &str| {
             format!("the host name `{host}` on the network `{net}` appears on both devices")
         };
@@ -475,6 +480,9 @@ mod tests {
     /// every time, and level 0 shows it as it is.
     #[test]
     fn dsc_906_names_are_hashed_at_level_one() {
+        // REQ: DSC-918 (T31.9b ninth review) - names hashed now are compared with labels
+        // made later: the process-wide key must not change between.
+        let _key = crate::privacy::test_key_lock();
         let a = shown("kitchen-hub", 1);
         assert_ne!(a, "kitchen-hub");
         assert_eq!(a, shown("kitchen-hub", 1));
@@ -714,14 +722,19 @@ mod tests {
             hidden.contains("net:192.0.2.0/24|") && hidden.contains("upstream:"),
             "a network's key keeps its CIDR, an upstream's its shape: {hidden}"
         );
-        // What stays clear by design: a member's ID and address, a listener's key, a port's id
-        // (with its source's label: one label for every record of the source).
+        // What stays clear by design: a member's ID and address, a listener's key (its node's
+        // configured name hashed, owner decision 2026-12-01), a port's id (with its source's
+        // label: one label for every record of the source).
         let home_label = format!("unifi:{}", shown("secret-home", 1));
         let snmp_label = format!("snmp:{}", shown("secret-switch", 1));
+        assert!(
+            !hidden.contains("dns1"),
+            "the node's name is hashed: {hidden}"
+        );
         for clear in [
             "node:0a1b2c3d4e5f6071".to_owned(),
             "192.0.2.53:8443".to_owned(),
-            "service:dns1|Udp:0.0.0.0:53".to_owned(),
+            format!("service:{}|Udp:0.0.0.0:53", shown("dns1", 1)),
             format!("{home_label}|a|port3"),
             format!("\"source\":\"{home_label}\""),
             format!("{snmp_label}|device|3"),
@@ -956,6 +969,9 @@ mod tests {
     /// in the proposal's text).
     #[test]
     fn dsc_906_network_matching_reads_the_stored_attribute_at_level_one() {
+        // REQ: DSC-918 (T31.9b ninth review) - names hashed now are compared with labels
+        // made later: the process-wide key must not change between.
+        let _key = crate::privacy::test_key_lock();
         let (_d, mut e) = engine();
         let h = |src: &str, key: &str, mac: &str| {
             let mut r = host(src, key, mac, 1_000_000);

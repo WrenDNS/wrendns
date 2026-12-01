@@ -123,3 +123,163 @@ async fn api_014_cmdb_routes_never_return_a_planted_credential() {
     assert!(!attrs.contains(QUERY_TOKEN), "{attrs}");
     h.src.cmdb.stop();
 }
+
+/// An API token of the admin with the agent scope the feed's reads need (`cmdb:observe`).
+fn observe_bearer(h: &crate::credential_tests::Harness) -> String {
+    let (id, secret) = (
+        wrendns_api::auth::crypto::random_id(),
+        wrendns_api::auth::crypto::random_secret(),
+    );
+    let state = h.auth.state();
+    state
+        .create_token(
+            &id,
+            h.admin_id,
+            "observer",
+            &wrendns_api::auth::crypto::secret_hash(&secret),
+            "admin",
+            None,
+            crate::pipeline::unix_now(),
+        )
+        .unwrap();
+    state
+        .set_token_agent(&id, "cmdb:observe", None, None)
+        .unwrap();
+    format!("tt_{id}_{secret}")
+}
+
+/// REQ: API-014, DSC-918 (ADR-1118 notes of 2026-12-01 (i) and (m)) - the observation feed sends
+/// the source's record as the CMDB keeps it: with the CMDB and the feed on at privacy level 0 (where
+/// nothing is hashed), no feed page, snapshot page or status, and no forwarded read of them, holds a
+/// planted credential, the source's raw record included; the upstream's address is sent with its
+/// password replaced by the marker. It fails when the configuration adapter keeps the URL as
+/// configured.
+#[tokio::test]
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)] // one sweep of the feed's reads
+async fn api_014_the_observation_feed_never_holds_a_planted_credential() {
+    let extra = format!(
+        "[[upstream]]\nname = \"tokened\"\nurl = \"https://doh2.example/dns-query?token={QUERY_TOKEN}&x=1\"\n\
+         [cmdb]\nenabled = true\n[cmdb_feed]\nenabled = true\n[telemetry.qlog]\nprivacy_level = 0\n"
+    );
+    let h = harness(&extra);
+    let cfg = h.src.config.load_full();
+    assert_eq!(cfg.telemetry.qlog.privacy_level, 0);
+    let own = Own {
+        node_id: "n1".into(),
+        name: "n1".into(),
+        primary: true,
+        ephemeral: false,
+        witness: false,
+    };
+    let rt = std::sync::Arc::clone(&h.src.cmdb);
+    let g = rt.next_generation();
+    rt.reconcile(g, &cfg, h.dir_path(), &own, Feeds::default());
+    let bearer = observe_bearer(&h);
+    let get = |uri: String| {
+        let mut req = h.request("GET", &uri, None);
+        req.headers_mut()
+            .insert("authorization", format!("Bearer {bearer}").parse().unwrap());
+        req
+    };
+
+    // The snapshot, page by page, until both upstreams are in it (the first tick runs at start).
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut raw_address = false;
+    for _ in 0..200 {
+        seen.clear();
+        raw_address = false;
+        let mut upstreams = 0;
+        let mut after = String::new();
+        for _ in 0..100 {
+            let uri = format!("/api/v1/observations/snapshot?limit=500{after}");
+            let (s, _, t) = h.send(get(uri.clone())).await;
+            if s != StatusCode::OK {
+                break;
+            }
+            let v: Value = serde_json::from_str(&t).unwrap();
+            for o in v["items"].as_array().cloned().unwrap_or_default() {
+                if o["ci_category"] == "upstream" {
+                    upstreams += 1;
+                    raw_address |= o["raw"]["address"]
+                        .as_str()
+                        .is_some_and(|a| a == "https://me:<redacted>@doh.example/dns-query");
+                }
+            }
+            seen.push((uri, t));
+            match v["next"].as_str() {
+                Some(n) => after = format!("&after={n}"),
+                None => break,
+            }
+        }
+        if upstreams >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // The ring from the epoch's first change, every page.
+    let (_, _, t) = h
+        .send(get("/api/v1/observations/snapshot?limit=1".into()))
+        .await;
+    let v: Value = serde_json::from_str(&t).unwrap();
+    let epoch = v["cursor"]
+        .as_str()
+        .unwrap()
+        .split('.')
+        .next()
+        .unwrap()
+        .to_owned();
+    let mut after = format!("{epoch}.0");
+    let mut changes = 0;
+    for _ in 0..100 {
+        let uri = format!("/api/v1/observations?limit=500&after={after}");
+        let (s, _, t) = h.send(get(uri.clone())).await;
+        assert_eq!(s, StatusCode::OK, "{uri}: {t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        changes += v["items"].as_array().map_or(0, Vec::len);
+        let more = v["more"] == true;
+        let next = v["next"].as_str().map(str::to_owned);
+        seen.push((uri, t));
+        match next {
+            Some(n) if more => after = n,
+            _ => break,
+        }
+    }
+    assert!(changes > 0, "the ring holds the records");
+    let (s, _, t) = h.send(get("/api/v1/observations/status".into())).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    seen.push(("status".into(), t));
+
+    // The same reads as a member forwards them to the producer.
+    let backend = crate::api_backend::ApiBackend {
+        src: std::sync::Arc::clone(&h.src),
+    };
+    let req = serde_json::json!({"after": null, "limit": 500, "max_bytes": 1 << 20, "by": "peer", "min_level": 0});
+    for read in [
+        serde_json::json!({"read": "observations", "req": req}),
+        serde_json::json!({"read": "observations_snapshot", "req": req}),
+        serde_json::json!({"read": "observations_status"}),
+    ] {
+        seen.push((
+            format!("forwarded {}", read["read"]),
+            crate::federated::answer_wire(&backend, &read),
+        ));
+    }
+    rt.stop();
+
+    for (what, text) in &seen {
+        assert!(
+            leaks(text).is_empty(),
+            "{what} leaks {:?}: {text}",
+            leaks(text)
+        );
+        assert!(
+            !text.contains(QUERY_TOKEN),
+            "{what} leaks the query token: {text}"
+        );
+    }
+    assert!(
+        raw_address,
+        "the snapshot holds the upstream, its raw address with the password replaced: {seen:?}"
+    );
+}

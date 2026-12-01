@@ -36,8 +36,8 @@ use wrendns_api::observations_api::{
 };
 use wrendns_api::problem::Problem;
 use wrendns_observation::{
-    Address, BodyHash, CiCategory, Kind, Mac, NameKind, Observation, Parent, Relation, SCHEMA,
-    Serial, SerialRank, SerialRole, SourceSystem, StableKey,
+    Address, BodyHash, CiCategory, Kind, Mac, NameKind, Observation, ObservationError, Parent,
+    Relation, SCHEMA, Serial, SerialRank, SerialRole, SourceSystem, StableKey,
 };
 
 use super::model::{RecKind, Record, SourceBatch, SourceId, class_of, kind_of, norm_port};
@@ -233,6 +233,15 @@ struct Live {
     /// Records the latest batch of each source feed left out for want of room (ADR-1118 note (m)):
     /// while any is the health reason `cmdb_feed_full` says new devices may be hidden.
     left_out: LeftOut,
+}
+
+impl Live {
+    /// REQ: DSC-918 (owner decision 2026-12-01; T31.9b ninth review) - the producer as the reads
+    /// name it, at the level its epoch is written at: a cluster member's ID stays clear, a
+    /// standalone node's name is hashed as everywhere else (`privacy::node_label`).
+    fn producer_shown(&self) -> String {
+        super::privacy::node_label(&self.producer, self.level)
+    }
 }
 
 /// REQ: DSC-918 (T31.9b third review; ADR-1118 note (m)) - records left out of the feed, by the
@@ -484,7 +493,7 @@ impl Feed {
                 return Err(gap());
             };
             (
-                live.producer.clone(),
+                live.producer_shown(),
                 epoch,
                 live.ring.floor(),
                 items,
@@ -549,7 +558,7 @@ impl Feed {
             }
             let next = if more { last.map(|k| hex(k)) } else { None };
             (
-                live.producer.clone(),
+                live.producer_shown(),
                 live.ring.epoch(),
                 live.ring.head(),
                 items,
@@ -610,7 +619,7 @@ impl Feed {
         };
         if let Some(live) = self.lock().as_ref() {
             s.running = true;
-            s.producer = Some(live.producer.clone());
+            s.producer = Some(live.producer_shown());
             s.epoch = Some(format!("{:016x}", live.ring.epoch()));
             s.floor = live.ring.floor();
             s.head = live.ring.head();
@@ -833,7 +842,12 @@ pub(crate) struct Producer {
     feed: Arc<Feed>,
     /// `source_instance`'s first part: the cluster's ID (or the standalone node's name).
     prefix: String,
-    /// This node's ID (`collector`).
+    /// REQ: DSC-918 (owner decision 2026-12-01; T31.9b ninth review) - whether `prefix` is the
+    /// standalone node's name (a name a person gave, shown by `privacy::node_label`) rather than the
+    /// cluster's ID (which stays clear).
+    named_prefix: bool,
+    /// This node's ID (`collector`): a cluster member's ID, or the standalone node's name; shown by
+    /// `privacy::node_label`.
     collector: String,
     track: HashMap<String, Track>,
     /// REQ: DSC-918 (ADR-1118 note (m)) - what the tracked records cost the snapshot store, never
@@ -1004,6 +1018,7 @@ impl Producer {
         Self {
             feed,
             prefix: prefix.to_owned(),
+            named_prefix: false,
             collector: collector.to_owned(),
             track: HashMap::new(),
             snapshot_bytes: 0,
@@ -1012,6 +1027,28 @@ impl Producer {
             key_gen: 0,
             warned: std::collections::HashSet::new(),
         }
+    }
+
+    /// REQ: DSC-918 (owner decision 2026-12-01; T31.9b ninth review) - the prefix is the standalone
+    /// node's name, not a cluster's ID: hashed at level 1 as the node's name is everywhere.
+    #[must_use]
+    pub(crate) fn with_named_prefix(mut self) -> Self {
+        self.named_prefix = true;
+        self
+    }
+
+    /// `source_instance`'s first part as sent at `level`.
+    fn prefix_at(&self, level: u8) -> String {
+        if self.named_prefix {
+            super::privacy::node_label(&self.prefix, level)
+        } else {
+            self.prefix.clone()
+        }
+    }
+
+    /// `collector` as sent at `level`: a cluster member's ID clear, a node's name hashed.
+    fn collector_at(&self, level: u8) -> String {
+        super::privacy::node_label(&self.collector, level)
     }
 
     /// REQ: DSC-918, DSC-922 (owner decision 2026-12-01; ADR-1118 note (m)) - a change of privacy
@@ -1039,9 +1076,10 @@ impl Producer {
         self.key_gen = key_gen;
     }
 
-    /// REQ: DSC-918 - one source record as a full observation (normalised by the crate), or `None`
-    /// when the source is not one of the feed's or the crate refuses the record. `origin` is the
-    /// record's source as its parts (the batch's, as the adapter built it).
+    /// REQ: DSC-918 - one source record as a full observation (normalised by the crate), or the
+    /// crate's error (its field and a fixed text, never a value) when the source is not one of the
+    /// feed's or the crate refuses the record (T31.9b ninth review: the warning names it). `origin`
+    /// is the record's source as its parts (the batch's, as the adapter built it).
     #[allow(clippy::too_many_lines)] // one field of section 3.1 after another
     pub(crate) fn observation(
         &self,
@@ -1049,19 +1087,19 @@ impl Producer {
         origin: &SourceId,
         at_ms: i64,
         ctx: &Ctx<'_>,
-    ) -> Option<Observation> {
-        let sys = SourceSystem::new(kind_of(&r.source)).ok()?;
+    ) -> Result<Observation, ObservationError> {
+        let sys = SourceSystem::new(kind_of(&r.source))?;
         // REQ: DSC-918 (owner decision 2026-12-01; T31.9b sixth review) - the instance as sent: a
         // router's, agent's or import's configured name is its label at level 1, built from the
         // source's parts, so `obs_id` is stable within a level.
-        let instance = instance_of(&self.prefix, origin, ctx.level);
+        let instance = instance_of(&self.prefix_at(ctx.level), origin, ctx.level);
         let window = (at_ms / 1_000)
             .div_euclid(WINDOW_SECS)
             .saturating_mul(WINDOW_SECS);
         let mut o = Observation::new(
             sys,
             &instance,
-            &self.collector,
+            &self.collector_at(ctx.level),
             &r.key,
             at_ms,
             window,
@@ -1166,7 +1204,7 @@ impl Producer {
         let raw: Map<String, Value> = r.attrs.clone().into_iter().collect();
         o.raw = Some(redact(&raw));
         apply_privacy(&mut o, origin, ctx.level);
-        o.finish().ok()
+        o.finish()
     }
 
     /// REQ: DSC-918 - one batch: a full observation for a new or changed record, a `seen` once per
@@ -1180,6 +1218,8 @@ impl Producer {
         let feed = feed_of(batch);
         let mut ops: Vec<Op> = Vec::new();
         let mut refused = 0u64;
+        // REQ: DSC-918 (T31.9b ninth review) - why the first refused record of this batch was.
+        let mut first_refusal: Option<ObservationError> = None;
         let mut left = LeftOut::default();
         let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
         // REQ: DSC-918 (ADR-1118 note (m)) - the snapshot store never passes its cap: a new record
@@ -1190,9 +1230,13 @@ impl Producer {
         // `untracked`, and the batch's count raises `cmdb_feed_full`.
         let cap = self.feed.snapshot_cap();
         for r in &batch.records {
-            let Some(o) = self.observation(r, &batch.origin, at_ms, ctx) else {
-                refused = refused.saturating_add(1);
-                continue;
+            let o = match self.observation(r, &batch.origin, at_ms, ctx) {
+                Ok(o) => o,
+                Err(e) => {
+                    refused = refused.saturating_add(1);
+                    first_refusal.get_or_insert(e);
+                    continue;
+                }
             };
             let key = key_of(
                 o.source_system.as_str(),
@@ -1275,16 +1319,31 @@ impl Producer {
         // REQ: DSC-918 (T31.9b seventh review) - a source whose records the feed refuses (a
         // configured name the configuration accepts but an observation's `source_instance` may not
         // hold: a hidden format or bidirectional character, or more than its byte limit) is said
-        // once, by its label, besides `wrendns_cmdb_feed_refused_total`.
-        if refused > 0 {
+        // once, by its label, besides `wrendns_cmdb_feed_refused_total`. T31.9b ninth review: the
+        // warning carries the observation crate's error (its field and fixed text, never a value),
+        // once per source and field, and gives the rename advice only when the field is
+        // `source_instance` (a record key or a collector is not fixed by renaming the source).
+        if let Some(e) = first_refusal {
             let label = super::privacy::source_label(&batch.origin, ctx.level);
-            if self.warned.insert(label.clone()) {
-                tracing::warn!(
-                    source = %label,
-                    refused,
-                    "the observation feed refused records of a source: its source_instance (the cluster ID, `/`, the configured name and a feed suffix such as `#devices`) must be at most {} bytes in all and hold no control, hidden format or bidirectional character and no leading or trailing space; rename the source (DNS is unaffected)",
-                    wrendns_observation::record::INSTANCE_MAX
-                );
+            if self.warned.insert(format!("{label}\0{}", e.field)) {
+                if e.field == "source_instance" {
+                    tracing::warn!(
+                        source = %label,
+                        refused,
+                        field = e.field,
+                        error = %e.reason,
+                        "the observation feed refused records of a source: its source_instance (the cluster ID, `/`, the configured name and a feed suffix such as `#devices`) must be at most {} bytes in all and hold no control, hidden format or bidirectional character and no leading or trailing space; rename the source (DNS is unaffected)",
+                        wrendns_observation::record::INSTANCE_MAX
+                    );
+                } else {
+                    tracing::warn!(
+                        source = %label,
+                        refused,
+                        field = e.field,
+                        error = %e.reason,
+                        "the observation feed refused records of a source: the observation's field named here does not meet its rule (DNS is unaffected)"
+                    );
+                }
             }
         }
         if batch.complete {
@@ -1330,10 +1389,12 @@ impl Producer {
 
     fn gone_of(&self, t: &Track, at_ms: i64, window: i64) -> Option<Observation> {
         let sys = SourceSystem::new(&t.source_system).ok()?;
+        // The level the tracked record was written at: `observe` has followed the batch's level
+        // before any `gone` (none known: hashed, the cautious reading).
         let mut o = Observation::new(
             sys,
             &t.source_instance,
-            &self.collector,
+            &self.collector_at(self.level.unwrap_or(1)),
             &t.record_id,
             at_ms,
             window,

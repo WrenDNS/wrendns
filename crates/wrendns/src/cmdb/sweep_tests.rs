@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::adapters::{self, NetRow, WorkloadRow};
+use super::adapters::{self, NetRow, NodeRow, WorkloadRow};
 use super::feed::{Ctx, Feed, Producer};
 use super::model::{RecKind, Record, SourceBatch, SourceId};
 use super::thread::Feeds;
@@ -125,7 +125,7 @@ fn toml_str(s: &str) -> String {
 #[allow(clippy::format_push_string)] // a test's configuration
 fn config_toml() -> String {
     let mut t = String::from(
-        "[cmdb]\nenabled = true\n[cmdb_feed]\nenabled = true\n[telemetry.qlog]\nprivacy_level = 1\n\
+        "[node]\nname = \"zqmark-node\"\n[cmdb]\nenabled = true\n[cmdb_feed]\nenabled = true\n[telemetry.qlog]\nprivacy_level = 1\n\
          [[client]]\nname = \"zqmark-laptop\"\nmatch = [\"aa:bb:cc:00:00:02\"]\n",
     );
     for (i, n) in ROUTERS.iter().enumerate() {
@@ -178,6 +178,25 @@ fn source_batches(now: i64) -> Vec<SourceBatch> {
         out.push(SourceBatch::new(origin, records, true, now));
     }
     out
+}
+
+/// The cluster's members as the members feed gives them: node IDs in the cluster's form, one
+/// advertising an address, one a host name holding the marker.
+fn members() -> Vec<NodeRow> {
+    vec![
+        NodeRow {
+            id: "0a1b2c3d4e5f6071".into(),
+            address: "https://192.0.2.50:8443".into(),
+            primary: true,
+            version: "1.1.0".into(),
+        },
+        NodeRow {
+            id: "1b2c3d4e5f607182".into(),
+            address: "https://zqmark-member.lan:8443".into(),
+            primary: false,
+            version: "1.1.0".into(),
+        },
+    ]
 }
 
 fn bearer_for(h: &Harness, user: i64, scope: &str, agent: Option<&str>) -> String {
@@ -293,8 +312,12 @@ fn found(text: &str) -> Option<String> {
 /// `from_networks`); the routers' and the SNMP agent's batches are built by hand in the record
 /// model those adapters write (`source_batches`: per source one device with two MAC interfaces, a
 /// device key, a serial, a switch port and its owner, and the marker in every name and free-text
-/// attribute), not from raw UniFi or SNMP fixtures; the cluster's members are not in it (their
-/// records carry node IDs and host names, ADR-1118 note (m)). Then every route of the handlers of
+/// attribute), not from raw UniFi or SNMP fixtures. The node is named with the marker (`[node]
+/// name`, owner decision 2026-12-01: the node's configured name is a name a person gave), so its
+/// listeners' keys and `node` attributes hold it, and the cluster's members come through a members
+/// feed (`Feeds.nodes`, read by `adapters::from_cluster`), one advertising a host name holding the
+/// marker. A standalone node's own record, `source_instance` prefix, `collector` and producer are
+/// `dsc_918_a_standalone_node_is_one_label`'s. Then every route of the handlers of
 /// `cmdb_api.rs` and `observations_api.rs` (enumerated from their `utoipa::path` annotations and
 /// their router registrations, whatever the path, so a route added there without being swept
 /// fails here), and every other route under a `cmdb` or `observation` path (from the OpenAPI
@@ -395,6 +418,7 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
         &own,
         Feeds {
             prefix: Some("cluster-1".into()),
+            nodes: Some(Arc::new(members)),
             ..Feeds::default()
         },
     );
@@ -403,7 +427,10 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
     })
     .await;
     let at = i64::try_from(now).unwrap();
-    let mut batches = vec![adapters::from_config(&cfg, "n1", at)];
+    let mut batches = vec![
+        adapters::from_config(&cfg, &crate::http::node_name(&cfg), at),
+        adapters::from_cluster(&members(), at),
+    ];
     batches.push(adapters::from_workloads(
         &[WorkloadRow {
             namespace: "zqmark-ns".into(),
@@ -713,46 +740,58 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
     }
 }
 
-/// REQ: DSC-918 (T31.9b seventh review) - a source whose records the feed refuses (a configured
-/// name the configuration accepts but an observation's `source_instance` may not hold) is said
-/// once in the log at level 0, not only counted.
+/// REQ: DSC-918 (T31.9b seventh and ninth reviews) - a source whose records the feed refuses is
+/// said once in the log at level 0, not only counted, with the observation crate's error (its field
+/// and text): a configured name an observation's `source_instance` may not hold gets the rename
+/// advice; a record key the crate refuses (a trailing space) names `source_record_id` and gets no
+/// rename advice, since renaming the source would not help.
 #[test]
 fn dsc_918_a_source_the_feed_refuses_is_said_once() {
-    let feed = Arc::new(Feed::default());
-    feed.start("node-a", 2, 0);
-    let mut p = Producer::new(Arc::clone(&feed), "cluster-1", "node-a");
-    let origin = SourceId::named("unifi", "home\u{200b}x").with_feed("devices");
-    let mut r = Record::new(
-        &origin.key(),
-        "aa:bb:cc:00:00:01",
-        RecKind::Device,
-        1_800_000_000,
-    );
-    r.text("mac", "aa:bb:cc:00:00:01");
-    let b = SourceBatch::new(origin, vec![r], true, 1_800_000_000);
+    let batch = |name: &str, key: &str| {
+        let origin = SourceId::named("unifi", name).with_feed("devices");
+        let mut r = Record::new(&origin.key(), key, RecKind::Device, 1_800_000_000);
+        r.text("mac", "aa:bb:cc:00:00:01");
+        SourceBatch::new(origin, vec![r], true, 1_800_000_000)
+    };
     let nowhere = |_: std::net::IpAddr| -> Option<String> { None };
     let ctx = Ctx {
         level: 0,
         locate: &nowhere,
         key_gen: 0,
     };
-    let out = Captured::default();
-    let w = out.clone();
-    let sub = tracing_subscriber::fmt()
-        .with_writer(move || w.clone())
-        .with_max_level(tracing::Level::INFO)
-        .finish();
-    tracing::subscriber::with_default(sub, || {
-        tracing::callsite::rebuild_interest_cache();
-        p.observe(&b, &ctx);
-        p.observe(&b, &ctx);
-    });
-    let log = out.text();
-    assert_eq!(
-        log.matches("the observation feed refused records").count(),
-        1,
-        "{log}"
-    );
+    for (b, field, rename) in [
+        (
+            batch("home\u{200b}x", "aa:bb:cc:00:00:01"),
+            "source_instance",
+            true,
+        ),
+        (batch("ok", "port-1 "), "source_record_id", false),
+    ] {
+        let feed = Arc::new(Feed::default());
+        feed.start("node-a", 2, 0);
+        let mut p = Producer::new(Arc::clone(&feed), "cluster-1", "node-a");
+        let out = Captured::default();
+        let w = out.clone();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(move || w.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        tracing::subscriber::with_default(sub, || {
+            tracing::callsite::rebuild_interest_cache();
+            p.observe(&b, &ctx);
+            p.observe(&b, &ctx);
+        });
+        let log = out.text();
+        assert_eq!(
+            log.matches("the observation feed refused records").count(),
+            1,
+            "{field}: {log}"
+        );
+        assert!(log.contains(&format!("field=\"{field}\"")), "{log}");
+        assert!(log.contains("error="), "{log}");
+        assert_eq!(log.contains("rename the source"), rename, "{field}: {log}");
+    }
 }
 
 /// A node with the CMDB at privacy `level`, the routers' and the SNMP agent's batches in, an
@@ -895,4 +934,152 @@ async fn dsc_918_a_change_after_a_new_hash_key_asks_for_a_reload() {
     assert_eq!(v["code"], "labels_changed", "{t}");
     assert_eq!(s0, StatusCode::NOT_FOUND, "without labels: {t0}");
     h.src.cmdb.stop();
+}
+
+/// REQ: DSC-918 (owner decision 2026-12-01; T31.9b ninth review; ADR-1118 note (m)) - a standalone
+/// node's configured name is one label at level 1 wherever it shows: its own record's key
+/// (`node:<name>`), its listeners' keys (`service:<name>|...`) and `node` attribute, and in the feed
+/// the `source_instance` prefix, the `collector` and the producer the reads name. The label is the
+/// same in every place, so a listener still joins its node record. At level 0 the name is shown as
+/// before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)] // the reads at two levels, as in the sweep
+async fn dsc_918_a_standalone_node_is_one_label() {
+    const NAME: &str = "zqmark-pi";
+    // Labels computed here are compared with output made later.
+    let _key = crate::privacy::test_key_lock();
+    for level in [1u8, 0] {
+        let h = harness_with(
+            &format!(
+                "[node]\nname = \"{NAME}\"\n[cmdb]\nenabled = true\n[cmdb_feed]\nenabled = true\n\
+                 [telemetry.qlog]\nprivacy_level = {level}\n"
+            ),
+            None,
+            vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
+            wrendns_api::auth::Settings::default(),
+        );
+        let cfg = h.src.config.load_full();
+        // A standalone node is its own ID (`discovery::runtime::own_of`).
+        let own = crate::discovery::runtime::own_of(None, &cfg);
+        assert_eq!(own.node_id, NAME);
+        let op = bearer_for(&h, h.admin_id, "admin", None);
+        let companion = bearer_for(&h, h.admin_id, "admin", Some("cmdb:observe"));
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::clone(&h.src.cmdb);
+        let g = rt.next_generation();
+        rt.reconcile(g, &cfg, dir.path(), &own, Feeds::default());
+        let label = super::privacy::node_label(NAME, level);
+        if level == 1 {
+            assert!(found(&label).is_none(), "{label}");
+        } else {
+            assert_eq!(label, NAME);
+        }
+
+        // The feed's snapshot, once the node's and its listeners' records are in it.
+        let mut items: Vec<Value> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..400 {
+            let (s, t) = call(
+                &h,
+                &companion,
+                "GET",
+                "/api/v1/observations/snapshot?limit=500",
+                None,
+            )
+            .await;
+            if s == StatusCode::OK {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                items = v["items"].as_array().cloned().unwrap_or_default();
+                if items.iter().any(|o| o["ci_category"] == "node")
+                    && items.iter().any(|o| o["ci_category"] == "service")
+                {
+                    seen.push(t);
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let node = items
+            .iter()
+            .find(|o| o["ci_category"] == "node")
+            .expect("the node's record");
+        assert_eq!(node["source_record_id"], format!("node:{label}"), "{node}");
+        let services: Vec<&Value> = items
+            .iter()
+            .filter(|o| o["ci_category"] == "service")
+            .collect();
+        assert_ne!(services.len(), 0, "the listeners' records");
+        for s in &services {
+            assert_eq!(s["attrs"]["node"], label.as_str(), "{s}");
+            assert!(
+                s["source_record_id"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("service:{label}|")),
+                "{s}"
+            );
+        }
+        for o in &items {
+            assert_eq!(o["collector"], label.as_str(), "{o}");
+            assert!(
+                o["source_instance"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("{label}/")),
+                "{o}"
+            );
+        }
+        let (_, t) = call(&h, &companion, "GET", "/api/v1/observations/status", None).await;
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["producer"], label.as_str(), "{t}");
+        seen.push(t);
+        let cursor = serde_json::from_str::<Value>(&seen[0]).unwrap()["cursor"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let epoch = cursor.split('.').next().unwrap();
+        let (s, t) = call(
+            &h,
+            &companion,
+            "GET",
+            &format!("/api/v1/observations?limit=500&after={epoch}.0"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["producer"], label.as_str(), "{t}");
+        seen.push(t);
+
+        // The CMDB's view: the node CI and the listeners, by the same label.
+        let (s, t) = call(&h, &op, "GET", "/api/v1/cmdb/cis?limit=500", None).await;
+        assert_eq!(s, StatusCode::OK, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        seen.push(t);
+        let mut keys = Vec::new();
+        for c in v["items"].as_array().unwrap() {
+            let id = c["id"].as_str().unwrap();
+            let (s, t) = call(&h, &op, "GET", &format!("/api/v1/cmdb/cis/{id}"), None).await;
+            assert_eq!(s, StatusCode::OK, "{t}");
+            let d: Value = serde_json::from_str(&t).unwrap();
+            for r in d["records"].as_array().cloned().unwrap_or_default() {
+                keys.push(r["key"].as_str().unwrap_or_default().to_owned());
+            }
+            seen.push(t);
+        }
+        assert!(keys.contains(&format!("node:{label}")), "{keys:?}");
+        assert!(
+            keys.iter()
+                .any(|k| k.starts_with(&format!("service:{label}|"))),
+            "{keys:?}"
+        );
+        rt.stop();
+        let all = seen.concat();
+        if level == 1 {
+            assert!(found(&all).is_none(), "{}", found(&all).unwrap_or_default());
+        } else {
+            // Level 0 is unchanged: the keys, the prefix and the collector above hold the name.
+            assert!(all.contains(&format!("\"collector\":\"{NAME}\"")), "{all}");
+        }
+    }
 }

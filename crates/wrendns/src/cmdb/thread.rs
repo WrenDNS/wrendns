@@ -119,6 +119,9 @@ pub(crate) struct FeedArgs {
     pub(crate) feed: Arc<Feed>,
     /// `source_instance`'s first part.
     pub(crate) prefix: String,
+    /// REQ: DSC-918 (owner decision 2026-12-01; T31.9b ninth review) - `prefix` is the standalone
+    /// node's name (hashed at level 1), not a cluster's ID.
+    pub(crate) named_prefix: bool,
     /// This node's ID (`collector`, and the producer the reads name).
     pub(crate) collector: String,
 }
@@ -224,10 +227,14 @@ fn run(args: &Args) {
     };
     // REQ: DSC-918 (T31.9b) - the producer, when the feed is on: it runs here whether or not the
     // CMDB does, and a CMDB that failed to open does not stop it.
-    let mut producer = args
-        .feed
-        .as_ref()
-        .map(|f| Producer::new(Arc::clone(&f.feed), &f.prefix, &f.collector));
+    let mut producer = args.feed.as_ref().map(|f| {
+        let p = Producer::new(Arc::clone(&f.feed), &f.prefix, &f.collector);
+        if f.named_prefix {
+            p.with_named_prefix()
+        } else {
+            p
+        }
+    });
     let mut locator = Locator::default();
     let mut next_tick = 0i64;
     let mut next_maintain = now_fn(args).saturating_add(MAINTAIN_SECS);
@@ -625,6 +632,7 @@ mod tests {
         a.feed = Some(FeedArgs {
             feed: Arc::clone(&feed),
             prefix: "c1".into(),
+            named_prefix: false,
             collector: "n1".into(),
         });
         let h = spawn(a).unwrap();

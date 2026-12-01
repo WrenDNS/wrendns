@@ -47,7 +47,12 @@
 //! as the adapter gave them ([`SourceId`]), never by parsing a composed key; a key the store
 //! holds is matched whole against the configured sources ([`Sources`]). The hash is the same
 //! everywhere, so a source's records still group and a port still joins its device. The
-//! cluster's ID and the node IDs are not names a person gave and stay clear.
+//! cluster's ID and the node IDs (exactly as the cluster makes them) are not names a person gave
+//! and stay clear.
+//!
+//! **The node's configured name** (owner decision 2026-12-01, ADR-1118 note (m) item (54)):
+//! `[node] name`, else the host name, is a name a person gave. At level 1 it is hashed whole
+//! wherever it shows, by one function ([`node_label`]) so the label is the same in every place.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -112,7 +117,8 @@ pub(crate) const CLEAR_ATTRS: &[&str] = &[
     "vlan_id",
     "gateway",
     "purpose",
-    // A listener, an upstream's protocol, a cluster member.
+    // A listener, an upstream's protocol, a cluster member. A listener's `node` is the node's
+    // configured name, shown by [`node_label`] (hashed at level 1 unless it is a node ID).
     "protocol",
     "node",
     "version",
@@ -277,10 +283,11 @@ pub(crate) fn scoped_value(own: &SourceId, value: &str, level: u8) -> String {
 /// name ([`super::view::shown_key`] handles those): one scoped by the record's own source (a
 /// port's `<source>|<device>|<port>`) shows the source's label; one that starts with another
 /// source of several (`snmp:`) is hashed whole, since the name in it cannot be found without
-/// parsing. Any other is kept only when it has a shape the node builds from typed values
-/// ([`typed_key`]: a MAC, an IP address, `ip:<address>`, `node:<id>`, `subnet:<CIDR>`,
-/// `network:<CIDR>|<VLAN>`, `service:<node>|...`) and hashed whole otherwise (T31.9b seventh review:
-/// a key in no shape is treated as a name, as an attribute in no list is).
+/// parsing. A node's own keys (`node:<node>` from `cluster`, `service:<node>|<listener>` from
+/// `config`) show the node by [`node_label`] ([`node_key`]). Any other is kept only when it has a
+/// shape the node builds from typed values ([`typed_key`]: a MAC, an IP address, `ip:<address>`,
+/// `subnet:<CIDR>`, `network:<CIDR>|<VLAN>`) and hashed whole otherwise (T31.9b seventh review: a
+/// key in no shape is treated as a name, as an attribute in no list is).
 pub(crate) fn scoped_key(own: &SourceId, key: &str, level: u8) -> String {
     if level == 0 {
         return key.to_owned();
@@ -288,9 +295,12 @@ pub(crate) fn scoped_key(own: &SourceId, key: &str, level: u8) -> String {
     if let Some(t) = own_tail(own, key) {
         return format!("{}|{t}", source_label(own, level));
     }
+    if let Some(k) = node_key(own, key, level) {
+        return k;
+    }
     match key.split_once(':') {
         Some((kind, _)) if INSTANCE_KINDS.contains(&kind) => super::view::shown(key, level),
-        _ if typed_key(own, key) => key.to_owned(),
+        _ if typed_key(key) => key.to_owned(),
         _ => super::view::shown(key, level),
     }
 }
@@ -304,23 +314,16 @@ pub(crate) fn is_mac(s: &str) -> bool {
             .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// REQ: DSC-918 (T31.9b seventh and eighth reviews) - a record key of a shape the node builds from
-/// typed values (`adapters.rs`), which holds no name: a MAC, an IP address, `ip:<address>`,
-/// `subnet:<CIDR>`, `network:<CIDR>|<VLAN>`; `node:<id>` only from the `cluster` source and only
-/// when the ID has the cluster's form ([`is_node_id`]); and `service:<node>|<listener>` only from
-/// the `config` source and only in the listener form the adapter writes ([`is_service_key`]).
-/// Whatever else follows `node:` or `service:` is hashed whole (eighth review: these prefixes no
-/// longer pass any text clear).
-fn typed_key(own: &SourceId, key: &str) -> bool {
+/// REQ: DSC-918 (T31.9b seventh, eighth and ninth reviews) - a record key of a shape the node
+/// builds from typed values (`adapters.rs`), which holds no name: a MAC, an IP address,
+/// `ip:<address>`, `subnet:<CIDR>`, `network:<CIDR>|<VLAN>`. A node's keys (`node:`, `service:`)
+/// are [`node_key`]'s; whatever else follows those prefixes is hashed whole.
+fn typed_key(key: &str) -> bool {
     if is_mac(key) || is_ip(key) {
         return true;
     }
     match key.split_once(':') {
         Some(("ip", ip)) => is_ip(ip),
-        Some(("node", id)) => own.kind == "cluster" && own.instance.is_none() && is_node_id(id),
-        Some(("service", rest)) => {
-            own.kind == "config" && own.instance.is_none() && is_service_key(rest)
-        }
         Some(("subnet", c)) => is_cidr(c),
         Some(("network", rest)) => rest
             .split_once('|')
@@ -329,33 +332,63 @@ fn typed_key(own: &SourceId, key: &str) -> bool {
     }
 }
 
-/// REQ: DSC-918 (T31.9b eighth review) - a cluster member's ID as the cluster makes it: lowercase
-/// hex digits (`wrendns_cluster::pki::node_id`, 16 of them), at most 64.
-fn is_node_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
+/// REQ: DSC-918 (T31.9b eighth and ninth reviews) - a cluster member's ID exactly as the cluster
+/// makes it (`wrendns_cluster::pki::node_id`): 16 lowercase hex digits. Any other text is not an
+/// ID: a short hex word (`cafe`) may be a name a person gave.
+pub(crate) fn is_node_id(id: &str) -> bool {
+    id.len() == 16
         && id
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// REQ: DSC-918 (T31.9b eighth review) - the part after `service:` in the form the configuration
-/// adapter writes for a listener: `<node>|<Udp|Tcp|Dot|Doh|Doh3|Doq|api>:<socket address>`, where
-/// the node is the node's host name (letters, digits, `-`, `_` and `.`, as the `node` attribute
-/// shows it).
-fn is_service_key(rest: &str) -> bool {
-    let Some((node, listener)) = rest.split_once('|') else {
-        return false;
-    };
-    let host = !node.is_empty()
-        && node.len() <= 253
-        && node
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+/// REQ: DSC-918 (owner decision 2026-12-01; T31.9b ninth review; ADR-1118 note (m)) - a node as
+/// shown at `level`. The node's configured name (`[node] name`, else the host name) is a name a
+/// person gave: at level 1 and above it is hashed whole wherever it shows (the node part of a
+/// listener's `service:<node>|...`, a listener's `node` attribute, a standalone node's
+/// `node:<name>` record key, and for a standalone node the feed's `source_instance` prefix, its
+/// `collector` and the producer the reads name), with this one function so the label is the same in
+/// every place and a listener still joins its node record. A cluster member's ID ([`is_node_id`])
+/// stays clear. At level 0 nothing changes.
+pub(crate) fn node_label(node: &str, level: u8) -> String {
+    if level == 0 || is_node_id(node) {
+        node.to_owned()
+    } else {
+        super::view::shown(node, level)
+    }
+}
+
+/// REQ: DSC-918 (owner decision 2026-12-01; T31.9b ninth review) - a node's own record keys at
+/// level 1: `node:<node>` from the `cluster` source, and `service:<node>|<listener>` from the
+/// `config` source in the listener form the adapter writes ([`is_listener`]), keep their prefix and
+/// listener and show the node by [`node_label`]. `None` for any other key (another source, another
+/// shape, another case), which the caller hashes whole unless it is typed.
+fn node_key(own: &SourceId, key: &str, level: u8) -> Option<String> {
+    if own.instance.is_some() {
+        return None;
+    }
+    if own.kind == "cluster"
+        && let Some(node) = key.strip_prefix("node:")
+    {
+        return Some(format!("node:{}", node_label(node, level)));
+    }
+    if own.kind == "config"
+        && let Some(rest) = key.strip_prefix("service:")
+        && let Some((node, listener)) = rest.rsplit_once('|')
+        && is_listener(listener)
+    {
+        return Some(format!("service:{}|{listener}", node_label(node, level)));
+    }
+    None
+}
+
+/// REQ: DSC-918 (T31.9b eighth review) - the listener part of a `service:` key as the configuration
+/// adapter writes it: `<Udp|Tcp|Dot|Doh|Doh3|Doq|api>:<socket address>`.
+fn is_listener(listener: &str) -> bool {
     let Some((proto, addr)) = listener.split_once(':') else {
         return false;
     };
-    host && matches!(
+    matches!(
         proto,
         "Udp" | "Tcp" | "Dot" | "Doh" | "Doh3" | "Doq" | "api"
     ) && addr.parse::<std::net::SocketAddr>().is_ok()
@@ -558,7 +591,11 @@ fn clear_value(k: &str, v: &mut Value, rec: &Rec<'_>, top: bool, level: u8) {
         ("device_key" | "owner" | "attached_owner", Value::String(s)) => {
             *s = scoped_value(rec.own, s, level);
         }
-        ("device_key" | "owner" | "attached_owner", x) => hash_all(x, level),
+        // REQ: DSC-918 (owner decision 2026-12-01; T31.9b ninth review) - a listener's node is the
+        // node's configured name: shown as every place shows it ([`node_label`]); a `node` that is
+        // not text is hashed whole.
+        ("node", Value::String(s)) => *s = node_label(s, level),
+        ("device_key" | "owner" | "attached_owner" | "node", x) => hash_all(x, level),
         _ => hide_inside(v, rec, level),
     }
 }

@@ -199,6 +199,7 @@ impl Runtime {
             thread::FeedArgs {
                 feed: Arc::clone(&self.feed),
                 prefix: feeds.prefix.clone().unwrap_or_else(|| node.clone()),
+                named_prefix: feeds.prefix.is_none(),
                 collector: own.node_id.clone(),
             }
         });

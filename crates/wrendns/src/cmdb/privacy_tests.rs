@@ -428,7 +428,7 @@ fn dsc_918_every_adapter_key_is_classified() {
         .iter()
         .flat_map(|b| b.records.iter().map(move |r| (&b.origin, r)))
     {
-        if let Some(o) = p.observation(r, origin, AT * 1000, &ctx) {
+        if let Ok(o) = p.observation(r, origin, AT * 1000, &ctx) {
             observed += 1;
             let attrs: Map<String, Value> = o.attrs.into_iter().collect();
             keys_of(&attrs, &mut keys);
@@ -614,6 +614,9 @@ fn home() -> SourceId {
 /// credential is dropped; at level 0 nothing changes.
 #[test]
 fn dsc_918_an_unknown_key_is_hashed_at_level_1() {
+    // REQ: DSC-918 (T31.9b ninth review) - names hashed now are compared with labels
+    // made later: the process-wide key must not change between.
+    let _key = crate::privacy::test_key_lock();
     let original = json!({
         "note": "marker-note",
         "marker-topnum": 3,
@@ -665,6 +668,9 @@ fn dsc_918_an_unknown_key_is_hashed_at_level_1() {
 /// record; the adapters' own spellings keep their rules.
 #[test]
 fn dsc_918_a_key_in_another_case_never_passes_clear() {
+    // REQ: DSC-918 (T31.9b ninth review) - names hashed now are compared with labels
+    // made later: the process-wide key must not change between.
+    let _key = crate::privacy::test_key_lock();
     let original = json!({
         "Key": "client:marker-Key-upper",
         "KEY": "upstream:marker-KEY",
@@ -722,6 +728,9 @@ fn dsc_918_a_key_in_another_case_never_passes_clear() {
 /// object a key in no list (one that holds no credential word) is hashed with its value.
 #[test]
 fn dsc_918_the_keys_of_a_map_are_hashed_at_level_1() {
+    // REQ: DSC-918 (T31.9b ninth review) - names hashed now are compared with labels
+    // made later: the process-wide key must not change between.
+    let _key = crate::privacy::test_key_lock();
     let original = json!({
         "per_user": {"marker-anna": 3, "inner": {"marker-bob": "x"}, "mac": "aa:bb:cc:00:00:07"},
         "member_of": [{"marker-group": true}],
@@ -762,6 +771,9 @@ fn dsc_918_the_keys_of_a_map_are_hashed_at_level_1() {
 /// source is hashed whole, and so are the feed's `parent` and stable key built from them.
 #[test]
 fn dsc_918_a_clear_key_holds_only_what_its_class_allows() {
+    // REQ: DSC-918 (T31.9b ninth review) - labels computed now are compared with output made
+    // later: the process-wide key must not change between.
+    let _key = crate::privacy::test_key_lock();
     let original = json!({
         "addresses": ["192.0.2.77", "marker-addr.local", "2001:db8::1",
                       {"address": "marker-pi.home.example:8443", "prefixLength": 24},
@@ -834,20 +846,82 @@ fn dsc_918_a_clear_key_holds_only_what_its_class_allows() {
         "ip:192.0.2.7",
         "subnet:192.0.2.0/24",
         "network:192.0.2.0/24|20",
-        "service:n1|Udp:0.0.0.0:53",
-        "service:dns-1.lan|api:[::]:8443",
+        "service:0123456789abcdef|Udp:0.0.0.0:53",
+        "service:0123456789abcdef|api:[::]:8443",
     ] {
         assert_eq!(crate::cmdb::view::shown_key(&config, k, 1), k, "{k} stays");
     }
-    // REQ: DSC-918 (T31.9b eighth review) - `node:` and `service:` keep only a typed value: a node
-    // ID in the cluster's form from the `cluster` source, a listener in the adapter's form from
-    // the `config` source; any other text after them, or the same key from another source, is
-    // hashed whole.
+    // REQ: DSC-918 (T31.9b eighth and ninth reviews; owner decision 2026-12-01) - `node:` and
+    // `service:` keep only a typed value: a node ID exactly in the cluster's form (16 lowercase hex
+    // digits) from the `cluster` source, a listener in the adapter's form from the `config` source.
+    // The node's configured name in them is hashed by the one rule (`node_label`), the same label
+    // in the node record's key, a listener's key and its `node` attribute, so a listener still
+    // joins its node. Any other text after them, or the same key from another source, is hashed
+    // whole.
     assert_eq!(
         crate::cmdb::view::shown_key(&cluster, "node:0123456789abcdef", 1),
         "node:0123456789abcdef",
         "a member's ID stays"
     );
+    let named = crate::cmdb::view::shown("zqmark-pi", 1);
+    assert_eq!(node_label("zqmark-pi", 1), named);
+    assert_eq!(node_label("zqmark-pi", 0), "zqmark-pi", "level 0 keeps it");
+    assert_eq!(
+        crate::cmdb::view::shown_key(&cluster, "node:zqmark-pi", 1),
+        format!("node:{named}"),
+        "a standalone node's record"
+    );
+    for (k, want) in [
+        (
+            "service:zqmark-pi|Udp:0.0.0.0:53",
+            format!("service:{named}|Udp:0.0.0.0:53"),
+        ),
+        (
+            "service:zqmark-pi|api:[::]:8443",
+            format!("service:{named}|api:[::]:8443"),
+        ),
+    ] {
+        assert_eq!(crate::cmdb::view::shown_key(&config, k, 1), want);
+    }
+    let mut attrs = json!({"node": "zqmark-pi", "key": "service:zqmark-pi|Udp:0.0.0.0:53"})
+        .as_object()
+        .unwrap()
+        .clone();
+    hide(&mut attrs, &config, "service:zqmark-pi|Udp:0.0.0.0:53", 1);
+    assert_eq!(
+        attrs["node"],
+        named.as_str(),
+        "the node attribute: the same label"
+    );
+    let mut member = json!({"node": "0123456789abcdef"})
+        .as_object()
+        .unwrap()
+        .clone();
+    hide(
+        &mut member,
+        &config,
+        "service:0123456789abcdef|Udp:0.0.0.0:53",
+        1,
+    );
+    assert_eq!(member["node"], "0123456789abcdef", "a node ID stays");
+    // REQ: DSC-918 (T31.9b ninth review) - only exactly the cluster's form is an ID: a short hex
+    // word may be a name, and 15 or 17 digits are not the cluster's.
+    for id in [
+        "cafe",
+        "ada",
+        "decade",
+        "0123456789abcde",
+        "0123456789abcdef0",
+    ] {
+        assert!(!is_node_id(id), "{id}");
+        let k = format!("node:{id}");
+        assert_eq!(
+            crate::cmdb::view::shown_key(&cluster, &k, 1),
+            format!("node:{}", crate::cmdb::view::shown(id, 1)),
+            "{k} is hashed"
+        );
+    }
+    assert!(is_node_id("0123456789abcdef"));
     let unifi = SourceId {
         kind: "unifi".into(),
         instance: Some("home".into()),
@@ -976,7 +1050,7 @@ fn dsc_918_a_configured_source_has_one_label() {
         shown("snmp:marker-router|device|3")
     );
     for kept in [
-        "service:dns1|Udp:0.0.0.0:53",
+        "service:0a1b2c3d4e5f6071|Udp:0.0.0.0:53",
         "aa:bb:cc:00:00:01",
         "ip:192.0.2.1",
         "config|x",
