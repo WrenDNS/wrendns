@@ -115,7 +115,7 @@ async fn dsc_919_a_hint_for_an_unknown_id_is_404_and_the_hints_follow_the_regist
         let (s, v) = hint(&h, missing, &json!({ "uid": UID, "name": "Printer" })).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{missing}: {v}");
     }
-    assert!(h.auth.state().managed(KIND).unwrap().is_empty());
+    assert_eq!(h.auth.state().managed(KIND).unwrap().len(), 0);
     // A bad body is refused before anything is stored.
     for bad in [
         json!({ "uid": "dev_0123456789abcdef0123456789abcdef", "name": "Printer" }),
@@ -127,7 +127,7 @@ async fn dsc_919_a_hint_for_an_unknown_id_is_404_and_the_hints_follow_the_regist
         let (s, v) = hint(&h, &printer, &bad).await;
         assert!(s.is_client_error(), "{bad}: {s} {v}");
     }
-    assert!(h.auth.state().managed(KIND).unwrap().is_empty());
+    assert_eq!(h.auth.state().managed(KIND).unwrap().len(), 0);
     let (s, v) = hint(
         &h,
         &printer,
@@ -211,6 +211,7 @@ async fn dsc_919_a_hint_reaches_no_configuration() {
 /// REQ: DSC-919 (T31.10a AC 3) - the owner: kept when a write leaves it out, removed by an empty
 /// string, and at privacy level 1 hashed like names (in the list, a change and the hint's name).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::many_single_char_names)] // the request helpers' (status, value) pairs
 async fn dsc_919_owner_is_kept_and_hashed_at_privacy_level_1() {
     let h = node("");
     let id = device(&h, "laptop", "192.0.2.50", Some(" Alex Example ")).await;

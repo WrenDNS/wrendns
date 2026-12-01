@@ -5864,30 +5864,11 @@ fn plan_client(
             let id = current
                 .and_then(|c| c.id.as_ref())
                 .map_or_else(crate::client_ids::new_id, ToString::to_string);
-            // REQ: DSC-919 (T31.10a) - the owner: absent keeps the one the device has (a caller
-            // that does not know the field, or a form at privacy level 1 that cannot show it, never
-            // takes it away); an empty string removes it.
-            let had = current
-                .and_then(|c| c.owner.as_ref())
-                .map(ToString::to_string);
-            let owner = match input.owner.as_deref().map(str::trim) {
-                None => had.clone(),
-                Some("") => None,
-                Some(o) => Some(o.to_owned()),
-            };
-            // REQ: DSC-919, CLU-010 (T31.10a) - a member that does not know the field refuses a
-            // device that carries one: a new owner waits until every member knows it.
-            if owner.is_some()
-                && owner != had
-                && let Err(why) = crate::upgrade_gate::enforce(
-                    src.cluster.as_deref(),
-                    wrendns_cluster::gate::Feature::ClientOwners,
-                )
-            {
-                return Err(Problem::new(Code::UpgradeRequired, why).hint(
-                    "Upgrade the member named, then set the owner again. DNS is unaffected.",
-                ));
-            }
+            let owner = owner_of_write(
+                src,
+                current.and_then(|c| c.owner.as_deref()),
+                input.owner.as_deref(),
+            )?;
             // REQ: OBS-025 — `kind` overrides identification (a class name, or `unknown`).
             let json = serde_json::json!({ "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()), "id": id, "owner": owner });
             let c: wrendns_config::ClientConfig = serde_json::from_value(json)
@@ -5927,6 +5908,33 @@ fn plan_client(
         candidate: Arc::new(candidate),
         baseline: src.config.load_full(),
     })
+}
+
+/// REQ: DSC-919 (T31.10a) - the owner a device write stores: absent (`sent` is `None`) keeps the
+/// one the device `had`, so a caller that does not know the field, or a form at privacy level 1 that
+/// cannot show it, never takes it away; an empty string removes it. A new owner waits until every
+/// member knows the field (CLU-010): a member that does not refuses a device that carries one.
+fn owner_of_write(
+    src: &Sources,
+    had: Option<&str>,
+    sent: Option<&str>,
+) -> Result<Option<String>, Problem> {
+    let owner = match sent.map(str::trim) {
+        None => had.map(str::to_owned),
+        Some("") => None,
+        Some(o) => Some(o.to_owned()),
+    };
+    if owner.is_some()
+        && owner.as_deref() != had
+        && let Err(why) = crate::upgrade_gate::enforce(
+            src.cluster.as_deref(),
+            wrendns_cluster::gate::Feature::ClientOwners,
+        )
+    {
+        return Err(Problem::new(Code::UpgradeRequired, why)
+            .hint("Upgrade the member named, then set the owner again. DNS is unaffected."));
+    }
+    Ok(owner)
 }
 
 /// The `state.db` kind for an API kind.

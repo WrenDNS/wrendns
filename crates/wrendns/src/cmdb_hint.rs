@@ -106,7 +106,7 @@ pub(crate) fn display_name<'a>(
 fn registry(cfg: &Config) -> HashSet<&str> {
     cfg.client
         .iter()
-        .filter_map(|c| c.id.as_ref().map(|i| i.as_str()))
+        .filter_map(|c| c.id.as_ref().map(wrendns_config::SafeString::as_str))
         .collect()
 }
 
