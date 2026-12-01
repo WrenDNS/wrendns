@@ -198,6 +198,8 @@ pub(crate) fn harness_toml(
                             crate::upgrade_gate::HOLD.apply(&mut c);
                         }
                         crate::server::follow_allowed(&s2, &c);
+                        // REQ: DSC-925 (T44.0) - as the server's reload does.
+                        crate::client_names::reconcile_in(&s2, &c);
                         s2.config.store(Arc::new(c));
                     })
                     .is_ok()

@@ -2447,10 +2447,25 @@ impl Backend for ApiBackend {
         // configuration has no pins; the devices are read from the unheld one, so an edit that
         // copies the entry back (the UI form, MCP) keeps the pin it has stored.
         let cfg = unheld_config(&self.src);
+        // REQ: DSC-925 (T44.0) - when each name last changed and what changed it.
+        let name_meta = self
+            .src
+            .auth
+            .get()
+            .map(|a| crate::client_names::all(a.state()))
+            .unwrap_or_default();
         cfg.client
             .iter()
             .map(|c| {
                 let mut info = client_info(c, &managed);
+                let meta = name_meta.get(c.name.as_str());
+                info.name_changed_at =
+                    meta.and_then(|m| m.changed_at.and_then(|t| i64::try_from(t).ok()));
+                info.name_origin = Some(
+                    meta.map_or(crate::client_names::NameOrigin::Unknown, |m| m.origin)
+                        .as_str()
+                        .to_owned(),
+                );
                 // ADR-050 — a device without its own groups takes its network's.
                 let (effective, from) = effective_groups(clients, c);
                 info.effective_groups = effective;
@@ -5310,6 +5325,25 @@ impl Backend for ApiBackend {
                 }
                 return Ok(out);
             }
+            // REQ: DSC-925 (T44.0) - who set the name, read when a reload finds a name it has no
+            // record of (a new device or a rename; an edit of another field keeps the record).
+            // Left before the store write, so a reload that runs between the write and this
+            // request's own (a timer, a file watcher) still finds it; withdrawn when the write
+            // fails. The caller's word comes from the entry node, which may be another member:
+            // only the five kinds of caller are taken from it.
+            let data_dir = src.config.load().node.data_dir.to_string();
+            let name_hint = plan.after.as_ref().map(|c| {
+                let origin = crate::client_names::NameOrigin::from_caller(
+                    w.origin.as_deref().unwrap_or("unknown"),
+                );
+                crate::client_names::hint(&data_dir, c.name.as_str(), origin);
+                (c.name.to_string(), origin)
+            });
+            let withdraw_hint = || {
+                if let Some((n, o)) = &name_hint {
+                    crate::client_names::withdraw(&data_dir, n, *o);
+                }
+            };
             let stored = {
                 let (state, w, after) = (Arc::clone(&state), w.clone(), plan.after.clone());
                 tokio::task::spawn_blocking(move || {
@@ -5334,13 +5368,16 @@ impl Backend for ApiBackend {
                     }
                 })
                 .await
-                .map_err(|e| Problem::internal(format!("request worker failed: {e}")))?
+                .map_err(|e| Problem::internal(format!("request worker failed: {e}")))
+                .inspect_err(|_| withdraw_hint())?
             };
-            let version = stored.map_err(|e| match e {
-                ManagedError::VersionConflict { current } => version_conflict(current),
-                ManagedError::NotFound { .. } => Problem::not_found(e.to_string()),
-                ManagedError::State(e) => Problem::internal(e.to_string()),
-            })?;
+            let version = stored
+                .map_err(|e| match e {
+                    ManagedError::VersionConflict { current } => version_conflict(current),
+                    ManagedError::NotFound { .. } => Problem::not_found(e.to_string()),
+                    ManagedError::State(e) => Problem::internal(e.to_string()),
+                })
+                .inspect_err(|_| withdraw_hint())?;
             // Apply: the main loop re-reads the files and state.db, validates, and swaps.
             provenance(&w.by, version);
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -5452,6 +5489,8 @@ fn managed_names(src: &Sources) -> Vec<String> {
 
 fn client_info(c: &wrendns_config::ClientConfig, managed: &[String]) -> ClientInfo {
     ClientInfo {
+        name_changed_at: None,
+        name_origin: None,
         name: c.name.to_string(),
         matches: c.match_keys.iter().map(ToString::to_string).collect(),
         groups: c.groups.iter().map(ToString::to_string).collect(),

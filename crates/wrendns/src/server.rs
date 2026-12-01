@@ -1248,6 +1248,15 @@ async fn start_http(
         auth.agents()
             .set_require_approval(cfg.agents.require_approval);
         let _ = sources.auth.set(Arc::clone(&auth));
+        // REQ: DSC-925 (T44.0) - when each device's name changed, from the configuration in force at
+        // start (a restore's marker, a file edited while the node was down).
+        {
+            let (src, cfg) = (Arc::clone(sources), sources.config.load_full());
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::client_names::reconcile_in(&src, &cfg);
+            })
+            .await;
+        }
         // REQ: DSC-001 (T25.2) — the `[discovery]` section as the files set it, at start. The files'
         // own copy is audited, never `cfg`, which may already hold what the API stored.
         let file = sources.file_config.load_full();
@@ -2199,6 +2208,15 @@ async fn reload(
     }
     reconcile_discovery(sources, pipeline, &new);
     reconcile_cmdb(sources, pipeline, &new);
+    // REQ: DSC-925 (T44.0) - a device name that changed in this reload is recorded with what changed
+    // it (the write's hint, else the files). Off the main loop's thread; DNS never waits on it.
+    {
+        let (src, cfg) = (Arc::clone(sources), new.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::client_names::reconcile_in(&src, &cfg);
+        })
+        .await;
+    }
     if let Some(a) = &sources.anomalies {
         a.reconfigure(&new);
     }

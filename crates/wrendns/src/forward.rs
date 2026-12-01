@@ -68,6 +68,10 @@ pub(crate) enum Write {
         by: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         simulate: Option<SimulateOpts>,
+        /// REQ: DSC-925 (T44.0) - the entry node's word for the caller (absent from an older node:
+        /// `unknown`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
     },
     /// REQ: OBS-014 (ADR-103) — acknowledging anomalies (not configuration, so a Git-managed cluster takes it too).
     AnomalyAck(AnomalyAckWrite),
@@ -119,6 +123,7 @@ impl std::fmt::Debug for Write {
                 expect,
                 by,
                 simulate,
+                origin,
             } => f
                 .debug_struct("Client")
                 .field("name", name)
@@ -127,6 +132,7 @@ impl std::fmt::Debug for Write {
                 .field("expect", expect)
                 .field("by", by)
                 .field("simulate", simulate)
+                .field("origin", origin)
                 .finish(),
             Self::AnomalyAck(a) => f.debug_tuple("AnomalyAck").field(a).finish(),
             Self::ListsRefresh(a) => f.debug_tuple("ListsRefresh").field(a).finish(),
@@ -162,6 +168,7 @@ impl From<ClientWrite> for Write {
             expect: w.expect,
             by: w.by,
             simulate: w.simulate,
+            origin: w.origin,
         }
     }
 }
@@ -325,6 +332,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
             expect,
             by,
             simulate,
+            origin,
         } => {
             let deleting = input.is_none();
             let r = local
@@ -335,6 +343,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                     expect,
                     by: format!("{by} via {via}"),
                     simulate,
+                    origin,
                 })
                 .await
                 .map(|c| serde_json::to_value(c).unwrap_or_default());
