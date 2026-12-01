@@ -170,6 +170,41 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
   }
   const say = (...a) => quiet || console.log(...a);
 
+  // BT-A3's resume state, keyed by the run, so a NEW tab can go on with the test. A tab that a
+  // frame's link or form took away cannot always come back: Safari (macOS and the iOS simulator,
+  // 2026-12-01) blocked every way back into that tab with "Navigation was blocked by
+  // Cross-Origin-Opener-Policy", and a new tab has its own sessionStorage. The shell writes the
+  // lines and the step reached (`/stub/a3-state`, same-origin only); the companion's a3-gone page
+  // load marks the step that left (`gone`), so a step that took the tab away is known even if the
+  // shell's last write was lost in the navigation. Bounded like the log: 64 runs (oldest dropped),
+  // 16 KiB a state, 64 lines, 6 hours.
+  const A3_STEPS = ['script', 'link', 'form', 'popup'];
+  const A3_MAX_RUNS = 64;
+  const A3_MAX_BYTES = 16 * 1024;
+  const A3_MAX_LINES = 64;
+  const A3_TTL_MS = 6 * 3600_000;
+  const a3States = new Map(); // run -> {seq, lines, done, pending, gone, at}
+  const validRun = (r) => typeof r === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(r);
+  function a3Get(r) {
+    const s = a3States.get(r);
+    if (s && s.at + A3_TTL_MS < Date.now()) {
+      a3States.delete(r);
+      return null;
+    }
+    return s || null;
+  }
+  function a3Put(r, s) {
+    a3States.delete(r);
+    a3States.set(r, { ...s, at: Date.now() });
+    while (a3States.size > A3_MAX_RUNS) a3States.delete(a3States.keys().next().value);
+  }
+  function a3MarkGone(r, via) {
+    if (!validRun(r) || !A3_STEPS.includes(via)) return;
+    const s = a3Get(r) || { seq: 0, lines: [], done: [], pending: null, gone: [] };
+    if (!s.gone.includes(via)) a3Put(r, { ...s, gone: [...s.gone, via] });
+  }
+  const a3Public = (s) => (s ? { seq: s.seq, lines: s.lines, done: s.done, pending: s.pending, gone: s.gone } : null);
+
   // ===== the stub node ========================================================================
   const nodeSessions = new Map(); // value -> {user, csrf, sid, exp, authTime}
   const user = { id: 1, name: 'alice', role: 'admin' };
@@ -374,6 +409,34 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
     if (path === '/stub/log') {
       if (sfs && sfs !== 'same-origin') return err(res, 403, 'cross_site_refused');
       return json(res, 200, logs.get(run) || []);
+    }
+    if (path === '/stub/a3-state') {
+      // Same-origin only: a read needs Sec-Fetch-Site same-origin (or none), a write also the
+      // shell's own Origin.
+      if (sfs && sfs !== 'same-origin') return err(res, 403, 'cross_site_refused');
+      if (!validRun(run)) return err(res, 400, 'bad_run');
+      if (req.method === 'GET') return json(res, 200, a3Public(a3Get(run)));
+      if (req.method !== 'POST') return err(res, 405, 'method_not_allowed');
+      if (!shellOrigins.includes(origin)) return err(res, 403, 'origin_refused');
+      let b;
+      try {
+        b = JSON.parse(await body(req, A3_MAX_BYTES));
+      } catch {
+        return err(res, 400, 'bad_request');
+      }
+      const old = a3Get(run);
+      if (!b || !Number.isInteger(b.seq) || b.seq < 0) return err(res, 400, 'bad_request');
+      if (old && old.seq >= b.seq) return json(res, 200, { ok: false, stale: true });
+      if (b.clear === true) {
+        a3Put(run, { seq: b.seq, lines: [], done: [], pending: null, gone: [] });
+        return json(res, 200, { ok: true });
+      }
+      const okLines = Array.isArray(b.lines) && b.lines.length <= A3_MAX_LINES && b.lines.every((l) => Array.isArray(l) && l.length === 4 && typeof l[0] === 'string' && l[0].length <= 100);
+      const okDone = Array.isArray(b.done) && b.done.every((v) => A3_STEPS.includes(v));
+      const okPending = b.pending === null || A3_STEPS.includes(b.pending);
+      if (!okLines || !okDone || !okPending) return err(res, 400, 'bad_request');
+      a3Put(run, { seq: b.seq, lines: b.lines, done: [...new Set(b.done)], pending: b.pending, gone: old ? old.gone : [] });
+      return json(res, 200, { ok: true });
     }
     if (path === '/stub/ping') {
       finish(200);
@@ -599,7 +662,7 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
             'Referrer-Policy': 'no-referrer',
             'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'",
           },
-          `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>CMDB: signing in</title>
+          `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>CMDB: signing in</title>
 <link rel="stylesheet" href="/t/gate.css"><script src="/c/callback.js" defer></script></head>
 <body data-origin-seen="${esc(o)}" data-code="${esc(code)}" data-stub="${esc(form.get('stub') === 'nometa' ? 'nometa' : '')}"data-launch-origins="${esc(launchOrigins.join(' '))}"${status === 200 ? ` data-ticket="${esc(t)}"` : ''}>
 <h1>CMDB callback (stub companion)</h1><p id="status">working</p><ol id="checks"></ol><p id="next"></p></body></html>`,
@@ -653,6 +716,9 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
     const m = /^\/t\/([a-z0-9-]+)\.html$/.exec(path);
     if (m) {
       const name = m[1];
+      // The step that took BT-A3's shell tab away (or opened this page in a new tab): kept for
+      // the run's resume state; the shell ignores a step it already finished.
+      if (name === 'a3-gone') a3MarkGone(run, url.searchParams.get('via') || url.searchParams.get('from'));
       const headers = compHeaders(name === 'a5' ? frameOrigins.join(' ') : testAncestors);
       if (name === 'a1-set') headers['Set-Cookie'] = `__Host-cmdb_a1=${run}; Path=/; Secure; HttpOnly; SameSite=Strict`;
       return send(res, 200, { 'Content-Type': TYPES['.html'], ...headers }, testPage(name));
@@ -664,7 +730,7 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
   }
 
   function testPage(name) {
-    return `<!doctype html><html lang="en"><head>${ORIGINS_TAG}<meta charset="utf-8"><title>CMDB test page ${name}</title>
+    return `<!doctype html><html lang="en"><head>${ORIGINS_TAG}<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>CMDB test page ${name}</title>
 <link rel="stylesheet" href="/t/gate.css"><script src="/t/t.js" defer></script></head>
 <body data-case="${name}"><h1>CMDB (stub companion): ${name}</h1><p id="status">working</p><div id="ui"></div><ol id="checks"></ol></body></html>`;
   }

@@ -204,15 +204,37 @@ const CASES = {
   },
   async 'a3-gone'() {
     check('bt-a3.the_shell_tab_was_navigated_away', true, false);
-    // BT-A3 goes on after this: the shell page kept its lines and the step reached in this tab's
-    // sessionStorage, so a link back to the same run (or the Back button) continues the test.
+    // BT-A3 goes on after this: the shell keeps its lines and the step reached on the stub server
+    // under the run, and this page's load told the server which step left. Safari (macOS and the
+    // iOS simulator, 2026-12-01) blocked every way back into this tab ("Navigation was blocked by
+    // Cross-Origin-Opener-Policy"), so the person opens the shell's address in a NEW tab, typed
+    // or pasted: a tab opened by a link from this page may carry the same block.
     const from = q.get('via') || q.get('from');
     if (['script', 'link', 'form', 'popup'].includes(from) && /^[A-Za-z0-9_-]{1,40}$/.test(run || '')) {
+      const url = `${OWN.origins.ss}/?case=bt-a3&run=${run}`;
+      say('To go on with BT-A3, open this address in a NEW tab (type or paste it; do not follow a link from this page):');
+      const code = document.createElement('code');
+      code.id = 'a3-resume-url';
+      code.textContent = url;
+      $('#ui').append(code);
+      say('The test goes on there with the remaining steps. Going back in this tab may work in other browsers:');
       const a = document.createElement('a');
       a.id = 'back-to-a3';
-      a.href = `${OWN.origins.ss}/?case=bt-a3&run=${run}`;
-      a.textContent = 'Back to BT-A3 (it goes on with the remaining steps)';
+      a.href = url;
+      a.textContent = 'Back to BT-A3 in this tab';
       $('#ui').append(a);
+      // Optional: does this tab carry the frame's sandbox (no allow-modals)? A sandboxed tab
+      // returns false from confirm() at once, with no dialog. Recorded, not asserted.
+      button('a3-gone-confirm', 'Optional: check whether this tab is sandboxed (press OK if a dialog shows)', () => {
+        const t0 = performance.now();
+        let r;
+        try {
+          r = confirm('BT-A3: press OK');
+        } catch (e) {
+          r = `threw ${e.name}`;
+        }
+        check('bt-a3.gone_tab_confirm_returned', r, undefined, `${Math.round(performance.now() - t0)} ms; false with no dialog means this tab kept the frame's sandbox`);
+      });
     }
   },
   async 'm7-popup'() {
