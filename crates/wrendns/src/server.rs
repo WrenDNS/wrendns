@@ -1824,7 +1824,10 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         http_stopped.clone(),
     ));
     // REQ: CLU-902 (T43.5) — the update rollout: the primary (or a single node) drives it and
-    // carries its record; every other member keeps the primary's record.
+    // carries its record; every other member keeps the primary's record. REQ: API-910 (T43.6) —
+    // the primary checks an administrator's proof itself (`update_proof::verify`).
+    #[cfg(unix)]
+    crate::update_rollout::set_verifier(crate::update_proof::verify);
     #[cfg(unix)]
     tokio::spawn(crate::update_rollout::run(
         Arc::clone(&sources),

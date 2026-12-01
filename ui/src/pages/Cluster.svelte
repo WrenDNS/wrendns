@@ -23,12 +23,20 @@
   import NodeCompare, { COMPARE_WINDOWS } from '../lib/components/NodeCompare.svelte';
   import { refreshHealth } from '../lib/health.svelte';
   import { tick } from 'svelte';
+  // REQ: API-910, API-901 (T43.7; ADR-1124 point 20) — the banner and the Update column; the dialog and
+  // its views are a lazy chunk (`UpdateHost` in App) opened from here.
+  import UpdateBanner from '../lib/components/UpdateBanner.svelte';
+  import CopyBox from '../lib/components/CopyBox.svelte';
+  import { activeRollout, howFor, nodeWord, openUpdate, refreshUpdates, stepTone, stepWord, updateReturn, updates } from '../lib/updates.svelte';
 
   let view = $state<S['ClusterView'] | null>(null);
   let info = $state<S['SystemInfo'] | null>(null);
   let error = $state<unknown>(null);
 
+  let nowS = $state(Math.floor(Date.now() / 1000));
   async function load() {
+    nowS = Math.floor(Date.now() / 1000);
+    void refreshUpdates();
     try {
       view = await api.cluster();
       // A standalone node's own maintenance window comes from its system information.
@@ -39,6 +47,13 @@
     }
   }
   $effect(() => poll(load, 5000));
+  // REQ: API-910 (design 8.1, D5) — the return from the identity provider after "Sign in again to
+  // update" lands here with the outcome, which the main bundle already took out of the address
+  // (`takeUpdateReturn`): the chunk's return page shows it (and asks for the code).
+  $effect(() => {
+    if (updateReturn.value) openUpdate('return');
+  });
+  const urollout = $derived(activeRollout(updates.overview));
 
   // REQ: OBS-028 (ADR-128) — the node comparison, read on every tab so its tab can say when a
   // node is odd (ADR-121); the window is remembered in this browser.
@@ -294,6 +309,7 @@
   <ErrorNote error={maintError} />
 
   {#if view && !view.enabled}
+    <UpdateBanner />
     <!-- REQ: CLU-014 (T27.11) — the schedule is kept on a single node too: it applies once the node is in a cluster. -->
     <DrillSchedule />
     <section class="card" data-testid="cluster-standalone">
@@ -445,6 +461,7 @@ wrendns cluster join tt_join_…</pre>
     <Tabs {tabs} active={tab} label="Cluster" />
     <TabPanel active={tab}>
     {#if tab === 'nodes'}
+      <UpdateBanner />
       <!-- REQ: CLU-008 (T6.14) — the cluster at a glance. -->
       <section class="card">
         <h2>Topology<HelpButton id="cluster-topology" /></h2>
@@ -464,6 +481,8 @@ wrendns cluster join tt_join_…</pre>
                 <th>Secrets<HelpButton id="cluster-secrets" /></th>
                 <th>Serving DNS</th>
                 <th>Version</th>
+                <!-- REQ: API-910 (T43.7, design 8.4) — each node's update state, the step by hand where it needs one. -->
+                <th>Update<HelpButton id="update-rollout" /></th>
                 <th>Uptime</th>
               </tr>
             </thead>
@@ -576,6 +595,28 @@ wrendns cluster join tt_join_…</pre>
                     {/if}
                   </td>
                   <td class="small">{n.version}</td>
+                  <td class="small" data-testid="cluster-node-update">
+                    {#if updates.overview?.nodes.find((x) => x.node === n.nodeId)}
+                      {@const u = updates.overview.nodes.find((x) => x.node === n.nodeId)!}
+                      {@const st = urollout?.steps.find((x) => x.node === n.nodeId)}
+                      {#if st}
+                        <span class="badge {stepTone(st.state)}" data-testid="cluster-node-update-state" data-state={st.state}>{stepWord(st, u, nowS)}</span>
+                      {:else}
+                        {@const w = nodeWord(u, updates.overview.available?.version)}
+                        <span class="badge {w.tone}" data-testid="cluster-node-update-state">{w.word}</span>
+                        {#if w.manual}
+                          {@const h = howFor(u)}
+                          <details class="how">
+                            <summary>How</summary>
+                            <p data-testid="cluster-node-update-how">{h.text}</p>
+                            <CopyBox cmd={h.cmd} testid="cluster-node-update-cmd" />
+                          </details>
+                        {/if}
+                      {/if}
+                    {:else}
+                      <span class="muted" title="No update status for this node">–</span>
+                    {/if}
+                  </td>
                   <td class="small">
                     {duration(n.uptimeSeconds)}
                     {#if n.restarts}<div class="warn-text">{n.restarts} restart{n.restarts === 1 ? '' : 's'}</div>{/if}
@@ -584,7 +625,7 @@ wrendns cluster join tt_join_…</pre>
                 </tr>
                 {#if maintFor === n.nodeId}
                   <tr class="maint-row">
-                    <td colspan="7">
+                    <td colspan="8">
                       <MaintenanceForm
                         node={apiNode(n)}
                         label={n.thisNode ? 'this node' : (n.pod ?? n.site)}
@@ -598,7 +639,7 @@ wrendns cluster join tt_join_…</pre>
                 {/if}
                 {#if removeFor === n.nodeId}
                   <tr class="maint-row">
-                    <td colspan="7">
+                    <td colspan="8">
                       <NodeRemoveForm
                         nodeId={n.nodeId}
                         site={n.site}
@@ -612,7 +653,7 @@ wrendns cluster join tt_join_…</pre>
                 {/if}
                 {#if drillFor === n.nodeId}
                   <tr class="maint-row">
-                    <td colspan="7">
+                    <td colspan="8">
                       <DrillForm
                         node={apiNode(n)}
                         label={n.thisNode ? 'this node' : (n.pod ?? n.site)}
@@ -626,7 +667,7 @@ wrendns cluster join tt_join_…</pre>
               {#each fixed as n (n.nodeId)}{@render row(n)}{/each}
               {#each podSites as [site, pods] (site)}
                 <tr class="pods" data-testid="cluster-pods">
-                  <td colspan="7">
+                  <td colspan="8">
                     <button class="link" onclick={() => toggleSite(site)} aria-expanded={openSites.includes(site)}>
                       <Icon name={openSites.includes(site) ? 'chevron-down' : 'chevron-right'} size={16} /> <strong>{site}</strong>: {pods.length} resolver pod{pods.length === 1 ? '' : 's'}
                     </button>
@@ -822,6 +863,10 @@ wrendns cluster join tt_join_…</pre>
     gap: 8px;
     align-items: center;
     margin-bottom: var(--gap);
+  }
+  .how {
+    max-width: 320px;
+    white-space: normal;
   }
   .maint-row td {
     background: color-mix(in srgb, var(--warn) 6%, transparent);
