@@ -599,7 +599,7 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
 /// `cmdb_hint: None`), a dotted string (`"client.cmdb_hint"`), a function of that name
 /// (`fn cmdb_hint(`) and that function called (`forward::cmdb_hint(`).
 fn hint_uses(rel: &str, text: &str) -> Vec<(String, String)> {
-    let text = &code_outside_tests(text);
+    let text = &code_outside_tests(text).unwrap_or_else(|e| panic!("{rel}: {e}"));
     let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut out = Vec::new();
     for (at, _) in text.match_indices("cmdb_hint") {
@@ -612,8 +612,15 @@ fn hint_uses(rel: &str, text: &str) -> Vec<(String, String)> {
             out.push((rel.to_owned(), "<literal>".to_owned()));
             continue;
         }
-        if let Some(rest) = after.strip_prefix("::") {
-            let item: String = rest.chars().take_while(|c| ident(*c)).collect();
+        // REQ: DSC-901 (review 3 of T31.10a) - a path may hold white space before and after its
+        // `::` (`cmdb_hint ::display`, a line break, a macro body rustfmt leaves alone).
+        let next = after.trim_start();
+        if let Some(rest) = next.strip_prefix("::") {
+            let item: String = rest
+                .trim_start()
+                .chars()
+                .take_while(|c| ident(*c))
+                .collect();
             out.push((
                 rel.to_owned(),
                 if item.is_empty() {
@@ -625,7 +632,7 @@ fn hint_uses(rel: &str, text: &str) -> Vec<(String, String)> {
             continue;
         }
         let module_decl = before.ends_with("mod ") && rel == "main.rs";
-        let field = before.ends_with('.') || after.trim_start().starts_with(':');
+        let field = before.ends_with('.') || next.starts_with(':'); // `::` is taken above
         let other_fn = before.ends_with("fn ") || before.ends_with("forward::");
         if !(module_decl || field || other_fn) {
             out.push((rel.to_owned(), "<module>".to_owned()));
@@ -637,7 +644,9 @@ fn hint_uses(rel: &str, text: &str) -> Vec<(String, String)> {
 /// The source `text` without its comments and without each `#[cfg(test)] mod <name> { .. }`,
 /// wherever it stands (code after an inline test module is kept). String and character
 /// literals are kept, and skipped whole when the braces are counted.
-fn code_outside_tests(text: &str) -> String {
+/// REQ: DSC-901 (review 3 of T31.10a) - an error when the text ends inside a test module (its
+/// braces never close), so the scan cannot drop the rest of a file without failing.
+fn code_outside_tests(text: &str) -> Result<String, String> {
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -710,10 +719,13 @@ fn code_outside_tests(text: &str) -> String {
             .and_then(|r| r.chars().next())
             .map_or(1, char::len_utf8);
     }
-    if depth == 0 {
-        out.push_str(text.get(kept..).unwrap_or_default());
+    if depth > 0 {
+        return Err(format!(
+            "the text ends inside a `#[cfg(test)]` module ({depth} braces open)"
+        ));
     }
-    out
+    out.push_str(text.get(kept..).unwrap_or_default());
+    Ok(out)
 }
 
 /// The length of the string literal (plain or raw) at the start of `s`.
@@ -821,6 +833,18 @@ fn dsc_901_the_hint_scan_catches_other_imports() {
         ),
         ["<module>"]
     );
+    // REQ: DSC-901 (review 3 of T31.10a) - white space before or after a path's `::`.
+    for text in [
+        "crate::cmdb_hint ::display(None, &c, true, 0, 0)",
+        "crate::cmdb_hint\n    ::display(None, &c, true, 0, 0)",
+        "m!(crate::cmdb_hint :: display)",
+    ] {
+        assert_eq!(flagged("devices.rs", text), ["display"], "{text}");
+    }
+    assert_eq!(
+        flagged("devices.rs", "use crate::cmdb_hint\n    ::{display};"),
+        ["<module>"]
+    );
     // What is allowed, and what is not a use.
     for (rel, text) in [
         (
@@ -852,11 +876,25 @@ fn dsc_901_the_hint_scan_catches_other_imports() {
         ),
         (
             "forward.rs",
-            "x\n#[cfg(test)]\nmod tests {\n managed(\"cmdb_hint\")",
+            "x\n#[cfg(test)]\nmod tests {\n managed(\"cmdb_hint\")\n}",
         ),
     ] {
         assert_eq!(flagged(rel, text), Vec::<String>::new(), "{rel}: {text}");
     }
+}
+
+/// REQ: DSC-901 (review 3 of T31.10a) - a file that ends inside a test module (its braces never
+/// close) fails the scan instead of losing the rest of the file; one that closes passes.
+#[test]
+fn dsc_901_the_hint_scan_fails_on_an_open_test_module() {
+    assert!(code_outside_tests("#[cfg(test)]\nmod tests {\n    fn t() {}\n").is_err());
+    assert!(
+        code_outside_tests("#[cfg(test)]\nmod tests {\n    fn t() { let s = \"}\"; }\n").is_err()
+    );
+    assert_eq!(
+        code_outside_tests("#[cfg(test)]\nmod tests {\n    fn t() {}\n}\nfn f() {}").as_deref(),
+        Ok("\nfn f() {}")
+    );
 }
 
 // -- the figures at the caps (run by hand) -----------------------------------------------------

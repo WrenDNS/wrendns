@@ -1739,6 +1739,36 @@ async fn agt_004_agent_tokens_cannot_change_the_cmdb() {
     }
 }
 
+/// REQ: DSC-919, API-014 (review 3 of T31.10a) - the entry node checks a hint write with the
+/// writer as the caller is named (at most 256 bytes) before the backend sees it: the store takes
+/// up to 325 bytes to leave room for the entry node of a forwarded write, so without this check a
+/// longer writer would be stored directly but refused through a member. A user stored outside
+/// the account routes (which allow 64 bytes) stands in for such a name; the fake backend would
+/// answer 503, so a 400 shows the write never reached it.
+#[tokio::test]
+async fn dsc_919_the_entry_node_checks_the_writers_name() {
+    let (app, _) = app();
+    let path = format!("/api/v1/clients/dev_{:032x}/cmdb-hint", 1);
+    let body = serde_json::json!({"uid": format!("ci_{:032x}", 2), "name": "Office printer"});
+    for (name, want) in [
+        ("o".repeat(256), StatusCode::SERVICE_UNAVAILABLE),
+        ("o".repeat(257), StatusCode::BAD_REQUEST),
+    ] {
+        let user = app
+            .auth
+            .state()
+            .create_user(&name, "unused", "operator", false, NOW)
+            .unwrap();
+        let (cookie, csrf) = app.session_for(&user);
+        let (s, _, v) = send(
+            &app,
+            with_session(&cookie, &csrf, "PUT", &path, body.clone()),
+        )
+        .await;
+        assert_eq!(s, want, "a {}-byte writer: {v}", name.len());
+    }
+}
+
 // REQ: AGT-004 — a token restricted to a group: its group's devices only, other views
 // refused.
 #[tokio::test]
