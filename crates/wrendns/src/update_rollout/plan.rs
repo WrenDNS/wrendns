@@ -305,10 +305,25 @@ fn plan_key() -> Option<&'static ring::hmac::Key> {
 /// The seal over a plan's time and digest: 16 bytes of HMAC-SHA256, in hex. Without a key (no
 /// system randomness) it is empty, and no plan is ever current.
 fn seal(made: &str, digest: &str) -> String {
-    use std::fmt::Write as _;
     let Some(key) = plan_key() else {
         return String::new();
     };
+    seal_with(key, made, digest)
+}
+
+/// A plan ID with the same time and digest as `id`, sealed by another process (another node's
+/// primary, or this one before a restart).
+#[cfg(test)]
+pub(crate) fn sealed_elsewhere(id: &str) -> String {
+    let rng = ring::rand::SystemRandom::new();
+    let key = ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &rng).unwrap();
+    let mut parts = id.split('-');
+    let (made, digest) = (parts.next().unwrap(), parts.next().unwrap());
+    format!("{made}-{digest}-{}", seal_with(&key, made, digest))
+}
+
+fn seal_with(key: &ring::hmac::Key, made: &str, digest: &str) -> String {
+    use std::fmt::Write as _;
     let tag = ring::hmac::sign(key, format!("{made}|{digest}").as_bytes());
     tag.as_ref()[..16].iter().fold(String::new(), |mut o, b| {
         let _ = write!(o, "{b:02x}");

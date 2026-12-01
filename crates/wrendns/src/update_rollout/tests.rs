@@ -2025,3 +2025,264 @@ async fn clu_902_a_drill_start_during_a_rollout_is_refused() {
     let src2 = crate::http::tests::sources_in(other.path());
     assert!(!running_here(&src2));
 }
+
+// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 21k) — a plan ID sealed by another process (a
+// plan a replica made itself, or the primary's before a restart) is `plan_stale` at the primary; a
+// replica asks the primary for its plan over `update.rollout` (no proof, rate-limited per entry
+// node) and starts with that plan's ID, which the primary takes.
+#[test]
+fn clu_902_a_replica_starts_with_the_primarys_forwarded_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = crate::http::tests::sources_in(dir.path());
+    let hub = Hub::new(dir.path().join(record::FILE));
+    let ok = |_: &crate::http::Sources, _: &Entry, _: &Request| Ok("password".to_owned());
+    let start = |plan_id: String| Request {
+        op: Op::Start {
+            plan_id,
+            bake_secs: 300,
+            why: String::new(),
+            acknowledge_dns_gap: false,
+        },
+        by: "alice".into(),
+        proof: Some(Proof::default()),
+    };
+    let entry = Entry::forwarded("pi-b");
+    // A plan made elsewhere: the same time and digest, another key.
+    let p = plan::plan(&three(), &target());
+    let elsewhere = plan::sealed_elsewhere(&p.id);
+    assert_ne!(elsewhere, p.id);
+    assert!(!plan::current(&p, &elsewhere, T0 + 1_000));
+    let e = perform(
+        &hub,
+        &src,
+        &three(),
+        Some(&target()),
+        &entry,
+        &start(elsewhere),
+        ok,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "plan_stale");
+    // The forwarded plan, as the wire carries it.
+    let ask = Request {
+        op: Op::Plan,
+        by: "alice".into(),
+        proof: None,
+    };
+    let parsed: Request =
+        serde_json::from_value(json!({"op": {"name": "plan"}, "by": "alice"})).unwrap();
+    assert_eq!(parsed, ask);
+    let view = answer_plan(three, || Some(target()), &ask, true).unwrap();
+    assert_eq!(view.steps.len(), 3);
+    assert_eq!(view.target_version, NEW);
+    let got = plan_answer(&json!({"ok": true, "plan": view})).unwrap();
+    assert_eq!(got, view);
+    let r = perform(
+        &hub,
+        &src,
+        &three(),
+        Some(&target()),
+        &entry,
+        &start(got.id),
+        ok,
+    )
+    .unwrap();
+    assert!(engine::running(&r));
+    // A plan is never performed.
+    let e = perform(&hub, &src, &three(), Some(&target()), &entry, &ask, ok).unwrap_err();
+    assert_eq!(e.code, "bad_request");
+}
+
+// REQ: CLU-902 (ADR-1125 point 21k) — the forwarded plan's refusals: a proof sent with it, too many
+// from one entry node, not the primary, no index, a bad name, another operation; and the limit.
+#[test]
+fn clu_902_the_forwarded_plans_refusals_and_its_limit() {
+    let ask = Request {
+        op: Op::Plan,
+        by: "alice".into(),
+        proof: None,
+    };
+    let with_proof = Request {
+        proof: Some(Proof::default()),
+        ..ask.clone()
+    };
+    let code = |r: Result<PlanView, Refused>| {
+        let e = r.unwrap_err();
+        (e.status, e.code)
+    };
+    assert_eq!(
+        code(answer_plan(three, || Some(target()), &with_proof, true)),
+        (400, "bad_request".into())
+    );
+    assert_eq!(
+        code(answer_plan(three, || Some(target()), &ask, false)),
+        (429, "rate_limited".into())
+    );
+    let replica = || World {
+        leading: false,
+        ..three()
+    };
+    assert_eq!(
+        code(answer_plan(replica, || Some(target()), &ask, true)),
+        (503, "primary_unreachable".into())
+    );
+    let single = || World {
+        clustered: false,
+        ..three()
+    };
+    assert_eq!(
+        code(answer_plan(single, || Some(target()), &ask, true)),
+        (503, "primary_unreachable".into())
+    );
+    assert_eq!(
+        code(answer_plan(three, || None, &ask, true)),
+        (409, "update_not_available".into())
+    );
+    let nameless = Request {
+        by: String::new(),
+        ..ask.clone()
+    };
+    assert_eq!(
+        code(answer_plan(three, || Some(target()), &nameless, true)),
+        (400, "invalid_parameter".into())
+    );
+    // The primary's refusal reaches the entry node as it gave it.
+    let refused = Refused::new(429, "rate_limited", None, "x");
+    assert_eq!(
+        plan_answer(&json!({"ok": false, "refused": refused})).unwrap_err(),
+        refused
+    );
+    // Another operation is never answered as a plan.
+    let cancel = Request {
+        op: Op::Cancel,
+        ..ask.clone()
+    };
+    assert_eq!(
+        code(answer_plan(three, || Some(target()), &cancel, true)),
+        (400, "bad_request".into())
+    );
+    // At most 30 a minute per entry node.
+    let mut limit = PlanLimit::default();
+    for _ in 0..PLANS_PER_MINUTE {
+        assert!(limit.allow("pi-b", T0));
+    }
+    assert!(!limit.allow("pi-b", T0 + 59_999));
+    assert!(limit.allow("pi-c", T0 + 1));
+    assert!(limit.allow("pi-b", T0 + 60_000));
+}
+
+// REQ: CLU-902, API-910 (ADR-1125 point 21f) — an entry node that is itself primary (without its
+// lease) or an emergency primary sends a proof to no peer, even one announcing `primary` at its
+// epoch: `known_primary` leaves this node out, so that peer would be the only announcer counted.
+#[test]
+fn clu_902_a_primary_or_an_emergency_primary_forwards_no_proof() {
+    for role in [
+        wrendns_cluster::node::Role::Primary,
+        wrendns_cluster::node::Role::Emergency,
+    ] {
+        let mut snap = replica_snap(vec![announcing("pi-a", None)]);
+        snap.role = role;
+        let e = forward_target(&snap).unwrap_err();
+        assert_eq!(
+            (e.status, e.code.as_str(), e.reason.as_deref()),
+            (503, "primary_unreachable", Some("primary_here")),
+            "{role:?}"
+        );
+    }
+}
+
+// REQ: CLU-902, OPS-010 (ADR-1124 point 13, ADR-1125 points 21j and 21p) — a repeated `update.step`
+// for a step whose window the rollout already holds keeps the window's start, so a job that started
+// more than a minute before the repeated order still ends it at probation; `busy` ends the window at
+// once only for a job that did not start inside it.
+#[test]
+fn clu_902_a_repeated_step_order_keeps_the_windows_start() {
+    use crate::update_node::order::{Order, Reason, busy_ends_window, start_step_window_at};
+    use crate::update_node::view::{JobView, StatusView};
+    let dir = tempfile::tempdir().unwrap();
+    let src = crate::http::tests::sources_in(dir.path());
+    let now = crate::maintenance::now_ms();
+    let order = |rollout: &str| Order {
+        rollout: rollout.into(),
+        step: 1,
+        job: None,
+        target_version: NEW.into(),
+        target_commit: String::new(),
+        epoch: 5,
+        sent_ms: now,
+        by: "alice".into(),
+    };
+    let status = |state: &str, started_ms: u64| StatusView {
+        job: Some(JobView {
+            id: "j".into(),
+            state: state.into(),
+            started: started_ms / 1000,
+            ..JobView::default()
+        }),
+        ..StatusView::default()
+    };
+    let first = now - 62_000;
+    start_step_window_at(&src, &order("r1"), first).unwrap();
+    // The job starts a second later; the order comes again 61 s after that.
+    start_step_window_at(&src, &order("r1"), now).unwrap();
+    let w = src.maintenance.current(now).unwrap();
+    assert_eq!(
+        (w.since_ms, w.until_ms),
+        (first, first + crate::update_node::order::STEP_WINDOW_MS)
+    );
+    assert!(!busy_ends_window(
+        Some(&w),
+        "r1",
+        Some(&status("installing", first + 1_000))
+    ));
+    crate::update_node::end_rollout_window(&src, Some(&status("probation", first + 1_000)), now);
+    assert!(src.maintenance.current(now).is_none(), "ended at probation");
+    // Another rollout's window, or the primary's hand-over window, is a new step's window.
+    start_step_window_at(&src, &order("r0"), first).unwrap();
+    start_step_window_at(&src, &order("r1"), now).unwrap();
+    assert_eq!(src.maintenance.current(now).unwrap().since_ms, now);
+    let mut handover = src.maintenance.current(now).unwrap();
+    handover.handover = true;
+    handover.since_ms = first;
+    src.maintenance.start(handover).unwrap();
+    start_step_window_at(&src, &order("r1"), now).unwrap();
+    let w = src.maintenance.current(now).unwrap();
+    assert_eq!((w.since_ms, w.handover), (now, false));
+    // `busy` from a job of before the window ends it; from the step's own job, none named, or
+    // another rollout's window, it does not.
+    let hour_ago = now - 3_600_000;
+    assert!(busy_ends_window(
+        Some(&w),
+        "r1",
+        Some(&status("probation", hour_ago))
+    ));
+    assert!(!busy_ends_window(
+        Some(&w),
+        "r1",
+        Some(&status("downloading", now))
+    ));
+    assert!(!busy_ends_window(Some(&w), "r1", None));
+    assert!(!busy_ends_window(
+        Some(&w),
+        "r1",
+        Some(&StatusView::default())
+    ));
+    assert!(!busy_ends_window(
+        Some(&w),
+        "r2",
+        Some(&status("probation", hour_ago))
+    ));
+    assert!(!busy_ends_window(
+        None,
+        "r1",
+        Some(&status("probation", hour_ago))
+    ));
+    // An operator's window is never taken over.
+    let mut op = w;
+    op.update = None;
+    src.maintenance.start(op).unwrap();
+    assert_eq!(
+        start_step_window_at(&src, &order("r1"), now),
+        Err(Reason::Maintenance)
+    );
+}

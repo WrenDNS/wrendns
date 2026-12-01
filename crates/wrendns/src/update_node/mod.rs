@@ -368,14 +368,14 @@ pub(crate) fn end_rollout_window(
     let Some(w) = src.maintenance.current(now_ms) else {
         return;
     };
-    let Some(rollout) = w.update else {
+    let Some(rollout) = w.update.clone() else {
         return;
     };
     let Some(job) = status.and_then(|s| s.job.as_ref()) else {
         return;
     };
     // A job from before the window (the last update's) says nothing about this step.
-    if job.started.saturating_add(60).saturating_mul(1000) < w.since_ms {
+    if !order::job_inside_window(job, &w) {
         return;
     }
     if job.state == "probation" || !job.mid_job() {

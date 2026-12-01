@@ -2,7 +2,9 @@
 //! The cluster's update rollout (REQ: CLU-902; CLU-010, CLU-013, OPS-010, CLU-014; T43.5,
 //! ADR-1124 points 11 to 17, `docs/design/ui-updates.md` 6.1 to 6.10).
 //!
-//! The primary runs it on its own task, off the query path: the plan (`plan`), the start, Retry,
+//! The primary runs it on its own task, off the query path: the plan (`plan`; a replica asks the
+//! primary for its plan, [`forward_plan`], as only the primary's own plan ID is current), the
+//! start, Retry,
 //! Continue without this node and Cancel ([`perform`], on the primary only: a start, Retry or
 //! Continue made on a replica arrives forwarded over the cluster channel with the administrator's
 //! proof, [`KIND`], and the primary checks that proof itself), then one step at a time
@@ -122,6 +124,11 @@ pub(crate) enum Op {
         node: String,
     },
     Cancel,
+    /// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 21k) — the primary's plan, asked by an entry
+    /// node that is not the primary: a plan ID is sealed with a key only the primary's process
+    /// holds, so a replica shows the primary's plan and starts with its ID. No proof; it changes
+    /// nothing.
+    Plan,
 }
 
 fn default_bake() -> u32 {
@@ -135,6 +142,7 @@ impl Op {
             Self::Retry { .. } => "retry",
             Self::Skip { .. } => "skip",
             Self::Cancel => "cancel",
+            Self::Plan => "plan",
         }
     }
 }
@@ -418,12 +426,169 @@ pub(crate) fn world_now(src: &crate::http::Sources) -> World {
     w
 }
 
-/// REQ: CLU-902 (design 6.3) — the plan as the primary would make it now (`None`: no verified
-/// index yet). T43.6's `POST /api/v1/updates/plan` answers it.
+/// REQ: CLU-902 (design 6.3, ADR-1125 point 21k) — the plan as this node would make it now (`None`:
+/// no verified index yet). T43.6's `POST /api/v1/updates/plan` answers it **on the primary (or a
+/// single node) only**: its ID is sealed with this process's key, so a plan made on a replica is
+/// `plan_stale` at the primary. A replica asks the primary for its plan ([`forward_plan`]).
 #[allow(dead_code)] // T43.6's route calls it
 pub(crate) fn plan_now(src: &crate::http::Sources) -> Option<Plan> {
     let t = target_now()?;
     Some(plan::plan(&world_now(src), &t))
+}
+
+/// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 21k) — the primary's plan as the forwarded `plan`
+/// operation carries it to the entry node (the plan's fields, its reasons as text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlanView {
+    pub(crate) id: String,
+    pub(crate) target_version: String,
+    pub(crate) target_commit: String,
+    pub(crate) channel: String,
+    pub(crate) date: String,
+    pub(crate) steps: Vec<PlanStepView>,
+    pub(crate) skipped: Vec<PlanSkipView>,
+    pub(crate) blockers: Vec<String>,
+    pub(crate) dns_gap: bool,
+}
+
+/// One member the primary's plan updates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlanStepView {
+    pub(crate) node: String,
+    pub(crate) kind: String,
+    pub(crate) from: String,
+    pub(crate) in_place: bool,
+}
+
+/// One member the primary's plan does not update, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlanSkipView {
+    pub(crate) node: String,
+    pub(crate) kind: String,
+    pub(crate) reason: String,
+    pub(crate) warning: bool,
+}
+
+impl PlanView {
+    pub(crate) fn of(p: &Plan) -> Self {
+        Self {
+            id: p.id.clone(),
+            target_version: p.target.version.clone(),
+            target_commit: p.target.commit.clone(),
+            channel: p.target.channel.clone(),
+            date: p.target.date.clone(),
+            steps: p
+                .steps
+                .iter()
+                .map(|s| PlanStepView {
+                    node: s.node.clone(),
+                    kind: s.kind.as_str().to_owned(),
+                    from: s.from.clone(),
+                    in_place: s.in_place,
+                })
+                .collect(),
+            skipped: p
+                .skipped
+                .iter()
+                .map(|k| PlanSkipView {
+                    node: k.node.clone(),
+                    kind: k.kind.as_str().to_owned(),
+                    reason: k.reason.to_owned(),
+                    warning: k.warning,
+                })
+                .collect(),
+            blockers: p.blockers.iter().map(|b| (*b).to_owned()).collect(),
+            dns_gap: p.dns_gap,
+        }
+    }
+}
+
+/// REQ: CLU-902 (ADR-1125 point 21k) — the most forwarded plans one entry node gets in a minute
+/// (each reads the registry and the rollout state from disk).
+pub(crate) const PLANS_PER_MINUTE: u32 = 30;
+
+/// How many plans each entry node asked for in its current minute.
+#[derive(Debug, Default)]
+pub(crate) struct PlanLimit {
+    seen: std::collections::HashMap<String, (u64, u32)>,
+}
+
+impl PlanLimit {
+    /// The most entry nodes kept: they are members the cluster's CA certified.
+    const KEEP: usize = 1024;
+
+    /// Whether `peer` may have one more plan at `now_ms`.
+    pub(crate) fn allow(&mut self, peer: &str, now_ms: u64) -> bool {
+        if self.seen.len() >= Self::KEEP && !self.seen.contains_key(peer) {
+            self.seen
+                .retain(|_, (at, _)| now_ms.saturating_sub(*at) < 60_000);
+            if self.seen.len() >= Self::KEEP {
+                return false;
+            }
+        }
+        let e = self.seen.entry(peer.to_owned()).or_insert((now_ms, 0));
+        if now_ms.saturating_sub(e.0) >= 60_000 || now_ms < e.0 {
+            *e = (now_ms, 0);
+        }
+        if e.1 >= PLANS_PER_MINUTE {
+            return false;
+        }
+        e.1 += 1;
+        true
+    }
+}
+
+static PLANS: Mutex<Option<PlanLimit>> = Mutex::new(None);
+
+/// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 21k) — the forwarded `plan` operation on the
+/// primary: the plan it would check a start against, with its own seal. Only on the primary holding
+/// its lease (a single node has no peer to ask it); the administrator's name is checked as for every
+/// operation; a proof is refused (none is needed, and no secret travels where it is not); at most
+/// [`PLANS_PER_MINUTE`] per entry node (`allowed`, counted by the caller before the world is read).
+pub(crate) fn answer_plan(
+    world: impl FnOnce() -> World,
+    target: impl FnOnce() -> Option<Target>,
+    req: &Request,
+    allowed: bool,
+) -> Result<PlanView, Refused> {
+    check_by(&req.by)?;
+    if !matches!(req.op, Op::Plan) || req.proof.is_some() {
+        return Err(Refused::new(
+            400,
+            "bad_request",
+            None,
+            "a plan request carries no proof",
+        ));
+    }
+    if !allowed {
+        return Err(Refused::new(
+            429,
+            "rate_limited",
+            None,
+            "too many plans asked by this node; try again in a minute",
+        ));
+    }
+    let w = world();
+    if !w.clustered || !w.leading {
+        return Err(Refused::new(
+            503,
+            "primary_unreachable",
+            None,
+            "this node is not the primary holding its lease",
+        ));
+    }
+    let Some(t) = target() else {
+        return Err(Refused::new(
+            409,
+            "update_not_available",
+            None,
+            "no verified release index yet",
+        ));
+    };
+    Ok(PlanView::of(&plan::plan(&w, &t)))
 }
 
 /// A new rollout's ID: 128 random bits.
@@ -508,6 +673,20 @@ pub(crate) fn new_record(
     }
 }
 
+/// REQ: CLU-902 (ADR-1125 point 21i) — the administrator's name is one short line, for every
+/// operation (Cancel and a plan included), before it is used anywhere (the log, the record).
+fn check_by(by: &str) -> Result<(), Refused> {
+    if by.is_empty() || by.chars().count() > BY_MAX || by.chars().any(char::is_control) {
+        return Err(Refused::new(
+            400,
+            "invalid_parameter",
+            Some("by"),
+            "by: one line of 1 to 64 characters",
+        ));
+    }
+    Ok(())
+}
+
 /// REQ: CLU-902 (ADR-1124 points 11, 12, 15 and 17, design 6.5 to 6.8) — an operation on the
 /// primary (or a single node), with the proof checked by `verify` for that one request. Returns the
 /// record as it stands after it.
@@ -521,15 +700,14 @@ pub(crate) fn perform(
     req: &Request,
     verify: Verify,
 ) -> Result<UpdateRolloutMsg, Refused> {
-    // REQ: CLU-902 (ADR-1125 point 21i) — the administrator's name is one short line, for every
-    // operation (Cancel included), before it is used anywhere (the log, the record).
-    if req.by.is_empty() || req.by.chars().count() > BY_MAX || req.by.chars().any(char::is_control)
-    {
+    check_by(&req.by)?;
+    if matches!(req.op, Op::Plan) {
+        // A plan changes nothing: it is answered by `answer_plan`, never performed.
         return Err(Refused::new(
             400,
-            "invalid_parameter",
-            Some("by"),
-            "by: one line of 1 to 64 characters",
+            "bad_request",
+            None,
+            "a plan is asked, not performed",
         ));
     }
     if w.emergency {
@@ -736,6 +914,14 @@ pub(crate) fn perform(
                     "the rollout has already ended",
                 )
             })?;
+        }
+        Op::Plan => {
+            return Err(Refused::new(
+                400,
+                "bad_request",
+                None,
+                "a plan is asked, not performed",
+            ));
         }
     }
     let Some(mut r) = rec else {
@@ -1058,10 +1244,21 @@ pub(crate) async fn handle(
             Ok(req) => {
                 let s = Arc::clone(&src);
                 tokio::task::spawn_blocking(move || {
+                    let entry = Entry::forwarded(&peer);
+                    if matches!(req.op, Op::Plan) {
+                        // REQ: CLU-902 (ADR-1125 point 21k) — counted before the world is read.
+                        let allowed = PLANS
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .get_or_insert_with(PlanLimit::default)
+                            .allow(&entry.node, crate::maintenance::now_ms());
+                        return answer_plan(|| world_now(&s), target_now, &req, allowed)
+                            .map(|p| json!({"ok": true, "plan": p}));
+                    }
                     let w = world_now(&s);
                     let t = target_now();
-                    let entry = Entry::forwarded(&peer);
                     perform(&hub(&s), &s, &w, t.as_ref(), &entry, &req, verifier())
+                        .map(|r| json!({"ok": true, "rollout": r.id, "state": r.state}))
                 })
                 .await
                 .map_err(|e| format!("update rollout worker failed: {e}"))?
@@ -1069,7 +1266,7 @@ pub(crate) async fn handle(
         }
     };
     let v = match answer {
-        Ok(r) => json!({"ok": true, "rollout": r.id, "state": r.state}),
+        Ok(v) => v,
         Err(r) => json!({"ok": false, "refused": r}),
     };
     serde_json::to_vec(&v).map_err(|e| e.to_string())
@@ -1084,6 +1281,13 @@ pub(crate) fn forward_target(
     snap: &crate::update_node::order::Snapshot,
 ) -> Result<String, Refused> {
     let unreachable = |why: &str| Refused::new(503, "primary_unreachable", Some(why), why);
+    // REQ: CLU-902 (ADR-1125 point 21f) — as for an order (`sender_record`): a node that is itself
+    // primary (without its lease) or an emergency primary sends a proof to no peer; a peer
+    // announcing `primary` at the same epoch would otherwise be the only announcer counted, as
+    // `known_primary` leaves this node out.
+    if matches!(snap.role, Role::Primary | Role::Emergency) {
+        return Err(unreachable("primary_here"));
+    }
     let p = crate::update_node::order::known_primary(snap).map_err(|r| match r {
         crate::update_node::order::Reason::TwoPrimaries => unreachable("two_primaries"),
         _ => unreachable("no_primary"),
@@ -1117,4 +1321,39 @@ pub(crate) async fn forward(
         .await
         .map_err(unreachable)?;
     serde_json::from_slice(&bytes).map_err(|e| unreachable(e.to_string()))
+}
+
+/// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 21k) — on a replica: the primary's plan, asked
+/// over `update.rollout` with no proof (T43.6's `POST /api/v1/updates/plan` there calls it, never
+/// [`plan_now`], whose ID the primary would not take). The primary's refusal comes back as it gave
+/// it.
+#[allow(dead_code)] // T43.6's route calls it
+pub(crate) async fn forward_plan(
+    src: Arc<crate::http::Sources>,
+    cluster: Arc<Cluster>,
+    by: &str,
+) -> Result<PlanView, Refused> {
+    let req = Request {
+        op: Op::Plan,
+        by: by.to_owned(),
+        proof: None,
+    };
+    plan_answer(&forward(src, cluster, &req).await?)
+}
+
+/// The primary's answer to a forwarded plan: the plan, or its refusal.
+pub(crate) fn plan_answer(v: &Value) -> Result<PlanView, Refused> {
+    let bad = |e: String| Refused::new(503, "primary_unreachable", None, e);
+    if v.get("ok").and_then(Value::as_bool) == Some(true) {
+        let p = v
+            .get("plan")
+            .cloned()
+            .ok_or_else(|| bad("the primary's answer has no plan".into()))?;
+        return serde_json::from_value(p).map_err(|e| bad(e.to_string()));
+    }
+    let r = v
+        .get("refused")
+        .cloned()
+        .ok_or_else(|| bad("the primary's answer does not parse".into()))?;
+    Err(serde_json::from_value(r).map_err(|e| bad(e.to_string()))?)
 }

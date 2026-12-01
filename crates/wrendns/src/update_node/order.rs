@@ -548,11 +548,24 @@ pub(crate) const STEP_WINDOW_MS: u64 = 20 * 60 * 1000;
 /// (a node restarted inside it comes back not ready). A window the rollout does not own (an
 /// operator's, a drill's) is never replaced.
 fn start_step_window(src: &crate::http::Sources, o: &Order) -> Result<(), Reason> {
-    let now = crate::maintenance::now_ms();
-    if let Some(w) = src.maintenance.current(now)
-        && w.update.is_none()
-    {
-        return Err(Reason::Maintenance);
+    start_step_window_at(src, o, crate::maintenance::now_ms())
+}
+
+/// [`start_step_window`] at `now` (Unix ms). REQ: CLU-902 (ADR-1125 point 21p) — a repeated order
+/// of a step whose window this rollout already holds (not its primary's hand-over window) keeps that
+/// window as it is: its start is what tells the step's job from an older one (`end_rollout_window`),
+/// and its end stays the step's 20 minutes from the first order.
+pub(crate) fn start_step_window_at(
+    src: &crate::http::Sources,
+    o: &Order,
+    now: u64,
+) -> Result<(), Reason> {
+    if let Some(w) = src.maintenance.current(now) {
+        match w.update.as_deref() {
+            None => return Err(Reason::Maintenance),
+            Some(r) if r == o.rollout && !w.handover => return Ok(()),
+            Some(_) => {}
+        }
     }
     src.maintenance
         .start(crate::maintenance::Window {
@@ -568,6 +581,34 @@ fn start_step_window(src: &crate::http::Sources, o: &Order) -> Result<(), Reason
             tracing::warn!("the update step's maintenance window: {e}");
             Reason::WindowUnwritable
         })
+}
+
+/// REQ: CLU-902 (ADR-1124 point 13) — the helper's job started inside `w` (with a minute's leeway
+/// for the clocks of the two processes): only such a job says anything about the step's window.
+pub(crate) fn job_inside_window(
+    job: &super::view::JobView,
+    w: &crate::maintenance::Window,
+) -> bool {
+    job.started.saturating_add(60).saturating_mul(1000) >= w.since_ms
+}
+
+/// REQ: CLU-902 (ADR-1125 points 21j and 21p) — after `busy` to an install: whether the step's
+/// window ends at once. It does when the helper's status names a job that did not start inside this
+/// rollout's window (not this step's: the node would otherwise stay out of DNS service until the
+/// window's limit, as nothing of that job ends the window). It stays when the job started inside it
+/// (that job ends it at probation or its end), and when the status names no job or cannot be read
+/// (the job under way may still restart the node).
+pub(crate) fn busy_ends_window(
+    w: Option<&crate::maintenance::Window>,
+    rollout: &str,
+    status: Option<&super::view::StatusView>,
+) -> bool {
+    let Some(w) = w.filter(|w| w.update.as_deref() == Some(rollout)) else {
+        return false;
+    };
+    status
+        .and_then(|s| s.job.as_ref())
+        .is_some_and(|j| !job_inside_window(j, w))
 }
 
 /// REQ: CLU-902 (ADR-1124 point 13) — ends this node's window when the rollout `rollout` owns it.
@@ -664,6 +705,20 @@ async fn take(
                 .await;
                 if refusal_ends_window(&r) {
                     end_step_window(&src, &o.rollout, "the update helper refused the install");
+                } else if refused_busy(&r) {
+                    let status = super::view::read_status(&paths.status);
+                    let now = crate::maintenance::now_ms();
+                    if busy_ends_window(
+                        src.maintenance.current(now).as_ref(),
+                        &o.rollout,
+                        status.as_ref(),
+                    ) {
+                        end_step_window(
+                            &src,
+                            &o.rollout,
+                            "the update helper is busy with a job from before this step",
+                        );
+                    }
                 }
                 note_answer(&src, cluster.as_ref(), &peer, &o, &kind, &r, "job").await;
             });
@@ -709,6 +764,11 @@ pub(crate) fn refusal_ends_window(r: &Result<Value, AskError>) -> bool {
         Ok(v) => client::refusal(v).is_some_and(|(code, _)| code != "busy"),
         Err(e) => matches!(e, AskError::Missing | AskError::Unreachable(_)),
     }
+}
+
+/// The helper refused the install with `busy` (a job is already under way).
+fn refused_busy(r: &Result<Value, AskError>) -> bool {
+    matches!(r, Ok(v) if client::refusal(v).is_some_and(|(code, _)| code == "busy"))
 }
 
 /// Records what the helper said to an order in the heartbeat's order field; a refusal (or no
