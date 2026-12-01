@@ -1595,6 +1595,26 @@ impl Backend for Federated {
     ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateDone, Problem>> {
         self.local.update_operate(call)
     }
+    // REQ: API-910 (T43.6) — an OIDC admin's proof flow: the node's own backend hands it to the
+    // primary, the only member that holds the flow.
+    fn update_proof_begin(
+        &self,
+        begin: wrendns_api::updates_api::UpdateOidcBegin,
+    ) -> wrendns_api::BoxFuture<Result<String, Problem>> {
+        self.local.update_proof_begin(begin)
+    }
+    fn update_proof_callback(
+        &self,
+        callback: wrendns_api::updates_api::UpdateOidcCallback,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateOidcReturn, Problem>> {
+        self.local.update_proof_callback(callback)
+    }
+    fn update_proof_code(
+        &self,
+        call: wrendns_api::updates_api::UpdateCodeCall,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateProofDone, Problem>> {
+        self.local.update_proof_code(call)
+    }
     fn promote_plan(
         &self,
         req: &PromoteRequest,

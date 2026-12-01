@@ -10,8 +10,9 @@ use std::sync::Arc;
 use serde_json::Value;
 use wrendns_api::problem::{Code, Problem};
 use wrendns_api::updates_api::{
-    UpdateCall, UpdateDone, UpdateNodeInfo, UpdateOp, UpdateOverview, UpdatePlan, UpdatePlanSkip,
-    UpdatePlanStep, UpdateRolloutInfo, UpdateStepInfo, UpdateTargetInfo,
+    UpdateCall, UpdateCodeCall, UpdateDone, UpdateNodeInfo, UpdateOidcBegin, UpdateOidcCallback,
+    UpdateOidcReturn, UpdateOp, UpdateOverview, UpdatePlan, UpdatePlanSkip, UpdatePlanStep,
+    UpdateProofDone, UpdateRolloutInfo, UpdateStepInfo, UpdateTargetInfo,
 };
 use wrendns_cluster::node::Role;
 use wrendns_cluster::wire::UpdateRolloutMsg;
@@ -264,6 +265,7 @@ fn request_of(call: &UpdateCall) -> Request {
             password: Secret::new(p.password.expose()),
             totp: Secret::new(p.totp.expose()),
             handle: Secret::default(),
+            subject: String::new(),
         }),
     }
 }
@@ -312,6 +314,149 @@ pub(crate) async fn operate(
     };
     let v = ur::forward(src, c, &req).await.map_err(|r| problem(&r))?;
     done_of(&v, me)
+}
+
+/// The rollout's operation of an API one.
+fn op_of(op: &UpdateOp) -> Op {
+    request_of(&UpdateCall {
+        op: op.clone(),
+        by: String::new(),
+        proof: None,
+    })
+    .op
+}
+
+/// This node's ID (`local` on a single node).
+fn me_of(src: &crate::http::Sources) -> String {
+    src.cluster
+        .as_ref()
+        .map_or_else(|| ur::LOCAL.to_owned(), |c| c.identity.meta.node_id.clone())
+}
+
+/// REQ: API-910 (T43.6, ADR-1124 point 18) — a request about an OIDC proof flow, answered here on
+/// the primary or a single node, or by the member this node knows as primary (the flow lives only
+/// there). A refusal comes back as the primary gave it.
+async fn oidc_route(src: Arc<crate::http::Sources>, req: Request) -> Result<Value, Problem> {
+    if here(&src) {
+        let me = me_of(&src);
+        return crate::update_oidc::answer(src, Entry::direct(&me), req)
+            .await
+            .map_err(|r| problem(&r));
+    }
+    let Some(c) = src.cluster.clone() else {
+        return Err(Problem::internal("no cluster"));
+    };
+    let v = ur::forward(src, c, &req).await.map_err(|r| problem(&r))?;
+    if v.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(v);
+    }
+    let r: Refused = v
+        .get("refused")
+        .cloned()
+        .and_then(|r| serde_json::from_value(r).ok())
+        .ok_or_else(|| {
+            Problem::new(
+                Code::PrimaryUnreachable,
+                "the primary's answer does not parse",
+            )
+            .with_status(503)
+        })?;
+    Err(problem(&r))
+}
+
+fn text(v: &Value, k: &str) -> String {
+    v.get(k)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// REQ: API-910 (T43.6, design 8.1 steps 1 and 2) — an OIDC proof flow begun on the primary: the
+/// provider's authorization URL.
+pub(crate) async fn proof_begin(
+    src: Arc<crate::http::Sources>,
+    b: UpdateOidcBegin,
+) -> Result<String, Problem> {
+    let req = Request {
+        op: Op::OidcBegin {
+            operation: Box::new(op_of(&b.op)),
+            provider: b.provider,
+            issuer: b.issuer,
+            redirect_uri: b.redirect_uri,
+            binding_hash: b.binding_hash,
+        },
+        by: b.by,
+        proof: None,
+    };
+    let v = oidc_route(src, req).await?;
+    let url = text(&v, "authorizeUrl");
+    if url.is_empty() {
+        return Err(Problem::new(
+            Code::PrimaryUnreachable,
+            "the primary's answer has no sign-in address",
+        )
+        .with_status(503));
+    }
+    Ok(url)
+}
+
+/// What the primary did on a proof: the operation performed, with what it is.
+fn proof_done(v: &Value, me: String) -> Result<UpdateProofDone, Problem> {
+    Ok(UpdateProofDone {
+        done: done_of(v, me)?,
+        op: text(v, "op"),
+        node: v.get("node").and_then(Value::as_str).map(str::to_owned),
+        by: text(v, "by"),
+    })
+}
+
+/// REQ: API-910 (T43.6, design 8.1 steps 3 to 5) — the provider's return, handed to the primary:
+/// the operation performed, or a code wait's handle.
+pub(crate) async fn proof_callback(
+    src: Arc<crate::http::Sources>,
+    c: UpdateOidcCallback,
+) -> Result<UpdateOidcReturn, Problem> {
+    let me = me_of(&src);
+    let req = Request {
+        op: Op::OidcReturn {
+            provider: c.provider,
+            state: Secret::new(c.state.expose()),
+            code: Secret::new(c.code.expose()),
+            binding: Secret::new(c.binding.expose()),
+        },
+        // The flow names its user; the channel needs one line here.
+        by: "oidc".into(),
+        proof: None,
+    };
+    let v = oidc_route(src, req).await?;
+    if let Some(handle) = v.get("codeWait").and_then(Value::as_str) {
+        return Ok(UpdateOidcReturn::Code {
+            handle: wrendns_api::updates_api::Secret::from(handle.to_owned()),
+            op: text(&v, "op"),
+            node: v.get("node").and_then(Value::as_str).map(str::to_owned),
+        });
+    }
+    proof_done(&v, me).map(|d| UpdateOidcReturn::Done(Box::new(d)))
+}
+
+/// REQ: API-910 (T43.6, design 8.1 step 5) — the authenticator code for a code wait, handed to the
+/// primary.
+pub(crate) async fn proof_code(
+    src: Arc<crate::http::Sources>,
+    c: UpdateCodeCall,
+) -> Result<UpdateProofDone, Problem> {
+    let me = me_of(&src);
+    let req = Request {
+        op: Op::OidcCode {
+            handle: Secret::new(c.handle.expose()),
+            totp: Secret::new(c.totp.expose()),
+            binding: Secret::new(c.binding.expose()),
+        },
+        by: c.by,
+        proof: None,
+    };
+    let v = oidc_route(src, req).await?;
+    proof_done(&v, me)
 }
 
 /// The primary's answer to a forwarded operation.

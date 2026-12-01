@@ -606,3 +606,442 @@ fn api_910_problem_codes_and_statuses() {
     assert_eq!(v["reason"], "too_few_nodes");
     assert!(v.get("field").is_none());
 }
+
+const PROOFS: [&str; 2] = ["/api/v1/updates/proof/oidc", "/api/v1/updates/proof/code"];
+
+fn oidc_body() -> serde_json::Value {
+    serde_json::json!({"operation": "start", "planId": "p1", "bakeSecs": 300})
+}
+
+/// The entry node serves the provider `corp` (its discovery is never read by these routes).
+fn with_provider(app: &TestApp) {
+    let fetch: crate::auth::oidc::Fetch =
+        Arc::new(|_| Box::pin(async { Err("no network in this test".to_owned()) }));
+    app.auth.set_oidc(crate::auth::oidc::Oidc::new(
+        crate::auth::oidc::OidcSettings {
+            public_url: "https://pi-b.test".into(),
+            providers: vec![crate::auth::oidc::ProviderSettings {
+                id: "corp".into(),
+                name: "Corp".into(),
+                issuer: "https://idp.test".into(),
+                client_id: "wrendns".into(),
+                client_secret: None,
+                scopes: vec!["openid".into()],
+                username_claim: "preferred_username".into(),
+                groups_claim: "groups".into(),
+                roles: vec![("dns-admins".into(), Role::Admin)],
+                default_role: None,
+                require_verified_email: false,
+            }],
+            mcp: None,
+        },
+        fetch,
+    ));
+}
+
+/// An admin who signs in through `corp`, and a session of theirs.
+fn oidc_admin(app: &TestApp) -> (String, String) {
+    let ana = app
+        .auth
+        .state()
+        .create_oidc_user("ana", "admin", "corp", "sub-ana", NOW)
+        .unwrap();
+    app.session_for(&ana)
+}
+
+fn set_cookies(h: &axum::http::HeaderMap) -> Vec<String> {
+    h.get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect()
+}
+
+// REQ: API-910 (T43.6 AC 1 and 4, ADR-1124 point 18) - both proof routes refuse an agent token
+// (`agent_not_allowed`), another token (`reauth_required`), an operator (403) and a session through
+// the tunnel (`remote_not_allowed`); nothing reaches the backend.
+#[tokio::test]
+async fn api_910_the_proof_routes_need_an_admins_session() {
+    let (app, fake) = app();
+    with_provider(&app);
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "POST",
+            "/api/v1/tokens",
+            serde_json::json!({"name": "helper", "kind": "agent",
+                "scopes": ["config:read", "cluster:admin"]}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let agent = v["token"].as_str().unwrap().to_owned();
+    let op = app
+        .auth
+        .create_user("olive", "correct horse battery", Role::Operator, false, NOW)
+        .unwrap();
+    let (cookie, csrf) = app.session_for(&op);
+    let (ana, ana_csrf) = oidc_admin(&app);
+    for (uri, body) in [
+        (PROOFS[0], oidc_body()),
+        (
+            PROOFS[1],
+            serde_json::json!({"proof": "h", "totp": "123456"}),
+        ),
+    ] {
+        let (s, _, v) = send(&app, bearer("POST", uri, &agent, &body)).await;
+        assert_eq!(v["code"], "agent_not_allowed", "{uri}: {s}");
+        let (_, _, v) = send(&app, bearer("POST", uri, &app.bearer, &body)).await;
+        assert_eq!(v["code"], "reauth_required", "{uri}");
+        let (s, _, _) = send(
+            &app,
+            with_session(&cookie, &csrf, "POST", uri, body.clone()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "operator: {uri}");
+        let mut req = with_session(&ana, &ana_csrf, "POST", uri, body.clone());
+        req.extensions_mut().insert(ThroughTunnel);
+        let (_, _, v) = send(&app, req).await;
+        assert_eq!(v["code"], "remote_not_allowed", "{uri}");
+    }
+    assert!(fake.oidc_begins.lock().unwrap().is_empty());
+    assert!(fake.code_calls.lock().unwrap().is_empty());
+}
+
+// REQ: API-910 (T43.6 AC 4, design 8.1 step 1, ADR-1125 point 25a) - `proof/oidc` on the entry node:
+// an OIDC admin's session gets the provider's address the primary made and a browser-binding
+// cookie (`HttpOnly`, `SameSite=Lax`, the callbacks' path, 5 minutes) whose hash, never the value,
+// goes with the operation, the user, the provider and this node's own callback; a local admin is
+// told to give the password; the body is checked before anything leaves the node. (A session of a
+// provider this node no longer serves is no session, API-016.)
+#[tokio::test]
+async fn api_910_proof_oidc_begins_with_a_binding_cookie() {
+    let (app, fake) = app();
+    with_provider(&app);
+    let (ana, csrf) = oidc_admin(&app);
+    // A local admin gives the password instead.
+    let (s, _, v) = send(&app, app.signed_in("POST", PROOFS[0], oidc_body())).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("forbidden"))
+    );
+    for (body, field) in [
+        (serde_json::json!({"operation": "cancel"}), "operation"),
+        (serde_json::json!({"operation": "retry"}), "node"),
+        (serde_json::json!({"operation": "start"}), "planId"),
+        (
+            serde_json::json!({"operation": "start", "planId": "p1", "bakeSecs": 59}),
+            "bakeSecs",
+        ),
+        (
+            serde_json::json!({"operation": "start", "planId": "p1", "node": "pi-c"}),
+            "node",
+        ),
+    ] {
+        let (s, _, v) = send(
+            &app,
+            with_session(&ana, &csrf, "POST", PROOFS[0], body.clone()),
+        )
+        .await;
+        assert_eq!(
+            (s, v["field"].as_str()),
+            (StatusCode::BAD_REQUEST, Some(field)),
+            "{body}"
+        );
+    }
+    let (s, _, v) = send(
+        &app,
+        with_session(
+            &ana,
+            &csrf,
+            "POST",
+            PROOFS[0],
+            serde_json::json!({"operation": "retry", "node": "pi-c", "planId": "p1"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(fake.oidc_begins.lock().unwrap().is_empty());
+    let (s, h, v) = send(
+        &app,
+        with_session(&ana, &csrf, "POST", PROOFS[0], oidc_body()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["authorizeUrl"], "https://idp.test/authorize?state=upd_00");
+    let cookies = set_cookies(&h);
+    let bind = cookies
+        .iter()
+        .find(|c| c.starts_with("wrendns_upd_bind="))
+        .unwrap();
+    for part in [
+        "HttpOnly",
+        "SameSite=Lax",
+        "Path=/api/v1/auth/oidc;",
+        "Max-Age=300",
+    ] {
+        assert!(bind.contains(part), "{part}: {bind}");
+    }
+    let value = bind
+        .trim_start_matches("wrendns_upd_bind=")
+        .split(';')
+        .next()
+        .unwrap();
+    assert!(value.len() >= 40, "{value}");
+    let begins = fake.oidc_begins.lock().unwrap().clone();
+    assert_eq!(begins.len(), 1);
+    let b = &begins[0];
+    assert_eq!((b.by.as_str(), b.provider.as_str()), ("ana", "corp"));
+    assert_eq!(b.issuer, "https://idp.test");
+    assert_eq!(
+        b.redirect_uri,
+        "https://pi-b.test/api/v1/auth/oidc/corp/callback"
+    );
+    assert_eq!(
+        b.binding_hash,
+        crate::auth::crypto::hex(&crate::auth::crypto::secret_hash(value))
+    );
+    assert!(
+        !format!("{b:?}").contains(value),
+        "only the hash leaves the node"
+    );
+    assert!(matches!(&b.op, UpdateOp::Start { plan_id, bake_secs: 300, .. } if plan_id == "p1"));
+}
+
+// REQ: API-910 (T43.6 AC 4, design 8.1 steps 3 to 5, ADR-1125 point 25a) - the provider's return to
+// this node with an `upd_` state is never exchanged here: the state, the code and the binding
+// cookie's value go to the primary (an `id_token` in the address goes nowhere), and the browser
+// lands on this node's own Cluster page with the outcome (`done` with the operation and its node,
+// `code` with the one-use handle and the binding again in a cookie for the code route, `failed`
+// with the code and reason); the binding cookie is cleared; a refusal from the provider sends
+// nothing to the primary.
+#[tokio::test]
+async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
+    let (app, fake) = app();
+    let back = |q: &str| {
+        Request::get(format!("/api/v1/auth/oidc/corp/callback?{q}"))
+            .header("cookie", "wrendns_upd_bind=B-123")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let location = |h: &axum::http::HeaderMap| {
+        h.get("location")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (s, h, _) = send(&app, back("state=upd_ab&code=xyz&id_token=eyJevil")).await;
+    assert_eq!(s, StatusCode::FOUND);
+    assert_eq!(location(&h), "/#/cluster?update=done&op=retry&node=pi-c");
+    assert!(
+        set_cookies(&h)
+            .iter()
+            .any(|c| c.starts_with("wrendns_upd_bind=;") && c.contains("Max-Age=0"))
+    );
+    let calls = fake.oidc_returns.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        (
+            calls[0].provider.as_str(),
+            calls[0].state.expose(),
+            calls[0].code.expose(),
+            calls[0].binding.expose()
+        ),
+        ("corp", "upd_ab", "xyz", "B-123")
+    );
+    assert!(!format!("{calls:?}").contains("eyJevil"));
+    // The entry node's own row of what the primary performed (`proof: oidc`).
+    let rows = app
+        .auth
+        .state()
+        .audit_page(None, 10, Some("update.retry"), None)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0].detail.contains("\"proof\":\"oidc\""),
+        "{}",
+        rows[0].detail
+    );
+    assert!(rows[0].detail.contains("\"role\":\"entry\""));
+    // A code wait: the handle in the address, the binding in the code route's cookie.
+    *fake.oidc_answer.lock().unwrap() = Some(Ok(crate::updates_api::UpdateOidcReturn::Code {
+        handle: crate::updates_api::Secret::from("h-1".to_owned()),
+        op: "start".into(),
+        node: None,
+    }));
+    let (_, h, _) = send(&app, back("state=upd_cd&code=xyz")).await;
+    assert_eq!(location(&h), "/#/cluster?update=code&op=start&proof=h-1");
+    let code = set_cookies(&h)
+        .into_iter()
+        .find(|c| c.starts_with("wrendns_upd_code="))
+        .unwrap();
+    for part in [
+        "wrendns_upd_code=B-123;",
+        "Path=/api/v1/updates/proof/code;",
+        "HttpOnly",
+        "SameSite=Strict",
+        "Max-Age=120",
+    ] {
+        assert!(code.contains(part), "{part}: {code}");
+    }
+    // A refusal: its code and reason only.
+    *fake.oidc_answer.lock().unwrap() = Some(Err(
+        Problem::new(Code::ReauthFailed, "x").reason("stale_sign_in")
+    ));
+    let (_, h, _) = send(&app, back("state=upd_ef&code=xyz")).await;
+    assert_eq!(
+        location(&h),
+        "/#/cluster?update=failed&code=reauth_failed&reason=stale_sign_in"
+    );
+    // The provider refused or the user cancelled: nothing reaches the primary.
+    let before = fake.oidc_returns.lock().unwrap().len();
+    let (_, h, _) = send(
+        &app,
+        back("state=upd_gh&error=access_denied&error_description=https%3A%2F%2Fevil.test"),
+    )
+    .await;
+    assert_eq!(location(&h), "/#/cluster?update=failed&code=reauth_failed");
+    assert_eq!(fake.oidc_returns.lock().unwrap().len(), before);
+}
+
+// REQ: API-910 (T43.6 AC 4, design 8.1 step 5) - `proof/code` sends the session's user, the handle,
+// the code and the code cookie's binding to the primary, answers 202 with the rollout, clears the
+// cookie (a wait is used once), and writes the entry node's row; the body is refused without
+// quoting it.
+#[tokio::test]
+async fn api_910_proof_code_takes_the_code_cookie() {
+    let (app, fake) = app();
+    let cookie = format!("{}; wrendns_upd_code=B-123", app.cookie);
+    let (s, h, v) = send(
+        &app,
+        with_session(
+            &cookie,
+            &app.csrf,
+            "POST",
+            PROOFS[1],
+            serde_json::json!({"proof": "h-1", "totp": "654321"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    assert_eq!(v["id"], "r1");
+    let calls = fake.code_calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        (
+            calls[0].by.as_str(),
+            calls[0].handle.expose(),
+            calls[0].totp.expose(),
+            calls[0].binding.expose()
+        ),
+        ("root", "h-1", "654321", "B-123")
+    );
+    assert!(
+        set_cookies(&h)
+            .iter()
+            .any(|c| c.starts_with("wrendns_upd_code=;") && c.contains("Max-Age=0"))
+    );
+    let rows = app
+        .auth
+        .state()
+        .audit_page(None, 10, Some("update.start"), None)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].detail.contains("\"proof\":\"oidc_totp\""));
+    let all = format!("{rows:?}");
+    assert!(!all.contains("654321") && !all.contains("h-1") && !all.contains("B-123"));
+    let (s, _, v) = send(
+        &app,
+        with_session(
+            &cookie,
+            &app.csrf,
+            "POST",
+            PROOFS[1],
+            serde_json::json!({"proof": "h-1", "totp": "654321", "extra": "654321"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(!v.to_string().contains("654321"), "{v}");
+}
+
+// REQ: API-910 (ADR-1125 point 26) - every caller that is not an admin's own shares 24 update plans
+// a minute through a node, so admins keep 6 of the primary's 30 for this node however many
+// operators plan at once.
+#[tokio::test]
+async fn api_910_operators_together_leave_the_admin_a_share_of_plans() {
+    let (app, _) = app();
+    let mut sessions = Vec::new();
+    for i in 0..5 {
+        let u = app
+            .auth
+            .create_user(
+                &format!("op{i}"),
+                "correct horse battery",
+                Role::Operator,
+                false,
+                NOW,
+            )
+            .unwrap();
+        sessions.push(app.session_for(&u));
+    }
+    let plan = |(c, x): &(String, String)| {
+        with_session(
+            c,
+            x,
+            "POST",
+            "/api/v1/updates/plan",
+            serde_json::Value::Null,
+        )
+    };
+    let mut limited = 0;
+    for s in &sessions {
+        for _ in 0..crate::updates_api::PLANS_PER_CALLER {
+            let (st, _, _) = send(&app, plan(s)).await;
+            if st == StatusCode::TOO_MANY_REQUESTS {
+                limited += 1;
+            }
+        }
+    }
+    assert_eq!(
+        limited,
+        5 * crate::updates_api::PLANS_PER_CALLER - crate::updates_api::PLANS_NON_ADMIN,
+        "the operators together get 24"
+    );
+    for _ in 0..crate::updates_api::PLANS_PER_CALLER {
+        let (s, _, v) = send(
+            &app,
+            app.signed_in("POST", "/api/v1/updates/plan", serde_json::Value::Null),
+        )
+        .await;
+        assert_eq!(
+            s,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the admin still plans: {v}"
+        );
+    }
+}
+
+// REQ: API-910 (ADR-1125 point 26, the last closure check's LOW item) - a line written on a blocking
+// thread while a request is answered (the entry node's audit row is written there) goes to the
+// request's own subscriber, so the capture of `api_910_the_entry_node_logs_and_audits_no_secret`
+// covers it.
+#[tokio::test]
+async fn api_910_blocking_lines_reach_the_callers_subscriber() {
+    let out = Captured::default();
+    let w = out.clone();
+    let sub = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || w.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(sub);
+    tracing::callsite::rebuild_interest_cache();
+    crate::blocking(|| {
+        tracing::warn!("written on the blocking thread");
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let logs = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
+    assert!(logs.contains("written on the blocking thread"), "{logs}");
+}

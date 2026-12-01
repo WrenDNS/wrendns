@@ -4893,6 +4893,34 @@ impl Backend for ApiBackend {
         Box::pin(crate::update_api::operate(Arc::clone(&self.src), call))
     }
 
+    // REQ: API-910, CLU-902 (T43.6, ADR-1124 point 18) — an OIDC admin's proof flow, on the primary.
+    #[cfg(unix)]
+    fn update_proof_begin(
+        &self,
+        begin: wrendns_api::updates_api::UpdateOidcBegin,
+    ) -> wrendns_api::BoxFuture<Result<String, Problem>> {
+        Box::pin(crate::update_api::proof_begin(Arc::clone(&self.src), begin))
+    }
+
+    #[cfg(unix)]
+    fn update_proof_callback(
+        &self,
+        callback: wrendns_api::updates_api::UpdateOidcCallback,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateOidcReturn, Problem>> {
+        Box::pin(crate::update_api::proof_callback(
+            Arc::clone(&self.src),
+            callback,
+        ))
+    }
+
+    #[cfg(unix)]
+    fn update_proof_code(
+        &self,
+        call: wrendns_api::updates_api::UpdateCodeCall,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateProofDone, Problem>> {
+        Box::pin(crate::update_api::proof_code(Arc::clone(&self.src), call))
+    }
+
     // REQ: FLT-012 (T7.9) — the blockable services catalog.
     fn services(&self) -> Vec<wrendns_api::model::ServiceInfo> {
         wrendns_config::services::catalog()

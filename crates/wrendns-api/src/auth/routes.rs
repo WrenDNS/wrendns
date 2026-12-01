@@ -183,7 +183,7 @@ pub(crate) fn break_glass_proxied(
     !is_trusted_proxy(auth, peer) && PROXY_HEADERS.iter().any(|h| headers.contains_key(*h))
 }
 
-fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -860,16 +860,21 @@ fn db(e: wrendns_store::state::StateError) -> Problem {
 
 // ---- routers
 
-/// Routes that need no sign-in: status, first-run setup, sign-in.
-pub fn public(auth: AuthState) -> Router {
+/// Routes that need no sign-in: status, first-run setup, sign-in. The OIDC callback also takes an
+/// update proof's return to the primary (REQ: API-910), so it carries the backend.
+pub fn public(auth: AuthState, backend: crate::Shared) -> Router {
     Router::new()
         .route("/api/v1/auth/status", get(status))
         .route("/api/v1/auth/setup", post(setup))
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/display", post(open_display))
         .route("/api/v1/auth/oidc/{id}/start", get(oidc_start))
-        .route("/api/v1/auth/oidc/{id}/callback", get(oidc_callback))
-        .with_state(auth)
+        .with_state(Arc::clone(&auth))
+        .merge(
+            Router::new()
+                .route("/api/v1/auth/oidc/{id}/callback", get(oidc_callback))
+                .with_state((auth, backend)),
+        )
 }
 
 /// Routes for any signed-in user (their own session, password, TOTP, tokens).
@@ -1512,7 +1517,7 @@ fn flow_cookie(value: &str, max_age: u64, https: bool) -> HeaderValue {
     .unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
-fn to_ui(path: &str) -> Response {
+pub(crate) fn to_ui(path: &str) -> Response {
     let mut r = StatusCode::FOUND.into_response();
     if let Ok(v) = HeaderValue::from_str(path) {
         r.headers_mut().insert(header::LOCATION, v);
@@ -1574,16 +1579,27 @@ pub(crate) async fn oidc_start(
 /// verifies the ID token, maps groups to a role (creating the user on first sign-in), sets
 /// the session cookie, and redirects to the UI. Failures redirect to `/#/?loginError=...`.
 /// Register `<public_url>/api/v1/auth/oidc/{id}/callback` with the provider.
+///
+/// REQ: API-910 (T43.6) — a `state` that begins with `upd_` is an administrator's fresh sign-in
+/// for one update operation: this node never exchanges its code (it has no verifier) and hands the
+/// state, the code and the binding cookie's value to the cluster's primary, which checks the
+/// sign-in and performs the bound operation; the browser goes to `/#/cluster` with the outcome.
 #[utoipa::path(get, path = "/api/v1/auth/oidc/{id}/callback", tag = "auth",
     params(("id" = String, Path, description = "Provider ID"), OidcCallback),
-    responses((status = 302, description = "Signed in (to the UI), or back to sign-in with `loginError`.")))]
+    responses((status = 302, description = "Signed in (to the UI), or back to sign-in with `loginError`; for an update proof, to `/#/cluster?update=done|code|failed`.")))]
 pub(crate) async fn oidc_callback(
-    State(auth): State<AuthState>,
+    State((auth, backend)): State<(AuthState, crate::Shared)>,
     headers: HeaderMap,
     req_ext: axum::http::Extensions,
     Path(id): Path<String>,
     axum::extract::Query(q): axum::extract::Query<OidcCallback>,
 ) -> Response {
+    if q.state
+        .as_deref()
+        .is_some_and(|s| s.starts_with(super::oidc::UPDATE_STATE_PREFIX))
+    {
+        return crate::updates_api::oidc_return(&backend, &auth, &headers, &req_ext, id, q).await;
+    }
     let Some(oidc) = auth.oidc() else {
         return login_error("sign-in providers aren't configured");
     };
@@ -1714,7 +1730,7 @@ pub(crate) async fn totp_setup(
         }
         let secret = crypto::new_totp_secret();
         auth.state()
-            .set_totp(u.id, Some(&secret), false)
+            .set_totp(u.id, Some(&secret), false, now())
             .map_err(db)?;
         Ok(Json(TotpSetup {
             secret_base32: crypto::base32(&secret),
@@ -1753,7 +1769,7 @@ pub(crate) async fn totp_enable(
                 .hint("Check the device clock; codes change every 30 seconds."));
         };
         auth.state()
-            .set_totp(u.id, Some(secret), true)
+            .set_totp(u.id, Some(secret), true, now())
             .map_err(db)?;
         auth.state().advance_totp_step(u.id, step).map_err(db)?;
         let (codes, hashes) = crypto::recovery_codes();
@@ -1790,7 +1806,9 @@ pub(crate) async fn totp_disable(
     blocking(move || {
         let u = auth.active_user(p.user_id)?;
         auth.check_own_password(&u, &r.password, now())?;
-        auth.state().set_totp(u.id, None, false).map_err(db)?;
+        auth.state()
+            .set_totp(u.id, None, false, now())
+            .map_err(db)?;
         auth.state().set_recovery_codes(u.id, &[]).map_err(db)?;
         auth.record(
             &auth.actor(&p, ip, why),
@@ -2173,7 +2191,7 @@ pub(crate) async fn update_user(
             st.delete_user_sessions(id, None).map_err(db)?;
         }
         if r.reset_totp == Some(true) {
-            st.set_totp(id, None, false).map_err(db)?;
+            st.set_totp(id, None, false, now()).map_err(db)?;
             st.set_recovery_codes(id, &[]).map_err(db)?;
         }
         st.update_user(id, r.role.map(Role::as_str), r.disabled, r.allow_basic_api)

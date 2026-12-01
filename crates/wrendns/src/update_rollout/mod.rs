@@ -100,6 +100,11 @@ pub(crate) struct Proof {
     pub(crate) totp: Secret,
     #[serde(default)]
     pub(crate) handle: Secret,
+    /// REQ: API-910 (T43.6, design 8.1 step 4) — for an OIDC proof the primary checked itself: the
+    /// ID token's `sub`, for the audit row. Never taken from a forwarded request (the primary
+    /// builds such a proof after its own check, and the password check refuses any other kind).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) subject: String,
 }
 
 impl std::fmt::Debug for Proof {
@@ -133,6 +138,32 @@ pub(crate) enum Op {
     /// holds, so a replica shows the primary's plan and starts with its ID. No proof; it changes
     /// nothing.
     Plan,
+    /// REQ: API-910 (T43.6, ADR-1124 point 18, design 8.1 steps 1 and 2) — an OIDC administrator's
+    /// proof flow, begun on an entry node for `operation` (a start, Retry or Continue): the
+    /// session's provider and its issuer there, the entry node's own callback, and the hash of the
+    /// browser binding (hex; the value stays in the browser). The primary keeps the flow.
+    OidcBegin {
+        operation: Box<Op>,
+        provider: String,
+        issuer: String,
+        redirect_uri: String,
+        binding_hash: String,
+    },
+    /// REQ: API-910 (design 8.1 steps 3 and 4) — the provider's return, as a node's callback took
+    /// it: the state, the code (never exchanged there) and the binding cookie's value.
+    OidcReturn {
+        provider: String,
+        state: Secret,
+        code: Secret,
+        binding: Secret,
+    },
+    /// REQ: API-910 (design 8.1 step 5) — the authenticator code for a code wait, with its handle
+    /// and the binding cookie's value; `by` is the session's user.
+    OidcCode {
+        handle: Secret,
+        totp: Secret,
+        binding: Secret,
+    },
 }
 
 fn default_bake() -> u32 {
@@ -140,14 +171,26 @@ fn default_bake() -> u32 {
 }
 
 impl Op {
-    fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Start { .. } => "start",
             Self::Retry { .. } => "retry",
             Self::Skip { .. } => "skip",
             Self::Cancel => "cancel",
             Self::Plan => "plan",
+            Self::OidcBegin { .. } => "oidc_begin",
+            Self::OidcReturn { .. } => "oidc_return",
+            Self::OidcCode { .. } => "oidc_code",
         }
+    }
+
+    /// REQ: API-910 (T43.6) — a request about an OIDC proof flow (answered by `update_oidc`, never
+    /// performed as an operation).
+    pub(crate) fn is_oidc(&self) -> bool {
+        matches!(
+            self,
+            Self::OidcBegin { .. } | Self::OidcReturn { .. } | Self::OidcCode { .. }
+        )
     }
 }
 
@@ -728,7 +771,7 @@ pub(crate) fn new_record(
 
 /// REQ: CLU-902 (ADR-1125 point 21i) — the administrator's name is one short line, for every
 /// operation (Cancel and a plan included), before it is used anywhere (the log, the record).
-fn check_by(by: &str) -> Result<(), Refused> {
+pub(crate) fn check_by(by: &str) -> Result<(), Refused> {
     if by.is_empty() || by.chars().count() > BY_MAX || by.chars().any(char::is_control) {
         return Err(Refused::new(
             400,
@@ -772,8 +815,10 @@ pub(crate) fn perform_kind(
     verify: Verify,
 ) -> Result<(UpdateRolloutMsg, String), Refused> {
     check_by(&req.by)?;
-    if matches!(req.op, Op::Plan) {
-        // A plan changes nothing: it is answered by `answer_plan`, never performed.
+    if matches!(req.op, Op::Plan) || req.op.is_oidc() {
+        // A plan changes nothing: it is answered by `answer_plan`, never performed; an OIDC proof
+        // flow's begin, return or code is answered by `update_oidc`, which performs the operation
+        // bound to it once the proof is checked.
         return Err(Refused::new(
             400,
             "bad_request",
@@ -988,7 +1033,7 @@ pub(crate) fn perform_kind(
                 )
             })?;
         }
-        Op::Plan => {
+        Op::Plan | Op::OidcBegin { .. } | Op::OidcReturn { .. } | Op::OidcCode { .. } => {
             return Err(Refused::new(
                 400,
                 "bad_request",
@@ -1032,6 +1077,10 @@ pub(crate) fn perform_kind(
             o.insert("primary".into(), w.me.clone().into());
             if !kind.is_empty() {
                 o.insert("proof".into(), kind.clone().into());
+            }
+            // REQ: API-910 (design 8.1 step 4) — an OIDC proof names the token's `sub`.
+            if let Some(p) = req.proof.as_ref().filter(|p| !p.subject.is_empty()) {
+                o.insert("subject".into(), p.subject.clone().into());
             }
         }
         auth.record(
@@ -1341,6 +1390,11 @@ pub(crate) async fn handle(
                 None,
                 "the request does not parse",
             )),
+            // REQ: API-910 (T43.6, ADR-1124 point 18) — an OIDC proof flow's begin, return or code:
+            // the flow lives only in this node's memory, and only while it is the primary.
+            Ok(req) if req.op.is_oidc() => {
+                crate::update_oidc::answer(Arc::clone(&src), Entry::forwarded(&peer), req).await
+            }
             Ok(req) => {
                 let s = Arc::clone(&src);
                 tokio::task::spawn_blocking(move || {

@@ -44,6 +44,11 @@ pub struct IdUser {
     /// REQ: API-016 — the issuer the link was made at (an older primary sends none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oidc_issuer: Option<String>,
+    /// REQ: API-910 (T43.6, ADR-1124 point 18) — when the TOTP secret was stored (Unix seconds),
+    /// so the primary that reads it after a failover applies the same 24-hour rule. An older
+    /// primary sends none: see `import_identities`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_enrolled_at: Option<u64>,
 }
 
 /// A recovery code as replicated (its owner by the primary's user ID).
@@ -132,7 +137,8 @@ impl State {
         self.with(|c| {
             let mut st = c.prepare(
                 "SELECT id, username, password_hash, role, totp_secret, totp_enabled, totp_last_step,
-                        allow_basic_api, disabled, created, password_changed, oidc_provider, oidc_subject, oidc_issuer
+                        allow_basic_api, disabled, created, password_changed, oidc_provider, oidc_subject, oidc_issuer,
+                        totp_enrolled_at
                  FROM users ORDER BY id",
             )?;
             let users = st
@@ -152,6 +158,7 @@ impl State {
                         oidc_provider: r.get(11)?,
                         oidc_subject: r.get(12)?,
                         oidc_issuer: r.get(13)?,
+                        totp_enrolled_at: r.get::<_, Option<i64>>(14)?.map(u),
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -234,9 +241,16 @@ impl State {
                     rep.signed_out.push(id);
                 }
                 tx.execute(
+                    // REQ: API-910 (T43.6, ADR-1125 point 26) — the primary's enrolment time; an
+                    // older primary sends none: the row keeps its own while the secret is the same
+                    // (the right-hand sides read the row as it was), and a changed secret counts
+                    // as enrolled now.
                     "UPDATE users SET password_hash = ?2, role = ?3, totp_secret = ?4, totp_enabled = ?5,
                          totp_last_step = ?6, allow_basic_api = ?7, disabled = ?8, created = ?9,
                          password_changed = ?10, oidc_provider = ?11, oidc_subject = ?12, oidc_issuer = ?13,
+                         totp_enrolled_at = CASE WHEN ?14 IS NOT NULL THEN ?14 WHEN ?4 IS NULL THEN NULL
+                             WHEN totp_secret IS ?4 THEN totp_enrolled_at
+                             ELSE CAST(strftime('%s', 'now') AS INTEGER) END,
                          origin = 'cluster'
                      WHERE id = ?1",
                     params![
@@ -252,7 +266,8 @@ impl State {
                         i(p.password_changed),
                         p.oidc_provider,
                         p.oidc_subject,
-                        p.oidc_issuer
+                        p.oidc_issuer,
+                        p.totp_enrolled_at.map(i)
                     ],
                 )?;
                 rep.users_updated += 1;
@@ -267,8 +282,11 @@ impl State {
                 tx.execute(
                     "INSERT INTO users (username, password_hash, role, totp_secret, totp_enabled,
                          totp_last_step, allow_basic_api, disabled, created, password_changed,
-                         oidc_provider, oidc_subject, oidc_issuer, origin)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'cluster')",
+                         oidc_provider, oidc_subject, oidc_issuer, totp_enrolled_at, origin)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                         CASE WHEN ?14 IS NOT NULL THEN ?14 WHEN ?4 IS NULL THEN NULL
+                             ELSE CAST(strftime('%s', 'now') AS INTEGER) END,
+                         'cluster')",
                     params![
                         p.username,
                         p.password_hash,
@@ -282,7 +300,8 @@ impl State {
                         i(p.password_changed),
                         p.oidc_provider,
                         p.oidc_subject,
-                        p.oidc_issuer
+                        p.oidc_issuer,
+                        p.totp_enrolled_at.map(i)
                     ],
                 )?;
                 rep.users_added += 1;
@@ -398,7 +417,7 @@ mod tests {
             .create_user("alice", "$argon2id$b", "viewer", false, 11)
             .unwrap()
             .id;
-        s.set_totp(b, Some(&[1, 2, 3, 250]), true).unwrap();
+        s.set_totp(b, Some(&[1, 2, 3, 250]), true, 12).unwrap();
         s.set_recovery_codes(b, &[vec![9, 9], vec![8, 8]]).unwrap();
         s.create_token("tok1", a, "ci", &[7; 32], "read", None, 20)
             .unwrap();
@@ -513,5 +532,106 @@ mod tests {
         let r = State::in_memory().unwrap();
         assert!(r.import_identities(&doc).is_err());
         assert_eq!(r.user_count().unwrap(), 0);
+    }
+
+    /// REQ: API-910, CLU-003 (T43.6 AC 4, ADR-1124 point 18) — `totp_enrolled_at` travels with the
+    /// identities, so a primary after a failover applies the same 24-hour rule; a re-enrolment on
+    /// the primary moves it on the replica.
+    #[test]
+    fn api_910_totp_enrolled_at_replicates() {
+        let p = primary();
+        let doc = p.export_identities().unwrap();
+        let alice = doc.users.iter().find(|u| u.username == "alice").unwrap();
+        assert_eq!(alice.totp_enrolled_at, Some(12));
+        let r = State::in_memory().unwrap();
+        r.import_identities(&doc).unwrap();
+        let got = r.user_by_name("alice").unwrap().unwrap();
+        assert_eq!(got.totp_enrolled_at, Some(12));
+        let pa = p.user_by_name("alice").unwrap().unwrap().id;
+        p.set_totp(pa, Some(&[7, 7]), true, 99).unwrap();
+        r.import_identities(&p.export_identities().unwrap())
+            .unwrap();
+        assert_eq!(
+            r.user_by_name("alice").unwrap().unwrap().totp_enrolled_at,
+            Some(99)
+        );
+        assert_eq!(
+            r.user_by_name("admin").unwrap().unwrap().totp_enrolled_at,
+            None,
+            "no authenticator, no time"
+        );
+    }
+
+    /// REQ: API-910, CLU-003 (T43.6, ADR-1125 point 26) — N-1: a document from a primary of the
+    /// build before (no `totp_enrolled_at`) decodes, and a document from this build decodes on a
+    /// node of the build before (it ignores the field). Imported from an older primary, a row keeps
+    /// its own time while the secret is the same; a new or changed secret counts as enrolled at the
+    /// import, never as old.
+    #[test]
+    fn api_910_identities_n_minus_1() {
+        // The build before's user, as it decodes a document (no `deny_unknown_fields`).
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldIdUser {
+            id: i64,
+            username: String,
+            totp_enabled: bool,
+            #[serde(default)]
+            oidc_issuer: Option<String>,
+        }
+        let p = primary();
+        let doc = p.export_identities().unwrap();
+        let json = serde_json::to_value(&doc).unwrap();
+        assert!(json.to_string().contains("totp_enrolled_at"));
+        let old: Vec<OldIdUser> = serde_json::from_value(json["users"].clone()).unwrap();
+        assert_eq!(old.len(), 2);
+        // An older primary's document: no field anywhere.
+        let mut older = json.clone();
+        for u in older["users"].as_array_mut().unwrap() {
+            u.as_object_mut().unwrap().remove("totp_enrolled_at");
+        }
+        let older: Identities = serde_json::from_value(older).unwrap();
+        assert!(older.users.iter().all(|u| u.totp_enrolled_at.is_none()));
+        let r = State::in_memory().unwrap();
+        r.import_identities(&doc).unwrap();
+        r.import_identities(&older).unwrap();
+        assert_eq!(
+            r.user_by_name("alice").unwrap().unwrap().totp_enrolled_at,
+            Some(12),
+            "the same secret keeps this node's time"
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut changed = older.clone();
+        for u in &mut changed.users {
+            if u.username == "alice" {
+                u.totp_secret = Some("0909".into());
+            }
+        }
+        r.import_identities(&changed).unwrap();
+        let t = r
+            .user_by_name("alice")
+            .unwrap()
+            .unwrap()
+            .totp_enrolled_at
+            .unwrap();
+        assert!(
+            t + 5 >= now,
+            "a changed secret counts as enrolled at the import: {t}"
+        );
+        let fresh = State::in_memory().unwrap();
+        fresh.import_identities(&older).unwrap();
+        let t = fresh
+            .user_by_name("alice")
+            .unwrap()
+            .unwrap()
+            .totp_enrolled_at
+            .unwrap();
+        assert!(
+            t + 5 >= now,
+            "a new row counts as enrolled at the import: {t}"
+        );
     }
 }
