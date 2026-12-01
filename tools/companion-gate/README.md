@@ -158,9 +158,16 @@ Then, on this machine (ports from 18440; `--port-base` moves them):
 node stubs/start.mjs --lan 127.0.0.1                    # leave it running
 ssh -N -o ExitOnForwardFailure=yes -R 18440:127.0.0.1:18440 -R 18441:127.0.0.1:18441 \
     -R 18442:127.0.0.1:18442 -R 18443:127.0.0.1:18443 -L 18449:127.0.0.1:18449 <mac>
-ssh <mac> 'exec safaridriver -p 18449'                  # on the Mac's loopback only
 node tests/safari-webdriver.mjs --webdriver http://127.0.0.1:18449 --port-base 18440
 ```
 
-Stop safaridriver, the tunnel and the stubs afterwards, then undo the three changes on the Mac.
-The runner has not yet run against Safari (see the design's section 5, 2026-12-01).
+**Start safaridriver at the Mac, in Terminal: `safaridriver -p 18449`** (it listens on the Mac's
+loopback; the `-L` above reaches it). Started over SSH (`ssh <mac> 'safaridriver -p 18449'`), it
+answers, but every new session fails after about a minute with "session not created: The session
+timed out while connecting to a Safari instance", because an SSH login is not the desktop session
+that Safari runs in. `launchctl asuser` would move it there, but only as root, which this run does
+not use.
+
+Stop safaridriver (Ctrl+C in that Terminal), the tunnel and the stubs afterwards, then undo the
+three changes on the Mac. The runner has not yet run against Safari (see the design's section 5,
+2026-12-01).

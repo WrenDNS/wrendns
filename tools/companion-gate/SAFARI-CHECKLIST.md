@@ -11,7 +11,8 @@ computer's LAN address.
 **On a Mac, the same steps can run automated** with `tests/safari-webdriver.mjs` through
 safaridriver and an SSH tunnel (README.md, "Safari on macOS, automated"). A person still turns on
 remote automation once at the Mac (`safaridriver --enable` and the account's password), and trusts
-the CA as in B2 to B8 (or the runner uses `--insecure`). The proxy is section B's steps 9 to 12
+the CA as in B2 to B8 (or the runner uses `--insecure`). The person also starts safaridriver in
+Terminal at the Mac (`safaridriver -p 18449`): started over SSH, it cannot reach Safari. The proxy is section B's steps 9 to 12
 with `http://127.0.0.1:18440/proxy.pac`. Steps a script cannot do, such as answering a download
 prompt, stay for this hand run. The iPhone and iPad run stays by hand.
 
