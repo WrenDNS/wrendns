@@ -1,7 +1,7 @@
 <script lang="ts">
   // REQ: API-005, API-010 — configured devices and the clients seen in the last hour (60–65
   // minutes up to now, not the clock hour: ADR-158); name a device from either list.
-  import { api, type S } from '../lib/api';
+  import { api, ApiError, type S } from '../lib/api';
   import { flockCss } from '../lib/flock';
   import { href, navigate, route } from '../lib/router.svelte';
   import { ago, num } from '../lib/format';
@@ -206,6 +206,45 @@
       .catch((e) => (rhythmError = e));
   });
 
+  // REQ: DSC-919 (T31.10a) — "Use this name": the CMDB hint's name copied into the configuration as a
+  // rename by the person who clicks (the usual device write, audited); the device keeps everything else.
+  // Review of T31.10a: the device is read again just before the write and the write carries that
+  // read's version (If-Match), so a change made since this page loaded (its groups, matchers, kind
+  // or pin) is never undone: the server refuses it (412) and the page says so.
+  let hintStatus = $state<{ name: string; text: string; ok: boolean } | null>(null);
+  async function useHintName(c: S['ClientInfo']) {
+    const h = c.cmdbHint;
+    if (!h || h.nameHidden) return;
+    const stale = 'The device changed since this page loaded; nothing was renamed. Look again and retry.';
+    try {
+      const { device: d, etag } = await api.client(c.id ?? c.name);
+      if (d.name !== c.name || d.cmdbHint?.name !== h.name || !etag) {
+        hintStatus = { name: c.name, text: stale, ok: false };
+        load();
+        return;
+      }
+      await api.putClient(
+        d.id ?? d.name,
+        {
+          name: h.name,
+          match: d.match,
+          groups: d.groups,
+          kind: d.kind ?? undefined,
+          location: d.locationPinned ? (d.location ?? undefined) : undefined,
+        },
+        false,
+        undefined,
+        etag,
+      );
+      hintStatus = { name: h.name, text: `Renamed to “${h.name}”.`, ok: true };
+      load();
+    } catch (e) {
+      const text = e instanceof ApiError && e.status === 412 ? stale : e instanceof Error ? e.message : String(e);
+      hintStatus = { name: c.name, text, ok: false };
+      load();
+    }
+  }
+
   async function remove(name: string) {
     try {
       await api.deleteClient(name);
@@ -259,6 +298,9 @@
   {:else if tab === 'devices'}
     <section class="card">
       <h2>Devices</h2>
+      {#if hintStatus}
+        <p class={`notice small ${hintStatus.ok ? 'ok' : 'bad'}`} role="status" data-testid="cmdb-hint-status">{hintStatus.text}</p>
+      {/if}
       {#if configured.length === 0}
         <p class="empty">No devices yet. Click an address anywhere (here, the dashboard, or the query log) and choose “Name this device…”, or add <code>[[client]]</code> entries to the config file.</p>
       {:else}
@@ -290,6 +332,30 @@
                           <span role="status" aria-live="polite">{copyStatus(`line:${c.name}`)}</span>
                         </div>
                       {/if}
+                    {/if}
+                    <!-- REQ: DSC-919 (T31.10a) — the person it belongs to (hashed at privacy level 1). -->
+                    {#if c.owner}
+                      <div class="muted small" data-testid="device-owner">
+                        Owner <span class:mono={c.ownerHidden}>{c.owner}</span>{#if c.ownerHidden} <span class="muted">(hidden at this privacy level)</span>{/if}
+                        <HelpButton id="device-owner" />
+                      </div>
+                    {/if}
+                    <!-- REQ: DSC-919, DSC-901 (T31.10a) — the CMDB companion's hint, beside the configured name, never instead of it. -->
+                    {#if c.cmdbHint}
+                      {@const h = c.cmdbHint}
+                      <div class="small" data-testid="cmdb-hint">
+                        <span class="badge info">from the CMDB</span>
+                        <b class:mono={h.nameHidden}>{h.name}</b>{#if h.class} <span class="muted">({h.class})</span>{/if}
+                        {#if h.stale}<span class="badge warn" data-testid="cmdb-hint-stale" title={`Written ${ago(h.at)}: older than 7 days`}>stale</span>{/if}
+                        {#if h.nameHidden}
+                          <span class="muted">(hidden at this privacy level)</span>
+                        {:else if h.name !== c.name && canEdit && c.source === 'api'}
+                          <button type="button" class="link small copy-btn" aria-label={`Use the CMDB name for ${c.name}`} onclick={() => useHintName(c)}>Use this name</button>
+                        {:else if h.name !== c.name && c.source !== 'api'}
+                          <span class="muted">(defined in the config file: change the name there)</span>
+                        {/if}
+                        <HelpButton id="cmdb-hint" />
+                      </div>
                     {/if}
                   </td>
                   <td class="mono small">{c.match.join(', ')}</td>
