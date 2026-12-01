@@ -24,6 +24,10 @@ use wrendns_api::auth::{Actor, ProofRefusal};
 
 use crate::update_rollout::{Entry, Op, Refused, Request};
 
+#[cfg(test)]
+#[path = "update_proof_tests.rs"]
+mod tests;
+
 /// REQ: API-910 (ADR-1124 point 18) — failures of forwarded proofs for one entry node and user name
 /// before that key is locked, within [`WINDOW_S`].
 pub(crate) const USER_FAILURES: u32 = 5;
