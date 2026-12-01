@@ -441,9 +441,7 @@ fn dsc_918_feed_follows_privacy_levels() {
 fn dsc_918_level_1_hides_every_name_the_view_hides() {
     // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
     // made later: no test may change the process-wide key between.
-    let _key = crate::privacy::TEST_KEY_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _key = crate::privacy::test_key_lock();
     let (feed, mut p) = running(2, 1);
     let epoch = u64::from_str_radix(&feed.status(true, 1).epoch.unwrap(), 16).unwrap();
     let w0 = AT - AT.rem_euclid(3600);
@@ -519,16 +517,16 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
         d
     };
     let member = |t: i64| {
-        let mut n = Record::new("cluster", "node:dns1", RecKind::Node, t);
-        n.text("key", "node:dns1")
+        let mut n = Record::new("cluster", "node:0a1b2c3d4e5f6071", RecKind::Node, t);
+        n.text("key", "node:0a1b2c3d4e5f6071")
             .text("name", "annas-node")
             .text("address", "192.0.2.53:8443")
             .text("note", "annas-node-note");
         n
     };
     let listener = |t: i64| {
-        let mut s = Record::new("config", "service:dns1|udp:0.0.0.0:53", RecKind::Service, t);
-        s.text("key", "service:dns1|udp:0.0.0.0:53")
+        let mut s = Record::new("config", "service:dns1|Udp:0.0.0.0:53", RecKind::Service, t);
+        s.text("key", "service:dns1|Udp:0.0.0.0:53")
             .text("name", "annas-listener")
             .text("protocol", "udp")
             .text("node", "dns1")
@@ -655,9 +653,9 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
     // What stays clear by design: a member's ID and address, a listener's key, a CIDR.
     let all = items.iter().map(Value::to_string).collect::<String>();
     for clear in [
-        "node:dns1",
+        "node:0a1b2c3d4e5f6071",
         "192.0.2.53:8443",
-        "service:dns1|udp:0.0.0.0:53",
+        "service:dns1|Udp:0.0.0.0:53",
     ] {
         assert!(all.contains(clear), "{clear} stays clear");
     }
@@ -862,9 +860,7 @@ fn odd_source_names_are_hashed_whole() {
 fn dsc_918_a_change_of_level_is_a_new_epoch() {
     // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
     // made later: no test may change the process-wide key between.
-    let _key = crate::privacy::TEST_KEY_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _key = crate::privacy::test_key_lock();
     let (feed, mut p) = running(2, 0);
     let w0 = AT - AT.rem_euclid(3600);
     let snmp = "snmp:annas-switch";
@@ -974,9 +970,7 @@ fn dsc_918_a_change_of_level_is_a_new_epoch() {
 fn dsc_918_a_new_hash_key_is_a_new_epoch() {
     // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
     // made later: no test may change the process-wide key between.
-    let _key = crate::privacy::TEST_KEY_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _key = crate::privacy::test_key_lock();
     let (feed, mut p) = running(2, 1);
     let w0 = AT - AT.rem_euclid(3600);
     let keyed = |key_gen: u64| Ctx {

@@ -140,6 +140,8 @@ pub enum Code {
     GuardedChangePending,
     /// REQ: API-902 (T27.13, ADR-956) — the value, the configuration or the node changed since the preview, or the preview is older than 5 minutes, or it was made by someone else: preview again.
     PreviewStale,
+    /// REQ: DSC-918 (T31.9b eighth review) — the inventory's labels changed since the page was loaded (the node took a new hash key, or another privacy level): reload the inventory and choose the record again.
+    LabelsChanged,
     /// REQ: API-902 (T27.13, ADR-956) — the node can't reach the primary to record the change, so it was not kept (it rolls back when the window ends).
     PrimaryUnreachable,
     /// REQ: API-904 (T27.14g, ADR-1098 point 3, ADR-1116) — the confirm the primary relayed was refused, by the primary or by the node itself; the detail says why and the window runs on.
@@ -238,6 +240,7 @@ impl Code {
             Self::GuardedOnly => "https://wrendns.com/problems/guarded_only",
             Self::GuardedChangePending => "https://wrendns.com/problems/guarded_change_pending",
             Self::PreviewStale => "https://wrendns.com/problems/preview_stale",
+            Self::LabelsChanged => "https://wrendns.com/problems/labels_changed",
             Self::PrimaryUnreachable => "https://wrendns.com/problems/primary_unreachable",
             Self::RelayRefused => "https://wrendns.com/problems/relay_refused",
             Self::WouldDisconnectYou => "https://wrendns.com/problems/would_disconnect_you",
@@ -315,6 +318,7 @@ impl Code {
             Self::GuardedOnly => "The setting is changed from the guarded form",
             Self::GuardedChangePending => "A guarded change is already pending",
             Self::PreviewStale => "The preview is out of date",
+            Self::LabelsChanged => "The inventory's labels changed",
             Self::PrimaryUnreachable => "The primary can't be reached",
             Self::RelayRefused => "The relayed confirm was refused",
             Self::WouldDisconnectYou => "The change would cut you off",
@@ -370,6 +374,7 @@ impl Code {
             | Self::GuardedOnly
             | Self::GuardedChangePending
             | Self::PreviewStale
+            | Self::LabelsChanged
             | Self::PrimaryUnreachable
             | Self::WouldDisconnectYou
             | Self::WouldLockOutAdmins

@@ -431,6 +431,21 @@ impl Runtime {
         // shown), and its answer shows the records it moves the same way.
         let level = self.level();
         let sources = self.sources();
+        // REQ: DSC-918 (T31.9b eighth review; ADR-1118 note (m)) - labels the page chose the
+        // records with that are no longer the node's (a new hash key, another privacy level) name
+        // nothing now: the page is told to reload, not that the record is gone.
+        if let Some(sent) = &w.labels
+            && !matches!(w.op, CmdbOp::Merge { .. })
+            && *sent != super::view::labels(level)
+        {
+            return Err(Problem::new(
+                Code::LabelsChanged,
+                "the inventory's labels changed since the page was loaded",
+            )
+            .hint(
+                "The node took a new hash key or another privacy level. Reload the inventory and choose the record again.",
+            ));
+        }
         let op = match w.op {
             CmdbOp::Link { source, key, to } => ManualOp::Link {
                 record: RecRef { source, key },
@@ -498,19 +513,30 @@ impl Runtime {
                 notes: o.preview.notes,
                 result: o.result,
             }),
-            // At level 1 a record not found after the lookup is not named back (its stored
-            // source and key are clear); a CI id is the caller's own.
-            Err(ManualError::NotFound(s)) if level > 0 && !s.starts_with("no CI") => {
-                Err(Problem::not_found(
-                    "the record is gone (it may have left since the page was loaded)",
-                ))
-            }
-            Err(ManualError::NotFound(s)) => Err(Problem::not_found(s)),
-            Err(ManualError::Invalid(s)) => Err(Problem::new(Code::Conflict, s).hint(
-                "Preview it first with ?dryRun=true, and pick a record or device it applies to.",
-            )),
-            Err(ManualError::Db(s)) => Err(Problem::internal(s)),
+            Err(e) => Err(manual_problem(e, level)),
         }
+    }
+}
+
+/// REQ: DSC-903, DSC-918 (T31.9b seventh and eighth reviews) - a refused manual change as the API
+/// answers it. At level 1 nothing the CMDB names a record by is echoed: a record not found after
+/// the lookup (it left since the page was loaded) and a split that names a record of another
+/// device get generic texts, since their texts hold the stored (clear) source and key; a CI id is
+/// the caller's own. At level 0 the texts name the record, as before the seventh review.
+fn manual_problem(e: ManualError, level: u8) -> Problem {
+    let hint = "Preview it first with ?dryRun=true, and pick a record or device it applies to.";
+    match e {
+        ManualError::NotFound(s) if level > 0 && !s.starts_with("no CI") => {
+            Problem::not_found("the record is gone (it may have left since the page was loaded)")
+        }
+        ManualError::NotFound(s) => Problem::not_found(s),
+        ManualError::NotOnDevice(_) if level > 0 => {
+            Problem::new(Code::Conflict, "a chosen record is not on this device").hint(hint)
+        }
+        ManualError::Invalid(s) | ManualError::NotOnDevice(s) => {
+            Problem::new(Code::Conflict, s).hint(hint)
+        }
+        ManualError::Db(s) => Problem::internal(s),
     }
 }
 
@@ -533,7 +559,7 @@ fn shown_op(
                 "no record with that source and key as the inventory shows them",
             )
             .hint(
-                "At privacy level 1 a record is named by the source and key the inventory page shows.",
+                "At privacy level 1 a record is named by the source and key the inventory page shows; they change when the node takes a new hash key or privacy level, so reload the inventory.",
             )),
             Err(e) => Err(Problem::internal(e.to_string())),
         }
@@ -584,9 +610,7 @@ mod tests {
     fn dsc_906_the_status_shows_a_sources_label_at_level_1() {
         // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
         // made later: no test may change the process-wide key between.
-        let _key = crate::privacy::TEST_KEY_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _key = crate::privacy::test_key_lock();
         let c = cfg(
             "[[router]]\nname = \"secret#secret-hash\"\ntype = \"unifi\"\nurl = \"https://192.0.2.1\"\n\
              api_key_ref = \"k\"\n\
@@ -616,6 +640,31 @@ mod tests {
             assert!(!s.source.contains("secret"), "{stored}");
             assert_eq!(source_status(&snap(stored), &sources, 0).source, stored);
         }
+    }
+
+    /// REQ: DSC-903, DSC-918 (T31.9b eighth review) - a refused manual change names no stored
+    /// record at level 1: a record gone after the lookup (404) and a split naming a record of
+    /// another device (409) get generic texts; a CI id, the caller's own, is still named. At level
+    /// 0 both name the record as before.
+    #[test]
+    fn dsc_918_a_refused_manual_change_names_no_record_at_level_1() {
+        let gone = || ManualError::NotFound("no record `zqmark-key` from `unifi:zqmark`".into());
+        let split = || {
+            ManualError::NotOnDevice(
+                "the record `zqmark-key` from `unifi:zqmark` is not on this device".into(),
+            )
+        };
+        for (e, status) in [(gone(), 404), (split(), 409)] {
+            let p = manual_problem(e.clone(), 1);
+            assert_eq!(p.code_status().as_u16(), status, "{e:?}");
+            let text = serde_json::to_string(&p).unwrap();
+            assert!(!text.contains("zqmark"), "{text}");
+            let open = manual_problem(e, 0);
+            assert_eq!(open.code_status().as_u16(), status);
+            assert!(open.detail.contains("`zqmark-key` from `unifi:zqmark`"));
+        }
+        let ci = manual_problem(ManualError::NotFound("no CI `ci_0`".into()), 1);
+        assert_eq!(ci.detail, "no CI `ci_0`");
     }
 
     /// REQ: DSC-901 (`dsc_901_off_by_default_starts_nothing`) - a node with the section off reports it

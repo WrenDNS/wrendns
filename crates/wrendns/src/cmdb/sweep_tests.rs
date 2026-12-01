@@ -229,6 +229,49 @@ async fn wait(what: &str, mut ok: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+/// REQ: DSC-918 (T31.9b eighth review; ADR-1118 note (m)) - the routes of the CMDB's and the
+/// feed's handlers, whatever their paths: every `#[utoipa::path(<method>, path = "...")]` and every
+/// `.route("...", <method>(...))` in `cmdb_api.rs` and `observations_api.rs`, as `METHOD /path`.
+fn handler_routes() -> std::collections::BTreeSet<String> {
+    const SOURCES: [&str; 2] = [
+        include_str!("../../../wrendns-api/src/cmdb_api.rs"),
+        include_str!("../../../wrendns-api/src/observations_api.rs"),
+    ];
+    const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
+    let mut out = std::collections::BTreeSet::new();
+    for src in SOURCES {
+        for part in src.split("#[utoipa::path(").skip(1) {
+            let method = part.split(',').next().unwrap_or("").trim();
+            let path = part
+                .split_once("path = \"")
+                .and_then(|(_, r)| r.split_once('"'))
+                .map(|(p, _)| p);
+            assert!(
+                METHODS.contains(&method),
+                "an annotation without a method: {part:.80}"
+            );
+            out.insert(format!("{} {}", method.to_uppercase(), path.unwrap()));
+        }
+        for part in src.split(".route(").skip(1) {
+            let Some((path, rest)) = part.strip_prefix('"').and_then(|r| r.split_once('"')) else {
+                continue;
+            };
+            // The handlers of this registration: up to the next registration or the router's end.
+            let end = rest.find(".route(").unwrap_or(rest.len());
+            let regs = &rest[..end.min(rest.find('}').unwrap_or(rest.len()))];
+            let mut any = false;
+            for m in METHODS {
+                if regs.contains(&format!("{m}(")) {
+                    out.insert(format!("{} {path}", m.to_uppercase()));
+                    any = true;
+                }
+            }
+            assert!(any, "a route with no method found: {path}");
+        }
+    }
+    out
+}
+
 /// Where the marker shows in `text`, with what is around it.
 fn found(text: &str) -> Option<String> {
     let lower = text.to_lowercase();
@@ -245,15 +288,24 @@ fn found(text: &str) -> Option<String> {
 /// REQ: DSC-918, DSC-906, DSC-903 (T31.9b seventh review; ADR-1118 note (m)) - at privacy level 1
 /// no name a person gave leaves the node: routers named with every separator and format character,
 /// an SNMP agent, a configured client, a workload, a network, a user and a reason, each holding the
-/// marker, go through the real adapters into a running CMDB and observation feed; then every route
-/// of `cmdb_api.rs` and `observations_api.rs` (enumerated from the OpenAPI document, so a route
-/// added later without being swept fails here; an explicit list holds the routes with no CMDB data,
-/// each with its reason), every manual change with its answer, audit entry and log line, the feed's
-/// pages, snapshot and status, a forwarded read, the metrics, the health reasons and the CMDB's log
-/// at info and above are serialised and searched for the marker. The CMDB raises no event or
-/// alert of its own and the support package has no CMDB part (T31.9b seventh review, by reading).
-/// A record is named back in a manual change as the page shows it, and a clear name is not
-/// accepted (the answer is the same as for a reference to nothing).
+/// marker, go into a running CMDB and observation feed. The configuration, workload and network
+/// batches go through the real adapters (`adapters::from_config`, `from_workloads`,
+/// `from_networks`); the routers' and the SNMP agent's batches are built by hand in the record
+/// model those adapters write (`source_batches`: per source one device with two MAC interfaces, a
+/// device key, a serial, a switch port and its owner, and the marker in every name and free-text
+/// attribute), not from raw UniFi or SNMP fixtures; the cluster's members are not in it (their
+/// records carry node IDs and host names, ADR-1118 note (m)). Then every route of the handlers of
+/// `cmdb_api.rs` and `observations_api.rs` (enumerated from their `utoipa::path` annotations and
+/// their router registrations, whatever the path, so a route added there without being swept
+/// fails here), and every other route under a `cmdb` or `observation` path (from the OpenAPI
+/// document; an explicit list holds those with no CMDB data, each with its reason); every manual
+/// change, dry run and applied (unlink, link, split, merge), with its answer, audit entry (action,
+/// target and detail) and log line; the feed's pages, snapshot and status, a forwarded read, the
+/// metrics, the health reasons and the CMDB's log at info and above are serialised and searched for
+/// the marker. The CMDB raises no event or alert of its own and the support package has no CMDB
+/// part (T31.9b seventh review, by reading). A record is named back in a manual change as the page
+/// shows it, and a clear name is not accepted (the answer is the same as for a reference to
+/// nothing).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(
     clippy::too_many_lines,
@@ -261,6 +313,9 @@ fn found(text: &str) -> Option<String> {
     clippy::format_collect
 )] // one sweep
 async fn dsc_918_nothing_named_leaves_at_level_1() {
+    // REQ: DSC-918 (T31.9b eighth review) - labels read from one page are sent back later: no
+    // test may change the process-wide key between (held across the awaits on this thread).
+    let _key = crate::privacy::test_key_lock();
     let log = global_log();
     let h = harness_with(
         &config_toml(),
@@ -295,6 +350,16 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
     }
     for r in SWEPT {
         assert!(routes.iter().any(|x| x == r), "{r} is no longer a route");
+    }
+    // REQ: DSC-918 (T31.9b eighth review) - and every route of the two modules' handlers, whatever
+    // its path: one under another path is swept or fails here.
+    let handled = handler_routes();
+    assert!(handled.len() >= SWEPT.len(), "{handled:?}");
+    for r in &handled {
+        assert!(
+            SWEPT.contains(&r.as_str()),
+            "{r}: a route of the CMDB's or the feed's handlers is not swept by this test"
+        );
     }
 
     // A user named by a person makes the changes.
@@ -463,6 +528,28 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
         assert!(!v["moves"].as_array().unwrap().is_empty(), "{path}: {t}");
         keep(&path, t);
     }
+    // REQ: DSC-918 (T31.9b eighth review) - an applied unlink and link too: the record leaves its
+    // device and is put back, named as the page shows it each time.
+    let (s, t) = call(
+        &h,
+        &op,
+        "POST",
+        &format!("/api/v1/cmdb/cis/{id1}/unlink"),
+        Some(&json!({"record": shown})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "unlink: {t}");
+    keep("unlink", t);
+    let (s, t) = call(
+        &h,
+        &op,
+        "POST",
+        &format!("/api/v1/cmdb/cis/{id1}/link"),
+        Some(&json!({"record": shown})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "link: {t}");
+    keep("link", t);
     for (path, body) in [
         (
             format!("/api/v1/cmdb/cis/{id1}/split"),
@@ -666,4 +753,146 @@ fn dsc_918_a_source_the_feed_refuses_is_said_once() {
         1,
         "{log}"
     );
+}
+
+/// A node with the CMDB at privacy `level`, the routers' and the SNMP agent's batches in, an
+/// operator's bearer, the data directory (kept while the node runs) and every CI's detail.
+#[allow(clippy::many_single_char_names)] // a status, a text and the node, as in the sweep
+async fn manual_node(level: u8) -> (Harness, String, tempfile::TempDir, Vec<Value>) {
+    let h = harness_with(
+        &config_toml().replace("privacy_level = 1", &format!("privacy_level = {level}")),
+        None,
+        vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
+        wrendns_api::auth::Settings::default(),
+    );
+    let cfg = h.src.config.load_full();
+    let op = bearer_for(&h, h.admin_id, "admin", None);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = Arc::clone(&h.src.cmdb);
+    let own = crate::discovery::runtime::Own {
+        node_id: "n1".into(),
+        name: "n1".into(),
+        primary: true,
+        ephemeral: false,
+        witness: false,
+    };
+    let g = rt.next_generation();
+    rt.reconcile(g, &cfg, dir.path(), &own, Feeds::default());
+    wait("the CMDB", || rt.status().running).await;
+    let at = i64::try_from(crate::pipeline::unix_now()).unwrap();
+    let batches = source_batches(at);
+    let expected = batches.iter().map(|b| b.records.len()).sum::<usize>();
+    for b in batches {
+        rt.sink().push(b);
+    }
+    let db = rt.db().unwrap();
+    wait("the records", || {
+        #[allow(clippy::redundant_closure_for_method_calls)]
+        // a method path is not general enough here
+        db.read(|o| o.record_counts())
+            .is_ok_and(|(n, _)| usize::try_from(n).unwrap_or(0) >= expected)
+    })
+    .await;
+    let (s, t) = call(&h, &op, "GET", "/api/v1/cmdb/cis?limit=500", None).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    let v: Value = serde_json::from_str(&t).unwrap();
+    let mut details = Vec::new();
+    for c in v["items"].as_array().unwrap() {
+        let id = c["id"].as_str().unwrap();
+        let (s, t) = call(&h, &op, "GET", &format!("/api/v1/cmdb/cis/{id}"), None).await;
+        assert_eq!(s, StatusCode::OK, "{t}");
+        details.push(serde_json::from_str::<Value>(&t).unwrap());
+    }
+    (h, op, dir, details)
+}
+
+/// The devices with two interfaces, each with its first interface record as the page shows it.
+fn devices_with_records(details: &[Value]) -> Vec<(String, Value)> {
+    details
+        .iter()
+        .filter(|d| d["interfaces"].as_array().is_some_and(|i| i.len() >= 2))
+        .map(|d| {
+            let r = d["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["interface"].is_string())
+                .unwrap();
+            (
+                d["ci"]["id"].as_str().unwrap().to_owned(),
+                json!({"source": r["source"], "key": r["key"]}),
+            )
+        })
+        .collect()
+}
+
+/// REQ: DSC-903, DSC-918 (T31.9b eighth review) - a split of one device that names a record of
+/// another is refused (409): at level 1 the answer names no record (its stored source holds the
+/// router's name), at level 0 it names the record by its source and key, as before the seventh
+/// review.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::many_single_char_names)] // a status, a text and the device ids, as in the sweep
+async fn dsc_918_a_split_refusal_names_the_record_only_at_level_0() {
+    let _key = crate::privacy::test_key_lock();
+    for level in [1u8, 0] {
+        let (h, op, _dir, details) = manual_node(level).await;
+        let devices = devices_with_records(&details);
+        assert!(devices.len() >= 2, "{level}: {}", devices.len());
+        let (a, _) = &devices[0];
+        let (_, other) = &devices[1];
+        let (s, t) = call(
+            &h,
+            &op,
+            "POST",
+            &format!("/api/v1/cmdb/cis/{a}/split?dryRun=true"),
+            Some(&json!({ "records": [other] })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "level {level}: {t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        let detail = v["detail"].as_str().unwrap();
+        if level == 1 {
+            assert!(found(&t).is_none(), "{t}");
+            assert_eq!(detail, "a chosen record is not on this device");
+        } else {
+            assert_eq!(
+                detail,
+                format!(
+                    "the record `{}` from `{}` is not on this device",
+                    other["key"].as_str().unwrap(),
+                    other["source"].as_str().unwrap()
+                )
+            );
+        }
+        h.src.cmdb.stop();
+    }
+}
+
+/// REQ: DSC-903, DSC-918 (T31.9b eighth review; ADR-1118 note (m)) - a manual change at level 1
+/// after the node took a new hash key (a member adopting the primary's between the page load and
+/// the action) is told to reload (409 `labels_changed`) when it sends the labels the page was
+/// shown with; the node's own labels find the record; without labels the change gets the 404 of
+/// a reference to nothing, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dsc_918_a_change_after_a_new_hash_key_asks_for_a_reload() {
+    let _key = crate::privacy::test_key_lock();
+    let (h, op, _dir, details) = manual_node(1).await;
+    let (id, rec) = devices_with_records(&details).swap_remove(0);
+    let labels = details[0]["labels"].as_str().unwrap().to_owned();
+    assert!(labels.starts_with("1."), "{labels}");
+    let path = format!("/api/v1/cmdb/cis/{id}/unlink?dryRun=true");
+    let with = json!({"record": rec, "labels": labels});
+    let (s, t) = call(&h, &op, "POST", &path, Some(&with)).await;
+    assert_eq!(s, StatusCode::OK, "the node's labels: {t}");
+    let keys = tempfile::tempdir().unwrap();
+    let before = crate::privacy::current_hex(keys.path()).unwrap();
+    crate::privacy::adopt(keys.path(), &"cd".repeat(32));
+    let (s, t) = call(&h, &op, "POST", &path, Some(&with)).await;
+    let (s0, t0) = call(&h, &op, "POST", &path, Some(&json!({ "record": rec }))).await;
+    crate::privacy::adopt(keys.path(), &before);
+    assert_eq!(s, StatusCode::CONFLICT, "{t}");
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["code"], "labels_changed", "{t}");
+    assert_eq!(s0, StatusCode::NOT_FOUND, "without labels: {t0}");
+    h.src.cmdb.stop();
 }

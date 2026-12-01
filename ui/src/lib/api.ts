@@ -64,6 +64,7 @@ const READABLE: Record<string, (detail: string) => string> = {
   // REQ: API-902 (T27.13, ADR-956) — the guarded framework's refusals, in words.
   guarded_change_pending: () =>
     'This node already has a guarded change in progress. Confirm or cancel it (or wait for its window to end) first.',
+  labels_changed: () => "The inventory's labels changed since the page was loaded (a new hash key or privacy level). Reload the inventory and choose the record again.",
   preview_stale: () => 'The value, the configuration or the preview changed since you reviewed it. Review the change again.',
   restarting: () => 'The node is restarting. Guarded changes wait until it is back.',
   no_supervisor: () =>

@@ -21621,7 +21621,8 @@
           "records",
           "proposals",
           "pins",
-          "aliases"
+          "aliases",
+          "labels"
         ],
         "properties": {
           "aliases": {
@@ -21640,6 +21641,11 @@
               "$ref": "#/components/schemas/CmdbCi"
             },
             "description": "The interfaces and ports under a device."
+          },
+          "labels": {
+            "type": "string",
+            "description": "REQ: DSC-918 (T31.9b eighth review) - which labels the sources and keys are shown with:\n`0` at privacy level 0, else the level and a keyed check value that changes when the node\ntakes a new hash key. Send it back as `labels` with a link, unlink or split.",
+            "example": "1.Kq3V9xR2mT7c"
           },
           "pins": {
             "type": "array",
@@ -21738,6 +21744,14 @@
           "record"
         ],
         "properties": {
+          "labels": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen\nfrom. At privacy level 1 sources and keys are shown as labels; when the node's labels have\nchanged since (a new hash key, or another privacy level), the change is refused with\n`labels_changed` (409) and the page reloads. Optional: without it, a label that no longer\nnames a record is simply not found (404).",
+            "example": "1.Kq3V9xR2mT7c"
+          },
           "record": {
             "$ref": "#/components/schemas/CmdbRecordRef"
           }
@@ -22011,6 +22025,14 @@
           "records"
         ],
         "properties": {
+          "labels": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen\nfrom. At privacy level 1 sources and keys are shown as labels; when the node's labels have\nchanged since (a new hash key, or another privacy level), the change is refused with\n`labels_changed` (409) and the page reloads. Optional: without it, a label that no longer\nnames a record is simply not found (404).",
+            "example": "1.Kq3V9xR2mT7c"
+          },
           "records": {
             "type": "array",
             "items": {
@@ -22150,6 +22172,14 @@
           "record"
         ],
         "properties": {
+          "labels": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen\nfrom. At privacy level 1 sources and keys are shown as labels; when the node's labels have\nchanged since (a new hash key, or another privacy level), the change is refused with\n`labels_changed` (409) and the page reloads. Optional: without it, a label that no longer\nnames a record is simply not found (404).",
+            "example": "1.Kq3V9xR2mT7c"
+          },
           "record": {
             "$ref": "#/components/schemas/CmdbRecordRef"
           }
@@ -22214,6 +22244,7 @@
           "guarded_only",
           "guarded_change_pending",
           "preview_stale",
+          "labels_changed",
           "primary_unreachable",
           "relay_refused",
           "would_disconnect_you",

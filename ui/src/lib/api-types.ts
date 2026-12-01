@@ -7383,6 +7383,13 @@ export interface components {
             ci: components["schemas"]["CmdbCi"];
             /** @description The interfaces and ports under a device. */
             interfaces: components["schemas"]["CmdbCi"][];
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - which labels the sources and keys are shown with:
+             *     `0` at privacy level 0, else the level and a keyed check value that changes when the node
+             *     takes a new hash key. Send it back as `labels` with a link, unlink or split.
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels: string;
             pins: components["schemas"]["CmdbPin"][];
             proposals: components["schemas"]["CmdbProposal"][];
             records: components["schemas"]["CmdbRecord"][];
@@ -7423,6 +7430,15 @@ export interface components {
          *     the device in the path.
          */
         CmdbLinkRequest: {
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+             *     from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+             *     changed since (a new hash key, or another privacy level), the change is refused with
+             *     `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+             *     names a record is simply not found (404).
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels?: string | null;
             record: components["schemas"]["CmdbRecordRef"];
         };
         /** @description Body of `POST /api/v1/cmdb/cis/{id}/merge`: fold the device in the path into another. */
@@ -7540,6 +7556,15 @@ export interface components {
          *     new device.
          */
         CmdbSplitRequest: {
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+             *     from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+             *     changed since (a new hash key, or another privacy level), the change is refused with
+             *     `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+             *     names a record is simply not found (404).
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels?: string | null;
             records: components["schemas"]["CmdbRecordRef"][];
         };
         /**
@@ -7607,13 +7632,22 @@ export interface components {
         };
         /** @description Body of `POST /api/v1/cmdb/cis/{id}/unlink`: take a record away from the device in the path. */
         CmdbUnlinkRequest: {
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+             *     from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+             *     changed since (a new hash key, or another privacy level), the change is refused with
+             *     `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+             *     names a record is simply not found (404).
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels?: string | null;
             record: components["schemas"]["CmdbRecordRef"];
         };
         /**
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required";
         /** @description What a change to local names or forwarded domains did (or would do, with `dryRun`). */
         ConfigChange: {
             /** @description The entry after (absent after a delete). */

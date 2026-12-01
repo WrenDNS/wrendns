@@ -90,6 +90,15 @@ static IN_USE: std::sync::Mutex<(Option<[u8; 32]>, u64)> = std::sync::Mutex::new
 /// Hashes level-1 names with `key` from now on; a key other than the one in use raises the
 /// generation ([`key_generation`]).
 fn use_key(key: [u8; 32]) {
+    // REQ: DSC-918 (T31.9b eighth review) - in tests, a key put in use by the node's own code (a
+    // server starting, a member adopting a primary's key) waits for any test that holds the key
+    // lock, so a test comparing labels never sees the key change under it.
+    #[cfg(test)]
+    let _key = (!HOLDS_KEY_LOCK.with(std::cell::Cell::get)).then(|| {
+        TEST_KEY_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
     let mut g = IN_USE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -144,8 +153,41 @@ pub(crate) fn adopt(data_dir: &Path, hex: &str) {
 
 /// The key is process-wide: a test that sets it and a test that hashes names with it must not
 /// run at the same time (they did, and the hashing test failed now and then).
+/// Take it with [`test_key_lock`]: the node's own code that puts a key in use (a server starting, a
+/// member adopting the primary's key) waits for it too (T31.9b eighth review).
 #[cfg(test)]
 pub(crate) static TEST_KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread holds [`TEST_KEY_LOCK`] through [`test_key_lock`], so a key it puts in
+    /// use itself does not wait for its own lock.
+    static HOLDS_KEY_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`TEST_KEY_LOCK`], held until dropped on the thread that took it.
+#[cfg(test)]
+pub(crate) struct TestKeyGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for TestKeyGuard {
+    fn drop(&mut self) {
+        HOLDS_KEY_LOCK.with(|h| h.set(false));
+    }
+}
+
+/// REQ: DSC-918 (T31.9b eighth review) - takes the process-wide key lock for a test that hashes
+/// names (or sets the key) and compares the labels with output made later.
+#[cfg(test)]
+pub(crate) fn test_key_lock() -> TestKeyGuard {
+    let lock = TEST_KEY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    HOLDS_KEY_LOCK.with(|h| h.set(true));
+    TestKeyGuard { _lock: lock }
+}
 
 #[cfg(test)]
 mod tests {
@@ -155,9 +197,7 @@ mod tests {
     /// the primary's; nonsense is ignored.
     #[test]
     fn obs_003_privacy_key_is_made_once_and_adopted_from_the_primary() {
-        let _key = TEST_KEY_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _key = test_key_lock();
         let dir = tempfile::tempdir().unwrap();
         let first = current_hex(dir.path()).unwrap();
         assert_eq!(first.len(), 64);
@@ -178,9 +218,7 @@ mod tests {
     /// raises the generation the observation feed starts a new epoch on, the same key does not.
     #[test]
     fn obs_003_without_a_stored_key_names_are_still_keyed() {
-        let _key = TEST_KEY_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _key = test_key_lock();
         let before = IN_USE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

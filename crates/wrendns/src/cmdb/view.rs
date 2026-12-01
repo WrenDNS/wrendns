@@ -32,6 +32,19 @@ pub(crate) fn shown(name: &str, level: u8) -> String {
     String::from_utf8_lossy(inner).into_owned()
 }
 
+/// REQ: DSC-918 (T31.9b eighth review; ADR-1118 note (m)) - which labels sources and keys are shown
+/// with: `0` at level 0; else the level and a fixed text hashed with the key in use, so it changes
+/// when the node takes a new hash key (a member adopting the primary's) and is the same on every
+/// node that holds the same key. A manual change sends it back; when it no longer matches, the
+/// page's labels name nothing and it is told to reload (409 `labels_changed`). The check value is a
+/// keyed hash of a constant: it shows nothing of the key or of any name.
+pub(crate) fn labels(level: u8) -> String {
+    if level == 0 {
+        return "0".to_owned();
+    }
+    format!("{level}.{}", shown("wrendns inventory labels", level))
+}
+
 fn ci_of(ops: &Ops<'_>, row: &CiRow, level: u8) -> Result<CmdbCi, CmdbError> {
     let seen = ops.seen_get(&row.id)?;
     let recs = ops.records_of_ci(&row.id)?;
@@ -320,6 +333,7 @@ pub(crate) fn detail(
             proposals,
             pins,
             aliases,
+            labels: labels(level),
         }))
     });
     match r {
@@ -480,9 +494,7 @@ mod tests {
     fn dsc_906_level_one_hides_names_everywhere() {
         // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
         // made later: no test may change the process-wide key between.
-        let _key = crate::privacy::TEST_KEY_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _key = crate::privacy::test_key_lock();
         let (_d, mut e) = engine();
         // Every configured source is named with the searched word (owner decision 2026-12-01).
         let home = "unifi:secret-home";
@@ -591,12 +603,12 @@ mod tests {
         // A listener and a cluster member: their keys, the node's ID and address stay clear.
         let mut listener = crate::cmdb::model::Record::new(
             "config",
-            "service:dns1|udp:0.0.0.0:53",
+            "service:dns1|Udp:0.0.0.0:53",
             crate::cmdb::model::RecKind::Service,
             1_000_000,
         );
         listener
-            .text("key", "service:dns1|udp:0.0.0.0:53")
+            .text("key", "service:dns1|Udp:0.0.0.0:53")
             .text("name", "secret-listener")
             .text("protocol", "udp")
             .text("node", "dns1")
@@ -613,12 +625,12 @@ mod tests {
         .unwrap();
         let mut member = crate::cmdb::model::Record::new(
             "cluster",
-            "node:dns1",
+            "node:0a1b2c3d4e5f6071",
             crate::cmdb::model::RecKind::Node,
             1_000_000,
         );
         member
-            .text("key", "node:dns1")
+            .text("key", "node:0a1b2c3d4e5f6071")
             .text("name", "secret-node")
             .text("address", "192.0.2.53:8443")
             .text("note", "secret-node-note");
@@ -707,9 +719,9 @@ mod tests {
         let home_label = format!("unifi:{}", shown("secret-home", 1));
         let snmp_label = format!("snmp:{}", shown("secret-switch", 1));
         for clear in [
-            "node:dns1".to_owned(),
+            "node:0a1b2c3d4e5f6071".to_owned(),
             "192.0.2.53:8443".to_owned(),
-            "service:dns1|udp:0.0.0.0:53".to_owned(),
+            "service:dns1|Udp:0.0.0.0:53".to_owned(),
             format!("{home_label}|a|port3"),
             format!("\"source\":\"{home_label}\""),
             format!("{snmp_label}|device|3"),

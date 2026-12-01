@@ -673,7 +673,7 @@ fn dsc_918_a_key_in_another_case_never_passes_clear() {
         "Addresses": ["marker-addrs.local"],
         "Vlan": "marker-vlan",
         "Network": "marker-net",
-        "key": "node:dns1",
+        "key": "ip:192.0.2.1",
         "device_key": "unifi:home|dk-1",
     });
     for k in ["Key", "KEY", "Address", "Device_Key", "Addresses", "Vlan"] {
@@ -684,7 +684,7 @@ fn dsc_918_a_key_in_another_case_never_passes_clear() {
     let text = Value::Object(m.clone()).to_string();
     assert!(!text.contains("marker"), "{text}");
     assert_eq!(
-        m["key"], "node:dns1",
+        m["key"], "ip:192.0.2.1",
         "the adapters' spelling keeps its rule"
     );
     assert_eq!(
@@ -778,7 +778,7 @@ fn dsc_918_a_clear_key_holds_only_what_its_class_allows() {
     });
     let cluster = SourceId::fixed("cluster");
     let mut m = original.as_object().unwrap().clone();
-    hide(&mut m, &cluster, "node:dns1", 1);
+    hide(&mut m, &cluster, "node:0a1b2c3d4e5f6071", 1);
     let text = Value::Object(m.clone()).to_string();
     assert!(!text.contains("marker"), "{text}");
     assert_eq!(m["addresses"][0], "192.0.2.77");
@@ -792,13 +792,13 @@ fn dsc_918_a_clear_key_holds_only_what_its_class_allows() {
             .as_object()
             .unwrap()
             .clone();
-        hide(&mut a, &cluster, "node:dns1", 1);
+        hide(&mut a, &cluster, "node:0a1b2c3d4e5f6071", 1);
         assert_eq!(a["address"][0], clear, "an address stays");
         assert_eq!(a["gateway"], "192.0.2.1");
         assert_eq!(a["cidr"], "2001:db8::/32");
     }
     let mut open = original.as_object().unwrap().clone();
-    hide(&mut open, &cluster, "node:dns1", 0);
+    hide(&mut open, &cluster, "node:0a1b2c3d4e5f6071", 0);
     assert_eq!(Value::Object(open), original, "level 0 changes nothing");
     // REQ: DSC-918 (T31.9b seventh review) - a `mac` must be a MAC, at any depth; a record key
     // is kept only in a shape the node builds from typed values, and a network's key keeps its
@@ -807,14 +807,14 @@ fn dsc_918_a_clear_key_holds_only_what_its_class_allows() {
         .as_object()
         .unwrap()
         .clone();
-    hide(&mut macs, &cluster, "node:dns1", 1);
+    hide(&mut macs, &cluster, "node:0a1b2c3d4e5f6071", 1);
     let text = Value::Object(macs).to_string();
     assert!(!text.contains("marker"), "{text}");
     let mut mac = json!({"mac": "aa:bb:cc:00:00:01"})
         .as_object()
         .unwrap()
         .clone();
-    hide(&mut mac, &cluster, "node:dns1", 1);
+    hide(&mut mac, &cluster, "node:0a1b2c3d4e5f6071", 1);
     assert_eq!(mac["mac"], "aa:bb:cc:00:00:01", "a MAC stays");
     let config = SourceId::fixed("config");
     for k in [
@@ -832,13 +832,62 @@ fn dsc_918_a_clear_key_holds_only_what_its_class_allows() {
         "aa:bb:cc:00:00:01",
         "192.0.2.7",
         "ip:192.0.2.7",
-        "node:n1",
         "subnet:192.0.2.0/24",
         "network:192.0.2.0/24|20",
         "service:n1|Udp:0.0.0.0:53",
+        "service:dns-1.lan|api:[::]:8443",
     ] {
         assert_eq!(crate::cmdb::view::shown_key(&config, k, 1), k, "{k} stays");
     }
+    // REQ: DSC-918 (T31.9b eighth review) - `node:` and `service:` keep only a typed value: a node
+    // ID in the cluster's form from the `cluster` source, a listener in the adapter's form from
+    // the `config` source; any other text after them, or the same key from another source, is
+    // hashed whole.
+    assert_eq!(
+        crate::cmdb::view::shown_key(&cluster, "node:0123456789abcdef", 1),
+        "node:0123456789abcdef",
+        "a member's ID stays"
+    );
+    let unifi = SourceId {
+        kind: "unifi".into(),
+        instance: Some("home".into()),
+        feed: None,
+    };
+    let mdns = SourceId::fixed("mdns");
+    for (own, k) in [
+        (&cluster, "node:zqmark"),
+        (&cluster, "node:0123456789ABCDEF"),
+        (&config, "node:0123456789abcdef"),
+        (&mdns, "node:0123456789abcdef"),
+        (&config, "service:zqmark"),
+        (&config, "service:zqmark|udp"),
+        (&config, "service:n1|zqmark:0.0.0.0:53"),
+        (&config, "service:n1|Udp:zqmark"),
+        (&config, "service:zqmark host|Udp:0.0.0.0:53"),
+        (&cluster, "service:n1|Udp:0.0.0.0:53"),
+        (&mdns, "service:n1|Udp:0.0.0.0:53"),
+        (&unifi, "service:n1|Udp:0.0.0.0:53"),
+    ] {
+        let shown = crate::cmdb::view::shown_key(own, k, 1);
+        assert_ne!(shown, k, "{k} from {}: hashed", own.key());
+        assert!(!shown.contains("zqmark"), "{k}: {shown}");
+        assert_eq!(
+            crate::cmdb::view::shown_key(own, k, 0),
+            k,
+            "level 0 keeps it"
+        );
+    }
+    // A top-level `key` that is not text is hashed whole, nested lists too.
+    let mut listed = json!({"key": ["zqmark-text", ["zqmark-nested"]], "other": 1})
+        .as_object()
+        .unwrap()
+        .clone();
+    hide(&mut listed, &config, "service:n1|Udp:0.0.0.0:53", 1);
+    let text = Value::Object(listed.clone()).to_string();
+    assert!(!text.contains("zqmark"), "{text}");
+    let mut open = json!({"key": ["zqmark-text"]}).as_object().unwrap().clone();
+    hide(&mut open, &config, "service:n1|Udp:0.0.0.0:53", 0);
+    assert_eq!(open["key"][0], "zqmark-text", "level 0 changes nothing");
     // Through the feed: the parent and the stable key built from plain text are hashed whole.
     let feed = Arc::new(Feed::default());
     feed.start("node-a", 2, 1);
@@ -900,9 +949,7 @@ const ODD_NAMES: &[&str] = &[
 fn dsc_918_a_configured_source_has_one_label() {
     // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
     // made later: no test may change the process-wide key between.
-    let _key = crate::privacy::TEST_KEY_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _key = crate::privacy::test_key_lock();
     let shown = |s: &str| crate::cmdb::view::shown(s, 1);
     let h = shown("marker-router");
     let router = SourceId::named("unifi", "marker-router");
@@ -929,14 +976,16 @@ fn dsc_918_a_configured_source_has_one_label() {
         shown("snmp:marker-router|device|3")
     );
     for kept in [
-        "service:dns1|udp:0.0.0.0:53",
-        "node:dns1",
+        "service:dns1|Udp:0.0.0.0:53",
         "aa:bb:cc:00:00:01",
         "ip:192.0.2.1",
         "config|x",
     ] {
         assert_eq!(scoped_key(&SourceId::fixed("config"), kept, 1), kept);
     }
+    // REQ: DSC-918 (T31.9b eighth review) - a member's ID only from the cluster.
+    let id = "node:0a1b2c3d4e5f6071";
+    assert_eq!(scoped_key(&SourceId::fixed("cluster"), id, 1), id);
     assert_eq!(
         scoped_value(&router, "unifi:marker-router|device", 0),
         "unifi:marker-router|device"
@@ -1011,9 +1060,7 @@ fn dsc_918_a_configured_source_has_one_label() {
 /// split at the separator; a subject of the configured source itself still shows its label.
 #[test]
 fn dsc_918_a_pin_subject_under_a_prefix_source_is_hashed_whole() {
-    let _key = crate::privacy::TEST_KEY_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _key = crate::privacy::test_key_lock();
     let sources = super::Sources::new(vec![SourceId::named("snmp", "marker-l")]);
     for a in [
         "snmp:marker-l\x1fmarker-r\x1f3c:22:fb:01:00:01",

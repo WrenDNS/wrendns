@@ -290,7 +290,7 @@ pub(crate) fn scoped_key(own: &SourceId, key: &str, level: u8) -> String {
     }
     match key.split_once(':') {
         Some((kind, _)) if INSTANCE_KINDS.contains(&kind) => super::view::shown(key, level),
-        _ if typed_key(key) => key.to_owned(),
+        _ if typed_key(own, key) => key.to_owned(),
         _ => super::view::shown(key, level),
     }
 }
@@ -304,23 +304,61 @@ pub(crate) fn is_mac(s: &str) -> bool {
             .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// REQ: DSC-918 (T31.9b seventh review) - a record key of a shape the node builds from typed values
-/// (`adapters.rs`), which holds no name: a MAC, an IP address, `ip:<address>`, `node:<id>` (a
-/// cluster member's generated ID), `subnet:<CIDR>`, `network:<CIDR>|<VLAN>` and a listener's
-/// `service:<node>|<protocol and address>`.
-fn typed_key(key: &str) -> bool {
+/// REQ: DSC-918 (T31.9b seventh and eighth reviews) - a record key of a shape the node builds from
+/// typed values (`adapters.rs`), which holds no name: a MAC, an IP address, `ip:<address>`,
+/// `subnet:<CIDR>`, `network:<CIDR>|<VLAN>`; `node:<id>` only from the `cluster` source and only
+/// when the ID has the cluster's form ([`is_node_id`]); and `service:<node>|<listener>` only from
+/// the `config` source and only in the listener form the adapter writes ([`is_service_key`]).
+/// Whatever else follows `node:` or `service:` is hashed whole (eighth review: these prefixes no
+/// longer pass any text clear).
+fn typed_key(own: &SourceId, key: &str) -> bool {
     if is_mac(key) || is_ip(key) {
         return true;
     }
     match key.split_once(':') {
         Some(("ip", ip)) => is_ip(ip),
-        Some(("node" | "service", _)) => true,
+        Some(("node", id)) => own.kind == "cluster" && own.instance.is_none() && is_node_id(id),
+        Some(("service", rest)) => {
+            own.kind == "config" && own.instance.is_none() && is_service_key(rest)
+        }
         Some(("subnet", c)) => is_cidr(c),
         Some(("network", rest)) => rest
             .split_once('|')
             .is_some_and(|(c, v)| is_cidr(c) && v.parse::<u16>().is_ok()),
         _ => false,
     }
+}
+
+/// REQ: DSC-918 (T31.9b eighth review) - a cluster member's ID as the cluster makes it: lowercase
+/// hex digits (`wrendns_cluster::pki::node_id`, 16 of them), at most 64.
+fn is_node_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// REQ: DSC-918 (T31.9b eighth review) - the part after `service:` in the form the configuration
+/// adapter writes for a listener: `<node>|<Udp|Tcp|Dot|Doh|Doh3|Doq|api>:<socket address>`, where
+/// the node is the node's host name (letters, digits, `-`, `_` and `.`, as the `node` attribute
+/// shows it).
+fn is_service_key(rest: &str) -> bool {
+    let Some((node, listener)) = rest.split_once('|') else {
+        return false;
+    };
+    let host = !node.is_empty()
+        && node.len() <= 253
+        && node
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    let Some((proto, addr)) = listener.split_once(':') else {
+        return false;
+    };
+    host && matches!(
+        proto,
+        "Udp" | "Tcp" | "Dot" | "Doh" | "Doh3" | "Doq" | "api"
+    ) && addr.parse::<std::net::SocketAddr>().is_ok()
 }
 
 /// REQ: DSC-906, DSC-918 (T31.9b sixth review) - the configured sources, as their parts, for a
@@ -504,6 +542,8 @@ fn only(v: &mut Value, ok: fn(&str) -> bool, rec: &Rec<'_>, level: u8) {
 fn clear_value(k: &str, v: &mut Value, rec: &Rec<'_>, top: bool, level: u8) {
     match (k, &mut *v) {
         ("key", Value::String(s)) if top => *s = super::view::shown_key(rec.own, s, level),
+        // REQ: DSC-918 (T31.9b eighth review) - a record key is text; any other shape is hashed.
+        ("key", _) if top => hash_all(v, level),
         ("address", _) if top && rec.upstream => hash_all(v, level),
         ("address", x) => only(x, is_address, rec, level),
         ("addresses" | "gateway", x) => only(x, is_ip, rec, level),

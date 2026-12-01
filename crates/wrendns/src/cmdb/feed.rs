@@ -1282,7 +1282,7 @@ impl Producer {
                 tracing::warn!(
                     source = %label,
                     refused,
-                    "the observation feed refused records of a source: a configured name may hold a hidden format or bidirectional character, or be longer than {} bytes; rename it (DNS is unaffected)",
+                    "the observation feed refused records of a source: its source_instance (the cluster ID, `/`, the configured name and a feed suffix such as `#devices`) must be at most {} bytes in all and hold no control, hidden format or bidirectional character and no leading or trailing space; rename the source (DNS is unaffected)",
                     wrendns_observation::record::INSTANCE_MAX
                 );
             }
