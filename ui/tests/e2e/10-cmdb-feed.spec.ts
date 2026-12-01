@@ -2,7 +2,8 @@
 // REQ: DSC-918 (T31.9b, ADR-1118 point 4) — Settings → CMDB companion against a real server: the
 // observation feed's two settings (`[cmdb_feed] enabled` and `ring_mib`), each with its help topic;
 // an admin turns the feed on and the status says this node produces, with the ring's size and the
-// privacy level; an operator reads the card and the API refuses the operator's change; a ring size
+// privacy level; the data is read only with a `cmdb:observe` token (the session is refused); an
+// operator reads the card and the API refuses the operator's change; a ring size
 // out of range names the field. The file runs after the admin exists (`1-ui.spec.ts`) and turns the
 // feed off again at the end.
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
@@ -73,16 +74,29 @@ test('dsc_918 the companion card turns the feed on and shows what it produces', 
   await expect(status).toContainText('of 4.0 MiB');
   await expect(status).toContainText('Not pulled yet.');
   await expect(status).toContainText('Privacy level 0: names are sent as they are.');
-  // The feed answers the companion's pull: a cursor-less read is a gap (410), the snapshot pages.
-  const gap = await page.request.get('/api/v1/observations');
-  expect(gap.status()).toBe(410);
-  expect(((await gap.json()) as { code: string }).code).toBe('snapshot_required');
-  const snap = await page.request.get('/api/v1/observations/snapshot');
-  expect(snap.status(), await snap.text()).toBe(200);
-  const body = (await snap.json()) as { cursor: string; items: unknown[] };
-  expect(body.cursor).toMatch(/^[0-9a-f]{16}\.\d+$/);
-  const after = await page.request.get(`/api/v1/observations?after=${body.cursor}`);
-  expect(after.status()).toBe(200);
+  await expect(status).toContainText('Snapshot:');
+  // The admin's session can't read the data: only a token with `cmdb:observe` can (403 otherwise).
+  expect((await page.request.get('/api/v1/observations/snapshot')).status()).toBe(403);
+  const tok = await page.request.post('/api/v1/tokens', { headers: h(), data: { name: 'cmdb-feed-e2e', kind: 'agent', scopes: ['cmdb:observe'] } });
+  expect(tok.status(), await tok.text()).toBe(201);
+  const bearer = { authorization: `Bearer ${(await tok.json()).token as string}` };
+  const asCompanion = await page.context().browser()!.newContext({ baseURL: page.url().split('/#')[0] });
+  try {
+    // The feed answers the companion's pull: a cursor-less read is a gap (410), the snapshot pages.
+    const gap = await asCompanion.request.get('/api/v1/observations', { headers: bearer });
+    expect(gap.status()).toBe(410);
+    expect(((await gap.json()) as { code: string }).code).toBe('snapshot_required');
+    const snap = await asCompanion.request.get('/api/v1/observations/snapshot', { headers: bearer });
+    expect(snap.status(), await snap.text()).toBe(200);
+    const body = (await snap.json()) as { cursor: string; items: unknown[] };
+    expect(body.cursor).toMatch(/^[0-9a-f]{16}\.\d+$/);
+    const after = await asCompanion.request.get(`/api/v1/observations?after=${body.cursor}`, { headers: bearer });
+    expect(after.status()).toBe(200);
+  } finally {
+    await asCompanion.close();
+    const tokens = (await (await page.request.get('/api/v1/tokens')).json()) as { id: string; name: string }[];
+    for (const t of tokens.filter((x) => x.name === 'cmdb-feed-e2e')) await page.request.delete(`/api/v1/tokens/${t.id}`, { headers: h() });
+  }
 });
 
 test('dsc_918 each companion setting has a help topic', async () => {

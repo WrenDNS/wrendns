@@ -33,7 +33,7 @@
     { key: 'enabled', label: 'Send observations to a CMDB companion', type: 'bool', initial: false, helpTopic: 'cmdb-companion',
       help: 'Off: nothing is produced and nothing is kept. On: the node the network inventory is designated to keeps what its sources read in memory for the companion to pull. Not possible at query-log privacy level 2 or 3; at level 1 names are hashed.' },
     { key: 'ring_mib', label: 'Memory for unread observations (MiB)', type: 'number', placeholder: '2', min: 1, max: 16, helpTopic: 'cmdb-companion',
-      help: '1 to 16. When it is full the oldest go and the companion takes a snapshot. Nothing is written to disk.' },
+      help: '1 to 16. When it is full the oldest go and the companion takes a snapshot. The snapshot keeps the same amount again (at least 4 MiB). Nothing is written to disk.' },
   ];
 
   const summary = (d: Record<string, unknown>) =>
@@ -54,6 +54,7 @@
       {#if status?.running}
         Producing on <strong>{status.producer}</strong>: {status.records} records, {bytes(status.ring_bytes)} of
         {bytes(status.ring_capacity_bytes)} in memory{#if status.dropped > 0}, {status.dropped} dropped before they were read{/if}.
+        <span data-testid="cmdb-feed-snapshot">Snapshot: {bytes(status.snapshot_bytes ?? 0)} of {bytes(status.snapshot_capacity_bytes ?? 0)}{#if status.untracked > 0}, {status.untracked} records not sent (no room){/if}.</span>
         {status.last_pull_unix_ms ? `Last pulled ${ago(status.last_pull_unix_ms / 1000)}.` : 'Not pulled yet.'}
         Privacy level {status.privacy_level}: {levelWords(status.privacy_level)}.
       {:else if status}
