@@ -10,15 +10,21 @@ runner. Every command prints one line the test reads:
                          "REFUSED <error>" (the connect failed; exit 2)
   hold SOCK SECS         connects, prints "HELD", sends nothing for SECS s, then closes
   burst SOCK N LINE      N connections opened at once, then LINE on each, then every answer read
-                         (at most 30 s in all): "answered=A closed=C refused=R timeout=T"
+                         (at most 30 s connecting, a refusal or a connection not made by then
+                         counted as refused, then at most 30 s reading):
+                         "answered=A closed=C refused=R timeout=T"
   pace SOCK N SECS LINE  N connections spread evenly over SECS s, each sending LINE and closing
-                         at once: "connected=C refused=R elapsed=E"
+                         at once, the whole run at most SECS + 20 s (a connection not made by
+                         then counted as refused): "connected=C refused=R elapsed=E"
 """
 
 import socket
 import sys
 import time
 
+# The most `burst` spends connecting, and how long after its SECS `pace` stops connecting.
+BURST_CONNECT_SECS = 30.0
+PACE_GRACE_SECS = 20.0
 
 def connect(path, timeout=5.0):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -92,13 +98,28 @@ def hold(path, secs):
     return 0
 
 
+def connect_by(path, deadline, most):
+    """A connect that waits at most `most` s and never past `deadline`; None once it has passed."""
+    left = min(most, deadline - time.monotonic())
+    if left <= 0:
+        return None
+    return connect(path, left)
+
+
 def burst(path, n, line):
     socks, refused = [], 0
+    # Connecting has its own limit too, so a full listen queue cannot keep this waiting 5 s a
+    # connection: the ones not connected within 30 s count as refused.
+    deadline = time.monotonic() + BURST_CONNECT_SECS
     for _ in range(n):
         try:
-            socks.append(connect(path))
+            s = connect_by(path, deadline, 5.0)
         except OSError:
+            s = None
+        if s is None:
             refused += 1
+        else:
+            socks.append(s)
     live = [s for s in socks if send(s, line)]
     closed = len(socks) - len(live)
     answered = timeout = 0
@@ -119,14 +140,19 @@ def burst(path, n, line):
 
 def pace(path, n, secs, line):
     start = time.monotonic()
+    # The whole run ends at most PACE_GRACE_SECS after SECS: the connections not made by then
+    # count as refused, so a full listen queue cannot keep this waiting 2 s a connection.
+    deadline = start + secs + PACE_GRACE_SECS
     connected = refused = 0
     for i in range(n):
         delay = start + i * secs / n - time.monotonic()
         if delay > 0:
             time.sleep(delay)
         try:
-            s = connect(path, 2.0)
+            s = connect_by(path, deadline, 2.0)
         except OSError:
+            s = None
+        if s is None:
             refused += 1
             continue
         connected += 1

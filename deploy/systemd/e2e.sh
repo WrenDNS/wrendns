@@ -72,7 +72,51 @@ minisign -G -W -p "$WORK/test.pub" -s "$WORK/test.key" >/dev/null
 publish "$BIN"
 (cd "$REL" && exec python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1) &
 SERVER=$!
-trap 'kill $SERVER 2>/dev/null; rm -r "$WORK"' EXIT
+# REQ: OPS-903 (T43.2) — what the T43.2 cases below change on the machine, put back by them on
+# success and here when the script stops on a failure in between, so a later run on the same
+# machine starts clean (an open-job journal left behind would stop install.sh at its start).
+# Each flag is set when its change is made and cleared once it is put back; every step ignores
+# its own failure, as this runs from the EXIT trap.
+UHC_DIR=/usr/local/lib/wrendns-e2e
+T432_MARKER=""
+T432_JOURNAL=""
+T432_PREV=""
+T432_TIMER=""
+T432_TRIGGER=""
+T432_TRIGGER_HOLDER=""
+t432_restore() {
+  if [ -n "$T432_MARKER" ]; then
+    rm -f /var/lib/wrendns-update/private/swapped || true
+    T432_MARKER=""
+  fi
+  if [ -n "$T432_JOURNAL" ]; then
+    cp -p "$WORK/t432-journal.bak" /var/lib/wrendns-update/private/journal.json || true
+    T432_JOURNAL=""
+  fi
+  if [ -n "$T432_PREV" ]; then
+    if [ -e /usr/local/bin/.wrendns-e2e-prev ]; then
+      mv -f /usr/local/bin/.wrendns-e2e-prev /usr/local/bin/wrendns.prev || true
+    fi
+    T432_PREV=""
+  fi
+  if [ -n "$T432_TIMER" ]; then
+    systemctl start wrendns-update-recover.timer || true
+    T432_TIMER=""
+  fi
+  if [ -n "$T432_TRIGGER" ]; then
+    if [ -n "$T432_TRIGGER_HOLDER" ]; then
+      kill "$T432_TRIGGER_HOLDER" 2>/dev/null || true
+      wait "$T432_TRIGGER_HOLDER" 2>/dev/null || true
+      T432_TRIGGER_HOLDER=""
+    fi
+    systemctl stop e2e-trigger.socket 'e2e-trigger@*.service' 2>/dev/null || true
+    rm -f /run/systemd/system/e2e-trigger.socket /run/systemd/system/e2e-trigger@.service || true
+    systemctl daemon-reload || true
+    systemctl reset-failed e2e-trigger.socket 2>/dev/null || true
+    T432_TRIGGER=""
+  fi
+}
+trap 't432_restore; rm -rf "$UHC_DIR"; kill $SERVER 2>/dev/null; rm -r "$WORK"' EXIT
 # The server may take longer than a second to listen on a busy machine: wait for the answer
 # (at most 30 s) instead of a fixed pause.
 up=""
@@ -300,8 +344,8 @@ systemctl is-active --quiet wrendns || fail "the service is not running after th
 # The node's own client of the sockets is T43.4's, so tests/uh-client.py stands in for it. It is
 # copied out of the checkout, which the node's ProtectHome= hides, to a root-owned directory every
 # sandbox can read. A dev build refuses every install, so no case here starts a job: an open job
-# is a journal entry and the job marker written by hand, as in the T43.3 cases above.
-UHC_DIR=/usr/local/lib/wrendns-e2e
+# is a journal entry and the job marker written by hand, as in the T43.3 cases above. What these
+# cases change is put back by t432_restore (above), on a failure too.
 UHC="$UHC_DIR/uh-client.py"
 MAIN_SOCK=/run/wrendns-update.sock
 JOB_SOCK=/run/wrendns-update-job.sock
@@ -360,9 +404,10 @@ instance_pid() { # unit-glob binary
 }
 # REQ: OPS-903, NFR-003 (T43.2 AC 9 and 10; design 4.9) — what a running instance started with:
 # root, no new privileges, exactly CAP_KILL CAP_SETGID CAP_SETUID (bits 5 to 7, 0xe0) bounding,
-# permitted and effective, none ambient; the connection on standard input and output, and any
-# other descriptor of it close-on-exec (ADR-1125 point 15k). A capability set that differs is
-# collected in CAP_PROBLEMS and failed after both services were read, so one run shows both.
+# permitted and effective, none ambient; the connection on standard input and output and passed
+# by systemd nowhere else (no LISTEN_ variable), and every descriptor from 3 up close-on-exec. A
+# capability set that differs is collected in CAP_PROBLEMS and failed at the end of the script,
+# after every other case ran, so one run shows both services and everything after them.
 CAP_PROBLEMS=""
 inspect_instance() { # pid what unit-glob
   local s f v conn fd n t fl
@@ -395,11 +440,18 @@ inspect_instance() { # pid what unit-glob
     # inherits one (design 4.9).
     (( (8#$fl & 8#2000000) != 0 )) || ufail "$3" "$2: descriptor $n ($t) is not close-on-exec"
     if [ "$t" = "$conn" ]; then
-      echo "$2: systemd passes the connection as descriptor $n too, close-on-exec (ADR-1125 point 15k)"
+      echo "$2: descriptor $n is the connection: the helper's own close-on-exec clone of standard input (serve.rs), not one systemd passed"
     fi
   done
-  v="$(tr '\0' '\n' < "/proc/$1/environ" | grep -E '^LISTEN_' || true)"
-  echo "$2: environment: $(tr '\n' ' ' <<<"$v")"
+  # REQ: OPS-903 (T43.2 AC 10) — systemd passes the connection only as standard input and
+  # output: with StandardInput=socket it passes no descriptor from 3 up, and so sets no LISTEN_
+  # variable (LISTEN_FDS, LISTEN_PID, LISTEN_FDNAMES). The initial environment is read, which
+  # the helper does not change. A LISTEN_ variable fails the case.
+  v="$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null)" || ufail "$3" "$2: its environment cannot be read"
+  grep -q '^PATH=' <<<"$v" || ufail "$3" "$2: its environment read empty (no PATH): $v"
+  v="$(grep -E '^LISTEN_' <<<"$v" || true)"
+  [ -z "$v" ] || ufail "$3" "$2: systemd passed descriptors beyond standard input and output: $(tr '\n' ' ' <<<"$v")"
+  echo "$2: no LISTEN_ variable: systemd passed the connection only as standard input and output"
 }
 # REQ: OPS-903, NFR-003 (T43.2 AC 10; design 4.9) — the sandbox of a running instance, seen from
 # its own mount namespace: $PREFIX/bin and /var/lib/wrendns-update writable, everything else
@@ -446,16 +498,28 @@ held_instance() { # socket unit-glob binary what
 }
 # The job socket closing a connection by its units' conditions: accepted by systemd, closed with
 # no answer, the instance skipped (no wrendns.prev process, nothing failed), the socket listening.
+# The skipped-instance lines are counted before this connection and must rise by one: the
+# journal from a whole second holds the lines of the connections just before it (the flood's
+# among them), so a count of one would be met before this connection. The count is taken once
+# two reads 0.2 s apart agree (at most 5 s), so lines of earlier connections journald is still
+# writing are not taken for this one's.
 job_socket_skips() { # why
-  local acc0 acc1 t0 out
+  local acc0 acc1 t0 c0 c out
   acc0="$(systemctl show -p NAccepted --value wrendns-update-job.socket)"
   t0="$(date +%s)"
+  c0="$(journal_count "$t0" "$JOB_UNITS" "unmet condition")"
+  for _ in $(seq 1 25); do
+    sleep 0.2
+    c="$(journal_count "$t0" "$JOB_UNITS" "unmet condition")"
+    [ "$c" = "$c0" ] && break
+    c0="$c"
+  done
   out="$(uh_node ask "$JOB_SOCK" "$NO_JOB_LINE")" || true
   [ "$out" = CLOSED ] || ufail "$JOB_UNITS" "$1: the job socket did not close the connection with no answer: $out"
   acc1="$(systemctl show -p NAccepted --value wrendns-update-job.socket)"
   [ "$acc1" -gt "$acc0" ] || fail "$1: the job socket did not accept the connection (NAccepted $acc0, then $acc1)"
-  journal_wait "$t0" "$JOB_UNITS" "unmet condition" 1 \
-    || ufail "$JOB_UNITS" "$1: no job service instance was skipped by its condition"
+  journal_wait "$t0" "$JOB_UNITS" "unmet condition" $(( c0 + 1 )) \
+    || ufail "$JOB_UNITS" "$1: no job service instance was skipped by its condition for this connection ($c0 such lines before it)"
   if pgrep -a -x wrendns.prev; then fail "$1: a wrendns.prev process runs"; fi
   [ -z "$(systemctl list-units --failed --no-legend --plain "$JOB_UNITS")" ] \
     || ufail "$JOB_UNITS" "$1: a job service instance is marked failed"
@@ -518,14 +582,17 @@ journal_wait "$t0" "$MAIN_UNITS" "a connection from another user was closed" 2 \
 # neither marked failed; the recovery timer runs within 90 s of the marker. (The 10 minutes
 # with no job before it are not waited for here: see T43.2's note.)
 echo "== ops_903: wrendns.prev removed during a job: skipped units, restore_mismatch"
-cp -p "$JOURNAL" "$WORK/journal.bak"
+cp -p "$JOURNAL" "$WORK/t432-journal.bak"
 sha_now="$(sha256sum /usr/local/bin/wrendns | cut -d' ' -f1)"
 sha_prev="$(sha256sum /usr/local/bin/wrendns.prev | cut -d' ' -f1)"
+T432_PREV=1
 mv /usr/local/bin/wrendns.prev /usr/local/bin/.wrendns-e2e-prev
+T432_JOURNAL=1
 printf '{"version":1,"job":{"id":"e2e00000000000000000000000000002","origin":"helper","state":"probation","phase":"install","code":null,"sentence":"","from_version":"0.0.0","from_commit":"e2e","to_version":"0.0.1","to_commit":"e2e","from_sha256":"%s","to_sha256":"%s","index":null,"index_date":null,"started":{"boot_id":"e2e","boottime_ms":1,"wall":1},"ended":null,"restart":null,"helper_restarts":[],"ready":true,"start_check_boots":[]}}\n' \
   "$sha_prev" "$sha_now" > "$JOURNAL"
 chmod 0600 "$JOURNAL"
 cond0="$(systemctl show -p ConditionTimestampMonotonic --value "$RECOVER")"
+T432_MARKER=1
 : > "$SWAPPED"
 chmod 0600 "$SWAPPED"
 marked="$(date +%s)"
@@ -551,15 +618,16 @@ echo "ops_903 measurement: the recovery timer ran its service ${elapsed} s after
   || ufail "$RECOVER" "the recovery service was not skipped by its condition with wrendns.prev gone"
 systemctl is-failed --quiet "$RECOVER" && ufail "$RECOVER" "the skipped recovery service is marked failed"
 if pgrep -a -x wrendns.prev; then fail "a wrendns.prev process runs with wrendns.prev gone"; fi
-rm -f "$SWAPPED"
-cp -p "$WORK/journal.bak" "$JOURNAL"
-mv /usr/local/bin/.wrendns-e2e-prev /usr/local/bin/wrendns.prev
+t432_restore
+[ ! -e "$SWAPPED" ] || fail "the job marker is still there after the case"
+cmp -s "$WORK/t432-journal.bak" "$JOURNAL" || fail "the journal did not come back as it was"
 [ "$(sha256sum /usr/local/bin/wrendns.prev | cut -d' ' -f1)" = "$sha_prev" ] || fail "wrendns.prev did not come back as it was"
 
 # REQ: OPS-903 (T43.2 AC 3; design 13 point 3) — whether systemd counts connections it refuses
 # at MaxConnections toward the trigger limit, on a socket of this test's own (MaxConnections=1,
 # TriggerLimitBurst=5): one connection held, then eight more. Recorded either way.
 echo "== ops_903 measurement: connections refused at MaxConnections and the trigger limit"
+T432_TRIGGER=1
 printf '[Socket]\nListenStream=/run/e2e-trigger.sock\nAccept=yes\nMaxConnections=1\nTriggerLimitIntervalSec=60s\nTriggerLimitBurst=5\n' \
   > /run/systemd/system/e2e-trigger.socket
 printf '[Service]\nExecStart=/bin/sleep 30\nStandardInput=socket\nStandardOutput=journal\n' \
@@ -567,7 +635,7 @@ printf '[Service]\nExecStart=/bin/sleep 30\nStandardInput=socket\nStandardOutput
 systemctl daemon-reload
 systemctl start e2e-trigger.socket
 uh_root hold /run/e2e-trigger.sock 20 > /dev/null &
-trig_holder=$!
+T432_TRIGGER_HOLDER=$!
 for _ in $(seq 1 50); do
   [ "$(systemctl show -p NConnections --value e2e-trigger.socket)" = 1 ] && break
   sleep 0.1
@@ -586,12 +654,7 @@ if [ "$counts" = yes ]; then
 else
   echo "ops_903 measurement: connections refused at MaxConnections do NOT count toward the trigger limit (9 connections, 1 accepted, TriggerLimitBurst=5 not tripped)"
 fi
-kill "$trig_holder" 2>/dev/null || true
-wait "$trig_holder" 2>/dev/null || true
-systemctl stop e2e-trigger.socket 'e2e-trigger@*.service' 2>/dev/null || true
-rm -f /run/systemd/system/e2e-trigger.socket /run/systemd/system/e2e-trigger@.service
-systemctl daemon-reload
-systemctl reset-failed e2e-trigger.socket 2>/dev/null || true
+t432_restore
 
 # REQ: OPS-903, NFR-003 (T43.2 AC 9 and 10) — a main service instance as it runs: the binary,
 # root with exactly the three capabilities, the connection, the sandbox's writable paths.
@@ -603,6 +666,7 @@ held_instance "$MAIN_SOCK" "$MAIN_UNITS" /usr/local/bin/wrendns "the main servic
 # no_job when the journal's job has ended, and closes root with no answer. The recovery timer is
 # stopped meanwhile: its run would remove a marker that no open job backs.
 echo "== ops_903: the job socket runs wrendns.prev while the job marker is there"
+T432_TIMER=1
 systemctl stop wrendns-update-recover.timer
 for _ in $(seq 1 100); do
   case "$(systemctl is-active "$RECOVER" 2>/dev/null || true)" in
@@ -611,6 +675,7 @@ for _ in $(seq 1 100); do
   esac
 done
 grep -q '"state": "committed"' "$JOURNAL" || fail "the journal's job is not ended before the job socket's case: $(cat "$JOURNAL")"
+T432_MARKER=1
 : > "$SWAPPED"
 chmod 0600 "$SWAPPED"
 held_instance "$JOB_SOCK" "$JOB_UNITS" /usr/local/bin/wrendns.prev "the job service"
@@ -621,10 +686,9 @@ out="$(uh_root ask "$JOB_SOCK" "$NO_JOB_LINE")" || true
 [ "$out" = CLOSED ] || ufail "$JOB_UNITS" "root was answered on the job socket: $out"
 journal_wait "$t0" "$JOB_UNITS" "a connection from another user was closed" 1 \
   || ufail "$JOB_UNITS" "wrendns.prev did not log the closed connection from root"
-rm -f "$SWAPPED"
-systemctl start wrendns-update-recover.timer
-
-[ -z "$CAP_PROBLEMS" ] || ufail 'wrendns-update*' "the helper's services do not start with exactly CAP_KILL CAP_SETGID CAP_SETUID:$CAP_PROBLEMS"
+# The marker is removed before the timer starts again (t432_restore's order).
+t432_restore
+systemctl is-active --quiet wrendns-update-recover.timer || fail "the recovery timer did not start again"
 
 # REQ: OPS-903 (T43.2 AC 3) — 100 connections at once on each socket, then 2,000 in 10 s on each
 # (both at the same time), from the node user: every one answered or closed, no job started,
@@ -681,6 +745,11 @@ for u in wrendns-update.socket wrendns-update-job.socket; do
   r="$(systemctl show -p Result --value "$u")"
   systemctl is-active --quiet "$u" \
     || ufail "$u" "$u stopped listening after 2,000 connections in 10 s (Result=$r): with refusals at MaxConnections counted, TriggerLimitBurst=1000 in 10 s is below the flood; T43.2 sets the final numbers"
+done
+# Every one of the 2,000 connected (none refused by a full listen queue or a stopped socket).
+for f in pace-main pace-job; do
+  grep -q '^connected=2000 refused=0 ' "$WORK/$f" \
+    || ufail 'wrendns-update*' "not all 2,000 connections were made ($f): $(cat "$WORK/$f")"
 done
 m=$(( $(socket_taken wrendns-update.socket) - taken_main ))
 j=$(( $(socket_taken wrendns-update-job.socket) - taken_job ))
@@ -798,5 +867,10 @@ out="$(sh "$HERE/install.sh" --no-update-helper --yes 2>&1)" \
 grep -q "the Update button in the web UI" <<<"$out" && fail "the closing message offers the Update button with no helper: $out"
 grep -q "sudo wrendns self-update --restart" <<<"$out" || fail "the closing message gives no update command: $out"
 sh "$HERE/install.sh" --uninstall --purge --yes
+
+# REQ: OPS-903, NFR-003 (T43.2 AC 9) — the capability sets the helper's running instances were
+# read with above, failed here at the end so that a wrong set (T43.2's finding (a), until the
+# units change) does not stop the cases after it.
+[ -z "$CAP_PROBLEMS" ] || fail "the helper's services do not start with exactly CAP_KILL CAP_SETGID CAP_SETUID:$CAP_PROBLEMS"
 
 echo "PASS"
