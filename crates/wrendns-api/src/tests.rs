@@ -43,6 +43,37 @@ struct Fake {
     slow_done: Arc<Mutex<Vec<String>>>,
     /// REQ: API-910 (T43.6) - the update operations the routes handed to the backend.
     update_calls: Mutex<Vec<crate::updates_api::UpdateCall>>,
+    /// REQ: API-910 (T43.6 AC 4) - the OIDC proof begins, provider returns and codes handed to the
+    /// backend, and what a return answers (`None`: performed).
+    oidc_begins: Mutex<Vec<crate::updates_api::UpdateOidcBegin>>,
+    oidc_returns: Mutex<Vec<crate::updates_api::UpdateOidcCallback>>,
+    oidc_answer: Mutex<Option<Result<crate::updates_api::UpdateOidcReturn, Problem>>>,
+    code_calls: Mutex<Vec<crate::updates_api::UpdateCodeCall>>,
+}
+
+/// What the fake's primary did: the rollout `r1`, performed on `pi-a` for `pi-b`.
+fn fake_done(by: &str, state: &str, proof: &str) -> crate::updates_api::UpdateDone {
+    crate::updates_api::UpdateDone {
+        rollout: crate::updates_api::UpdateRolloutInfo {
+            id: "r1".into(),
+            state: state.into(),
+            reason: String::new(),
+            target_version: "1.4.0".into(),
+            target_commit: "abc1234".into(),
+            channel: "stable".into(),
+            by: by.into(),
+            entry_node: "pi-b".into(),
+            why: String::new(),
+            bake_secs: 300,
+            started_unix_seconds: NOW,
+            advanced_unix_seconds: NOW,
+            current: 1,
+            steps: Vec::new(),
+        },
+        primary: "pi-a".into(),
+        entry: "pi-b".into(),
+        proof: proof.into(),
+    }
 }
 
 /// The GeoIP database the fake reports: its status and the country of each address prefix.
@@ -78,30 +109,51 @@ impl Backend for Fake {
             .unwrap_or_default()
             .to_owned();
         Box::pin(async move {
-            Ok(crate::updates_api::UpdateDone {
-                rollout: crate::updates_api::UpdateRolloutInfo {
-                    id: "r1".into(),
-                    state: if call.op == crate::updates_api::UpdateOp::Cancel {
-                        "cancelled".into()
-                    } else {
-                        "running".into()
-                    },
-                    reason: String::new(),
-                    target_version: "1.4.0".into(),
-                    target_commit: "abc1234".into(),
-                    channel: "stable".into(),
-                    by: call.by.clone(),
-                    entry_node: "pi-b".into(),
-                    why: String::new(),
-                    bake_secs: 300,
-                    started_unix_seconds: NOW,
-                    advanced_unix_seconds: NOW,
-                    current: 1,
-                    steps: Vec::new(),
+            let state = if call.op == crate::updates_api::UpdateOp::Cancel {
+                "cancelled"
+            } else {
+                "running"
+            };
+            Ok(fake_done(&call.by, state, &proof))
+        })
+    }
+    // REQ: API-910 (T43.6 AC 4) - an OIDC proof's begin: recorded, answered with a provider URL.
+    fn update_proof_begin(
+        &self,
+        begin: crate::updates_api::UpdateOidcBegin,
+    ) -> BoxFuture<Result<String, Problem>> {
+        self.oidc_begins.lock().unwrap().push(begin);
+        Box::pin(async { Ok("https://idp.test/authorize?state=upd_00".to_owned()) })
+    }
+    fn update_proof_callback(
+        &self,
+        callback: crate::updates_api::UpdateOidcCallback,
+    ) -> BoxFuture<Result<crate::updates_api::UpdateOidcReturn, Problem>> {
+        self.oidc_returns.lock().unwrap().push(callback);
+        let answer = self.oidc_answer.lock().unwrap().clone().unwrap_or_else(|| {
+            Ok(crate::updates_api::UpdateOidcReturn::Done(Box::new(
+                crate::updates_api::UpdateProofDone {
+                    done: fake_done("root", "running", "oidc"),
+                    op: "retry".into(),
+                    node: Some("pi-c".into()),
+                    by: "root".into(),
                 },
-                primary: "pi-a".into(),
-                entry: "pi-b".into(),
-                proof,
+            )))
+        });
+        Box::pin(async move { answer })
+    }
+    fn update_proof_code(
+        &self,
+        call: crate::updates_api::UpdateCodeCall,
+    ) -> BoxFuture<Result<crate::updates_api::UpdateProofDone, Problem>> {
+        let by = call.by.clone();
+        self.code_calls.lock().unwrap().push(call);
+        Box::pin(async move {
+            Ok(crate::updates_api::UpdateProofDone {
+                done: fake_done(&by, "running", "oidc_totp"),
+                op: "start".into(),
+                node: None,
+                by,
             })
         })
     }
@@ -2458,7 +2510,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 212 with OBS-902's POST /map/geoip/check (T26.9).
     // 218 with API-910's /updates, /updates/plan, /updates/rollout, /updates/rollout/cancel and
     // /updates/rollout/nodes/{node}/retry and /skip (T43.6).
-    assert_eq!(paths.len(), 218);
+    // 220 with API-910's /updates/proof/oidc and /updates/proof/code (T43.6 criterion 4).
+    assert_eq!(paths.len(), 220);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

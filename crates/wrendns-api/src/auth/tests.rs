@@ -166,7 +166,7 @@ fn api_003_totp_codes_are_single_use_and_recovery_codes_work_once() {
         .create_user("ana", "correct horse battery", Role::Admin, false, T0)
         .unwrap();
     let secret = b"12345678901234567890";
-    a.state().set_totp(u.id, Some(secret), true).unwrap();
+    a.state().set_totp(u.id, Some(secret), true, T0).unwrap();
     let e = a
         .login("ana", "correct horse battery", None, None, IP, 59)
         .unwrap_err();

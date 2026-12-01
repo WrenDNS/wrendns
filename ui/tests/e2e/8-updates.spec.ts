@@ -134,11 +134,14 @@ const problem = (status: number, code: string, reason?: string) => ({
 /** The mocked update API and what the page sent to it. */
 type Mock = {
   overview: Json;
+  /** `GET /api/v1/updates` fails (500) while set. */
+  overviewFails: boolean;
   plan: Json;
   me: Json;
   /** The answer to a start, Retry, Continue or a code: a rollout (202) or a problem. */
   answer: () => { status: number; contentType?: string; body: string };
-  oidc: () => { status: number; contentType?: string; body: string };
+  /** The answer to `proof/oidc`; `null`: the e2e server's own route answers. */
+  oidc: (() => { status: number; contentType?: string; body: string }) | null;
   cluster: Json | null;
   sent: { path: string; body: Json }[];
   plans: number;
@@ -151,6 +154,7 @@ async function open(browser: Browser, who: keyof typeof states, m: Partial<Mock>
   page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
   const mock: Mock = {
     overview: cluster4(),
+    overviewFails: false,
     plan: plan(),
     me: {},
     answer: () => ({ status: 202, contentType: 'application/json', body: JSON.stringify(rollout({ steps: [{ number: 1, node: 'pi-a', state: 'waiting', primary: false }] })) }),
@@ -166,7 +170,7 @@ async function open(browser: Browser, who: keyof typeof states, m: Partial<Mock>
     if (json.user) json.user = { ...json.user, ...mock.me };
     await route.fulfill({ response: r, json });
   });
-  await page.route('**/api/v1/updates', (route) => route.fulfill({ json: mock.overview }));
+  await page.route('**/api/v1/updates', (route) => (mock.overviewFails ? route.fulfill(problem(500, 'internal')) : route.fulfill({ json: mock.overview })));
   await page.route('**/api/v1/updates/plan', (route) => {
     mock.plans += 1;
     return route.fulfill({ json: mock.plan });
@@ -175,7 +179,11 @@ async function open(browser: Browser, who: keyof typeof states, m: Partial<Mock>
     const req = route.request();
     mock.sent.push({ path: new URL(req.url()).pathname.replace('/api/v1/updates', ''), body: req.postDataJSON() ?? {} });
     const path = new URL(req.url()).pathname;
-    await route.fulfill(path.endsWith('/proof/oidc') ? mock.oidc() : mock.answer());
+    if (path.endsWith('/proof/oidc')) {
+      if (!mock.oidc) return route.fallback();
+      return route.fulfill(mock.oidc());
+    }
+    await route.fulfill(mock.answer());
   };
   await page.route(/\/api\/v1\/updates\/(rollout(\/cancel|\/nodes\/[^/]+\/(retry|skip))?|proof\/(oidc|code))$/, record);
   await page.route('**/api/v1/cluster', async (route) => {
@@ -320,7 +328,7 @@ test('api_910 oidc admin signs in again', async ({ browser }) => {
   m.overview = { ...cluster4(), rollout: rollout({ steps: [{ number: 1, node: 'pi-a', state: 'waiting', primary: false }] }) };
   await dialog.getByTestId('update-oidc').click();
   // The return page shows the outcome the cluster reports.
-  await expect(page.getByTestId('update-return-done')).toContainText('You signed in again. The cluster reports an update to 1.4.0, running', { timeout: 15_000 });
+  await expect(page.getByTestId('update-return-done')).toContainText('The cluster reports an update to 1.4.0, running, started by', { timeout: 15_000 });
   expect(idp).toContain('https://idp.example.test/authorize');
   expect(sentTo(m, '/proof/oidc')[0].body).toEqual({ operation: 'start', planId: 'p1-abc-def', bakeSecs: 300 });
   // The outcome is taken out of the address.
@@ -331,7 +339,8 @@ test('api_910 oidc admin signs in again', async ({ browser }) => {
   // The provider gave no sign-in time: the page asks for the code and sends it with the one-use handle.
   await page.goto('about:blank');
   await page.goto('/#/cluster?update=code&op=retry&node=pi-b&proof=h-123');
-  await expect(page.getByTestId('update-return-code')).toContainText('the retry of pi-b');
+  await expect(page.getByTestId('update-return-code')).toContainText('before it performs the operation you began');
+  await expect(page.getByTestId('update-return')).not.toContainText('pi-b');
   expect(page.url()).not.toContain('h-123');
   await page.getByTestId('update-return-totp').fill('654321');
   await page.getByTestId('update-return-send').click();
@@ -346,13 +355,32 @@ test('api_910 oidc admin signs in again', async ({ browser }) => {
   await page.goto('/#/cluster?update=failed&code=reauth_failed&reason=stale_sign_in');
   await expect(page.getByTestId('update-return-failed')).toContainText('did not report a fresh sign-in');
 
-  // A build whose primary has no proof route yet says so in words.
+  // A refusal of the begin is said in the glossary's words.
   await page.keyboard.press('Escape');
   m.overview = cluster4();
-  m.oidc = () => problem(404, 'not_found');
+  m.oidc = () => problem(403, 'reauth_failed', 'provider_unknown');
   const again = await dialogFromSettings(page);
   await again.getByTestId('update-oidc').click();
-  await expect(again.getByTestId('update-error')).toContainText("can't check a single sign-on proof for updates yet");
+  await expect(again.getByTestId('update-error')).toContainText('does not know this sign-in provider');
+  expect(problems).toEqual([]);
+  await page.context().close();
+});
+
+// REQ: API-910 (T43.6 criterion 4, ADR-1125 point 29) — the button reaches the e2e server's own
+// `POST /api/v1/updates/proof/oidc` (not mocked): the route exists, checks the session and the body,
+// and answers in words; for this local account (shown as an OIDC one by the mocked status) it is
+// "give the password", never the old "can't check a single sign-on proof yet".
+test('api_910 the oidc button reaches the real proof route', async ({ browser }) => {
+  const { page, m, problems } = await open(browser, 'admin', { me: { oidcProvider: 'corp-sso', totpEnabled: false }, oidc: null });
+  const dialog = await dialogFromSettings(page);
+  const answered = page.waitForResponse((r) => r.url().endsWith('/api/v1/updates/proof/oidc'));
+  await dialog.getByTestId('update-oidc').click();
+  const r = await answered;
+  expect(r.status()).toBe(403);
+  expect((await r.json()).code).toBe('forbidden');
+  await expect(dialog.getByTestId('update-error')).toContainText('password');
+  await expect(dialog.getByTestId('update-error')).not.toContainText("can't check a single sign-on proof");
+  expect(sentTo(m, '/proof/oidc')[0].body).toEqual({ operation: 'start', planId: 'p1-abc-def', bakeSecs: 300 });
   expect(problems).toEqual([]);
   await page.context().close();
 });
@@ -373,6 +401,20 @@ test('api_910 a crafted return link states nothing the cluster does not report',
   await page.goto('/#/cluster?update=failed&code=made_up_code&reason=made_up_reason');
   await expect(page.getByTestId('update-return-failed')).toContainText("The cluster's primary refused it.");
   await expect(page.getByTestId('update-return-failed')).not.toContainText('made up');
+  // REQ: API-910 (ADR-1125 point 29) — nor a blocker reason it does not know.
+  await page.goto('about:blank');
+  await page.goto('/#/cluster?update=failed&code=update_blocked&reason=evil_reason_words');
+  await expect(page.getByTestId('update-return-failed')).toContainText('The update is blocked now.');
+  await expect(page.getByTestId('update-return-failed')).not.toContainText('evil');
+  // A crafted link while a rollout is under way states what the status reports (who started it),
+  // never an operation or a node from the address.
+  m.overview = { ...cluster4(), rollout: rollout({ by: 'alice', steps: [{ number: 1, node: 'pi-a', state: 'waiting', primary: false }] }) };
+  await page.goto('about:blank');
+  await page.goto('/#/cluster?update=done&op=retry&node=pi-b');
+  await expect(page.getByTestId('update-return-done')).toContainText('The cluster reports an update to 1.4.0, running, started by alice', { timeout: 15_000 });
+  await expect(page.getByTestId('update-return')).not.toContainText('retry');
+  await expect(page.getByTestId('update-return')).not.toContainText('pi-b');
+  m.overview = cluster4();
   // On another page the handle leaves the address too, and no update view opens.
   await page.goto('about:blank');
   await page.goto('/#/queries?update=code&proof=h-elsewhere');
@@ -390,6 +432,23 @@ test('api_910 a crafted return link states nothing the cluster does not report',
   await expect(out.getByRole('heading', { name: 'Sign in' })).toBeVisible({ timeout: 30_000 });
   expect(out.url()).not.toContain('h-signed-out');
   await ctx.close();
+});
+
+// REQ: API-910 (ADR-1125 point 29) — a return page whose read of the update status fails says so,
+// with a retry, and never reads it as "no update under way".
+test('api_910 a failed status read on the return page offers a retry', async ({ browser }) => {
+  const { page, m, problems } = await open(browser, 'admin', { overviewFails: true });
+  await page.goto('/#/cluster?update=done&op=start');
+  await expect(page.getByTestId('update-return-unread')).toContainText('could not be read', { timeout: 15_000 });
+  await expect(page.getByTestId('update-return-none')).toHaveCount(0);
+  await expect(page.getByTestId('update-return-done')).toHaveCount(0);
+  m.overviewFails = false;
+  m.overview = { ...cluster4(), rollout: rollout({ steps: [{ number: 1, node: 'pi-a', state: 'waiting', primary: false }] }) };
+  await page.getByTestId('update-return-retry').click();
+  await expect(page.getByTestId('update-return-done')).toContainText('The cluster reports an update to 1.4.0, running');
+  await expect(page.getByTestId('update-return-unread')).toHaveCount(0);
+  expect(problems).toEqual([]);
+  await page.context().close();
 });
 
 test('api_910 single node acknowledges the dns gap', async ({ browser }) => {

@@ -156,6 +156,10 @@ mod update_node;
 // primary.
 #[cfg(unix)]
 mod update_api;
+// REQ: API-910 (T43.6, ADR-1124 point 18) — an OIDC administrator's proof on the primary.
+#[cfg(unix)]
+#[allow(clippy::many_single_char_names)] // the values moved into each blocking worker
+mod update_oidc;
 #[cfg(unix)]
 mod update_proof;
 #[cfg(unix)]

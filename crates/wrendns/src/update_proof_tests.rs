@@ -48,7 +48,9 @@ fn fixture() -> Fixture {
     auth.create_user("olive", PW, Role::Operator, false, NOW)
         .unwrap();
     let secret = wrendns_api::auth::crypto::new_totp_secret();
-    auth.state().set_totp(bob.id, Some(&secret), true).unwrap();
+    auth.state()
+        .set_totp(bob.id, Some(&secret), true, NOW - 2 * 86_400)
+        .unwrap();
     let _ = src.auth.set(auth);
     Fixture {
         _dir: dir,
@@ -71,6 +73,7 @@ fn req(by: &str, password: &str, totp: &str) -> Request {
             password: Secret::new(password),
             totp: Secret::new(totp),
             handle: Secret::default(),
+            subject: String::new(),
         }),
     }
 }

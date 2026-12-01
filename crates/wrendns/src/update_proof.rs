@@ -209,6 +209,25 @@ impl Buckets {
             .fail(now, ENTRY_FAILURES)
     }
 
+    /// REQ: API-910 (T43.6, ADR-1124 point 18, design 8.1 step 2) — an OIDC proof flow begun
+    /// through `entry`: refused while that entry node or its key is locked, else counted in the
+    /// entry node's forwarded bucket (a flood of begins limits that node). `true` when this begin
+    /// locks the entry node (its first lock in a run: audited and alerted once).
+    pub(crate) fn begin(&mut self, entry: &str, user: &str, now: u64) -> Result<bool, Refused> {
+        if let Some(r) = self.refused(entry, user, now) {
+            return Err(r);
+        }
+        self.trim(now);
+        if self.entries.len() >= KEEP && !self.entries.contains_key(entry) {
+            return Ok(false);
+        }
+        Ok(self
+            .entries
+            .entry(entry.to_owned())
+            .or_default()
+            .fail(now, ENTRY_FAILURES))
+    }
+
     /// A right forwarded proof clears its key's failures (not the entry node's count, nor the
     /// proofs of that key still being checked).
     pub(crate) fn succeed(&mut self, entry: &str, user: &str) {
@@ -264,7 +283,7 @@ impl Drop for Reservation<'_> {
     }
 }
 
-fn now_s() -> u64 {
+pub(crate) fn now_s() -> u64 {
     crate::maintenance::now_ms() / 1000
 }
 
@@ -287,6 +306,23 @@ pub(crate) fn op_detail(op: &Op) -> serde_json::Value {
         Op::Skip { node } => json!({"operation": "skip", "node": node}),
         Op::Cancel => json!({"operation": "cancel"}),
         Op::Plan => json!({"operation": "plan"}),
+        // REQ: API-910 — a flow's begin names the operation it is for; a return or a code names
+        // nothing of the flow (its state, code, binding and handle are secrets).
+        Op::OidcBegin {
+            operation,
+            provider,
+            ..
+        } => {
+            let mut d = op_detail(operation);
+            if let Some(o) = d.as_object_mut() {
+                o.insert("provider".into(), provider.clone().into());
+            }
+            d
+        }
+        Op::OidcReturn { provider, .. } => {
+            json!({"operation": "oidc_return", "provider": provider})
+        }
+        Op::OidcCode { .. } => json!({"operation": "oidc_code"}),
     }
 }
 
@@ -414,47 +450,88 @@ pub(crate) fn verify_at(
         )),
         Err(r) => {
             let reason = r.reason().unwrap_or("wrong_password");
-            let mut detail = op_detail(&req.op);
-            if let Some(o) = detail.as_object_mut() {
-                o.insert("entryNode".into(), entry.node.clone().into());
-                o.insert("forwarded".into(), entry.forwarded.into());
-                o.insert("user".into(), req.by.clone().into());
-                o.insert("reason".into(), reason.into());
-            }
-            warn!(
-                entry = %entry.node,
-                forwarded = entry.forwarded,
-                user = %req.by,
-                reason,
-                "update proof refused"
-            );
-            auth.record(&actor(req, entry), "update.proof_failed", &req.by, &detail);
-            if locked {
-                warn!(
-                    entry = %entry.node,
-                    "too many failed update proofs through this node: its forwarded proofs are refused for 15 minutes"
-                );
-                auth.record(
-                    &Actor::system("update proofs"),
-                    "update.proof_locked",
-                    &entry.node,
-                    &json!({
-                        "entryNode": entry.node,
-                        "failures": ENTRY_FAILURES,
-                        "lockedSeconds": LOCK_S,
-                    }),
-                );
-            }
+            record_refusal(auth, entry, &req.by, &req.op, reason, locked);
             Err(Refused::new(
                 403,
                 "reauth_failed",
                 Some(reason),
-                match reason {
-                    "wrong_code" => "the authenticator code is missing, wrong or already used",
-                    "not_admin" => "only an admin can update the cluster",
-                    _ => "the password is wrong",
-                },
+                reason_text(reason),
             ))
         }
     }
+}
+
+/// REQ: API-910 (ADR-1124 point 19) — a `reauth_failed` reason in words.
+pub(crate) fn reason_text(reason: &str) -> &'static str {
+    match reason {
+        "wrong_code" => "the authenticator code is missing, wrong or already used",
+        "not_admin" => "only an admin can update the cluster",
+        "flow_expired" => {
+            "the sign-in took too long, was replaced by a newer one or was already used, or the primary changed: start again"
+        }
+        "binding_mismatch" => "the sign-in came back to another browser than the one that began it",
+        "stale_sign_in" => {
+            "the identity provider did not report a sign-in made for this request within the last 2 minutes"
+        }
+        "wrong_user" => "the provider's sign-in is another user's than the one who began it",
+        "provider_unknown" => "the cluster's primary does not know this sign-in provider",
+        "invalid_token" => "the identity provider's answer was refused",
+        "bad_redirect" => "the sign-in's return address is not a callback of this cluster",
+        _ => "the password is wrong",
+    }
+}
+
+/// REQ: API-910 (ADR-1124 points 18 and 19) — a refused proof on the primary: its log line and
+/// the `update.proof_failed` row with the entry node, the user and the reason, never a secret;
+/// and, when the refusal locked the entry node (`locked`), `update.proof_locked` naming it.
+pub(crate) fn record_refusal(
+    auth: &wrendns_api::auth::Auth,
+    entry: &Entry,
+    by: &str,
+    op: &Op,
+    reason: &str,
+    locked: bool,
+) {
+    let mut detail = op_detail(op);
+    if let Some(o) = detail.as_object_mut() {
+        o.insert("entryNode".into(), entry.node.clone().into());
+        o.insert("forwarded".into(), entry.forwarded.into());
+        o.insert("user".into(), by.into());
+        o.insert("reason".into(), reason.into());
+    }
+    warn!(
+        entry = %entry.node,
+        forwarded = entry.forwarded,
+        user = %by,
+        reason,
+        "update proof refused"
+    );
+    let who = Request {
+        op: op.clone(),
+        by: by.to_owned(),
+        proof: None,
+    };
+    auth.record(&actor(&who, entry), "update.proof_failed", by, &detail);
+    if locked {
+        record_lock(auth, &entry.node);
+    }
+}
+
+/// REQ: API-910 (ADR-1124 point 18) — the entry node's first lock in a run: its log line and the
+/// `update.proof_locked` row the `update_action` alert reads.
+pub(crate) fn record_lock(auth: &wrendns_api::auth::Auth, entry: &str) {
+    warn!(
+        entry = %entry,
+        "too many failed update proofs through this node: its forwarded proofs are refused for 15 minutes"
+    );
+    auth.record(
+        &Actor::system("update proofs"),
+        "update.proof_locked",
+        entry,
+        &json!({
+            "entryNode": entry,
+            "failures": ENTRY_FAILURES,
+            "lockedSeconds": LOCK_S,
+        }),
+    );
 }
