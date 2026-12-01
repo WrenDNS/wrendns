@@ -51,3 +51,22 @@ Not here: `outbound` and `echo_of` (T44.4), the producer, the ring and the route
   label goes through IDNA; a last label of `0x` and hex digits is an address.
 - `safe_string`: `is_hidden_format` added; `clean_text` also removes the bidirectional,
   zero-width and separator characters and U+FEFF. `SafeString` is unchanged.
+
+### Changed (T31.9a closure check, 2026-12-01; ADR-1118 note (k))
+
+- `record`: a `wren_app` record's `raw` texts are cut to the report's limits and cleaned, its
+  identifiers and addresses dropped rather than cut, and `raw_truncated: true` kept, so a capped
+  record reads back to itself with its flag.
+- `record`: every record `finish()` accepts is written, read and written again as the same bytes:
+  `serde_json` is built with `float_roundtrip` (numbers in `attrs` and `raw` bit-exact), and a
+  `name_kind` built directly is written as it reads back.
+- `record`: `parent.source_record_id` and a stable key's value are dropped, not cut, when over
+  255 bytes or unclean.
+- `record`: `ERROR_MAX` (256) added; `Observation`'s `Deserialize` cleans every error and cuts it
+  to `ERROR_MAX` bytes. A caller must not log or return serde's raw error from reading `Kind`,
+  `CiCategory` or `Relation` on their own; read the record through `Observation`.
+- `record`: `ATTR_SERIAL_REFUSED` is documented as a hint from the sender, never evidence; it
+  also covers a serial refused for length.
+- `safe_string`: `is_hidden_format` (and so `clean_text`) also covers the default-ignorable code
+  points and the rest of the format class (the soft hyphen, the Hangul fillers, U+2061 to
+  U+206F, the variation selectors, the tags and others; the list is in its doc comment).
