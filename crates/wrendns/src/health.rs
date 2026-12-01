@@ -18,6 +18,8 @@ use wrendns_api::model::{ClusterView, Health, HealthReason, ListInfo, TimeBucket
 
 pub(crate) const DEGRADED: &str = "degraded";
 pub(crate) const SEVERE: &str = "severe";
+/// REQ: API-910 (T43.6) — a note that is shown and leaves the level as it is.
+pub(crate) const INFO: &str = "info";
 /// SERVFAIL shares (percent) over the last 5 minutes that degrade or are severe...
 pub(crate) const SERVFAIL_DEGRADED: f64 = 5.0;
 pub(crate) const SERVFAIL_SEVERE: f64 = 25.0;
@@ -855,7 +857,9 @@ pub(crate) fn summarize(
     });
     let level = if reasons.iter().any(|r| r.level == SEVERE) {
         SEVERE
-    } else if reasons.is_empty() {
+    } else if reasons.iter().all(|r| r.level == INFO) {
+        // REQ: API-910 (T43.6, design 8.2) — an `info` note (`update_helper_units_outdated`) is
+        // shown, and leaves the level healthy.
         "healthy"
     } else {
         DEGRADED

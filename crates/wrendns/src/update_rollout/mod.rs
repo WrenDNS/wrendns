@@ -22,6 +22,7 @@
 pub(crate) mod engine;
 pub(crate) mod plan;
 pub(crate) mod record;
+pub(crate) mod signals;
 pub(crate) mod world;
 
 #[cfg(test)]
@@ -65,7 +66,10 @@ pub(crate) const LOCAL: &str = "local";
 pub(crate) struct Secret(String);
 
 impl Secret {
-    #[allow(dead_code)] // T43.6's check reads it
+    pub(crate) fn new(s: &str) -> Self {
+        Self(s.to_owned())
+    }
+
     pub(crate) fn expose(&self) -> &str {
         &self.0
     }
@@ -204,7 +208,6 @@ impl Entry {
     }
 
     /// A request made on this node's own API.
-    #[allow(dead_code)] // T43.6's routes on the primary
     pub(crate) fn direct(me: &str) -> Self {
         Self {
             node: me.to_owned(),
@@ -222,8 +225,7 @@ pub(crate) type Verify = fn(&crate::http::Sources, &Entry, &Request) -> Result<S
 
 static VERIFY: OnceLock<Verify> = OnceLock::new();
 
-/// Installs the check of the proof (T43.6).
-#[allow(dead_code)] // T43.6 calls it
+/// Installs the check of the proof (T43.6: `update_proof::verify`, at start).
 pub(crate) fn set_verifier(f: Verify) {
     let _ = VERIFY.set(f);
 }
@@ -246,7 +248,7 @@ fn unchecked(_: &crate::http::Sources, _: &Entry, req: &Request) -> Result<Strin
     })
 }
 
-fn verifier() -> Verify {
+pub(crate) fn verifier() -> Verify {
     VERIFY.get().copied().unwrap_or(unchecked)
 }
 
@@ -265,6 +267,11 @@ pub(crate) struct Driver {
 pub(crate) struct Hub {
     pub(crate) driver: Mutex<Driver>,
     pub(crate) path: PathBuf,
+    /// REQ: API-910 (T43.6, ADR-1124 point 18) — the counts of failed forwarded proofs.
+    proofs: Mutex<crate::update_proof::Buckets>,
+    /// REQ: API-910, CLU-902 (T43.6, design 8.2) — the record as the signals last saw it, and the
+    /// counts the metrics report.
+    pub(crate) signals: Mutex<signals::Seen>,
 }
 
 impl Hub {
@@ -272,11 +279,18 @@ impl Hub {
         Self {
             driver: Mutex::new(Driver::default()),
             path,
+            proofs: Mutex::new(crate::update_proof::Buckets::default()),
+            signals: Mutex::new(signals::Seen::default()),
         }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Driver> {
         self.driver.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The counts of failed forwarded proofs.
+    pub(crate) fn proofs(&self) -> std::sync::MutexGuard<'_, crate::update_proof::Buckets> {
+        self.proofs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The record this node holds.
@@ -298,7 +312,12 @@ pub(crate) fn hub(src: &crate::http::Sources) -> Arc<Hub> {
         return Arc::clone(h);
     }
     let h = Hub::new(path);
-    h.lock().rec = record::load(&h.path);
+    let rec = record::load(&h.path);
+    h.signals
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .prime(rec.clone());
+    h.lock().rec = rec;
     let h = Arc::new(h);
     hubs.push(Arc::clone(&h));
     h
@@ -426,14 +445,31 @@ pub(crate) fn world_now(src: &crate::http::Sources) -> World {
     w
 }
 
-/// REQ: CLU-902 (design 6.3, ADR-1125 point 21k) — the plan as this node would make it now (`None`:
-/// no verified index yet). T43.6's `POST /api/v1/updates/plan` answers it **on the primary (or a
-/// single node) only**: its ID is sealed with this process's key, so a plan made on a replica is
-/// `plan_stale` at the primary. A replica asks the primary for its plan ([`forward_plan`]).
-#[allow(dead_code)] // T43.6's route calls it
-pub(crate) fn plan_now(src: &crate::http::Sources) -> Option<Plan> {
-    let t = target_now()?;
-    Some(plan::plan(&world_now(src), &t))
+/// REQ: CLU-902 (design 6.3, ADR-1125 point 21k) — the plan as this node makes it now, with this
+/// node's ID. T43.6's `POST /api/v1/updates/plan` answers it **on the primary holding its lease (or
+/// a single node) only**: its ID is sealed with this process's key, so a plan made on a replica is
+/// `plan_stale` at the primary (503 `primary_unreachable` elsewhere, 409 `update_not_available`
+/// before the first verified index). A replica asks the primary for its plan ([`forward_plan`]).
+/// Reads the registry from disk: call it off the async workers.
+pub(crate) fn plan_now(src: &crate::http::Sources) -> Result<(Plan, String), Refused> {
+    let w = world_now(src);
+    if w.clustered && !w.leading {
+        return Err(Refused::new(
+            503,
+            "primary_unreachable",
+            w.emergency.then_some("emergency_primary"),
+            "this node is not the primary holding its lease",
+        ));
+    }
+    let Some(t) = target_now() else {
+        return Err(Refused::new(
+            409,
+            "update_not_available",
+            None,
+            "no verified release index yet: check for updates first",
+        ));
+    };
+    Ok((plan::plan(&w, &t), w.me))
 }
 
 /// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 21k) — the primary's plan as the forwarded `plan`
@@ -690,7 +726,6 @@ fn check_by(by: &str) -> Result<(), Refused> {
 /// REQ: CLU-902 (ADR-1124 points 11, 12, 15 and 17, design 6.5 to 6.8) — an operation on the
 /// primary (or a single node), with the proof checked by `verify` for that one request. Returns the
 /// record as it stands after it.
-#[allow(clippy::too_many_lines, clippy::many_single_char_names)] // the operations and their refusals, in the design's order
 pub(crate) fn perform(
     hub: &Hub,
     src: &crate::http::Sources,
@@ -700,6 +735,24 @@ pub(crate) fn perform(
     req: &Request,
     verify: Verify,
 ) -> Result<UpdateRolloutMsg, Refused> {
+    perform_kind(hub, src, w, target, entry, req, verify).map(|(r, _)| r)
+}
+
+/// [`perform`], with the kind of proof `verify` accepted (empty for Cancel). REQ: API-910
+/// (T43.6, design 8.2) — the primary audits what it performed (`update.start`, `update.retry`,
+/// `update.skip`, `update.cancel`, with the entry node, the plan, the reason and the kind of proof,
+/// never a secret), which the `update_action` alert reads, and notes the change for the timeline
+/// and the metrics.
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)] // the operations and their refusals, in the design's order
+pub(crate) fn perform_kind(
+    hub: &Hub,
+    src: &crate::http::Sources,
+    w: &World,
+    target: Option<&Target>,
+    entry: &Entry,
+    req: &Request,
+    verify: Verify,
+) -> Result<(UpdateRolloutMsg, String), Refused> {
     check_by(&req.by)?;
     if matches!(req.op, Op::Plan) {
         // A plan changes nothing: it is answered by `answer_plan`, never performed.
@@ -726,12 +779,14 @@ pub(crate) fn perform(
             "this node is not the primary holding its lease",
         ));
     }
-    if !matches!(req.op, Op::Cancel) {
+    let kind = if matches!(req.op, Op::Cancel) {
+        String::new()
+    } else {
         // REQ: CLU-902 (ADR-1124 point 11) — the primary checks the proof itself, bound to the
         // whole operation, with the entry node, whatever the entry node said. The hub is not held
         // while it runs (a check may take a password hash's time).
-        verify(src, entry, req)?;
-    }
+        verify(src, entry, req)?
+    };
     let mut d = hub.lock();
     let now_s = w.now_s();
     let mut rec = d.rec.clone();
@@ -945,7 +1000,30 @@ pub(crate) fn perform(
         "update rollout: {}",
         r.state
     );
-    Ok(r)
+    signals::observe(hub, src.cluster.as_deref(), Some(&r), true);
+    if let Some(auth) = src.auth.get() {
+        let mut detail = crate::update_proof::op_detail(&req.op);
+        if let Some(o) = detail.as_object_mut() {
+            o.insert("rollout".into(), r.id.clone().into());
+            o.insert("state".into(), r.state.clone().into());
+            o.insert("target".into(), r.target_version.clone().into());
+            o.insert("entryNode".into(), entry.node.clone().into());
+            o.insert("forwarded".into(), entry.forwarded.into());
+            o.insert("role".into(), "primary".into());
+            o.insert("user".into(), req.by.clone().into());
+            o.insert("primary".into(), w.me.clone().into());
+            if !kind.is_empty() {
+                o.insert("proof".into(), kind.clone().into());
+            }
+        }
+        auth.record(
+            &crate::update_proof::actor(req, entry),
+            &format!("update.{}", req.op.name()),
+            &r.id,
+            &detail,
+        );
+    }
+    Ok((r, kind))
 }
 
 /// Stamps a changed record under this node's lease and saves it (a failed write is logged: the
@@ -1195,12 +1273,14 @@ fn tick_blocking(
             stop_carrying(c);
             let snap = crate::update_node::order::snapshot(src, c);
             keep_primarys_record(hub, &snap);
+            signals::observe(hub, Some(c), hub.record().as_ref(), false);
         }
         hub.lock().driving_at = 0;
         return None;
     }
     let (actions, rec, _) = drive(hub, &w);
     let rec = rec?;
+    signals::observe(hub, src.cluster.as_deref(), Some(&rec), true);
     // Carried in the heartbeat (set only when it differs: a change sends a heartbeat at once).
     if let Some(c) = &src.cluster
         && c.local_state().update.rollout.as_ref() != Some(&rec)
@@ -1257,8 +1337,18 @@ pub(crate) async fn handle(
                     }
                     let w = world_now(&s);
                     let t = target_now();
-                    perform(&hub(&s), &s, &w, t.as_ref(), &entry, &req, verifier())
-                        .map(|r| json!({"ok": true, "rollout": r.id, "state": r.state}))
+                    perform_kind(&hub(&s), &s, &w, t.as_ref(), &entry, &req, verifier()).map(
+                        |(r, proof)| {
+                            json!({
+                                "ok": true,
+                                "rollout": r.id,
+                                "state": r.state,
+                                "view": crate::update_api::rollout_info(&r),
+                                "proof": proof,
+                                "primary": w.me,
+                            })
+                        },
+                    )
                 })
                 .await
                 .map_err(|e| format!("update rollout worker failed: {e}"))?
@@ -1300,7 +1390,6 @@ pub(crate) fn forward_target(
 
 /// REQ: CLU-902 (ADR-1124 point 11) — an entry node's request, sent to the primary with the proof
 /// (T43.6's routes call it on a replica), only to the member [`forward_target`] names.
-#[allow(dead_code)] // T43.6's routes call it
 pub(crate) async fn forward(
     src: Arc<crate::http::Sources>,
     cluster: Arc<Cluster>,
@@ -1327,7 +1416,6 @@ pub(crate) async fn forward(
 /// over `update.rollout` with no proof (T43.6's `POST /api/v1/updates/plan` there calls it, never
 /// [`plan_now`], whose ID the primary would not take). The primary's refusal comes back as it gave
 /// it.
-#[allow(dead_code)] // T43.6's route calls it
 pub(crate) async fn forward_plan(
     src: Arc<crate::http::Sources>,
     cluster: Arc<Cluster>,

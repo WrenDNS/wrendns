@@ -94,6 +94,44 @@ impl Scope {
 /// step that hands over every stored secret: 10 minutes.
 pub const RECENT_SIGN_IN_SECS: u64 = 600;
 
+/// REQ: API-910 (ADR-1124 point 18) — why the primary refused an update proof
+/// ([`Auth::check_update_proof`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofRefusal {
+    /// No such user, disabled, or the password is wrong.
+    WrongPassword,
+    /// The account has an authenticator and the code is missing, wrong or already used.
+    WrongCode,
+    /// The password is right but the account is not an admin here.
+    NotAdmin,
+    /// Today's sign-in lockout holds for the user (a direct proof): seconds to wait.
+    Locked(u64),
+    /// Too many password checks at once.
+    Busy,
+    /// The user store can't be read.
+    Unavailable,
+}
+
+impl ProofRefusal {
+    /// The `reauth_failed` reason (`wrong_password`, `wrong_code`, `not_admin`), if it is one.
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::WrongPassword => Some("wrong_password"),
+            Self::WrongCode => Some("wrong_code"),
+            Self::NotAdmin => Some("not_admin"),
+            Self::Locked(_) | Self::Busy | Self::Unavailable => None,
+        }
+    }
+}
+
+/// REQ: API-910, OPS-903 (ADR-1124 point 18, ADR-1125 point 23e) — a request extension that marks
+/// a request as arriving through the cloud's tunnel. Until the remote UI and its rule are recorded,
+/// an update's start, Retry, Continue, Cancel and proof, and turning `[updates] from_ui` on, are
+/// refused for it (403 `remote_not_allowed`). The tunnel's listener sets it on every request it
+/// carries; no request reaches the API through the tunnel in this build, so nothing sets it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThroughTunnel;
+
 /// How a request authenticated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Via {
@@ -886,6 +924,78 @@ impl Auth {
         }
         self.succeed(&ukey);
         Ok(())
+    }
+
+    /// REQ: API-910, CLU-902 (T43.6, ADR-1124 point 18) — the primary's own check of an update
+    /// proof made at the click: `username`'s password, and its authenticator code where the account
+    /// has one (no recovery code). A code is accepted once: its step must be newer than the last one
+    /// this node accepted (`advance_totp_step`, this node's own record). Returns the kind of proof
+    /// (`password` or `password_totp`). `direct`: the proof was entered on this node itself, so it
+    /// counts in today's sign-in lockout by user name (and is refused while that holds); a forwarded
+    /// proof never touches it (the caller counts it per entry node and user). The secrets are only
+    /// compared (the password through Argon2id, the code through its HMAC), never logged or kept.
+    /// Blocking (Argon2).
+    pub fn check_update_proof(
+        &self,
+        username: &str,
+        password: &str,
+        totp: &str,
+        direct: bool,
+        now: u64,
+    ) -> Result<&'static str, ProofRefusal> {
+        let ukey = format!("u:{}", username.to_lowercase());
+        if direct && let Some(wait) = self.locked(&ukey, now) {
+            return Err(ProofRefusal::Locked(wait));
+        }
+        let user = self
+            .state
+            .user_by_name(username)
+            .map_err(|_| ProofRefusal::Unavailable)?;
+        let ok = {
+            let _slot = self.password_check().map_err(|_| ProofRefusal::Busy)?;
+            match &user {
+                Some(u) if !u.disabled && !password.is_empty() => {
+                    crypto::verify_password(password, &u.password_hash)
+                }
+                _ => {
+                    crypto::dummy_verify(password);
+                    false
+                }
+            }
+        };
+        let fail = |r: ProofRefusal| {
+            if direct {
+                self.fail(&ukey, now);
+            }
+            Err(r)
+        };
+        let Some(user) = user.filter(|_| ok) else {
+            return fail(ProofRefusal::WrongPassword);
+        };
+        if Role::parse(&user.role) != Some(Role::Admin) {
+            return fail(ProofRefusal::NotAdmin);
+        }
+        let kind = if user.totp_enabled {
+            let secret = user.totp_secret.as_deref().unwrap_or_default();
+            let step = (!totp.trim().is_empty())
+                .then(|| crypto::totp_step(secret, totp, now))
+                .flatten();
+            match step {
+                Some(step)
+                    if self
+                        .state
+                        .advance_totp_step(user.id, step)
+                        .map_err(|_| ProofRefusal::Unavailable)? => {}
+                _ => return fail(ProofRefusal::WrongCode),
+            }
+            "password_totp"
+        } else {
+            "password"
+        };
+        if direct {
+            self.succeed(&ukey);
+        }
+        Ok(kind)
     }
 
     /// REQ: API-007 (T23.9, ADR-903 §8) — a step that hands over every stored secret (a backup

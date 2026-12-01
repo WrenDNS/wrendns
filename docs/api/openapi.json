@@ -15980,6 +15980,28 @@
         }
       }
     },
+    "/api/v1/updates": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Every member's build, install type, channel and update helper, and the current rollout.",
+        "description": "Read-only: the helper's switches are shown as each node's `status.json` gives them (the root\nmarker, `[updates] from_ui` in the files, the unit's environment) and its own switch; nothing\nhere writes them. On a replica the rollout is the one the primary carries. Viewers; agents with\n`config:read` (MCP `update_status`).",
+        "operationId": "update_status",
+        "responses": {
+          "200": {
+            "description": "The members and the rollout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateOverview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/updates-settings/{node}": {
       "put": {
         "tags": [
@@ -16048,7 +16070,7 @@
             }
           },
           "403": {
-            "description": "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`.",
+            "description": "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16146,7 +16168,7 @@
             }
           },
           "403": {
-            "description": "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`.",
+            "description": "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16157,6 +16179,378 @@
           },
           "404": {
             "description": "The API sets nothing on that node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/updates/plan": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "The update plan: from and to per node, the order, who is not updated and why.",
+        "description": "Made by the primary (a replica asks it), so its `planId` is the one a start is checked against;\nvalid 10 minutes, and stale after any change to the index, the members or their versions.\nChanges nothing and is not audited. Operators; agents with `config:read` (MCP\n`plan_update_cluster`; `apply_plan` refuses such a plan for every agent token: the start is an\nadmin's click).",
+        "operationId": "update_plan",
+        "responses": {
+          "200": {
+            "description": "The plan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatePlan"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No verified release index yet (`update_not_available`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many plans asked through this node (`rate_limited`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached (`primary_unreachable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/updates/rollout": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Starts the update of the cluster (or of this single node).",
+        "description": "Send the `planId` of a plan made in the last 10 minutes, `bakeSecs` (60 to 3600, default 300),\nan optional `reason`, `acknowledgeDnsGap` on a single node, and the proof made at the click:\nyour `password`, and `totp` where your account has an authenticator. The primary checks the\nproof itself for this one request, whatever the age of your session; a code is accepted once.\nOne node at a time, the primary last, each watched for `bakeSecs` and restored on a failure,\nwhich stops the rollout. 202 with the rollout. Admin session only: 403 `agent_not_allowed` for\nagent tokens, 403 `reauth_required` for other tokens and Basic, 403 `remote_not_allowed`\nthrough the cloud's tunnel. Audited as `update.start` on this node and on the primary; the\nprimary sends the `update_action` alert. No MCP tool.",
+        "operationId": "update_start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateRolloutInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bakeSecs` outside 60 to 3600 or a bad reason (`invalid_parameter` with `field`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`agent_not_allowed`, `reauth_required` (no proof, a token or Basic), `reauth_failed` (with `reason`: `wrong_password`, `wrong_code`, `not_admin`), `remote_not_allowed`, `forbidden`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`update_not_available`, `plan_stale`, `update_running`, `update_blocked` (with `reason`), `update_disabled`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed proofs (`too_many_attempts`; `reason: entry_node_limited` when this node is locked).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached (`primary_unreachable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/updates/rollout/cancel": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Cancels the rollout.",
+        "description": "While it runs, is paused or stopped: no further node is ordered; a step under way is judged to\nits end (kept or restored). Ends `cancelled`. An admin's interactive session (no proof): 403\n`agent_not_allowed` for agent tokens, 403 `reauth_required` for other tokens and Basic, 403\n`remote_not_allowed` through the cloud's tunnel. Audited as `update.cancel` here and on the\nprimary.",
+        "operationId": "update_cancel",
+        "responses": {
+          "200": {
+            "description": "Cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateRolloutInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin session, an agent token, another token, or through the tunnel.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No rollout, or it has already ended (`update_not_available`, `update_retry_invalid`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached (`primary_unreachable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/updates/rollout/nodes/{node}/retry": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Retries one node's step of a stopped rollout.",
+        "description": "For a step that `failed`, was `restored`, `timed_out` or was skipped as offline or in\nmaintenance, while the rollout is stopped (or finished with skips), only for the rollout's own\ntarget (`plan_stale` with `index_moved` after the index moved: update to the newer build) and\nonly when the cluster can lose the node now. A step whose job is not closed is 409\n`update_retry_invalid` with `job_not_closed`. The proof as for the start. Audited as\n`update.retry` here and on the primary.",
+        "operationId": "update_retry",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "path",
+            "description": "The node's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProofRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The step is ordered again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateRolloutInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "As for the start.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No step for that node, or no rollout (`node_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`update_retry_invalid` (with `job_not_closed`), `plan_stale` (`index_moved`), `update_blocked` (`too_few_nodes`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed proofs (`too_many_attempts`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached (`primary_unreachable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/updates/rollout/nodes/{node}/skip": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Continues a stopped rollout without one node.",
+        "description": "For a step that `failed`, was `restored`, `restore_failed` or `timed_out`, while the rollout is\nstopped, and only while a voter majority and another DNS node remain. The node keeps its old\nversion. The proof as for the start. Audited as `update.skip` here and on the primary.",
+        "operationId": "update_skip",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "path",
+            "description": "The node's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProofRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The rollout goes on without the node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateRolloutInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "As for the start.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No step for that node, or no rollout (`node_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`update_retry_invalid` (with `job_not_closed`), `update_blocked` (`too_few_nodes`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed proofs (`too_many_attempts`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached (`primary_unreachable`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -21771,6 +22165,16 @@
           "would_lock_out_admins",
           "no_supervisor",
           "update_running",
+          "update_not_available",
+          "plan_stale",
+          "update_blocked",
+          "update_disabled",
+          "update_retry_invalid",
+          "provider_unreachable",
+          "reauth_failed",
+          "local_factor_required",
+          "remote_not_allowed",
+          "too_many_attempts",
           "target_not_empty",
           "acknowledgement_required",
           "clustered_node",
@@ -26052,12 +26456,12 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable: `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `upgrade_gate_holding`,\n`locations_held`.",
+            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `upgrade_gate_holding`,\n`locations_held`.",
             "example": "upstream_down"
           },
           "level": {
             "type": "string",
-            "description": "`degraded` or `severe`."
+            "description": "`degraded` or `severe`; `info` for a note that leaves the level as it is\n(`update_helper_units_outdated`)."
           },
           "link": {
             "type": [
@@ -33305,12 +33709,26 @@
             },
             "description": "REQ: CLU-013 — with `cluster_pinned`: what the pin holds back, as JSON Patch operations\nfrom the pinned version's shared configuration to the one this node would publish."
           },
+          "field": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: API-910 — with `invalid_parameter`: the field at fault (`bakeSecs`)."
+          },
           "hint": {
             "type": [
               "string",
               "null"
             ],
             "description": "What to do about it."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: API-910 (ADR-1124 point 19) — the code's own reason, where it has several\n(`update_blocked`, `reauth_failed`, `plan_stale`, `too_many_attempts`, ...)."
           },
           "status": {
             "type": "integer",
@@ -34732,6 +35150,11 @@
           "write",
           "admin"
         ]
+      },
+      "Secret": {
+        "type": "string",
+        "format": "password",
+        "description": "REQ: API-910 (ADR-1124 point 18) — a secret the administrator typed (a password or an\nauthenticator code): no `Debug`, `Display` or log form prints it, and it is never serialized\nback."
       },
       "SecretChange": {
         "type": "object",
@@ -37260,6 +37683,437 @@
           }
         }
       },
+      "UpdateNodeInfo": {
+        "type": "object",
+        "description": "One member as this node sees it.",
+        "required": [
+          "node",
+          "thisNode",
+          "connected",
+          "ready",
+          "maintenance",
+          "version",
+          "offBy"
+        ],
+        "properties": {
+          "channel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node's release channel (`stable` or `edge`)."
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "Connected and heard from recently."
+          },
+          "helper": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The helper's state: `absent`, `present`, `unreachable`, `off` or `units_outdated`\n(absent from builds before the helper)."
+          },
+          "installType": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`native`, `container` or `helm`, as the node's helper reports it (absent from older builds)."
+          },
+          "job": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateHelperJob",
+                "description": "The helper's last job."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maintenance": {
+            "type": "boolean",
+            "description": "In a maintenance window now."
+          },
+          "node": {
+            "type": "string",
+            "description": "The node's ID (`local` on a single node)."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "offBy": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What turns updates from the web UI off on the node (`marker`, `file`, `environment`, `ui`),\nas its helper's `status.json` and its own switch give them. Read-only."
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "site": {
+            "type": "string"
+          },
+          "thisNode": {
+            "type": "boolean",
+            "description": "This node answered."
+          },
+          "units": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The helper's units version, and a severe note (`restore_mismatch`).",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateOverview": {
+        "type": "object",
+        "description": "The answer of `GET /api/v1/updates`.",
+        "required": [
+          "node",
+          "nodes"
+        ],
+        "properties": {
+          "available": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateTargetInfo",
+                "description": "The newest verified release (absent before the first check)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "node": {
+            "type": "string",
+            "description": "The node that answered."
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpdateNodeInfo"
+            }
+          },
+          "primary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The member this node knows as primary (absent on a single node or when it knows none)."
+          },
+          "rollout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateRolloutInfo",
+                "description": "The current rollout, or the last one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "UpdatePlan": {
+        "type": "object",
+        "description": "The answer of `POST /api/v1/updates/plan`: what a start would do.",
+        "required": [
+          "planId",
+          "targetVersion",
+          "targetCommit",
+          "channel",
+          "date",
+          "steps",
+          "skipped",
+          "blockers",
+          "dnsGap",
+          "primary"
+        ],
+        "properties": {
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Why a start would be refused now (`cluster_pinned`, `config_bake`, `drill_running`,\n`protocol_window`, `too_few_nodes`, `emergency_primary`)."
+          },
+          "channel": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "The index's date."
+          },
+          "dnsGap": {
+            "type": "boolean",
+            "description": "A single node: DNS stops during its restart (the start needs `acknowledgeDnsGap`)."
+          },
+          "notesUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planId": {
+            "type": "string",
+            "description": "Send it with the start; valid 10 minutes, and only while nothing changed."
+          },
+          "primary": {
+            "type": "string",
+            "description": "The primary that made the plan."
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpdatePlanSkip"
+            }
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpdatePlanStep"
+            },
+            "description": "In order: canaries, replicas, witnesses, the primary last."
+          },
+          "targetCommit": {
+            "type": "string"
+          },
+          "targetVersion": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdatePlanSkip": {
+        "type": "object",
+        "description": "One member the plan does not update, and why.",
+        "required": [
+          "node",
+          "kind",
+          "reason",
+          "warning"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "description": "`up_to_date`, `container`, `helm`, `ephemeral`, `offline`, `maintenance`, `no_ui_updates`,\n`helper_missing`, `helper_unreachable`, `updates_off`, `units_outdated`, `channel`,\n`too_old`, `no_asset`, `job_open`, `not_native`."
+          },
+          "warning": {
+            "type": "boolean",
+            "description": "Offline and maintenance are warnings: the rollout pauses for them, then goes on."
+          }
+        }
+      },
+      "UpdatePlanStep": {
+        "type": "object",
+        "description": "One member the plan updates.",
+        "required": [
+          "node",
+          "kind",
+          "from",
+          "inPlace"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "The version it runs now."
+          },
+          "inPlace": {
+            "type": "boolean",
+            "description": "The primary updated in place (no hand-over)."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`canary`, `replica`, `witness` or `primary` (the order)."
+          },
+          "node": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateProofRequest": {
+        "type": "object",
+        "description": "The proof for a Retry or a Continue without this node.",
+        "properties": {
+          "password": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Secret",
+                "description": "Your password, made at the click."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "totp": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Secret",
+                "description": "The code from your authenticator, where your account has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateRolloutInfo": {
+        "type": "object",
+        "description": "A rollout, as the primary keeps it.",
+        "required": [
+          "id",
+          "state",
+          "targetVersion",
+          "targetCommit",
+          "channel",
+          "by",
+          "entryNode",
+          "bakeSecs",
+          "startedUnixSeconds",
+          "advancedUnixSeconds",
+          "current",
+          "steps"
+        ],
+        "properties": {
+          "advancedUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "bakeSecs": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "by": {
+            "type": "string",
+            "description": "The administrator who started it, and the node they used."
+          },
+          "channel": {
+            "type": "string"
+          },
+          "current": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The current step's number (0: none).",
+            "minimum": 0
+          },
+          "entryNode": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it paused or stopped."
+          },
+          "startedUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "description": "`running`, `paused`, `stopped`, `cancelled`, `finished` or `finished_with_skips`."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpdateStepInfo"
+            }
+          },
+          "targetCommit": {
+            "type": "string"
+          },
+          "targetVersion": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string",
+            "description": "The reason they gave."
+          }
+        }
+      },
+      "UpdateStartRequest": {
+        "type": "object",
+        "description": "Starts a rollout from a plan.",
+        "required": [
+          "planId"
+        ],
+        "properties": {
+          "acknowledgeDnsGap": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "A single node: DNS stops during its restart, about a minute (up to 4 minutes if it has to be\nrestored). The start needs this ticked."
+          },
+          "bakeSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How long each node's update is watched before it is kept (60 to 3600; default 300).",
+            "minimum": 0
+          },
+          "password": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Secret",
+                "description": "Your password, made at the click."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "planId": {
+            "type": "string",
+            "description": "The plan's ID (`POST /api/v1/updates/plan`), valid 10 minutes."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why (one line, at most 200 characters; kept in the audit log and the rollout)."
+          },
+          "totp": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Secret",
+                "description": "The code from your authenticator, where your account has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdateStatus": {
         "type": "object",
         "description": "Update status from the signed release index (ADR-046).",
@@ -37329,6 +38183,74 @@
           "state": {
             "type": "string",
             "description": "`up_to_date`, `available`, `newer` (this build is newer than the index, e.g. dev),\n`off` (`[updates] check = false`), or `unknown` (not checked yet, or failing)."
+          }
+        }
+      },
+      "UpdateStepInfo": {
+        "type": "object",
+        "description": "One step of a rollout.",
+        "required": [
+          "number",
+          "node",
+          "state",
+          "primary"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Why it ended as it did (the helper's code, a node's refusal, a skip's reason)."
+          },
+          "jobId": {
+            "type": "string",
+            "description": "The node's update job."
+          },
+          "node": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "primary": {
+            "type": "boolean",
+            "description": "The primary's own step (last; a hand-over first unless it is updated in place)."
+          },
+          "state": {
+            "type": "string",
+            "description": "`waiting`, `handing_over`, `ordered`, `installing`, `baking`, `committing`, `restoring`,\nthen `updated`, `failed`, `restored`, `restore_failed`, `timed_out`, `cancelled` or\n`skipped`."
+          }
+        }
+      },
+      "UpdateTargetInfo": {
+        "type": "object",
+        "description": "The newest release this node's channel offers, from the verified index.",
+        "required": [
+          "version",
+          "commit",
+          "channel",
+          "date"
+        ],
+        "properties": {
+          "channel": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "The index's date."
+          },
+          "notesUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The release notes."
+          },
+          "version": {
+            "type": "string"
           }
         }
       },

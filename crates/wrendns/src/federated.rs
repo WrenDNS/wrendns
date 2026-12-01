@@ -1575,6 +1575,26 @@ impl Backend for Federated {
     ) -> wrendns_api::BoxFuture<Result<wrendns_api::model::UpdateStatus, Problem>> {
         self.local.check_updates()
     }
+    // REQ: API-910, CLU-902 (T43.6) — the update routes are answered by the node serving the UI:
+    // it holds every member's heartbeat and the primary's rollout record, and forwards the plan
+    // and the operations to the primary itself (`update_api`).
+    fn update_overview(
+        &self,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateOverview, Problem>> {
+        self.local.update_overview()
+    }
+    fn update_plan(
+        &self,
+        by: String,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdatePlan, Problem>> {
+        self.local.update_plan(by)
+    }
+    fn update_operate(
+        &self,
+        call: wrendns_api::updates_api::UpdateCall,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateDone, Problem>> {
+        self.local.update_operate(call)
+    }
     fn promote_plan(
         &self,
         req: &PromoteRequest,

@@ -7,6 +7,7 @@ use tower::ServiceExt;
 
 use super::*;
 
+mod api_910_updates;
 mod flt_901_content;
 mod obs_901_map;
 mod obs_902_geoip;
@@ -40,6 +41,8 @@ struct Fake {
     /// `slow_done` (0: it answers at once): the "client hung up" test.
     slow_ms: std::sync::atomic::AtomicU64,
     slow_done: Arc<Mutex<Vec<String>>>,
+    /// REQ: API-910 (T43.6) - the update operations the routes handed to the backend.
+    update_calls: Mutex<Vec<crate::updates_api::UpdateCall>>,
 }
 
 /// The GeoIP database the fake reports: its status and the country of each address prefix.
@@ -55,6 +58,52 @@ const NOW: u64 = 1_791_072_000;
 impl Backend for Fake {
     fn now_unix_seconds(&self) -> u64 {
         NOW
+    }
+    // REQ: API-910 (T43.6) - the update routes: the call is recorded and answered as performed.
+    fn update_operate(
+        &self,
+        call: crate::updates_api::UpdateCall,
+    ) -> BoxFuture<Result<crate::updates_api::UpdateDone, Problem>> {
+        self.update_calls.lock().unwrap().push(call.clone());
+        let proof = call
+            .proof
+            .as_ref()
+            .map(|p| {
+                if p.totp.is_empty() {
+                    "password"
+                } else {
+                    "password_totp"
+                }
+            })
+            .unwrap_or_default()
+            .to_owned();
+        Box::pin(async move {
+            Ok(crate::updates_api::UpdateDone {
+                rollout: crate::updates_api::UpdateRolloutInfo {
+                    id: "r1".into(),
+                    state: if call.op == crate::updates_api::UpdateOp::Cancel {
+                        "cancelled".into()
+                    } else {
+                        "running".into()
+                    },
+                    reason: String::new(),
+                    target_version: "1.4.0".into(),
+                    target_commit: "abc1234".into(),
+                    channel: "stable".into(),
+                    by: call.by.clone(),
+                    entry_node: "pi-b".into(),
+                    why: String::new(),
+                    bake_secs: 300,
+                    started_unix_seconds: NOW,
+                    advanced_unix_seconds: NOW,
+                    current: 1,
+                    steps: Vec::new(),
+                },
+                primary: "pi-a".into(),
+                entry: "pi-b".into(),
+                proof,
+            })
+        })
     }
     // REQ: OBS-901 — the map the test sets up.
     fn map_settings(&self) -> Option<crate::map::MapSettings> {
@@ -2407,7 +2456,9 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 210 with API-904's POST /guarded/pending/{id}/confirm-relay (T27.14g).
     // 211 with OBS-902's POST /system/notices/{id}/dismiss (T26.7 stage B).
     // 212 with OBS-902's POST /map/geoip/check (T26.9).
-    assert_eq!(paths.len(), 212);
+    // 218 with API-910's /updates, /updates/plan, /updates/rollout, /updates/rollout/cancel and
+    // /updates/rollout/nodes/{node}/retry and /skip (T43.6).
+    assert_eq!(paths.len(), 218);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

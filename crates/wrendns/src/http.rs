@@ -537,6 +537,63 @@ fn rollout_metrics(src: &Sources, w: &mut PromWriter) {
     }
 }
 
+/// REQ: API-910, CLU-902, OPS-903 (T43.6, design 8.2) — updates from the web UI: the rollouts and
+/// steps this node drove to an end since its process started, by outcome (the primary's; zero on
+/// the others, so the cluster's sums count each once), and this node's update helper by state. No
+/// label names another node.
+#[cfg(unix)]
+fn update_metrics(src: &Sources, w: &mut PromWriter) {
+    use crate::update_rollout::signals::{ROLLOUT_OUTCOMES, STEP_OUTCOMES};
+    let (rollouts, steps) = {
+        let hub = crate::update_rollout::hub(src);
+        let s = hub
+            .signals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (s.rollouts.clone(), s.steps.clone())
+    };
+    w.family(
+        "wrendns_update_rollouts_total",
+        "counter",
+        "Update rollouts this node drove to an end as primary since its process started, by outcome (finished, finished_with_skips, stopped, cancelled).",
+    );
+    for o in ROLLOUT_OUTCOMES {
+        w.sample(
+            "wrendns_update_rollouts_total",
+            &[("outcome", o)],
+            rollouts.get(o).copied().unwrap_or(0),
+        );
+    }
+    w.family(
+        "wrendns_update_steps_total",
+        "counter",
+        "Update rollout steps this node judged as primary since its process started, by outcome (updated, restored, failed, skipped, refused).",
+    );
+    for o in STEP_OUTCOMES {
+        w.sample(
+            "wrendns_update_steps_total",
+            &[("outcome", o)],
+            steps.get(o).copied().unwrap_or(0),
+        );
+    }
+    let state = crate::update_node::current().map(|h| match h.state.as_str() {
+        "off" => "disabled",
+        s => s,
+    });
+    w.family(
+        "wrendns_update_helper",
+        "gauge",
+        "1 for this node's update helper state (absent, present, unreachable, disabled, units_outdated); none before the node first looked.",
+    );
+    for s in ["absent", "present", "unreachable", "disabled", "units_outdated"] {
+        w.sample(
+            "wrendns_update_helper",
+            &[("state", s)],
+            u8::from(state == Some(s)),
+        );
+    }
+}
+
 /// REQ: OPS-010 — this node's maintenance: whether it's in it, until when, how many windows
 /// were started since this process did.
 fn render_maintenance(src: &Sources, w: &mut PromWriter) {
@@ -800,6 +857,8 @@ pub(crate) fn render(src: &Sources) -> String {
     );
     cluster_metrics(src, &mut w);
     render_maintenance(src, &mut w);
+    #[cfg(unix)]
+    update_metrics(src, &mut w);
     // REQ: DSC-014 (T25.3) — the discovery workers, when this node runs them.
     src.discovery.render_metrics(&mut w);
     // REQ: DSC-906 (T31.2) — the CMDB's series, when this node runs it.

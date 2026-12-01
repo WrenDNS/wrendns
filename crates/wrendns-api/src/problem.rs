@@ -150,6 +150,39 @@ pub enum Code {
     /// **Restart now** waits until it is judged (a restart inside the probation restores the
     /// previous binary).
     UpdateRunning,
+    /// REQ: API-910 (T43.6, ADR-1124 point 19) — nothing to update: no verified release index yet,
+    /// or every node already runs the newest build it may get.
+    UpdateNotAvailable,
+    /// REQ: API-910 (ADR-1124 point 19) — the index, the members or their versions changed since the
+    /// plan, or it is older than 10 minutes (`reason: index_moved` for a Retry after the index
+    /// moved): make a new plan.
+    PlanStale,
+    /// REQ: API-910 (ADR-1124 point 19) — the update can't start now; `reason` says why
+    /// (`cluster_pinned`, `config_bake`, `drill_running`, `protocol_window`, `too_few_nodes`,
+    /// `dns_gap_unacknowledged`, `emergency_primary`, `record_too_large`).
+    UpdateBlocked,
+    /// REQ: API-910 (ADR-1124 point 19) — every node that could be updated has updates from the web
+    /// UI turned off.
+    UpdateDisabled,
+    /// REQ: API-910 (ADR-1124 point 19) — that node's step can't be retried or skipped now
+    /// (`reason: job_not_closed` while its update job is not finished).
+    UpdateRetryInvalid,
+    /// REQ: API-910 (ADR-1124 point 18) — the primary could not reach the identity provider to check
+    /// a fresh sign-in.
+    ProviderUnreachable,
+    /// REQ: API-910 (ADR-1124 point 18) — the proof made at the click was checked and refused;
+    /// `reason` says which part (`wrong_password`, `wrong_code`, `flow_expired`,
+    /// `binding_mismatch`, `stale_sign_in`, `wrong_user`, `not_admin`, `provider_unknown`).
+    ReauthFailed,
+    /// REQ: API-910 (ADR-1124 point 18) — the identity provider did not say when you signed in, and
+    /// the account has no authenticator old enough to stand in for it.
+    LocalFactorRequired,
+    /// REQ: API-910 (ADR-1124 point 18) — refused for a session that arrives through the cloud's
+    /// tunnel until the remote UI and its rule are recorded.
+    RemoteNotAllowed,
+    /// REQ: API-910 (ADR-1124 point 18) — too many failed proofs: wait and try again
+    /// (`reason: entry_node_limited` when the node the request came through is locked).
+    TooManyAttempts,
     /// REQ: API-902 (T27.13, ADR-956) — the new directory already holds state that a copy would overwrite.
     TargetNotEmpty,
     /// REQ: API-902 (T27.13, ADR-956) — this change needs the extra acknowledgement named in the preview.
@@ -239,6 +272,16 @@ impl Code {
             Self::WouldLockOutAdmins => "https://wrendns.com/problems/would_lock_out_admins",
             Self::NoSupervisor => "https://wrendns.com/problems/no_supervisor",
             Self::UpdateRunning => "https://wrendns.com/problems/update_running",
+            Self::UpdateNotAvailable => "https://wrendns.com/problems/update_not_available",
+            Self::PlanStale => "https://wrendns.com/problems/plan_stale",
+            Self::UpdateBlocked => "https://wrendns.com/problems/update_blocked",
+            Self::UpdateDisabled => "https://wrendns.com/problems/update_disabled",
+            Self::UpdateRetryInvalid => "https://wrendns.com/problems/update_retry_invalid",
+            Self::ProviderUnreachable => "https://wrendns.com/problems/provider_unreachable",
+            Self::ReauthFailed => "https://wrendns.com/problems/reauth_failed",
+            Self::LocalFactorRequired => "https://wrendns.com/problems/local_factor_required",
+            Self::RemoteNotAllowed => "https://wrendns.com/problems/remote_not_allowed",
+            Self::TooManyAttempts => "https://wrendns.com/problems/too_many_attempts",
             Self::TargetNotEmpty => "https://wrendns.com/problems/target_not_empty",
             Self::AcknowledgementRequired => {
                 "https://wrendns.com/problems/acknowledgement_required"
@@ -315,6 +358,16 @@ impl Code {
             Self::WouldLockOutAdmins => "The change would lock every admin out",
             Self::NoSupervisor => "Nothing will restart the node",
             Self::UpdateRunning => "An update is running on this node",
+            Self::UpdateNotAvailable => "Nothing to update",
+            Self::PlanStale => "The plan is out of date",
+            Self::UpdateBlocked => "The update can't start now",
+            Self::UpdateDisabled => "Updates from the web UI are off",
+            Self::UpdateRetryInvalid => "That step can't be retried or skipped now",
+            Self::ProviderUnreachable => "The identity provider can't be reached",
+            Self::ReauthFailed => "The proof was refused",
+            Self::LocalFactorRequired => "An authenticator code is needed",
+            Self::RemoteNotAllowed => "Not through the remote connection",
+            Self::TooManyAttempts => "Too many attempts",
             Self::TargetNotEmpty => "The target directory isn't empty",
             Self::AcknowledgementRequired => "A second acknowledgement is needed",
             Self::ClusteredNode => "The node is a cluster member",
@@ -334,7 +387,10 @@ impl Code {
             Self::NotFound | Self::NodeUnknown | Self::VersionUnknown | Self::MapDisabled => {
                 StatusCode::NOT_FOUND
             }
-            Self::Unavailable | Self::NodeUnreachable | Self::SecretsLocked => {
+            Self::Unavailable
+            | Self::NodeUnreachable
+            | Self::SecretsLocked
+            | Self::ProviderUnreachable => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
@@ -344,6 +400,9 @@ impl Code {
             | Self::InsecureTransport
             | Self::AgentNotAllowed
             | Self::RelayRefused
+            | Self::ReauthFailed
+            | Self::LocalFactorRequired
+            | Self::RemoteNotAllowed
             | Self::ReauthRequired => StatusCode::FORBIDDEN,
             Self::Conflict
             | Self::GitopsManaged
@@ -369,6 +428,11 @@ impl Code {
             | Self::WouldLockOutAdmins
             | Self::NoSupervisor
             | Self::UpdateRunning
+            | Self::UpdateNotAvailable
+            | Self::PlanStale
+            | Self::UpdateBlocked
+            | Self::UpdateDisabled
+            | Self::UpdateRetryInvalid
             | Self::TargetNotEmpty
             | Self::AcknowledgementRequired
             | Self::ClusteredNode
@@ -379,7 +443,9 @@ impl Code {
             | Self::ConfirmRequired
             | Self::SecretInUse => StatusCode::CONFLICT,
             Self::NotPrimary => StatusCode::MISDIRECTED_REQUEST,
-            Self::RateLimited | Self::MapStreamsBusy => StatusCode::TOO_MANY_REQUESTS,
+            Self::RateLimited | Self::MapStreamsBusy | Self::TooManyAttempts => {
+                StatusCode::TOO_MANY_REQUESTS
+            }
             Self::VersionConflict => StatusCode::PRECONDITION_FAILED,
             Self::InvalidConfig
             | Self::MaintenanceTooLong
@@ -430,6 +496,13 @@ pub struct Problem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Vec<Object>>)]
     pub diff: Option<Box<serde_json::Value>>,
+    /// REQ: API-910 (ADR-1124 point 19) — the code's own reason, where it has several
+    /// (`update_blocked`, `reauth_failed`, `plan_stale`, `too_many_attempts`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// REQ: API-910 — with `invalid_parameter`: the field at fault (`bakeSecs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
     /// Seconds to wait, sent as `Retry-After` (rate limits).
     #[serde(skip)]
     pub retry_after: Option<u64>,
@@ -445,8 +518,35 @@ impl Problem {
             detail: detail.into(),
             hint: None,
             diff: None,
+            reason: None,
+            field: None,
             retry_after: None,
         }
+    }
+
+    /// REQ: API-910 — attaches the code's reason.
+    #[must_use]
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+
+    /// REQ: API-910 — names the field at fault.
+    #[must_use]
+    pub fn field(mut self, field: impl Into<String>) -> Self {
+        self.field = Some(field.into());
+        self
+    }
+
+    /// REQ: API-910 (ADR-1124 point 19) — sends the problem with `status` instead of its code's own
+    /// (`primary_unreachable` is 503 for an update, 409 for a guarded change). Ignored outside
+    /// 400 to 599.
+    #[must_use]
+    pub fn with_status(mut self, status: u16) -> Self {
+        if (400..600).contains(&status) {
+            self.status = status;
+        }
+        self
     }
 
     /// Attaches the diff a `cluster_pinned` problem shows.
@@ -493,7 +593,7 @@ impl Problem {
 
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
-        let status = self.code.status();
+        let status = StatusCode::from_u16(self.status).unwrap_or_else(|_| self.code.status());
         let body = serde_json::to_vec(&self).unwrap_or_default();
         let mut resp = (
             status,

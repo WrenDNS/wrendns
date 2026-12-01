@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: API-910 (T43.6, ADR-1124 points 18 and 19) - the update routes over HTTP: who may start,
+//! retry, continue and cancel (an admin's interactive session only, never through the tunnel), the
+//! entry node's own checks of the request, the audit row it writes, and the agent surfaces.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+
+use super::*;
+use crate::auth::agent::{Need, never_for_agents, required};
+use crate::auth::{AgentGrant, Principal, Role, ThroughTunnel, Via};
+use crate::problem::Code;
+use crate::updates_api::{UpdateOp, require_update_session};
+
+fn bearer(method: &str, uri: &str, token: &str, body: &serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .header("x-wrendns-reason", "test")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+const OPS: [&str; 4] = [
+    "/api/v1/updates/rollout",
+    "/api/v1/updates/rollout/nodes/pi-b/retry",
+    "/api/v1/updates/rollout/nodes/pi-b/skip",
+    "/api/v1/updates/rollout/cancel",
+];
+
+fn start_body() -> serde_json::Value {
+    serde_json::json!({"planId": "p1", "password": "correct horse battery"})
+}
+
+// REQ: API-910 (T43.6 AC 1, ADR-1124 point 18) - start, Retry, Continue and Cancel refuse an agent
+// token (`agent_not_allowed`), an admin's other token (`reauth_required`), an operator's session
+// (403) and a session that arrives through the tunnel (`remote_not_allowed`); nothing reaches the
+// backend for any of them. An admin's session reaches it, with the proof only when one was sent,
+// whatever the session's age (no recency check at the entry node).
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one flow over every credential
+async fn api_910_update_operations_need_an_admins_session() {
+    let (app, fake) = app();
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "POST",
+            "/api/v1/tokens",
+            serde_json::json!({"name": "helper", "kind": "agent",
+                "scopes": ["config:read", "cluster:admin", "ops:maintenance"]}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let agent = v["token"].as_str().unwrap().to_owned();
+    for uri in OPS {
+        let (s, _, v) = send(&app, bearer("POST", uri, &agent, &start_body())).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("agent_not_allowed")),
+            "{uri}"
+        );
+        let (s, _, v) = send(&app, bearer("POST", uri, &app.bearer, &start_body())).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("reauth_required")),
+            "an admin's token: {uri}"
+        );
+        let mut req = app.signed_in("POST", uri, start_body());
+        req.extensions_mut().insert(ThroughTunnel);
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("remote_not_allowed")),
+            "through the tunnel: {uri}"
+        );
+    }
+    // The plan and the status are read as usual by an agent with `config:read`.
+    for (m, uri) in [("POST", "/api/v1/updates/plan"), ("GET", "/api/v1/updates")] {
+        let (s, _, v) = send(&app, bearer(m, uri, &agent, &serde_json::Value::Null)).await;
+        assert_ne!(s, StatusCode::FORBIDDEN, "{m} {uri}: {v}");
+    }
+    // An operator's session: 403, nothing reaches the backend.
+    let op = app
+        .auth
+        .create_user("olive", "correct horse battery", Role::Operator, false, NOW)
+        .unwrap();
+    let (cookie, csrf) = app.session_for(&op);
+    for uri in OPS {
+        let (s, _, _) = send(&app, with_session(&cookie, &csrf, "POST", uri, start_body())).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "operator: {uri}");
+    }
+    assert!(fake.update_calls.lock().unwrap().is_empty());
+    // An admin's session: the call reaches the backend with the session's user and the proof.
+    let (s, _, v) = send(&app, app.signed_in("POST", OPS[0], start_body())).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    assert_eq!(v["id"], "r1");
+    let (s, _, _) = send(
+        &app,
+        app.signed_in(
+            "POST",
+            OPS[1],
+            serde_json::json!({"password": "correct horse battery", "totp": "123456"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (s, _, _) = send(&app, app.signed_in("POST", OPS[2], serde_json::json!({}))).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (s, _, v) = send(&app, app.signed_in("POST", OPS[3], serde_json::Value::Null)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let calls = fake.update_calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 4);
+    assert!(calls.iter().all(|c| c.by == "root"));
+    assert!(matches!(&calls[0].op, UpdateOp::Start { plan_id, bake_secs: 300, .. } if plan_id == "p1"));
+    let p = calls[0].proof.as_ref().unwrap();
+    assert_eq!(p.password.expose(), "correct horse battery");
+    assert!(p.totp.is_empty());
+    assert_eq!(
+        calls[1].proof.as_ref().unwrap().totp.expose(),
+        "123456",
+        "the code travels with the request"
+    );
+    assert!(matches!(&calls[1].op, UpdateOp::Retry { node } if node == "pi-b"));
+    assert!(calls[2].proof.is_none(), "no password: no proof (the primary refuses)");
+    assert!(matches!(&calls[2].op, UpdateOp::Skip { node } if node == "pi-b"));
+    assert_eq!(calls[3].op, UpdateOp::Cancel);
+    // The secrets print nowhere.
+    let shown = format!("{calls:?}");
+    assert!(!shown.contains("correct horse"), "{shown}");
+    assert!(!shown.contains("123456"), "{shown}");
+}
+
+// REQ: API-910 (T43.6 AC 5) - the entry node checks the request before anything leaves it:
+// `bakeSecs` of 59 and 3601 are 400 `invalid_parameter` with `field: "bakeSecs"`, a reason over two
+// lines or 200 characters is refused, an unknown field is refused without quoting the body (a
+// password may be in it), and 60 and 3600 pass.
+#[tokio::test]
+async fn api_910_the_start_is_checked_at_the_entry_node() {
+    let (app, fake) = app();
+    for bake in [59, 3601] {
+        let (s, _, v) = send(
+            &app,
+            app.signed_in(
+                "POST",
+                OPS[0],
+                serde_json::json!({"planId": "p1", "bakeSecs": bake, "password": "pw"}),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bake}");
+        assert_eq!(
+            (v["code"].as_str(), v["field"].as_str()),
+            (Some("invalid_parameter"), Some("bakeSecs")),
+            "{v}"
+        );
+    }
+    for reason in ["two\nlines".to_owned(), "x".repeat(201)] {
+        let (s, _, v) = send(
+            &app,
+            app.signed_in(
+                "POST",
+                OPS[0],
+                serde_json::json!({"planId": "p1", "reason": reason, "password": "pw"}),
+            ),
+        )
+        .await;
+        assert_eq!((s, v["field"].as_str()), (StatusCode::BAD_REQUEST, Some("reason")));
+    }
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "POST",
+            OPS[0],
+            serde_json::json!({"planId": "p1", "password": "hunter2-secret", "extra": 1}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(!v.to_string().contains("hunter2"), "{v}");
+    assert!(fake.update_calls.lock().unwrap().is_empty());
+    for bake in [60, 3600] {
+        let (s, _, _) = send(
+            &app,
+            app.signed_in(
+                "POST",
+                OPS[0],
+                serde_json::json!({"planId": "p1", "bakeSecs": bake, "password": "pw"}),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{bake}");
+    }
+}
+
+// REQ: API-910 (T43.6 AC 6, design 8.2) - a start entered on this node and performed by another
+// (the primary) is audited here as `update.start` with the entry node, the primary, the plan, the
+// reason and the kind of proof; never the password or the code.
+#[tokio::test]
+async fn api_910_a_forwarded_start_is_audited_at_the_entry_node() {
+    let (app, _) = app();
+    let (s, _, _) = send(
+        &app,
+        app.signed_in(
+            "POST",
+            OPS[0],
+            serde_json::json!({"planId": "p1", "reason": "monthly", "password": "hunter2-secret", "totp": "654321"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let rows = app
+        .auth
+        .state()
+        .audit_page(None, 10, Some("update.start"), None)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let d: serde_json::Value = serde_json::from_str(&rows[0].detail).unwrap();
+    assert_eq!(d["entryNode"], "pi-b");
+    assert_eq!(d["primary"], "pi-a");
+    assert_eq!(d["forwarded"], true);
+    assert_eq!(d["plan"], "p1");
+    assert_eq!(d["reason"], "monthly");
+    assert_eq!(d["proof"], "password_totp");
+    assert_eq!(rows[0].actor, "root");
+    let all = format!("{:?}", rows[0]);
+    assert!(!all.contains("hunter2") && !all.contains("654321"), "{all}");
+}
+
+// REQ: API-910 (T43.6 AC 1, ADR-1124 point 18) - the guard, per credential: an agent token whatever
+// its scopes, an admin's token, Basic, a non-admin, a wall display, and the tunnel.
+#[test]
+fn api_910_the_update_guard_per_credential() {
+    let session = || Via::Session {
+        id_hash: vec![1, 2, 3],
+        csrf: "c".into(),
+    };
+    let p = |role: Role, via: Via| Principal {
+        user_id: 1,
+        username: "alice".into(),
+        role,
+        via,
+        agent: None,
+        display: None,
+    };
+    let none = axum::http::Extensions::new();
+    let code = |p: &Principal, ext: &axum::http::Extensions| {
+        require_update_session(p, ext).err().map(|e| e.code)
+    };
+    assert_eq!(code(&p(Role::Admin, session()), &none), None);
+    let mut agent = p(Role::Admin, session());
+    agent.agent = Some(AgentGrant {
+        token_name: "bot".into(),
+        scopes: ["cluster:admin".to_owned()].into_iter().collect(),
+        group: None,
+        rate_per_minute: None,
+        client: None,
+    });
+    assert_eq!(code(&agent, &none), Some(Code::AgentNotAllowed));
+    assert_eq!(
+        code(&p(Role::Admin, Via::Token { id: "t".into() }), &none),
+        Some(Code::ReauthRequired)
+    );
+    assert_eq!(
+        code(&p(Role::Admin, Via::Basic), &none),
+        Some(Code::ReauthRequired)
+    );
+    assert_eq!(
+        code(&p(Role::Operator, session()), &none),
+        Some(Code::Forbidden)
+    );
+    let mut wall = p(Role::Admin, session());
+    wall.display = Some("hall".into());
+    assert_eq!(code(&wall, &none), Some(Code::Forbidden));
+    let mut tunnel = axum::http::Extensions::new();
+    tunnel.insert(ThroughTunnel);
+    assert_eq!(
+        code(&p(Role::Admin, session()), &tunnel),
+        Some(Code::RemoteNotAllowed)
+    );
+}
+
+// REQ: API-910, AGT-004 (T43.6 AC 8, ADR-1124 point 19) - the agent policy: the status and the plan
+// need `config:read`; start, Retry, Continue, Cancel and the proof routes are refused to every agent
+// token; the plan changes nothing, so it needs no reason. MCP: `update_status` and
+// `plan_update_cluster` are read-only tools, and no tool names an operation route.
+#[test]
+fn api_910_agents_read_and_plan_only() {
+    assert_eq!(
+        required(&Method::GET, "/api/v1/updates"),
+        Need::Scope("config:read")
+    );
+    assert_eq!(
+        required(&Method::POST, "/api/v1/updates/plan"),
+        Need::Scope("config:read")
+    );
+    for p in OPS
+        .iter()
+        .copied()
+        .chain(["/api/v1/updates/proof/oidc", "/api/v1/updates/proof/code"])
+    {
+        assert!(never_for_agents(&Method::POST, p), "{p}");
+    }
+    assert!(!never_for_agents(&Method::POST, "/api/v1/updates/plan"));
+    let grant = AgentGrant {
+        token_name: "bot".into(),
+        scopes: ["config:read".to_owned()].into_iter().collect(),
+        group: None,
+        rate_per_minute: None,
+        client: None,
+    };
+    let policy = crate::auth::agent::Policy::default();
+    crate::auth::agent::check(
+        &policy,
+        &grant,
+        "t",
+        &Method::POST,
+        "/api/v1/updates/plan",
+        None,
+        None,
+    )
+    .expect("the plan needs no reason");
+    let catalog = crate::mcp::catalog();
+    for name in ["update_status", "plan_update_cluster"] {
+        let t = catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(t["annotations"]["readOnlyHint"], true, "{name}");
+    }
+    let text = catalog.to_string();
+    assert!(!text.contains("/api/v1/updates/rollout"));
+    assert!(!text.contains("/api/v1/updates/proof"));
+}
+
+// REQ: API-910 (T43.6, ADR-1125 points 19i and 23e) - turning `[updates] from_ui` on (a PUT that
+// sets it on, or leaves it out, and a DELETE) is refused through the tunnel, whatever the session.
+#[tokio::test]
+async fn api_910_from_ui_is_not_turned_on_through_the_tunnel() {
+    let (app, _) = app();
+    for (m, body) in [
+        ("PUT", serde_json::json!({"from_ui": true})),
+        ("PUT", serde_json::json!({"check": true})),
+        ("DELETE", serde_json::Value::Null),
+    ] {
+        let mut req = app.signed_in(m, "/api/v1/updates-settings/local", body.clone());
+        req.extensions_mut().insert(ThroughTunnel);
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("remote_not_allowed")),
+            "{m} {body}"
+        );
+    }
+    // Turning it off is not refused for the tunnel (the fake backend answers what it answers).
+    let mut req = app.signed_in(
+        "PUT",
+        "/api/v1/updates-settings/local",
+        serde_json::json!({"from_ui": false}),
+    );
+    req.extensions_mut().insert(ThroughTunnel);
+    let (_, _, v) = send(&app, req).await;
+    assert_ne!(v["code"], "remote_not_allowed");
+}
+
+// REQ: API-910 (T43.6 AC 5, ADR-1124 point 19) - every problem code of the updates is stable, with
+// its status: 409 for the rollout's state, 403 for the proof, 429 for too many attempts, 503 for an
+// unreachable provider; `primary_unreachable` is sent as 503 for an update.
+#[test]
+fn api_910_problem_codes_and_statuses() {
+    for (code, status) in [
+        (Code::UpdateNotAvailable, 409),
+        (Code::PlanStale, 409),
+        (Code::UpdateRunning, 409),
+        (Code::UpdateBlocked, 409),
+        (Code::UpdateDisabled, 409),
+        (Code::UpdateRetryInvalid, 409),
+        (Code::NodeUnknown, 404),
+        (Code::ProviderUnreachable, 503),
+        (Code::ReauthFailed, 403),
+        (Code::ReauthRequired, 403),
+        (Code::LocalFactorRequired, 403),
+        (Code::RemoteNotAllowed, 403),
+        (Code::AgentNotAllowed, 403),
+        (Code::Forbidden, 403),
+        (Code::TooManyAttempts, 429),
+        (Code::InvalidParameter, 400),
+    ] {
+        assert_eq!(Problem::new(code, "x").status, status, "{code:?}");
+    }
+    let p = Problem::new(Code::PrimaryUnreachable, "x").with_status(503);
+    assert_eq!(
+        axum::response::IntoResponse::into_response(p).status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let p = Problem::new(Code::UpdateBlocked, "x").reason("too_few_nodes");
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(v["reason"], "too_few_nodes");
+    assert!(v.get("field").is_none());
+}
