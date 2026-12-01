@@ -852,8 +852,9 @@ impl Ops<'_> {
         }
         if let Some(q) = q.map(str::trim).filter(|q| !q.is_empty()) {
             let like = format!("%{}%", like_escape(&q.to_ascii_lowercase()));
-            // `by_name` false (privacy level 1): ids, MACs, keys and addresses only, so a search cannot
-            // confirm that a name exists (ADR-1005 section 12).
+            // `by_name` false (privacy level 1): ids, MACs, serials and addresses only, so a search
+            // cannot confirm that a name exists (ADR-1005 section 12). A device key is not searched:
+            // its scope names a configured source (owner decision 2026-12-01, ADR-1118 note (m)).
             if by_name {
                 sql.push_str(
                     " AND (lower(COALESCE(c.name, '')) LIKE ? ESCAPE '\\' OR c.id LIKE ? ESCAPE '\\'
@@ -871,9 +872,9 @@ impl Ops<'_> {
             } else {
                 sql.push_str(
                     " AND (c.id LIKE ? ESCAPE '\\'
-                   OR EXISTS (SELECT 1 FROM ci_key k WHERE k.ci = c.id AND k.kind IN ('mac', 'serial', 'devkey') AND k.value LIKE ? ESCAPE '\\')
+                   OR EXISTS (SELECT 1 FROM ci_key k WHERE k.ci = c.id AND k.kind IN ('mac', 'serial') AND k.value LIKE ? ESCAPE '\\')
                    OR EXISTS (SELECT 1 FROM ci i JOIN ci_key k ON k.ci = i.id
-                      WHERE i.parent = c.id AND k.kind IN ('mac', 'serial', 'devkey') AND k.value LIKE ? ESCAPE '\\')
+                      WHERE i.parent = c.id AND k.kind IN ('mac', 'serial') AND k.value LIKE ? ESCAPE '\\')
                    OR EXISTS (SELECT 1 FROM record r JOIN addr a ON a.rid = r.rid
                       WHERE (r.dci = c.id OR r.ici = c.id) AND a.ip LIKE ? ESCAPE '\\'))",
                 );

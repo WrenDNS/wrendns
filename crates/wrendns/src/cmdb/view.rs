@@ -90,7 +90,9 @@ pub(crate) fn hides_address(record_key: &str) -> bool {
 
 /// A record key as shown: the keys built from a name are hashed at privacy level 1 (a configured
 /// client's `client:<name>`, an upstream's `upstream:<name>`, the name part of a network's
-/// `net:<cidr>|<name>`, which keeps its CIDR, and the workloads' `namespace/kind/name`); the others
+/// `net:<cidr>|<name>`, which keeps its CIDR, and the workloads' `namespace/kind/name`), a key
+/// scoped by a configured source (a port's `<source>|<device>|<port>`) shows the source's label
+/// (`privacy::scoped_label`, owner decision 2026-12-01); the others
 /// (MACs, device ids, a node's id, a listener's `service:<node>|<address>`) stay. A record's `key`
 /// attribute is shown by the same rule. The observation feed's `source_record_id` and raw `key`
 /// follow it too (`feed.rs`, DSC-918, ADR-1118 note (m)).
@@ -112,7 +114,9 @@ pub(crate) fn shown_key(source: &str, key: &str, level: u8) -> String {
     if source == "k8s" {
         return shown(key, level);
     }
-    key.to_owned()
+    // REQ: DSC-906, DSC-918 (owner decision 2026-12-01) - a key scoped by a configured source (a
+    // port's `<source>|<device>|<port>`) shows the source's label.
+    super::privacy::scoped_label(source, key, level)
 }
 
 /// A proposal's text with the names in it hidden at privacy level 1: the host names between
@@ -148,7 +152,9 @@ fn record_of(r: &RecordRow, level: u8) -> CmdbRecord {
         super::privacy::hide(o, &r.source, &r.skey, level);
     }
     CmdbRecord {
-        source: r.source.clone(),
+        // REQ: DSC-906 (owner decision 2026-12-01) - a router's, agent's or import's configured
+        // name is hashed at level 1, the same label the feed sends.
+        source: super::privacy::source_label(&r.source, level),
         key: shown_key(&r.source, &r.skey, level),
         ty: r.ty.clone(),
         state: r.state.clone(),
@@ -175,10 +181,23 @@ fn proposal_of(p: &Proposal, level: u8) -> CmdbProposal {
     }
 }
 
-fn pin_of(p: &Pin) -> CmdbPin {
+/// A pin's subject as shown: a record's `<source>/<key>` with the source's label and the key as
+/// shown at `level`; any other subject (a MAC) as it is.
+fn pin_subject(a: &str, level: u8) -> String {
+    match a.split_once('\x1f') {
+        Some((source, key)) => format!(
+            "{}/{}",
+            super::privacy::source_label(source, level),
+            shown_key(source, key, level)
+        ),
+        None => a.to_owned(),
+    }
+}
+
+fn pin_of(p: &Pin, level: u8) -> CmdbPin {
     CmdbPin {
         kind: p.kind.clone(),
-        subject: p.a.replace('\x1f', "/"),
+        subject: pin_subject(&p.a, level),
         target: p.b.clone(),
         at: p.at,
         by: p.by.clone(),
@@ -224,7 +243,7 @@ pub(crate) fn detail(db: &CmdbDb, id: &str, now: i64, level: u8) -> Result<CmdbC
             .pins()?
             .iter()
             .filter(|p| p.b == row.id || macs.contains(&p.a))
-            .map(pin_of)
+            .map(|p| pin_of(p, level))
             .collect();
         let aliases = ops
             .aliases()?
@@ -365,13 +384,17 @@ mod tests {
     /// text, a record's key, the attributes that carry a name (access point, port, neighbours,
     /// owner, the device's network, a network's domain), a key in no list, or a search (which then
     /// matches ids and MACs only). Every record kind (device, port, network, node, service,
-    /// upstream) carries the searched word `secret` (T31.9b fourth review).
+    /// upstream) carries the searched word `secret` (T31.9b fourth review), and so does every
+    /// configured source's name (a router, an SNMP agent, an import: owner decision 2026-12-01),
+    /// shown as one label in `source`, device keys, port keys and owners, and pins.
     #[test]
     #[allow(clippy::too_many_lines)] // one store, every way a name could show
     fn dsc_906_level_one_hides_names_everywhere() {
         let (_d, mut e) = engine();
+        // Every configured source is named with the searched word (owner decision 2026-12-01).
+        let home = "unifi:secret-home";
         let mk = |k: &str, m: &str| {
-            let mut r = host("unifi:home", k, m, 1_000_000);
+            let mut r = host(home, k, m, 1_000_000);
             r.text("name", "secret-host");
             r.text("hostname", "secret-host");
             // The LAN or VLAN name the router reports (fourth review).
@@ -381,18 +404,18 @@ mod tests {
             r.list("lldp", vec!["secret-neighbour".to_owned()]);
             // A key in no list is a name.
             r.text("note", "secret-device-note");
-            r.text("device_key", format!("unifi:home|{k}"));
+            r.text("device_key", format!("{home}|{k}"));
             r
         };
         // A switch port under device `a`: its name and a key in no list (its id, the owner's
-        // device key and the interface id, stays clear by design).
+        // device key and the interface id, stays clear by design but for the source's name).
         let mut port = crate::cmdb::model::Record::new(
-            "unifi:home",
-            "unifi:home|a|port3",
+            home,
+            "unifi:secret-home|a|port3",
             crate::cmdb::model::RecKind::Port,
             1_000_000,
         );
-        port.text("owner", "unifi:home|a")
+        port.text("owner", "unifi:secret-home|a")
             .text("port_id", "port3")
             .text("name", "secret-port")
             .text("note", "secret-port-note");
@@ -408,7 +431,7 @@ mod tests {
         client.list("client_ids", vec!["secret-id".to_owned()]);
         e.ingest(
             batch(
-                "unifi:home",
+                home,
                 vec![
                     mk("a", "aa:bb:cc:00:00:01"),
                     mk("b", "aa:bb:cc:00:00:02"),
@@ -417,6 +440,43 @@ mod tests {
                 true,
                 1_000_000,
             ),
+            1_000_000,
+        )
+        .unwrap();
+        // An SNMP agent and an import named by a person: the agent's device is keyed by it, its
+        // port's key and a client's place are scoped by it.
+        let snmp = "snmp:secret-switch";
+        let mut agent = host(snmp, "aa:bb:cc:00:00:21", "aa:bb:cc:00:00:21", 1_000_000);
+        agent
+            .text("name", "secret-switch")
+            .text("device_key", format!("{snmp}|device"));
+        let mut agent_port = crate::cmdb::model::Record::new(
+            snmp,
+            &format!("{snmp}|device|3"),
+            crate::cmdb::model::RecKind::Port,
+            1_000_000,
+        );
+        agent_port
+            .text("owner", format!("{snmp}|device"))
+            .text("port_id", "3");
+        let mut on_port = host(snmp, "aa:bb:cc:00:00:22", "aa:bb:cc:00:00:22", 1_000_000);
+        on_port
+            .text("attached_owner", format!("{snmp}|device"))
+            .text("attached_port", "3");
+        e.ingest(
+            batch(snmp, vec![agent, agent_port, on_port], true, 1_000_000),
+            1_000_000,
+        )
+        .unwrap();
+        let mut scanned = host(
+            "import:secret-scan",
+            "aa:bb:cc:00:00:23",
+            "aa:bb:cc:00:00:23",
+            1_000_000,
+        );
+        scanned.text("device_key", "import:secret-scan|row1");
+        e.ingest(
+            batch("import:secret-scan", vec![scanned], true, 1_000_000),
             1_000_000,
         )
         .unwrap();
@@ -472,7 +532,7 @@ mod tests {
         e.ingest(batch("cluster", vec![member], true, 1_000_000), 1_000_000)
             .unwrap();
         let mut net = crate::cmdb::model::Record::new(
-            "unifi:office",
+            "unifi:secret-office#networks",
             "net:192.0.2.0/24|secret-iot",
             crate::cmdb::model::RecKind::Network,
             1_000_000,
@@ -482,8 +542,11 @@ mod tests {
             .text("cidr", "192.0.2.0/24")
             .text("domain", "secret-house.example")
             .text("note", "secret-net-note");
-        e.ingest(batch("unifi:office", vec![net], true, 1_000_000), 1_000_000)
-            .unwrap();
+        e.ingest(
+            batch("unifi:secret-office#networks", vec![net], true, 1_000_000),
+            1_000_000,
+        )
+        .unwrap();
         // Every page (devices and the rest, then the interfaces) and every CI's detail.
         let everything = |level: u8| -> String {
             let mut text = String::new();
@@ -538,15 +601,37 @@ mod tests {
             hidden.contains("net:192.0.2.0/24|") && hidden.contains("upstream:"),
             "a network's key keeps its CIDR, an upstream's its shape: {hidden}"
         );
-        // What stays clear by design: a member's ID and address, a listener's key, a port's id.
+        // What stays clear by design: a member's ID and address, a listener's key, a port's id
+        // (with its source's label: one label for every record of the source).
+        let home_label = format!("unifi:{}", shown("secret-home", 1));
+        let snmp_label = format!("snmp:{}", shown("secret-switch", 1));
         for clear in [
-            "node:dns1",
-            "192.0.2.53:8443",
-            "service:dns1|udp:0.0.0.0:53",
-            "unifi:home|a|port3",
+            "node:dns1".to_owned(),
+            "192.0.2.53:8443".to_owned(),
+            "service:dns1|udp:0.0.0.0:53".to_owned(),
+            format!("{home_label}|a|port3"),
+            format!("\"source\":\"{home_label}\""),
+            format!("{snmp_label}|device|3"),
+            format!("\"device_key\":\"{snmp_label}|device\""),
+            format!("\"owner\":\"{snmp_label}|device\""),
+            format!("\"attached_owner\":\"{snmp_label}|device\""),
+            format!(
+                "\"source\":\"unifi:{}#networks\"",
+                shown("secret-office", 1)
+            ),
         ] {
-            assert!(hidden.contains(clear), "{clear} stays clear: {hidden}");
+            assert!(hidden.contains(&clear), "{clear} stays clear: {hidden}");
         }
+        // A pin on a record names its source and key: shown with the label at level 1.
+        assert_eq!(
+            pin_subject("snmp:secret-switch\x1fsnmp:secret-switch|device|3", 1),
+            format!("{snmp_label}/{snmp_label}|device|3")
+        );
+        assert_eq!(
+            pin_subject("config\x1fclient:secret-laptop", 0),
+            "config/client:secret-laptop"
+        );
+        assert_eq!(pin_subject("aa:bb:cc:00:00:01", 1), "aa:bb:cc:00:00:01");
         // A search finds an id or a MAC, never a name.
         let by = |q: &str, level: u8| {
             list(
@@ -563,8 +648,14 @@ mod tests {
         };
         assert_eq!(
             by("secret", 0),
-            8,
-            "four devices, the upstream, the network, the listener and the member"
+            10,
+            "four devices, the upstream, the network, the listener, the member, the SNMP agent \
+             (by its name) and the imported device (by its device key)"
+        );
+        assert_eq!(
+            by("secret-scan", 1),
+            0,
+            "a device key is not searched at level 1: its scope names a source"
         );
         assert_eq!(
             by("keyless", 1),

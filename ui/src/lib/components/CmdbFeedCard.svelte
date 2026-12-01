@@ -31,7 +31,7 @@
 
   const fields: Field[] = [
     { key: 'enabled', label: 'Send observations to a CMDB companion', type: 'bool', initial: false, helpTopic: 'cmdb-companion',
-      help: 'Off: nothing is produced and nothing is kept. On: the node the network inventory is designated to keeps what its sources read in memory for the companion to pull. Not possible at query-log privacy level 2 or 3; at level 1 names are hashed.' },
+      help: 'Off: nothing is produced and nothing is kept. On: the node the network inventory is designated to keeps what its sources read in memory for the companion to pull. Not possible at query-log privacy level 2 or 3. At level 1 names are hashed, the names you gave your routers, SNMP agents and imports too. Changing the level makes the companion read everything again (record ids differ between levels).' },
     { key: 'ring_mib', label: 'Memory for unread observations (MiB)', type: 'number', placeholder: '2', min: 1, max: 16, helpTopic: 'cmdb-companion',
       help: '1 to 16. When it is full the oldest go and the companion takes a snapshot. The snapshot keeps the same amount again (at least 4 MiB). Nothing is written to disk.' },
   ];

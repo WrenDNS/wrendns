@@ -379,7 +379,7 @@ fn wren_app(level: u8) -> Value {
         "adapters": [{"mac": {"value": "aa:bb:cc:dd:ee:01"}, "server": "x"}],
     });
     o.raw = raw.as_object().cloned();
-    apply_privacy(&mut o, level);
+    apply_privacy(&mut o, "wren_app", level);
     serde_json::to_value(o.finish().unwrap()).unwrap()
 }
 
@@ -438,6 +438,9 @@ fn dsc_918_feed_follows_privacy_levels() {
 /// same records sends no new `full`. Every record kind (device, port, network, node, service,
 /// upstream) carries a name and a key in no list, a device carries its network's name and the
 /// location is named, all with the searched word `annas` (fourth review: a class, not instances).
+/// Every configured source's name holds it too (a router, an SNMP agent, an import; owner decision
+/// 2026-12-01): one label per source in `source_instance`, device keys, port ids and `parent`, so
+/// a source's records group, a port joins its device and a client its port.
 #[test]
 fn dsc_918_level_1_hides_every_name_the_view_hides() {
     let (feed, mut p) = running(2, 1);
@@ -459,12 +462,14 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
             .text("role", "workload");
         w
     };
+    // Every configured source is named with the searched word (owner decision 2026-12-01): a
+    // router (`unifi:annas-home`, `unifi:annas-office`), an SNMP agent and an import.
     let placed = || {
-        let mut d = device("unifi:home", 2, "annas-tablet");
+        let mut d = device("unifi:annas-home", 2, "annas-tablet");
         d.text("ap", "annas-office-ap");
         d.text("port", "annas-switch port 3");
         d.list("lldp", vec!["annas-switch".into()]);
-        d.text("attached_owner", "unifi:home|aa:bb:cc:00:00:99");
+        d.text("attached_owner", "unifi:annas-home|aa:bb:cc:00:00:99");
         d.text("attached_port", "port3");
         // The LAN or VLAN name the router reports (fourth review), and a key in no list.
         d.text("network", "annas-iot");
@@ -475,16 +480,42 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
     // a listener too (their record ids, a node's ID and address and a CIDR stay clear by design).
     let port = || {
         let mut p = Record::new(
-            "unifi:home",
-            "unifi:home|aa:bb:cc:00:00:99|port3",
+            "unifi:annas-home",
+            "unifi:annas-home|aa:bb:cc:00:00:99|port3",
             RecKind::Port,
             AT,
         );
-        p.text("owner", "unifi:home|aa:bb:cc:00:00:99")
+        p.text("owner", "unifi:annas-home|aa:bb:cc:00:00:99")
             .text("port_id", "port3")
             .text("name", "annas-desk-port")
             .text("note", "annas-port-note");
         p
+    };
+    // An SNMP agent named by a person: its own device is named after it and keyed by it, its
+    // port's record id and a client's parent are scoped by it.
+    let snmp = "snmp:annas-switch";
+    let agent = || {
+        let mut d = device(snmp, 30, "annas-switch");
+        d.text("device_key", format!("{snmp}|device"));
+        d
+    };
+    let agent_port = || {
+        let mut p = Record::new(snmp, &format!("{snmp}|device|3"), RecKind::Port, AT);
+        p.text("owner", format!("{snmp}|device"))
+            .text("port_id", "3");
+        p
+    };
+    let on_port = || {
+        let mut d = device(snmp, 31, "annas-printer");
+        d.text("attached_owner", format!("{snmp}|device"))
+            .text("attached_port", "3");
+        d
+    };
+    // An import named by a person.
+    let import = || {
+        let mut d = device("import:annas-scan", 32, "annas-camera");
+        d.text("device_key", "import:annas-scan|row1");
+        d
     };
     let member = |t: i64| {
         let mut n = Record::new("cluster", "node:dns1", RecKind::Node, t);
@@ -507,7 +538,7 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
     // (`net:<cidr>|<name>`, `upstream:<name>`) and the upstream's `key` hold the name.
     let network = |t: i64| {
         let mut n = Record::new(
-            "unifi:office",
+            "unifi:annas-office#networks",
             "net:192.0.2.0/24|annas-iot",
             RecKind::Network,
             t,
@@ -539,10 +570,21 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
             &batch("config", vec![client(t), upstream(t), listener(t)], t),
             &located,
         );
-        p.observe(&batch("unifi:office", vec![network(t)], t), &located);
+        p.observe(
+            &batch("unifi:annas-office#networks", vec![network(t)], t),
+            &located,
+        );
         p.observe(&batch("cluster", vec![member(t)], t), &located);
         p.observe(&batch("k8s", vec![workload(t)], t), &located);
-        p.observe(&batch("unifi:home", vec![placed(), port()], t), &located);
+        p.observe(
+            &batch("unifi:annas-home", vec![placed(), port()], t),
+            &located,
+        );
+        p.observe(
+            &batch(snmp, vec![agent(), agent_port(), on_port()], t),
+            &located,
+        );
+        p.observe(&batch("import:annas-scan", vec![import()], t), &located);
     }
     // Two complete batches without the workload: gone.
     p.observe(&batch("k8s", Vec::new(), w0 + 3_660), &located);
@@ -554,13 +596,13 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
             .entry(i["source_record_id"].as_str().unwrap().to_owned())
             .or_default() += 1;
     }
-    assert_eq!(fulls.len(), 8, "every record is sent: {fulls:?}");
+    assert_eq!(fulls.len(), 12, "every record is sent: {fulls:?}");
     assert!(
         fulls.values().all(|n| *n == 1),
         "a stable hashed id: no new full ({items:?})"
     );
     assert_eq!(kinds(&items).iter().filter(|k| *k == "gone").count(), 1);
-    assert_eq!(kinds(&items).iter().filter(|k| *k == "seen").count(), 8);
+    assert_eq!(kinds(&items).iter().filter(|k| *k == "seen").count(), 12);
     let mut texts: Vec<String> = items.iter().map(Value::to_string).collect();
     let mut after = None;
     loop {
@@ -635,6 +677,181 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
         up["raw"]["address"],
         crate::cmdb::view::shown("https://annas-resolver.example/dns-query", 1).as_str()
     );
+    // A configured source's name is one label everywhere (owner decision 2026-12-01): the
+    // records of a source share one `source_instance`, and the joins still hold.
+    let full = |pred: &dyn Fn(&Value) -> bool| -> Value {
+        items
+            .iter()
+            .find(|i| i["kind"] == "full" && pred(i))
+            .cloned()
+            .unwrap()
+    };
+    let label = crate::cmdb::view::shown("annas-switch", 1);
+    let agent = full(&|i| i["macs"] == json!(["aabbcc00001e"]));
+    let printer = full(&|i| i["macs"] == json!(["aabbcc00001f"]));
+    let agent_port = full(&|i| i["ci_category"] == "interface" && i["source_system"] == "snmp");
+    for o in [&agent, &printer, &agent_port] {
+        assert_eq!(
+            o["source_instance"],
+            format!("cluster-1/{label}").as_str(),
+            "{o}"
+        );
+    }
+    assert_eq!(
+        agent["raw"]["device_key"],
+        format!("snmp:{label}|device").as_str()
+    );
+    assert_eq!(
+        agent["stable_keys"][0]["value"], "device",
+        "the stable key is the device's"
+    );
+    assert_eq!(
+        agent_port["source_record_id"],
+        format!("snmp:{label}|device|3").as_str()
+    );
+    assert_eq!(agent_port["raw"]["owner"], agent["raw"]["device_key"]);
+    assert_eq!(
+        printer["parent"]["source_record_id"], agent_port["source_record_id"],
+        "a child joins its port"
+    );
+    let home = crate::cmdb::view::shown("annas-home", 1);
+    let unifi_port = full(&|i| i["ci_category"] == "interface" && i["source_system"] == "unifi");
+    assert_eq!(
+        placed["source_instance"],
+        format!("cluster-1/{home}").as_str()
+    );
+    assert_eq!(unifi_port["source_instance"], placed["source_instance"]);
+    assert_eq!(
+        placed["parent"]["source_record_id"],
+        unifi_port["source_record_id"]
+    );
+    let net = full(&|i| i["ci_category"] == "network");
+    assert_eq!(
+        net["source_instance"],
+        format!(
+            "cluster-1/{}#networks",
+            crate::cmdb::view::shown("annas-office", 1)
+        )
+        .as_str(),
+        "the feed suffix stays"
+    );
+    let scan = full(&|i| i["source_system"] == "import");
+    assert_eq!(
+        scan["raw"]["device_key"],
+        format!("import:{}|row1", crate::cmdb::view::shown("annas-scan", 1)).as_str()
+    );
+    // Matching by MAC, serial and stable key reads clear identifiers.
+    assert_eq!(scan["macs"], json!(["aabbcc000020"]));
+    assert_eq!(scan["stable_keys"][0]["value"], "row1");
+}
+
+/// REQ: DSC-918, DSC-922 (owner decision 2026-12-01; ADR-1118 note (m)) - a change of privacy level
+/// is a new epoch: the companion's cursor of the old epoch answers 410 `snapshot_required`, the
+/// snapshot gives every present record under its new identifiers, no record written at the old
+/// level stays in the ring or the snapshot store (no old identifier, no clear name: nothing a
+/// name could be recovered from), and no `gone` of an old identifier is ever sent. Back at level
+/// 0 the identifiers are clear again, in another epoch.
+#[test]
+fn dsc_918_a_change_of_level_is_a_new_epoch() {
+    let (feed, mut p) = running(2, 0);
+    let w0 = AT - AT.rem_euclid(3600);
+    let snmp = "snmp:annas-switch";
+    let agent_batch = |t: i64| {
+        let mut d = device(snmp, 1, "annas-switch");
+        d.text("device_key", format!("{snmp}|device"));
+        let mut port = Record::new(snmp, &format!("{snmp}|device|3"), RecKind::Port, t);
+        port.text("owner", format!("{snmp}|device"))
+            .text("port_id", "3");
+        batch(snmp, vec![d, port], t)
+    };
+    let client_batch = |t: i64| {
+        let mut c = Record::new("config", "client:annas-phone", RecKind::Device, t);
+        c.text("name", "annas-phone")
+            .text("mac", "aa:bb:cc:00:00:31");
+        batch("config", vec![c], t)
+    };
+    p.observe(&agent_batch(w0), &ctx(0));
+    p.observe(&client_batch(w0), &ctx(0));
+    let st0 = feed.status(true, 0);
+    let old = cursor(
+        u64::from_str_radix(st0.epoch.as_ref().unwrap(), 16).unwrap(),
+        st0.head,
+    );
+    let at0 = feed.snapshot(&req(None), 0).unwrap();
+    assert!(
+        Value::Array(at0.items.clone())
+            .to_string()
+            .contains("annas")
+    );
+    let old_ids: Vec<String> = at0
+        .items
+        .iter()
+        .flat_map(|i| {
+            [
+                i["obs_id"].as_str().unwrap().to_owned(),
+                i["source_record_id"].as_str().unwrap().to_owned(),
+            ]
+        })
+        .collect();
+    // The level is raised to 1: the next batch starts a new epoch.
+    p.observe(&agent_batch(w0 + 60), &ctx(1));
+    p.observe(&client_batch(w0 + 60), &ctx(1));
+    let st1 = feed.status(true, 1);
+    assert_ne!(st1.epoch, st0.epoch, "a new epoch");
+    assert_eq!(st1.privacy_level, 1);
+    let e = feed.page(&req(Some(old.clone())), 1).unwrap_err();
+    assert_eq!(
+        (e.status, e.code),
+        (410, wrendns_api::problem::Code::SnapshotRequired),
+        "{e:?}"
+    );
+    let at1 = feed.snapshot(&req(None), 1).unwrap();
+    assert_eq!(at1.items.len(), 3, "every present record: {:?}", at1.items);
+    let ids: std::collections::BTreeSet<&str> = at1
+        .items
+        .iter()
+        .map(|i| i["source_record_id"].as_str().unwrap())
+        .collect();
+    let label = crate::cmdb::view::shown("annas-switch", 1);
+    let client = format!("client:{}", crate::cmdb::view::shown("annas-phone", 1));
+    let port = format!("snmp:{label}|device|3");
+    assert_eq!(
+        ids,
+        ["aa:bb:cc:00:00:01", client.as_str(), port.as_str()]
+            .into_iter()
+            .collect(),
+        "the new identifiers"
+    );
+    // Two complete batches without the agent's records: they are gone under their new ids only.
+    p.observe(&batch(snmp, Vec::new(), w0 + 120), &ctx(1));
+    p.observe(&batch(snmp, Vec::new(), w0 + 180), &ctx(1));
+    let epoch1 = u64::from_str_radix(st1.epoch.as_ref().unwrap(), 16).unwrap();
+    let (items, _) = read_all_at(&feed, &cursor(epoch1, 0), 1);
+    let gone: Vec<&str> = items
+        .iter()
+        .filter(|i| i["kind"] == "gone")
+        .map(|i| i["source_record_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(gone.len(), 2, "{items:?}");
+    assert!(gone.contains(&port.as_str()), "{gone:?}");
+    // Nothing the ring or the snapshot store holds is of the old level.
+    let held = feed.held_text();
+    assert!(held.contains(&port), "the ring holds the new ids: {held}");
+    assert!(!held.contains("annas"), "a clear name is held: {held}");
+    for id in &old_ids {
+        if id.starts_with("aa:bb:cc") {
+            continue; // a MAC is the same at both levels
+        }
+        assert!(!held.contains(id.as_str()), "{id} of level 0 is held");
+    }
+    // Back to level 0: another epoch, clear identifiers.
+    p.observe(&client_batch(w0 + 240), &ctx(0));
+    let st2 = feed.status(true, 0);
+    assert_ne!(st2.epoch, st1.epoch);
+    let at0 = feed.snapshot(&req(None), 0).unwrap();
+    assert_eq!(at0.items.len(), 1);
+    assert_eq!(at0.items[0]["source_record_id"], "client:annas-phone");
+    assert!(!feed.held_text().contains(&client), "no level-1 id is held");
 }
 
 /// REQ: DSC-918 (T31.9b review; design section 3.2) - the raw record's redaction and the level-1
@@ -679,8 +896,13 @@ fn dsc_918_raw_redaction_and_names_reach_into_lists() {
         ] {
             assert!(!text.contains(s), "{s} left at level {level}: {text}");
         }
-        // The adapters' own non-secret keys stay: a device's key and a record's `key`.
-        assert_eq!(o["raw"]["device_key"], "unifi:home|dk-1", "{text}");
+        // The adapters' own non-secret keys stay: a device's key (its source's configured name
+        // shown as its label at level 1) and a record's `key`.
+        assert_eq!(
+            o["raw"]["device_key"],
+            crate::cmdb::privacy::scoped_label("unifi:home", "unifi:home|dk-1", level).as_str(),
+            "{text}"
+        );
         assert_eq!(
             text.contains("annas-switch"),
             level == 0,

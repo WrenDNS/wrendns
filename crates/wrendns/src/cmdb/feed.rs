@@ -20,8 +20,10 @@
 //!
 //! Privacy (ADR-1005 section 12, ADR-1118 note (c)): at level 1 names are hashed as the inventory's
 //! are, in the body and in the raw record, an FQDN is left out, and a `wren_app` record's serial is
-//! left out; the feed cannot be on at level 2 and above (a validation error). Nothing here is on the
-//! DNS path (CLU-004).
+//! left out; the feed cannot be on at level 2 and above (a validation error). A configured source's
+//! name (a router's, an SNMP agent's, an import's) is one hashed label at level 1 (owner decision
+//! 2026-12-01), so identifiers differ between levels and a change of level is a new epoch
+//! ([`Producer`]'s `follow_level`). Nothing here is on the DNS path (CLU-004).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::IpAddr;
@@ -305,6 +307,50 @@ impl Feed {
             untracked: 0,
             left_out: LeftOut::default(),
         });
+    }
+
+    /// REQ: DSC-918, DSC-922 (owner decision 2026-12-01; ADR-1118 note (m)) - a new epoch at
+    /// `level`, the ring's size kept: the ring and the snapshot store are emptied, so no record
+    /// written at the old level stays (its identifiers and names differ between levels), and a
+    /// companion's cursor of the old epoch answers 410 `snapshot_required`. Nothing while the
+    /// producer does not run here.
+    pub(crate) fn restart(&self, level: u8) {
+        if let Some(live) = self.lock().as_mut() {
+            let old = live.ring.epoch();
+            let mut epoch = rand::random::<u64>();
+            while epoch == old {
+                epoch = rand::random::<u64>();
+            }
+            live.ring = Ring::new(epoch, live.ring.capacity());
+            live.latest.clear();
+            live.snapshot_bytes = 0;
+            live.left_out = LeftOut::default();
+            live.level = level;
+        }
+    }
+
+    /// Everything the ring and the snapshot store hold, as text: every entry, every body and every
+    /// key (a test reads it for what could be recovered).
+    #[cfg(test)]
+    pub(crate) fn held_text(&self) -> String {
+        let g = self.lock();
+        let Some(live) = g.as_ref() else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for (_, body) in &live.ring.entries {
+            out.push_str(&String::from_utf8_lossy(body));
+        }
+        for (k, body) in &live.latest {
+            out.push_str(k);
+            out.push_str(&String::from_utf8_lossy(body));
+        }
+        out
+    }
+
+    /// The level the producer's epoch was written at (`None` when it does not run here).
+    fn level(&self) -> Option<u8> {
+        self.lock().as_ref().map(|l| l.level)
     }
 
     /// Stops the producer's side: the ring and the bodies are freed.
@@ -786,6 +832,8 @@ pub(crate) struct Producer {
     snapshot_bytes: usize,
     /// Records the latest batch of each source feed left out for want of room.
     left_out: HashMap<String, LeftOut>,
+    /// The privacy level the tracked records were written at (`None` before the first batch).
+    level: Option<u8>,
 }
 
 /// The key a record is tracked and snapshotted by.
@@ -871,16 +919,28 @@ const NOT_ATTRS: &[&str] = &[
 /// any depth (inside lists too), with the credentials dropped; the FQDN is left out, and a
 /// `wren_app` record's serial is left out with its raw `serial`. The id is hashed before `finish()`
 /// computes `obs_id`, so it is stable, and the tracking key and the snapshot's page token hold no
-/// clear name. At level 0 nothing changes. The feed is never on at level 2 and above (a validation
-/// error, and the reads refuse); the rule still hashes there, the most cautious reading.
-pub(crate) fn apply_privacy(o: &mut Observation, level: u8) {
+/// clear name. A configured source's name (owner decision 2026-12-01) is shown as its label in the
+/// record id, the parent, a stable key and the device keys of `raw` (`privacy::scoped_label`);
+/// `source_instance` is built from the label by [`Producer::observation`]. `source` is the
+/// record's source (`unifi:<router>#devices`). At level 0 nothing changes. The feed is never on
+/// at level 2 and above (a validation error, and the reads refuse); the rule still hashes there,
+/// the most cautious reading.
+pub(crate) fn apply_privacy(o: &mut Observation, source: &str, level: u8) {
     if level == 0 {
         return;
     }
     let hash = |s: &str| super::view::shown(s, level);
     let record_key = o.source_record_id.clone();
-    let sys = o.source_system.as_str().to_owned();
-    o.source_record_id = super::view::shown_key(&sys, &record_key, level);
+    o.source_record_id = super::view::shown_key(source, &record_key, level);
+    // REQ: DSC-918 (owner decision 2026-12-01) - a device's parent (a port's `<source>|<device>|
+    // <port>`) and a stable key scoped by its source show the source's label, the same as the
+    // port's own record id, so a child still joins its port.
+    if let Some(p) = o.parent.as_mut() {
+        p.source_record_id = super::privacy::scoped_label(source, &p.source_record_id, level);
+    }
+    for k in &mut o.stable_keys {
+        k.value = super::privacy::scoped_label(source, &k.value, level);
+    }
     o.name = o.name.take().map(|n| hash(&n));
     o.fqdn = None;
     o.assigned_to = o.assigned_to.take().map(|n| hash(&n));
@@ -894,13 +954,13 @@ pub(crate) fn apply_privacy(o: &mut Observation, level: u8) {
             .remove(wrendns_observation::record::ATTR_SERIAL_REFUSED);
     }
     let mut attrs: Map<String, Value> = std::mem::take(&mut o.attrs).into_iter().collect();
-    super::privacy::hide(&mut attrs, &sys, &record_key, level);
+    super::privacy::hide(&mut attrs, source, &record_key, level);
     o.attrs = attrs.into_iter().collect();
     if let Some(raw) = o.raw.as_mut() {
         if wren_app {
             raw.remove("serial");
         }
-        super::privacy::hide(raw, &sys, &record_key, level);
+        super::privacy::hide(raw, source, &record_key, level);
     }
 }
 
@@ -938,7 +998,28 @@ impl Producer {
             track: HashMap::new(),
             snapshot_bytes: 0,
             left_out: HashMap::new(),
+            level: None,
         }
+    }
+
+    /// REQ: DSC-918, DSC-922 (owner decision 2026-12-01; ADR-1118 note (m)) - a change of privacy
+    /// level is a new epoch: record identifiers differ between levels (a configured source's name,
+    /// a client's `client:<name>`), so what is tracked is forgotten and the feed starts a new epoch
+    /// (`Feed::restart`). The companion's cursor answers 410 and the snapshot gives every present
+    /// record under its new identifiers as the next batches send them; no `gone` of an old
+    /// identifier is ever sent, so nothing written at the old level reaches the new epoch.
+    fn follow_level(&mut self, level: u8) {
+        let live = self.feed.level();
+        if self.level == Some(level) && live.is_none_or(|l| l == level) {
+            return;
+        }
+        if self.level.is_some() || live.is_some_and(|l| l != level) {
+            self.track.clear();
+            self.snapshot_bytes = 0;
+            self.left_out.clear();
+            self.feed.restart(level);
+        }
+        self.level = Some(level);
     }
 
     /// REQ: DSC-918 - one source record as a full observation (normalised by the crate), or `None`
@@ -946,7 +1027,12 @@ impl Producer {
     #[allow(clippy::too_many_lines)] // one field of section 3.1 after another
     pub(crate) fn observation(&self, r: &Record, at_ms: i64, ctx: &Ctx<'_>) -> Option<Observation> {
         let sys = SourceSystem::new(kind_of(&r.source)).ok()?;
-        let instance = instance_of(&self.prefix, &r.source);
+        // REQ: DSC-918 (owner decision 2026-12-01) - the instance as sent: a router's, agent's or
+        // import's configured name is its label at level 1, so `obs_id` is stable within a level.
+        let instance = instance_of(
+            &self.prefix,
+            &super::privacy::source_label(&r.source, ctx.level),
+        );
         let window = (at_ms / 1_000)
             .div_euclid(WINDOW_SECS)
             .saturating_mul(WINDOW_SECS);
@@ -1052,7 +1138,7 @@ impl Producer {
         }
         let raw: Map<String, Value> = r.attrs.clone().into_iter().collect();
         o.raw = Some(redact(&raw));
-        apply_privacy(&mut o, ctx.level);
+        apply_privacy(&mut o, &r.source, ctx.level);
         o.finish().ok()
     }
 
@@ -1061,6 +1147,7 @@ impl Producer {
     /// encoding happens here, outside the shared lock; the changes are applied under one lock.
     #[allow(clippy::too_many_lines)] // one pass over the batch, then the gone rule
     pub(crate) fn observe(&mut self, batch: &SourceBatch, ctx: &Ctx<'_>) {
+        self.follow_level(ctx.level);
         let at_ms = batch.at.saturating_mul(1_000);
         let window = batch.at.div_euclid(WINDOW_SECS).saturating_mul(WINDOW_SECS);
         let feed = feed_of(batch);
