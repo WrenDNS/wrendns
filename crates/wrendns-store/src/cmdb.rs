@@ -422,6 +422,10 @@ fn tune(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "cache_size", -CACHE_KIB)?;
+    // REQ: API-014 (ADR-1118, note of 2026-12-01) - a rewritten or deleted record's old bytes are
+    // overwritten, as in the state database: an address an older version stored with its
+    // password leaves no copy in unused space once the start rewrites it.
+    conn.pragma_update(None, "secure_delete", "ON")?;
     Ok(())
 }
 

@@ -203,6 +203,14 @@ fn run(args: &Args) {
         if let Err(e) = engine.flush(now, false) {
             note("last-seen times could not be flushed", &e, &mut last_error);
         }
+        // REQ: API-014 (ADR-1118, note of 2026-12-01) - once the first pass has rewritten what an
+        // older version stored (an address with its password), the WAL is folded into the file
+        // and emptied, so no old page is left in it (`next_publish` is still 0 only on that pass).
+        if next_publish == 0
+            && let Err(e) = db.checkpoint()
+        {
+            note("the WAL could not be checkpointed", &e, &mut last_error);
+        }
         if now >= next_maintain {
             next_maintain = now.saturating_add(MAINTAIN_SECS);
             if let Err(e) = engine.maintain(now) {
@@ -515,34 +523,66 @@ mod tests {
 
     /// REQ: API-014, DSC-902 (ADR-1118, note of 2026-12-01) - an upstream record an older version
     /// stored with the password in its address is rewritten by the configuration batch the thread
-    /// reads at start, so an upgrade cleans the store without waiting for a reload.
+    /// reads at start, so an upgrade cleans the store without waiting for a reload. The old value
+    /// is left neither in unused space of the database nor in its WAL (`secure_delete`, and a
+    /// truncating checkpoint after the first flush): a byte check of a short value a node
+    /// advertised, which the compression of its record keeps readable.
     #[test]
     fn api_014_start_rewrites_an_upstream_address_stored_with_its_password() {
         const URL: &str = "https://me:plantedpw4b2d@doh.example/dns-query?token=plantedq9";
+        const NODE: &str = "https://adv:S3CRadv@192.0.2.50:8443";
+        const NODE_PW: &[u8] = b"S3CRadv";
         let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE_NAME);
+        let holds = |what: &[u8]| {
+            ["", "-wal"].iter().any(|s| {
+                std::fs::read(format!("{}{s}", file.display()))
+                    .is_ok_and(|b| b.windows(what.len()).any(|w| w == what))
+            })
+        };
         {
-            // What an older version wrote: the address as configured.
-            let db = Arc::new(CmdbDb::open(&dir.path().join(FILE_NAME)).unwrap());
+            // What an older version wrote: the addresses as configured.
+            let db = Arc::new(CmdbDb::open(&file).unwrap());
             let mut e = Engine::open(&db, 999_000).unwrap();
             let mut r = Record::new("config", "upstream:nextdns", RecKind::Upstream, 999_000);
             r.text("key", "upstream:nextdns")
                 .text("name", "nextdns")
                 .text("address", URL)
                 .text("protocol", "https");
-            e.ingest(
-                SourceBatch {
-                    source: "config".into(),
-                    complete: true,
-                    records: vec![r],
-                    at: 999_000,
-                },
-                999_000,
-            )
-            .unwrap();
+            let mut n = Record::new("cluster", "node:n2", RecKind::Node, 999_000);
+            n.text("key", "node:n2")
+                .text("name", "n2")
+                .text("address", NODE)
+                .text("role", "replica")
+                .text("version", "1.0.0");
+            for (source, r) in [("config", r), ("cluster", n)] {
+                e.ingest(
+                    SourceBatch {
+                        source: source.into(),
+                        complete: true,
+                        records: vec![r],
+                        at: 999_000,
+                    },
+                    999_000,
+                )
+                .unwrap();
+            }
             e.flush(999_000, true).unwrap();
         }
+        assert!(
+            holds(NODE_PW),
+            "the planted address is readable in the file"
+        );
         let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000_000);
-        let (a, inbox, _snap, dbslot) = args(dir.path(), clock);
+        let (mut a, inbox, _snap, dbslot) = args(dir.path(), clock);
+        a.feeds.nodes = Some(Arc::new(|| {
+            vec![NodeRow {
+                id: "n2".into(),
+                address: NODE.into(),
+                primary: false,
+                version: "1.0.0".into(),
+            }]
+        }));
         a.cfg.store(Arc::new(
             wrendns_config::Loader::new()
                 .toml_str(
@@ -577,6 +617,16 @@ mod tests {
         assert!(
             !attrs.contains("plantedpw4b2d") && !attrs.contains("plantedq9"),
             "{attrs}"
+        );
+        // While the database is still open (as on a running node), and once it is closed.
+        assert!(
+            !holds(NODE_PW),
+            "open: the old address is in the file or its WAL"
+        );
+        dbslot.store(Arc::new(None));
+        assert!(
+            !holds(NODE_PW),
+            "closed: the old address is in the file or its WAL"
         );
     }
 }

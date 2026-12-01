@@ -361,83 +361,129 @@ fn visit(v: &mut Value, segs: &[Seg<'_>], here: &str, f: &mut dyn FnMut(&str, &m
     }
 }
 
-/// `scheme://user:password@host...` → where the password starts and ends. Conservative: the user
-/// information runs to the last `@` before any `?` or `#`, so a password with a stray `/` is
-/// still found.
-fn password_span(url: &str) -> Option<(usize, usize)> {
-    let start = url.find("://")? + 3;
-    let stop = url[start..]
-        .find(['?', '#'])
-        .map_or(url.len(), |i| start + i);
-    let at = start + url[start..stop].rfind('@')?;
-    let colon = start + url[start..at].find(':')?;
-    (colon + 1 < at).then_some((colon + 1, at))
-}
-
-/// `(from, to)` of the user name of `url` when it has no password: a token can be the user name
-/// (`https://ghp_…@github.com/org/repo.git`).
-fn user_span(url: &str) -> Option<(usize, usize)> {
-    let start = url.find("://")? + 3;
-    let stop = url[start..]
-        .find(['?', '#'])
-        .map_or(url.len(), |i| start + i);
-    let at = start + url[start..stop].rfind('@')?;
-    let end = match url[start..at].find(':') {
-        Some(i) => start + i,
-        None => at,
+/// `(start, at)` of the user information of `url`: from after `scheme://` to its `@`.
+/// Conservative: it runs to the last `@` before any `?` or `#`, so a password with a stray `/` is
+/// still found; with no `@` there, to the last `@` before the first `/` when a `:` comes before
+/// the `?` or `#` (a password that holds a raw `?` or `#`). Without a scheme,
+/// `user:password@host:port` (an address a cluster member advertises): the `:` is required, and
+/// no `/`, `?` or `#` may come before the `@`.
+fn userinfo(url: &str) -> Option<(usize, usize)> {
+    let Some(i) = url.find("://") else {
+        let at = url.find('@')?;
+        let user = &url[..at];
+        return (user.contains(':') && !user.contains(['/', '?', '#'])).then_some((0, at));
     };
-    (end > start).then_some((start, end))
+    let start = i + 3;
+    let rest = &url[start..];
+    let stop = rest.find(['?', '#']).unwrap_or(rest.len());
+    if let Some(at) = rest[..stop].rfind('@') {
+        return Some((start, start + at));
+    }
+    let slash = rest.find('/').unwrap_or(rest.len());
+    let at = rest[..slash].rfind('@')?;
+    let colon = rest[..at].find(':')?;
+    (colon < stop).then_some((start, start + at))
 }
 
-/// Query parameters whose values are credentials (ADR-903 §4, amended): a list URL can carry its
-/// token there (`https://lists.example/ads.txt?token=…`).
+/// Query (and fragment) parameters whose values are credentials (ADR-903 §4, amended): a list URL
+/// can carry its token there (`https://lists.example/ads.txt?token=…`). A name is compared
+/// percent-decoded and in any case.
 const SECRET_QUERY_PARAMS: &[&str] = &[
     "token",
     "key",
     "apikey",
     "api_key",
+    "api-key",
     "access_token",
+    "access-token",
     "auth",
+    "bearer",
+    "jwt",
     "sig",
     "signature",
     "password",
+    "pass",
+    "passwd",
+    "pwd",
+    "secret",
+    "client_secret",
 ];
 
-/// `(from, to)` of each secret query value in `url` (the name is kept).
-fn secret_query_spans(url: &str) -> Vec<(usize, usize)> {
-    let end = url.find('#').unwrap_or(url.len());
-    let Some(q) = url[..end].find('?') else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let mut pos = q + 1;
-    for seg in url[q + 1..end].split('&') {
-        let seg_start = pos;
-        pos += seg.len() + 1;
-        let Some(eq) = seg.find('=') else {
-            continue;
-        };
-        let name = &seg[..eq];
-        if eq + 1 < seg.len()
-            && SECRET_QUERY_PARAMS
-                .iter()
-                .any(|p| name.eq_ignore_ascii_case(p))
-        {
-            out.push((seg_start + eq + 1, seg_start + seg.len()));
+/// Whether a parameter name, percent-decoded, is one of [`SECRET_QUERY_PARAMS`].
+fn is_secret_param(name: &str) -> bool {
+    let b = name.as_bytes();
+    let mut decoded = Vec::with_capacity(b.len());
+    let hex = |c: u8| char::from(c).to_digit(16);
+    let mut i = 0;
+    while i < b.len() {
+        match (
+            b[i],
+            b.get(i + 1).copied().and_then(hex),
+            b.get(i + 2).copied().and_then(hex),
+        ) {
+            (b'%', Some(h), Some(l)) => {
+                // Two hex digits: below 256.
+                decoded.push(u8::try_from(h * 16 + l).unwrap_or(0));
+                i += 3;
+            }
+            (c, ..) => {
+                decoded.push(c);
+                i += 1;
+            }
         }
     }
-    out
+    SECRET_QUERY_PARAMS
+        .iter()
+        .any(|p| decoded.eq_ignore_ascii_case(p.as_bytes()))
+}
+
+/// `(from, to)` of each secret value in the parameters `url[from..to]` (`&` or `;` between them;
+/// the names are kept).
+fn param_spans(url: &str, from: usize, to: usize, out: &mut Vec<(usize, usize)>) {
+    let mut seg_start = from;
+    for i in from..=to {
+        if i < to && !matches!(url.as_bytes()[i], b'&' | b';') {
+            continue;
+        }
+        let seg = &url[seg_start..i];
+        if let Some(eq) = seg.find('=')
+            && eq + 1 < seg.len()
+            && is_secret_param(&seg[..eq])
+        {
+            out.push((seg_start + eq + 1, i));
+        }
+        seg_start = i + 1;
+    }
 }
 
 /// The spans of `url` that are credentials, in order: the password, else the user name, and each
-/// secret query value.
+/// secret value of the query and of the fragment.
 fn url_edits(url: &str) -> Vec<(usize, usize)> {
     let mut edits = Vec::new();
-    match password_span(url) {
-        Some(span) => edits.push(span),
-        None => edits.extend(user_span(url)),
+    let after = match userinfo(url) {
+        Some((start, at)) => {
+            let colon = url[start..at].find(':').map(|c| start + c);
+            match colon {
+                Some(c) if c + 1 < at => edits.push((c + 1, at)),
+                // No password: a token can be the user name (`https://ghp_…@github.com/…`).
+                _ => {
+                    let end = colon.unwrap_or(at);
+                    if end > start {
+                        edits.push((start, end));
+                    }
+                }
+            }
+            at + 1
+        }
+        None => url.find("://").map_or(0, |i| i + 3),
+    };
+    let frag = url[after..].find('#').map_or(url.len(), |i| after + i);
+    if let Some(q) = url[after..frag].find('?') {
+        param_spans(url, after + q + 1, frag, &mut edits);
     }
-    edits.extend(secret_query_spans(url));
+    if frag < url.len() {
+        param_spans(url, frag + 1, url.len(), &mut edits);
+    }
     edits.sort_unstable();
     edits
 }
@@ -467,7 +513,8 @@ pub fn url_shown(url: &str) -> String {
     redact_url(url).unwrap_or_else(|| url.to_owned())
 }
 
-fn url_has_marker(url: &str) -> bool {
+/// Whether a credential of `url` reads [`MARKER`] (a redacted copy sent back).
+pub(crate) fn url_has_marker(url: &str) -> bool {
     url_edits(url).iter().any(|&(a, b)| &url[a..b] == MARKER)
 }
 
@@ -892,6 +939,61 @@ mod tests {
             Some("https://me:<redacted>@h.example/")
         );
         assert_eq!(redact_url("udp://9.9.9.9:53"), None);
+        // REQ: API-014 (review of 2026-12-01) - the common secret names, in any case.
+        for n in [
+            "secret",
+            "client_secret",
+            "pass",
+            "passwd",
+            "pwd",
+            "api-key",
+            "access-token",
+            "bearer",
+            "jwt",
+            "Client_Secret",
+        ] {
+            assert_eq!(
+                redact_url(&format!("https://h.example/a?x=1&{n}=v")),
+                Some(format!("https://h.example/a?x=1&{n}=<redacted>")),
+                "{n}"
+            );
+        }
+        // A listed name percent-encoded, after a `;`, or in the fragment.
+        assert_eq!(
+            redact_url("https://h.example/a?to%6Ben=v").as_deref(),
+            Some("https://h.example/a?to%6Ben=<redacted>")
+        );
+        assert_eq!(
+            redact_url("https://h.example/a?x=1;token=v").as_deref(),
+            Some("https://h.example/a?x=1;token=<redacted>")
+        );
+        assert_eq!(
+            redact_url("https://h.example/a#token=v").as_deref(),
+            Some("https://h.example/a#token=<redacted>")
+        );
+        assert_eq!(
+            redact_url("https://h.example/a?pwd=v#x=1&access_token=w").as_deref(),
+            Some("https://h.example/a?pwd=<redacted>#x=1&access_token=<redacted>")
+        );
+        // A password that holds a raw `?` or `#`.
+        assert_eq!(
+            redact_url("https://me:S3CR?pw@doh.example/dns-query").as_deref(),
+            Some("https://me:<redacted>@doh.example/dns-query")
+        );
+        assert_eq!(
+            redact_url("https://me:pw#1@doh.example/q?token=t").as_deref(),
+            Some("https://me:<redacted>@doh.example/q?token=<redacted>")
+        );
+        // An address without a scheme (a member's advertised `user:password@host:port`).
+        assert_eq!(
+            redact_url("n:pw@192.0.2.2:7443").as_deref(),
+            Some("n:<redacted>@192.0.2.2:7443")
+        );
+        // What stays as it is: no credential, an `@` or `:` in a query, a path, a bare address.
+        assert_eq!(redact_url("192.0.2.2:7443"), None);
+        assert_eq!(redact_url("https://h.example/a?q=a:b@c"), None);
+        assert_eq!(redact_url("/dns-query?q=a:b@c"), None);
+        assert_eq!(redact_url("https://h.example/a?secrets=1#tokens=2"), None);
     }
 
     #[test]
