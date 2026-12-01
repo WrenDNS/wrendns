@@ -1,0 +1,57 @@
+# REQ: OPS-903, NFR-003 (ADR-1125 point 30; owner decision 2026-12-01, point 26f option 3; design
+# docs/design/ui-updates.md 4.1 and 4.9) — run once by wrendns-update-restart.timer after a helper
+# socket failed: as root, the installed binary restarts each of the two sockets that systemd
+# stopped for its trigger limit (Result=trigger-limit-hit) and that is still enabled, with
+# `systemctl reset-failed` and `systemctl start` of exactly those sockets, unless the units are
+# not installed or root's marker is set. A socket an administrator stopped, disabled or masked is
+# left alone. The command line is fixed and takes no input from the node user. Embedded in the
+# binary (units version 3); @PREFIX@ is the install prefix.
+[Unit]
+Description=WrenDNS update helper socket restart
+Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
+# The timer starts this at most once a minute (at most 11 starts in any 10 minutes); the limit is
+# the bound should anything else start it: at most 12 runs in 10 minutes, each restarting at most
+# the two sockets.
+StartLimitIntervalSec=10min
+StartLimitBurst=12
+
+[Service]
+Type=oneshot
+ExecStart=@PREFIX@/bin/wrendns update-helper restart-sockets
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=5min
+# Root is systemd's default for a system service: no User= or Group= line. Asking systemd
+# (systemctl, as uid 0, over its private socket) needs no capability, so the bounding set is empty
+# (measured on systemd 252, 255 and 257), and nothing on disk is writable.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+
+ProtectSystem=strict
+ReadOnlyPaths=/run -/dev/shm -/dev/mqueue -/dev/hugepages
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @module @reboot @swap @raw-io @clock @debug @cpu-emulation @obsolete @privileged
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+MemoryMax=64M
+TasksMax=8
+UMask=0077
+KillMode=control-group

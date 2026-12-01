@@ -1,11 +1,16 @@
 # REQ: OPS-903 (ADR-1124 points 1 and 9; design docs/design/ui-updates.md 4.1) — the update
 # helper's main socket: one root `wrendns-update@.service` per connection, for `install` and
 # `status`. Only the node's group may connect; the helper serves only the node's uid
-# (SO_PEERCRED). Embedded in the binary (units version 2) and written only by root
+# (SO_PEERCRED). Embedded in the binary (units version 3) and written only by root
 # (`wrendns update-helper install`); @PREFIX@ is the install prefix.
 [Unit]
 Description=WrenDNS update helper socket (install and status)
 Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
+# When systemd stops this socket (a storm on a systemd before 255 trips the trigger limit below),
+# it starts the restart timer: 60 s later `update-helper restart-sockets` restarts a socket in
+# Result=trigger-limit-hit that is still enabled. Nothing runs while the socket is healthy, and a
+# socket an administrator stopped is not failed (ADR-1125 point 30).
+OnFailure=wrendns-update-restart.timer
 
 [Socket]
 ListenStream=/run/wrendns-update.sock
@@ -26,7 +31,8 @@ TriggerLimitBurst=6000
 # most 31 x 150 = 4,650 connections, under the 6,000 above, so a storm from the node cannot stop
 # the socket. systemd before 255 has no such limit (it logs these two keys as unknown and
 # ignores them); there a storm stops the socket within seconds, after about 75 to 90 root
-# instances, until root restarts it (ADR-1125 point 26f).
+# instances (ADR-1125 point 26f), and the restart timer above starts it again 60 s later: at most
+# one restart a minute, each opening one more window of this limit (ADR-1125 point 30).
 PollLimitIntervalSec=2s
 PollLimitBurst=150
 

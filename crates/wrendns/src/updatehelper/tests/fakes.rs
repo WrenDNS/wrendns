@@ -299,6 +299,13 @@ pub(crate) struct FakeSystemd {
     /// REQ: OPS-904 (ADR-1125 point 17g) — the `ActiveState` of the helper's own sockets and
     /// timer, by name (`inactive` when not named).
     pub(crate) others: RefCell<BTreeMap<String, String>>,
+    /// REQ: OPS-903 (ADR-1125 point 30) — the helper's sockets as `update-helper status` and
+    /// `restart-sockets` read them (`ActiveState`, `SubState`, `Result`, `UnitFileState`), by
+    /// name; a socket not named listens, enabled. A start or `reset-failed` of a socket is
+    /// recorded in `calls`; a start makes the socket listen.
+    pub(crate) sockets: RefCell<BTreeMap<String, [String; 4]>>,
+    /// REQ: OPS-903 (ADR-1125 point 30) — the socket whose view cannot be read.
+    pub(crate) unreadable_socket: RefCell<Option<String>>,
 }
 
 impl FakeSystemd {
@@ -327,7 +334,16 @@ impl FakeSystemd {
             calls: RefCell::new(Vec::new()),
             fail_call: RefCell::new(None),
             others: RefCell::new(BTreeMap::new()),
+            sockets: RefCell::new(BTreeMap::new()),
+            unreadable_socket: RefCell::new(None),
         }
+    }
+    /// REQ: OPS-903 (ADR-1125 point 30) — sets a socket's view.
+    pub(crate) fn socket(&self, unit: &str, active: &str, sub: &str, result: &str, file: &str) {
+        self.sockets.borrow_mut().insert(
+            unit.into(),
+            [active.into(), sub.into(), result.into(), file.into()],
+        );
     }
     /// Records a root `systemctl` call; an error when [`FakeSystemd::fail_call`] names it.
     fn call(&self, what: &str) -> Result<(), String> {
@@ -357,6 +373,21 @@ pub(crate) fn exec_line(exe: &Path, args: &str) -> String {
 
 impl Systemd for FakeSystemd {
     fn show(&self, unit: &str, props: &[&str]) -> Result<Vec<(String, String)>, String> {
+        if unit != "wrendns.service" && props == crate::updatehelper::sockets::SOCKET_PROPS {
+            assert!(unit.ends_with(".socket"), "{unit}");
+            if self.unreadable_socket.borrow().as_deref() == Some(unit) {
+                return Err(format!("systemctl show {unit} exited with exit status: 1"));
+            }
+            let v =
+                self.sockets.borrow().get(unit).cloned().unwrap_or_else(|| {
+                    ["active", "listening", "success", "enabled"].map(String::from)
+                });
+            return Ok(props
+                .iter()
+                .zip(v)
+                .map(|(p, v)| ((*p).to_owned(), v))
+                .collect());
+        }
         if unit != "wrendns.service" {
             assert_eq!(props, ["ActiveState"], "{unit}");
             let active = self.others.borrow().get(unit).cloned();
@@ -416,6 +447,10 @@ impl Systemd for FakeSystemd {
     }
     fn start(&self, unit: &str) -> Result<(), String> {
         self.starts.borrow_mut().push(unit.into());
+        if unit.ends_with(".socket") {
+            self.call(&format!("start {unit}"))?;
+            self.socket(unit, "active", "listening", "success", "enabled");
+        }
         Ok(())
     }
     fn daemon_reload(&self) -> Result<(), String> {
@@ -432,6 +467,9 @@ impl Systemd for FakeSystemd {
     }
     fn stop_units(&self, units: &[&str]) -> Result<(), String> {
         self.call(&format!("stop {}", units.join(" ")))
+    }
+    fn reset_failed(&self, unit: &str) -> Result<(), String> {
+        self.call(&format!("reset-failed {unit}"))
     }
 }
 
