@@ -1012,6 +1012,8 @@ fn dsc_008_entry_size_at_caps() {
                 kind: NameKind::RouterAlias,
                 label: format!("device-{i}-{k}"),
                 origin: Some("gateway".to_owned()),
+                changed: 1,
+                seen: 1,
             });
         }
         e.ports = (0..u16::try_from(MAX_PORTS).unwrap_or(0)).collect();
@@ -1072,6 +1074,179 @@ fn dsc_008_tick_reads_router_view() {
     assert_eq!(e.current().unwrap().source, Source::Router);
     assert_eq!(e.display_name().unwrap().kind, NameKind::RouterAlias);
     assert!(inv.is_dirty());
+}
+
+/// A router view with one client (`hostname` is the router's name for it) and the local names.
+fn dsc_925_providers(hostname: &str, local: &[(&str, &str, &str)]) -> thread::Providers {
+    let mut view: Leases = HashMap::new();
+    view.insert(
+        Ipv4Addr::new(192, 0, 2, 38),
+        Lease {
+            mac: "00:11:22:33:44:55".to_owned(),
+            ip: Ipv4Addr::new(192, 0, 2, 38),
+            hostname: Some(hostname.to_owned()),
+            expires: 0,
+            router: Some("gateway".to_owned()),
+            offline: false,
+            ipv6: Vec::new(),
+        },
+    );
+    let names = crate::discovery::local_names::LocalNames::from_parts(local.iter().copied(), []);
+    thread::Providers {
+        routers: Some(Arc::new(ArcSwap::from_pointee(view))),
+        local_names: Some(Arc::new(ArcSwap::from_pointee(names))),
+        ..Default::default()
+    }
+}
+
+/// REQ: DSC-925 (T44.0, GitHub issue 225) - a device the router still calls by its old name, with
+/// a configured local record for its address, shows the record's name; the router's name stays
+/// listed as the router's.
+#[test]
+fn dsc_925_local_record_wins_over_router_alias() {
+    let providers = dsc_925_providers("old-name", &[("new-name.home.arpa", "A", "192.0.2.38")]);
+    let mut inv = Inventory::new(0);
+    thread::tick(&mut inv, &providers, 100);
+    let e = inv.get(&key_mac(A)).unwrap();
+    let shown = e.display_name().unwrap();
+    assert_eq!(shown.kind, NameKind::LocalRecord);
+    assert_eq!(shown.label, "new-name.home.arpa");
+    assert!(
+        e.names
+            .iter()
+            .any(|n| n.kind == NameKind::RouterAlias && n.label == "old-name"),
+        "the router's name is kept beside it"
+    );
+    assert!(NameKind::LocalRecord.rank() < NameKind::DnsPtr.rank());
+    assert!(NameKind::DnsPtr.rank() < NameKind::RouterAlias.rank());
+    assert_ne!(
+        e.sources & Source::Dns.bit(),
+        0,
+        "the node's DNS counts as a source"
+    );
+    // The record goes: so does the name.
+    let empty = thread::Providers {
+        routers: providers.routers.clone(),
+        local_names: Some(Arc::new(ArcSwap::from_pointee(
+            crate::discovery::local_names::LocalNames::default(),
+        ))),
+        ..Default::default()
+    };
+    thread::tick(&mut inv, &empty, 160);
+    let e = inv.get(&key_mac(A)).unwrap();
+    assert_eq!(e.display_name().unwrap().kind, NameKind::RouterAlias);
+}
+
+/// REQ: DSC-925 - two sources with different names: both are given, with their sources and times.
+#[test]
+fn dsc_925_conflict_shown() {
+    let providers = dsc_925_providers(
+        "old-name",
+        &[("10.2.0.192.in-addr.arpa", "PTR", "new-name.home.arpa")],
+    );
+    let mut inv = Inventory::new(0);
+    thread::tick(&mut inv, &providers, 100);
+    let e = inv.get(&key_mac(A)).unwrap();
+    assert!(e.name_conflict().is_none(), "the PTR is another address's");
+    let providers = dsc_925_providers(
+        "old-name",
+        &[("38.2.0.192.in-addr.arpa", "PTR", "new-name.home.arpa")],
+    );
+    thread::tick(&mut inv, &providers, 200);
+    let e = inv.get(&key_mac(A)).unwrap();
+    let (shown, other) = e.name_conflict().expect("a conflict");
+    assert_eq!(
+        (shown.kind.source(), shown.label.as_str()),
+        (Source::Dns, "new-name.home.arpa")
+    );
+    assert_eq!(
+        (other.kind.source(), other.label.as_str()),
+        (Source::Router, "old-name")
+    );
+    assert_eq!((shown.changed, shown.seen), (200, 200));
+    assert_eq!((other.changed, other.seen), (100, 200));
+    // UniFi's history is not a current name: no conflict from it.
+    let mut inv = Inventory::new(0);
+    let mut o = obs(Source::Router, Some(A), Some("192.0.2.38"), 10);
+    o.name = Some((NameKind::RouterAlias, "tv".to_owned()));
+    let mut h = obs(Source::History, Some(A), Some("192.0.2.38"), 10);
+    h.name = Some((NameKind::History, "old-tv".to_owned()));
+    inv.apply(&[o, h], 10);
+    assert!(inv.get(&key_mac(A)).unwrap().name_conflict().is_none());
+}
+
+/// REQ: DSC-925 - once the router's name matches the local record (same first label, any case),
+/// the conflict mark clears.
+#[test]
+fn dsc_925_conflict_cleared_when_router_matches() {
+    let local = [("new-name.home.arpa", "A", "192.0.2.38")];
+    let mut inv = Inventory::new(0);
+    thread::tick(&mut inv, &dsc_925_providers("old-name", &local), 100);
+    assert!(inv.get(&key_mac(A)).unwrap().name_conflict().is_some());
+    thread::tick(&mut inv, &dsc_925_providers("New-Name", &local), 200);
+    let e = inv.get(&key_mac(A)).unwrap();
+    assert!(e.name_conflict().is_none(), "{:?}", e.names);
+    assert_eq!(e.display_name().unwrap().kind, NameKind::LocalRecord);
+}
+
+/// REQ: DSC-925 - a name keeps when its value last changed, apart from when it was last seen.
+#[test]
+fn dsc_925_name_change_time_kept() {
+    let mut inv = Inventory::new(0);
+    let mut o = obs(Source::Router, Some(A), Some("192.0.2.38"), 100);
+    o.name = Some((NameKind::RouterAlias, "tv".to_owned()));
+    o.name_origin = Some("gateway".to_owned());
+    inv.apply(std::slice::from_ref(&o), 100);
+    o.seen = 200;
+    inv.apply(std::slice::from_ref(&o), 200);
+    let n = inv
+        .get(&key_mac(A))
+        .unwrap()
+        .display_name()
+        .unwrap()
+        .clone();
+    assert_eq!((n.changed, n.seen), (100, 200), "seen again, not changed");
+    o.seen = 300;
+    o.name = Some((NameKind::RouterAlias, "living-room-tv".to_owned()));
+    inv.apply(std::slice::from_ref(&o), 300);
+    let n = inv
+        .get(&key_mac(A))
+        .unwrap()
+        .display_name()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (n.label.as_str(), n.changed, n.seen),
+        ("living-room-tv", 300, 300)
+    );
+    // The local record keeps its time the same way.
+    let providers = dsc_925_providers("living-room-tv", &[("tv.home.arpa", "A", "192.0.2.38")]);
+    thread::tick(&mut inv, &providers, 400);
+    thread::tick(&mut inv, &providers, 500);
+    let e = inv.get(&key_mac(A)).unwrap().clone();
+    let local = e
+        .names
+        .iter()
+        .find(|n| n.kind == NameKind::LocalRecord)
+        .unwrap();
+    assert_eq!((local.changed, local.seen), (400, 500));
+    // Both times survive a save and a load.
+    let back = store::from_json(&store::to_json(&inv).unwrap()).unwrap();
+    assert_eq!(back.get(&key_mac(A)).unwrap().names, e.names);
+}
+
+/// REQ: DSC-925 - a name an older build saved has no times: it reads as not known (0).
+#[test]
+fn dsc_925_older_inventory_name_reads_unknown() {
+    let n: NameEntry =
+        serde_json::from_str(r#"{"kind":"router_alias","label":"tv","origin":"gateway"}"#).unwrap();
+    assert_eq!((n.changed, n.seen), (0, 0));
+    let k: NameKind = serde_json::from_str(r#""local_record""#).unwrap();
+    assert_eq!(k, NameKind::LocalRecord);
+    assert_eq!(
+        serde_json::to_string(&NameKind::DnsPtr).unwrap(),
+        r#""dns_ptr""#
+    );
 }
 
 #[test]
