@@ -25,6 +25,8 @@ it is not part of the node's build or the UI bundle, and it is not in the requir
 - `tests/partitioned.spec.mjs`: BT-A1 on the cross-site shell again, on Chromium and Firefox
   with storage and cookie partitioning turned back on (see the harness limits).
 - `SAFARI-CHECKLIST.md`: the hand run on real Safari, macOS and iOS (BT26).
+- `tests/safari-webdriver.mjs`: the same steps on a Mac's Safari through safaridriver
+  (see "Safari on macOS, automated" below).
 
 ## Names and origins
 
@@ -112,3 +114,87 @@ node stubs/start.mjs --lan 192.0.2.20     # this machine's LAN IPv4 address
 With `--lan`, the stubs listen on every address and the cross-site shell is
 `https://<address>:18441`. Then follow `SAFARI-CHECKLIST.md`. Stop with Ctrl+C. Without `--lan`,
 the stubs listen on loopback only.
+
+## Safari on macOS, automated (safaridriver through an SSH tunnel)
+
+`tests/safari-webdriver.mjs` runs the checklist's steps (BT-A1 to BT-A13, BT29 and the M rows)
+on a Mac's Safari with plain WebDriver calls (Node's own `fetch`, no dependency). The stubs stay
+on this machine, on loopback, and the Mac reaches them through `ssh -R`, so no firewall rule and
+no LAN listener is needed.
+
+- `--lan 127.0.0.1` keeps every listener on loopback and makes the cross-site shell
+  `https://127.0.0.1:<node port>`. Through the tunnel that is the Mac's own loopback, so the
+  names stay the same on both sides. The PAC file then says `PROXY 127.0.0.1:<proxy port>`, which
+  is the tunnel too.
+- H (M9): the shell's M9 link is `http://127.0.0.1`, which browsers treat as potentially
+  trustworthy. The runner also opens M9 on `http://pi-01.home.example.test:<plain port>` through
+  the proxy, a plain-HTTP origin that is not loopback for the browser; that is the H reading.
+- Each test runs in its own WebDriver session (Safari starts each one with empty storage). A
+  real click is a WebDriver element click, a new tab or popup is a window handle, and a dialog is
+  answered with OK, as the checklist says. Results are the pages' own lines; they go to
+  `results/safari-macos.jsonl` (`npm run summary` reads them) and to the console.
+- What the runner does for safaridriver (found on the first run, 2026-12-01): after a click
+  that navigates, it waits for the new page itself, because the old page still answered for a
+  moment; it scrolls a frame into view before it clicks in it, because a button below the fold
+  got no event; and it records and closes any tab a click opened, because Safari opens a blocked
+  `target=_top` link or form from the frame in a new tab, and that tab took the next clicks.
+- A WebDriver session is Safari's isolated automation window: its own private-like storage,
+  cookies and tracking prevention. Cookie and storage rows (BT-A1, M3, M9) and popup blocking
+  (BT-A13) are repeated in a normal window by hand.
+
+On the Mac, a person does three things first, and undoes them after the run:
+
+1. **Allow remote automation**, once, at the Mac itself: `safaridriver --enable` in Terminal,
+   with the account's password. Over SSH this cannot be done: `safaridriver --enable` waits for
+   an authorization that needs a person, and `automationmodetool` asks for a password, even
+   under `sudo`. Undo: at the Mac, turn off "Allow remote automation" in Safari's settings (Developer
+   tab). `automationmodetool` is a separate system setting and does not undo
+   `safaridriver --enable`; `safaridriver` has no `--disable` option.
+2. **Trust the test CA** (checklist steps B2 to B8), or pass `--insecure` to the runner
+   (`acceptInsecureCerts`), which weakens what the certificate rows show. Over SSH,
+   `security add-trusted-cert` also waits for a person, and it adds the certificate before it
+   fails: delete it again (`security delete-certificate -Z <SHA-1> login.keychain`).
+3. **The automatic proxy**: `sudo networksetup -setautoproxyurl <service> http://127.0.0.1:18440/proxy.pac`.
+   Record `networksetup -getautoproxyurl <service>` first. `-setautoproxystate off` leaves the
+   URL behind; to go back to "URL: (null)", remove `ProxyAutoConfigURLString` and
+   `ProxyAutoConfigEnable` from the service's `Proxies` with `sudo scutil --prefs` (`get`,
+   `d.remove`, `set`, `commit`, `apply`).
+
+Then, on this machine (ports from 18440; `--port-base` moves them). These are the commands of
+the run of 2026-12-01 (the forward and the reverse tunnel were two `ssh` processes there; one
+works too):
+
+```sh
+node stubs/start.mjs --lan 127.0.0.1                    # leave it running
+ssh -N -o ExitOnForwardFailure=yes -L 18449:127.0.0.1:18449 <mac>
+ssh -N -o ExitOnForwardFailure=yes -R 18440:127.0.0.1:18440 -R 18441:127.0.0.1:18441 \
+    -R 18442:127.0.0.1:18442 -R 18443:127.0.0.1:18443 <mac>
+curl http://127.0.0.1:18449/status                     # {"value":{"ready":true,...}}
+node tests/safari-webdriver.mjs --webdriver http://127.0.0.1:18449 --insecure
+```
+
+The whole run took about 2 minutes. Each test opens and ends its own session; when one stops
+part-way, its session ends after safaridriver's page-load timeout (5 minutes), and until then a
+new session is refused with "The Safari instance is already paired with another WebDriver
+session".
+
+**Start safaridriver at the Mac, in Terminal: `safaridriver -p 18449`** (it listens on the Mac's
+loopback; the `-L` above reaches it). Started over SSH (`ssh <mac> 'safaridriver -p 18449'`), it
+answers, but every new session fails after about a minute with "session not created: The session
+timed out while connecting to a Safari instance", because an SSH login is not the desktop session
+that Safari runs in. `launchctl asuser` would move it there, but only as root, which this run does
+not use.
+
+**Quit Safari first (Safari, then Quit Safari, or Command-Q) and leave it closed.** safaridriver
+reuses a Safari that is already running, and a Safari that the person opened refuses the session.
+The new-session request then fails after 30 seconds with the same "The session timed out while
+connecting to a Safari instance", and the Mac's log (`/usr/bin/log show --last 5m --predicate
+'process == "Safari"'`) says "Rejecting session (…): Safari was not launched for automation".
+Closing Safari's windows is not enough: it keeps running until Quit, and `pgrep -lx Safari` on
+the Mac shows it. With Safari quit, safaridriver starts its own Safari for automation (in the
+run of 2026-12-01 it was `Safari -ApplePersistenceIgnoreStateQuietly YES --automation`, and the
+first session started in under a second). That Safari stays open after the last session; quit
+it after the run.
+
+Stop safaridriver (Ctrl+C in that Terminal), the tunnel and the stubs afterwards, then undo the
+three changes on the Mac. The results of the run of 2026-12-01 are in the design's section 5.
