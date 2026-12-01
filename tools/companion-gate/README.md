@@ -133,6 +133,14 @@ no LAN listener is needed.
   real click is a WebDriver element click, a new tab or popup is a window handle, and a dialog is
   answered with OK, as the checklist says. Results are the pages' own lines; they go to
   `results/safari-macos.jsonl` (`npm run summary` reads them) and to the console.
+- What the runner does for safaridriver (found on the first run, 2026-12-01): after a click
+  that navigates, it waits for the new page itself, because the old page still answered for a
+  moment; it scrolls a frame into view before it clicks in it, because a button below the fold
+  got no event; and it records and closes any tab a click opened, because Safari opens a blocked
+  `target=_top` link or form from the frame in a new tab, and that tab took the next clicks.
+- A WebDriver session is Safari's isolated automation window: its own private-like storage,
+  cookies and tracking prevention. Cookie and storage rows (BT-A1, M3, M9) and popup blocking
+  (BT-A13) are repeated in a normal window by hand.
 
 On the Mac, a person does three things first, and undoes them after the run:
 
@@ -152,14 +160,23 @@ On the Mac, a person does three things first, and undoes them after the run:
    `ProxyAutoConfigEnable` from the service's `Proxies` with `sudo scutil --prefs` (`get`,
    `d.remove`, `set`, `commit`, `apply`).
 
-Then, on this machine (ports from 18440; `--port-base` moves them):
+Then, on this machine (ports from 18440; `--port-base` moves them). These are the commands of
+the run of 2026-12-01 (the forward and the reverse tunnel were two `ssh` processes there; one
+works too):
 
 ```sh
 node stubs/start.mjs --lan 127.0.0.1                    # leave it running
+ssh -N -o ExitOnForwardFailure=yes -L 18449:127.0.0.1:18449 <mac>
 ssh -N -o ExitOnForwardFailure=yes -R 18440:127.0.0.1:18440 -R 18441:127.0.0.1:18441 \
-    -R 18442:127.0.0.1:18442 -R 18443:127.0.0.1:18443 -L 18449:127.0.0.1:18449 <mac>
-node tests/safari-webdriver.mjs --webdriver http://127.0.0.1:18449 --port-base 18440
+    -R 18442:127.0.0.1:18442 -R 18443:127.0.0.1:18443 <mac>
+curl http://127.0.0.1:18449/status                     # {"value":{"ready":true,...}}
+node tests/safari-webdriver.mjs --webdriver http://127.0.0.1:18449 --insecure
 ```
+
+The whole run took about 2 minutes. Each test opens and ends its own session; when one stops
+part-way, its session ends after safaridriver's page-load timeout (5 minutes), and until then a
+new session is refused with "The Safari instance is already paired with another WebDriver
+session".
 
 **Start safaridriver at the Mac, in Terminal: `safaridriver -p 18449`** (it listens on the Mac's
 loopback; the `-L` above reaches it). Started over SSH (`ssh <mac> 'safaridriver -p 18449'`), it
@@ -173,8 +190,11 @@ reuses a Safari that is already running, and a Safari that the person opened ref
 The new-session request then fails after 30 seconds with the same "The session timed out while
 connecting to a Safari instance", and the Mac's log (`/usr/bin/log show --last 5m --predicate
 'process == "Safari"'`) says "Rejecting session (…): Safari was not launched for automation".
-With Safari closed, safaridriver starts its own Safari for automation.
+Closing Safari's windows is not enough: it keeps running until Quit, and `pgrep -lx Safari` on
+the Mac shows it. With Safari quit, safaridriver starts its own Safari for automation (in the
+run of 2026-12-01 it was `Safari -ApplePersistenceIgnoreStateQuietly YES --automation`, and the
+first session started in under a second). That Safari stays open after the last session; quit
+it after the run.
 
 Stop safaridriver (Ctrl+C in that Terminal), the tunnel and the stubs afterwards, then undo the
-three changes on the Mac. The runner has not yet run against Safari (see the design's section 5,
-2026-12-01).
+three changes on the Mac. The results of the run of 2026-12-01 are in the design's section 5.

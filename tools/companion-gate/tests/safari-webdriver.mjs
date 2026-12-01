@@ -80,10 +80,16 @@ class Session {
   async findAll(css) {
     return (await this.s('POST', '/elements', { using: 'css selector', value: css })).map((e) => e[ELEMENT]);
   }
+  // safaridriver did not scroll an element inside a frame into view before a click: a button in
+  // a frame below the fold got no event at all (first contact, BT-A3's popup button and M7). So
+  // the element, and the frame on the way in, are scrolled to the middle of the view first.
   async click(css) {
-    return this.s('POST', `/element/${await this.find(css)}/click`, {});
+    const el = await this.find(css);
+    await this.exec("arguments[0].scrollIntoView({ block: 'center', inline: 'nearest' })", { [ELEMENT]: el });
+    return this.s('POST', `/element/${el}/click`, {});
   }
-  frame(id) {
+  async frame(id) {
+    if (id !== null) await this.exec("arguments[0].scrollIntoView({ block: 'center', inline: 'nearest' })", { [ELEMENT]: id });
     return this.s('POST', '/frame', { id: id === null ? null : { [ELEMENT]: id } });
   }
   top() {
@@ -140,6 +146,16 @@ async function waitFor(fn, timeout, what) {
 }
 const done = (s, timeout = 120_000) =>
   waitFor(() => s.exec('return !!document.querySelector(\'#status[data-done="1"]\')'), timeout, 'the page to say done');
+// After a click that navigates: wait until the DOCUMENT is the new one (its own location, read in
+// the page), not only the address WebDriver reports. On first contact (BT-A1, BT-A5) the next
+// step read the old page, already "done", after GET /url had given the new address.
+// `prefix`: the new page's address starts with it; `part`: or, when given, contains it.
+const at = (s, { prefix, part }, what, timeout = 30_000) =>
+  waitFor(
+    () => s.exec("const h = location.href; return (arguments[0] ? h.startsWith(arguments[0]) : h.includes(arguments[1])) && document.readyState === 'complete'", prefix || '', part || ''),
+    timeout,
+    what,
+  );
 const has = (s, css) => s.exec('return !!document.querySelector(arguments[0])', css);
 const readChecks = (s) =>
   s.exec(`return [...document.querySelectorAll('li.check')].map((l) => ({
@@ -171,8 +187,26 @@ async function dialog(s, timeout) {
     return { text: t };
   }, timeout, 'a dialog').catch((e) => (/timed out/.test(e.message) ? null : Promise.reject(e)));
 }
-const info = (id, value, text = id) => ({ id, value, verdict: 'info', text });
-const own = (id, value, expected, text = id) => ({ id, value, expected, verdict: JSON.stringify(value) === JSON.stringify(expected) ? 'pass' : 'differs', text });
+const info = (id, value, note = '') => ({ id, value, verdict: 'info', text: `${id}: ${JSON.stringify(value)} (recorded)${note ? `. ${note}` : ''}` });
+const own = (id, value, expected, note = '') => {
+  const verdict = JSON.stringify(value) === JSON.stringify(expected) ? 'pass' : 'differs';
+  return { id, value, expected, verdict, text: `${id}: ${JSON.stringify(value)} (design: ${JSON.stringify(expected)}) ${verdict.toUpperCase()}${note ? `. ${note}` : ''}` };
+};
+// Tabs that opened since `before`: each one's address is recorded, then it is closed and the
+// session goes back to the main tab. On first contact, Safari opened a sandboxed frame's
+// target=_top link and form in a NEW TAB (the shell tab stayed), and that tab took the input, so
+// the next WebDriver click into the frame never arrived until the tab was closed.
+async function sweepTabs(s, before, wait = 2000) {
+  await sleep(wait);
+  const opened = [];
+  for (const h of (await s.handles()).filter((x) => !before.includes(x))) {
+    await s.window(h);
+    opened.push(await s.exec('return location.href').catch(() => s.url()));
+    await s.close();
+  }
+  await s.window(s.main);
+  return opened;
+}
 
 // ---- the tests (gate.spec.mjs's steps, as a person does them in SAFARI-CHECKLIST.md) --------
 const TESTS = {
@@ -183,12 +217,12 @@ const TESTS = {
     await done(s);
     const set = (await readChecks(s)).filter((c) => c.id.startsWith('bt-'));
     await s.click('#back');
-    await waitFor(async () => (await s.url()).startsWith(O.ss), 15_000, 'the shell');
+    await at(s, { prefix: O.ss }, 'the shell');
     await done(s);
     const ss = await readChecks(s);
     // Step 4: the Next link to the cross-site shell (real Safari follows it in the same tab).
     await s.click('#next');
-    await waitFor(async () => (await s.url()).startsWith(O.xs), 15_000, 'the cross-site shell');
+    await at(s, { prefix: O.xs }, 'the cross-site shell');
     await done(s);
     return [...set, ...ss, ...(await readChecks(s))];
   },
@@ -201,12 +235,16 @@ const TESTS = {
     await waitFor(() => has(s, 'li.check[data-id="bt-a3.frame_cannot_navigate_top"]'), 30_000, 'the no-gesture check');
     const clicked = [];
     for (const [id, via] of [['#top-script', 'script'], ['#top-link', 'link'], ['#top-form-submit', 'form']]) {
+      const before = await s.handles();
       await s.frame(await s.find('#pane iframe'));
       await s.click(id);
       await s.top();
-      await sleep(2000);
-      const now = await s.url();
-      clicked.push(own(`bt-a3.click_${via}.shell_url_unchanged`, now === shellUrl, true, `after a click on ${id} the top page is ${now}`));
+      // A tab the click opened (Safari opens a blocked target=_top link or form there): recorded,
+      // then closed, so that the next click reaches the frame again.
+      const tabs = await sweepTabs(s, before);
+      const now = await s.exec('return location.href');
+      clicked.push(own(`bt-a3.click_${via}.shell_url_unchanged`, now === shellUrl, true, `after a click on ${id} the shell tab is ${now}`));
+      clicked.push(info(`bt-a3.click_${via}.new_tab_opened_with`, tabs.length ? tabs : false, 'a tab the click opened instead of moving the shell tab'));
       if (now !== shellUrl) return [...(await readChecks(s).catch(() => [])), ...clicked];
       await waitFor(() => has(s, `li.check[data-id="bt-a3.frame_cannot_navigate_top_on_click_${via}"]`), 10_000, `the ${via} check`);
     }
@@ -217,7 +255,7 @@ const TESTS = {
     const popup = await newHandle(s, before, 15_000);
     await done(s);
     const checks = await readChecks(s);
-    checks.push(...clicked, own('bt-a3.popup_opened', !!popup, true), own('bt-a3.shell_url_unchanged', (await s.url()) === shellUrl, true));
+    checks.push(...clicked, own('bt-a3.popup_opened', !!popup, true), own('bt-a3.shell_url_unchanged', (await s.exec('return location.href')) === shellUrl, true));
     return checks;
   },
   async 'BT-A4'(s) {
@@ -226,7 +264,7 @@ const TESTS = {
   async 'BT-A5'(s) {
     const ss = await runCase(s, O.ss, 'bt-a5');
     await s.click('#next');
-    await waitFor(async () => (await s.url()).startsWith(O.xs), 15_000, 'the cross-site shell');
+    await at(s, { prefix: O.xs }, 'the cross-site shell');
     await done(s);
     return [...ss, ...(await readChecks(s))];
   },
@@ -239,7 +277,7 @@ const TESTS = {
     const signedIn = await runCase(s, O.ss, 'bt-a7');
     // Step 18: the Next link (signed out by the 400 above): the planted cookie alone.
     await s.click('#next');
-    await waitFor(async () => (await s.url()).includes('case=bt-a7-alone'), 15_000, 'the next page');
+    await at(s, { part: 'case=bt-a7-alone' }, 'the next page');
     await done(s);
     return [...signedIn, ...(await readChecks(s))];
   },
@@ -261,12 +299,12 @@ const TESTS = {
       await s.window(tab);
       await waitFor(() => has(s, '#launch-open'), 30_000, 'the launch view');
       await s.click('#launch-open');
-      await waitFor(async () => (await s.url()).includes('/callback'), 30_000, 'the callback page');
+      await at(s, { part: '/callback' }, 'the callback page');
       await done(s);
       all.push(...(await readChecks(s)));
       if (!control && (await has(s, '#continue'))) {
         await s.click('#continue');
-        await waitFor(async () => (await s.url()).includes('a9-landed'), 30_000, 'the landing page');
+        await at(s, { part: 'a9-landed' }, 'the landing page');
         await done(s);
         all.push(...(await readChecks(s)));
       }
@@ -385,7 +423,7 @@ for (const [name, fn] of Object.entries(TESTS)) {
     error = String(e.message || e);
     if (s.id) checks = await readChecks(s).catch(() => []);
   }
-  const version = s.caps ? `${s.caps.browserName} ${s.caps.browserVersion} on ${s.caps.platformName}` : 'no session';
+  const version = s.caps ? `${s.caps.browserName} ${s.caps.browserVersion} on ${s.caps.platformName} ${s.caps['safari:platformVersion'] || ''} (${s.caps['safari:platformBuildVersion'] || ''})` : 'no session';
   appendFileSync(out, `${JSON.stringify({ test: name, engine: 'safari-macos', version, insecure, at: new Date().toISOString(), error, checks })}\n`);
   await s.quit();
   const bad = checks.filter((c) => c.verdict === 'differs');

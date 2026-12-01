@@ -13,10 +13,14 @@ safaridriver and an SSH tunnel (README.md, "Safari on macOS, automated"). A pers
 remote automation once at the Mac (`safaridriver --enable` and the account's password), and trusts
 the CA as in B2 to B8 (or the runner uses `--insecure`). The person also starts safaridriver in
 Terminal at the Mac (`safaridriver -p 18449`): started over SSH, it cannot reach Safari. Safari
-itself must be closed (Command-Q) before the run: a Safari the person opened refuses the session
-("Safari was not launched for automation"). The proxy is section B's steps 9 to 12
-with `http://127.0.0.1:18440/proxy.pac`. Steps a script cannot do, such as answering a download
-prompt, stay for this hand run. The iPhone and iPad run stays by hand.
+itself must be quit (Command-Q; closing its windows is not enough) before the run: a Safari the
+person opened refuses the session ("Safari was not launched for automation"). The proxy is
+section B's steps 9 to 12 with `http://127.0.0.1:18440/proxy.pac` (or `sudo networksetup
+-setautoproxyurl <service> http://127.0.0.1:18440/proxy.pac`). The macOS run of 2026-12-01 went
+this way with `--insecure` and took about 2 minutes; its results are in the design's section 5.
+What it could not show stays for this hand run on the Mac, in a normal Safari window: section B's
+trusted CA (the S origin) and the rows that an automation session may change (BT-A1 steps 1 to 4,
+BT-A13 steps 34 to 41, and M3 and M9 in steps 44 to 53). The iPhone and iPad run stays by hand.
 
 ## A. Start (on the computer that runs the stubs)
 
