@@ -18,6 +18,7 @@ pub(crate) mod gate;
 // import parser (T25.11); until those land, the tests are their only callers.
 #[allow(dead_code)]
 pub(crate) mod inventory;
+pub(crate) mod local_names;
 pub(crate) mod poller;
 pub(crate) mod reads;
 pub(crate) mod runtime;
