@@ -20,7 +20,7 @@ StandardError=journal
 # Root is systemd's default for a system service: no User= or Group= line. With User= set
 # (even User=root), NoNewPrivileges=yes and a seccomp filter, systemd 255 and 257 start the
 # service without CAP_SETUID in its permitted and effective sets, and no child could drop to
-# wrendns-upd (ADR-1125 point 23a; ops_903_embedded_units_are_fixed).
+# wrendns-upd (ADR-1125 point 26a; ops_903_embedded_units_are_fixed).
 # A oneshot's run time is bounded by its start timeout (RuntimeMaxSec does not apply to it):
 # the same 30 minutes as the socket services.
 TimeoutStartSec=30min
@@ -32,7 +32,7 @@ ProtectSystem=strict
 ReadWritePaths=@PREFIX@/bin
 # Nothing under /run, nor /dev/shm, /dev/mqueue or /dev/hugepages, which ProtectSystem=strict
 # and PrivateDevices=yes leave writable and shared with the host: the helper only connects to
-# systemd's sockets there (ADR-1125 point 23c).
+# systemd's sockets there (ADR-1125 point 26c).
 ReadOnlyPaths=/run -/dev/shm -/dev/mqueue -/dev/hugepages
 StateDirectory=wrendns-update
 StateDirectoryMode=0755

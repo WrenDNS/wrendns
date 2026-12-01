@@ -272,7 +272,7 @@ fn bin_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "this binary has no directory".into())
 }
 
-/// REQ: OPS-903, NFR-003 (design 4.9; ADR-1125 points 15k and 23d) — every descriptor this
+/// REQ: OPS-903, NFR-003 (design 4.9; ADR-1125 points 15k and 26d) — every descriptor this
 /// process was given from 3 up made close-on-exec, before any child starts. With
 /// `StandardInput=socket` systemd passes the connection only as standard input and output (no
 /// descriptor 3, no `LISTEN_` variable; seen on systemd 255 and 257), so on the shipped units

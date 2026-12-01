@@ -26,7 +26,7 @@ TriggerLimitBurst=6000
 # most 31 x 150 = 4,650 connections, under the 6,000 above, so a storm from the node cannot stop
 # the socket. systemd before 255 has no such limit (it logs these two keys as unknown and
 # ignores them); there a storm stops the socket within seconds, after about 75 to 90 root
-# instances, until root restarts it (ADR-1125 point 23f).
+# instances, until root restarts it (ADR-1125 point 26f).
 PollLimitIntervalSec=2s
 PollLimitBurst=150
 

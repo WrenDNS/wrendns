@@ -446,7 +446,7 @@ fn ops_903_unsafe_update_user_refuses_installs() {
 // `ExecStart=` is exactly `update-helper serve`, `serve-job` and `recover` with no other
 // argument; the job and recovery services carry both `ConditionPathExists=`; each has exactly
 // `CAP_SETUID CAP_SETGID CAP_KILL` and the hardening of design 4.9 (with `/run`, `/dev/shm`,
-// `/dev/mqueue` and `/dev/hugepages` read-only, ADR-1125 point 23c), and no environment.
+// `/dev/mqueue` and `/dev/hugepages` read-only, ADR-1125 point 26c), and no environment.
 #[test]
 fn ops_903_embedded_units_are_fixed() {
     let units = render(Path::new("/opt/wren/"));
@@ -501,13 +501,13 @@ fn ops_903_embedded_units_are_fixed() {
             "{name}"
         );
         assert!(values(&t, "AmbientCapabilities").is_empty(), "{name}");
-        // Root by systemd's default, never by a `User=` line (ADR-1125 point 23a).
+        // Root by systemd's default, never by a `User=` line (ADR-1125 point 26a).
         assert_no_user_line(name, &t);
         for (k, v) in [
             ("NoNewPrivileges", "yes"),
             ("ProtectSystem", "strict"),
             ("ReadWritePaths", "/opt/wren/bin"),
-            // REQ: OPS-903 (T43.2 AC 10; ADR-1125 point 23c) — nothing writable under `/run`
+            // REQ: OPS-903 (T43.2 AC 10; ADR-1125 point 26c) — nothing writable under `/run`
             // or in the host's shared `/dev` file systems.
             (
                 "ReadOnlyPaths",
@@ -556,7 +556,7 @@ fn ops_903_embedded_units_are_fixed() {
     );
 }
 
-// REQ: OPS-903 (T43.2 AC 9; ADR-1125 point 23a) — the three services run as root without a
+// REQ: OPS-903 (T43.2 AC 9; ADR-1125 point 26a) — the three services run as root without a
 // `User=` or `Group=` line, `root` included: with `User=` set, `NoNewPrivileges=yes` and a
 // seccomp filter, systemd 255 and 257 start the service without `CAP_SETUID` in its permitted and
 // effective sets (`0x60`, not `0xe0`), so the fetch child, the test child and the sweep could not
@@ -598,10 +598,10 @@ fn assert_no_user_line(name: &str, text: &str) {
 
 /// Why `User=` and `DynamicUser=` stay out of the services.
 const LOSES_SETUID: &str = "with it (root too), NoNewPrivileges=yes and a seccomp filter, systemd \
-    starts the helper without CAP_SETUID and no child can drop to wrendns-upd (ADR-1125 point 23a)";
+    starts the helper without CAP_SETUID and no child can drop to wrendns-upd (ADR-1125 point 26a)";
 /// Why `Group=` and `SupplementaryGroups=` stay out of the services.
 const NOT_DEFAULT: &str = "root's identity comes only from systemd's default (uid 0, gid 0, no \
-    supplementary group beyond what PID 1 has), not from a line in the unit (ADR-1125 point 23a)";
+    supplementary group beyond what PID 1 has), not from a line in the unit (ADR-1125 point 26a)";
 
 // REQ: OPS-903 (T43.2 AC 9; ADR-1124 point 1) — the timer's schedule, the sockets' ownership
 // and limits, and the CLI takes no argument after the three commands.
@@ -639,13 +639,13 @@ fn ops_903_embedded_timer_and_sockets_are_fixed() {
             ("SocketMode", "0660"),
             ("Accept", "yes"),
             ("MaxConnections", "4"),
-            // REQ: OPS-903 (T43.2 AC 3; ADR-1125 point 23b) — every connection counts, those
+            // REQ: OPS-903 (T43.2 AC 3; ADR-1125 point 26b) — every connection counts, those
             // refused at `MaxConnections` too: the 2,100 of the flood case are under half of
             // 6,000 however fast systemd takes them, and a storm averages at most 100 root
             // instances a second, 4 at once, before the socket stops.
             ("TriggerLimitIntervalSec", "60s"),
             ("TriggerLimitBurst", "6000"),
-            // REQ: OPS-903, NFR-003 (T43.2 AC 3; ADR-1125 point 23f) — systemd's own default from
+            // REQ: OPS-903, NFR-003 (T43.2 AC 3; ADR-1125 point 26f) — systemd's own default from
             // 255, stated: any 60 s holds at most 31 x 150 = 4,650 connections, under 6,000, so a
             // storm from the node cannot stop a socket (before 255 the keys are ignored).
             ("PollLimitIntervalSec", "2s"),

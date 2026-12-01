@@ -407,7 +407,7 @@ instance_pid() { # unit-glob binary
 # CAP_SETUID (bits 5 to 7, 0xe0) bounding, permitted and effective, none ambient; the connection
 # on standard input and output and passed by systemd nowhere else (no LISTEN_ variable), and
 # every descriptor from 3 up close-on-exec. (With User= in units version 1, systemd left
-# CAP_SETUID out of the permitted and effective sets, 0x60; ADR-1125 point 23a.)
+# CAP_SETUID out of the permitted and effective sets, 0x60; ADR-1125 point 26a.)
 inspect_instance() { # pid what unit-glob
   local s f v conn fd n t fl
   s="$(cat "/proc/$1/status" 2>/dev/null)" || ufail "$3" "$2: the instance ended before it was read"
@@ -477,7 +477,7 @@ sandbox_paths() { # pid what unit-glob
     fi
     grep -q "Read-only file system" <<<"$err" || ufail "$3" "$2: writing in $p failed, but not as a read-only file system: $err"
   done
-  # REQ: OPS-903 (T43.2 AC 10; ADR-1125 point 23c) — ProtectSystem=strict leaves /run writable,
+  # REQ: OPS-903 (T43.2 AC 10; ADR-1125 point 26c) — ProtectSystem=strict leaves /run writable,
   # and PrivateDevices=yes the host's own /dev/shm and /dev/mqueue: the units make them read-only
   # (the helper only connects to systemd's sockets there). The private /tmp and /var/tmp and the
   # kernel's API file systems stay writable.
@@ -757,7 +757,7 @@ for u in wrendns-update.socket wrendns-update-job.socket; do
   systemctl is-active --quiet "$u" \
     || ufail "$u" "$u stopped listening after 2,000 connections in 10 s (Result=$r)"
 done
-# REQ: OPS-903 (T43.2 AC 3; ADR-1125 point 23b) — the margin, not the runner's speed, keeps the
+# REQ: OPS-903 (T43.2 AC 3; ADR-1125 point 26b) — the margin, not the runner's speed, keeps the
 # sockets up: every connection a socket has taken since it started (accepted, or refused at
 # MaxConnections, which count toward the trigger limit too) is at most half its burst, so no
 # trigger-limit interval could have held the limit however fast systemd took them.
@@ -769,7 +769,7 @@ for u in wrendns-update.socket wrendns-update-job.socket; do
   { [ "$burst" = 6000 ] && [ "$ivl" = 1min ]; } || fail "$u runs with the trigger limit $burst in $ivl, not 6000 in 1min"
   [ $(( total * 2 )) -le "$burst" ] \
     || fail "$u took $total connections, more than half its trigger limit ($burst in $ivl): the flood case has no margin"
-  # REQ: OPS-903, NFR-003 (ADR-1125 point 23f) — from systemd 255 the poll limit holds any 60 s
+  # REQ: OPS-903, NFR-003 (ADR-1125 point 26f) — from systemd 255 the poll limit holds any 60 s
   # to 31 x 150 = 4,650 connections, under the burst, so a storm cannot stop the socket either.
   # An older systemd has no such property (empty): there a storm can, and the line says so.
   pb="$(systemctl show -p PollLimitBurst --value "$u")"
@@ -779,7 +779,7 @@ for u in wrendns-update.socket wrendns-update-job.socket; do
     [ $(( (60 / 2 + 1) * pb )) -lt "$burst" ] || fail "$u: the poll limit lets a storm reach the trigger limit"
     echo "ops_903: $u poll limit $pb in $pi: at most $(( (60 / 2 + 1) * pb )) connections in any 60 s"
   else
-    echo "ops_903: $u: this systemd has no poll limit; a connection storm can stop the socket (ADR-1125 point 23f)"
+    echo "ops_903: $u: this systemd has no poll limit; a connection storm can stop the socket (ADR-1125 point 26f)"
   fi
 done
 # Every one of the 2,000 connected (none refused by a full listen queue or a stopped socket).
