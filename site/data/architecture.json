@@ -164,6 +164,15 @@
       "reqs": [],
       "code": "crates/wrendns-git/src"
     },
+    "wrendns-observation": {
+      "layer": "control",
+      "summary": "The observation record the node sends to the CMDB companion, and its normalisers.",
+      "detail": "One small library that the node and the CMDB companion both link, so a record from any source meets the same rules: serials upper case and alphanumeric with placeholders refused, MACs as 12 lower hex digits with virtual-router and multicast addresses refused, FQDNs as lower-case A-labels, status mapped per source, and device text cleaned and cut. It also computes each observation's id and body hash, keeps the desktop app's claimed report at the lowest rank, and holds the configuration's SafeString. It depends on nothing on the DNS path.",
+      "types": ["Observation", "ObsId", "Mac", "Status", "NameKind", "SafeString"],
+      "adrs": ["ADR-1118"],
+      "reqs": ["DSC-918", "DSC-015"],
+      "code": "crates/wrendns-observation/src"
+    },
     "wrendns-support": {
       "layer": "control",
       "summary": "The support package's pure core: a tar.gz writer, pseudonyms, redaction, and settings classification.",

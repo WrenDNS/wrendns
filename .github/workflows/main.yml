@@ -75,6 +75,7 @@ jobs:
                   "crates/wrendns-api/**",
                   "crates/wrendns-store/**",
                   "crates/wrendns-config/**",
+                  "crates/wrendns-observation/**",
                   "Cargo.lock",
                   "Dockerfile",
                   "deploy/cluster3/**",
