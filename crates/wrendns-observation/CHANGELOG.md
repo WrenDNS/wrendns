@@ -7,6 +7,12 @@ fields are only added (design `docs/design/cmdb-companion.md` section 3.4).
 
 ## Unreleased
 
+### Changed (2026-12-01, owner decision)
+
+- `lists`: `PLACEHOLDER_SERIALS` gains `DEFAULTSTRING`, `NOTSPECIFIED`, `NULL` and `1234567890`;
+  `REFUSED_MAC_PREFIXES` gains HSRP version 2, HSRP for IPv6 and GLBP. A record those entries
+  match is now refused; no other record changes.
+
 ### Added (T31.9a, 2026-11-30)
 
 - `SCHEMA` (`"wrendns.observation/1"`).
