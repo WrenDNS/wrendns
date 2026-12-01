@@ -420,6 +420,7 @@ fn clu_902_no_other_member_serving_dns_refuses_the_step() {
                 since_ms: NOW - 1,
                 reason: "x".into(),
                 by: "op".into(),
+                ..MaintenanceWindow::default()
             });
         }),
     ];
@@ -1308,4 +1309,117 @@ fn clu_902_the_first_heartbeat_carries_the_helpers_job() {
     let c2 = lone_primary(other.path());
     seed_at(&test_paths(other.path()), true, &c2);
     assert_eq!(c2.local_state().update.job, None);
+}
+
+// REQ: CLU-902 (ADR-1124 point 13, design 6.4 step 2, ADR-1125 point 21j) — which of the helper's
+// answers to an install end the step's window: a refusal, a missing or unreachable socket; never
+// `busy` (a job is already under way) nor a connection that ended without an answer or timed out.
+#[test]
+fn clu_902_which_install_answers_end_the_steps_window() {
+    let ans = |v: serde_json::Value| -> Result<serde_json::Value, client::AskError> { Ok(v) };
+    assert!(!order::refusal_ends_window(&ans(serde_json::json!({
+        "ok": false, "code": "busy", "sentence": "a job is under way"
+    }))));
+    assert!(order::refusal_ends_window(&ans(serde_json::json!({
+        "ok": false, "code": "disabled", "sentence": "off"
+    }))));
+    assert!(!order::refusal_ends_window(&ans(
+        serde_json::json!({"ok": true, "job": JOB_B})
+    )));
+    assert!(order::refusal_ends_window(&Err(client::AskError::Missing)));
+    assert!(order::refusal_ends_window(&Err(
+        client::AskError::Unreachable("refused".into())
+    )));
+    assert!(!order::refusal_ends_window(&Err(
+        client::AskError::NoAnswer
+    )));
+    assert!(!order::refusal_ends_window(&Err(client::AskError::Bad(
+        "no answer in time".into()
+    ))));
+}
+
+/// Waits (at most 5 s) until `f` holds.
+async fn until(f: impl Fn() -> bool) -> bool {
+    for _ in 0..100 {
+        if f() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    f()
+}
+
+// REQ: CLU-902, OPS-903 (T43.5 AC 15, design 6.5) — a single node's own order, through its own
+// handler: judged against its own record (a step the record does not name asks nothing and writes
+// no window); its step's window, owned by the rollout, written before its own helper is asked the
+// closed `install` line; the helper's `busy` keeps the window, its refusal ends it.
+#[tokio::test]
+async fn clu_902_a_single_nodes_own_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = test_paths(dir.path());
+    let src = sources_with(dir.path(), None, true);
+    let single = UpdateRolloutMsg {
+        id: "r1".into(),
+        epoch: 1,
+        rev: 2,
+        state: "running".into(),
+        current: 1,
+        steps: vec![UpdateStepMsg {
+            number: 1,
+            node_id: "local".into(),
+            state: "ordered".into(),
+            ..UpdateStepMsg::default()
+        }],
+        ..UpdateRolloutMsg::default()
+    };
+    let body = |step: u32| {
+        serde_json::to_vec(&Order {
+            step,
+            epoch: 1,
+            sent_ms: crate::maintenance::now_ms(),
+            ..order()
+        })
+        .unwrap()
+    };
+    let got = fake_helper(
+        &p.main_socket,
+        vec![
+            r#"{"ok":false,"code":"busy","sentence":"a job is under way"}"#,
+            r#"{"ok":false,"code":"disabled","sentence":"updates are off"}"#,
+        ],
+    );
+    let ask = |step: u32| {
+        order::handle_local_at(
+            Arc::clone(&src),
+            "local".into(),
+            single.clone(),
+            order::KIND_STEP.into(),
+            body(step),
+            p.clone(),
+        )
+    };
+    let window = || src.maintenance.current(crate::maintenance::now_ms());
+    let a = ask(2).await;
+    assert_eq!(
+        (a["code"].as_str(), a["reason"].as_str()),
+        (Some("step_refused"), Some("not_this_step")),
+        "{a}"
+    );
+    assert!(window().is_none(), "no window for a step not named");
+    assert!(got.lock().unwrap().is_empty(), "nothing asked");
+    let a = ask(1).await;
+    assert_eq!(a, serde_json::json!({"ok": true, "outcome": "asked"}));
+    let w = window().expect("the step's window");
+    assert_eq!(w.update.as_deref(), Some("r1"));
+    assert!(until(|| got.lock().unwrap().len() == 1).await);
+    assert_eq!(got.lock().unwrap()[0], client::install_line("1.4.0"));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        window().is_some(),
+        "busy: a job is under way, the window stays"
+    );
+    let a = ask(1).await;
+    assert_eq!(a["ok"], true);
+    assert!(until(|| got.lock().unwrap().len() == 2).await);
+    assert!(until(|| window().is_none()).await, "the refusal ends it");
 }

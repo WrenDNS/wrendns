@@ -55,7 +55,8 @@ pub(crate) struct Skip {
 /// The plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
-    /// `<made at, hex ms>-<digest>`: what the start must name (design 8.1).
+    /// `<made at, hex ms>-<digest>-<seal>`: what the start must name (design 8.1); the seal is this
+    /// process's HMAC over the first two (ADR-1125 point 21k).
     pub(crate) id: String,
     pub(crate) target: Target,
     pub(crate) steps: Vec<PlanStep>,
@@ -256,7 +257,8 @@ pub(crate) fn plan(w: &World, t: &Target) -> Plan {
     }
     let dns_gap = !w.clustered && !steps.is_empty();
     let made = format!("{:x}", w.now_ms);
-    let id = format!("{made}-{}", digest(t, &steps, &skipped, dns_gap));
+    let d = digest(t, &steps, &skipped, dns_gap);
+    let id = format!("{made}-{d}-{}", seal(&made, &d));
     Plan {
         id,
         target: t.clone(),
@@ -270,12 +272,53 @@ pub(crate) fn plan(w: &World, t: &Target) -> Plan {
 /// REQ: CLU-902 (design 8.1) — whether `plan_id` names this plan, made at most 10 minutes ago;
 /// else `plan_stale` (the index, the members or their versions changed, or it is too old).
 pub(crate) fn current(plan: &Plan, plan_id: &str, now_ms: u64) -> bool {
-    let Some((made, digest)) = plan_id.split_once('-') else {
+    let mut parts = plan_id.split('-');
+    let (Some(made_hex), Some(digest), Some(mac), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
         return false;
     };
-    let Ok(made) = u64::from_str_radix(made, 16) else {
+    // REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 21k) — only a plan this process issued: the
+    // time it was made and its digest are sealed with this process's own key, so an entry node can
+    // neither move the time nor name a plan the primary never showed.
+    if !same(&seal(made_hex, digest), mac) {
+        return false;
+    }
+    let Ok(made) = u64::from_str_radix(made_hex, 16) else {
         return false;
     };
     let fresh = now_ms >= made && now_ms - made <= PLAN_VALID_MS;
-    fresh && plan.id.split_once('-').is_some_and(|(_, d)| d == digest)
+    fresh && plan.id.split('-').nth(1).is_some_and(|d| d == digest)
+}
+
+/// REQ: CLU-902 (ADR-1125 point 21k) — this process's key for the plans it issues: random, never
+/// stored, so a restart or a new primary makes every older plan `plan_stale`.
+fn plan_key() -> Option<&'static ring::hmac::Key> {
+    static KEY: std::sync::OnceLock<Option<ring::hmac::Key>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let rng = ring::rand::SystemRandom::new();
+        ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &rng).ok()
+    })
+    .as_ref()
+}
+
+/// The seal over a plan's time and digest: 16 bytes of HMAC-SHA256, in hex. Without a key (no
+/// system randomness) it is empty, and no plan is ever current.
+fn seal(made: &str, digest: &str) -> String {
+    use std::fmt::Write as _;
+    let Some(key) = plan_key() else {
+        return String::new();
+    };
+    let tag = ring::hmac::sign(key, format!("{made}|{digest}").as_bytes());
+    tag.as_ref()[..16].iter().fold(String::new(), |mut o, b| {
+        let _ = write!(o, "{b:02x}");
+        o
+    })
+}
+
+/// Compares two seals in time independent of where they differ; an empty seal matches nothing.
+fn same(a: &str, b: &str) -> bool {
+    !a.is_empty()
+        && a.len() == b.len()
+        && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }

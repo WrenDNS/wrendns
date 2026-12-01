@@ -1972,6 +1972,7 @@ fn clu_005_a_git_node_handover_ends_with_the_step_down() {
             since_ms: now,
             reason: "test".into(),
             by: "test".into(),
+            ..MaintenanceWindow::default()
         }),
         true,
     );
@@ -1980,6 +1981,39 @@ fn clu_005_a_git_node_handover_ends_with_the_step_down() {
     assert!(c.stepping_down());
     c.set_maintenance(None, false);
     assert!(!c.stepping_down());
+}
+
+// REQ: CLU-902, OPS-010 (T43.5, ADR-1125 point 21m) — the heartbeat names the update rollout that
+// owns the node's maintenance window, and nothing for an operator's window.
+#[test]
+fn clu_902_the_heartbeat_names_the_rollout_owning_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = Identity::init(
+        dir.path(),
+        "home",
+        vec!["https://127.0.0.1:1".into()],
+        "k8s",
+    )
+    .unwrap();
+    let c = Cluster::new(id, "0.1.0");
+    let now = now_ms();
+    let beat = |c: &Cluster| match c.heartbeat(&EchoSlot::default()).body {
+        Some(Body::Heartbeat(hb)) => hb,
+        other => panic!("{other:?}"),
+    };
+    let window = |update: &str| MaintenanceWindow {
+        until_ms: now + 600_000,
+        since_ms: now,
+        reason: "update to 1.5.0".into(),
+        by: "update rollout r1".into(),
+        update: update.into(),
+    };
+    c.set_maintenance(Some(window("r1")), false);
+    assert_eq!(beat(&c).maintenance_update.as_deref(), Some("r1"));
+    c.set_maintenance(Some(window("")), false);
+    let hb = beat(&c);
+    assert_eq!(hb.maintenance_update, None);
+    assert_eq!(hb.maintenance_by, "update rollout r1");
 }
 
 // REQ: CLU-001 (ADR-155, GitHub issue #5) — removing a node: the primary drops it from the

@@ -256,6 +256,12 @@ pub struct Heartbeat {
     /// Absent from older nodes (`None`): the flag a peer already holds stays.
     #[prost(bool, optional, tag = "47")]
     pub emergency: Option<bool>,
+    /// REQ: CLU-902, OPS-010 (T43.5, ADR-1125 point 21m) - the update rollout that owns the
+    /// sender's maintenance window, if one does: the primary tells a step's window from an
+    /// operator's by this, never by the free-text `maintenance_by`. Absent from older nodes and for
+    /// a window no rollout owns.
+    #[prost(string, optional, tag = "48")]
+    pub maintenance_update: Option<String>,
 }
 
 /// REQ: OPS-903, CLU-902 (T43.4, design 6.2) - a node's update helper as the node reads it: the
@@ -830,6 +836,22 @@ mod tests {
             bytes.len()
         );
         assert_eq!(UpdateRolloutMsg::decode(&bytes[..]).unwrap(), r);
+        // The bounds are in bytes (ADR-1125 point 21e): multi-byte text at them fits as well; the
+        // same number of characters would not have.
+        let multi = UpdateRolloutMsg {
+            by: "\u{e9}".repeat(32),
+            entry: "\u{e9}".repeat(32),
+            why: "\u{1f600}".repeat(50),
+            ..r.clone()
+        };
+        assert!(multi.within_bounds(), "{} bytes", multi.encoded_len());
+        let chars = UpdateRolloutMsg {
+            by: "\u{e9}".repeat(64),
+            entry: "\u{e9}".repeat(64),
+            why: "\u{1f600}".repeat(200),
+            ..r.clone()
+        };
+        assert!(!chars.within_bounds(), "{} bytes", chars.encoded_len());
         let old = RolloutT434::decode(&bytes[..]).unwrap();
         assert_eq!(
             (old.id.as_str(), old.epoch, old.rev),
@@ -1041,6 +1063,16 @@ mod tests {
             ..Heartbeat::default()
         };
         assert_eq!(Heartbeat::decode(&new.encode_to_vec()[..]).unwrap(), new);
+        assert_eq!(hb.maintenance_update, None);
+        // REQ: CLU-902 (ADR-1125 point 21m) - the rollout owning the window round-trips.
+        let owned = Heartbeat {
+            maintenance_update: Some("r1".into()),
+            ..new
+        };
+        assert_eq!(
+            Heartbeat::decode(&owned.encode_to_vec()[..]).unwrap(),
+            owned
+        );
     }
 
     /// REQ: CLU-015, CLU-010 (ADR-903 §6) — the secrets fields are optional both ways: an older

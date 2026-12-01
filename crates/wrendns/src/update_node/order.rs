@@ -255,10 +255,17 @@ fn sender_record<'a>(
     if epoch != s.epoch {
         return Err(Reason::EpochMismatch);
     }
-    if primary.emergency || (s.authority_gitops && primary.config_source != "gitops") {
+    if emergency(s, primary) {
         return Err(Reason::EmergencyPrimary);
     }
     Ok(primary.update.rollout.as_ref())
+}
+
+/// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 19d) — `m` is an emergency primary: its
+/// heartbeat says so, or the cluster's authority is Git and it is not Git-managed. It orders no
+/// update, and its rollout record is never kept (T43.5).
+pub(crate) fn emergency(s: &Snapshot, m: &Member) -> bool {
+    m.emergency || (s.authority_gitops && m.config_source != "gitops")
 }
 
 /// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 19d) — the member this node knows as primary:
@@ -472,7 +479,18 @@ pub(crate) async fn handle(
             refuse(&src, Some(&cluster), &peer, &kind, None, &r).await;
             refused(&r)
         }
-        Some(o) => take(&src, Some(&cluster), &snap, &peer, &kind, &o).await,
+        Some(o) => {
+            take(
+                &src,
+                Some(&cluster),
+                &snap,
+                &peer,
+                &kind,
+                &o,
+                super::paths(),
+            )
+            .await
+        }
     };
     serde_json::to_vec(&answer).map_err(|e| e.to_string())
 }
@@ -485,6 +503,18 @@ pub(crate) async fn handle_local(
     record: UpdateRolloutMsg,
     kind: String,
     body: Vec<u8>,
+) -> Value {
+    handle_local_at(src, me, record, kind, body, super::paths()).await
+}
+
+/// [`handle_local`] with the helper's sockets at `paths`.
+pub(crate) async fn handle_local_at(
+    src: Arc<crate::http::Sources>,
+    me: String,
+    record: UpdateRolloutMsg,
+    kind: String,
+    body: Vec<u8>,
+    paths: super::Paths,
 ) -> Value {
     let snap = Snapshot {
         me: me.clone(),
@@ -506,7 +536,7 @@ pub(crate) async fn handle_local(
             refuse(&src, None, &me, &kind, None, &r).await;
             refused(&r)
         }
-        Some(o) => take(&src, None, &snap, &me, &kind, &o).await,
+        Some(o) => take(&src, None, &snap, &me, &kind, &o, paths).await,
     }
 }
 
@@ -587,6 +617,7 @@ async fn take(
     peer: &str,
     kind: &str,
     o: &Order,
+    paths: super::Paths,
 ) -> Value {
     let checked = if kind == KIND_STEP {
         check_step(snap, peer, o)
@@ -602,7 +633,6 @@ async fn take(
         }
         Ok(job) => job,
     };
-    let paths = super::paths();
     match job {
         None => {
             // The row records the request made of the helper (`asked`): the helper answers only after
@@ -632,9 +662,7 @@ async fn take(
                     client::INSTALL_WAIT,
                 )
                 .await;
-                // REQ: CLU-902 (ADR-1124 point 13) — a refusal ends the step, and so its window (the
-                // helper records no job for a refusal, so the node's loop would not see one end).
-                if !matches!(&r, Ok(v) if client::refusal(v).is_none()) {
+                if refusal_ends_window(&r) {
                     end_step_window(&src, &o.rollout, "the update helper refused the install");
                 }
                 note_answer(&src, cluster.as_ref(), &peer, &o, &kind, &r, "job").await;
@@ -665,6 +693,21 @@ async fn take(
                 Err(e) => json!({"ok": false, "code": e.code(), "sentence": e.to_string()}),
             }
         }
+    }
+}
+
+/// REQ: CLU-902 (ADR-1124 point 13, design 6.4 step 2, ADR-1125 point 21j) — whether the helper's
+/// answer to an install ends the step's window: a refusal does (the helper records no job for it,
+/// so the node's loop would not see one end), except `busy`, which says a job is already under way
+/// (a repeated order met the first one's): that job ends the window when it reaches probation or
+/// ends, and the node must not report ready while it may still restart. Of the failures to ask, only
+/// a missing or unreachable socket ends it (the helper never took the request); a connection that
+/// ended without an answer, or no answer in time, may hide a job under way, so the window then ends
+/// with the job or by its 20-minute limit.
+pub(crate) fn refusal_ends_window(r: &Result<Value, AskError>) -> bool {
+    match r {
+        Ok(v) => client::refusal(v).is_some_and(|(code, _)| code != "busy"),
+        Err(e) => matches!(e, AskError::Missing | AskError::Unreachable(_)),
     }
 }
 

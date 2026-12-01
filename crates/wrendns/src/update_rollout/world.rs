@@ -10,10 +10,6 @@ use wrendns_cluster::wire::{UpdateHelperMsg, UpdateJobMsg, UpdateOrderMsg};
 
 use crate::update_node::view::MID_JOB;
 
-/// REQ: CLU-902 (design 6.4 step 2) — the `by` of a maintenance window an update rollout owns,
-/// followed by the rollout's ID.
-pub(crate) const WINDOW_BY: &str = "update rollout ";
-
 /// The helper's terminal job states (design 4.8).
 pub(crate) const JOB_TERMINAL: [&str; 6] = [
     "committed",
@@ -78,10 +74,12 @@ impl Node {
         self.maintenance.as_ref().filter(|w| w.active(now_ms))
     }
 
-    /// In maintenance an operator started (not an update rollout's step window).
+    /// In maintenance an operator started (not an update rollout's step window). Told by the
+    /// window's `update` field (heartbeat tag 48), never by its free-text `by`, which an operator's
+    /// name could imitate (ADR-1125 point 21m).
     pub(crate) fn operator_maintenance(&self, now_ms: u64) -> bool {
         self.in_maintenance(now_ms)
-            .is_some_and(|w| !w.by.starts_with(WINDOW_BY))
+            .is_some_and(|w| w.update.is_empty())
     }
 
     /// Serving DNS for the cluster: connected, ready, out of maintenance.

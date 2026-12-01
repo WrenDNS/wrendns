@@ -79,10 +79,8 @@ pub fn check_secs(secs: u32, max: u32) -> Result<u32, Problem> {
 /// caller besides the rollout that may replace or end a window an update rollout owns (never a
 /// token, an agent or Basic, whatever the scopes).
 pub fn admin_session(p: &crate::auth::Principal) -> bool {
-    p.agent.is_none()
-        && p.display.is_none()
-        && p.role == crate::auth::Role::Admin
-        && matches!(p.via, crate::auth::Via::Session { .. })
+    // The guarded settings' own rule, so the two never drift apart.
+    crate::guarded_api::require_admin_session(p).is_ok()
 }
 
 /// Start maintenance on a node.
@@ -245,5 +243,50 @@ mod tests {
             agent.hint
         );
         assert!(check_secs(2 * 3600, AGENT_MAX_SECS).is_ok());
+    }
+
+    // REQ: CLU-902, OPS-010 (T43.5 AC 13, ADR-1124 point 13) — only an administrator's interactive
+    // session may replace or end a window an update rollout owns: never a token (an
+    // `ops:maintenance` one or an admin's), Basic, an agent token, a display session, or an
+    // operator's or viewer's session.
+    #[test]
+    fn clu_902_only_an_admins_session_is_an_admin_session() {
+        use crate::auth::{AgentGrant, Principal, Role, Via};
+        let session = || Via::Session {
+            id_hash: vec![1, 2, 3],
+            csrf: "c".into(),
+        };
+        let p = |role: Role, via: Via| Principal {
+            user_id: 1,
+            username: "alice".into(),
+            role,
+            via,
+            agent: None,
+            display: None,
+        };
+        assert!(admin_session(&p(Role::Admin, session())));
+        assert!(!admin_session(&p(Role::Operator, session())));
+        assert!(!admin_session(&p(Role::Viewer, session())));
+        assert!(!admin_session(&p(
+            Role::Admin,
+            Via::Token { id: "t".into() }
+        )));
+        assert!(!admin_session(&p(
+            Role::Operator,
+            Via::Token { id: "t".into() }
+        )));
+        assert!(!admin_session(&p(Role::Admin, Via::Basic)));
+        let mut agent = p(Role::Admin, session());
+        agent.agent = Some(AgentGrant {
+            token_name: "bot".into(),
+            scopes: ["ops:maintenance".to_owned()].into_iter().collect(),
+            group: None,
+            rate_per_minute: None,
+            client: None,
+        });
+        assert!(!admin_session(&agent));
+        let mut display = p(Role::Admin, session());
+        display.display = Some("wall".into());
+        assert!(!admin_session(&display));
     }
 }

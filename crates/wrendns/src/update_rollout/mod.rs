@@ -45,8 +45,12 @@ use self::world::{Node, Target, World};
 pub(crate) const KIND: &str = "update.rollout";
 /// The longest forwarded request read.
 const REQUEST_MAX: usize = 8 * 1024;
-/// The longest reason an administrator gives (one line).
+/// The longest reason an administrator gives (one line), in characters as typed; the record keeps at
+/// most this many bytes of it (ADR-1125 point 21e).
 pub(crate) const WHY_MAX: usize = 200;
+/// REQ: CLU-902 (ADR-1125 point 21e) — the longest administrator's name a request may carry (in
+/// characters), and the bytes the record keeps of it and of the entry node.
+pub(crate) const BY_MAX: usize = 64;
 /// How long an order waits for the node's answer.
 const ORDER_WAIT: Duration = Duration::from_secs(40);
 /// A single node's name in its own record.
@@ -133,15 +137,6 @@ impl Op {
             Self::Cancel => "cancel",
         }
     }
-
-    /// What the proof is bound to: the plan, or the node.
-    fn bound(&self) -> &str {
-        match self {
-            Self::Start { plan_id, .. } => plan_id,
-            Self::Retry { node } | Self::Skip { node } => node,
-            Self::Cancel => "",
-        }
-    }
 }
 
 /// A request to the primary.
@@ -181,10 +176,41 @@ impl Refused {
     }
 }
 
-/// REQ: API-910, CLU-902 (ADR-1124 point 18) — the primary's own check of a proof for one
-/// operation: the kind of proof it accepted, or the refusal. T43.6 installs it.
-pub(crate) type Verify =
-    fn(&crate::http::Sources, &str, Option<&Proof>, &str, &str) -> Result<String, Refused>;
+/// REQ: API-910, CLU-902 (ADR-1124 points 11 and 18) — where a request reached the primary: its own
+/// API (a direct request), or forwarded by the entry node its stream's certificate names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Entry {
+    /// The entry node's ID (this node's own for a direct request).
+    pub(crate) node: String,
+    /// Forwarded over the cluster channel (`false`: made on this node's own API).
+    pub(crate) forwarded: bool,
+}
+
+impl Entry {
+    /// A request forwarded by `peer` (the stream's certificate).
+    pub(crate) fn forwarded(peer: &str) -> Self {
+        Self {
+            node: peer.to_owned(),
+            forwarded: true,
+        }
+    }
+
+    /// A request made on this node's own API.
+    #[allow(dead_code)] // T43.6's routes on the primary
+    pub(crate) fn direct(me: &str) -> Self {
+        Self {
+            node: me.to_owned(),
+            forwarded: false,
+        }
+    }
+}
+
+/// REQ: API-910, CLU-902 (ADR-1124 points 11 and 18) — the primary's own check of a proof for one
+/// operation: the kind of proof it accepted, or the refusal. It gets the entry node (forwarded or
+/// direct: failures are counted and locked per entry node, a direct sign-in on the primary never)
+/// and the whole request (the administrator, the proof and every field of the operation it is
+/// bound to). T43.6 installs it.
+pub(crate) type Verify = fn(&crate::http::Sources, &Entry, &Request) -> Result<String, Refused>;
 
 static VERIFY: OnceLock<Verify> = OnceLock::new();
 
@@ -195,14 +221,8 @@ pub(crate) fn set_verifier(f: Verify) {
 }
 
 /// The check this build has: none until T43.6 installs one, so every proof is refused.
-fn unchecked(
-    _: &crate::http::Sources,
-    _: &str,
-    proof: Option<&Proof>,
-    _: &str,
-    _: &str,
-) -> Result<String, Refused> {
-    Err(match proof {
+fn unchecked(_: &crate::http::Sources, _: &Entry, req: &Request) -> Result<String, Refused> {
+    Err(match &req.proof {
         None => Refused::new(
             403,
             "reauth_required",
@@ -257,16 +277,23 @@ impl Hub {
     }
 }
 
-static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
+/// The hubs by their record's path: one in a running node; one per data directory in tests, so a
+/// test's record never leaks into another's.
+static HUBS: Mutex<Vec<Arc<Hub>>> = Mutex::new(Vec::new());
 
 /// This node's hub (made at the first use, with the record from disk).
 pub(crate) fn hub(src: &crate::http::Sources) -> Arc<Hub> {
-    Arc::clone(HUB.get_or_init(|| {
-        let data = PathBuf::from(src.config.load().node.data_dir.as_str());
-        let h = Hub::new(record::path(&data, src.cluster.is_some()));
-        h.lock().rec = record::load(&h.path);
-        Arc::new(h)
-    }))
+    let data = PathBuf::from(src.config.load().node.data_dir.as_str());
+    let path = record::path(&data, src.cluster.is_some());
+    let mut hubs = HUBS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(h) = hubs.iter().find(|h| h.path == path) {
+        return Arc::clone(h);
+    }
+    let h = Hub::new(path);
+    h.lock().rec = record::load(&h.path);
+    let h = Arc::new(h);
+    hubs.push(Arc::clone(&h));
+    h
 }
 
 /// REQ: CLU-902, CLU-014 (design 6.6) — an update rollout is under way as this node knows it (a
@@ -405,6 +432,16 @@ fn new_id() -> String {
         .unwrap_or_else(|_| format!("{:032x}", crate::maintenance::now_ms()))
 }
 
+/// REQ: CLU-902 (ADR-1124 point 16, ADR-1125 point 21e) — `s` cut to at most `max` bytes at a
+/// character boundary: the record's 8 KiB bound is in bytes, whatever script the text is in.
+pub(crate) fn cut(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
 /// REQ: CLU-902 (design 6.9) — the record a start makes from the plan: the steps in order, the
 /// warnings' members as skipped steps in their places, the first step current.
 #[allow(clippy::too_many_arguments)] // the start's fields, each named
@@ -459,9 +496,9 @@ pub(crate) fn new_record(
         target_version: p.target.version.clone(),
         target_commit: p.target.commit.clone(),
         channel: p.target.channel.clone(),
-        by: by.chars().take(64).collect(),
-        entry: entry.chars().take(64).collect(),
-        why: why.chars().take(WHY_MAX).collect(),
+        by: cut(by, BY_MAX),
+        entry: cut(entry, BY_MAX),
+        why: cut(why, WHY_MAX),
         bake_secs,
         reason: String::new(),
         since_s: 0,
@@ -480,10 +517,21 @@ pub(crate) fn perform(
     src: &crate::http::Sources,
     w: &World,
     target: Option<&Target>,
-    entry: &str,
+    entry: &Entry,
     req: &Request,
     verify: Verify,
 ) -> Result<UpdateRolloutMsg, Refused> {
+    // REQ: CLU-902 (ADR-1125 point 21i) — the administrator's name is one short line, for every
+    // operation (Cancel included), before it is used anywhere (the log, the record).
+    if req.by.is_empty() || req.by.chars().count() > BY_MAX || req.by.chars().any(char::is_control)
+    {
+        return Err(Refused::new(
+            400,
+            "invalid_parameter",
+            Some("by"),
+            "by: one line of 1 to 64 characters",
+        ));
+    }
     if w.emergency {
         return Err(Refused::new(
             409,
@@ -500,18 +548,13 @@ pub(crate) fn perform(
             "this node is not the primary holding its lease",
         ));
     }
-    let mut d = hub.lock();
     if !matches!(req.op, Op::Cancel) {
         // REQ: CLU-902 (ADR-1124 point 11) — the primary checks the proof itself, bound to the
-        // operation and the plan or node, whatever the entry node said.
-        verify(
-            src,
-            &req.by,
-            req.proof.as_ref(),
-            req.op.name(),
-            req.op.bound(),
-        )?;
+        // whole operation, with the entry node, whatever the entry node said. The hub is not held
+        // while it runs (a check may take a password hash's time).
+        verify(src, entry, req)?;
     }
+    let mut d = hub.lock();
     let now_s = w.now_s();
     let mut rec = d.rec.clone();
     match &req.op {
@@ -602,11 +645,21 @@ pub(crate) fn perform(
                 w,
                 new_id(),
                 &req.by,
-                entry,
+                &entry.node,
                 why,
                 *bake_secs,
                 *acknowledge_dns_gap,
             );
+            // REQ: CLU-902 (ADR-1124 point 16, ADR-1125 point 21e) — a record no member would keep
+            // (over 64 steps or 8 KiB) is never started: a failover would lose it.
+            if !record::bounded(&r) {
+                return Err(Refused::new(
+                    409,
+                    "update_blocked",
+                    Some("record_too_large"),
+                    "the cluster has more members than one update rollout can carry (64)",
+                ));
+            }
             d.mem = Memory::default();
             d.driving_at = w.epoch;
             rec = Some(r);
@@ -696,7 +749,16 @@ pub(crate) fn perform(
     stamp_and_save(hub, &mut r, w.epoch);
     d.rec = Some(r.clone());
     drop(d);
-    info!(op = req.op.name(), rollout = %r.id, by = %req.by, entry, "update rollout: {}", r.state);
+    // The entry node is the stream's certificate; `by` is its word (checked above).
+    info!(
+        op = req.op.name(),
+        rollout = %r.id,
+        by = %req.by,
+        entry = %entry.node,
+        forwarded = entry.forwarded,
+        "update rollout: {}",
+        r.state
+    );
     Ok(r)
 }
 
@@ -883,6 +945,12 @@ fn keep_primarys_record(hub: &Hub, snap: &crate::update_node::order::Snapshot) {
     let Ok(p) = crate::update_node::order::known_primary(snap) else {
         return;
     };
+    // REQ: CLU-902 (ADR-1125 point 21n) — the same test as for its orders: an emergency primary's
+    // record (by its heartbeat, or a member that is not Git-managed under Git authority) is never
+    // kept, so a later primary never resumes it.
+    if crate::update_node::order::emergency(snap, p) {
+        return;
+    }
     let Some(r) = p.update.rollout.clone() else {
         return;
     };
@@ -992,7 +1060,8 @@ pub(crate) async fn handle(
                 tokio::task::spawn_blocking(move || {
                     let w = world_now(&s);
                     let t = target_now();
-                    perform(&hub(&s), &s, &w, t.as_ref(), &peer, &req, verifier())
+                    let entry = Entry::forwarded(&peer);
+                    perform(&hub(&s), &s, &w, t.as_ref(), &entry, &req, verifier())
                 })
                 .await
                 .map_err(|e| format!("update rollout worker failed: {e}"))?
@@ -1006,19 +1075,45 @@ pub(crate) async fn handle(
     serde_json::to_vec(&v).map_err(|e| e.to_string())
 }
 
+/// REQ: CLU-902 (ADR-1124 points 11 and 18, ADR-1125 point 21f) — the member an entry node sends an
+/// administrator's proof to: the member it knows as primary by T43.4's rule (one connected, up,
+/// eligible, non-witness, non-ephemeral member announcing `primary` at the highest epoch it has
+/// seen), and not an emergency primary. None, two, or an emergency primary: `primary_unreachable`,
+/// and the proof leaves this node for no one.
+pub(crate) fn forward_target(
+    snap: &crate::update_node::order::Snapshot,
+) -> Result<String, Refused> {
+    let unreachable = |why: &str| Refused::new(503, "primary_unreachable", Some(why), why);
+    let p = crate::update_node::order::known_primary(snap).map_err(|r| match r {
+        crate::update_node::order::Reason::TwoPrimaries => unreachable("two_primaries"),
+        _ => unreachable("no_primary"),
+    })?;
+    if crate::update_node::order::emergency(snap, p) {
+        return Err(unreachable("emergency_primary"));
+    }
+    Ok(p.node_id.clone())
+}
+
 /// REQ: CLU-902 (ADR-1124 point 11) — an entry node's request, sent to the primary with the proof
-/// (T43.6's routes call it on a replica).
+/// (T43.6's routes call it on a replica), only to the member [`forward_target`] names.
 #[allow(dead_code)] // T43.6's routes call it
-pub(crate) async fn forward(cluster: &Cluster, req: &Request) -> Result<Value, Refused> {
+pub(crate) async fn forward(
+    src: Arc<crate::http::Sources>,
+    cluster: Arc<Cluster>,
+    req: &Request,
+) -> Result<Value, Refused> {
     let unreachable = |e: String| Refused::new(503, "primary_unreachable", None, e);
-    let primary = cluster
-        .members()
-        .into_iter()
-        .find(|m| m.primary && m.connected)
-        .ok_or_else(|| unreachable("no primary is connected".into()))?;
+    // The snapshot reads the registry and the identity from disk: off the async workers.
+    let snap = {
+        let c = Arc::clone(&cluster);
+        tokio::task::spawn_blocking(move || crate::update_node::order::snapshot(&src, &c))
+            .await
+            .map_err(|e| unreachable(e.to_string()))?
+    };
+    let primary = forward_target(&snap)?;
     let body = serde_json::to_vec(req).map_err(|e| unreachable(e.to_string()))?;
     let bytes = cluster
-        .call(&primary.node_id, KIND, body, Duration::from_secs(30))
+        .call(&primary, KIND, body, Duration::from_secs(30))
         .await
         .map_err(unreachable)?;
     serde_json::from_slice(&bytes).map_err(|e| unreachable(e.to_string()))

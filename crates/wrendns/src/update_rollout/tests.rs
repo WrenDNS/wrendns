@@ -319,6 +319,7 @@ fn clu_902_every_skip_reason_and_the_warnings() {
             since_ms: T0,
             reason: "SD card swap".into(),
             by: "bob".into(),
+            ..MaintenanceWindow::default()
         });
     });
     add("old", &|n| {
@@ -457,6 +458,7 @@ fn clu_902_the_plan_refuses_too_few_nodes_an_emergency_primary_and_marks_the_dns
         since_ms: T0,
         reason: "x".into(),
         by: "bob".into(),
+        ..MaintenanceWindow::default()
     });
     assert!(
         plan::plan(&two, &target())
@@ -794,7 +796,7 @@ fn clu_902_a_forged_forwarded_start_is_refused_by_the_primary() {
         &src,
         &w,
         Some(&target()),
-        "pi-b",
+        &Entry::forwarded("pi-b"),
         &start(None),
         unchecked,
     )
@@ -810,7 +812,7 @@ fn clu_902_a_forged_forwarded_start_is_refused_by_the_primary() {
         &src,
         &w,
         Some(&target()),
-        "pi-b",
+        &Entry::forwarded("pi-b"),
         &start(Some(proof.clone())),
         unchecked,
     )
@@ -826,15 +828,13 @@ fn clu_902_a_forged_forwarded_start_is_refused_by_the_primary() {
     // A replica performs nothing, whatever it is sent.
     let mut replica = three();
     replica.leading = false;
-    let ok = |_: &crate::http::Sources, _: &str, _: Option<&Proof>, _: &str, _: &str| {
-        Ok("password".to_owned())
-    };
+    let ok = |_: &crate::http::Sources, _: &Entry, _: &Request| Ok("password".to_owned());
     let e = perform(
         &hub,
         &src,
         &replica,
         Some(&target()),
-        "pi-b",
+        &Entry::forwarded("pi-b"),
         &start(Some(proof)),
         ok,
     )
@@ -855,9 +855,7 @@ fn clu_902_the_start_and_its_refusals() {
     let dir = tempfile::tempdir().unwrap();
     let src = crate::http::tests::sources_in(dir.path());
     let hub = Hub::new(dir.path().join(record::FILE));
-    let ok = |_: &crate::http::Sources, _: &str, _: Option<&Proof>, _: &str, _: &str| {
-        Ok("password".to_owned())
-    };
+    let ok = |_: &crate::http::Sources, _: &Entry, _: &Request| Ok("password".to_owned());
     let start = |plan_id: &str, bake: u32, ack: bool| Request {
         op: Op::Start {
             plan_id: plan_id.into(),
@@ -883,7 +881,7 @@ fn clu_902_the_start_and_its_refusals() {
             &src,
             &w,
             Some(&t),
-            "pi-a",
+            &Entry::forwarded("pi-a"),
             &start("1-0", 300, false),
             ok
         )),
@@ -895,7 +893,7 @@ fn clu_902_the_start_and_its_refusals() {
             &src,
             &w,
             Some(&t),
-            "pi-a",
+            &Entry::forwarded("pi-a"),
             &start(&p.id, 59, false),
             ok
         )),
@@ -907,7 +905,7 @@ fn clu_902_the_start_and_its_refusals() {
             &src,
             &w,
             None,
-            "pi-a",
+            &Entry::forwarded("pi-a"),
             &start(&p.id, 300, false),
             ok
         )),
@@ -922,7 +920,7 @@ fn clu_902_the_start_and_its_refusals() {
             &src,
             &pinned,
             Some(&t),
-            "pi-a",
+            &Entry::forwarded("pi-a"),
             &start(&pp.id, 300, false),
             ok
         )),
@@ -936,7 +934,7 @@ fn clu_902_the_start_and_its_refusals() {
             &src,
             &e,
             Some(&t),
-            "pi-a",
+            &Entry::forwarded("pi-a"),
             &start(&p.id, 300, false),
             ok
         )),
@@ -957,7 +955,7 @@ fn clu_902_the_start_and_its_refusals() {
             &src,
             &single,
             Some(&t),
-            "local",
+            &Entry::forwarded("local"),
             &start(&sp.id, 300, false),
             ok
         )),
@@ -969,7 +967,7 @@ fn clu_902_the_start_and_its_refusals() {
         &src,
         &w,
         Some(&t),
-        "pi-b",
+        &Entry::forwarded("pi-b"),
         &start(&p.id, 300, false),
         ok,
     )
@@ -985,7 +983,7 @@ fn clu_902_the_start_and_its_refusals() {
             &src,
             &w,
             Some(&t),
-            "pi-a",
+            &Entry::forwarded("pi-a"),
             &start(&p.id, 300, false),
             ok
         )),
@@ -997,7 +995,16 @@ fn clu_902_the_start_and_its_refusals() {
         by: "alice".into(),
         proof: None,
     };
-    let r = perform(&hub, &src, &w, Some(&t), "pi-a", &cancel, unchecked).unwrap();
+    let r = perform(
+        &hub,
+        &src,
+        &w,
+        Some(&t),
+        &Entry::forwarded("pi-a"),
+        &cancel,
+        unchecked,
+    )
+    .unwrap();
     assert_eq!(r.state, rs::CANCELLED);
 }
 
@@ -1154,6 +1161,8 @@ fn clu_902_continue_without_a_node_that_claims_probation_for_ever() {
         // The fault build: it then reports a closed job but keeps claiming probation in the next
         // heartbeat; the step ends restored once the job is closed, and the claim comes back.
         s.job("pi-b", "restored", "");
+        // Restored: it runs the old build again.
+        s.n("pi-b").version = OLD.into();
         s.tick();
         s.job("pi-b", "probation", "");
         assert_eq!(engine::skip(&mut s.rec, &s.w, "pi-b"), Ok(()));
@@ -1162,14 +1171,29 @@ fn clu_902_continue_without_a_node_that_claims_probation_for_ever() {
     let mut five = three();
     five.nodes.push(node("pi-d", false));
     five.nodes.push(node("pi-e", false));
-    let mut s = stuck(five);
+    // Five voters with automatic failover, the default: the others ignore pi-b's claim and are
+    // updated; the primary, last, stops before its hand-over (`handover_unsafe`), because pi-b,
+    // skipped on the old build, could be elected (ADR-1125 points 20h and 21b, for the owner).
+    let mut s = stuck(five.clone());
     s.update("pi-c");
     s.update("pi-d");
     s.update("pi-e");
-    // The primary is last; with pi-b counted as lost the hand-over is unsafe (pi-b could be
-    // elected), so the five-node case updates the primary in place in manual failover here.
-    s.w.failover_auto = false;
+    let acts = s.tick();
+    assert!(!acts.contains(&Action::Handover), "{acts:?}");
+    assert_eq!(kinds(&acts, KIND_STEP), 0, "the primary is not updated");
+    assert_eq!(
+        (s.rec.state.as_str(), s.rec.reason.as_str()),
+        (rs::STOPPED, "handover_unsafe")
+    );
+    // Where pi-b cannot be elected (manual failover), the same case finishes with skips.
+    let mut manual = five;
+    manual.failover_auto = false;
+    let mut s = stuck(manual);
+    s.update("pi-c");
+    s.update("pi-d");
+    s.update("pi-e");
     s.update("pi-a");
+    s.tick();
     assert_eq!(s.rec.state, rs::FINISHED_WITH_SKIPS);
     let mut s = stuck(three());
     let acts = s.run(10 * 60_000);
@@ -1530,4 +1554,474 @@ fn clu_902_the_steps_window_belongs_to_the_rollout() {
     src.maintenance.start(op).unwrap();
     crate::update_node::end_rollout_window(&src, Some(&status("failed", now / 1000)), now);
     assert!(src.maintenance.current(now).is_some());
+}
+
+// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 21a) — a start, a resume, a Retry or a Continue
+// puts the record in `running` in the tick that orders the step; a node that judges the order by the
+// heartbeat's older record answers `rollout_not_running`, which the record's propagation explains:
+// the order is sent again, the step is not failed. For a record that is not running it ends the
+// step.
+#[test]
+fn clu_902_rollout_not_running_from_a_node_behind_the_record_is_sent_again() {
+    let refusal = json!({"ok": false, "code": "step_refused", "reason": "rollout_not_running"});
+    // As the order's answer.
+    let mut s = Sim::start(three(), 60);
+    s.tick();
+    s.answer(1, KIND_STEP, refusal.clone());
+    let acts = s.tick();
+    assert_eq!(kinds(&acts, KIND_STEP), 1, "sent again");
+    assert_eq!(s.step("pi-b").state, ss::ORDERED);
+    assert_eq!(s.rec.state, rs::RUNNING);
+    // As the node's heartbeat reports it (the answer lost).
+    let ordered_ms = s.step("pi-b").ordered_s * 1000;
+    s.wait(5_000);
+    s.n("pi-b").order = Some(UpdateOrderMsg {
+        rollout_id: "r1".into(),
+        step: 1,
+        kind: KIND_STEP.into(),
+        outcome: "refused".into(),
+        code: "rollout_not_running".into(),
+        at_ms: ordered_ms + 1_000,
+        ..UpdateOrderMsg::default()
+    });
+    let acts = s.tick();
+    assert_eq!(s.step("pi-b").state, ss::ORDERED);
+    assert_eq!(kinds(&acts, KIND_STEP), 1, "sent again");
+    // After Retry of a step stopped by a node's refusal.
+    s.n("pi-b").order = None;
+    s.answer(
+        1,
+        KIND_STEP,
+        json!({"ok": false, "code": "step_refused", "reason": "no_other_dns"}),
+    );
+    s.tick();
+    assert_eq!(s.rec.state, rs::STOPPED);
+    assert_eq!(engine::retry(&mut s.rec, &s.w, "pi-b"), Ok(()));
+    s.wait(5_000);
+    s.tick();
+    s.answer(1, KIND_STEP, refusal.clone());
+    s.tick();
+    assert_eq!(
+        (s.step("pi-b").state.as_str(), s.rec.state.as_str()),
+        (ss::ORDERED, rs::RUNNING)
+    );
+    // A record this primary cancelled: the same answer ends the step.
+    assert_eq!(engine::cancel(&mut s.rec, s.w.now_ms / 1000), Ok(()));
+    s.answer(1, KIND_STEP, refusal);
+    s.tick();
+    assert_eq!(
+        (s.step("pi-b").state.as_str(), s.step("pi-b").code.as_str()),
+        (ss::FAILED, "rollout_not_running")
+    );
+}
+
+// REQ: CLU-902 (ADR-1124 point 17, design 6.7, ADR-1125 point 21l) — Retry does not take a step
+// that ended `restore_failed` (its remedy is root's `self-update --close-probation`); Continue does.
+#[test]
+fn clu_902_retry_refuses_a_restore_failed_step() {
+    let mut s = Sim::start(three(), 60);
+    s.tick();
+    s.answer(1, KIND_STEP, json!({"ok": true, "outcome": "asked"}));
+    s.tick();
+    s.back_on_new("pi-b");
+    s.tick();
+    s.wait(5_000);
+    s.n("pi-b").sync_error = "bad".into();
+    s.tick();
+    s.job("pi-b", "restore_failed", "service_failed");
+    s.tick();
+    assert_eq!(s.step("pi-b").state, ss::RESTORE_FAILED);
+    assert_eq!(s.rec.state, rs::STOPPED);
+    assert_eq!(
+        engine::retry(&mut s.rec, &s.w, "pi-b"),
+        Err(engine::Refusal::Invalid)
+    );
+    assert_eq!(engine::skip(&mut s.rec, &s.w, "pi-b"), Ok(()));
+}
+
+// REQ: CLU-902 (ADR-1124 point 16, ADR-1125 point 21e) — the record's texts are bounded in bytes
+// (the 8 KiB bound is in bytes): a reason of 200 multi-byte characters and a name of 64 keep a
+// 64-member record within it; a cluster whose record would not fit is refused before the start.
+#[test]
+fn clu_902_multi_byte_text_keeps_the_record_within_its_bound() {
+    assert_eq!(cut("abc", 2), "ab");
+    assert_eq!(cut("\u{e9}\u{e9}", 3), "\u{e9}");
+    let mut w = three();
+    w.nodes.truncate(1);
+    for i in 1..64 {
+        w.nodes.push(node(&format!("pi-{i:02}"), false));
+    }
+    let p = plan::plan(&w, &target());
+    assert_eq!(p.steps.len(), 64, "{:?}", p.blockers);
+    let by = "\u{e9}".repeat(64);
+    let why = "\u{1f600}".repeat(200);
+    let r = new_record(&p, &w, "r".repeat(32), &by, &by, &why, 300, false);
+    assert!(r.by.len() <= BY_MAX && r.entry.len() <= BY_MAX && r.why.len() <= WHY_MAX);
+    assert!(record::bounded(&r));
+    // 65 members: more than a record carries.
+    w.nodes.push(node("pi-64", false));
+    let p = plan::plan(&w, &target());
+    let dir = tempfile::tempdir().unwrap();
+    let src = crate::http::tests::sources_in(dir.path());
+    let hub = Hub::new(dir.path().join(record::FILE));
+    let ok = |_: &crate::http::Sources, _: &Entry, _: &Request| Ok("password".to_owned());
+    let start = Request {
+        op: Op::Start {
+            plan_id: p.id.clone(),
+            bake_secs: 300,
+            why: why.chars().take(WHY_MAX).collect(),
+            acknowledge_dns_gap: false,
+        },
+        by: "alice".into(),
+        proof: Some(Proof::default()),
+    };
+    let e = perform(
+        &hub,
+        &src,
+        &w,
+        Some(&target()),
+        &Entry::forwarded("pi-01"),
+        &start,
+        ok,
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code.as_str(), e.reason.as_deref()),
+        ("update_blocked", Some("record_too_large"))
+    );
+    assert!(hub.record().is_none());
+}
+
+// REQ: CLU-902 (ADR-1124 point 18, ADR-1125 point 21i) — the administrator's name is one short line
+// for every operation, Cancel included (it is logged and kept), and the proof's check gets the
+// entry node, forwarded or direct, and the whole request.
+#[test]
+fn clu_902_the_requests_name_is_checked_and_the_check_gets_the_entry_node() {
+    static SEEN: std::sync::Mutex<Vec<(Entry, Op)>> = std::sync::Mutex::new(Vec::new());
+    #[allow(clippy::unnecessary_wraps)] // a `Verify`
+    fn record_it(_: &crate::http::Sources, e: &Entry, r: &Request) -> Result<String, Refused> {
+        SEEN.lock().unwrap().push((e.clone(), r.op.clone()));
+        Ok("password".into())
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = crate::http::tests::sources_in(dir.path());
+    let hub = Hub::new(dir.path().join(record::FILE));
+    let w = three();
+    let p = plan::plan(&w, &target());
+    let req = |by: &str, op: Op| Request {
+        op,
+        by: by.into(),
+        proof: Some(Proof::default()),
+    };
+    let start = Op::Start {
+        plan_id: p.id.clone(),
+        bake_secs: 300,
+        why: String::new(),
+        acknowledge_dns_gap: false,
+    };
+    for bad in ["", "eve\nINFO forged line", &"a".repeat(65)] {
+        for op in [start.clone(), Op::Cancel] {
+            let e = perform(
+                &hub,
+                &src,
+                &w,
+                Some(&target()),
+                &Entry::forwarded("pi-b"),
+                &req(bad, op),
+                record_it,
+            )
+            .unwrap_err();
+            assert_eq!(
+                (e.code.as_str(), e.reason.as_deref()),
+                ("invalid_parameter", Some("by")),
+                "{bad:?}"
+            );
+        }
+    }
+    assert!(SEEN.lock().unwrap().is_empty(), "checked before the proof");
+    perform(
+        &hub,
+        &src,
+        &w,
+        Some(&target()),
+        &Entry::direct("pi-a"),
+        &req("alice", start.clone()),
+        record_it,
+    )
+    .unwrap();
+    let seen = SEEN.lock().unwrap().clone();
+    assert_eq!(seen, vec![(Entry::direct("pi-a"), start)]);
+    assert!(!seen[0].0.forwarded);
+}
+
+// REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 21k) — a plan ID is current only as this process
+// issued it: another time, another digest or another seal is `plan_stale`.
+#[test]
+fn clu_902_a_plan_id_is_sealed_by_the_primary_that_issued_it() {
+    let w = three();
+    let p = plan::plan(&w, &target());
+    let parts: Vec<&str> = p.id.split('-').collect();
+    assert_eq!(parts.len(), 3, "{}", p.id);
+    assert!(plan::current(&p, &p.id, T0 + 1_000));
+    // An entry node moving the time to now, to keep an old plan valid.
+    let moved = format!("{:x}-{}-{}", T0 + 1, parts[1], parts[2]);
+    assert!(!plan::current(&p, &moved, T0 + 1_000));
+    // A seal it made up, and none.
+    let forged = format!("{}-{}-{}", parts[0], parts[1], "0".repeat(32));
+    assert!(!plan::current(&p, &forged, T0 + 1_000));
+    assert!(!plan::current(
+        &p,
+        &format!("{}-{}", parts[0], parts[1]),
+        T0 + 1_000
+    ));
+    assert!(!plan::current(&p, &format!("{}-x", p.id), T0 + 1_000));
+}
+
+// REQ: CLU-902, OPS-010 (ADR-1125 point 21m) — the primary tells a rollout's step window from an
+// operator's by the window's `update` field, never by its free-text `by`.
+#[test]
+fn clu_902_an_operator_window_is_told_by_its_update_field() {
+    let mut n = node("pi-b", false);
+    let window = |by: &str, update: &str| MaintenanceWindow {
+        until_ms: T0 + 60_000,
+        since_ms: T0,
+        reason: "x".into(),
+        by: by.into(),
+        update: update.into(),
+    };
+    n.maintenance = Some(window("update rollout r1", ""));
+    assert!(
+        n.operator_maintenance(T0),
+        "an operator's name imitating a step's window"
+    );
+    n.maintenance = Some(window("update rollout r1", "r1"));
+    assert!(!n.operator_maintenance(T0));
+    n.maintenance = Some(window("bob", ""));
+    assert!(n.operator_maintenance(T0));
+    // In the plan: the operator's window named like the rollout's pauses the step.
+    let mut s = Sim::start(three(), 60);
+    s.n("pi-b").maintenance = Some(window("update rollout r1", ""));
+    let acts = s.tick();
+    assert_eq!(kinds(&acts, KIND_STEP), 0);
+    assert_eq!(
+        (s.rec.state.as_str(), s.rec.reason.as_str()),
+        (rs::PAUSED, "node_maintenance")
+    );
+}
+
+/// A member's heartbeat as a replica sees it, carrying `rec` when given.
+fn announcing(id: &str, rec: Option<&UpdateRolloutMsg>) -> wrendns_cluster::net::Member {
+    let mut m = wrendns_cluster::net::Member {
+        node_id: id.into(),
+        primary: true,
+        epoch: 5,
+        connected: true,
+        last_seen_ms: T0,
+        config_source: "file".into(),
+        ..wrendns_cluster::net::Member::default()
+    };
+    m.update.rollout = rec.cloned();
+    m
+}
+
+fn registered(id: &str, witness: bool) -> wrendns_cluster::node::NodeRecord {
+    wrendns_cluster::node::NodeRecord {
+        node_id: id.into(),
+        site: "home".into(),
+        eligible: !witness,
+        advertise: vec![],
+        joined: 1,
+        witness,
+        ephemeral: false,
+    }
+}
+
+/// pi-c, a replica at epoch 5, with `members` heard.
+fn replica_snap(members: Vec<wrendns_cluster::net::Member>) -> crate::update_node::order::Snapshot {
+    crate::update_node::order::Snapshot {
+        me: "pi-c".into(),
+        clustered: true,
+        epoch: 5,
+        role: wrendns_cluster::node::Role::Replica,
+        lease: false,
+        authority_gitops: false,
+        members,
+        registry: vec![
+            registered("pi-a", false),
+            registered("pi-b", false),
+            registered("pi-c", false),
+            registered("wit", true),
+        ],
+        own_record: None,
+        from_ui: true,
+        now_ms: T0,
+        claims: std::collections::HashMap::new(),
+    }
+}
+
+// REQ: CLU-902, API-910 (ADR-1124 points 11 and 18, ADR-1125 point 21f) — an entry node sends an
+// administrator's proof only to the member it knows as primary: never to a second member announcing
+// `primary`, a witness announcing it, or an emergency primary; with none or two, nothing leaves.
+#[test]
+fn clu_902_a_proof_is_forwarded_only_to_the_known_primary() {
+    assert_eq!(
+        forward_target(&replica_snap(vec![announcing("pi-a", None)])),
+        Ok("pi-a".to_owned())
+    );
+    // A witness announcing `primary` does not count (and does not get the proof).
+    assert_eq!(
+        forward_target(&replica_snap(vec![
+            announcing("wit", None),
+            announcing("pi-a", None)
+        ])),
+        Ok("pi-a".to_owned())
+    );
+    let e = forward_target(&replica_snap(vec![announcing("wit", None)])).unwrap_err();
+    assert_eq!(
+        (e.status, e.code.as_str(), e.reason.as_deref()),
+        (503, "primary_unreachable", Some("no_primary"))
+    );
+    // A second member announcing `primary` (a compromised replica): no request leaves.
+    let e = forward_target(&replica_snap(vec![
+        announcing("pi-a", None),
+        announcing("pi-b", None),
+    ]))
+    .unwrap_err();
+    assert_eq!(
+        (e.code.as_str(), e.reason.as_deref()),
+        ("primary_unreachable", Some("two_primaries"))
+    );
+    // An older epoch's announcer is not the primary.
+    let mut old = announcing("pi-b", None);
+    old.epoch = 4;
+    assert_eq!(
+        forward_target(&replica_snap(vec![announcing("pi-a", None), old])),
+        Ok("pi-a".to_owned())
+    );
+    // An emergency primary, by its heartbeat or under Git authority.
+    let mut em = announcing("pi-a", None);
+    em.emergency = true;
+    let e = forward_target(&replica_snap(vec![em])).unwrap_err();
+    assert_eq!(e.reason.as_deref(), Some("emergency_primary"));
+    let mut git = replica_snap(vec![announcing("pi-a", None)]);
+    git.authority_gitops = true;
+    assert_eq!(
+        forward_target(&git).unwrap_err().reason.as_deref(),
+        Some("emergency_primary")
+    );
+}
+
+// REQ: CLU-902 (ADR-1124 point 16, ADR-1125 point 21n) — a member never keeps the record of an
+// emergency primary (by its heartbeat, or not Git-managed under Git authority), as it takes no
+// order from one.
+#[test]
+fn clu_902_an_emergency_primarys_record_is_never_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cluster").join(record::FILE);
+    let hub = Hub::new(path.clone());
+    let r = Sim::start(three(), 60).rec;
+    let mut em = announcing("pi-a", Some(&r));
+    em.emergency = true;
+    keep_primarys_record(&hub, &replica_snap(vec![em]));
+    assert!(hub.record().is_none());
+    let mut git = replica_snap(vec![announcing("pi-a", Some(&r))]);
+    git.authority_gitops = true;
+    keep_primarys_record(&hub, &git);
+    assert!(hub.record().is_none());
+    assert_eq!(record::load(&path), None);
+    // The same member, Git-managed: kept.
+    let mut managed = announcing("pi-a", Some(&r));
+    managed.config_source = "gitops".into();
+    git.members = vec![managed];
+    keep_primarys_record(&hub, &git);
+    assert_eq!(hub.record(), Some(r));
+}
+
+// REQ: CLU-902, OPS-010 (ADR-1124 point 13, ADR-1125 points 21g and 21i) — only a full member's
+// word counts for an administrator's session over a rollout's window, and only a full member
+// forwards an update operation: a witness's claim is dropped, an unregistered or ephemeral member's
+// too.
+#[test]
+fn clu_902_only_a_full_members_word_counts() {
+    let mut reg = vec![registered("pi-a", false), registered("wit", true)];
+    reg.push(wrendns_cluster::node::NodeRecord {
+        ephemeral: true,
+        ..registered("pod", false)
+    });
+    assert!(crate::maintenance::full_member(&reg, "pi-a"));
+    assert!(!crate::maintenance::full_member(&reg, "wit"));
+    assert!(!crate::maintenance::full_member(&reg, "pod"));
+    assert!(!crate::maintenance::full_member(&reg, "stranger"));
+    let claimed = wrendns_api::MaintenanceWrite::End {
+        by: "eve".into(),
+        admin_session: true,
+    };
+    assert_eq!(
+        crate::maintenance::without_admin_session(claimed),
+        wrendns_api::MaintenanceWrite::End {
+            by: "eve".into(),
+            admin_session: false,
+        }
+    );
+    // Refused over a rollout's window once the claim is dropped.
+    let dir = tempfile::tempdir().unwrap();
+    let src = crate::http::tests::sources_in(dir.path());
+    let now = crate::maintenance::now_ms();
+    src.maintenance
+        .start(crate::maintenance::Window {
+            until_ms: now + 60_000,
+            since_ms: now,
+            reason: "update to 1.5.0".into(),
+            by: "update rollout r1".into(),
+            handover: false,
+            drill: None,
+            update: Some("r1".into()),
+        })
+        .unwrap();
+    let start = crate::maintenance::without_admin_session(wrendns_api::MaintenanceWrite::Start {
+        for_secs: Some(86_400),
+        max_secs: 86_400,
+        reason: "mine now".into(),
+        handover: false,
+        by: "eve via wit".into(),
+        admin_session: true,
+    });
+    let e = crate::maintenance::apply_here(&src, start).unwrap_err();
+    assert_eq!(e.code, wrendns_api::problem::Code::UpdateRunning);
+}
+
+// REQ: CLU-014, CLU-902 (T43.5 AC 16, design 6.6) — a drill start on a node that knows a rollout
+// under way answers 409 `update_running` (a dry run too), through `drill::start_here`.
+#[tokio::test]
+async fn clu_902_a_drill_start_during_a_rollout_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = Arc::new(crate::http::tests::sources_in(dir.path()));
+    let data = std::path::PathBuf::from(src.config.load().node.data_dir.as_str());
+    let r = Sim::start(three(), 60).rec;
+    assert!(engine::running(&r));
+    record::save(&record::path(&data, false), &r).unwrap();
+    for dry_run in [true, false] {
+        let e = crate::drill::start_here(
+            Arc::clone(&src),
+            crate::drill::Request {
+                for_secs: 60,
+                spec: wrendns_api::model::DrillTargets::All(wrendns_api::model::DrillAll::All),
+                reason: "test".into(),
+                handover: true,
+                by: "alice".into(),
+                dry_run,
+                mode: wrendns_api::model::DrillMode::Drop,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            (e.code, e.status),
+            (wrendns_api::problem::Code::UpdateRunning, 409)
+        );
+    }
+    // Another node's data directory has its own record: no rollout there.
+    let other = tempfile::tempdir().unwrap();
+    let src2 = crate::http::tests::sources_in(other.path());
+    assert!(!running_here(&src2));
 }

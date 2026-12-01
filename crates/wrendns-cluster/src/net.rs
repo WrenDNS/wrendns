@@ -603,6 +603,9 @@ pub struct MaintenanceWindow {
     pub reason: String,
     /// `alice`, `alice via pi`, or an agent.
     pub by: String,
+    /// REQ: CLU-902 (T43.5, ADR-1125 point 21m) - the update rollout that owns the window (its
+    /// step's window); empty for an operator's or a drill's.
+    pub update: String,
 }
 
 impl MaintenanceWindow {
@@ -2753,6 +2756,11 @@ impl Cluster {
                 update_order: l.update.order.clone(),
                 update_rollout: l.update.rollout.clone(),
                 emergency: Some(matches!(self.role().0, Role::Emergency)),
+                maintenance_update: l
+                    .maintenance
+                    .as_ref()
+                    .map(|w| w.update.clone())
+                    .filter(|u| !u.is_empty()),
             })),
         }
     }
@@ -2900,6 +2908,7 @@ impl Cluster {
                         since_ms: hb.maintenance_since_ms,
                         reason: std::mem::take(&mut hb.maintenance_reason),
                         by: std::mem::take(&mut hb.maintenance_by),
+                        update: hb.maintenance_update.take().unwrap_or_default(),
                     });
                     if window.as_ref().map(|w| w.until_ms)
                         != m.maintenance.as_ref().map(|w| w.until_ms)

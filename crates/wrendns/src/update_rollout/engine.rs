@@ -16,6 +16,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use serde_json::Value;
+use tracing::warn;
 use wrendns_cluster::wire::{UpdateRolloutMsg, UpdateStepMsg};
 
 use super::plan::safe_without;
@@ -249,9 +250,13 @@ fn step_order<'a>(
 }
 
 /// A node's refusal the record's propagation explains (its heartbeat did not carry the new record
-/// yet): sent again.
-fn transient(reason: &str) -> bool {
+/// yet): sent again. `rollout_not_running` is one only while this primary's record is running: a
+/// start, a resume from a pause, a Retry or a Continue puts the record in `running` in the same
+/// tick that orders the step, and the order may reach the node before the heartbeat carrying it
+/// (ADR-1125 point 21a). For a record that is not running it ends the step.
+fn transient(running: bool, reason: &str) -> bool {
     matches!(reason, "no_record" | "not_this_step" | "stale_order")
+        || (running && reason == "rollout_not_running")
 }
 
 /// The rollout's reason for a failed step.
@@ -336,12 +341,24 @@ fn apply_answers(rec: &mut UpdateRolloutMsg, w: &World, mem: &mut Memory) {
         if a.rollout != id {
             continue;
         }
+        let running = rec.state == rs::RUNNING;
         let Some(st) = step_mut(rec, a.step) else {
             continue;
         };
-        // No stream or no answer: the heartbeats tell what came of it.
-        let Ok(v) = a.result else {
-            continue;
+        // No stream or no answer: the heartbeats tell what came of it, and the log why there was
+        // none (the step's own limit would otherwise end it with no cause given).
+        let v = match a.result {
+            Ok(v) => v,
+            Err(e) => {
+                warn!(
+                    rollout = %id,
+                    step = a.step,
+                    kind = a.kind,
+                    node = %st.node_id,
+                    "update rollout: no answer to the order: {e}"
+                );
+                continue;
+            }
         };
         let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(false);
         let reason = v
@@ -354,7 +371,7 @@ fn apply_answers(rec: &mut UpdateRolloutMsg, w: &World, mem: &mut Memory) {
             KIND_STEP if st.state == ss::ORDERED => {
                 if ok {
                     st.state = ss::INSTALLING.into();
-                } else if transient(&reason) {
+                } else if transient(running, &reason) {
                     // Sent again at the next tick.
                     mem.sent.remove(&(st.number, KIND_STEP));
                 } else {
@@ -450,7 +467,10 @@ fn drive(rec: &mut UpdateRolloutMsg, w: &World, mem: &mut Memory, out: &mut Vec<
             let ord = step_order(rec, &st, &n).cloned();
             if let Some(o) = &ord {
                 match o.outcome.as_str() {
-                    "refused" if !transient(&o.code) && st.state == ss::ORDERED => {
+                    "refused"
+                        if !transient(rec.state == rs::RUNNING, &o.code)
+                            && st.state == ss::ORDERED =>
+                    {
                         end_step(&mut st, ss::FAILED, &o.code, w);
                         rec.steps[idx] = st;
                         stop(rec, "step_failed", now_s);
@@ -806,7 +826,9 @@ pub(crate) enum Refusal {
 
 /// REQ: CLU-902 (ADR-1124 point 17, design 6.7) — Retry: a failed, restored, timed-out or skipped
 /// step whose job is closed, or the next step of a rollout stopped by a pause, a hand-over or a
-/// stale record, runs again and the rollout resumes.
+/// stale record, runs again and the rollout resumes. A `restore_failed` step is not retried: design
+/// 6.7 does not list it, and its remedy is root's `self-update --close-probation`, then Continue
+/// (ADR-1125 point 21l).
 pub(crate) fn retry(rec: &mut UpdateRolloutMsg, w: &World, node: &str) -> Result<(), Refusal> {
     let now_s = w.now_s();
     if rec.state != rs::STOPPED && rec.state != rs::FINISHED_WITH_SKIPS {
@@ -816,14 +838,8 @@ pub(crate) fn retry(rec: &mut UpdateRolloutMsg, w: &World, node: &str) -> Result
         return Err(Refusal::NodeUnknown);
     };
     let st = &rec.steps[idx];
-    let failed = [
-        ss::FAILED,
-        ss::RESTORED,
-        ss::TIMED_OUT,
-        ss::SKIPPED,
-        ss::RESTORE_FAILED,
-    ]
-    .contains(&st.state.as_str())
+    let failed = [ss::FAILED, ss::RESTORED, ss::TIMED_OUT, ss::SKIPPED]
+        .contains(&st.state.as_str())
         && !in_flight(st);
     let next_of_stop = rec.state == rs::STOPPED
         && st.state == ss::WAITING
