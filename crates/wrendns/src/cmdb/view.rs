@@ -82,8 +82,9 @@ pub(crate) fn list(db: &CmdbDb, q: &CmdbQuery, level: u8) -> Result<CmdbCiPage, 
 }
 
 /// The attributes whose text is a name a person gave (or one built from it): a host name, an access
-/// point, a switch name with a port, a neighbour's name, the owner of an attached port.
-const NAME_ATTRS: [&str; 8] = [
+/// point, a switch name with a port, a neighbour's name, the owner of an attached port. The
+/// observation feed hides the same ones at level 1 (`feed.rs`, DSC-918).
+pub(crate) const NAME_ATTRS: [&str; 8] = [
     "name",
     "hostname",
     "ap",
@@ -95,8 +96,9 @@ const NAME_ATTRS: [&str; 8] = [
 ];
 
 /// A record key as shown: the keys built from a name (`client:<name>`, the workloads'
-/// `namespace/kind/name`) are hashed at privacy level 1, the others (MACs, device ids) stay.
-fn shown_key(source: &str, key: &str, level: u8) -> String {
+/// `namespace/kind/name`) are hashed at privacy level 1, the others (MACs, device ids) stay. The
+/// observation feed's `source_record_id` follows the same rule (`feed.rs`, DSC-918).
+pub(crate) fn shown_key(source: &str, key: &str, level: u8) -> String {
     if level == 0 {
         return key.to_owned();
     }

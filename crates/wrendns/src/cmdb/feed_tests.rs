@@ -79,10 +79,15 @@ fn kinds(items: &[Value]) -> Vec<String> {
 }
 
 fn read_all(feed: &Feed, from: &str) -> (Vec<Value>, String) {
+    read_all_at(feed, from, 0)
+}
+
+/// [`read_all`] on a node at privacy level `level`.
+fn read_all_at(feed: &Feed, from: &str, level: u8) -> (Vec<Value>, String) {
     let mut after = from.to_owned();
     let mut out = Vec::new();
     loop {
-        let p = feed.page(&req(Some(after.clone()))).unwrap();
+        let p = feed.page(&req(Some(after.clone())), level).unwrap();
         out.extend(p.items);
         after = p.next;
         if !p.more {
@@ -104,7 +109,7 @@ fn dsc_918_producer_builds_section_3_1_records() {
     r.num("vlan", 20);
     r.text("password", "never");
     p.observe(&batch("unifi:home#devices", vec![r], AT), &ctx(0));
-    let s = feed.snapshot(&req(None)).unwrap();
+    let s = feed.snapshot(&req(None), 0).unwrap();
     assert_eq!(s.items.len(), 1);
     let o = &s.items[0];
     assert_eq!(o["schema"], "wrendns.observation/1");
@@ -156,7 +161,7 @@ fn dsc_918_name_kinds() {
     let mut n = Record::new("config", "subnet:192.0.2.0/24", RecKind::Network, AT);
     n.text("cidr", "192.0.2.0/24");
     p.observe(&batch("config", vec![c, n], AT), &ctx(0));
-    let s = feed.snapshot(&req(None)).unwrap();
+    let s = feed.snapshot(&req(None), 0).unwrap();
     let by = |id: &str| {
         s.items
             .iter()
@@ -206,7 +211,7 @@ fn dsc_918_full_seen_and_gone() {
     assert_eq!(kinds(&items), ["gone"]);
     assert_eq!(items[0]["source_record_id"], "aa:bb:cc:00:00:01");
     // The other feed's record is still present.
-    let s = feed.snapshot(&req(None)).unwrap();
+    let s = feed.snapshot(&req(None), 0).unwrap();
     assert_eq!(s.items.len(), 1);
     assert_eq!(s.items[0]["source_instance"], "cluster-1/home#fields");
     assert_eq!(p.tracked(), 1);
@@ -249,7 +254,7 @@ fn dsc_918_gap_answers_410_then_snapshot() {
     let epoch = u64::from_str_radix(&feed.status(true, 0).epoch.unwrap(), 16).unwrap();
     let first = cursor(epoch, 0);
     // About 1,200 records with large attributes overflow a 1 MiB ring.
-    let big = "y".repeat(240);
+    let big = "y".repeat(150);
     let mut recs = Vec::new();
     for n in 0..1_200u32 {
         let mut r = device("unifi:home", n, &format!("dev-{n}"));
@@ -270,18 +275,18 @@ fn dsc_918_gap_answers_410_then_snapshot() {
             (410, wrendns_api::problem::Code::SnapshotRequired)
         );
     };
-    gone(feed.page(&req(Some(first))));
-    gone(feed.page(&req(Some(cursor(epoch ^ 1, st.head)))));
-    gone(feed.page(&req(None)));
-    gone(feed.page(&req(Some(cursor(epoch, st.head + 5)))));
-    let bad = feed.page(&req(Some("nonsense".into()))).unwrap_err();
+    gone(feed.page(&req(Some(first)), 0));
+    gone(feed.page(&req(Some(cursor(epoch ^ 1, st.head))), 0));
+    gone(feed.page(&req(None), 0));
+    gone(feed.page(&req(Some(cursor(epoch, st.head + 5))), 0));
+    let bad = feed.page(&req(Some("nonsense".into())), 0).unwrap_err();
     assert_eq!(bad.status, 400);
     // The snapshot pages every present record once.
     let mut seen = std::collections::BTreeSet::new();
     let mut after = None;
     let mut resume = None;
     loop {
-        let s = feed.snapshot(&req(after.clone())).unwrap();
+        let s = feed.snapshot(&req(after.clone()), 0).unwrap();
         resume.get_or_insert(s.cursor.clone());
         let bytes: usize = s.items.iter().map(|i| i.to_string().len()).sum();
         assert!(s.items.len() <= PAGE_ITEMS && bytes <= PAGE_BYTES + 4_096);
@@ -391,7 +396,7 @@ fn dsc_918_feed_follows_privacy_levels() {
         p.observe(&batch("unifi:home", vec![r], AT), &ctx(level));
         let st = feed.status(true, level);
         assert_eq!(st.privacy_level, level);
-        let o = feed.snapshot(&req(None)).unwrap().items.remove(0);
+        let o = feed.snapshot(&req(None), level).unwrap().items.remove(0);
         let text = o.to_string();
         if level == 0 {
             assert_eq!(o["name"], "annas-phone");
@@ -424,6 +429,205 @@ fn dsc_918_feed_follows_privacy_levels() {
     }
 }
 
+/// REQ: DSC-918, DSC-922 (T31.9b review; ADR-1005 section 12, ADR-1118 note (m)) - at level 1 no
+/// name the inventory's view hides leaves in clear: not a configured client's record id
+/// (`client:<name>`), not a workload's (`namespace/kind/name`), not an access point, a port's
+/// label, a neighbour or a namespace, in `attrs` or in `raw`, not in a `seen` or a `gone`, and not
+/// in the snapshot's page token. The hashed id is the view's and is stable: a later batch of the
+/// same records sends no new `full`.
+#[test]
+fn dsc_918_level_1_hides_every_name_the_view_hides() {
+    let (feed, mut p) = running(2, 1);
+    let epoch = u64::from_str_radix(&feed.status(true, 1).epoch.unwrap(), 16).unwrap();
+    let w0 = AT - AT.rem_euclid(3600);
+    let client = |t: i64| {
+        let mut c = Record::new("config", "client:annas-phone", RecKind::Device, t);
+        c.text("name", "annas-phone");
+        c.text("mac", "aa:bb:cc:00:00:31");
+        c
+    };
+    let workload = |t: i64| {
+        let mut w = Record::new("k8s", "annas-ns/deployment/annas-app", RecKind::Device, t);
+        w.text("name", "deployment/annas-app")
+            .text("namespace", "annas-ns")
+            .text("role", "workload");
+        w
+    };
+    let placed = || {
+        let mut d = device("unifi:home", 2, "annas-tablet");
+        d.text("ap", "annas-office-ap");
+        d.text("port", "annas-switch port 3");
+        d.list("lldp", vec!["annas-switch".into()]);
+        d.text("attached_owner", "unifi:home|aa:bb:cc:00:00:99");
+        d.text("attached_port", "port3");
+        d
+    };
+    for t in [w0, w0 + 60, w0 + 3_600] {
+        p.observe(&batch("config", vec![client(t)], t), &ctx(1));
+        p.observe(&batch("k8s", vec![workload(t)], t), &ctx(1));
+        p.observe(&batch("unifi:home", vec![placed()], t), &ctx(1));
+    }
+    // Two complete batches without the workload: gone.
+    p.observe(&batch("k8s", Vec::new(), w0 + 3_660), &ctx(1));
+    p.observe(&batch("k8s", Vec::new(), w0 + 3_720), &ctx(1));
+    let (items, _) = read_all_at(&feed, &cursor(epoch, 0), 1);
+    let mut k = kinds(&items);
+    k.sort();
+    assert_eq!(
+        k,
+        ["full", "full", "full", "gone", "seen", "seen", "seen"],
+        "a stable hashed id: no new full ({items:?})"
+    );
+    let mut texts: Vec<String> = items.iter().map(Value::to_string).collect();
+    let mut after = None;
+    loop {
+        let one = FeedRequest {
+            limit: 1,
+            ..req(after.clone())
+        };
+        let s = feed.snapshot(&one, 1).unwrap();
+        texts.extend(s.items.iter().map(Value::to_string));
+        let Some(n) = s.next else { break };
+        texts.push(unhex(&n).unwrap());
+        texts.push(n.clone());
+        after = Some(n);
+    }
+    assert!(texts.len() > items.len() + 2, "{texts:?}");
+    for t in &texts {
+        assert!(!t.contains("annas"), "a clear name: {t}");
+    }
+    let id = format!("client:{}", crate::cmdb::view::shown("annas-phone", 1));
+    assert!(
+        items.iter().any(|i| i["source_record_id"] == id.as_str()),
+        "the view's key ({id})"
+    );
+    let placed = items
+        .iter()
+        .find(|i| i["source_record_id"] == "aa:bb:cc:00:00:02" && i["kind"] == "full")
+        .unwrap();
+    assert_eq!(placed["attrs"]["ap"], placed["raw"]["ap"]);
+    assert_eq!(placed["raw"]["lldp"].as_array().unwrap().len(), 1);
+}
+
+/// REQ: DSC-918 (T31.9b review; design section 3.2) - the raw record's redaction and the level-1
+/// hashing reach into lists of objects: no credential, Wi-Fi key, SNMP community or PIN leaves,
+/// whatever its depth, and a name inside a list is hashed at level 1.
+#[test]
+fn dsc_918_raw_redaction_and_names_reach_into_lists() {
+    for level in [0u8, 1] {
+        let (feed, mut p) = running(2, level);
+        let mut r = device("unifi:home", 4, "x");
+        r.attrs.insert(
+            "neighbours".into(),
+            json!([
+                {"name": "annas-switch", "password": "pw-1", "x_passphrase": "pp-1", "community": "cm-1"},
+                [{"wpa_key": "wk-1", "bearer": "bt-1", "pin": "pn-1", "private": "pv-1"}],
+            ]),
+        );
+        r.text("auth_key", "ak-1");
+        p.observe(&batch("unifi:home", vec![r], AT), &ctx(level));
+        let o = feed.snapshot(&req(None), level).unwrap().items.remove(0);
+        let text = o.to_string();
+        for s in [
+            "pw-1", "pp-1", "cm-1", "wk-1", "bt-1", "pn-1", "pv-1", "ak-1",
+        ] {
+            assert!(!text.contains(s), "{s} left at level {level}: {text}");
+        }
+        assert_eq!(
+            text.contains("annas-switch"),
+            level == 0,
+            "level {level}: {text}"
+        );
+        assert!(o["raw"]["neighbours"][0].get("name").is_some(), "{text}");
+    }
+}
+
+/// REQ: DSC-918 (T31.9b review; ADR-1118 note (m)) - the snapshot store (the latest body of every
+/// present record) never passes its cap, `ring_mib` and at least 4 MiB, whatever the records'
+/// sizes: a new record past it is not tracked and a tracked one whose body grows past it is
+/// forgotten, both counted `untracked`; the status and the metrics show the bytes.
+#[test]
+fn dsc_918_snapshot_store_never_exceeds_its_cap() {
+    let (feed, mut p) = running(1, 0);
+    let st = feed.status(true, 0);
+    assert_eq!(st.snapshot_capacity_bytes, 4 << 20);
+    // A large raw record each (`note`), and a name that grows the body in the second batch.
+    let records = |grow: usize| -> Vec<Record> {
+        (0..600u32)
+            .map(|n| {
+                let name = format!("dev-{n}-{}", "q".repeat(grow));
+                let mut r = device("unifi:home", n, &name);
+                r.text("note", "z".repeat(6 * 1024));
+                r
+            })
+            .collect()
+    };
+    p.observe(&batch("unifi:home", records(0), AT), &ctx(0));
+    let st = feed.status(true, 0);
+    assert!(st.snapshot_bytes <= st.snapshot_capacity_bytes, "{st:?}");
+    assert!(st.snapshot_bytes > st.snapshot_capacity_bytes / 2, "{st:?}");
+    assert!(st.untracked > 0, "{st:?}");
+    assert_eq!(st.records + st.untracked, 600);
+    assert_eq!(u64::try_from(p.tracked()).unwrap(), st.records);
+    let held: usize = {
+        let mut after = None;
+        let mut n = 0usize;
+        loop {
+            let s = feed.snapshot(&req(after.clone()), 0).unwrap();
+            n += s.items.iter().map(|i| i.to_string().len()).sum::<usize>();
+            match s.next {
+                Some(x) => after = Some(x),
+                None => break n,
+            }
+        }
+    };
+    assert!(held <= 4 << 20, "{held}");
+    // Every body grows: those past the cap are forgotten, the store stays under it.
+    let before = st;
+    p.observe(&batch("unifi:home", records(200), AT + 60), &ctx(0));
+    let st = feed.status(true, 0);
+    assert!(st.snapshot_bytes <= st.snapshot_capacity_bytes, "{st:?}");
+    assert!(st.records < before.records, "{before:?} {st:?}");
+    assert!(
+        st.untracked > before.untracked + (600 - before.records),
+        "{st:?}"
+    );
+    assert_eq!(u64::try_from(p.tracked()).unwrap(), st.records);
+    let mut w = wrendns_telemetry::prom::PromWriter::new();
+    feed.render_metrics(&mut w);
+    let text = w.finish();
+    assert!(
+        text.contains(&format!(
+            "wrendns_cmdb_feed_snapshot_bytes {}",
+            st.snapshot_bytes
+        )),
+        "{text}"
+    );
+}
+
+/// REQ: DSC-918, DSC-922 (T31.9b review; ADR-1005 section 12) - a read is answered only at the
+/// level the producer started at, and never at level 2 or 3: a level raised or lowered since the
+/// start is refused until the producer restarts at it.
+#[test]
+fn dsc_918_reads_follow_the_level_now() {
+    let (feed, mut p) = running(2, 1);
+    p.observe(
+        &batch("unifi:home", vec![device("unifi:home", 1, "a")], AT),
+        &ctx(1),
+    );
+    let epoch = u64::from_str_radix(&feed.status(true, 1).epoch.unwrap(), 16).unwrap();
+    assert!(feed.snapshot(&req(None), 1).is_ok());
+    assert!(feed.page(&req(Some(cursor(epoch, 0))), 1).is_ok());
+    for level in [2u8, 3] {
+        let e = feed.snapshot(&req(None), level).unwrap_err();
+        assert_eq!(e.code, wrendns_api::problem::Code::PrivacyLevel, "{e:?}");
+        let e = feed.page(&req(Some(cursor(epoch, 0))), level).unwrap_err();
+        assert_eq!(e.code, wrendns_api::problem::Code::PrivacyLevel, "{e:?}");
+    }
+    let e = feed.snapshot(&req(None), 0).unwrap_err();
+    assert_eq!(e.status, 503, "{e:?}");
+}
+
 /// REQ: DSC-918 - the location is stamped from a current address (class 1 to 3) when exactly one
 /// location holds it, and never from a claim.
 #[test]
@@ -441,7 +645,7 @@ fn dsc_918_location_is_stamped() {
     let mut claim = Record::new("config", "client:b", RecKind::Device, AT);
     claim.list("addresses", vec!["192.0.2.9".into()]);
     p.observe(&batch("config", vec![claim], AT), &c);
-    let s = feed.snapshot(&req(None)).unwrap();
+    let s = feed.snapshot(&req(None), 0).unwrap();
     let by = |id: &str| {
         s.items
             .iter()
@@ -466,7 +670,7 @@ fn dsc_918_pulls_and_quiet_feed() {
     let started = st.started_unix_ms.unwrap();
     assert_eq!(feed.quiet_for(started + 1_000), None);
     assert!(feed.quiet_for(started + QUIET_PULL_MS).is_some());
-    feed.snapshot(&req(None)).unwrap();
+    feed.snapshot(&req(None), 0).unwrap();
     let st = feed.status(true, 0);
     assert_eq!(st.pulls, 1);
     assert_eq!(st.pullers[0].name, "companion");
@@ -482,7 +686,7 @@ fn dsc_918_pulls_and_quiet_feed() {
         None,
         "a stopped feed raises nothing"
     );
-    assert_eq!(feed.page(&req(None)).unwrap_err().status, 503);
+    assert_eq!(feed.page(&req(None), 0).unwrap_err().status, 503);
 }
 
 /// REQ: DSC-918 (AC 8) - the producer runs on the CMDB's thread with `[discovery]` and `[cmdb]` off:
@@ -533,7 +737,7 @@ fn dsc_918_producer_runs_with_discovery_off() {
     inbox.stop();
     h.join().unwrap();
     assert!(ok, "{:?}", feed.status(true, 0));
-    let s = feed.snapshot(&req(None)).unwrap();
+    let s = feed.snapshot(&req(None), 0).unwrap();
     assert!(
         s.items.iter().any(
             |i| i["source_record_id"] == "client:laptop" && i["source_instance"] == "c1/config"

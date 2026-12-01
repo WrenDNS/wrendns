@@ -3872,7 +3872,7 @@ impl Backend for ApiBackend {
         &self,
         req: &wrendns_api::observations_api::FeedRequest,
     ) -> Result<wrendns_api::observations_api::ObservationPage, Problem> {
-        self.src.cmdb.feed().page(req)
+        self.src.cmdb.feed().page(req, self.src.cmdb.level())
     }
 
     /// REQ: DSC-918 (T31.9b) — a page of this node's snapshot (503 unless it produces).
@@ -3880,7 +3880,7 @@ impl Backend for ApiBackend {
         &self,
         req: &wrendns_api::observations_api::FeedRequest,
     ) -> Result<wrendns_api::observations_api::ObservationSnapshot, Problem> {
-        self.src.cmdb.feed().snapshot(req)
+        self.src.cmdb.feed().snapshot(req, self.src.cmdb.level())
     }
 
     /// REQ: DSC-918 (T31.9b) — the feed's status on this node, with its privacy level.

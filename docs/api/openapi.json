@@ -11367,7 +11367,7 @@
           "stats"
         ],
         "summary": "Observations after a cursor.",
-        "description": "REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),\noldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one\nbelow the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.\nOperators (agents: `cmdb:observe`); any node answers by asking the producer.",
+        "description": "REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),\noldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one\nbelow the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.\nOnly an API token with the scope `cmdb:observe` (its owner an operator); a session or a user\ntoken is 403. Any node answers by asking the producer.",
         "operationId": "observations",
         "parameters": [
           {
@@ -11411,6 +11411,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not an API token with the scope `cmdb:observe`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "410": {
             "description": "`snapshot_required`: take a snapshot.",
             "content": {
@@ -11421,8 +11431,18 @@
               }
             }
           },
+          "422": {
+            "description": "`privacy_level`: the node that answered is at privacy level 2 or 3.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "The feed is off, or the producer can't be reached or is too old.",
+            "description": "The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11440,7 +11460,7 @@
           "stats"
         ],
         "summary": "A snapshot of every present record.",
-        "description": "REQ: DSC-918. The latest full observation of every source record the producer holds now, in\npages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first\npage's `cursor` once the last page is read. Operators (agents: `cmdb:observe`).",
+        "description": "REQ: DSC-918. The latest full observation of every source record the producer holds now, in\npages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first\npage's `cursor` once the last page is read. Only an API token with the scope `cmdb:observe`.",
         "operationId": "observations_snapshot",
         "parameters": [
           {
@@ -11484,8 +11504,28 @@
               }
             }
           },
+          "403": {
+            "description": "Not an API token with the scope `cmdb:observe`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`privacy_level`: the node that answered is at privacy level 2 or 3.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "The feed is off, or the producer can't be reached or is too old.",
+            "description": "The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level.",
             "content": {
               "application/json": {
                 "schema": {
@@ -33005,6 +33045,17 @@
             },
             "description": "The schema versions served (`wrendns.observation/1`)."
           },
+          "snapshot_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the snapshot store holds in memory, in bytes (the latest body of every present record,\nwith its key), and its cap: `ring_mib`, at least 4 MiB. Past the cap a new record is not\nsent (`untracked`).",
+            "minimum": 0
+          },
+          "snapshot_capacity_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "started_unix_ms": {
             "type": [
               "integer",
@@ -33016,7 +33067,7 @@
           "untracked": {
             "type": "integer",
             "format": "int64",
-            "description": "New source records not sent because the producer tracks the most it keeps.",
+            "description": "Source records not sent because the producer tracks the most it keeps (16,384 records, or\nthe snapshot store's cap).",
             "minimum": 0
           },
           "window_secs": {

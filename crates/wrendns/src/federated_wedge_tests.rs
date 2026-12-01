@@ -1348,15 +1348,65 @@ fn feed_handler(old: bool) -> wrendns_cluster::net::RpcHandler {
     })
 }
 
-/// A replica with the feed on (it is not the producer) asks the paths; each status and body.
+/// REQ: DSC-918 (design section 3.3) - a token of the harness's admin: a user token of `scope`, or
+/// an agent token with `agent` scopes; its bearer.
+fn feed_token(h: &Harness, scope: &str, agent: Option<&str>) -> String {
+    let (id, secret) = (
+        wrendns_api::auth::crypto::random_id(),
+        wrendns_api::auth::crypto::random_secret(),
+    );
+    let state = h.auth.state();
+    state
+        .create_token(
+            &id,
+            h.admin_id,
+            "companion",
+            &wrendns_api::auth::crypto::secret_hash(&secret),
+            scope,
+            None,
+            crate::pipeline::unix_now(),
+        )
+        .unwrap();
+    if let Some(a) = agent {
+        state.set_token_agent(&id, a, None, None).unwrap();
+    }
+    format!("tt_{id}_{secret}")
+}
+
+/// `GET path` with `bearer`: its status and body.
+async fn feed_get(h: &Harness, bearer: &str, path: &str) -> (StatusCode, serde_json::Value) {
+    let mut req = h.request("GET", path, None);
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {bearer}").parse().unwrap());
+    let (status, _, text) = h.send(req).await;
+    (
+        status,
+        serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default(),
+    )
+}
+
+/// A replica with the feed on (it is not the producer) asks the paths with a `cmdb:observe`
+/// token; each status and body.
 fn feed_reads(handler: wrendns_cluster::net::RpcHandler) -> Vec<(StatusCode, serde_json::Value)> {
+    feed_reads_at(handler, None)
+}
+
+/// [`feed_reads`] on a replica at privacy level `level` (its `telemetry` is its own; set past the
+/// validation, as a member's own file can differ from the producer's).
+fn feed_reads_at(
+    handler: wrendns_cluster::net::RpcHandler,
+    level: Option<u8>,
+) -> Vec<(StatusCode, serde_json::Value)> {
     finish_within(move || {
         let rt = multi_thread_runtime(2);
         let (replica, primary, stop, dirs) = rt.block_on(replica_of(handler));
         let h = rt.block_on(async {
             harness_in("[cmdb_feed]\nenabled = true\n", Some(Arc::clone(&replica)))
         });
-        let cfg = h.src.config.load_full();
+        let mut cfg = (*h.src.config.load_full()).clone();
+        if let Some(l) = level {
+            cfg.telemetry.qlog.privacy_level = l;
+        }
         let own = crate::discovery::runtime::own_of(Some(&replica), &cfg);
         let data = tempfile::tempdir().unwrap();
         let g = h.src.cmdb.next_generation();
@@ -1368,18 +1418,16 @@ fn feed_reads(handler: wrendns_cluster::net::RpcHandler) -> Vec<(StatusCode, ser
             crate::cmdb::thread::Feeds::default(),
         );
         assert!(!h.src.cmdb.feed().running(), "a replica does not produce");
+        let bearer = feed_token(&h, "admin", Some("cmdb:observe"));
         let out = rt.block_on(async {
             let mut out = Vec::new();
             for path in [
                 "/api/v1/observations?after=00000000000000aa.0",
                 "/api/v1/observations",
                 "/api/v1/observations/status",
+                "/api/v1/observations/snapshot",
             ] {
-                let (status, _, text) = h.send(h.request("GET", path, None)).await;
-                out.push((
-                    status,
-                    serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default(),
-                ));
+                out.push(feed_get(&h, &bearer, path).await);
             }
             out
         });
@@ -1406,7 +1454,7 @@ fn dsc_918_non_producer_forwards_and_n1_is_unknown_call() {
     assert_eq!(r[2].1["privacy_level"], 1);
     assert_eq!(r[2].1["producer"], "the-primary");
     let old = feed_reads(feed_handler(true));
-    for (status, body) in &old {
+    for (status, body) in &old[..3] {
         assert_eq!(*status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
         assert!(
             body["detail"]
@@ -1416,4 +1464,67 @@ fn dsc_918_non_producer_forwards_and_n1_is_unknown_call() {
             "{body}"
         );
     }
+}
+
+/// REQ: DSC-918, DSC-922 (T31.9b review; ADR-1005 section 12) - a member at privacy level 2 does
+/// not forward the observations or the snapshot to a producer at a lower level: it refuses itself,
+/// so the producer's lower-level names never pass through it.
+#[test]
+fn dsc_918_level_2_member_does_not_forward() {
+    let r = feed_reads_at(feed_handler(false), Some(2));
+    for i in [0, 1, 3] {
+        let (status, body) = &r[i];
+        assert_eq!(body["code"], "privacy_level", "{i}: {body}");
+        assert_ne!(*status, StatusCode::OK, "{i}: {body}");
+        assert!(body.get("items").is_none(), "{i}: {body}");
+    }
+}
+
+/// REQ: DSC-918 (T31.9b review; design section 3.3; ADR-1118 note (m)) - the observations and the
+/// snapshot are read only with an API token holding `cmdb:observe`: the admin's user token, a
+/// `write` user token made before the feed and an agent token without the scope get 403; the
+/// status stays readable by an operator's credential.
+#[test]
+fn dsc_918_feed_data_needs_a_cmdb_observe_token() {
+    finish_within(move || {
+        let rt = multi_thread_runtime(2);
+        let h = rt
+            .block_on(async { crate::credential_tests::harness("[cmdb_feed]\nenabled = true\n") });
+        let cfg = h.src.config.load_full();
+        let own = crate::discovery::runtime::own_of(None, &cfg);
+        let data = tempfile::tempdir().unwrap();
+        let g = h.src.cmdb.next_generation();
+        h.src.cmdb.reconcile(
+            g,
+            &cfg,
+            data.path(),
+            &own,
+            crate::cmdb::thread::Feeds::default(),
+        );
+        assert!(h.src.cmdb.feed().running(), "the standalone node produces");
+        let write = feed_token(&h, "write", None);
+        let observe = feed_token(&h, "admin", Some("cmdb:observe"));
+        let other = feed_token(&h, "admin", Some("config:read analytics:read"));
+        rt.block_on(async {
+            for bearer in [h.bearer.as_str(), write.as_str(), other.as_str()] {
+                for path in [
+                    "/api/v1/observations/snapshot",
+                    "/api/v1/observations?after=x",
+                ] {
+                    let (status, body) = feed_get(&h, bearer, path).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+                    assert!(body.get("items").is_none(), "{body}");
+                }
+            }
+            let (status, _) = feed_get(&h, &h.bearer, "/api/v1/observations/status").await;
+            assert_eq!(status, StatusCode::OK, "an operator reads the status");
+            let (status, body) = feed_get(&h, &observe, "/api/v1/observations/snapshot").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (status, body) = feed_get(&h, &observe, "/api/v1/observations").await;
+            assert_eq!(status, StatusCode::GONE, "{body}");
+        });
+        h.src.cmdb.feed().stop();
+        rt.shutdown_background();
+        drop((h, data));
+    });
 }

@@ -131,6 +131,11 @@ pub const SCOPES: &[(&str, &str)] = &[
 /// What an agent token gets when none are named: read-only, without the query log.
 pub const DEFAULT_SCOPES: &[&str] = &["analytics:read", "config:read"];
 
+/// REQ: DSC-918 (design section 3.3, ADR-1118 note (m)) - scopes only a token this node issued can
+/// hold: OAuth for MCP neither offers them (`scopes_supported`) nor takes them from an access
+/// token's claims.
+pub const NODE_TOKEN_ONLY: &[&str] = &["cmdb:observe"];
+
 /// The role a scope needs from the token's owner (a token never exceeds its owner).
 fn scope_role(scope: &str) -> Role {
     if scope == "cluster:admin" || scope == "ops:discovery_test" {

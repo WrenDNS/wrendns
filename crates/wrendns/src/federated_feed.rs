@@ -12,6 +12,7 @@
 
 use wrendns_api::observations_api::{
     FeedReply, FeedRequest, ObservationPage, ObservationSnapshot, ObservationStatus, not_producer,
+    privacy_refused,
 };
 use wrendns_api::problem::Problem;
 use wrendns_api::{Backend, Shared};
@@ -103,9 +104,14 @@ impl Federated {
         Err(not_producer())
     }
 
-    /// REQ: DSC-918 - a page: this node's own feed when it produces, else the producer's.
+    /// REQ: DSC-918 - a page: this node's own feed when it produces, else the producer's. A node
+    /// at privacy level 2 or 3 refuses before it forwards (its `telemetry` is its own, so the
+    /// producer may run at a lower level; ADR-1005 section 12).
     pub(super) fn feed_page(&self, req: &FeedRequest) -> Result<ObservationPage, Problem> {
         let mine = self.local.observations_status()?;
+        if mine.privacy_level >= 2 {
+            return Err(privacy_refused(mine.privacy_level));
+        }
         if mine.running || !mine.enabled {
             return self.local.observations(req);
         }
@@ -118,9 +124,12 @@ impl Federated {
         }
     }
 
-    /// REQ: DSC-918 - a snapshot page, likewise.
+    /// REQ: DSC-918 - a snapshot page, likewise (refused at privacy level 2 and above).
     pub(super) fn feed_snapshot(&self, req: &FeedRequest) -> Result<ObservationSnapshot, Problem> {
         let mine = self.local.observations_status()?;
+        if mine.privacy_level >= 2 {
+            return Err(privacy_refused(mine.privacy_level));
+        }
         if mine.running || !mine.enabled {
             return self.local.observations_snapshot(req);
         }

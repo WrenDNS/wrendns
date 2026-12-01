@@ -125,9 +125,17 @@ pub struct ObservationStatus {
     pub dropped: u64,
     /// Present source records (what a snapshot carries).
     pub records: u64,
+    /// What the snapshot store holds in memory, in bytes (the latest body of every present record,
+    /// with its key), and its cap: `ring_mib`, at least 4 MiB. Past the cap a new record is not
+    /// sent (`untracked`).
+    #[serde(default)]
+    pub snapshot_bytes: u64,
+    #[serde(default)]
+    pub snapshot_capacity_bytes: u64,
     /// Source records the normaliser refused.
     pub refused: u64,
-    /// New source records not sent because the producer tracks the most it keeps.
+    /// Source records not sent because the producer tracks the most it keeps (16,384 records, or
+    /// the snapshot store's cap).
     pub untracked: u64,
     /// The schema versions served (`wrendns.observation/1`).
     pub schemas: Vec<String>,
@@ -188,6 +196,17 @@ pub fn not_producer() -> Problem {
         .hint("The producer is the node `[discovery]` designates (the named node, else the primary), with `[cmdb_feed] enabled` on (Settings, CMDB companion). DNS is unaffected.")
 }
 
+/// REQ: DSC-918, DSC-922 (ADR-1005 section 12, owner decision 2026-11-30) - the node that answers
+/// (or forwards) a read is at privacy level 2 or 3: the feed refuses there, whatever the producer's
+/// level.
+pub fn privacy_refused(level: u8) -> Problem {
+    Problem::new(
+        Code::PrivacyLevel,
+        format!("the observation feed isn't served at privacy level {level}"),
+    )
+    .hint("At query-log privacy level 2 and 3 no node sends observations (ADR-1005 section 12). Read the feed through a node at level 0 or 1, or lower this node's level.")
+}
+
 /// A cursor that can't continue: 410 `snapshot_required`, naming the floor's cursor.
 pub fn snapshot_required(floor: &str) -> Problem {
     Problem::new(
@@ -199,14 +218,24 @@ pub fn snapshot_required(floor: &str) -> Problem {
     ))
 }
 
-fn who(ext: &axum::http::Extensions) -> String {
-    principal(ext).map_or_else(
-        |_| String::new(),
-        |p| p.agent.map_or(p.username, |a| a.token_name),
-    )
+/// REQ: DSC-918 (design section 3.3; ADR-1118 note (m)) - the observations and the snapshot are
+/// read only with a node API token that holds `cmdb:observe`: a session, Basic credentials and a
+/// user token (whatever its scope, `write` and `admin` included) are refused with 403, so a token
+/// made before the feed existed never reads it. The status stays readable by operators (the
+/// Settings card shows it). Gives the token's name, which the pulls are counted by.
+fn feed_reader(ext: &axum::http::Extensions) -> Result<String, Problem> {
+    let p = principal(ext)?;
+    match p.agent {
+        Some(a) if a.scopes.contains("cmdb:observe") => Ok(a.token_name),
+        _ => Err(Problem::new(
+            Code::Forbidden,
+            "the observation feed is read with an API token that holds the scope `cmdb:observe`",
+        )
+        .hint("Create an agent token with the scope `cmdb:observe` for the CMDB companion (POST /api/v1/tokens); a session or a user token can't read the feed. The status (GET /api/v1/observations/status) needs no scope.")),
+    }
 }
 
-/// The read routes (operators; agents with `cmdb:observe`).
+/// The read routes (operators for the status; the data only with a `cmdb:observe` token).
 pub(crate) fn routes(backend: Shared) -> Router {
     Router::new()
         .route("/api/v1/observations", get(observations))
@@ -220,21 +249,28 @@ pub(crate) fn routes(backend: Shared) -> Router {
 /// REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),
 /// oldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one
 /// below the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.
-/// Operators (agents: `cmdb:observe`); any node answers by asking the producer.
+/// Only an API token with the scope `cmdb:observe` (its owner an operator); a session or a user
+/// token is 403. Any node answers by asking the producer.
 #[utoipa::path(get, path = "/api/v1/observations", tag = "stats",
     params(FeedQuery),
     responses(
         (status = 200, body = ObservationPage, description = "The page."),
         (status = 400, body = Problem, description = "`after` is not a cursor."),
+        (status = 403, body = Problem, description = "Not an API token with the scope `cmdb:observe`."),
         (status = 410, body = Problem, description = "`snapshot_required`: take a snapshot."),
-        (status = 503, body = Problem, description = "The feed is off, or the producer can't be reached or is too old."),
+        (status = 422, body = Problem, description = "`privacy_level`: the node that answered is at privacy level 2 or 3."),
+        (status = 503, body = Problem, description = "The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level."),
     ))]
 pub(crate) async fn observations(
     State(b): State<Shared>,
     Query(q): Query<FeedQuery>,
     ext: axum::http::Extensions,
 ) -> Response {
-    let req = FeedRequest::from_query(q, who(&ext));
+    let by = match feed_reader(&ext) {
+        Ok(by) => by,
+        Err(p) => return p.into_response(),
+    };
+    let req = FeedRequest::from_query(q, by);
     match tokio::task::spawn_blocking(move || b.observations(&req)).await {
         Ok(Ok(p)) => Json(p).into_response(),
         Ok(Err(p)) => p.into_response(),
@@ -246,20 +282,26 @@ pub(crate) async fn observations(
 ///
 /// REQ: DSC-918. The latest full observation of every source record the producer holds now, in
 /// pages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first
-/// page's `cursor` once the last page is read. Operators (agents: `cmdb:observe`).
+/// page's `cursor` once the last page is read. Only an API token with the scope `cmdb:observe`.
 #[utoipa::path(get, path = "/api/v1/observations/snapshot", tag = "stats",
     params(FeedQuery),
     responses(
         (status = 200, body = ObservationSnapshot, description = "The page."),
         (status = 400, body = Problem, description = "`after` is not a page token."),
-        (status = 503, body = Problem, description = "The feed is off, or the producer can't be reached or is too old."),
+        (status = 403, body = Problem, description = "Not an API token with the scope `cmdb:observe`."),
+        (status = 422, body = Problem, description = "`privacy_level`: the node that answered is at privacy level 2 or 3."),
+        (status = 503, body = Problem, description = "The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level."),
     ))]
 pub(crate) async fn observations_snapshot(
     State(b): State<Shared>,
     Query(q): Query<FeedQuery>,
     ext: axum::http::Extensions,
 ) -> Response {
-    let req = FeedRequest::from_query(q, who(&ext));
+    let by = match feed_reader(&ext) {
+        Ok(by) => by,
+        Err(p) => return p.into_response(),
+    };
+    let req = FeedRequest::from_query(q, by);
     match tokio::task::spawn_blocking(move || b.observations_snapshot(&req)).await {
         Ok(Ok(p)) => Json(p).into_response(),
         Ok(Err(p)) => p.into_response(),

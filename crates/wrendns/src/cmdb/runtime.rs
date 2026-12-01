@@ -261,7 +261,7 @@ impl Runtime {
 
     /// The privacy level names are shown at.
     pub(crate) fn level(&self) -> u8 {
-        u8::try_from(self.level.load(Ordering::Relaxed)).unwrap_or(0)
+        u8::try_from(self.level.load(Ordering::Relaxed)).unwrap_or(u8::MAX)
     }
 
     /// The problem a request gets when the CMDB does not run on this node (503 with a hint).

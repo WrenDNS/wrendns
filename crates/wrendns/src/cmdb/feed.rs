@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 use wrendns_api::observations_api::{
-    FeedRequest, ObservationPage, ObservationSnapshot, ObservationStatus, Puller,
+    FeedRequest, ObservationPage, ObservationSnapshot, ObservationStatus, Puller, privacy_refused,
 };
 use wrendns_api::problem::Problem;
 use wrendns_observation::{
@@ -58,6 +58,13 @@ pub(crate) const MAX_TRACKED: usize = 16_384;
 /// What one ring entry costs besides its bytes (its sequence number and handle), counted against
 /// `ring_mib`.
 pub(crate) const ENTRY_OVERHEAD: usize = 48;
+/// The least memory the snapshot store may use (ADR-1118 note (m)): the latest full body of every
+/// present record, its key and its tracking entry. The cap is `ring_mib`, and at least this, so a
+/// small ring still holds a household's records.
+pub(crate) const SNAPSHOT_MIN_BYTES: usize = 4 << 20;
+/// What one tracked record costs besides its body and its key's copies (the map slots and the
+/// tracking entry), counted against the snapshot store's cap.
+pub(crate) const RECORD_OVERHEAD: usize = 256;
 /// How long a running feed may go without a pull before the health reason (design section 3.3).
 pub(crate) const QUIET_PULL_MS: i64 = 24 * 3_600 * 1_000;
 /// The most pullers the status names (one per token or user); the rest are counted together.
@@ -215,6 +222,9 @@ struct Live {
     started_ms: i64,
     /// The latest full observation of each present source record, by its key, for the snapshot.
     latest: BTreeMap<String, Arc<[u8]>>,
+    /// What the snapshot store costs (the producer counts it: bodies, keys, tracking), and its cap.
+    snapshot_bytes: usize,
+    snapshot_cap: usize,
     level: u8,
     refused: u64,
     untracked: u64,
@@ -229,6 +239,8 @@ pub(crate) enum Op {
     Seen(Arc<[u8]>),
     /// A record that is gone: forgotten and sent.
     Gone(String, Arc<[u8]>),
+    /// A record the snapshot store has no room for any more: forgotten, nothing sent.
+    Untrack(String),
 }
 
 /// The feed on this node: empty unless the producer runs here. Shared by the CMDB's runtime, its
@@ -260,6 +272,8 @@ impl Feed {
             producer: producer.to_owned(),
             started_ms: now_ms(),
             latest: BTreeMap::new(),
+            snapshot_bytes: 0,
+            snapshot_cap: cap.max(SNAPSHOT_MIN_BYTES),
             level,
             refused: 0,
             untracked: 0,
@@ -277,14 +291,21 @@ impl Feed {
         self.lock().is_some()
     }
 
-    /// Applies the producer's changes for one batch under one short lock.
-    pub(crate) fn apply(&self, ops: Vec<Op>, refused: u64, untracked: u64) {
+    /// The snapshot store's cap while the producer runs (0 when it does not).
+    fn snapshot_cap(&self) -> usize {
+        self.lock().as_ref().map_or(0, |l| l.snapshot_cap)
+    }
+
+    /// Applies the producer's changes for one batch under one short lock; `snapshot_bytes` is what
+    /// the snapshot store costs after them.
+    pub(crate) fn apply(&self, ops: Vec<Op>, refused: u64, untracked: u64, snapshot_bytes: usize) {
         let mut g = self.lock();
         let Some(live) = g.as_mut() else {
             return;
         };
         live.refused = live.refused.saturating_add(refused);
         live.untracked = live.untracked.saturating_add(untracked);
+        live.snapshot_bytes = snapshot_bytes;
         for op in ops {
             match op {
                 Op::Full(key, body) => {
@@ -296,8 +317,29 @@ impl Feed {
                     live.latest.remove(&key);
                     live.ring.push(body);
                 }
+                Op::Untrack(key) => {
+                    live.latest.remove(&key);
+                }
             }
         }
+    }
+
+    /// REQ: DSC-918, DSC-922 (ADR-1005 section 12; ADR-1118 note (m)) - a read is answered only at
+    /// the privacy level the producer started at, and never at level 2 and above: the node's
+    /// `telemetry` section is its own, so a level raised since the start (before the reconcile has
+    /// restarted the producer) or a member at a higher level must not hand out what was written
+    /// at the lower one.
+    fn check_level(live: &Live, level: u8) -> Result<(), Problem> {
+        if level >= 2 {
+            return Err(privacy_refused(level));
+        }
+        if level != live.level {
+            return Err(Problem::unavailable(
+                "the observation feed is restarting at the node's new privacy level",
+            )
+            .hint("Ask again in a moment; the new epoch answers 410 `snapshot_required` and the companion takes a snapshot. DNS is unaffected."));
+        }
+        Ok(())
     }
 
     fn not_producer() -> Problem {
@@ -318,13 +360,15 @@ impl Feed {
     }
 
     /// REQ: DSC-918 - a page of observations after `req.after`. A missing cursor, one of another
-    /// epoch, or one below the floor is a gap: 410 `snapshot_required`.
-    pub(crate) fn page(&self, req: &FeedRequest) -> Result<ObservationPage, Problem> {
+    /// epoch, or one below the floor is a gap: 410 `snapshot_required`. `level` is the node's
+    /// privacy level now ([`Self::check_level`]).
+    pub(crate) fn page(&self, req: &FeedRequest, level: u8) -> Result<ObservationPage, Problem> {
         let (producer, epoch, floor, items, last, more) = {
             let g = self.lock();
             let Some(live) = g.as_ref() else {
                 return Err(Self::not_producer());
             };
+            Self::check_level(live, level)?;
             let epoch = live.ring.epoch();
             let gap = || {
                 wrendns_api::observations_api::snapshot_required(&cursor(
@@ -371,8 +415,12 @@ impl Feed {
 
     /// REQ: DSC-918 - a page of the snapshot: the latest full observation of every present record,
     /// in key order, after the page token `req.after`; `cursor` is where the ring stood when the
-    /// page was read (resume from the first page's).
-    pub(crate) fn snapshot(&self, req: &FeedRequest) -> Result<ObservationSnapshot, Problem> {
+    /// page was read (resume from the first page's). `level` as for [`Self::page`].
+    pub(crate) fn snapshot(
+        &self,
+        req: &FeedRequest,
+        level: u8,
+    ) -> Result<ObservationSnapshot, Problem> {
         let start = match req.after.as_deref() {
             None => None,
             Some(t) => Some(unhex(t).ok_or_else(|| {
@@ -385,6 +433,7 @@ impl Feed {
             let Some(live) = g.as_ref() else {
                 return Err(Self::not_producer());
             };
+            Self::check_level(live, level)?;
             let limit = req.limit.clamp(1, PAGE_ITEMS);
             let max = req.max_bytes.clamp(1, PAGE_BYTES);
             let range = match &start {
@@ -453,6 +502,8 @@ impl Feed {
             ring_entries: 0,
             dropped: 0,
             records: 0,
+            snapshot_bytes: 0,
+            snapshot_capacity_bytes: 0,
             refused: 0,
             untracked: 0,
             schemas: SCHEMAS.iter().map(|s| (*s).to_owned()).collect(),
@@ -474,6 +525,8 @@ impl Feed {
             s.ring_entries = u64::try_from(live.ring.len()).unwrap_or(u64::MAX);
             s.dropped = live.ring.dropped();
             s.records = u64::try_from(live.latest.len()).unwrap_or(u64::MAX);
+            s.snapshot_bytes = u64::try_from(live.snapshot_bytes).unwrap_or(u64::MAX);
+            s.snapshot_capacity_bytes = u64::try_from(live.snapshot_cap).unwrap_or(u64::MAX);
             s.refused = live.refused;
             s.untracked = live.untracked;
             s.started_unix_ms = Some(live.started_ms);
@@ -494,7 +547,7 @@ impl Feed {
     /// REQ: DSC-918 - the Prometheus series (`wrendns_cmdb_feed_*`). Nothing while the producer
     /// does not run here.
     pub(crate) fn render_metrics(&self, w: &mut wrendns_telemetry::prom::PromWriter) {
-        let (used, cap, entries, dropped, records, refused) = {
+        let (used, cap, entries, dropped, records, refused, snap, snap_cap) = {
             let g = self.lock();
             let Some(l) = g.as_ref() else {
                 return;
@@ -506,6 +559,8 @@ impl Feed {
                 l.ring.dropped(),
                 l.latest.len(),
                 l.refused,
+                l.snapshot_bytes,
+                l.snapshot_cap,
             )
         };
         let n = |v: usize| u64::try_from(v).unwrap_or(u64::MAX);
@@ -539,6 +594,22 @@ impl Feed {
             "Present source records the producer tracks (what a snapshot carries).",
         );
         w.sample("wrendns_cmdb_feed_records", &[], n(records));
+        w.family(
+            "wrendns_cmdb_feed_snapshot_bytes",
+            "gauge",
+            "Bytes the snapshot store holds (the latest body of every present record, with its key).",
+        );
+        w.sample("wrendns_cmdb_feed_snapshot_bytes", &[], n(snap));
+        w.family(
+            "wrendns_cmdb_feed_snapshot_capacity_bytes",
+            "gauge",
+            "The snapshot store's cap (ring_mib, at least 4 MiB).",
+        );
+        w.sample(
+            "wrendns_cmdb_feed_snapshot_capacity_bytes",
+            &[],
+            n(snap_cap),
+        );
         w.family(
             "wrendns_cmdb_feed_refused_total",
             "counter",
@@ -607,6 +678,16 @@ struct Track {
     hash: BodyHash,
     window: i64,
     missed: u8,
+    /// What the record costs the snapshot store ([`cost_of`]).
+    cost: usize,
+}
+
+/// What one tracked record costs the snapshot store: its latest body, its key (in the snapshot's
+/// map, the tracking map and the tracking entry's own fields) and the slots around them.
+fn cost_of(key: &str, body: &[u8]) -> usize {
+    body.len()
+        .saturating_add(key.len().saturating_mul(3))
+        .saturating_add(RECORD_OVERHEAD)
 }
 
 /// What the producer reads besides the batch: the privacy level and where an address is.
@@ -633,6 +714,9 @@ pub(crate) struct Producer {
     /// This node's ID (`collector`).
     collector: String,
     track: HashMap<String, Track>,
+    /// REQ: DSC-918 (ADR-1118 note (m)) - what the tracked records cost the snapshot store, never
+    /// above the feed's cap.
+    snapshot_bytes: usize,
 }
 
 /// The key a record is tracked and snapshotted by.
@@ -709,53 +793,77 @@ const NOT_ATTRS: &[&str] = &[
     "address",
 ];
 
-/// Raw-record keys that would carry a credential or a session (the support package's rule, by
-/// name): never sent, whatever a source puts in them.
+/// Raw-record keys that would carry a credential or a session: the support package's rule
+/// (`wrendns_support::classify::credential_name`) and the feed's own words for network secrets
+/// (an SNMP community, a Wi-Fi key, a PIN). Never sent, whatever a source puts in them. The
+/// support rule lets a key ending `_file` or `_path` through (it names a file); here the words
+/// below drop it anyway, since the raw record is a device's, not the configuration.
 fn is_secret_key(k: &str) -> bool {
+    if wrendns_support::classify::credential_name(k) {
+        return true;
+    }
     let k = k.to_ascii_lowercase();
     [
         "password",
         "passwd",
         "secret",
         "token",
+        "credential",
+        "private_key",
         "passphrase",
         "community",
         "psk",
-        "cookie",
         "session",
-        "apikey",
-        "api_key",
-        "credential",
         "authorization",
-        "private_key",
+        "auth_key",
+        "wpa_key",
+        "wep_key",
     ]
     .iter()
     .any(|s| k.contains(s))
+        || k == "pin"
+        || k.ends_with("_pin")
 }
 
-/// Raw-record keys that hold a device's name, hashed at privacy level 1.
+/// Raw-record keys that hold a name, hashed at privacy level 1: a device's name keys and the
+/// attributes the inventory's view hides (`view::NAME_ATTRS`: an access point, a switch port's
+/// label, a neighbour, an attached port's owner, a namespace).
 fn is_name_key(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
     matches!(
-        k.to_ascii_lowercase().as_str(),
+        k.as_str(),
         "name" | "hostname" | "host_name" | "client_name" | "alias" | "fqdn"
-    )
+    ) || super::view::NAME_ATTRS.contains(&k.as_str())
 }
 
-/// REQ: DSC-918, DSC-922 (ADR-1005 section 12, ADR-1118 notes (c) and (f)) - the privacy rule for
-/// one observation before it is finished: at level 1 and above every name is hashed as the
-/// inventory's are (in the body and in the raw record), the FQDN and the people's names are left
-/// out or hashed, and a `wren_app` record's serial is left out with its raw `serial`; at level 0
-/// nothing changes. The feed is never on at level 2 and above (a validation error); the rule still
-/// hashes there, the most cautious reading.
+/// REQ: DSC-918, DSC-922 (ADR-1005 section 12, ADR-1118 notes (c), (f) and (m)) - the privacy rule
+/// for one observation before it is finished: at level 1 and above every name is hashed as the
+/// inventory's view hashes it (`view::shown_key`, `view::NAME_ATTRS`): the record id built from a
+/// name (`client:<name>`, a workload's `namespace/kind/name`), the name and the people's names, the
+/// name attributes in `attrs`, and the name keys of the raw record at any depth (inside lists
+/// too); the FQDN is left out, and a `wren_app` record's serial is left out with its raw `serial`.
+/// The id is hashed before `finish()` computes `obs_id`, so it is stable, and the tracking key and
+/// the snapshot's page token hold no clear name. At level 0 nothing changes. The feed is never on
+/// at level 2 and above (a validation error, and the reads refuse); the rule still hashes there,
+/// the most cautious reading.
 pub(crate) fn apply_privacy(o: &mut Observation, level: u8) {
     if level == 0 {
         return;
     }
     let hash = |s: &str| super::view::shown(s, level);
+    o.source_record_id =
+        super::view::shown_key(o.source_system.as_str(), &o.source_record_id, level);
     o.name = o.name.take().map(|n| hash(&n));
     o.fqdn = None;
     o.assigned_to = o.assigned_to.take().map(|n| hash(&n));
     o.used_by = o.used_by.take().map(|n| hash(&n));
+    for (k, v) in &mut o.attrs {
+        if is_name_key(k) {
+            hash_value(v, &hash);
+        } else {
+            hash_inside(v, &hash);
+        }
+    }
     let wren_app = o.source_system.is_wren_app();
     if wren_app {
         o.serials.clear();
@@ -775,34 +883,57 @@ pub(crate) fn apply_privacy(o: &mut Observation, level: u8) {
     }
 }
 
+/// A name's value hashed: a string, or each string of a list (an object in it is searched too).
+fn hash_value(v: &mut Value, hash: &dyn Fn(&str) -> String) {
+    match v {
+        Value::String(s) => *s = hash(s),
+        Value::Array(a) => {
+            for x in a.iter_mut() {
+                hash_value(x, hash);
+            }
+        }
+        Value::Object(inner) => hash_names(inner, hash),
+        _ => {}
+    }
+}
+
+/// The name keys inside a value that is not a name itself (an object, or a list of them).
+fn hash_inside(v: &mut Value, hash: &dyn Fn(&str) -> String) {
+    match v {
+        Value::Object(inner) => hash_names(inner, hash),
+        Value::Array(a) => {
+            for x in a.iter_mut() {
+                hash_inside(x, hash);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn hash_names(m: &mut Map<String, Value>, hash: &dyn Fn(&str) -> String) {
     for (k, v) in m.iter_mut() {
-        match v {
-            Value::String(s) if is_name_key(k) => *s = hash(s),
-            Value::Array(a) if is_name_key(k) => {
-                for x in a.iter_mut() {
-                    if let Value::String(s) = x {
-                        *s = hash(s);
-                    }
-                }
-            }
-            Value::Object(inner) => hash_names(inner, hash),
-            _ => {}
+        if is_name_key(k) {
+            hash_value(v, hash);
+        } else {
+            hash_inside(v, hash);
         }
     }
 }
 
+/// The raw record without its secret keys, at any depth (inside lists too).
 fn redact(m: &Map<String, Value>) -> Map<String, Value> {
     m.iter()
         .filter(|(k, _)| !is_secret_key(k))
-        .map(|(k, v)| {
-            let v = match v {
-                Value::Object(inner) => Value::Object(redact(inner)),
-                other => other.clone(),
-            };
-            (k.clone(), v)
-        })
+        .map(|(k, v)| (k.clone(), redact_value(v)))
         .collect()
+}
+
+fn redact_value(v: &Value) -> Value {
+    match v {
+        Value::Object(inner) => Value::Object(redact(inner)),
+        Value::Array(a) => Value::Array(a.iter().map(redact_value).collect()),
+        other => other.clone(),
+    }
 }
 
 fn text<'a>(r: &'a Record, k: &str) -> Option<&'a str> {
@@ -816,6 +947,7 @@ impl Producer {
             prefix: prefix.to_owned(),
             collector: collector.to_owned(),
             track: HashMap::new(),
+            snapshot_bytes: 0,
         }
     }
 
@@ -909,7 +1041,7 @@ impl Producer {
         o.last_seen = Some(r.seen.saturating_mul(1_000));
         for (k, v) in &r.attrs {
             if !NOT_ATTRS.contains(&k.as_str()) && !is_secret_key(k) {
-                o.attrs.insert(k.clone(), v.clone());
+                o.attrs.insert(k.clone(), redact_value(v));
             }
         }
         // `location`: the one location whose networks hold the record's current (class 1 to 3)
@@ -945,6 +1077,10 @@ impl Producer {
         let mut ops: Vec<Op> = Vec::new();
         let (mut refused, mut untracked) = (0u64, 0u64);
         let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // REQ: DSC-918 (ADR-1118 note (m)) - the snapshot store never passes its cap: a new record
+        // that would pass it is not tracked, and a tracked one whose new body would is forgotten
+        // (nothing is sent for it; both are counted `untracked`).
+        let cap = self.feed.snapshot_cap();
         for r in &batch.records {
             let Some(o) = self.observation(r, at_ms, ctx) else {
                 refused = refused.saturating_add(1);
@@ -968,19 +1104,40 @@ impl Producer {
                     }
                 }
                 Some(t) => {
+                    let Some(body) = encode(&o) else {
+                        continue;
+                    };
+                    let cost = cost_of(&key, &body);
+                    let rest = self.snapshot_bytes.saturating_sub(t.cost);
+                    if rest.saturating_add(cost) > cap {
+                        self.snapshot_bytes = rest;
+                        self.track.remove(&key);
+                        untracked = untracked.saturating_add(1);
+                        ops.push(Op::Untrack(key));
+                        continue;
+                    }
+                    self.snapshot_bytes = rest.saturating_add(cost);
+                    t.cost = cost;
                     t.hash = o.body_hash;
                     t.window = window;
                     t.missed = 0;
                     t.feed.clone_from(&feed);
-                    if let Some(body) = encode(&o) {
-                        ops.push(Op::Full(key, body));
-                    }
+                    ops.push(Op::Full(key, body));
                 }
                 None => {
                     if self.track.len() >= MAX_TRACKED {
                         untracked = untracked.saturating_add(1);
                         continue;
                     }
+                    let Some(body) = encode(&o) else {
+                        continue;
+                    };
+                    let cost = cost_of(&key, &body);
+                    if self.snapshot_bytes.saturating_add(cost) > cap {
+                        untracked = untracked.saturating_add(1);
+                        continue;
+                    }
+                    self.snapshot_bytes = self.snapshot_bytes.saturating_add(cost);
                     self.track.insert(
                         key.clone(),
                         Track {
@@ -991,11 +1148,10 @@ impl Producer {
                             hash: o.body_hash,
                             window,
                             missed: 0,
+                            cost,
                         },
                     );
-                    if let Some(body) = encode(&o) {
-                        ops.push(Op::Full(key, body));
-                    }
+                    ops.push(Op::Full(key, body));
                 }
             }
         }
@@ -1015,12 +1171,14 @@ impl Producer {
                 let Some(t) = self.track.remove(&k) else {
                     continue;
                 };
+                self.snapshot_bytes = self.snapshot_bytes.saturating_sub(t.cost);
                 if let Some(body) = self.gone_of(&t, at_ms, window).as_ref().and_then(encode) {
                     ops.push(Op::Gone(k, body));
                 }
             }
         }
-        self.feed.apply(ops, refused, untracked);
+        self.feed
+            .apply(ops, refused, untracked, self.snapshot_bytes);
     }
 
     fn gone_of(&self, t: &Track, at_ms: i64, window: i64) -> Option<Observation> {

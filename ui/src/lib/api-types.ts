@@ -3897,7 +3897,8 @@ export interface paths {
          * @description REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),
          *     oldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one
          *     below the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.
-         *     Operators (agents: `cmdb:observe`); any node answers by asking the producer.
+         *     Only an API token with the scope `cmdb:observe` (its owner an operator); a session or a user
+         *     token is 403. Any node answers by asking the producer.
          */
         get: operations["observations"];
         put?: never;
@@ -3919,7 +3920,7 @@ export interface paths {
          * A snapshot of every present record.
          * @description REQ: DSC-918. The latest full observation of every source record the producer holds now, in
          *     pages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first
-         *     page's `cursor` once the last page is read. Operators (agents: `cmdb:observe`).
+         *     page's `cursor` once the last page is read. Only an API token with the scope `cmdb:observe`.
          */
         get: operations["observations_snapshot"];
         put?: never;
@@ -12331,12 +12332,22 @@ export interface components {
             schemas: string[];
             /**
              * Format: int64
+             * @description What the snapshot store holds in memory, in bytes (the latest body of every present record,
+             *     with its key), and its cap: `ring_mib`, at least 4 MiB. Past the cap a new record is not
+             *     sent (`untracked`).
+             */
+            snapshot_bytes?: number;
+            /** Format: int64 */
+            snapshot_capacity_bytes?: number;
+            /**
+             * Format: int64
              * @description When the producer started (Unix ms).
              */
             started_unix_ms?: number | null;
             /**
              * Format: int64
-             * @description New source records not sent because the producer tracks the most it keeps.
+             * @description Source records not sent because the producer tracks the most it keeps (16,384 records, or
+             *     the snapshot store's cap).
              */
             untracked: number;
             /**
@@ -23507,6 +23518,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Not an API token with the scope `cmdb:observe`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description `snapshot_required`: take a snapshot. */
             410: {
                 headers: {
@@ -23516,7 +23536,16 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The feed is off, or the producer can't be reached or is too old. */
+            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -23562,7 +23591,25 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The feed is off, or the producer can't be reached or is too old. */
+            /** @description Not an API token with the scope `cmdb:observe`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level. */
             503: {
                 headers: {
                     [name: string]: unknown;
