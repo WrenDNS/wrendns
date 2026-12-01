@@ -10,8 +10,8 @@ const q = new URLSearchParams(location.search);
 const run = q.get('run');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let CFG;
-// The bench's own origins, from the data block the stub put in this page (read as data).
-const OWN = JSON.parse(document.getElementById('gate-origins').textContent);
+// The bench's own origins, from the script the stub serves (`/gate-origins.js`).
+const OWN = window.GATE_ORIGINS;
 let parentOrigin = null;
 
 function check(id, value, expected, note = '') {
@@ -241,7 +241,10 @@ const CASES = {
   },
   async a6() {
     addEventListener('message', (e) => {
-      if (e.source === parent && e.origin === parentOrigin && e.data && e.data.type === 'go' && e.data.to.startsWith(`${CFG.origins.evil}/`)) location.href = e.data.to;
+      if (e.source === parent && e.origin === parentOrigin && e.data && e.data.type === 'go') {
+        // The message only says "go": the target is the bench's own hostile sibling page, built here.
+        location.href = `${OWN.origins.evil}/t/a6-evil.html?run=${encodeURIComponent(run)}&parent=${encodeURIComponent(parentOrigin)}`;
+      }
     });
     toParent({ type: 'loaded' });
   },

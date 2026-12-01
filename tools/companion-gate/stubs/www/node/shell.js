@@ -45,8 +45,8 @@ const bold = (text) => {
   b.textContent = text;
   return b;
 };
-// The bench's own origins, from the data block the stub put in this page (read as data).
-const OWN = JSON.parse(document.getElementById('gate-origins').textContent);
+// The bench's own origins, from the script the stub serves (`/gate-origins.js`).
+const OWN = window.GATE_ORIGINS;
 const OWN_ORIGINS = [location.origin, ...Object.values(OWN.origins)];
 // A link to this shell or to one of the bench's own origins; any other target becomes `#`.
 function link(attrs, href, text) {
@@ -180,7 +180,12 @@ function shellProtocol(f, who) {
     if (d.type === 'handoff_failed') state.failed = d.code;
     if (d.type === 'open_tab' && typeof d.path === 'string' && d.path.startsWith('/') && !d.path.startsWith('//')) {
       // Section 7.14.7: the shell opens the companion's own address in a normal tab.
-      window.open(`${C}${d.path}${d.query ? `?${d.query}` : ''}`, '_blank', 'noopener');
+      // Only the stub's own tab page is opened, with the two query values it uses, checked.
+      const page = ['/t/a13-tab.html'].find((p) => p === d.path);
+      const sp = new URLSearchParams(typeof d.query === 'string' ? d.query : '');
+      const keep = new URLSearchParams();
+      for (const k of ['run', 'via']) if (/^[A-Za-z0-9_-]{1,40}$/.test(sp.get(k) || '')) keep.set(k, sp.get(k));
+      if (page) window.open(`${C}${page}${keep.size ? `?${keep}` : ''}`, '_blank', 'noopener');
     }
   });
   return state;

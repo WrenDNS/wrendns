@@ -8,8 +8,8 @@ const page = document.body.dataset.page;
 const q = new URLSearchParams(location.search);
 const run = q.get('run');
 // The companion's origin: the query's value counts only if it is the bench's own companion origin
-// (from the data block the stub put in this page); the value used is that block's string.
-const OWN = JSON.parse(document.getElementById('gate-origins').textContent);
+// (from the script the stub serves, `/gate-origins.js`); the value used is that block's string.
+const OWN = window.GATE_ORIGINS;
 const comp = [OWN.origins.comp].find((o) => o === q.get('comp')) ?? null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const toParent = (msg) => parent !== window && parent.postMessage({ gate: 1, ...msg }, '*');

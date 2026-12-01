@@ -23,5 +23,9 @@ const nometa = q.get('stub') === 'nometa';
     document.getElementById('status').textContent = `CMDB refused to start (${a.code}).`;
     return;
   }
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(String(a.companion_id)) || !/^[A-Za-z0-9_-]{22}$/.test(String(a.nonce))) {
+    document.getElementById('status').textContent = 'CMDB refused to start (bad_pre_session).';
+    return;
+  }
   location.replace(`${ret}/#/c-launch/${a.companion_id}?nonce=${a.nonce}${nometa ? '&stub=nometa' : ''}`);
 })();

@@ -75,25 +75,28 @@ const json = (res, status, obj, extra = {}) =>
 const err = (res, status, code, extra = {}) => json(res, status, { error: code, code }, extra);
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
-// The bench's own origins as a JSON data block, put in every HTML page the stubs serve. The page
-// scripts take the origins they may navigate to, frame or open from this block (read as data), not
-// from the address bar, a message or a query string.
-let ORIGINS_BLOCK = '';
+// The bench's own origins, served as a same-origin script (`/gate-origins.js`) that sets a frozen
+// global, and loaded by every HTML page the stubs serve (except the M5 page, whose CSP allows two
+// scripts only). The page scripts take the origins they may navigate to, frame or open from this
+// global, not from the address bar, a message, a query string or text in the page.
+let ORIGINS_JS = '';
 function setOrigins(config) {
   const data = { origins: config.origins, launchOrigins: config.launchOrigins, frameOrigins: config.frameOrigins };
-  const text = JSON.stringify(data).replace(/</g, '\\u003c');
-  ORIGINS_BLOCK = `<script type="application/json" id="gate-origins">${text}</script>`;
+  ORIGINS_JS = `window.GATE_ORIGINS = Object.freeze(${JSON.stringify(data)});
+`;
 }
+const ORIGINS_TAG = '<script src="/gate-origins.js"></script>';
+const originsScript = (res) => send(res, 200, { 'Content-Type': TYPES['.js'], 'Cache-Control': 'no-store' }, ORIGINS_JS);
 const withOrigins = (html) => {
   const s = String(html);
-  return s.includes('<head>') ? s.replace('<head>', () => `<head>${ORIGINS_BLOCK}`) : ORIGINS_BLOCK + s;
+  return s.includes('<head>') ? s.replace('<head>', () => `<head>${ORIGINS_TAG}`) : ORIGINS_TAG + s;
 };
 function staticFile(root, path) {
   const p = normalize(join(root, path));
   if (!p.startsWith(root) || !existsSync(p)) return null;
   const ext = p.slice(p.lastIndexOf('.'));
   const data = readFileSync(p);
-  return { type: TYPES[ext] || 'application/octet-stream', data: ext === '.html' ? Buffer.from(withOrigins(data.toString('utf8'))) : data };
+  return { type: TYPES[ext] || 'application/octet-stream', data: ext === '.html' && !p.endsWith('m5.html') ? Buffer.from(withOrigins(data.toString('utf8'))) : data };
 }
 
 // A delay asked for in a query string: the smallest fixed step that is not below the request, at
@@ -224,6 +227,7 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
     const url = new URL(req.url, `https://${req.headers.host || NODE_HOST}`);
     const run = url.searchParams.get('run');
     const path = url.pathname;
+    if (path === '/gate-origins.js') return originsScript(res);
     const sfs = req.headers['sec-fetch-site'];
     const sfd = req.headers['sec-fetch-dest'];
     const sfm = req.headers['sec-fetch-mode'];
@@ -467,6 +471,7 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
     const url = new URL(req.url, self);
     const run = url.searchParams.get('run');
     const path = url.pathname;
+    if (path === '/gate-origins.js') return originsScript(res);
     const c = cookieMap(req);
     const entry = {
       server: host === EVIL_HOST ? 'evil' : 'companion',
@@ -653,7 +658,7 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
   }
 
   function testPage(name) {
-    return `<!doctype html><html lang="en"><head>${ORIGINS_BLOCK}<meta charset="utf-8"><title>CMDB test page ${name}</title>
+    return `<!doctype html><html lang="en"><head>${ORIGINS_TAG}<meta charset="utf-8"><title>CMDB test page ${name}</title>
 <link rel="stylesheet" href="/t/gate.css"><script src="/t/t.js" defer></script></head>
 <body data-case="${name}"><h1>CMDB (stub companion): ${name}</h1><p id="status">working</p><div id="ui"></div><ol id="checks"></ol></body></html>`;
   }

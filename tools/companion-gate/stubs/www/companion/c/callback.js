@@ -45,7 +45,10 @@ const finish = () => {
   if (r.ok && a.route) {
     const l = document.createElement('a');
     l.id = 'continue';
-    l.href = a.route;
+    // Only the stub's own landing pages, with the query string they use.
+    const ru = new URL(String(a.route), location.origin);
+    const page = ['/t/a9-landed.html', '/t/handoff-landed.html'].find((p) => p === ru.pathname);
+    l.href = page ? page + ru.search : '/t/a9-landed.html';
     l.textContent = 'Continue to CMDB';
     $('#next').append(l);
   }

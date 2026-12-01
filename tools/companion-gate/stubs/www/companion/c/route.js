@@ -20,13 +20,9 @@ window.gateCheckRoute = function gateCheckRoute(route) {
   return !p.startsWith('/.well-known/wrendns-companion/');
 };
 
-// The bench's own origins, from the data block the stub put in this page (read as data).
+// The bench's own origins, from the script the stub serves (`/gate-origins.js`).
 window.gateOrigins = function gateOrigins() {
-  try {
-    return JSON.parse(document.getElementById('gate-origins').textContent);
-  } catch {
-    return { origins: {}, launchOrigins: [], frameOrigins: [] };
-  }
+  return window.GATE_ORIGINS || { origins: {}, launchOrigins: [], frameOrigins: [] };
 };
 
 // An origin from the query, accepted only if it is exactly one of `allowed`; the answer is the
