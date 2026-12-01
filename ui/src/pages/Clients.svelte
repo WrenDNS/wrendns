@@ -80,6 +80,23 @@
     clearTimeout(copyTimer);
     copyTimer = setTimeout(() => (copied = null), 1500);
   }
+  // REQ: DSC-919 (T42.1) — copy a device's ID, or the line that keeps a file device's ID in its entry.
+  let idCopied = $state<{ key: string; ok: boolean } | null>(null);
+  let idTimer: ReturnType<typeof setTimeout> | undefined;
+  async function copyText(key: string, text: string) {
+    let ok = true;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // No clipboard here (plain HTTP on the LAN): the text is selectable, so say so.
+      ok = false;
+    }
+    idCopied = { key, ok };
+    clearTimeout(idTimer);
+    idTimer = setTimeout(() => (idCopied = null), 1500);
+  }
+  const copyStatus = (key: string) => (idCopied?.key === key ? (idCopied.ok ? 'Copied' : 'Select to copy') : '');
+  const idLine = (id: string) => `id = "${id}"`;
   const named = (ip: string) => configured.some((c) => c.match.includes(ip));
   // REQ: OBS-025 — what each device looks like, by address.
   let identities = $state<Record<string, S['DeviceIdentity']>>({});
@@ -257,6 +274,23 @@
                     <div class="muted small" data-testid="name-origin">
                       {nameOriginLine(c)}<HelpButton id="device-name-origin" />
                     </div>
+                    <!-- REQ: DSC-919 (T42.1) — the device's ID, with a copy button; a file device without `id` gets the line that keeps it. -->
+                    {#if c.id}
+                      <div class="muted small" data-testid="device-id">
+                        ID <code class="mono">{c.id}</code>
+                        <button type="button" class="link small copy-btn" aria-label={`Copy the ID of ${c.name}`} onclick={() => copyText(`id:${c.name}`, c.id ?? '')}>Copy</button>
+                        <span role="status" aria-live="polite" data-testid="id-copy-status">{copyStatus(`id:${c.name}`)}</span>
+                        <HelpButton id="device-id" />
+                      </div>
+                      {#if c.idFromNodeMap}
+                        <div class="small notice warn" data-testid="id-not-in-file">
+                          This ID is kept by WrenDNS for the name <b>{c.name}</b>: renaming the device in the config file makes a new device with a new ID.
+                          To keep this one, add <code class="mono">{idLine(c.id)}</code> to its <code>[[client]]</code> entry first.
+                          <button type="button" class="link small copy-btn" aria-label={`Copy the id line of ${c.name}`} onclick={() => copyText(`line:${c.name}`, idLine(c.id ?? ''))}>Copy the line</button>
+                          <span role="status" aria-live="polite">{copyStatus(`line:${c.name}`)}</span>
+                        </div>
+                      {/if}
+                    {/if}
                   </td>
                   <td class="mono small">{c.match.join(', ')}</td>
                   <td class="small">

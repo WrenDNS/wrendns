@@ -306,6 +306,15 @@
       <p class="notice">
         <b>{existing.name}</b> is defined in the configuration file, so it's changed there, not here.
       </p>
+      <!-- REQ: DSC-919 (T42.1) — before a rename in the file: without an `id` line it makes a new device. -->
+      {#if existing.id && existing.idFromNodeMap}
+        <p class="notice warn" data-testid="file-rename-new-device">
+          Renaming it in the file makes a new device with a new ID. To keep its ID <code>{existing.id}</code>, add
+          <code>id = "{existing.id}"</code> to its <code>[[client]]</code> entry first.<HelpButton id="device-id" />
+        </p>
+      {:else if existing.id}
+        <p class="muted small" data-testid="file-device-id">Its ID <code>{existing.id}</code> is in the file and stays when it is renamed there.</p>
+      {/if}
     {:else}
       <form class="stack" onsubmit={save}>
         <p class="muted small">
@@ -317,6 +326,12 @@
           <input name="device-name" bind:value={newName} placeholder="Living room TV" maxlength="64" required />
         </label>
         <HelpButton id="device-name" />
+        <!-- REQ: DSC-919 (T42.1) — a rename keeps the device's ID; said before it is saved. -->
+        {#if existing?.id && newName.trim() && newName.trim() !== existing.name}
+          <p class="notice" data-testid="rename-keeps-id">
+            Renaming keeps its device ID <code>{existing.id}</code>: anything that finds this device by its ID still finds it.<HelpButton id="device-id" />
+          </p>
+        {/if}
         {#if identity?.available && identity.level !== 'unknown' && identity.product && identity.source !== 'override'}
           <p class="muted small" data-testid="identity-suggestion">
             Looks like {article(identity.product)} {identity.product} ({identity.level}).
