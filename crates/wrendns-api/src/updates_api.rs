@@ -1050,6 +1050,7 @@ pub(crate) async fn update_proof_oidc(
                 Code::Forbidden,
                 "this account signs in with a password here: give it at the click instead",
             )
+            .reason("password_account")
             .into_response();
         }
         Err(e) => return e.into_response(),

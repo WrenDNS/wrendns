@@ -10,7 +10,7 @@
   import ProofFields from '../ProofFields.svelte';
   import HelpButton from '../HelpButton.svelte';
   import { say } from '../../updates.svelte';
-  import { problemText, proofRouteMissing } from './text';
+  import { problemText } from './text';
 
   let {
     operation,
@@ -86,7 +86,7 @@
       {busy ? 'Working…' : label}
     </button>
   {/if}
-  {#if error}<p class="notice bad small" role="alert" data-testid="update-error">{proofRouteMissing(error) ? say('oidc_unavailable') : problemText(error)}</p>{/if}
+  {#if error}<p class="notice bad small" role="alert" data-testid="update-error">{problemText(error)}</p>{/if}
 </div>
 
 <style>

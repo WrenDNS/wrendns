@@ -6,7 +6,11 @@
 import { ApiError } from '../../api';
 import { clock, known, say, sentence } from '../../updates.svelte';
 
-export const blockerText = (b: string) => sentence(say(b));
+/**
+ * A blocker in words. REQ: API-910 (ADR-1125 point 26) — only a reason the glossary knows: a reason
+ * it doesn't know (a return address can carry any) is never echoed.
+ */
+export const blockerText = (b: string) => (b && known(b) ? sentence(say(b)) : say('problem:update_blocked'));
 export const skipText = (r: string) => say(r);
 export const codeText = (c: string | undefined) => (c ? say(c) : '');
 
@@ -21,9 +25,4 @@ export function problemText(e: unknown): string {
   const sub = e.reason ?? e.field;
   const key = [`problem:${e.code}:${sub}`, `problem:${e.code}`].find(known);
   return (key ? say(key) : e.message) + wait;
-}
-
-/** The proof routes the server does not offer yet answer 404 or 405 (ADR-1125 point 25). */
-export function proofRouteMissing(e: unknown): boolean {
-  return e instanceof ApiError && (e.status === 404 || e.status === 405);
 }

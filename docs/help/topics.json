@@ -1329,8 +1329,20 @@
           "line": "The cluster's primary does not know this sign-in provider."
         },
         {
+          "name": "problem:reauth_failed:invalid_token",
+          "line": "The identity provider's answer was refused. Start again; if it keeps happening, an admin should check the provider's settings."
+        },
+        {
+          "name": "problem:reauth_failed:bad_redirect",
+          "line": "The sign-in's return address is not one of this cluster's callbacks. Start again from the node's own address."
+        },
+        {
           "name": "problem:reauth_failed",
           "line": "The proof was refused. Nothing was done."
+        },
+        {
+          "name": "problem:update_blocked",
+          "line": "The update is blocked now. Nothing was done."
         },
         {
           "name": "problem:reauth_required",
@@ -1363,6 +1375,10 @@
         {
           "name": "problem:forbidden",
           "line": "Only an admin can do this."
+        },
+        {
+          "name": "problem:forbidden:password_account",
+          "line": "Your account signs in with a password here: give the password at the click instead of signing in again."
         },
         {
           "name": "problem:update_not_available",
@@ -1415,10 +1431,6 @@
         {
           "name": "retry_in",
           "line": "Try again in {wait}."
-        },
-        {
-          "name": "oidc_unavailable",
-          "line": "This cluster can't check a single sign-on proof for updates yet. Sign in with a local admin account (its password) to update from here, or update each node by hand."
         },
         {
           "name": "password_only",
@@ -1502,11 +1514,15 @@
         },
         {
           "name": "return_done",
-          "line": "You signed in again. The cluster reports an update to {version}, {state}: the progress shows where {what} stands."
+          "line": "The cluster reports an update to {version}, {state}, started by {by}. The progress shows where each node stands."
         },
         {
           "name": "return_none",
-          "line": "The cluster reports no update under way, so {what} did not start or has already ended. Check the progress, or start again from the Update button."
+          "line": "The cluster reports no update under way. Check the progress, or start again from the Update button."
+        },
+        {
+          "name": "return_unread",
+          "line": "The update status could not be read, so this page can't say what the cluster did. Try again, or check the Cluster page."
         },
         {
           "name": "return_refused",
@@ -1514,7 +1530,7 @@
         },
         {
           "name": "return_code",
-          "line": "Your identity provider did not say when you signed in, so the primary asks for a code from the authenticator on your WrenDNS account (one added at least 24 hours ago; recovery codes don't count) before it performs {what}. You have 2 minutes."
+          "line": "Your identity provider did not say when you signed in, so the cluster's primary asks for a code from the authenticator on your WrenDNS account (one added at least 24 hours ago; recovery codes don't count) before it performs the operation you began. You have 2 minutes."
         },
         {
           "name": "return_again",
