@@ -14,10 +14,10 @@
 //! lease, carried in the primary's heartbeat and saved by every full member, so a new or restarted
 //! primary resumes it within the record's age.
 //!
-//! The check of the proof itself is T43.6's (the password and code, the OIDC flow): until it is
-//! installed ([`set_verifier`]) every start, Retry and Continue is refused, so this build starts
-//! nothing from a click. The routes, the audit rows, the events, the health notes, the alerts and
-//! the metrics are T43.6's; the UI is T43.7's.
+//! The check of the proof itself is T43.6's (`update_proof::verify`, installed at start through
+//! [`set_verifier`]); where none is installed (some tests) every start, Retry and Continue is
+//! refused. The routes, the audit rows, the events, the health notes, the alerts and the metrics
+//! are T43.6's; the UI is T43.7's.
 
 pub(crate) mod engine;
 pub(crate) mod plan;
@@ -170,6 +170,14 @@ pub(crate) struct Refused {
     #[serde(default)]
     pub(crate) reason: Option<String>,
     pub(crate) detail: String,
+    /// REQ: API-910 (ADR-1124 point 18) — for a 429, how long the caller waits (seconds): the
+    /// lock's remaining time, sent as `Retry-After`.
+    #[serde(
+        default,
+        rename = "retryAfter",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) retry_after: Option<u64>,
 }
 
 impl Refused {
@@ -184,7 +192,15 @@ impl Refused {
             code: code.to_owned(),
             reason: reason.map(ToOwned::to_owned),
             detail: detail.into(),
+            retry_after: None,
         }
+    }
+
+    /// The wait (seconds) a 429 names in `Retry-After`.
+    #[must_use]
+    pub(crate) fn wait(mut self, secs: u64) -> Self {
+        self.retry_after = Some(secs.max(1));
+        self
     }
 }
 
@@ -230,7 +246,8 @@ pub(crate) fn set_verifier(f: Verify) {
     let _ = VERIFY.set(f);
 }
 
-/// The check this build has: none until T43.6 installs one, so every proof is refused.
+/// The fallback when no check is installed (the server installs `update_proof::verify` at start;
+/// some tests install none): every proof is refused.
 fn unchecked(_: &crate::http::Sources, _: &Entry, req: &Request) -> Result<String, Refused> {
     Err(match &req.proof {
         None => Refused::new(
@@ -243,7 +260,7 @@ fn unchecked(_: &crate::http::Sources, _: &Entry, req: &Request) -> Result<Strin
             403,
             "reauth_failed",
             Some("proof_unchecked"),
-            "this build cannot check the proof yet, so it starts no update from a click",
+            "no check of the proof is installed on this node, so it starts no update from a click",
         ),
     })
 }
@@ -1316,11 +1333,13 @@ pub(crate) async fn handle(
         ))
     } else {
         match serde_json::from_slice::<Request>(&body) {
-            Err(e) => Err(Refused::new(
+            // REQ: API-910 (ADR-1125 point 23k) — a fixed text: serde's error can quote a value of
+            // the body, and the body may carry a password.
+            Err(_) => Err(Refused::new(
                 400,
                 "bad_request",
                 None,
-                format!("the request does not parse: {e}"),
+                "the request does not parse",
             )),
             Ok(req) => {
                 let s = Arc::clone(&src);

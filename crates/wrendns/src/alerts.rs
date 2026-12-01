@@ -1225,7 +1225,7 @@ pub(crate) fn recent_exports(sources: &crate::http::Sources, now: u64) -> Vec<(S
     let mut out = recent_guarded(auth, now);
     out.extend(recent_update_actions(auth, now));
     #[cfg(unix)]
-    out.extend(update_failures(sources));
+    out.extend(update_failures(sources, now));
     let since = now.saturating_sub(REDIRECT_WINDOW_SECS);
     out.extend(
         auth.state()
@@ -1254,20 +1254,58 @@ pub(crate) fn recent_exports(sources: &crate::http::Sources, now: u64) -> Vec<(S
 const UPDATE_ACTION_PREFIX: &str = "update_action:";
 const UPDATE_FAILED_PREFIX: &str = "update_failed:";
 
+/// REQ: API-910 (T43.6, ADR-1124 point 19, design 5.2 and 8.2) — the audit actions that can make
+/// the `update_action` alert. Each is read on its own, so rows of other `update.` actions (a
+/// compromised member can make many: `update.proof_failed`, `update.step_refused`) never push one
+/// out of the page read.
+const UPDATE_ACTIONS: [&str; 4] = [
+    "update.start",
+    "update.retry",
+    "update.skip",
+    "update.proof_locked",
+];
+
+/// The most rows of one action read for one alert tick (pages of 50): only an admin's operation or
+/// an entry node's lock writes them, so the hour never holds this many.
+const UPDATE_ACTION_ROWS: usize = 1000;
+
 /// REQ: API-910 (T43.6, ADR-1124 point 19, design 5.2 and 8.2) — this node's audit records of the
 /// last hour that make the `update_action` alert: a start, Retry or Continue it performed as primary
-/// (`role: primary`), and a lock of an entry node's forwarded proofs. The summary names the account,
+/// (`role: primary`), and a lock of an entry node's forwarded proofs. Every record of those actions
+/// in the hour is read, whatever other rows were written after it. The summary names the account,
 /// the node it was entered on, the kind of proof and the operation; never a secret.
 pub(crate) fn recent_update_actions(
     auth: &wrendns_api::auth::Auth,
     now: u64,
 ) -> Vec<(String, String)> {
     let since = now.saturating_sub(REDIRECT_WINDOW_SECS);
-    auth.state()
-        .audit_page(None, 50, Some("update."), None)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e.ts >= since)
+    let mut rows = Vec::new();
+    for action in UPDATE_ACTIONS {
+        let mut before = None;
+        let mut read = 0;
+        while read < UPDATE_ACTION_ROWS {
+            let page = auth
+                .state()
+                .audit_page(before, 50, Some(action), None)
+                .unwrap_or_default();
+            let Some(last) = page.last() else {
+                break;
+            };
+            let (seq, older) = (last.seq, last.ts < since);
+            read += page.len();
+            let full = page.len() == 50;
+            rows.extend(
+                page.into_iter()
+                    .filter(|e| e.action == action && e.ts >= since),
+            );
+            if older || !full {
+                break;
+            }
+            before = Some(seq);
+        }
+    }
+    rows.sort_by_key(|e| std::cmp::Reverse(e.seq));
+    rows.into_iter()
         .filter_map(|e| {
             let d: serde_json::Value = serde_json::from_str(&e.detail).unwrap_or_default();
             update_action_summary(&e.action, &d)
@@ -1305,19 +1343,35 @@ pub(crate) fn update_action_summary(action: &str, d: &serde_json::Value) -> Opti
 /// REQ: API-910 (T43.6, design 8.2) — `update_failed`: the rollout this node holds when a step of
 /// it ended restored or could not be restored, once per rollout.
 #[cfg(unix)]
-fn update_failures(sources: &crate::http::Sources) -> Vec<(String, String)> {
-    let Some(r) = crate::update_rollout::hub(sources).record() else {
-        return Vec::new();
-    };
-    let failed = crate::update_rollout::signals::failed_steps(&r);
+fn update_failures(sources: &crate::http::Sources, now: u64) -> Vec<(String, String)> {
+    crate::update_rollout::hub(sources)
+        .record()
+        .and_then(|r| update_failure(&r, now))
+        .into_iter()
+        .collect()
+}
+
+/// [`update_failures`] for one record at `now` (Unix seconds). Only a record that advanced within
+/// the last hour (the window the other event alerts read): the set of alerts already sent is kept
+/// in memory, so an older record would be sent again after a restart, a change of primary or an
+/// edit of the alert rules (ADR-1125 point 24c).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn update_failure(
+    r: &wrendns_cluster::wire::UpdateRolloutMsg,
+    now: u64,
+) -> Option<(String, String)> {
+    if r.advanced_s < now.saturating_sub(REDIRECT_WINDOW_SECS) {
+        return None;
+    }
+    let failed = crate::update_rollout::signals::failed_steps(r);
     if failed.is_empty() {
-        return Vec::new();
+        return None;
     }
     let nodes: Vec<String> = failed
         .iter()
         .map(|s| format!("{} ({}: {})", s.node_id, s.state, s.code))
         .collect();
-    vec![(
+    Some((
         format!("{UPDATE_FAILED_PREFIX}{}", r.id),
         format!(
             "the update to {} restored or could not restore {}; the rollout is {}",
@@ -1325,12 +1379,15 @@ fn update_failures(sources: &crate::http::Sources) -> Vec<(String, String)> {
             nodes.join(", "),
             r.state
         ),
-    )]
+    ))
 }
 
 /// REQ: API-910 (T43.6, ADR-1124 point 19, design 5.2) — the primary sends `update_action` and
 /// `update_failed` through every alert destination configured on it: a rule of its own for each
-/// condition no configured rule names (no destination, no rule).
+/// condition, to every destination no enabled configured rule for that condition already names.
+/// A configured rule only adds destinations (one it names gets the alert once, through it); it
+/// never takes one away (ADR-1125 point 24d): alert rules are writable with an agent's
+/// `config:write:alerts`.
 pub(crate) fn with_update_rules(mut rules: Vec<AlertRule>, cfg: &Config) -> Vec<AlertRule> {
     let to: Vec<wrendns_config::SafeString> = cfg
         .alerts
@@ -1345,7 +1402,17 @@ pub(crate) fn with_update_rules(mut rules: Vec<AlertRule>, cfg: &Config) -> Vec<
         (AlertWhen::UpdateAction, "update_action"),
         (AlertWhen::UpdateFailed, "update_failed"),
     ] {
-        if rules.iter().any(|r| r.when == when) {
+        let named: Vec<&str> = rules
+            .iter()
+            .filter(|r| r.when == when && r.enabled)
+            .flat_map(|r| r.to.iter().map(wrendns_config::SafeString::as_str))
+            .collect();
+        let rest: Vec<wrendns_config::SafeString> = to
+            .iter()
+            .filter(|d| !named.contains(&d.as_str()))
+            .cloned()
+            .collect();
+        if rest.is_empty() {
             continue;
         }
         rules.push(AlertRule {
@@ -1353,7 +1420,7 @@ pub(crate) fn with_update_rules(mut rules: Vec<AlertRule>, cfg: &Config) -> Vec<
             when,
             for_secs: 0,
             threshold: None,
-            to: to.clone(),
+            to: rest,
             enabled: true,
         });
     }

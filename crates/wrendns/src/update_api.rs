@@ -40,7 +40,8 @@ pub(crate) fn problem(r: &Refused) -> Problem {
         };
     }
     if r.status == 429 {
-        p = p.retry_after(60);
+        // REQ: API-910 (ADR-1124 point 18) — the lock's remaining time where the refusal knows it.
+        p = p.retry_after(r.retry_after.unwrap_or(60).max(1));
     }
     p
 }

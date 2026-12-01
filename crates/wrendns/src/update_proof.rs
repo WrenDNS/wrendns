@@ -46,6 +46,9 @@ struct Count {
     since: u64,
     failures: u32,
     locked_until: u64,
+    /// REQ: API-910 (ADR-1124 point 18) — proofs of this key being checked now: each counts as a
+    /// failure until its answer is known, so concurrent guesses never pass the limits.
+    inflight: u32,
 }
 
 impl Count {
@@ -68,7 +71,19 @@ impl Count {
     }
 
     fn stale(&self, now: u64) -> bool {
-        self.locked(now).is_none() && now.saturating_sub(self.since) >= WINDOW_S
+        self.inflight == 0
+            && self.locked(now).is_none()
+            && now.saturating_sub(self.since) >= WINDOW_S
+    }
+
+    /// The failures in the window at `now`, and the proofs being checked.
+    fn pending(&self, now: u64) -> u32 {
+        let failures = if now.saturating_sub(self.since) >= WINDOW_S || now < self.since {
+            0
+        } else {
+            self.failures
+        };
+        failures.saturating_add(self.inflight)
     }
 }
 
@@ -82,39 +97,105 @@ pub(crate) struct Buckets {
 
 impl Buckets {
     /// Whether a forwarded proof from `entry` for `user` is refused before it is checked: the entry
-    /// node's lock first (`entry_node_limited`), then the key's.
+    /// node's lock first (`entry_node_limited`), then the key's, then a limit that the failures so
+    /// far and the proofs being checked now would reach (each of those may still fail).
     pub(crate) fn refused(&self, entry: &str, user: &str, now: u64) -> Option<Refused> {
-        if let Some(wait) = self.entries.get(entry).and_then(|c| c.locked(now)) {
-            return Some(Refused::new(
-                429,
-                "too_many_attempts",
-                Some("entry_node_limited"),
-                format!(
-                    "too many failed proofs arrived through this node; the primary takes none from it for {wait} s"
-                ),
-            ));
+        let e = self.entries.get(entry);
+        if let Some(wait) = e.and_then(|c| c.locked(now)) {
+            return Some(
+                Refused::new(
+                    429,
+                    "too_many_attempts",
+                    Some("entry_node_limited"),
+                    format!(
+                        "too many failed proofs arrived through this node; the primary takes none from it for {wait} s"
+                    ),
+                )
+                .wait(wait),
+            );
         }
         let key = (entry.to_owned(), user.to_lowercase());
-        if let Some(wait) = self.users.get(&key).and_then(|c| c.locked(now)) {
-            return Some(Refused::new(
-                429,
-                "too_many_attempts",
-                None,
-                format!("too many failed proofs; try again in {wait} s"),
-            ));
+        let u = self.users.get(&key);
+        if let Some(wait) = u.and_then(|c| c.locked(now)) {
+            return Some(
+                Refused::new(
+                    429,
+                    "too_many_attempts",
+                    None,
+                    format!("too many failed proofs; try again in {wait} s"),
+                )
+                .wait(wait),
+            );
+        }
+        if e.is_some_and(|c| c.pending(now) >= ENTRY_FAILURES)
+            || u.is_some_and(|c| c.pending(now) >= USER_FAILURES)
+        {
+            return Some(
+                Refused::new(
+                    429,
+                    "too_many_attempts",
+                    None,
+                    "other proofs are being checked; try again in a moment",
+                )
+                .wait(BUSY_WAIT_S),
+            );
         }
         None
     }
 
-    /// Counts a failed forwarded proof; `true` when it locks the entry node (its first lock in a
-    /// run: audited and alerted once).
-    pub(crate) fn fail(&mut self, entry: &str, user: &str, now: u64) -> bool {
+    /// REQ: API-910 (ADR-1124 point 18) — [`Self::refused`] and, when it lets the proof through,
+    /// the proof counted as being checked, in the same lock section: concurrent forwarded guesses
+    /// get no more checks than the limits. [`Self::release`] ends it once the answer is counted.
+    pub(crate) fn reserve(&mut self, entry: &str, user: &str, now: u64) -> Result<Held, Refused> {
+        if let Some(r) = self.refused(entry, user, now) {
+            return Err(r);
+        }
+        self.trim(now);
+        let key = (entry.to_owned(), user.to_lowercase());
+        let user_held = self.users.len() < KEEP || self.users.contains_key(&key);
+        if user_held {
+            let c = self.users.entry(key).or_default();
+            c.inflight = c.inflight.saturating_add(1);
+        }
+        let entry_held = self.entries.len() < KEEP || self.entries.contains_key(entry);
+        if entry_held {
+            let c = self.entries.entry(entry.to_owned()).or_default();
+            c.inflight = c.inflight.saturating_add(1);
+        }
+        Ok(Held {
+            user: user_held,
+            entry: entry_held,
+        })
+    }
+
+    /// Ends a [`Self::reserve`]: the proof is no longer being checked.
+    pub(crate) fn release(&mut self, entry: &str, user: &str, held: Held) {
+        if held.user
+            && let Some(c) = self.users.get_mut(&(entry.to_owned(), user.to_lowercase()))
+        {
+            c.inflight = c.inflight.saturating_sub(1);
+        }
+        if held.entry
+            && let Some(c) = self.entries.get_mut(entry)
+        {
+            c.inflight = c.inflight.saturating_sub(1);
+        }
+    }
+
+    /// Drops stale keys when a table is full.
+    fn trim(&mut self, now: u64) {
         if self.users.len() >= KEEP {
             self.users.retain(|_, c| !c.stale(now));
         }
         if self.entries.len() >= KEEP {
             self.entries.retain(|_, c| !c.stale(now));
         }
+    }
+
+    /// Counts a failed forwarded proof; `true` when it locks the entry node (its first lock in a
+    /// run: audited and alerted once).
+    pub(crate) fn fail(&mut self, entry: &str, user: &str, now: u64) -> bool {
+        self.trim(now);
         let key = (entry.to_owned(), user.to_lowercase());
         if self.users.len() < KEEP || self.users.contains_key(&key) {
             self.users.entry(key).or_default().fail(now, USER_FAILURES);
@@ -128,9 +209,58 @@ impl Buckets {
             .fail(now, ENTRY_FAILURES)
     }
 
-    /// A right forwarded proof clears its key's failures (not the entry node's count).
+    /// A right forwarded proof clears its key's failures (not the entry node's count, nor the
+    /// proofs of that key still being checked).
     pub(crate) fn succeed(&mut self, entry: &str, user: &str) {
-        self.users.remove(&(entry.to_owned(), user.to_lowercase()));
+        let key = (entry.to_owned(), user.to_lowercase());
+        if let Some(c) = self.users.get_mut(&key) {
+            if c.inflight == 0 {
+                self.users.remove(&key);
+            } else {
+                *c = Count {
+                    inflight: c.inflight,
+                    ..Count::default()
+                };
+            }
+        }
+    }
+}
+
+/// What a [`Buckets::reserve`] counted (a full table may leave a key uncounted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Held {
+    user: bool,
+    entry: bool,
+}
+
+/// How long a proof refused while others of its key are being checked waits (seconds).
+const BUSY_WAIT_S: u64 = 5;
+
+/// A forwarded proof being checked: released when its answer is counted ([`Self::finish`]), or
+/// when the check ends any other way.
+struct Reservation<'a> {
+    hub: &'a crate::update_rollout::Hub,
+    entry: &'a str,
+    user: &'a str,
+    held: Option<Held>,
+}
+
+impl Reservation<'_> {
+    /// Ends the reservation and counts the answer with `f`, in one lock section.
+    fn finish<R>(mut self, f: impl FnOnce(&mut Buckets) -> R) -> R {
+        let mut b = self.hub.proofs();
+        if let Some(h) = self.held.take() {
+            b.release(self.entry, self.user, h);
+        }
+        f(&mut b)
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if let Some(h) = self.held.take() {
+            self.hub.proofs().release(self.entry, self.user, h);
+        }
     }
 }
 
@@ -223,11 +353,20 @@ pub(crate) fn verify_at(
         ));
     }
     let hub = crate::update_rollout::hub(src);
-    if entry.forwarded
-        && let Some(r) = hub.proofs().refused(&entry.node, &req.by, now)
-    {
-        return Err(r);
-    }
+    // REQ: API-910 (ADR-1124 point 18) — for a forwarded proof the limits are checked and the
+    // attempt counted in one lock section before the password check, and released in the one that
+    // counts its answer.
+    let reservation = if entry.forwarded {
+        let held = hub.proofs().reserve(&entry.node, &req.by, now)?;
+        Some(Reservation {
+            hub: &hub,
+            entry: &entry.node,
+            user: &req.by,
+            held: Some(held),
+        })
+    } else {
+        None
+    };
     let checked = auth.check_update_proof(
         &req.by,
         proof.password.expose(),
@@ -235,19 +374,32 @@ pub(crate) fn verify_at(
         !entry.forwarded,
         now,
     );
-    match checked {
-        Ok(kind) => {
-            if entry.forwarded {
-                hub.proofs().succeed(&entry.node, &req.by);
-            }
-            Ok(kind.to_owned())
+    let counted = |r: &ProofRefusal| {
+        !matches!(
+            r,
+            ProofRefusal::Locked(_) | ProofRefusal::Busy | ProofRefusal::Unavailable
+        )
+    };
+    let locked = match (&checked, reservation) {
+        (Ok(_), Some(r)) => {
+            r.finish(|b| b.succeed(&entry.node, &req.by));
+            false
         }
+        (Err(e), Some(r)) if counted(e) => r.finish(|b| b.fail(&entry.node, &req.by, now)),
+        (_, r) => {
+            drop(r);
+            false
+        }
+    };
+    match checked {
+        Ok(kind) => Ok(kind.to_owned()),
         Err(ProofRefusal::Locked(wait)) => Err(Refused::new(
             429,
             "too_many_attempts",
             None,
             format!("too many failed sign-ins; try again in {wait} s"),
-        )),
+        )
+        .wait(wait)),
         Err(ProofRefusal::Busy) => Err(Refused::new(
             503,
             "unavailable",
@@ -262,7 +414,6 @@ pub(crate) fn verify_at(
         )),
         Err(r) => {
             let reason = r.reason().unwrap_or("wrong_password");
-            let locked = entry.forwarded && hub.proofs().fail(&entry.node, &req.by, now);
             let mut detail = op_detail(&req.op);
             if let Some(o) = detail.as_object_mut() {
                 o.insert("entryNode".into(), entry.node.clone().into());
