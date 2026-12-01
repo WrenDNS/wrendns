@@ -2422,3 +2422,32 @@ mod legacy_tests {
         assert!(clear_cookie().to_str().unwrap().starts_with(COOKIE));
     }
 }
+
+#[cfg(test)]
+mod api_910_me_tests {
+    use std::sync::Arc;
+
+    use wrendns_store::state::State;
+
+    use crate::auth::{Auth, Settings};
+
+    /// REQ: API-910 (T43.7, ADR-1125 point 25b) — the signed-in user carries `oidcProvider` for a
+    /// user created by OIDC sign-in (the UI then offers "Sign in again to update" instead of a
+    /// password field), and omits it for a local user.
+    #[test]
+    fn api_910_me_names_the_oidc_provider_of_an_oidc_user_only() {
+        let auth = Auth::new(Arc::new(State::in_memory().unwrap()), Settings::default());
+        let sso = auth
+            .state()
+            .create_oidc_user("alice", "admin", "corp-sso", "sub-alice", 1)
+            .unwrap();
+        let local = auth
+            .state()
+            .create_user("bob", "x", "admin", false, 1)
+            .unwrap();
+        let json = serde_json::to_value(super::me(&auth, &sso, None).unwrap()).unwrap();
+        assert_eq!(json["oidcProvider"], "corp-sso");
+        let json = serde_json::to_value(super::me(&auth, &local, None).unwrap()).unwrap();
+        assert!(json.get("oidcProvider").is_none(), "{json}");
+    }
+}

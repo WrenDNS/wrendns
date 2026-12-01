@@ -349,3 +349,39 @@ pub(crate) fn done_of(v: &Value, me: String) -> Result<UpdateDone, Problem> {
         proof: s("proof"),
     })
 }
+
+#[cfg(test)]
+mod api_910_rollout_info_tests {
+    use wrendns_cluster::wire::{UpdateRolloutMsg, UpdateStepMsg};
+
+    /// REQ: API-910, CLU-902 (T43.7, ADR-1125 point 25b) — a step's bake start reaches the API as
+    /// `bakeFromUnixSeconds` (the UI's bake bar and time left), and is left out while it is 0.
+    #[test]
+    fn api_910_rollout_info_maps_a_steps_bake_start() {
+        let step = |number: u32, node: &str, state: &str, bake_from_s: u64| UpdateStepMsg {
+            number,
+            node_id: node.into(),
+            state: state.into(),
+            bake_from_s,
+            ..Default::default()
+        };
+        let r = UpdateRolloutMsg {
+            id: "r1".into(),
+            state: "running".into(),
+            steps: vec![
+                step(1, "pi-a", "baking", 1_700_000_000),
+                step(2, "pi-b", "waiting", 0),
+            ],
+            ..Default::default()
+        };
+        let info = super::rollout_info(&r);
+        assert_eq!(info.steps[0].bake_from_unix_seconds, Some(1_700_000_000));
+        assert_eq!(info.steps[1].bake_from_unix_seconds, None);
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["steps"][0]["bakeFromUnixSeconds"], 1_700_000_000);
+        assert!(
+            json["steps"][1].get("bakeFromUnixSeconds").is_none(),
+            "{json}"
+        );
+    }
+}
