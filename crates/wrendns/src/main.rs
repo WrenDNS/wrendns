@@ -156,6 +156,14 @@ mod update_node;
 // REQ: CLU-902 (T43.5, ADR-1124 points 11 to 17) — the cluster's update rollout, ordered by the
 // primary.
 #[cfg(unix)]
+mod update_api;
+// REQ: API-910 (T43.6, ADR-1124 point 18) — an OIDC administrator's proof on the primary.
+#[cfg(unix)]
+#[allow(clippy::many_single_char_names)] // the values moved into each blocking worker
+mod update_oidc;
+#[cfg(unix)]
+mod update_proof;
+#[cfg(unix)]
 mod update_rollout;
 // REQ: OPS-903 (T43.1, ADR-1124) — the update helper's core, shared with `self-update`.
 #[cfg(unix)]

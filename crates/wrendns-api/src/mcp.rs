@@ -1018,6 +1018,19 @@ pub fn tools() -> Vec<Tool> {
                 ])
             },
         },
+        // REQ: API-910 (T43.6, ADR-1124 point 19, `spec/13` §3.1 and §3.2)
+        Tool {
+            name: "update_status",
+            description: "Read-only. Updates from the web UI: every cluster member's version, install type (native, container, helm), release channel and update helper (absent, present, unreachable, off with what turns it off, units_outdated), its last update job, the newest verified release, and the current or last update rollout with each node's step. Starting, retrying, continuing or cancelling an update is an admin's click in the web UI, never an agent's. Needs config:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("updates".into(), "/api/v1/updates".into())]),
+        },
+        Tool {
+            name: "plan_update_cluster",
+            description: "Read-only. Nothing is planned for apply_plan and nothing changes. The plan an update of the cluster would follow now, made by the primary: from and to per node, the order (canaries, replicas, witnesses, the primary last), the nodes not updated and why (up to date, container or Helm, no helper, updates off, offline or in maintenance as warnings), the release notes link and the index's date, the blockers (pinned, a configuration bake, a drill, too few nodes), and whether DNS stops (a single node). Propose it to an admin with the numbers: the start is their click in the web UI with their password; apply_plan refuses an update plan for every agent token. Needs config:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("plan".into(), "/api/v1/updates/plan".into())]),
+        },
         Tool {
             name: "get_config",
             description: "Read-only. One section of the running configuration, as the API shows it (no secrets): groups, lists, devices (clients), upstreams, local names (records), authoritative zones (zones), or forwarded domains (forwards). Also returns system information.",
@@ -2647,6 +2660,16 @@ const SIMULATE_KINDS: &[&str] = &[
 /// REQ: CLU-013 — plans that need a person's approval: they change what every node serves.
 const APPROVAL_ONLY: &[&str] = &["plan_pin_version", "plan_unpin"];
 
+/// REQ: API-910 (T43.6) — an update plan's ID (`<made>-<digest>-<seal>`, three hex parts), as
+/// `plan_update_cluster` returns it.
+fn update_plan_id(id: &str) -> bool {
+    let parts: Vec<&str> = id.split('-').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// REQ: FLT-901: the plan tool whose plans are always pending and whose replay carries the
 /// approval.
 const CONTENT_PLAN: &str = "plan_set_group_content";
@@ -2748,6 +2771,10 @@ pub struct Mcp {
     /// REQ: API-003 (review 06-05) — the request being served came over HTTPS by the rules of
     /// `is_https`; its in-process REST calls say so (and only then).
     pub forwarded_https: bool,
+    /// REQ: API-910 (ADR-1125 points 23g and 24e) — the request being served arrived through the
+    /// cloud's tunnel ([`crate::auth::ThroughTunnel`]); its in-process REST calls carry the same
+    /// marker, so a refusal for the tunnel holds for a tool too.
+    pub through_tunnel: bool,
 }
 
 /// Who called: their plans key and how the audit log names them.
@@ -2932,6 +2959,9 @@ impl Mcp {
         }
         if let Some(ip) = self.on_behalf_of {
             req = req.extension(crate::auth::routes::OnBehalfOf(ip));
+        }
+        if self.through_tunnel {
+            req = req.extension(crate::auth::ThroughTunnel);
         }
         let req = match body {
             Some(b) => req
@@ -3222,6 +3252,7 @@ impl Mcp {
     }
 
     /// REQ: AGT-007 — `apply_plan`, `discard_plan`, `list_plans`.
+    #[allow(clippy::too_many_lines)] // each tool's refusals, then the replay
     async fn call_plan_tool(
         &self,
         name: &str,
@@ -3252,6 +3283,16 @@ impl Mcp {
                 Ok(p) => tool_result(json!({"planId": p.id, "state": p.state}), false),
                 Err(e) => tool_result(serde_json::to_value(&e).unwrap_or_default(), true),
             };
+        }
+        // REQ: API-910 (T43.6, ADR-1124 point 19) — an update plan (`plan_update_cluster`) is never
+        // applied by an agent, whatever its scopes: the start is an admin's click with a proof.
+        if name == "apply_plan" && plans.get(&id).is_none() && update_plan_id(&id) {
+            let e = Problem::new(
+                Code::AgentNotAllowed,
+                "an update plan is applied by an admin in the web UI, never by an agent",
+            )
+            .hint("Show the plan to an admin: they start the update from Settings → System → Version and updates with their password.");
+            return tool_result(serde_json::to_value(&e).unwrap_or_default(), true);
         }
         // REQ: FLT-901 (ADR-994 item 8): a content plan no operator has approved is refused with
         // 403 `agent_not_allowed`, whatever `require_approval` is.
@@ -3368,7 +3409,13 @@ impl Mcp {
         let mut out = serde_json::Map::new();
         let mut all_failed = true;
         for (key, path) in calls {
-            let (ok, body) = self.get(&path, auth, client).await;
+            // REQ: API-910 (T43.6) — the update plan is a POST that changes nothing.
+            let (ok, body) = if name == "plan_update_cluster" {
+                let (st, b) = self.send("POST", &path, None, auth, client, &[]).await;
+                (st.is_success(), b)
+            } else {
+                self.get(&path, auth, client).await
+            };
             if ok {
                 all_failed = false;
                 out.insert(key, body);
@@ -3634,6 +3681,7 @@ pub async fn post(
     let mcp = Mcp {
         on_behalf_of: Some(ip),
         forwarded_https: crate::auth::routes::is_https(&mcp.auth, &ext, &headers),
+        through_tunnel: ext.get::<crate::auth::ThroughTunnel>().is_some(),
         ..mcp
     };
     // The caller, for plans (AGT-007): the session or token, and its audit name.
@@ -3745,7 +3793,9 @@ mod tests {
             let d = t["description"].as_str().unwrap();
             let ro = t["annotations"]["readOnlyHint"].as_bool().unwrap();
             assert_eq!(d.starts_with("Read-only."), ro, "{name}");
-            if name.starts_with("plan_") {
+            // REQ: API-910 (ADR-1124 point 19) — `plan_update_cluster` keeps the name the design
+            // gave it but is a read: no stored plan, no reason (an admin starts the update).
+            if name.starts_with("plan_") && name != "plan_update_cluster" {
                 assert!(
                     d.starts_with("Plans a change (nothing changes until apply_plan)."),
                     "{name}"
@@ -4030,6 +4080,50 @@ mod dsc_910_merge_tests {
                 "lab"
             };
             assert_eq!(b["location"], want, "{}", w.summary);
+        }
+    }
+}
+
+#[cfg(test)]
+mod api_910_tunnel_tests {
+    use super::*;
+
+    // REQ: API-910 (ADR-1125 points 23g and 24e) — an MCP request that arrived through the tunnel
+    // makes its in-process REST calls through the tunnel too: the marker is copied, so a route's
+    // refusal for the tunnel (`remote_not_allowed`) holds for a tool; a request that did not arrive
+    // through it carries no marker.
+    #[tokio::test]
+    async fn api_910_the_tunnel_marker_reaches_the_in_process_calls() {
+        let api = Router::new().route(
+            "/probe",
+            axum::routing::get(|ext: axum::http::Extensions| async move {
+                if ext.get::<crate::auth::ThroughTunnel>().is_some() {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::OK
+                }
+            }),
+        );
+        let db = Arc::new(wrendns_store::state::State::in_memory().unwrap());
+        let auth = Arc::new(crate::auth::Auth::new(db, crate::auth::Settings::default()));
+        for (tunnel, want) in [(true, StatusCode::FORBIDDEN), (false, StatusCode::OK)] {
+            let m = Mcp {
+                api: api.clone(),
+                sessions: Arc::new(Sessions::default()),
+                auth: Arc::clone(&auth),
+                on_behalf_of: None,
+                forwarded_https: false,
+                through_tunnel: tunnel,
+            };
+            let (status, _) = m.get_status("/probe").await;
+            assert_eq!(status, want, "through the tunnel: {tunnel}");
+        }
+    }
+
+    impl Mcp {
+        async fn get_status(&self, path: &str) -> (StatusCode, Value) {
+            self.send("GET", path, None, &HeaderMap::new(), None, &[])
+                .await
         }
     }
 }

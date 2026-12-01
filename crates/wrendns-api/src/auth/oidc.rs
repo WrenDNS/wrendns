@@ -28,8 +28,14 @@ mod claims;
 mod jose;
 mod metadata;
 mod reload;
+mod update;
 
 pub use reload::{ProviderStatus, Reloaded};
+pub use update::{
+    CodeWait, PendingUpdate, UPDATE_CODE_TTL, UPDATE_FLOW_TTL, UPDATE_FLOWS_PER_USER,
+    UPDATE_STATE_PREFIX, UpdateBinding, UpdateFlowError, UpdateSignIn, UpdateUserRefusal,
+    fresh_sign_in, valid_callback,
+};
 
 /// What the binary supplies to reach providers (its HTTPS client; no redirects followed).
 pub type Fetch = Arc<
@@ -110,6 +116,22 @@ struct Flow {
     return_to: String,
     browser: Vec<u8>,
     started: Instant,
+    /// REQ: API-910 (T43.6, ADR-1124 point 18) — an update proof flow: the redirect URI its
+    /// authorization request named (the entry node's callback) and what it is bound to. `None`
+    /// for a sign-in, which never completes an update flow and is never completed by one.
+    update: Option<(String, UpdateBinding)>,
+}
+
+impl Flow {
+    /// A sign-in lasts [`FLOW_TTL`], an update proof flow [`UPDATE_FLOW_TTL`].
+    fn alive(&self) -> bool {
+        let ttl = if self.update.is_some() {
+            UPDATE_FLOW_TTL
+        } else {
+            FLOW_TTL
+        };
+        self.started.elapsed() < ttl
+    }
 }
 
 /// What outlives a rebuild of [`Oidc`] (REQ: API-016, T23.10, ADR-903 §7): the sign-ins in
@@ -121,6 +143,9 @@ struct Flow {
 pub struct Shared {
     discovered: Mutex<HashMap<String, Arc<Discovered>>>,
     flows: Mutex<HashMap<String, Flow>>,
+    /// REQ: API-910 (T43.6, design 8.1 step 5) — update proofs waiting for an authenticator code,
+    /// by the hash of their one-use handle (the handle itself is not kept).
+    waits: Mutex<HashMap<Vec<u8>, CodeWait>>,
 }
 
 impl Shared {
@@ -521,7 +546,7 @@ impl Oidc {
             .flows
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        flows.retain(|_, f| f.started.elapsed() < FLOW_TTL);
+        flows.retain(|_, f| f.alive());
         let issuer = self.provider(id)?.issuer.clone();
         if flows.len() >= MAX_FLOWS {
             return Err(Problem::new(
@@ -539,6 +564,7 @@ impl Oidc {
                 return_to: return_to.to_owned(),
                 browser: crypto::secret_hash(&browser),
                 started: Instant::now(),
+                update: None,
             },
         );
         Ok(Started {
@@ -555,11 +581,12 @@ impl Oidc {
         meta: &metadata::Metadata,
         code: &str,
         verifier: &str,
+        redirect: &str,
     ) -> Result<String, Problem> {
         let mut form = vec![
             "grant_type=authorization_code".to_owned(),
             format!("code={}", enc(code)),
-            format!("redirect_uri={}", enc(&self.redirect_uri(&p.id))),
+            format!("redirect_uri={}", enc(redirect)),
             format!("code_verifier={}", enc(verifier)),
         ];
         let mut req = axum::http::Request::post(&meta.token_endpoint)
@@ -619,13 +646,19 @@ impl Oidc {
         state: &str,
         browser: Option<&str>,
     ) -> Result<(Identity, String), Problem> {
-        let flow = self
-            .shared
-            .flows
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(state)
-            .filter(|f| f.started.elapsed() < FLOW_TTL)
+        // REQ: API-910 (T43.6, ADR-1124 point 18) — an update proof flow is never a sign-in: its
+        // state is left for the primary's own check (a sign-in callback never exchanges its code),
+        // and a flow taken here that turns out to be one is refused.
+        let flow = (!state.starts_with(UPDATE_STATE_PREFIX))
+            .then(|| {
+                self.shared
+                    .flows
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(state)
+            })
+            .flatten()
+            .filter(|f| f.update.is_none() && f.alive())
             .ok_or_else(|| {
                 Problem::new(
                     Code::Unauthorized,
@@ -651,7 +684,10 @@ impl Oidc {
             .hint("Start again from the sign-in page."));
         }
         let d = self.discover(p).await?;
-        let id_token = self.exchange(p, &d.meta, code, &flow.verifier).await?;
+        let redirect = self.redirect_uri(id);
+        let id_token = self
+            .exchange(p, &d.meta, code, &flow.verifier, &redirect)
+            .await?;
         let allowed = id_token_algs(&d.meta)?;
         let verified = self
             .verified(p, &d, &id_token, jose::Kind::IdToken, &allowed)

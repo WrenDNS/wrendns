@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+body { font: 15px/1.4 system-ui, sans-serif; margin: 0; }
+header { background: #1d3b53; color: #fff; padding: 6px 12px; }
+main { padding: 8px 12px; }
+#status { font-weight: bold; }
+li.check.pass { color: #0a6b2a; }
+li.check.differs { color: #a3001b; font-weight: bold; }
+li.check.info { color: #444; }
+iframe { width: 100%; height: 260px; border: 2px solid #1d3b53; margin-top: 8px; }
+button, .button { font-size: 16px; padding: 8px 12px; margin: 4px 0; display: inline-block; }
+code { word-break: break-all; }

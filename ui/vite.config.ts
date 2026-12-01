@@ -10,10 +10,12 @@ const api = process.env.WRENDNS_API ?? 'http://127.0.0.1:8053';
 // The glossary URL carries this content hash, so a cached copy from before an upgrade is never
 // used with the new UI (the node still sends it with a one-hour max-age).
 const helpVersion = createHash('sha256').update(readFileSync('../docs/help/topics.json')).digest('hex').slice(0, 12);
+// The brand glyphs are served the same way (ADR-1125 point 25), with their own hash.
+const brandsVersion = createHash('sha256').update(readFileSync('src/lib/icons/brands.json')).digest('hex').slice(0, 12);
 
 export default defineConfig({
   plugins: [svelte()],
-  define: { __HELP_VERSION__: JSON.stringify(helpVersion) },
+  define: { __HELP_VERSION__: JSON.stringify(helpVersion), __BRANDS_VERSION__: JSON.stringify(brandsVersion) },
   base: '/',
   build: {
     outDir: 'dist',
@@ -25,7 +27,7 @@ export default defineConfig({
     assetsInlineLimit: 0,
   },
   server: {
-    proxy: { '/api': api, '/metrics': api, '/help': api },
+    proxy: { '/api': api, '/metrics': api, '/help': api, '/icons': api },
     // The help glossary lives in docs/help/ (shared with the site).
     fs: { allow: ['..'] },
   },

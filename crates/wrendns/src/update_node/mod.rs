@@ -48,6 +48,11 @@ pub(crate) struct Paths {
     pub(crate) main_socket: PathBuf,
     pub(crate) job_socket: PathBuf,
     pub(crate) status: PathBuf,
+    /// REQ: CLU-902 (ADR-1125 point 22b) — after `busy` to an install, how many reads of `status.json`,
+    /// and how far apart, before the step's window ends ([`order::BUSY_READS`] and
+    /// [`order::BUSY_EVERY`]; tests shorten them).
+    pub(crate) busy_reads: u32,
+    pub(crate) busy_every: Duration,
 }
 
 /// The installed paths.
@@ -56,6 +61,8 @@ pub(crate) fn paths() -> Paths {
         main_socket: PathBuf::from("/run/wrendns-update.sock"),
         job_socket: PathBuf::from("/run/wrendns-update-job.sock"),
         status: PathBuf::from("/var/lib/wrendns-update/status.json"),
+        busy_reads: order::BUSY_READS,
+        busy_every: order::BUSY_EVERY,
     }
 }
 

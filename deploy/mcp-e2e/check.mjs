@@ -54,7 +54,10 @@ for (const t of tools) {
   // AGT-009: the description and the annotations agree on side effects.
   if (t.description.startsWith('Read-only.') !== (t.annotations?.readOnlyHint === true))
     fail(`${t.name}: description and readOnlyHint disagree`);
-  if (t.name.startsWith('plan_') && !t.description.startsWith('Plans a change')) fail(`${t.name} doesn't say it only plans`);
+  // A plan_ tool that changes nothing even through apply_plan (plan_update_cluster: the start is an
+  // admin's click) is a read, and the rule above already makes it say so.
+  if (t.name.startsWith('plan_') && t.annotations?.readOnlyHint !== true && !t.description.startsWith('Plans a change'))
+    fail(`${t.name} doesn't say it only plans`);
 }
 if (tools.find((t) => t.name === 'apply_plan')?.annotations?.destructiveHint !== true) fail('apply_plan isn\'t marked destructive');
 const overview = await c.callTool({ name: 'get_overview', arguments: { window: '-1h' } });

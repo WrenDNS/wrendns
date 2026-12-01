@@ -790,6 +790,11 @@ export interface paths {
          *     verifies the ID token, maps groups to a role (creating the user on first sign-in), sets
          *     the session cookie, and redirects to the UI. Failures redirect to `/#/?loginError=...`.
          *     Register `<public_url>/api/v1/auth/oidc/{id}/callback` with the provider.
+         *
+         *     REQ: API-910 (T43.6) — a `state` that begins with `upd_` is an administrator's fresh sign-in
+         *     for one update operation: this node never exchanges its code (it has no verifier) and hands the
+         *     state, the code and the binding cookie's value to the cluster's primary, which checks the
+         *     sign-in and performs the bound operation; the browser goes to `/#/cluster` with the outcome.
          */
         get: operations["oidc_callback"];
         put?: never;
@@ -5253,6 +5258,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every member's build, install type, channel and update helper, and the current rollout.
+         * @description Read-only: the helper's switches are shown as each node's `status.json` gives them (the root
+         *     marker, `[updates] from_ui` in the files, the unit's environment) and its own switch; nothing
+         *     here writes them. On a replica the rollout is the one the primary carries. Viewers; agents with
+         *     `config:read` (MCP `update_status`).
+         */
+        get: operations["update_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/updates-settings/{node}": {
         parameters: {
             query?: never;
@@ -5279,6 +5307,182 @@ export interface paths {
          *     needed.
          */
         delete: operations["delete_updates_settings"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The update plan: from and to per node, the order, who is not updated and why.
+         * @description Made by the primary (a replica asks it), so its `planId` is the one a start is checked against;
+         *     valid 10 minutes, and stale after any change to the index, the members or their versions.
+         *     Changes nothing and is not audited. Operators; agents with `config:read` (MCP
+         *     `plan_update_cluster`; `apply_plan` refuses such a plan for every agent token: the start is an
+         *     admin's click).
+         */
+        post: operations["update_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/proof/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sends the authenticator code for an update proof when the provider reported no sign-in time.
+         * @description After the return page asks for it: `proof` (the one-use handle in the return address) and
+         *     `totp`. The primary takes it only from the user who began the flow, in the same browser (the
+         *     cookie the callback set), once, within 2 minutes, from an authenticator added at least 24
+         *     hours ago (no recovery code), then performs the operation: 202 with the rollout. An account
+         *     without such an authenticator gets 403 `local_factor_required`. Admin session only. No MCP tool.
+         */
+        post: operations["update_proof_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/proof/oidc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begins an OIDC administrator's fresh sign-in for one update operation.
+         * @description For an admin who signs in through an identity provider (no password here): send `operation`
+         *     (`start`, `retry` or `skip`) and its fields (`planId`, `bakeSecs`, `reason`,
+         *     `acknowledgeDnsGap` for a start; `node` for Retry and Continue). The cluster's primary makes a
+         *     one-use flow bound to the operation, the plan, you, this node and this browser (a cookie this
+         *     answer sets) and answers the provider's address with `prompt=login` and `max_age=0`: send the
+         *     browser there. The provider returns to this node's callback, which hands the sign-in to the
+         *     primary; the primary checks it (a sign-in within the last 2 minutes, made for this flow) and
+         *     performs the operation, then the browser lands on the Cluster page with the outcome. A flow
+         *     lasts 5 minutes; at most 2 are open per user (a new one replaces the oldest). Admin session
+         *     only, never an agent or another token, never through the cloud's tunnel. No MCP tool.
+         */
+        post: operations["update_proof_oidc"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/rollout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts the update of the cluster (or of this single node).
+         * @description Send the `planId` of a plan made in the last 10 minutes, `bakeSecs` (60 to 3600, default 300),
+         *     an optional `reason`, `acknowledgeDnsGap` on a single node, and the proof made at the click:
+         *     your `password`, and `totp` where your account has an authenticator. The primary checks the
+         *     proof itself for this one request, whatever the age of your session; a code is accepted once.
+         *     One node at a time, the primary last, each watched for `bakeSecs` and restored on a failure,
+         *     which stops the rollout. 202 with the rollout. Admin session only: 403 `agent_not_allowed` for
+         *     agent tokens, 403 `reauth_required` for other tokens and Basic, 403 `remote_not_allowed`
+         *     through the cloud's tunnel. Audited as `update.start` on this node and on the primary; the
+         *     primary sends the `update_action` alert. No MCP tool.
+         */
+        post: operations["update_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/rollout/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancels the rollout.
+         * @description While it runs, is paused or stopped: no further node is ordered; a step under way is judged to
+         *     its end (kept or restored). Ends `cancelled`. An admin's interactive session (no proof): 403
+         *     `agent_not_allowed` for agent tokens, 403 `reauth_required` for other tokens and Basic, 403
+         *     `remote_not_allowed` through the cloud's tunnel. Audited as `update.cancel` here and on the
+         *     primary.
+         */
+        post: operations["update_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/rollout/nodes/{node}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retries one node's step of a stopped rollout.
+         * @description For a step that `failed`, was `restored`, `timed_out` or was skipped as offline or in
+         *     maintenance, while the rollout is stopped (or finished with skips), only for the rollout's own
+         *     target (`plan_stale` with `index_moved` after the index moved: update to the newer build) and
+         *     only when the cluster can lose the node now. A step whose job is not closed is 409
+         *     `update_retry_invalid` with `job_not_closed`. The proof as for the start. Audited as
+         *     `update.retry` here and on the primary.
+         */
+        post: operations["update_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/rollout/nodes/{node}/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Continues a stopped rollout without one node.
+         * @description For a step that `failed`, was `restored`, `restore_failed` or `timed_out`, while the rollout is
+         *     stopped, and only while a voter majority and another DNS node remain. The node keeps its old
+         *     version. The proof as for the start. Audited as `update.skip` here and on the primary.
+         */
+        post: operations["update_skip"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7516,7 +7720,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required";
         /** @description What a change to local names or forwarded domains did (or would do, with `dryRun`). */
         ConfigChange: {
             /** @description The entry after (absent after a delete). */
@@ -9416,7 +9620,8 @@ export interface components {
         /** @description REQ: OBS-015 — one condition behind [`Health`]. */
         HealthReason: {
             /**
-             * @description Stable: `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,
+             * @description Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,
+             *     `update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,
              *     `sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,
              *     `slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,
              *     `rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,
@@ -9427,7 +9632,10 @@ export interface components {
              * @example upstream_down
              */
             code: string;
-            /** @description `degraded` or `severe`. */
+            /**
+             * @description `degraded` or `severe`; `info` for a note that leaves the level as it is
+             *     (`update_helper_units_outdated`).
+             */
             level: string;
             /**
              * @description Where to look in the web UI (a `#/…` path).
@@ -11779,6 +11987,12 @@ export interface components {
             /** Format: int64 */
             id: number;
             /**
+             * @description REQ: API-910 (T43.7, design 8.4) — the sign-in provider of a user created by OIDC sign-in
+             *     (no password here): the UI offers such an admin "Sign in again to update" instead of the
+             *     password at an update's click.
+             */
+            oidcProvider?: string | null;
+            /**
              * Format: int64
              * @description Unused recovery codes (when TOTP is on).
              */
@@ -12534,6 +12748,14 @@ export interface components {
          *     }
          */
         Problem: {
+            /** @description With `invalid_parameter`: the field at fault (`bakeSecs`). */
+            field?: string | null;
+            /**
+             * @description The code's own reason, where it has several (`update_blocked`, `reauth_failed`,
+             *     `plan_stale`, `too_many_attempts`, ...).
+             */
+            reason?: string | null;
+        } & {
             /** @description Stable machine-readable code. */
             code: components["schemas"]["Code"];
             /** @description What went wrong in this request. */
@@ -13146,6 +13368,13 @@ export interface components {
          * @enum {string}
          */
         Scope: "read" | "write" | "admin";
+        /**
+         * Format: password
+         * @description REQ: API-910 (ADR-1124 point 18) — a secret the administrator typed (a password or an
+         *     authenticator code): no `Debug`, `Display` or log form prints it, and it is never serialized
+         *     back.
+         */
+        Secret: string;
         /** @description REQ: API-015, AGT-002 — what a `PUT` or `DELETE` did (or, with `dryRun`, would do). */
         SecretChange: {
             applied: boolean;
@@ -14172,6 +14401,16 @@ export interface components {
             /** Format: int64 */
             windowSeconds: number;
         };
+        /**
+         * @description REQ: API-910 (design 8.1 step 5) — the authenticator code when the provider reported no sign-in
+         *     time: the one-use handle the return page got, and the code.
+         */
+        UpdateCodeRequest: {
+            /** @description The handle in the return address (`proof`), valid 2 minutes, used once. */
+            proof: components["schemas"]["Secret"];
+            /** @description The code from your authenticator. */
+            totp: components["schemas"]["Secret"];
+        };
         /** @description REQ: OPS-903 (T43.4, ADR-1124 point 8) — the helper's last job. */
         UpdateHelperJob: {
             /** @description The helper's code (`start_failed`, `service_failed`, ...). */
@@ -14232,6 +14471,174 @@ export interface components {
             /** @description `/var/lib/wrendns-update/disabled` (`sudo wrendns update-helper disable`). */
             marker: boolean;
         };
+        /** @description One member as this node sees it. */
+        UpdateNodeInfo: {
+            /** @description The node's release channel (`stable` or `edge`). */
+            channel?: string | null;
+            /** @description Connected and heard from recently. */
+            connected: boolean;
+            /**
+             * @description The helper's state: `absent`, `present`, `unreachable`, `off` or `units_outdated`
+             *     (absent from builds before the helper).
+             */
+            helper?: string | null;
+            /** @description `native`, `container` or `helm`, as the node's helper reports it (absent from older builds). */
+            installType?: string | null;
+            job?: components["schemas"]["UpdateHelperJob"] | null;
+            /** @description In a maintenance window now. */
+            maintenance: boolean;
+            /** @description The node's ID (`local` on a single node). */
+            node: string;
+            note?: string | null;
+            /**
+             * @description What turns updates from the web UI off on the node (`marker`, `file`, `environment`, `ui`),
+             *     as its helper's `status.json` and its own switch give them. Read-only.
+             */
+            offBy: string[];
+            ready: boolean;
+            site?: string;
+            /** @description This node answered. */
+            thisNode: boolean;
+            /**
+             * Format: int32
+             * @description The helper's units version, and a severe note (`restore_mismatch`).
+             */
+            units?: number | null;
+            version: string;
+        };
+        /**
+         * @description REQ: API-910 (T43.6, design 8.1 step 1, ADR-1125 point 25a) — begins an OIDC administrator's
+         *     fresh sign-in at the provider for one start, Retry or Continue without a node.
+         */
+        UpdateOidcBeginRequest: {
+            /** @description A start on a single node: DNS stops during its restart. */
+            acknowledgeDnsGap?: boolean | null;
+            /**
+             * Format: int32
+             * @description A start: how long each node's update is watched (60 to 3600; default 300).
+             */
+            bakeSecs?: number | null;
+            /** @description Retry and Continue: the node's ID. */
+            node?: string | null;
+            /** @description `start`, `retry` or `skip` (Continue without the node). */
+            operation: string;
+            /** @description A start: the plan's ID. */
+            planId?: string | null;
+            /** @description A start: why (one line, at most 200 characters). */
+            reason?: string | null;
+        };
+        /** @description Where to send the browser: the provider's sign-in page. */
+        UpdateOidcBegun: {
+            authorizeUrl: string;
+        };
+        /** @description The answer of `GET /api/v1/updates`. */
+        UpdateOverview: {
+            available?: components["schemas"]["UpdateTargetInfo"] | null;
+            /** @description The node that answered. */
+            node: string;
+            nodes: components["schemas"]["UpdateNodeInfo"][];
+            /** @description The member this node knows as primary (absent on a single node or when it knows none). */
+            primary?: string | null;
+            rollout?: components["schemas"]["UpdateRolloutInfo"] | null;
+        };
+        /** @description The answer of `POST /api/v1/updates/plan`: what a start would do. */
+        UpdatePlan: {
+            /**
+             * @description Why a start would be refused now (`cluster_pinned`, `config_bake`, `drill_running`,
+             *     `protocol_window`, `too_few_nodes`, `emergency_primary`).
+             */
+            blockers: string[];
+            channel: string;
+            /** @description The index's date. */
+            date: string;
+            /** @description A single node: DNS stops during its restart (the start needs `acknowledgeDnsGap`). */
+            dnsGap: boolean;
+            notesUrl?: string | null;
+            /** @description Send it with the start; valid 10 minutes, and only while nothing changed. */
+            planId: string;
+            /** @description The primary that made the plan. */
+            primary: string;
+            skipped: components["schemas"]["UpdatePlanSkip"][];
+            /** @description In order: canaries, replicas, witnesses, the primary last. */
+            steps: components["schemas"]["UpdatePlanStep"][];
+            targetCommit: string;
+            targetVersion: string;
+        };
+        /** @description One member the plan does not update, and why. */
+        UpdatePlanSkip: {
+            kind: string;
+            node: string;
+            /**
+             * @description `up_to_date`, `container`, `helm`, `ephemeral`, `offline`, `maintenance`, `no_ui_updates`,
+             *     `helper_missing`, `helper_unreachable`, `updates_off`, `units_outdated`, `channel`,
+             *     `too_old`, `no_asset`, `job_open`, `not_native`.
+             */
+            reason: string;
+            /** @description Offline and maintenance are warnings: the rollout pauses for them, then goes on. */
+            warning: boolean;
+        };
+        /** @description One member the plan updates. */
+        UpdatePlanStep: {
+            /** @description The version it runs now. */
+            from: string;
+            /** @description The primary updated in place (no hand-over). */
+            inPlace: boolean;
+            /** @description `canary`, `replica`, `witness` or `primary` (the order). */
+            kind: string;
+            node: string;
+        };
+        /** @description The proof for a Retry or a Continue without this node. */
+        UpdateProofRequest: {
+            password?: components["schemas"]["Secret"] | null;
+            totp?: components["schemas"]["Secret"] | null;
+        };
+        /** @description A rollout, as the primary keeps it. */
+        UpdateRolloutInfo: {
+            /** Format: int64 */
+            advancedUnixSeconds: number;
+            /** Format: int32 */
+            bakeSecs: number;
+            /** @description The administrator who started it, and the node they used. */
+            by: string;
+            channel: string;
+            /**
+             * Format: int32
+             * @description The current step's number (0: none).
+             */
+            current: number;
+            entryNode: string;
+            id: string;
+            /** @description Why it paused or stopped. */
+            reason?: string;
+            /** Format: int64 */
+            startedUnixSeconds: number;
+            /** @description `running`, `paused`, `stopped`, `cancelled`, `finished` or `finished_with_skips`. */
+            state: string;
+            steps: components["schemas"]["UpdateStepInfo"][];
+            targetCommit: string;
+            targetVersion: string;
+            /** @description The reason they gave. */
+            why?: string;
+        };
+        /** @description Starts a rollout from a plan. */
+        UpdateStartRequest: {
+            /**
+             * @description A single node: DNS stops during its restart, about a minute (up to 4 minutes if it has to be
+             *     restored). The start needs this ticked.
+             */
+            acknowledgeDnsGap?: boolean | null;
+            /**
+             * Format: int32
+             * @description How long each node's update is watched before it is kept (60 to 3600; default 300).
+             */
+            bakeSecs?: number | null;
+            password?: components["schemas"]["Secret"] | null;
+            /** @description The plan's ID (`POST /api/v1/updates/plan`), valid 10 minutes. */
+            planId: string;
+            /** @description Why (one line, at most 200 characters; kept in the audit log and the rollout). */
+            reason?: string | null;
+            totp?: components["schemas"]["Secret"] | null;
+        };
         /** @description Update status from the signed release index (ADR-046). */
         UpdateStatus: {
             /**
@@ -14256,6 +14663,40 @@ export interface components {
              *     `off` (`[updates] check = false`), or `unknown` (not checked yet, or failing).
              */
             state: string;
+        };
+        /** @description One step of a rollout. */
+        UpdateStepInfo: {
+            /**
+             * Format: int64
+             * @description REQ: API-910 (T43.7, design 8.4) — while it bakes: when its bake began (Unix seconds), so
+             *     the UI shows the time left of the rollout's `bakeSecs`.
+             */
+            bakeFromUnixSeconds?: number | null;
+            /** @description Why it ended as it did (the helper's code, a node's refusal, a skip's reason). */
+            code?: string;
+            /** @description The node's update job. */
+            jobId?: string;
+            node: string;
+            /** Format: int32 */
+            number: number;
+            /** @description The primary's own step (last; a hand-over first unless it is updated in place). */
+            primary: boolean;
+            /**
+             * @description `waiting`, `handing_over`, `ordered`, `installing`, `baking`, `committing`, `restoring`,
+             *     then `updated`, `failed`, `restored`, `restore_failed`, `timed_out`, `cancelled` or
+             *     `skipped`.
+             */
+            state: string;
+        };
+        /** @description The newest release this node's channel offers, from the verified index. */
+        UpdateTargetInfo: {
+            channel: string;
+            commit: string;
+            /** @description The index's date. */
+            date: string;
+            /** @description The release notes. */
+            notesUrl?: string | null;
+            version: string;
         };
         UpdateUser: {
             allowBasicApi?: boolean | null;
@@ -16282,7 +16723,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Signed in (to the UI), or back to sign-in with `loginError`. */
+            /** @description Signed in (to the UI), or back to sign-in with `loginError`; for an update proof, to `/#/cluster?update=done|code|failed`. */
             302: {
                 headers: {
                     [name: string]: unknown;
@@ -26550,6 +26991,26 @@ export interface operations {
             };
         };
     };
+    update_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The members and the rollout. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateOverview"];
+                };
+            };
+        };
+    };
     put_updates_settings: {
         parameters: {
             query?: {
@@ -26590,7 +27051,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`. */
+            /** @description Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -26664,7 +27125,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`. */
+            /** @description Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -26675,6 +27136,442 @@ export interface operations {
             };
             /** @description The API sets nothing on that node. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plan. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdatePlan"];
+                };
+            };
+            /** @description No verified release index yet (`update_not_available`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many plans asked by this caller or through this node (`rate_limited`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_proof_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Performed. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRolloutInfo"];
+                };
+            };
+            /** @description `reauth_failed` (`flow_expired`, `binding_mismatch`, `wrong_user`, `wrong_code`, `not_admin`), `local_factor_required`, `agent_not_allowed`, `reauth_required`, `remote_not_allowed`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the operation (`plan_stale`, `update_running`, ...). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed proofs (`too_many_attempts`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_proof_oidc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOidcBeginRequest"];
+            };
+        };
+        responses: {
+            /** @description Send the browser to `authorizeUrl`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateOidcBegun"];
+                };
+            };
+            /** @description A missing or wrong field (`invalid_parameter` with `field`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `agent_not_allowed`, `reauth_required`, `remote_not_allowed`, `forbidden` (an account with a password here), `reauth_failed` (`provider_unknown`, `wrong_user`, `not_admin`, `bad_redirect`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `plan_stale`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many proofs through this node (`too_many_attempts`, `entry_node_limited`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `primary_unreachable`, `provider_unreachable`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Started. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRolloutInfo"];
+                };
+            };
+            /** @description `bakeSecs` outside 60 to 3600 or a bad reason (`invalid_parameter` with `field`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `agent_not_allowed`, `reauth_required` (no proof, a token or Basic), `reauth_failed` (with `reason`: `wrong_password`, `wrong_code`, `not_admin`), `remote_not_allowed`, `forbidden`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `update_not_available`, `plan_stale`, `update_running`, `update_blocked` (with `reason`), `update_disabled`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed proofs (`too_many_attempts`; `reason: entry_node_limited` when this node is locked). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancelled. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRolloutInfo"];
+                };
+            };
+            /** @description Not an admin session, an agent token, another token, or through the tunnel. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No rollout, or it has already ended (`update_not_available`, `update_retry_invalid`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_retry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The node's ID. */
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProofRequest"];
+            };
+        };
+        responses: {
+            /** @description The step is ordered again. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRolloutInfo"];
+                };
+            };
+            /** @description As for the start. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No step for that node, or no rollout (`node_unknown`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `update_retry_invalid` (with `job_not_closed`), `plan_stale` (`index_moved`), `update_blocked` (`too_few_nodes`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed proofs (`too_many_attempts`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_skip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The node's ID. */
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProofRequest"];
+            };
+        };
+        responses: {
+            /** @description The rollout goes on without the node. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRolloutInfo"];
+                };
+            };
+            /** @description As for the start. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No step for that node, or no rollout (`node_unknown`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `update_retry_invalid` (with `job_not_closed`), `update_blocked` (`too_few_nodes`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed proofs (`too_many_attempts`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

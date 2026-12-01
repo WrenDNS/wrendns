@@ -3345,6 +3345,10 @@ impl Backend for ApiBackend {
         ));
         // REQ: API-007 (T35.1) — names a configuration file defines with HTML codes in them.
         reasons.extend(crate::names_repair::health_reasons());
+        // REQ: API-910, OPS-903 (T43.6, design 8.2) — a stopped update, a restore that failed or
+        // does not match, an unreachable helper, outdated units.
+        #[cfg(unix)]
+        reasons.extend(crate::update_rollout::signals::health_here(&self.src));
         // REQ: DNS-901 (ADR-1090 point 1) — a listener gated only by the default refuses clients
         // without a key after an upgrade: shown until the file sets the flag (true or false).
         reasons.extend(crate::health::gate_default_reasons(
@@ -4891,6 +4895,60 @@ impl Backend for ApiBackend {
             cfg.updates.index_url.as_ref().map(ToString::to_string),
         );
         Box::pin(async move { Ok(fut.await) })
+    }
+
+    // REQ: API-910 (T43.6) — every member's build and update helper, and the rollout.
+    #[cfg(unix)]
+    fn update_overview(
+        &self,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateOverview, Problem>> {
+        Box::pin(crate::update_api::overview(Arc::clone(&self.src)))
+    }
+
+    // REQ: API-910, CLU-902 (T43.6, ADR-1125 point 21k) — the primary's plan.
+    #[cfg(unix)]
+    fn update_plan(
+        &self,
+        by: String,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdatePlan, Problem>> {
+        Box::pin(crate::update_api::plan(Arc::clone(&self.src), by))
+    }
+
+    // REQ: API-910, CLU-902 (T43.6, ADR-1124 points 11 and 18) — start, Retry, Continue, Cancel.
+    #[cfg(unix)]
+    fn update_operate(
+        &self,
+        call: wrendns_api::updates_api::UpdateCall,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateDone, Problem>> {
+        Box::pin(crate::update_api::operate(Arc::clone(&self.src), call))
+    }
+
+    // REQ: API-910, CLU-902 (T43.6, ADR-1124 point 18) — an OIDC admin's proof flow, on the primary.
+    #[cfg(unix)]
+    fn update_proof_begin(
+        &self,
+        begin: wrendns_api::updates_api::UpdateOidcBegin,
+    ) -> wrendns_api::BoxFuture<Result<String, Problem>> {
+        Box::pin(crate::update_api::proof_begin(Arc::clone(&self.src), begin))
+    }
+
+    #[cfg(unix)]
+    fn update_proof_callback(
+        &self,
+        callback: wrendns_api::updates_api::UpdateOidcCallback,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateOidcReturn, Problem>> {
+        Box::pin(crate::update_api::proof_callback(
+            Arc::clone(&self.src),
+            callback,
+        ))
+    }
+
+    #[cfg(unix)]
+    fn update_proof_code(
+        &self,
+        call: wrendns_api::updates_api::UpdateCodeCall,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateProofDone, Problem>> {
+        Box::pin(crate::update_api::proof_code(Arc::clone(&self.src), call))
     }
 
     // REQ: FLT-012 (T7.9) — the blockable services catalog.
