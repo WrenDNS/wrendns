@@ -136,7 +136,18 @@ impl std::fmt::Debug for Write {
             } => f
                 .debug_struct("Client")
                 .field("name", name)
-                .field("input", input)
+                // REQ: DSC-919 (review of T31.10a) - the owner is a person's name: whether one
+                // was sent is logged, never the name itself.
+                .field(
+                    "input",
+                    &input.as_ref().map(|i| {
+                        let mut i = i.clone();
+                        i.owner = i
+                            .owner
+                            .map(|o| if o.is_empty() { o } else { "<set>".to_owned() });
+                        i
+                    }),
+                )
                 .field("dry_run", dry_run)
                 .field("expect", expect)
                 .field("by", by)
@@ -1382,5 +1393,30 @@ mod tests {
         };
         assert!(simulate.is_none());
         assert!(role.is_none());
+    }
+
+    /// REQ: DSC-919 (review of T31.10a) - forward logging (`Write`'s `Debug`) says whether a device
+    /// write carries an owner, never the owner's name.
+    #[test]
+    fn dsc_919_forward_logging_keeps_the_owner_out() {
+        let input: ClientInput = serde_json::from_value(serde_json::json!({
+            "match": ["192.0.2.60"],
+            "owner": "Alex Example"
+        }))
+        .unwrap();
+        let w = Write::Client {
+            name: "laptop".into(),
+            input: Some(input),
+            dry_run: false,
+            expect: None,
+            by: "alice".into(),
+            simulate: None,
+            origin: None,
+            id: None,
+        };
+        let logged = format!("{w:?}");
+        assert!(!logged.contains("Alex"), "{logged}");
+        assert!(logged.contains("<set>"), "{logged}");
+        assert!(logged.contains("192.0.2.60"), "{logged}");
     }
 }

@@ -621,7 +621,17 @@ fn dsc_919_owner_is_read_and_checked() {
     let none = load_str("[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\n").unwrap();
     assert!(none.config.client[0].owner.is_none());
     let long = "x".repeat(wrendns_config::OWNER_MAX + 1);
-    for bad in ["", "   ", long.as_str()] {
+    // REQ: DSC-015 (review of T31.10a) - hidden and text-direction characters are refused.
+    for bad in [
+        "",
+        "   ",
+        long.as_str(),
+        "Alex\u{202e}elpmaxE",
+        "\u{2066}Alex\u{2069}",
+        "Al\u{200b}ex",
+        "Al\u{00ad}ex",
+        "Alex\u{e0041}",
+    ] {
         let errs = load_str(&format!(
             "[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\nowner = \"{bad}\"\n"
         ))

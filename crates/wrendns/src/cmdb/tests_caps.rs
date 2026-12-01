@@ -548,7 +548,8 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
     );
     // REQ: DSC-919, DSC-901 (T31.10a AC 1) - the CMDB hint has exactly one display-only reader, the
     // display-name order (`cmdb_hint::display`), called by the device list in `api_backend.rs`
-    // alone. Every other use of the module stores, drops or names the kind; none reads a value.
+    // alone. Every other use of the module stores, drops or names the kind, each in its one file;
+    // none reads a value ([`hint_uses`] says what counts as a use).
     let mut uses: Vec<(String, String)> = Vec::new();
     let mut all: Vec<PathBuf> = Vec::new();
     rust_files(&src, &mut all);
@@ -562,19 +563,7 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
             continue;
         }
         let text = std::fs::read_to_string(&f).unwrap_or_default();
-        for (at, _) in text.match_indices("cmdb_hint::") {
-            let item: String = text
-                .get(at + "cmdb_hint::".len()..)
-                .unwrap_or_default()
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            // The API crate's module (`wrendns_api::cmdb_hint_api::…`) is its types, not the store.
-            if text.get(at.saturating_sub(4)..at) == Some("api_") || item.is_empty() {
-                continue;
-            }
-            uses.push((rel.clone(), item));
-        }
+        uses.extend(hint_uses(&rel, &text));
     }
     let readers: Vec<&(String, String)> = uses.iter().filter(|(_, i)| i == "display").collect();
     assert_eq!(
@@ -582,10 +571,9 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
         ["api_backend.rs"],
         "the one display-only reader of the CMDB hint: {uses:?}"
     );
-    let allowed = ["display", "write", "WriteError", "prune", "KIND"];
     let other: Vec<&(String, String)> = uses
         .iter()
-        .filter(|(_, i)| !allowed.contains(&i.as_str()))
+        .filter(|(f, i)| !hint_use_allowed(f, i))
         .collect();
     assert!(other.is_empty(), "these read the CMDB hint: {other:?}");
     // And the DNS path, matching, identification, filtering and groups never name the module.
@@ -596,6 +584,132 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
             "{} uses the CMDB hint",
             f.display()
         );
+    }
+}
+
+/// REQ: DSC-919, DSC-901 (review of T31.10a) - the uses of the `cmdb_hint` module in the source
+/// `text` of the file `rel` (outside its `#[cfg(test)]` module), as `(file, item)`: each
+/// `cmdb_hint::<item>`; a braced or glob import (`cmdb_hint::{..}`, `cmdb_hint::*`) or the bare
+/// module (`use crate::cmdb_hint;`, `crate::cmdb_hint as h`) as the item `<module>`; and the kind's
+/// literal (`"cmdb_hint"`) as `<literal>`, so a file cannot read the rows by the kind's name.
+/// `main.rs`'s `mod cmdb_hint;` is not a use, nor the API crate's `cmdb_hint_api` module or a name
+/// that only contains the text (`write_cmdb_hint`).
+fn hint_uses(rel: &str, text: &str) -> Vec<(String, String)> {
+    let text = text
+        .find("#[cfg(test)]\nmod tests")
+        .map_or(text, |at| text.get(..at).unwrap_or(text));
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for (at, _) in text.match_indices("cmdb_hint") {
+        let before = text.get(..at).unwrap_or_default();
+        let after = text.get(at + "cmdb_hint".len()..).unwrap_or_default();
+        if before.ends_with(ident) || after.starts_with(ident) {
+            continue; // a longer name: `write_cmdb_hint`, `cmdb_hint_api`
+        }
+        if before.ends_with('"') && after.starts_with('"') {
+            out.push((rel.to_owned(), "<literal>".to_owned()));
+            continue;
+        }
+        if before.ends_with("mod ") && rel == "main.rs" {
+            continue;
+        }
+        if let Some(rest) = after.strip_prefix("::") {
+            let item: String = rest.chars().take_while(|c| ident(*c)).collect();
+            out.push((
+                rel.to_owned(),
+                if item.is_empty() {
+                    "<module>".to_owned()
+                } else {
+                    item
+                },
+            ));
+        } else if ["crate::", "super::", "self::"]
+            .iter()
+            .any(|p| before.ends_with(p))
+        {
+            // The module named as a path's last part: imported or aliased whole. (Another
+            // module's item of the same name, `forward::cmdb_hint`, is not this module.)
+            out.push((rel.to_owned(), "<module>".to_owned()));
+        }
+    }
+    out
+}
+
+/// Whether the file `rel` may use the item `item` of `cmdb_hint`: the device list reads the
+/// display, the backend writes, start-up's reload prunes, the blob lists the kind.
+fn hint_use_allowed(rel: &str, item: &str) -> bool {
+    matches!(
+        (rel, item),
+        ("api_backend.rs", "display" | "write" | "WriteError")
+            | ("replication.rs", "prune")
+            | ("node_managed.rs", "KIND")
+    )
+}
+
+/// REQ: DSC-919, DSC-901 (review of T31.10a) - the scan behind the one-reader rule catches the
+/// ways around it: a braced or glob import, the module imported whole or aliased, the kind's
+/// literal, and an allowed item in a file it is not allowed in.
+#[test]
+fn dsc_901_the_hint_scan_catches_other_imports() {
+    let flagged = |rel: &str, text: &str| -> Vec<String> {
+        hint_uses(rel, text)
+            .into_iter()
+            .filter(|(f, i)| !hint_use_allowed(f, i))
+            .map(|(_, i)| i)
+            .collect()
+    };
+    assert_eq!(
+        flagged("devices.rs", "use crate::cmdb_hint::{display};"),
+        ["<module>"]
+    );
+    assert_eq!(
+        flagged("devices.rs", "use crate::cmdb_hint::*;"),
+        ["<module>"]
+    );
+    assert_eq!(flagged("devices.rs", "use crate::cmdb_hint;"), ["<module>"]);
+    assert_eq!(
+        flagged("devices.rs", "use crate::cmdb_hint as h;"),
+        ["<module>"]
+    );
+    assert_eq!(
+        flagged("devices.rs", "state.managed(\"cmdb_hint\")"),
+        ["<literal>"]
+    );
+    assert_eq!(
+        flagged("devices.rs", "state.managed(crate::cmdb_hint::KIND)"),
+        ["KIND"]
+    );
+    assert_eq!(
+        flagged(
+            "identify.rs",
+            "crate::cmdb_hint::display(None, &c, true, 0, 0)"
+        ),
+        ["display"]
+    );
+    // What is allowed, and what is not a use.
+    for (rel, text) in [
+        (
+            "api_backend.rs",
+            "crate::cmdb_hint::display(None, &c, true, 0, 0)",
+        ),
+        ("node_managed.rs", "crate::cmdb_hint::KIND,"),
+        ("main.rs", "mod cmdb_hint;"),
+        ("federated.rs", "Box::pin(crate::forward::cmdb_hint("),
+        ("api_backend.rs", "fn write_cmdb_hint("),
+        (
+            "forward.rs",
+            "w: wrendns_api::cmdb_hint_api::CmdbHintWrite,",
+        ),
+        (
+            "forward.rs",
+            "/// the hint (`cmdb_hint`) and \"client.cmdb_hint\"",
+        ),
+        (
+            "forward.rs",
+            "x\n#[cfg(test)]\nmod tests {\n managed(\"cmdb_hint\")",
+        ),
+    ] {
+        assert_eq!(flagged(rel, text), Vec::<String>::new(), "{rel}: {text}");
     }
 }
 

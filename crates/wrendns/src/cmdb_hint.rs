@@ -34,16 +34,26 @@ use wrendns_store::state::{ManagedError, State};
 pub(crate) const KIND: &str = "cmdb_hint";
 /// Who the version history names when the node drops the hints of devices that are gone.
 const BY: &str = "wrendns (CMDB hints)";
+/// The field a hint's name is hashed under at privacy level 1 and above (REQ: DSC-919; review of
+/// T31.10a): apart from the owner's and the inventory's names, so one cannot test a guess at another.
+const LABEL_FIELD: &str = "cmdb_hint";
+/// A hint confirmed again unchanged (the same uid, name and class) within this long of the last
+/// write is not stored again: no new version and no reload (review of T31.10a; ADR-1118 note
+/// (m)(1)). Well inside the 7 days after which a hint is shown stale.
+pub(crate) const REFRESH_AFTER_SECS: u64 = 86_400;
 
 /// One stored hint (the row's body; the row's name is the device's registry ID).
+///
+/// Private to this module with its fields (review of T31.10a): no other file can read a hint's
+/// value but through [`display`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Hint {
-    pub(crate) uid: String,
-    pub(crate) name: String,
+struct Hint {
+    uid: String,
+    name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) class: Option<String>,
+    class: Option<String>,
     /// When it was written (Unix seconds).
-    pub(crate) at: u64,
+    at: u64,
 }
 
 impl Hint {
@@ -68,7 +78,7 @@ impl Hint {
             name: if level == 0 {
                 self.name.clone()
             } else {
-                crate::api_backend::hashed_label(&self.name)
+                crate::api_backend::hashed_label(LABEL_FIELD, &self.name)
             },
             class: self.class.clone(),
             at: self.at,
@@ -81,7 +91,7 @@ impl Hint {
 /// Where a device's shown name comes from, in the display-name order (DSC-919): the configured
 /// name, else the CMDB hint's name, else the inventory's ranked name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NameFrom {
+enum NameFrom {
     Configured,
     Hint,
     Inventory,
@@ -90,7 +100,7 @@ pub(crate) enum NameFrom {
 /// REQ: DSC-919, DSC-901 (ADR-1118 point 2) - the display-name order: the configured name, else the
 /// hint's name, else the inventory's ranked name. Display only: nothing that answers a query,
 /// matches a client or chooses a group calls it.
-pub(crate) fn display_name<'a>(
+fn display_name<'a>(
     configured: Option<&'a str>,
     hint: Option<&'a str>,
     inventory: Option<&'a str>,
@@ -182,8 +192,11 @@ pub(crate) enum WriteError {
     Store(ManagedError),
 }
 
-/// What a write stored: the configuration version after it, the hint it replaced, the hint now.
+/// What a write stored: the configuration version after it, the hint it replaced, the hint now,
+/// and whether anything was stored (`false`: the same hint confirmed again within
+/// [`REFRESH_AFTER_SECS`]; the version is the one in force).
 pub(crate) struct Written {
+    pub(crate) changed: bool,
     pub(crate) version: u64,
     pub(crate) before: Option<CmdbHintInfo>,
     pub(crate) after: CmdbHintInfo,
@@ -206,17 +219,35 @@ pub(crate) fn write(
     let stored = state
         .managed(KIND)
         .map_err(|e| WriteError::Store(e.into()))?;
-    let before = stored
+    let had = stored
         .iter()
         .find(|m| m.name == w.id)
         .and_then(|m| serde_json::from_str::<Value>(&m.body).ok())
-        .and_then(|v| Hint::of_body(&v))
-        .map(|h| h.info(level, now));
+        .and_then(|v| Hint::of_body(&v));
+    let before = had.as_ref().map(|h| h.info(level, now));
     let removes: Vec<(&str, &str)> = stored
         .iter()
         .filter(|m| !ids.contains(m.name.as_str()))
         .map(|m| (KIND, m.name.as_str()))
         .collect();
+    // The same hint again, recently written, with nothing to drop: nothing to store.
+    if let Some(h) = &had
+        && removes.is_empty()
+        && h.uid == w.uid
+        && h.name == w.name
+        && h.class == w.class
+        && now.saturating_sub(h.at) < REFRESH_AFTER_SECS
+    {
+        let version = state
+            .config_version()
+            .map_err(|e| WriteError::Store(e.into()))?;
+        return Ok(Written {
+            changed: false,
+            version,
+            before: before.clone(),
+            after: h.info(level, now),
+        });
+    }
     let hint = Hint {
         uid: w.uid.clone(),
         name: w.name.clone(),
@@ -235,6 +266,7 @@ pub(crate) fn write(
         )
         .map_err(WriteError::Store)?;
     Ok(Written {
+        changed: true,
         version,
         before,
         after: hint.info(level, now),

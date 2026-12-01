@@ -5422,6 +5422,11 @@ impl Backend for ApiBackend {
         &self,
         w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
     ) -> BoxFuture<Result<wrendns_api::cmdb_hint_api::CmdbHintChange, Problem>> {
+        // REQ: DSC-919, API-014 (review of T31.10a) - checked again here, where it is stored: a
+        // write forwarded by a member passes the entry node's checks or is refused.
+        if let Err(p) = wrendns_api::cmdb_hint_api::recheck(&w) {
+            return Box::pin(async move { Err(p) });
+        }
         if let Some(p) = self.replica_read_only() {
             return Box::pin(async move { Err(p) });
         }
@@ -5454,9 +5459,14 @@ impl Backend for ApiBackend {
                     .hint("GET /api/v1/clients lists the configured devices with their IDs."),
                     crate::cmdb_hint::WriteError::Store(e) => Problem::internal(e.to_string()),
                 })?;
-                // The members take the hint with the next published version.
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                let applied = src.reload.send(tx).await.is_ok() && rx.await.unwrap_or(false);
+                // The members take the hint with the next published version. A hint confirmed
+                // again unchanged within a day stored nothing: no reload, no new version.
+                let applied = if written.changed {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    src.reload.send(tx).await.is_ok() && rx.await.unwrap_or(false)
+                } else {
+                    true
+                };
                 drop(one_at_a_time);
                 if !applied {
                     return Err(Problem::internal(
@@ -5571,11 +5581,17 @@ fn managed_names(src: &Sources) -> Vec<String> {
 
 /// REQ: DSC-919 (T31.10a), ADR-1005 section 12 - a name as shown at privacy level 1 and above: one
 /// hashed label, keyed like the query log's names, so the same name still groups but cannot be read.
-pub(crate) fn hashed_label(name: &str) -> String {
-    let w = wrendns_telemetry::event::hidden_name(name.as_bytes());
+/// The label is of `field` and the name together (review of T31.10a): a value written in one field
+/// (a hint's name, say) cannot be used to test a guess at another (an owner), since the same text
+/// hashes differently in each. A cleaned name holds no NUL, so the two parts cannot run together.
+pub(crate) fn hashed_label(field: &str, name: &str) -> String {
+    let w = wrendns_telemetry::event::hidden_name(format!("{field}\0{name}").as_bytes());
     let inner = w.get(1..w.len().saturating_sub(1)).unwrap_or(&[]);
     String::from_utf8_lossy(inner).into_owned()
 }
+
+/// The field a device's owner is hashed under at privacy level 1 and above ([`hashed_label`]).
+pub(crate) const OWNER_FIELD: &str = "owner";
 
 /// A configured device as the API shows it; `level` is the privacy level (`owner` is hashed at 1 and
 /// above, DSC-919).
@@ -5605,7 +5621,7 @@ fn client_info(c: &wrendns_config::ClientConfig, managed: &[String], level: u8) 
             if level == 0 {
                 o.to_string()
             } else {
-                hashed_label(o)
+                hashed_label(OWNER_FIELD, o)
             }
         }),
         owner_hidden: level > 0 && c.owner.is_some(),
@@ -5912,16 +5928,22 @@ fn plan_client(
 
 /// REQ: DSC-919 (T31.10a) - the owner a device write stores: absent (`sent` is `None`) keeps the
 /// one the device `had`, so a caller that does not know the field, or a form at privacy level 1 that
-/// cannot show it, never takes it away; an empty string removes it. A new owner waits until every
-/// member knows the field (CLU-010): a member that does not refuses a device that carries one.
+/// cannot show it, never takes it away; an empty string removes it. At privacy level 1 and above
+/// the hashed label the API shows for the stored owner, sent back as it was read (a script that
+/// reads a device and writes it back whole), also keeps it (review of T31.10a). A new owner waits
+/// until every member knows the field (CLU-010): a member that does not refuses a device that
+/// carries one.
 fn owner_of_write(
     src: &Sources,
     had: Option<&str>,
     sent: Option<&str>,
 ) -> Result<Option<String>, Problem> {
+    let level = src.config.load().telemetry.qlog.privacy_level;
+    let echoed = |o: &str| level > 0 && had.is_some_and(|h| hashed_label(OWNER_FIELD, h) == o);
     let owner = match sent.map(str::trim) {
         None => had.map(str::to_owned),
         Some("") => None,
+        Some(o) if echoed(o) => had.map(str::to_owned),
         Some(o) => Some(o.to_owned()),
     };
     if owner.is_some()

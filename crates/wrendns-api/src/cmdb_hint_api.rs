@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::Shared;
-use crate::auth::Auth;
 use crate::auth::routes::{body, principal, reason, remote};
-use crate::problem::Problem;
+use crate::auth::{Auth, Role};
+use crate::problem::{Code, Problem};
 
 /// The longest hint name, in bytes after the DSC-015 cleaning (DSC-919).
 pub const NAME_MAX: usize = 64;
@@ -118,6 +118,72 @@ pub struct CmdbHintWrite {
     pub class: Option<String>,
     /// Who wrote it (stored with the entry).
     pub by: String,
+    /// REQ: DSC-919, API-014 (review of T31.10a) - the caller's role (a token's scope applied), as
+    /// the entry node vouches for it: the node that stores the hint checks it again ([`recheck`]).
+    /// `None` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    /// The agent token's grant when an agent asks (its scopes and group), checked again where the
+    /// hint is stored. `None` for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<CmdbHintAgent>,
+}
+
+/// What a hint write carries of an agent token's grant (REQ: DSC-919, AGT-004).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CmdbHintAgent {
+    pub scopes: std::collections::BTreeSet<String>,
+    /// Restricted to this client group (such a token cannot write a hint).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+/// The longest `by` a stored hint takes, in bytes.
+const BY_MAX: usize = 256;
+
+/// REQ: DSC-919, API-014 (review of T31.10a) - a hint write checked again by the node that stores
+/// it, whichever node it came through: the caller is an operator, or an agent with
+/// `cmdb:writeback` and no group; the path names a registry ID; the uid, name and class pass
+/// [`check`] with the name already in its cleaned form; and `by` is a short actor name without
+/// control characters.
+/// A forwarded write is stored only if the entry node's own checks would have let it through.
+pub fn recheck(w: &CmdbHintWrite) -> Result<(), Problem> {
+    let forbidden = |why: &str| Err(Problem::new(Code::Forbidden, why.to_owned()));
+    match w.role {
+        Some(r) if r >= Role::Operator => {}
+        Some(_) => return forbidden("writing a CMDB hint needs the operator role"),
+        None => return forbidden("a CMDB hint write must say the caller's role"),
+    }
+    if let Some(a) = &w.agent {
+        if !a.scopes.contains("cmdb:writeback") {
+            return forbidden("this needs the `cmdb:writeback` scope");
+        }
+        if a.group.is_some() {
+            return forbidden("a token restricted to a group can't write a CMDB hint");
+        }
+    }
+    if !wrendns_config::is_device_id(&w.id) {
+        return Err(Problem::not_found(format!(
+            "no device has the registry ID `{}`",
+            w.id
+        )));
+    }
+    let clean = check(&CmdbHintInput {
+        uid: w.uid.clone(),
+        name: w.name.clone(),
+        class: w.class.clone(),
+    })?;
+    if clean != w.name {
+        return Err(Problem::invalid(
+            "`name`: must be sent in its cleaned form (no control or hidden characters, trimmed)",
+        ));
+    }
+    if w.by.trim().is_empty() || w.by.len() > BY_MAX || w.by.chars().any(char::is_control) {
+        return Err(Problem::invalid(
+            "the writer's name must be short and hold no control characters",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether `s` is a companion uid: `ci_` and exactly 32 lowercase hexadecimal characters.
@@ -221,6 +287,11 @@ pub(crate) async fn put_cmdb_hint(
         name,
         class: input.class,
         by: actor.name.clone(),
+        role: Some(p.role),
+        agent: p.agent.as_ref().map(|a| CmdbHintAgent {
+            scopes: a.scopes.clone(),
+            group: a.group.clone(),
+        }),
     };
     match backend.write_cmdb_hint(w).await {
         Ok(c) => {
@@ -288,6 +359,134 @@ mod tests {
         for bad in ["laptop", "Printer", "router", ""] {
             let e = check(&input(UID, "p", Some(bad))).unwrap_err();
             assert!(e.detail.starts_with("`class`"), "{bad}: {e:?}");
+        }
+    }
+
+    // REQ: DSC-919, API-014 (review of T31.10a) - the node that stores a hint checks the write
+    // again: a forwarded write is stored only if the entry node's checks would have passed it.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one table of refused writes
+    fn dsc_919_a_stored_hint_is_checked_again() {
+        let ok = CmdbHintWrite {
+            id: "dev_0123456789abcdef0123456789abcdef".to_owned(),
+            uid: UID.to_owned(),
+            name: "Office printer".to_owned(),
+            class: Some("printer".to_owned()),
+            by: "agent:cmdb (owner: root)".to_owned(),
+            role: Some(Role::Operator),
+            agent: Some(CmdbHintAgent {
+                scopes: ["cmdb:writeback".to_owned()].into(),
+                group: None,
+            }),
+        };
+        assert!(recheck(&ok).is_ok());
+        let person = CmdbHintWrite {
+            agent: None,
+            role: Some(Role::Admin),
+            ..ok.clone()
+        };
+        assert!(recheck(&person).is_ok());
+        let bad: Vec<(&str, CmdbHintWrite)> = vec![
+            (
+                "no role",
+                CmdbHintWrite {
+                    role: None,
+                    ..ok.clone()
+                },
+            ),
+            (
+                "a viewer",
+                CmdbHintWrite {
+                    role: Some(Role::Viewer),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "no scope",
+                CmdbHintWrite {
+                    agent: Some(CmdbHintAgent {
+                        scopes: ["config:write:clients".to_owned()].into(),
+                        group: None,
+                    }),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "a group",
+                CmdbHintWrite {
+                    agent: Some(CmdbHintAgent {
+                        scopes: ["cmdb:writeback".to_owned()].into(),
+                        group: Some("kids".to_owned()),
+                    }),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "a name for an ID",
+                CmdbHintWrite {
+                    id: "printer".to_owned(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "a bad uid",
+                CmdbHintWrite {
+                    uid: "ci_x".to_owned(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "a long name",
+                CmdbHintWrite {
+                    name: "n".repeat(NAME_MAX + 1),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "an unclean name",
+                CmdbHintWrite {
+                    name: "Office\u{202e}printer".to_owned(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "an untrimmed name",
+                CmdbHintWrite {
+                    name: " Office printer".to_owned(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "a bad class",
+                CmdbHintWrite {
+                    class: Some("laptop".to_owned()),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "an empty by",
+                CmdbHintWrite {
+                    by: String::new(),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "a long by",
+                CmdbHintWrite {
+                    by: "b".repeat(257),
+                    ..ok.clone()
+                },
+            ),
+            (
+                "a by with a newline",
+                CmdbHintWrite {
+                    by: "root\nadmin".to_owned(),
+                    ..ok.clone()
+                },
+            ),
+        ];
+        for (why, w) in bad {
+            assert!(recheck(&w).is_err(), "{why}");
         }
     }
 

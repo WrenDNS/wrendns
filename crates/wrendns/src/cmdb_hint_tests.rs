@@ -212,6 +212,7 @@ async fn dsc_919_a_hint_reaches_no_configuration() {
 /// string, and at privacy level 1 hashed like names (in the list, a change and the hint's name).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::many_single_char_names)] // the request helpers' (status, value) pairs
+#[allow(clippy::too_many_lines)] // one device through each privacy case
 async fn dsc_919_owner_is_kept_and_hashed_at_privacy_level_1() {
     let h = node("");
     let id = device(&h, "laptop", "192.0.2.50", Some(" Alex Example ")).await;
@@ -237,12 +238,19 @@ async fn dsc_919_owner_is_kept_and_hashed_at_privacy_level_1() {
     let mut cfg = (**h.src.config.load()).clone();
     cfg.telemetry.qlog.privacy_level = 1;
     h.src.config.store(std::sync::Arc::new(cfg));
+    // And in the files, so a write's reload keeps the level.
+    let mut files = (**h.src.file_config.load()).clone();
+    files.telemetry.qlog.privacy_level = 1;
+    h.src.file_config.store(std::sync::Arc::new(files));
     let items = clients(&h).await;
     let l = named(&items, "laptop");
     let shown = l["owner"].as_str().unwrap();
     assert_ne!(shown, "Alex Example");
     assert!(!shown.contains("Alex"), "{shown}");
-    assert_eq!(shown, crate::api_backend::hashed_label("Alex Example"));
+    assert_eq!(
+        shown,
+        crate::api_backend::hashed_label(crate::api_backend::OWNER_FIELD, "Alex Example")
+    );
     assert_eq!(l["ownerHidden"], true);
     assert_ne!(l["cmdbHint"]["name"], "Alex's laptop");
     assert_eq!(l["cmdbHint"]["nameHidden"], true);
@@ -268,6 +276,35 @@ async fn dsc_919_owner_is_kept_and_hashed_at_privacy_level_1() {
         .find(|c| c.name.as_str() == "laptop")
         .unwrap();
     assert_eq!(c.owner.as_deref(), Some("Alex Example"));
+    // REQ: DSC-919 (review of T31.10a) - a script that reads the device and writes it back whole
+    // sends the hashed label as `owner`: the stored owner stays as it was.
+    let (_, read) = send(&h, req(&h, "GET", &format!("/api/v1/clients/{id}"), None)).await;
+    let echo = json!({
+        "match": read["match"],
+        "groups": read["groups"],
+        "kind": read["kind"],
+        "owner": read["owner"],
+    });
+    let (s, v) = send(
+        &h,
+        req(&h, "PUT", &format!("/api/v1/clients/{id}"), Some(&echo)),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["after"]["owner"], shown, "{v}");
+    let stored = h.src.config.load();
+    let c = stored
+        .client
+        .iter()
+        .find(|c| c.name.as_str() == "laptop")
+        .unwrap();
+    assert_eq!(c.owner.as_deref(), Some("Alex Example"));
+    // REQ: DSC-919 (review of T31.10a) - each field is hashed apart: a hint named like the owner
+    // does not show the owner's label, so one field cannot test a guess at another.
+    let (s, v) = hint(&h, &id, &json!({ "uid": UID, "name": "Alex Example" })).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_ne!(v["after"]["name"], shown, "{v}");
+    assert_eq!(v["after"]["nameHidden"], true, "{v}");
     // An empty string removes it.
     let (s, v) = send(
         &h,
@@ -294,6 +331,81 @@ async fn dsc_919_owner_is_kept_and_hashed_at_privacy_level_1() {
     .await;
     assert!(s.is_client_error(), "{v}");
     assert!(v.to_string().contains("owner"), "{v}");
+    // REQ: DSC-015 (review of T31.10a) - hidden and text-direction characters are refused, and
+    // the device keeps no owner.
+    for bad in [
+        "Alex\u{202e}elpmaxE",
+        "Al\u{200b}ex",
+        "\u{2066}Alex\u{2069}",
+    ] {
+        let (s, v) = send(
+            &h,
+            req(
+                &h,
+                "PUT",
+                &format!("/api/v1/clients/{id}"),
+                Some(&json!({ "match": ["192.0.2.51"], "owner": bad })),
+            ),
+        )
+        .await;
+        assert!(s.is_client_error(), "{bad:?}: {v}");
+        assert!(v.to_string().contains("owner"), "{v}");
+    }
+    let (_, v) = send(&h, req(&h, "GET", &format!("/api/v1/clients/{id}"), None)).await;
+    assert!(v.get("owner").is_none(), "{v}");
+}
+
+/// REQ: DSC-919 (review of T31.10a) - the same text hashes to a different label in each field.
+#[test]
+fn dsc_919_labels_are_hashed_per_field() {
+    let owner = crate::api_backend::hashed_label(crate::api_backend::OWNER_FIELD, "Alex Example");
+    let hinted = crate::api_backend::hashed_label(LABEL_FIELD, "Alex Example");
+    assert_ne!(owner, hinted);
+    assert_eq!(
+        owner,
+        crate::api_backend::hashed_label(crate::api_backend::OWNER_FIELD, "Alex Example")
+    );
+    assert!(owner.starts_with('h') && owner.len() == 17, "{owner}");
+}
+
+/// REQ: DSC-919 (review of T31.10a; ADR-1118 note (m)(1)) - a hint confirmed again unchanged
+/// within a day stores nothing (no new version, so no reload); a changed one, or the same one a
+/// day later, is stored.
+#[test]
+fn dsc_919_an_unchanged_hint_is_not_stored_again_within_a_day() {
+    let state = State::in_memory().unwrap();
+    let cfg = crate::credential_tests::config(
+        "[[client]]\nname = \"nas\"\nmatch = [\"192.0.2.10\"]\nid = \"dev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+    );
+    let w = CmdbHintWrite {
+        id: "dev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+        uid: UID.to_owned(),
+        name: "NAS".to_owned(),
+        class: Some("server".to_owned()),
+        by: "a test".to_owned(),
+        role: None,
+        agent: None,
+    };
+    let t0 = 1_800_000_000;
+    let first = write(&state, &cfg, &w, 0, t0).unwrap();
+    assert!(first.changed);
+    let again = write(&state, &cfg, &w, 0, t0 + 3_600).unwrap();
+    assert!(!again.changed);
+    assert_eq!(again.version, first.version);
+    assert_eq!(again.after.at, t0);
+    assert_eq!(state.config_version().unwrap(), first.version);
+    let renamed = CmdbHintWrite {
+        name: "NAS 2".to_owned(),
+        ..w.clone()
+    };
+    let changed = write(&state, &cfg, &renamed, 0, t0 + 3_601).unwrap();
+    assert!(changed.changed);
+    assert!(changed.version > first.version);
+    let back = write(&state, &cfg, &w, 0, t0 + 3_602).unwrap();
+    assert!(back.changed);
+    let later = write(&state, &cfg, &w, 0, t0 + 3_602 + REFRESH_AFTER_SECS).unwrap();
+    assert!(later.changed);
+    assert_eq!(later.after.at, t0 + 3_602 + REFRESH_AFTER_SECS);
 }
 
 /// REQ: DSC-919 (ADR-1118 point 2) - a hint older than 7 days is shown marked stale, and is never
@@ -311,6 +423,8 @@ fn dsc_919_a_hint_is_stale_after_7_days_and_kept() {
         name: "NAS".to_owned(),
         class: Some("server".to_owned()),
         by: "a test".to_owned(),
+        role: None,
+        agent: None,
     };
     let t0 = 1_800_000_000;
     let out = write(&state, &cfg, &w, 0, t0).unwrap();
@@ -420,4 +534,120 @@ fn dsc_919_hints_reach_members_and_an_older_build_skips_them() {
         crate::client_ids::strip_owners_blob(b"nope"),
         b"nope".to_vec()
     );
+}
+
+/// REQ: DSC-919, API-014 (review of T31.10a) - a hint forwarded by a member is checked again
+/// on the primary (`forward::apply_cmdb_hint` hands it to this write as it came): an unclean or
+/// over-long name, a bad uid, a name for an ID, no role, a viewer, an agent without
+/// `cmdb:writeback` or with a group, and a forged writer are refused, and nothing is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)] // one table of refused writes
+async fn dsc_919_a_forwarded_hint_is_checked_again_on_the_primary() {
+    use wrendns_api::auth::Role;
+    use wrendns_api::cmdb_hint_api::CmdbHintAgent;
+    let h = crate::credential_tests::harness(
+        "[[client]]\nname = \"printer\"\nmatch = [\"192.0.2.70\"]\nid = \"dev_abababababababababababababababab\"\n",
+    );
+    let local: wrendns_api::Shared = std::sync::Arc::new(crate::api_backend::ApiBackend {
+        src: std::sync::Arc::clone(&h.src),
+    });
+    let ok = CmdbHintWrite {
+        id: "dev_abababababababababababababababab".into(),
+        uid: "ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0".into(),
+        name: "Office printer".into(),
+        class: Some("printer".into()),
+        by: "agent:cmdb (owner: root)".into(),
+        role: Some(Role::Operator),
+        agent: Some(CmdbHintAgent {
+            scopes: ["cmdb:writeback".to_owned()].into(),
+            group: None,
+        }),
+    };
+    let forged: Vec<(&str, CmdbHintWrite)> = vec![
+        (
+            "an over-long name",
+            CmdbHintWrite {
+                name: "n".repeat(10_000),
+                ..ok.clone()
+            },
+        ),
+        (
+            "an unclean name",
+            CmdbHintWrite {
+                name: "Office\u{202e}\u{0007}printer".into(),
+                ..ok.clone()
+            },
+        ),
+        (
+            "a bad uid",
+            CmdbHintWrite {
+                uid: "anything".into(),
+                ..ok.clone()
+            },
+        ),
+        (
+            "a bad class",
+            CmdbHintWrite {
+                class: Some("laptop".into()),
+                ..ok.clone()
+            },
+        ),
+        (
+            "a name for an ID",
+            CmdbHintWrite {
+                id: "printer".into(),
+                ..ok.clone()
+            },
+        ),
+        (
+            "no role",
+            CmdbHintWrite {
+                role: None,
+                ..ok.clone()
+            },
+        ),
+        (
+            "a viewer",
+            CmdbHintWrite {
+                role: Some(Role::Viewer),
+                ..ok.clone()
+            },
+        ),
+        (
+            "no scope",
+            CmdbHintWrite {
+                agent: Some(CmdbHintAgent {
+                    scopes: ["config:write:*".to_owned()].into(),
+                    group: None,
+                }),
+                ..ok.clone()
+            },
+        ),
+        (
+            "a group",
+            CmdbHintWrite {
+                agent: Some(CmdbHintAgent {
+                    scopes: ["cmdb:writeback".to_owned()].into(),
+                    group: Some("kids".into()),
+                }),
+                ..ok.clone()
+            },
+        ),
+        (
+            "a forged writer",
+            CmdbHintWrite {
+                by: "root\nsomeone else".into(),
+                ..ok.clone()
+            },
+        ),
+    ];
+    for (why, w) in forged {
+        let a = local.write_cmdb_hint(w).await;
+        assert!(a.is_err(), "{why}: {a:?}");
+    }
+    assert_eq!(h.auth.state().managed(KIND).unwrap().len(), 0);
+    // The same write, well formed, is stored.
+    let a = local.write_cmdb_hint(ok).await;
+    assert!(a.is_ok(), "{a:?}");
+    assert_eq!(h.auth.state().managed(KIND).unwrap().len(), 1);
 }
