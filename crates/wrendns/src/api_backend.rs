@@ -3317,6 +3317,17 @@ impl Backend for ApiBackend {
         ));
         // REQ: DSC-906 (T31.2) — the CMDB at a cap or failing to write: degraded, DNS unaffected.
         reasons.extend(crate::health::cmdb_reasons(&self.src.cmdb.status()));
+        // REQ: DSC-918 (T31.9b) — a running feed no companion pulled for 24 hours: degraded.
+        reasons.extend(crate::health::feed_reasons(
+            self.src.cmdb.feed().quiet_for(
+                i64::try_from(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis()),
+                )
+                .unwrap_or(i64::MAX),
+            ),
+        ));
         // REQ: OPS-014 (ADR-903 §3) — a locked store, or secrets on a data directory that isn't
         // kept: degraded, DNS unaffected.
         reasons.extend(crate::secrets::store::health_reasons(
@@ -3854,6 +3865,29 @@ impl Backend for ApiBackend {
     ) -> BoxFuture<Result<wrendns_api::cmdb_api::CmdbChange, Problem>> {
         let rt = Arc::clone(&self.src.cmdb);
         Box::pin(async move { rt.manual(w).await })
+    }
+
+    /// REQ: DSC-918 (T31.9b) — a page of this node's observation feed (503 unless it produces).
+    fn observations(
+        &self,
+        req: &wrendns_api::observations_api::FeedRequest,
+    ) -> Result<wrendns_api::observations_api::ObservationPage, Problem> {
+        self.src.cmdb.feed().page(req)
+    }
+
+    /// REQ: DSC-918 (T31.9b) — a page of this node's snapshot (503 unless it produces).
+    fn observations_snapshot(
+        &self,
+        req: &wrendns_api::observations_api::FeedRequest,
+    ) -> Result<wrendns_api::observations_api::ObservationSnapshot, Problem> {
+        self.src.cmdb.feed().snapshot(req)
+    }
+
+    /// REQ: DSC-918 (T31.9b) — the feed's status on this node, with its privacy level.
+    fn observations_status(
+        &self,
+    ) -> Result<wrendns_api::observations_api::ObservationStatus, Problem> {
+        Ok(self.src.cmdb.feed_status())
     }
 
     // REQ: OBS-010 (T9.6) — what the alert task last saw and sent.
@@ -4480,6 +4514,8 @@ impl Backend for ApiBackend {
             (ManagedKind::Discovery, "discovery", e.discovery.is_some()),
             // REQ: DSC-901 (T31.2) — `[cmdb]`.
             (ManagedKind::Cmdb, "cmdb", e.cmdb.is_some()),
+            // REQ: DSC-918 (T31.9b) — `[cmdb_feed]`.
+            (ManagedKind::CmdbFeed, "cmdb_feed", e.cmdb_feed.is_some()),
             // REQ: DNS-011, FLT-004, CLU-014 (T27.11, ADR-1006) — `[dnssec]`, `[filter]`, `[drill]`.
             (ManagedKind::Dnssec, "dnssec", e.dnssec.is_some()),
             (ManagedKind::Filter, "filter", e.filter.is_some()),
@@ -5834,6 +5870,7 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::Clients => crate::managed::CLIENTS,
         ManagedKind::Discovery => crate::managed::DISCOVERY,
         ManagedKind::Cmdb => crate::managed::CMDB,
+        ManagedKind::CmdbFeed => crate::managed::CMDB_FEED,
         ManagedKind::Cache => crate::managed::CACHE,
         ManagedKind::Support => crate::managed::SUPPORT,
         ManagedKind::Updates => crate::managed::UPDATES,
@@ -6592,6 +6629,7 @@ pub(crate) fn managed_impact(
             | ManagedKind::Clients
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
+            | ManagedKind::CmdbFeed
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::Access
@@ -7018,8 +7056,10 @@ fn plan_settings(
     let mut entries = crate::managed::entries(state);
     // REQ: DSC-001 (T25.2, ADR-907, CLU-010) — the first write of `[discovery]` waits until no member
     // runs an older version: an older member can't read the section.
-    if matches!(w.kind, ManagedKind::Discovery | ManagedKind::Cmdb)
-        && w.body.is_some()
+    if matches!(
+        w.kind,
+        ManagedKind::Discovery | ManagedKind::Cmdb | ManagedKind::CmdbFeed
+    ) && w.body.is_some()
         && crate::settings_kinds::none_stored(&entries, w.kind)
         && let Some(c) = &src.cluster
     {
@@ -7031,15 +7071,25 @@ fn plan_settings(
         // This node is a member of its own cluster, and its own version is the gate's too.
         let me = c.identity.meta.node_id.clone();
         members.push((me, crate::build_info::VERSION.to_owned()));
-        if let Some(mut problem) =
-            crate::settings_kinds::members_too_old(&members, crate::forward::DISCOVERY_SINCE)
-        {
+        // REQ: DSC-918 (T31.9b) - `[cmdb_feed]` is newer than `[discovery]` and `[cmdb]`.
+        let since = if w.kind == ManagedKind::CmdbFeed {
+            crate::forward::OBSERVATION_FEED_SINCE
+        } else {
+            crate::forward::DISCOVERY_SINCE
+        };
+        if let Some(mut problem) = crate::settings_kinds::members_too_old(&members, since) {
             if w.kind == ManagedKind::Cmdb {
                 // REQ: DSC-901 (T31.2) - the same gate, said for `[cmdb]`.
                 problem.detail = problem
                     .detail
                     .replace("the network inventory", "the CMDB")
                     .replace("[discovery]", "[cmdb]");
+            } else if w.kind == ManagedKind::CmdbFeed {
+                // REQ: DSC-918 (T31.9b) - the same gate, said for `[cmdb_feed]`.
+                problem.detail = problem
+                    .detail
+                    .replace("the network inventory", "the observation feed")
+                    .replace("[discovery]", "[cmdb_feed]");
             }
             return Err(problem);
         }
@@ -8955,6 +9005,7 @@ fn keep_in_git(
         ManagedKind::Clients => "clients",
         ManagedKind::Discovery => "discovery",
         ManagedKind::Cmdb => "cmdb",
+        ManagedKind::CmdbFeed => "cmdb_feed",
         ManagedKind::Cache => "cache",
         ManagedKind::Support => "support",
         ManagedKind::Updates => "updates",
@@ -9006,6 +9057,7 @@ fn keep_in_git(
             | ManagedKind::Clients
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
+            | ManagedKind::CmdbFeed
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck

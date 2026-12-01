@@ -12,6 +12,7 @@ pub(crate) mod apply;
 pub(crate) mod compact;
 pub(crate) mod device_ids;
 pub(crate) mod engine;
+pub(crate) mod feed;
 pub(crate) mod inbox;
 pub(crate) mod manual;
 pub(crate) mod model;

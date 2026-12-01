@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: DSC-918 (T31.9b) - the observation feed's producer, ring and reads.
+
+#![allow(clippy::too_many_lines, clippy::many_single_char_names)]
+
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use wrendns_api::observations_api::FeedRequest;
+use wrendns_observation::{Kind, Observation, SourceSystem};
+
+use super::*;
+use crate::cmdb::adapters::records_from_observations;
+use crate::cmdb::model::{RecKind, Record, SourceBatch};
+use crate::discovery::inventory::{NameKind as Inv, Observation as InvObs, Source};
+
+const AT: i64 = 1_800_000_000;
+
+fn nowhere(_: IpAddr) -> Option<String> {
+    None
+}
+
+fn ctx(level: u8) -> Ctx<'static> {
+    Ctx {
+        level,
+        locate: &nowhere,
+    }
+}
+
+fn req(after: Option<String>) -> FeedRequest {
+    FeedRequest {
+        after,
+        limit: PAGE_ITEMS,
+        max_bytes: PAGE_BYTES,
+        by: "companion".into(),
+    }
+}
+
+fn device(source: &str, n: u32, name: &str) -> Record {
+    let mut r = Record::new(
+        source,
+        &format!("aa:bb:cc:00:{:02x}:{:02x}", n >> 8, n & 0xff),
+        RecKind::Device,
+        AT,
+    );
+    r.text(
+        "mac",
+        format!("aa:bb:cc:00:{:02x}:{:02x}", n >> 8, n & 0xff),
+    );
+    r.text("name", name);
+    r.name_kind = Some(Inv::RouterAlias);
+    r.list("addresses", vec![format!("192.0.2.{}", n % 250 + 1)]);
+    r
+}
+
+fn batch(source: &str, records: Vec<Record>, at: i64) -> SourceBatch {
+    SourceBatch {
+        source: source.into(),
+        complete: true,
+        records,
+        at,
+    }
+}
+
+fn running(mib: u32, level: u8) -> (Arc<Feed>, Producer) {
+    let feed = Arc::new(Feed::default());
+    feed.start("node-a", mib, level);
+    let p = Producer::new(Arc::clone(&feed), "cluster-1", "node-a");
+    (feed, p)
+}
+
+fn kinds(items: &[Value]) -> Vec<String> {
+    items
+        .iter()
+        .map(|i| i["kind"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn read_all(feed: &Feed, from: &str) -> (Vec<Value>, String) {
+    let mut after = from.to_owned();
+    let mut out = Vec::new();
+    loop {
+        let p = feed.page(&req(Some(after.clone()))).unwrap();
+        out.extend(p.items);
+        after = p.next;
+        if !p.more {
+            return (out, after);
+        }
+    }
+}
+
+/// REQ: DSC-918 - a record is sent `full` with the section 3.1 fields, through the crate's
+/// normalisation: the envelope (`<cluster>/<router>#feed` instance, the node as collector), the
+/// name and its kind, the MAC without separators, the address, the window, and its raw record.
+#[test]
+fn dsc_918_producer_builds_section_3_1_records() {
+    let (feed, mut p) = running(2, 0);
+    let mut r = device("unifi:home#devices", 1, "printer");
+    r.text("serial", "sn-1234-x");
+    r.text("model", "USW-24");
+    r.text("device_key", "unifi:home#devices|abc123");
+    r.num("vlan", 20);
+    r.text("password", "never");
+    p.observe(&batch("unifi:home#devices", vec![r], AT), &ctx(0));
+    let s = feed.snapshot(&req(None)).unwrap();
+    assert_eq!(s.items.len(), 1);
+    let o = &s.items[0];
+    assert_eq!(o["schema"], "wrendns.observation/1");
+    assert_eq!(o["source_system"], "unifi");
+    assert_eq!(o["source_instance"], "cluster-1/home#devices");
+    assert_eq!(o["collector"], "node-a");
+    assert_eq!(o["source_record_id"], "aa:bb:cc:00:00:01");
+    assert_eq!(o["kind"], "full");
+    assert_eq!(o["observed_at"], AT * 1000);
+    assert_eq!(o["window"], AT - AT.rem_euclid(3600));
+    assert_eq!(o["name"], "printer");
+    assert_eq!(o["name_kind"], "router_alias");
+    assert_eq!(o["macs"], json!(["aabbcc000001"]));
+    assert_eq!(o["addresses"][0]["ip"], "192.0.2.2");
+    assert_eq!(o["addresses"][0]["class"], 1);
+    assert_eq!(o["ci_category"], "device");
+    assert_eq!(o["serials"][0]["value"], "SN1234X");
+    assert_eq!(
+        o["serials"][0]["rank"], "identity",
+        "a UniFi serial ranks identity"
+    );
+    assert_eq!(o["model"], "USW-24");
+    assert_eq!(o["stable_keys"][0]["kind"], "unifi_device_key");
+    assert_eq!(o["stable_keys"][0]["value"], "abc123");
+    assert_eq!(o["attrs"]["vlan"], 20);
+    assert_eq!(o["raw"]["name"], "printer");
+    assert!(
+        o["raw"].get("password").is_none(),
+        "credentials are redacted"
+    );
+    assert!(o["attrs"].get("password").is_none());
+    // It reads back through the crate: the normalised record is the same.
+    let back: Observation = serde_json::from_value(o.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&back).unwrap(), *o);
+}
+
+/// REQ: DSC-918 (design section 3.1, ADR-910) - the inventory's name kinds reach the record, a
+/// configured client's name is `client_name`, and a record without a name has no kind.
+#[test]
+fn dsc_918_name_kinds() {
+    let mut o = InvObs::new(Source::Mdns, 1_000);
+    o.mac = Some([0xaa, 0xbb, 0xcc, 0, 0, 9]);
+    o.name = Some((Inv::Mdns, "tv.local".into()));
+    let recs = records_from_observations(&[o], "mdns", 1_000);
+    let (feed, mut p) = running(2, 0);
+    p.observe(&batch("mdns", recs, AT), &ctx(0));
+    let mut c = Record::new("config", "client:laptop", RecKind::Device, AT);
+    c.text("name", "laptop");
+    let mut n = Record::new("config", "subnet:192.0.2.0/24", RecKind::Network, AT);
+    n.text("cidr", "192.0.2.0/24");
+    p.observe(&batch("config", vec![c, n], AT), &ctx(0));
+    let s = feed.snapshot(&req(None)).unwrap();
+    let by = |id: &str| {
+        s.items
+            .iter()
+            .find(|i| i["source_record_id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(by("aa:bb:cc:00:00:09")["name_kind"], "mdns");
+    assert_eq!(by("aa:bb:cc:00:00:09")["source_instance"], "cluster-1/mdns");
+    assert_eq!(by("client:laptop")["name_kind"], "client_name");
+    assert!(by("subnet:192.0.2.0/24").get("name_kind").is_none());
+}
+
+/// REQ: DSC-918 (design sections 3.1 and 6.1, ADR-924) - an unchanged record is sent `seen` once
+/// per window (not at every read), a changed one `full` at once, and one a complete batch left
+/// out twice `gone`; a record of another feed is never made gone by this one.
+#[test]
+fn dsc_918_full_seen_and_gone() {
+    let (feed, mut p) = running(2, 0);
+    let w0 = AT - AT.rem_euclid(3600);
+    let other = batch(
+        "unifi:home#fields",
+        vec![device("unifi:home#fields", 7, "x")],
+        w0,
+    );
+    p.observe(&other, &ctx(0));
+    let st = feed.status(true, 0);
+    let start = cursor(u64::from_str_radix(&st.epoch.unwrap(), 16).unwrap(), 0);
+    let one = |t: i64, name: &str| batch("unifi:home", vec![device("unifi:home", 1, name)], t);
+    p.observe(&one(w0, "a"), &ctx(0));
+    p.observe(&one(w0 + 60, "a"), &ctx(0));
+    p.observe(&one(w0 + 120, "a"), &ctx(0));
+    p.observe(&one(w0 + 3_600, "a"), &ctx(0));
+    p.observe(&one(w0 + 3_660, "b"), &ctx(0));
+    let (items, next) = read_all(&feed, &start);
+    assert_eq!(kinds(&items), ["full", "full", "seen", "full"], "{items:?}");
+    assert_eq!(items[2]["body_hash"], items[1]["body_hash"]);
+    assert!(
+        items[2].get("raw").is_none(),
+        "a seen carries no raw record"
+    );
+    // Two complete batches without it: gone.
+    let empty = |t| batch("unifi:home", Vec::new(), t);
+    p.observe(&empty(w0 + 3_720), &ctx(0));
+    p.observe(&empty(w0 + 3_780), &ctx(0));
+    let (items, _) = read_all(&feed, &next);
+    assert_eq!(kinds(&items), ["gone"]);
+    assert_eq!(items[0]["source_record_id"], "aa:bb:cc:00:00:01");
+    // The other feed's record is still present.
+    let s = feed.snapshot(&req(None)).unwrap();
+    assert_eq!(s.items.len(), 1);
+    assert_eq!(s.items[0]["source_instance"], "cluster-1/home#fields");
+    assert_eq!(p.tracked(), 1);
+}
+
+/// REQ: DSC-918 (`dsc_918_ring_never_exceeds_ring_mib`; was T31.9 AC 3) - the ring never holds
+/// more than its size, whatever is pushed: the oldest go, the floor moves and the drops are
+/// counted; a push never waits.
+#[test]
+fn dsc_918_ring_never_exceeds_ring_mib() {
+    let mut r = Ring::new(7, 1 << 20);
+    let mut pushed = 0u64;
+    for i in 0..20_000usize {
+        let len = 10 + (i * 7919) % 4_000;
+        r.push(Arc::from(vec![b'x'; len]));
+        pushed += 1;
+        assert!(
+            r.used() <= r.capacity(),
+            "at {i}: {} > {}",
+            r.used(),
+            r.capacity()
+        );
+    }
+    assert!(r.dropped() > 0);
+    assert_eq!(r.head(), pushed);
+    assert_eq!(r.floor() + u64::try_from(r.len()).unwrap(), pushed + 1);
+    assert_eq!(r.dropped() + u64::try_from(r.len()).unwrap(), pushed);
+    // An entry larger than the ring is dropped, not kept.
+    let mut small = Ring::new(1, 1_000);
+    small.push(Arc::from(vec![0u8; 5_000]));
+    assert_eq!((small.len(), small.dropped(), small.used()), (0, 1, 0));
+}
+
+/// REQ: DSC-918 (`dsc_918_gap_answers_410_then_snapshot`; was T31.9 AC 3) - a cursor below the floor,
+/// of another epoch, or missing is 410 `snapshot_required`; the snapshot then gives every present
+/// record, in pages, and the companion resumes from its cursor without a gap.
+#[test]
+fn dsc_918_gap_answers_410_then_snapshot() {
+    let (feed, mut p) = running(1, 0);
+    let epoch = u64::from_str_radix(&feed.status(true, 0).epoch.unwrap(), 16).unwrap();
+    let first = cursor(epoch, 0);
+    // About 1,200 records with large attributes overflow a 1 MiB ring.
+    let big = "y".repeat(240);
+    let mut recs = Vec::new();
+    for n in 0..1_200u32 {
+        let mut r = device("unifi:home", n, &format!("dev-{n}"));
+        for k in 0..6 {
+            r.text(&format!("note{k}"), big.clone());
+        }
+        recs.push(r);
+    }
+    p.observe(&batch("unifi:home", recs, AT), &ctx(0));
+    let st = feed.status(true, 0);
+    assert!(st.dropped > 0, "{st:?}");
+    assert!(st.ring_bytes <= st.ring_capacity_bytes);
+    assert_eq!(st.records, 1_200);
+    let gone = |r: Result<_, wrendns_api::problem::Problem>| {
+        let e = r.unwrap_err();
+        assert_eq!(
+            (e.status, e.code),
+            (410, wrendns_api::problem::Code::SnapshotRequired)
+        );
+    };
+    gone(feed.page(&req(Some(first))));
+    gone(feed.page(&req(Some(cursor(epoch ^ 1, st.head)))));
+    gone(feed.page(&req(None)));
+    gone(feed.page(&req(Some(cursor(epoch, st.head + 5)))));
+    let bad = feed.page(&req(Some("nonsense".into()))).unwrap_err();
+    assert_eq!(bad.status, 400);
+    // The snapshot pages every present record once.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut after = None;
+    let mut resume = None;
+    loop {
+        let s = feed.snapshot(&req(after.clone())).unwrap();
+        resume.get_or_insert(s.cursor.clone());
+        let bytes: usize = s.items.iter().map(|i| i.to_string().len()).sum();
+        assert!(s.items.len() <= PAGE_ITEMS && bytes <= PAGE_BYTES + 4_096);
+        for i in &s.items {
+            assert_eq!(i["kind"], "full");
+            assert!(seen.insert(i["source_record_id"].as_str().unwrap().to_owned()));
+        }
+        match s.next {
+            Some(n) => after = Some(n),
+            None => break,
+        }
+    }
+    assert_eq!(seen.len(), 1_200);
+    // Resuming from the snapshot's cursor: no gap, and a change made since is there.
+    let mut r = device("unifi:home", 3, "renamed");
+    for k in 0..6 {
+        r.text(&format!("note{k}"), big.clone());
+    }
+    let mut keep: Vec<Record> = (0..1_200u32)
+        .filter(|n| *n != 3)
+        .map(|n| {
+            let mut r = device("unifi:home", n, &format!("dev-{n}"));
+            for k in 0..6 {
+                r.text(&format!("note{k}"), big.clone());
+            }
+            r
+        })
+        .collect();
+    keep.push(r);
+    p.observe(&batch("unifi:home", keep, AT + 30), &ctx(0));
+    let (items, _) = read_all(&feed, &resume.unwrap());
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["name"], "renamed");
+    // A page holds at most 500 items.
+    assert_eq!(feed.status(true, 0).records, 1_200);
+}
+
+/// REQ: DSC-918 - a page stops at its item limit and its byte bound, never splitting one item.
+#[test]
+fn dsc_918_page_bounds() {
+    let mut r = Ring::new(1, 16 << 20);
+    for i in 0..1_000u32 {
+        r.push(Arc::from(format!("{{\"n\":{i}}}").into_bytes()));
+    }
+    let (items, last, more) = r.read(0, 500, PAGE_BYTES).unwrap();
+    assert_eq!((items.len(), last, more), (500, 500, true));
+    let (items, last, more) = r.read(500, 500, 20).unwrap();
+    assert_eq!(
+        items.len(),
+        2,
+        "at least one, and no more than the bytes allow"
+    );
+    assert_eq!((last, more), (502, true));
+    let (items, last, more) = r.read(1_000, 500, PAGE_BYTES).unwrap();
+    assert_eq!((items.len(), last, more), (0, 1_000, false));
+    assert_eq!(parse_cursor(&cursor(0xabc, 12)), Some((0xabc, 12)));
+    assert_eq!(parse_cursor("abc.12"), None);
+    assert_eq!(parse_cursor("0000000000000abc.x"), None);
+}
+
+/// A `wren_app` observation as T42.7's stored report would give it (the producer for stored
+/// reports is built with T42.7): the report's fields, with the ones that must never leave the node.
+fn wren_app(level: u8) -> Value {
+    let mut o = Observation::new(
+        SourceSystem::new("wren_app").unwrap(),
+        "cluster-1/link-1",
+        "node-a",
+        "dev_0123456789abcdef0123456789abcdef",
+        AT * 1000,
+        AT - AT.rem_euclid(3600),
+        Kind::Full,
+    );
+    o.name = Some("annas-laptop".into());
+    o.os_name = Some("macOS".into());
+    o.serials.push(wrendns_observation::Serial {
+        value: "C02XK1Q2JGH5".into(),
+        rank: wrendns_observation::SerialRank::Identity,
+        role: wrendns_observation::SerialRole::Chassis,
+    });
+    o.macs
+        .push(wrendns_observation::Mac::normalise("aa:bb:cc:dd:ee:01").unwrap());
+    let raw = json!({
+        "hostName": {"value": "annas-laptop", "since": "2026-11-30T10:00:00Z"},
+        "serial": {"value": "C02XK1Q2JGH5"},
+        "os": {"family": "macOS", "version": "15.1"},
+        "appVersion": "1.0.0",
+        "resolvers": [{"address": "192.0.2.53"}],
+        "encryptedDns": {"state": "on", "server": "https://dns.example.net/dns-query"},
+        "adapters": [{"mac": {"value": "aa:bb:cc:dd:ee:01"}, "server": "x"}],
+    });
+    o.raw = raw.as_object().cloned();
+    apply_privacy(&mut o, level);
+    serde_json::to_value(o.finish().unwrap()).unwrap()
+}
+
+/// REQ: DSC-918, DSC-922 (`dsc_918_feed_follows_privacy_levels`; ADR-1005 section 12, ADR-1118
+/// notes (c) and (f)) - the status reports the privacy level; at level 1 names are hashed in the
+/// body and in the raw record (a `wren_app` host name too) and a `wren_app` serial is left out; at
+/// level 0 nothing is hashed; neither level ever sends a resolver or an encrypted-DNS server. The
+/// validation error at levels 2 and 3 is `wrendns-config`'s test of the same name.
+#[test]
+fn dsc_918_feed_follows_privacy_levels() {
+    for level in [0u8, 1] {
+        let (feed, mut p) = running(2, level);
+        let mut r = device("unifi:home", 1, "annas-phone");
+        r.text("hostname", "annas-phone");
+        p.observe(&batch("unifi:home", vec![r], AT), &ctx(level));
+        let st = feed.status(true, level);
+        assert_eq!(st.privacy_level, level);
+        let o = feed.snapshot(&req(None)).unwrap().items.remove(0);
+        let text = o.to_string();
+        if level == 0 {
+            assert_eq!(o["name"], "annas-phone");
+            assert_eq!(o["raw"]["hostname"], "annas-phone");
+        } else {
+            assert!(!text.contains("annas-phone"), "{text}");
+            assert_eq!(
+                o["name"], o["raw"]["name"],
+                "the same hash in the body and raw"
+            );
+            assert_eq!(o["raw"]["hostname"], o["raw"]["name"]);
+        }
+        let w = wren_app(level);
+        let text = w.to_string();
+        assert!(!text.contains("192.0.2.53"), "{text}");
+        assert!(!text.contains("dns.example.net"), "{text}");
+        assert!(w["raw"].get("resolvers").is_none() && w["raw"].get("encryptedDns").is_none());
+        assert_eq!(w["name_kind"], "device_report");
+        if level == 0 {
+            assert_eq!(w["name"], "annas-laptop");
+            assert_eq!(w["serials"][0]["rank"], "asset");
+            assert_eq!(w["raw"]["serial"]["value"], "C02XK1Q2JGH5");
+        } else {
+            assert!(!text.contains("annas-laptop"), "{text}");
+            assert_eq!(w["raw"]["hostName"]["value"], w["name"]);
+            assert!(w.get("serials").is_none(), "{text}");
+            assert!(w["raw"].get("serial").is_none(), "{text}");
+            assert!(!text.contains("C02XK1Q2JGH5"));
+        }
+    }
+}
+
+/// REQ: DSC-918 - the location is stamped from a current address (class 1 to 3) when exactly one
+/// location holds it, and never from a claim.
+#[test]
+fn dsc_918_location_is_stamped() {
+    let (feed, mut p) = running(2, 0);
+    let home = |ip: IpAddr| (ip.to_string().starts_with("192.0.2.")).then(|| "home".to_owned());
+    let c = Ctx {
+        level: 0,
+        locate: &home,
+    };
+    p.observe(
+        &batch("unifi:home", vec![device("unifi:home", 1, "a")], AT),
+        &c,
+    );
+    let mut claim = Record::new("config", "client:b", RecKind::Device, AT);
+    claim.list("addresses", vec!["192.0.2.9".into()]);
+    p.observe(&batch("config", vec![claim], AT), &c);
+    let s = feed.snapshot(&req(None)).unwrap();
+    let by = |id: &str| {
+        s.items
+            .iter()
+            .find(|i| i["source_record_id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by("aa:bb:cc:00:00:01")["location"], "home");
+    assert!(
+        by("client:b").get("location").is_none(),
+        "a claim is not stamped"
+    );
+}
+
+/// REQ: DSC-918 - pulls are counted per token name; a status read is not a pull; the health
+/// reason waits 24 hours from the start or the last pull.
+#[test]
+fn dsc_918_pulls_and_quiet_feed() {
+    let (feed, _p) = running(2, 0);
+    let st = feed.status(true, 0);
+    assert_eq!((st.pulls, st.last_pull_unix_ms), (0, None));
+    let started = st.started_unix_ms.unwrap();
+    assert_eq!(feed.quiet_for(started + 1_000), None);
+    assert!(feed.quiet_for(started + QUIET_PULL_MS).is_some());
+    feed.snapshot(&req(None)).unwrap();
+    let st = feed.status(true, 0);
+    assert_eq!(st.pulls, 1);
+    assert_eq!(st.pullers[0].name, "companion");
+    let last = st.last_pull_unix_ms.unwrap();
+    assert_eq!(feed.quiet_for(last + QUIET_PULL_MS - 1), None);
+    assert_eq!(
+        crate::health::feed_reasons(feed.quiet_for(last + QUIET_PULL_MS)).len(),
+        1
+    );
+    feed.stop();
+    assert_eq!(
+        feed.quiet_for(i64::MAX),
+        None,
+        "a stopped feed raises nothing"
+    );
+    assert_eq!(feed.page(&req(None)).unwrap_err().status, 503);
+}
+
+/// REQ: DSC-918 (AC 8) - the producer runs on the CMDB's thread with `[discovery]` and `[cmdb]` off:
+/// the thread's own reads (the configuration and the cluster) reach the ring, and no CMDB database
+/// is opened.
+#[test]
+fn dsc_918_producer_runs_with_discovery_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = Arc::new(Feed::default());
+    feed.start("n1", 1, 0);
+    let cfg = wrendns_config::Loader::new()
+        .toml_str(
+            "t",
+            "[cmdb_feed]\nenabled = true\n[[client]]\nname = \"laptop\"\nmatch = [\"aa:bb:cc:00:00:01\"]\n",
+        )
+        .load()
+        .unwrap()
+        .config;
+    assert!(!cfg.discovery.enabled && !cfg.cmdb.enabled);
+    let inbox = Arc::new(crate::cmdb::inbox::Inbox::default());
+    let args = crate::cmdb::thread::Args {
+        data_dir: dir.path().to_path_buf(),
+        inbox: Arc::clone(&inbox),
+        snapshot: Arc::new(arc_swap::ArcSwap::from_pointee(
+            crate::cmdb::thread::Snapshot::default(),
+        )),
+        db: Arc::new(arc_swap::ArcSwap::from_pointee(None)),
+        cfg: Arc::new(arc_swap::ArcSwap::from_pointee(cfg)),
+        feeds: crate::cmdb::thread::Feeds::default(),
+        node: "n1".into(),
+        clock: Some(Arc::new(|| AT)),
+        cmdb: false,
+        feed: Some(crate::cmdb::thread::FeedArgs {
+            feed: Arc::clone(&feed),
+            prefix: "c1".into(),
+            collector: "n1".into(),
+        }),
+    };
+    let h = crate::cmdb::thread::spawn(args).unwrap();
+    let mut ok = false;
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(50));
+        if feed.status(true, 0).records >= 2 {
+            ok = true;
+            break;
+        }
+    }
+    inbox.stop();
+    h.join().unwrap();
+    assert!(ok, "{:?}", feed.status(true, 0));
+    let s = feed.snapshot(&req(None)).unwrap();
+    assert!(
+        s.items.iter().any(
+            |i| i["source_record_id"] == "client:laptop" && i["source_instance"] == "c1/config"
+        )
+    );
+    assert!(!dir.path().join("cmdb.db").exists());
+}

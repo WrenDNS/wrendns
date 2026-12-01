@@ -804,6 +804,8 @@ pub(crate) fn render(src: &Sources) -> String {
     src.discovery.render_metrics(&mut w);
     // REQ: DSC-906 (T31.2) — the CMDB's series, when this node runs it.
     src.cmdb.render_metrics(&mut w);
+    // REQ: DSC-918 (T31.9b) — the observation feed's ring and pulls, while it runs here.
+    src.cmdb.feed().render_metrics(&mut w);
     crate::simulate::render(&mut w);
     src.identify.render(&mut w);
     // REQ: FLT-017 — the workload table's size, age, and the watcher's errors.

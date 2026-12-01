@@ -41,6 +41,7 @@ pub(crate) const fn api_kind(kind: ManagedKind) -> &'static str {
         ManagedKind::Clients => "clients",
         ManagedKind::Discovery => "discovery",
         ManagedKind::Cmdb => "cmdb",
+        ManagedKind::CmdbFeed => "cmdb_feed",
         ManagedKind::Cache => "cache",
         ManagedKind::Support => "support",
         ManagedKind::Updates => "updates",

@@ -5,6 +5,10 @@
 //! primary or the standalone node, never an ephemeral pod or a witness), even when `[discovery]`
 //! itself is off. With a **named** node down nothing runs and there is no failover; the CMDB's
 //! writes answer 503 with a hint until an admin clears or changes the name, and DNS is unaffected.
+//!
+//! REQ: DSC-918 (T31.9b, ADR-1118 point 4) - the same thread runs the observation feed's producer
+//! while `[cmdb_feed] enabled` is on, whether or not `[cmdb]` is: with the feed on and the CMDB off
+//! the thread opens no database and keeps no CI, it only produces observations into the ring.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,9 +21,10 @@ use wrendns_api::cmdb_api::{
     CmdbWrite,
 };
 use wrendns_api::problem::{Code, Problem};
-use wrendns_config::{CmdbConfig, Config};
+use wrendns_config::{CmdbConfig, CmdbFeedConfig, Config};
 use wrendns_store::cmdb::CmdbDb;
 
+use super::feed::Feed;
 use super::inbox::{Cmd, Inbox, SinkSlot};
 use super::manual::{ManualError, ManualOp, RecRef};
 use super::model::{MAX_CIS, MAX_RECORDS, MAX_RECORDS_PER_CI};
@@ -39,6 +44,10 @@ struct Running {
     inbox: Arc<Inbox>,
     join: JoinHandle<()>,
     section: CmdbConfig,
+    /// The CMDB itself runs (not only the feed).
+    cmdb: bool,
+    /// The feed's section and privacy level while the producer runs.
+    feed: Option<(CmdbFeedConfig, u8)>,
 }
 
 /// The CMDB's runtime on this node.
@@ -54,6 +63,11 @@ pub(crate) struct Runtime {
     /// The privacy level the API shows names at (0 or 1: the CMDB cannot be on above).
     level: Arc<AtomicU64>,
     running: Mutex<Option<Running>>,
+    /// REQ: DSC-918 (T31.9b) - the observation feed: its ring and reads (empty unless the producer
+    /// runs here).
+    feed: Arc<Feed>,
+    /// `[cmdb_feed] enabled`, for the status of a node that does not produce.
+    feed_enabled: std::sync::atomic::AtomicBool,
     generation: AtomicU64,
     applied: Mutex<u64>,
 }
@@ -74,6 +88,8 @@ impl Default for Runtime {
             cfg: Arc::new(ArcSwap::from_pointee(Config::default())),
             level: Arc::new(AtomicU64::new(0)),
             running: Mutex::new(None),
+            feed: Arc::new(Feed::default()),
+            feed_enabled: std::sync::atomic::AtomicBool::new(false),
             generation: AtomicU64::new(0),
             applied: Mutex::new(0),
         }
@@ -119,7 +135,15 @@ impl Runtime {
         let me: Me<'_> = own.me();
         // The CMDB shares `[discovery]`'s gate: its node, else the primary, never a pod or a witness.
         let designated = gate::designated(&cfg.discovery, me);
-        let want = cfg.cmdb.enabled && designated;
+        let want_cmdb = cfg.cmdb.enabled && designated;
+        // REQ: DSC-918 (ADR-1005 section 12) - never at privacy level 2 and above (a validation
+        // error, so a loaded configuration cannot ask for it; checked again here).
+        let level = cfg.telemetry.qlog.privacy_level;
+        let want_feed = (cfg.cmdb_feed.enabled && designated && level < 2)
+            .then(|| (cfg.cmdb_feed.clone(), level));
+        let want = want_cmdb || want_feed.is_some();
+        self.feed_enabled
+            .store(cfg.cmdb_feed.enabled, Ordering::Relaxed);
         self.header.store(Arc::new(Header {
             enabled: cfg.cmdb.enabled,
             designated,
@@ -134,6 +158,8 @@ impl Runtime {
         if let Some(r) = running.as_ref()
             && want
             && r.section == cfg.cmdb
+            && r.cmdb == want_cmdb
+            && r.feed == want_feed
         {
             // The configuration may have changed under it (a client, a subnet, an upstream): read
             // the feeds now, not at the next minute.
@@ -147,6 +173,17 @@ impl Runtime {
             return;
         }
         let inbox = Arc::new(Inbox::default());
+        let node = crate::http::node_name(cfg);
+        let feed_args = want_feed.as_ref().map(|(f, level)| {
+            // A new epoch: the companion's cursor of the old one answers 410 and it takes a
+            // snapshot (design section 3.3).
+            self.feed.start(&own.node_id, f.ring_mib, *level);
+            thread::FeedArgs {
+                feed: Arc::clone(&self.feed),
+                prefix: feeds.prefix.clone().unwrap_or_else(|| node.clone()),
+                collector: own.node_id.clone(),
+            }
+        });
         let args = thread::Args {
             data_dir: data_dir.to_path_buf(),
             inbox: Arc::clone(&inbox),
@@ -154,20 +191,30 @@ impl Runtime {
             db: Arc::clone(&self.db),
             cfg: Arc::clone(&self.cfg),
             feeds,
-            node: crate::http::node_name(cfg),
+            node,
             clock: None,
+            cmdb: want_cmdb,
+            feed: feed_args,
         };
         match thread::spawn(args) {
             Ok(join) => {
                 self.sink.set(Some(Arc::clone(&inbox)));
-                tracing::info!(node = %own.node_id, "the CMDB started on this node");
+                tracing::info!(
+                    node = %own.node_id,
+                    cmdb = want_cmdb,
+                    feed = want_feed.is_some(),
+                    "the CMDB's thread started on this node"
+                );
                 *running = Some(Running {
                     inbox,
                     join,
                     section: cfg.cmdb.clone(),
+                    cmdb: want_cmdb,
+                    feed: want_feed,
                 });
             }
             Err(e) => {
+                self.feed.stop();
                 tracing::warn!(error = %e, "the CMDB could not start; DNS is unaffected");
             }
         }
@@ -178,6 +225,7 @@ impl Runtime {
         self.sink.set(None);
         r.inbox.stop();
         let _ = r.join.join();
+        self.feed.stop();
         self.db.store(Arc::new(None));
         self.snapshot.store(Arc::new(Snapshot::default()));
     }
@@ -197,6 +245,18 @@ impl Runtime {
     /// The database, while the CMDB runs here.
     pub(crate) fn db(&self) -> Option<Arc<CmdbDb>> {
         (**self.db.load()).clone()
+    }
+
+    /// REQ: DSC-918 (T31.9b) - the observation feed on this node.
+    pub(crate) fn feed(&self) -> Arc<Feed> {
+        Arc::clone(&self.feed)
+    }
+
+    /// REQ: DSC-918 - the feed's status as this node sees it.
+    pub(crate) fn feed_status(&self) -> wrendns_api::observations_api::ObservationStatus {
+        let level = u8::try_from(self.level.load(Ordering::Relaxed)).unwrap_or(u8::MAX);
+        self.feed
+            .status(self.feed_enabled.load(Ordering::Relaxed), level)
     }
 
     /// The privacy level names are shown at.
@@ -337,7 +397,8 @@ impl Runtime {
             let r = self.running.lock().unwrap_or_else(PoisonError::into_inner);
             r.as_ref().map(|r| Arc::clone(&r.inbox))
         };
-        let Some(inbox) = inbox else {
+        // The thread may run for the observation feed alone: then there is no CMDB to change.
+        let Some(inbox) = inbox.filter(|_| self.db().is_some()) else {
             return Err(self.not_here());
         };
         let op = match w.op {
@@ -486,6 +547,77 @@ mod tests {
             e.hint.as_deref().is_some_and(|h| h.contains("pi-b")),
             "{e:?}"
         );
+        rt.stop();
+    }
+
+    /// REQ: DSC-918 (T31.9b; `dsc_918_producer_follows_the_switch_and_the_gate`) - with the feed off
+    /// (no companion paired) the producer does not run and the ring holds nothing; with it on, the
+    /// designated node produces even with `[discovery]` and `[cmdb]` off, opens no CMDB database, and
+    /// a replica does not; a change of `ring_mib` starts a new epoch; turning it off frees the ring.
+    #[test]
+    fn dsc_918_producer_follows_the_switch_and_the_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::default();
+        let g = rt.next_generation();
+        rt.reconcile(
+            g,
+            &Config::default(),
+            dir.path(),
+            &own(true),
+            Feeds::default(),
+        );
+        assert!(!rt.feed().running(), "off by default: nothing runs");
+        assert!(rt.running.lock().unwrap().is_none(), "no thread either");
+        let s = rt.feed_status();
+        assert!(!s.enabled && !s.running && s.ring_capacity_bytes == 0);
+        // On, on the primary, with discovery and the CMDB off.
+        let on = cfg("[cmdb_feed]\nenabled = true\n");
+        assert!(!on.discovery.enabled && !on.cmdb.enabled);
+        let g = rt.next_generation();
+        rt.reconcile(g, &on, dir.path(), &own(true), Feeds::default());
+        assert!(rt.feed().running());
+        let s = rt.feed_status();
+        assert!(s.enabled && s.running);
+        assert_eq!(s.ring_capacity_bytes, 2 << 20);
+        assert_eq!(s.producer.as_deref(), Some("n1"));
+        assert!(
+            !dir.path().join("cmdb.db").exists(),
+            "no CMDB database for the feed"
+        );
+        assert!(rt.db().is_none(), "and no CMDB reads");
+        let epoch = s.epoch.clone().unwrap();
+        // A new ring size: a new epoch.
+        let g = rt.next_generation();
+        rt.reconcile(
+            g,
+            &cfg("[cmdb_feed]\nenabled = true\nring_mib = 4\n"),
+            dir.path(),
+            &own(true),
+            Feeds::default(),
+        );
+        let s = rt.feed_status();
+        assert_eq!(s.ring_capacity_bytes, 4 << 20);
+        assert_ne!(s.epoch.unwrap(), epoch);
+        // A replica (no node named) does not produce.
+        let g = rt.next_generation();
+        rt.reconcile(g, &on, dir.path(), &own(false), Feeds::default());
+        assert!(!rt.feed().running());
+        // A named replica does.
+        let named = cfg("[cmdb_feed]\nenabled = true\n[discovery]\nnode = \"n1\"\n");
+        let g = rt.next_generation();
+        rt.reconcile(g, &named, dir.path(), &own(false), Feeds::default());
+        assert!(rt.feed().running());
+        // Off again: the ring is freed.
+        let g = rt.next_generation();
+        rt.reconcile(
+            g,
+            &Config::default(),
+            dir.path(),
+            &own(true),
+            Feeds::default(),
+        );
+        assert!(!rt.feed().running());
+        assert!(rt.running.lock().unwrap().is_none());
         rt.stop();
     }
 

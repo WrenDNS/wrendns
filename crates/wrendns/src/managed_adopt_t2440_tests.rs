@@ -615,6 +615,7 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         ("clients", K::Clients),
         ("discovery", K::Discovery),
         ("cmdb", K::Cmdb),
+        ("cmdb_feed", K::CmdbFeed),
         ("dnssec", K::Dnssec),
         ("filter", K::Filter),
         ("drill", K::Drill),

@@ -33,6 +33,9 @@ const DEADLINE: Duration = Duration::from_secs(2);
 mod routers_view;
 #[path = "federated_support.rs"]
 mod support_cluster;
+// REQ: DSC-918 (T31.9b) - the observation feed, read through any node.
+#[path = "federated_feed.rs"]
+mod feed_reads;
 
 /// How long a replica waits for the primary's configuration version before using its own.
 const VERSION_DEADLINE: Duration = Duration::from_secs(1);
@@ -236,6 +239,16 @@ enum Read {
     SupportCollect {
         req: Box<wrendns_api::model::SupportCollectRequest>,
     },
+    /// REQ: DSC-918 (T31.9b, ADR-1118 point 4) - the observation feed, asked of the producer (the
+    /// node `[discovery]` designates). The answer is a `FeedReply`. Older peers don't know these
+    /// reads: the asking node answers 503 "unknown call".
+    Observations {
+        req: wrendns_api::observations_api::FeedRequest,
+    },
+    ObservationsSnapshot {
+        req: wrendns_api::observations_api::FeedRequest,
+    },
+    ObservationsStatus,
 }
 
 /// REQ: CLU-004 (upstream #7) — runs a federated read's future to completion on `rt` from
@@ -447,6 +460,10 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         Read::RouterView => serde_json::to_vec(&routers_view::own_view(b)),
         // REQ: OPS-011 (ADR-172) — already compressed bytes, not a JSON value.
         Read::SupportCollect { req } => return b.support_part(&req).map_err(text),
+        // REQ: DSC-918 (T31.9b) - this node's own feed, or "not the producer".
+        r @ (Read::Observations { .. }
+        | Read::ObservationsSnapshot { .. }
+        | Read::ObservationsStatus) => serde_json::to_vec(&feed_reads::answer(b, r)),
     }
     .map_err(|e| e.to_string())
 }
@@ -2986,6 +3003,24 @@ impl Backend for Federated {
         w: wrendns_api::cmdb_api::CmdbWrite,
     ) -> wrendns_api::BoxFuture<Result<wrendns_api::cmdb_api::CmdbChange, Problem>> {
         self.local.cmdb_manual(w)
+    }
+    // REQ: DSC-918 (T31.9b) — the observation feed: the producer's, through any node.
+    fn observations(
+        &self,
+        req: &wrendns_api::observations_api::FeedRequest,
+    ) -> Result<wrendns_api::observations_api::ObservationPage, Problem> {
+        self.feed_page(req)
+    }
+    fn observations_snapshot(
+        &self,
+        req: &wrendns_api::observations_api::FeedRequest,
+    ) -> Result<wrendns_api::observations_api::ObservationSnapshot, Problem> {
+        self.feed_snapshot(req)
+    }
+    fn observations_status(
+        &self,
+    ) -> Result<wrendns_api::observations_api::ObservationStatus, Problem> {
+        self.feed_status()
     }
     // REQ: DSC-014 (T25.3) — this node's own inventory status: each node runs its own workers.
     fn discovery_status(&self) -> wrendns_api::model::DiscoveryStatus {

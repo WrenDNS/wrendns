@@ -1,0 +1,1071 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: DSC-918 (T31.9b; ADR-1118 point 4 and its notes of 2026-11-30; design
+//! `docs/design/cmdb-companion.md` sections 3.1 to 3.3) - the observation feed the CMDB companion
+//! pulls: the producer, the memory ring and the reads.
+//!
+//! - **The producer** runs on the CMDB's own thread (`wrendns-cmdb`, `thread.rs`) on the node
+//!   `[discovery]` designates, while `[cmdb_feed] enabled` is on, whether or not `[discovery]` or
+//!   `[cmdb]` is. It takes the batches the adapters make (`adapters.rs`: a source, a key, a kind and
+//!   an attribute map per record) and rebuilds each record as a `wrendns.observation/1` record with
+//!   the shared crate (`wrendns-observation`), so the normalisation is the crate's. A record whose
+//!   body changed is sent `full`; an unchanged one is sent `seen` once per observation window (one
+//!   hour); one a complete batch left out twice is sent `gone` (ADR-924).
+//! - **The ring** holds the encoded observations in memory, at most `[cmdb_feed] ring_mib`. It never
+//!   grows and never makes the producer wait for a reader: when it is full the oldest entries go and
+//!   the floor moves (`wrendns_cmdb_feed_dropped_total`). Nothing is written to disk.
+//! - **The reads** (`GET /api/v1/observations`, `/snapshot`, `/status`): a page after a cursor
+//!   `<epoch>.<seq>` (at most 500 items and 1 MiB), a cursor below the floor or of another epoch is
+//!   a gap (410 `snapshot_required`), and the snapshot pages the latest full observation of every
+//!   present record, which the producer keeps in memory while it runs.
+//!
+//! Privacy (ADR-1005 section 12, ADR-1118 note (c)): at level 1 names are hashed as the inventory's
+//! are, in the body and in the raw record, an FQDN is left out, and a `wren_app` record's serial is
+//! left out; the feed cannot be on at level 2 and above (a validation error). Nothing here is on the
+//! DNS path (CLU-004).
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde_json::{Map, Value};
+use wrendns_api::observations_api::{
+    FeedRequest, ObservationPage, ObservationSnapshot, ObservationStatus, Puller,
+};
+use wrendns_api::problem::Problem;
+use wrendns_observation::{
+    Address, BodyHash, CiCategory, Kind, Mac, NameKind, Observation, Parent, Relation, SCHEMA,
+    Serial, SerialRank, SerialRole, SourceSystem, StableKey,
+};
+
+use super::model::{RecKind, Record, SourceBatch, class_of, kind_of, norm_port};
+use crate::discovery::inventory::NameKind as InvNameKind;
+
+/// The most items one page carries (design section 3.3).
+pub(crate) const PAGE_ITEMS: usize = 500;
+/// The most bytes of items one page carries (design section 3.3).
+pub(crate) const PAGE_BYTES: usize = 1 << 20;
+/// The most bytes of items a page forwarded over the cluster channel carries: the channel's frame
+/// is 1 MiB, and the page's envelope must fit beside the items.
+pub(crate) const FORWARD_PAGE_BYTES: usize = 768 * 1024;
+/// The node's observation window (design section 6.1: one hour by default). An unchanged record
+/// is sent `seen` once per window.
+pub(crate) const WINDOW_SECS: i64 = 3_600;
+/// The most source records the producer tracks (the CMDB's record cap is larger; the feed keeps
+/// a body per record in memory, so it stays near the CMDB's CI cap). Past it a new record is not
+/// sent and is counted (`untracked`).
+pub(crate) const MAX_TRACKED: usize = 16_384;
+/// What one ring entry costs besides its bytes (its sequence number and handle), counted against
+/// `ring_mib`.
+pub(crate) const ENTRY_OVERHEAD: usize = 48;
+/// How long a running feed may go without a pull before the health reason (design section 3.3).
+pub(crate) const QUIET_PULL_MS: i64 = 24 * 3_600 * 1_000;
+/// The most pullers the status names (one per token or user); the rest are counted together.
+const MAX_PULLERS: usize = 64;
+/// A complete batch that leaves a record out this many times sends it `gone` (ADR-924).
+const GONE_AFTER: u8 = 2;
+/// The schema versions this node serves (design section 3.4: the current and the previous major
+/// version; `wrendns.observation/1` is the first, so it has no previous).
+pub(crate) const SCHEMAS: &[&str] = &[SCHEMA];
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+// -- the ring ----------------------------------------------------------------------------------
+
+/// The memory ring: encoded observations by sequence number, bounded in bytes. A push never waits
+/// and never fails: the oldest entries make room.
+#[derive(Debug)]
+pub(crate) struct Ring {
+    epoch: u64,
+    cap: usize,
+    used: usize,
+    /// The sequence number the next entry gets (the first is 1).
+    next: u64,
+    entries: VecDeque<(u64, Arc<[u8]>)>,
+    dropped: u64,
+}
+
+/// What a ring read gives: the entries, the last sequence number returned, and whether more are
+/// held.
+pub(crate) type Slice = (Vec<Arc<[u8]>>, u64, bool);
+
+/// What a read finds when its cursor cannot continue: the companion takes a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Gap;
+
+impl Ring {
+    pub(crate) fn new(epoch: u64, cap_bytes: usize) -> Self {
+        Self {
+            epoch,
+            cap: cap_bytes,
+            used: 0,
+            next: 1,
+            entries: VecDeque::new(),
+            dropped: 0,
+        }
+    }
+
+    /// Adds one entry, dropping the oldest until it fits. An entry larger than the whole ring is
+    /// dropped itself (it cannot happen with the crate's limits, but the bound holds anyway).
+    pub(crate) fn push(&mut self, body: Arc<[u8]>) {
+        let cost = body.len().saturating_add(ENTRY_OVERHEAD);
+        if cost > self.cap {
+            self.dropped = self.dropped.saturating_add(1);
+            return;
+        }
+        while self.used.saturating_add(cost) > self.cap {
+            let Some((_, old)) = self.entries.pop_front() else {
+                break;
+            };
+            self.used = self
+                .used
+                .saturating_sub(old.len().saturating_add(ENTRY_OVERHEAD));
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.entries.push_back((self.next, body));
+        self.used = self.used.saturating_add(cost);
+        self.next = self.next.saturating_add(1);
+    }
+
+    pub(crate) const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// The oldest sequence number held (the next one when the ring is empty).
+    pub(crate) fn floor(&self) -> u64 {
+        self.entries.front().map_or(self.next, |(s, _)| *s)
+    }
+
+    /// The newest sequence number given out (0 before the first).
+    pub(crate) const fn head(&self) -> u64 {
+        self.next.saturating_sub(1)
+    }
+
+    /// The bytes counted against the cap.
+    pub(crate) const fn used(&self) -> usize {
+        self.used
+    }
+
+    pub(crate) const fn capacity(&self) -> usize {
+        self.cap
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) const fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// The entries after `after`: at most `limit` of them and `max_bytes` of their bytes (at least
+    /// one when there is one), the last sequence number returned, and whether more are held. A
+    /// cursor below the floor, or past the head, is a gap.
+    pub(crate) fn read(&self, after: u64, limit: usize, max_bytes: usize) -> Result<Slice, Gap> {
+        if after.saturating_add(1) < self.floor() || after > self.head() {
+            return Err(Gap);
+        }
+        let start = self.entries.partition_point(|(s, _)| *s <= after);
+        let mut out = Vec::new();
+        let mut bytes = 0usize;
+        let mut last = after;
+        for (seq, body) in self.entries.iter().skip(start) {
+            if out.len() >= limit {
+                break;
+            }
+            let next = bytes.saturating_add(body.len());
+            if !out.is_empty() && next > max_bytes {
+                break;
+            }
+            bytes = next;
+            last = *seq;
+            out.push(Arc::clone(body));
+        }
+        Ok((out, last, last < self.head()))
+    }
+}
+
+/// `<epoch>.<seq>`: the epoch as 16 hexadecimal digits and the sequence number in decimal.
+pub(crate) fn cursor(epoch: u64, seq: u64) -> String {
+    format!("{epoch:016x}.{seq}")
+}
+
+/// Reads a cursor; `None` when it is malformed.
+pub(crate) fn parse_cursor(s: &str) -> Option<(u64, u64)> {
+    let (e, q) = s.split_once('.')?;
+    if e.len() != 16 || q.is_empty() || q.len() > 20 || !q.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((u64::from_str_radix(e, 16).ok()?, q.parse().ok()?))
+}
+
+// -- the shared state --------------------------------------------------------------------------
+
+/// What the producer publishes and the API reads, while the producer runs.
+#[derive(Debug)]
+struct Live {
+    ring: Ring,
+    /// This node's ID: the producer the reads name.
+    producer: String,
+    /// When the producer started (Unix ms).
+    started_ms: i64,
+    /// The latest full observation of each present source record, by its key, for the snapshot.
+    latest: BTreeMap<String, Arc<[u8]>>,
+    level: u8,
+    refused: u64,
+    untracked: u64,
+}
+
+/// One change the producer hands to the shared state under one lock.
+#[derive(Debug)]
+pub(crate) enum Op {
+    /// A new full body for a record: kept for the snapshot and sent.
+    Full(String, Arc<[u8]>),
+    /// An unchanged record in a new window: sent.
+    Seen(Arc<[u8]>),
+    /// A record that is gone: forgotten and sent.
+    Gone(String, Arc<[u8]>),
+}
+
+/// The feed on this node: empty unless the producer runs here. Shared by the CMDB's runtime, its
+/// thread and the API.
+#[derive(Debug, Default)]
+pub(crate) struct Feed {
+    live: Mutex<Option<Live>>,
+    /// The last pull of observations or a snapshot from this node's feed (Unix ms; 0: none since
+    /// the process started).
+    last_pull_ms: AtomicI64,
+    pulls: AtomicU64,
+    /// Pulls by token (or user) name, at most [`MAX_PULLERS`] names.
+    pullers: Mutex<BTreeMap<String, u64>>,
+}
+
+impl Feed {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Live>> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a new epoch (a start, a restart, a resize, a failover): an empty ring of `ring_mib`.
+    pub(crate) fn start(&self, producer: &str, ring_mib: u32, level: u8) {
+        let cap = usize::try_from(ring_mib)
+            .unwrap_or(1)
+            .saturating_mul(1 << 20);
+        let epoch = rand::random::<u64>();
+        *self.lock() = Some(Live {
+            ring: Ring::new(epoch, cap),
+            producer: producer.to_owned(),
+            started_ms: now_ms(),
+            latest: BTreeMap::new(),
+            level,
+            refused: 0,
+            untracked: 0,
+        });
+    }
+
+    /// Stops the producer's side: the ring and the bodies are freed.
+    pub(crate) fn stop(&self) {
+        *self.lock() = None;
+    }
+
+    /// Whether the producer runs on this node.
+    pub(crate) fn running(&self) -> bool {
+        self.lock().is_some()
+    }
+
+    /// Applies the producer's changes for one batch under one short lock.
+    pub(crate) fn apply(&self, ops: Vec<Op>, refused: u64, untracked: u64) {
+        let mut g = self.lock();
+        let Some(live) = g.as_mut() else {
+            return;
+        };
+        live.refused = live.refused.saturating_add(refused);
+        live.untracked = live.untracked.saturating_add(untracked);
+        for op in ops {
+            match op {
+                Op::Full(key, body) => {
+                    live.latest.insert(key, Arc::clone(&body));
+                    live.ring.push(body);
+                }
+                Op::Seen(body) => live.ring.push(body),
+                Op::Gone(key, body) => {
+                    live.latest.remove(&key);
+                    live.ring.push(body);
+                }
+            }
+        }
+    }
+
+    fn not_producer() -> Problem {
+        wrendns_api::observations_api::not_producer()
+    }
+
+    fn count_pull(&self, by: &str) {
+        self.last_pull_ms.store(now_ms(), Ordering::Relaxed);
+        self.pulls.fetch_add(1, Ordering::Relaxed);
+        let mut p = self.pullers.lock().unwrap_or_else(PoisonError::into_inner);
+        let name = if p.contains_key(by) || p.len() < MAX_PULLERS {
+            by
+        } else {
+            "(others)"
+        };
+        let n = p.entry(name.to_owned()).or_default();
+        *n = n.saturating_add(1);
+    }
+
+    /// REQ: DSC-918 - a page of observations after `req.after`. A missing cursor, one of another
+    /// epoch, or one below the floor is a gap: 410 `snapshot_required`.
+    pub(crate) fn page(&self, req: &FeedRequest) -> Result<ObservationPage, Problem> {
+        let (producer, epoch, floor, items, last, more) = {
+            let g = self.lock();
+            let Some(live) = g.as_ref() else {
+                return Err(Self::not_producer());
+            };
+            let epoch = live.ring.epoch();
+            let gap = || {
+                wrendns_api::observations_api::snapshot_required(&cursor(
+                    epoch,
+                    live.ring.floor().saturating_sub(1),
+                ))
+            };
+            let Some(after) = req.after.as_deref() else {
+                return Err(gap());
+            };
+            let Some((e, seq)) = parse_cursor(after) else {
+                return Err(Problem::invalid(
+                    "`after` is not a cursor: it is `<epoch>.<seq>` as `next` gave it",
+                )
+                .hint("Take a snapshot (GET /api/v1/observations/snapshot) and resume from its cursor."));
+            };
+            if e != epoch {
+                return Err(gap());
+            }
+            let limit = req.limit.clamp(1, PAGE_ITEMS);
+            let max = req.max_bytes.clamp(1, PAGE_BYTES);
+            let Ok((items, last, more)) = live.ring.read(seq, limit, max) else {
+                return Err(gap());
+            };
+            (
+                live.producer.clone(),
+                epoch,
+                live.ring.floor(),
+                items,
+                last,
+                more,
+            )
+        };
+        self.count_pull(&req.by);
+        Ok(ObservationPage {
+            producer,
+            epoch: format!("{epoch:016x}"),
+            floor,
+            next: cursor(epoch, last),
+            more,
+            items: decode(&items),
+        })
+    }
+
+    /// REQ: DSC-918 - a page of the snapshot: the latest full observation of every present record,
+    /// in key order, after the page token `req.after`; `cursor` is where the ring stood when the
+    /// page was read (resume from the first page's).
+    pub(crate) fn snapshot(&self, req: &FeedRequest) -> Result<ObservationSnapshot, Problem> {
+        let start = match req.after.as_deref() {
+            None => None,
+            Some(t) => Some(unhex(t).ok_or_else(|| {
+                Problem::invalid("`after` is not a snapshot page token")
+                    .hint("Use the `next` of the previous snapshot page, or start without `after`.")
+            })?),
+        };
+        let (producer, epoch, at, items, next) = {
+            let g = self.lock();
+            let Some(live) = g.as_ref() else {
+                return Err(Self::not_producer());
+            };
+            let limit = req.limit.clamp(1, PAGE_ITEMS);
+            let max = req.max_bytes.clamp(1, PAGE_BYTES);
+            let range = match &start {
+                None => live.latest.range::<String, _>(..),
+                Some(k) => live.latest.range::<String, _>((
+                    std::ops::Bound::Excluded(k.clone()),
+                    std::ops::Bound::Unbounded,
+                )),
+            };
+            let mut items: Vec<Arc<[u8]>> = Vec::new();
+            let mut bytes = 0usize;
+            let mut last: Option<&String> = None;
+            let mut more = false;
+            for (k, body) in range {
+                let next = bytes.saturating_add(body.len());
+                if items.len() >= limit || (!items.is_empty() && next > max) {
+                    more = true;
+                    break;
+                }
+                bytes = next;
+                last = Some(k);
+                items.push(Arc::clone(body));
+            }
+            let next = if more { last.map(|k| hex(k)) } else { None };
+            (
+                live.producer.clone(),
+                live.ring.epoch(),
+                live.ring.head(),
+                items,
+                next,
+            )
+        };
+        self.count_pull(&req.by);
+        Ok(ObservationSnapshot {
+            producer,
+            epoch: format!("{epoch:016x}"),
+            cursor: cursor(epoch, at),
+            next,
+            items: decode(&items),
+        })
+    }
+
+    /// REQ: DSC-918 (owner decision 2026-11-30) - the producer's state, with the node's privacy
+    /// level. Not a pull.
+    pub(crate) fn status(&self, enabled: bool, privacy_level: u8) -> ObservationStatus {
+        let last = self.last_pull_ms.load(Ordering::Relaxed);
+        let pullers = self
+            .pullers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(name, pulls)| Puller {
+                name: name.clone(),
+                pulls: *pulls,
+            })
+            .collect();
+        let mut s = ObservationStatus {
+            enabled,
+            running: false,
+            producer: None,
+            epoch: None,
+            floor: 0,
+            head: 0,
+            ring_bytes: 0,
+            ring_capacity_bytes: 0,
+            ring_entries: 0,
+            dropped: 0,
+            records: 0,
+            refused: 0,
+            untracked: 0,
+            schemas: SCHEMAS.iter().map(|s| (*s).to_owned()).collect(),
+            window_secs: u64::try_from(WINDOW_SECS).unwrap_or(0),
+            started_unix_ms: None,
+            last_pull_unix_ms: (last > 0).then_some(last),
+            pulls: self.pulls.load(Ordering::Relaxed),
+            pullers,
+            privacy_level,
+        };
+        if let Some(live) = self.lock().as_ref() {
+            s.running = true;
+            s.producer = Some(live.producer.clone());
+            s.epoch = Some(format!("{:016x}", live.ring.epoch()));
+            s.floor = live.ring.floor();
+            s.head = live.ring.head();
+            s.ring_bytes = u64::try_from(live.ring.used()).unwrap_or(u64::MAX);
+            s.ring_capacity_bytes = u64::try_from(live.ring.capacity()).unwrap_or(u64::MAX);
+            s.ring_entries = u64::try_from(live.ring.len()).unwrap_or(u64::MAX);
+            s.dropped = live.ring.dropped();
+            s.records = u64::try_from(live.latest.len()).unwrap_or(u64::MAX);
+            s.refused = live.refused;
+            s.untracked = live.untracked;
+            s.started_unix_ms = Some(live.started_ms);
+            s.privacy_level = live.level.max(privacy_level);
+        }
+        s
+    }
+
+    /// REQ: DSC-918 - whether a running feed has gone 24 hours without a pull (since it started or
+    /// since the last pull): one health reason, never a DNS one.
+    pub(crate) fn quiet_for(&self, now: i64) -> Option<i64> {
+        let started = self.lock().as_ref().map(|l| l.started_ms)?;
+        let since = self.last_pull_ms.load(Ordering::Relaxed).max(started);
+        let quiet = now.saturating_sub(since);
+        (quiet >= QUIET_PULL_MS).then_some(quiet)
+    }
+
+    /// REQ: DSC-918 - the Prometheus series (`wrendns_cmdb_feed_*`). Nothing while the producer
+    /// does not run here.
+    pub(crate) fn render_metrics(&self, w: &mut wrendns_telemetry::prom::PromWriter) {
+        let (used, cap, entries, dropped, records, refused) = {
+            let g = self.lock();
+            let Some(l) = g.as_ref() else {
+                return;
+            };
+            (
+                l.ring.used(),
+                l.ring.capacity(),
+                l.ring.len(),
+                l.ring.dropped(),
+                l.latest.len(),
+                l.refused,
+            )
+        };
+        let n = |v: usize| u64::try_from(v).unwrap_or(u64::MAX);
+        w.family(
+            "wrendns_cmdb_feed_ring_bytes",
+            "gauge",
+            "Bytes the observation ring holds (counted against ring_mib).",
+        );
+        w.sample("wrendns_cmdb_feed_ring_bytes", &[], n(used));
+        w.family(
+            "wrendns_cmdb_feed_ring_capacity_bytes",
+            "gauge",
+            "The observation ring's size ([cmdb_feed] ring_mib).",
+        );
+        w.sample("wrendns_cmdb_feed_ring_capacity_bytes", &[], n(cap));
+        w.family(
+            "wrendns_cmdb_feed_ring_entries",
+            "gauge",
+            "Observations the ring holds.",
+        );
+        w.sample("wrendns_cmdb_feed_ring_entries", &[], n(entries));
+        w.family(
+            "wrendns_cmdb_feed_dropped_total",
+            "counter",
+            "Observations the full ring dropped before the companion read them.",
+        );
+        w.sample("wrendns_cmdb_feed_dropped_total", &[], dropped);
+        w.family(
+            "wrendns_cmdb_feed_records",
+            "gauge",
+            "Present source records the producer tracks (what a snapshot carries).",
+        );
+        w.sample("wrendns_cmdb_feed_records", &[], n(records));
+        w.family(
+            "wrendns_cmdb_feed_refused_total",
+            "counter",
+            "Source records the observation normaliser refused.",
+        );
+        w.sample("wrendns_cmdb_feed_refused_total", &[], refused);
+        w.family(
+            "wrendns_cmdb_feed_pulls_total",
+            "counter",
+            "Pulls of observations and snapshots from this node's feed.",
+        );
+        w.sample(
+            "wrendns_cmdb_feed_pulls_total",
+            &[],
+            self.pulls.load(Ordering::Relaxed),
+        );
+        let last = self.last_pull_ms.load(Ordering::Relaxed);
+        w.family(
+            "wrendns_cmdb_feed_last_pull_seconds",
+            "gauge",
+            "When the companion last pulled (Unix seconds; 0: not since the start).",
+        );
+        w.sample("wrendns_cmdb_feed_last_pull_seconds", &[], last / 1_000);
+    }
+}
+
+/// Encoded observations as JSON values for a page (each was encoded by the producer).
+fn decode(items: &[Arc<[u8]>]) -> Vec<Value> {
+    items
+        .iter()
+        .filter_map(|b| serde_json::from_slice(b).ok())
+        .collect()
+}
+
+fn hex(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len().saturating_mul(2));
+    for b in s.bytes() {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn unhex(s: &str) -> Option<String> {
+    // A key is at most a source system, an instance and a record id, NUL-separated.
+    if !s.len().is_multiple_of(2) || s.len() > 2 * 512 {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i.saturating_add(2))?, 16).ok())
+        .collect();
+    String::from_utf8(bytes?).ok()
+}
+
+// -- the producer ------------------------------------------------------------------------------
+
+/// What the producer knows about one source record.
+#[derive(Debug, Clone)]
+struct Track {
+    /// The batch feed the record came from (a complete batch of it can make the record gone).
+    feed: String,
+    source_system: String,
+    source_instance: String,
+    record_id: String,
+    hash: BodyHash,
+    window: i64,
+    missed: u8,
+}
+
+/// What the producer reads besides the batch: the privacy level and where an address is.
+pub(crate) struct Ctx<'a> {
+    pub(crate) level: u8,
+    /// The `[[location]]` slug whose networks hold an address, when exactly one does.
+    pub(crate) locate: &'a dyn Fn(IpAddr) -> Option<String>,
+}
+
+impl std::fmt::Debug for Ctx<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ctx").field("level", &self.level).finish()
+    }
+}
+
+/// The producer: owned by the CMDB's thread, it turns batches into observations and hands them to
+/// the shared [`Feed`] under one short lock per batch, so a reader never holds it up for long and it
+/// never waits for a reader to make room.
+#[derive(Debug)]
+pub(crate) struct Producer {
+    feed: Arc<Feed>,
+    /// `source_instance`'s first part: the cluster's ID (or the standalone node's name).
+    prefix: String,
+    /// This node's ID (`collector`).
+    collector: String,
+    track: HashMap<String, Track>,
+}
+
+/// The key a record is tracked and snapshotted by.
+fn key_of(sys: &str, instance: &str, id: &str) -> String {
+    format!("{sys}\0{instance}\0{id}")
+}
+
+/// The batch feed a record belongs to for the `gone` rule. This node's own networks are sent under
+/// `cluster` like the cluster's members; they are a feed of their own, so one complete batch never
+/// makes the other's records gone.
+fn feed_of(batch: &SourceBatch) -> String {
+    if batch.source == "cluster" && batch.records.iter().all(|r| r.kind == RecKind::Network) {
+        if batch.records.is_empty() {
+            return batch.source.clone();
+        }
+        return "cluster#networks".to_owned();
+    }
+    batch.source.clone()
+}
+
+/// `source_instance`: `<cluster id>/<router, agent or import id>` (a router's feed keeps its
+/// `#fields`, `#devices` or `#history` suffix, so two feeds of one router never share a record),
+/// or `<cluster id>/<source>` for a source that is not one of several.
+pub(crate) fn instance_of(prefix: &str, source: &str) -> String {
+    match source.split_once(':') {
+        Some((_, rest)) => format!("{prefix}/{rest}"),
+        None => format!("{prefix}/{source}"),
+    }
+}
+
+const fn category(kind: RecKind) -> CiCategory {
+    match kind {
+        RecKind::Device => CiCategory::Device,
+        RecKind::Port => CiCategory::Interface,
+        RecKind::Network => CiCategory::Network,
+        RecKind::Node => CiCategory::Node,
+        RecKind::Service => CiCategory::Service,
+        RecKind::Upstream => CiCategory::Upstream,
+    }
+}
+
+/// The inventory's name kind as the feed writes it (ADR-910, DSC-925).
+pub(crate) fn name_kind(k: InvNameKind) -> NameKind {
+    match k {
+        InvNameKind::ClientName => NameKind::ClientName,
+        InvNameKind::HaUser => NameKind::HaUser,
+        InvNameKind::LocalRecord => NameKind::LocalRecord,
+        InvNameKind::DnsPtr => NameKind::DnsPtr,
+        InvNameKind::RouterAlias => NameKind::RouterAlias,
+        InvNameKind::HaIntegration => NameKind::HaIntegration,
+        InvNameKind::Mdns => NameKind::Mdns,
+        InvNameKind::Snmp => NameKind::Snmp,
+        InvNameKind::Import => NameKind::Import,
+        InvNameKind::History => NameKind::History,
+    }
+}
+
+/// The attributes that become fields of their own (or are left out of `attrs`).
+const NOT_ATTRS: &[&str] = &[
+    "name",
+    "hostname",
+    "mac",
+    "addresses",
+    "serial",
+    "model",
+    "firmware",
+    "role",
+    "device_key",
+    "attached_owner",
+    "attached_port",
+    "owner",
+    "port_id",
+    "key",
+    "address",
+];
+
+/// Raw-record keys that would carry a credential or a session (the support package's rule, by
+/// name): never sent, whatever a source puts in them.
+fn is_secret_key(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "passphrase",
+        "community",
+        "psk",
+        "cookie",
+        "session",
+        "apikey",
+        "api_key",
+        "credential",
+        "authorization",
+        "private_key",
+    ]
+    .iter()
+    .any(|s| k.contains(s))
+}
+
+/// Raw-record keys that hold a device's name, hashed at privacy level 1.
+fn is_name_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().as_str(),
+        "name" | "hostname" | "host_name" | "client_name" | "alias" | "fqdn"
+    )
+}
+
+/// REQ: DSC-918, DSC-922 (ADR-1005 section 12, ADR-1118 notes (c) and (f)) - the privacy rule for
+/// one observation before it is finished: at level 1 and above every name is hashed as the
+/// inventory's are (in the body and in the raw record), the FQDN and the people's names are left
+/// out or hashed, and a `wren_app` record's serial is left out with its raw `serial`; at level 0
+/// nothing changes. The feed is never on at level 2 and above (a validation error); the rule still
+/// hashes there, the most cautious reading.
+pub(crate) fn apply_privacy(o: &mut Observation, level: u8) {
+    if level == 0 {
+        return;
+    }
+    let hash = |s: &str| super::view::shown(s, level);
+    o.name = o.name.take().map(|n| hash(&n));
+    o.fqdn = None;
+    o.assigned_to = o.assigned_to.take().map(|n| hash(&n));
+    o.used_by = o.used_by.take().map(|n| hash(&n));
+    let wren_app = o.source_system.is_wren_app();
+    if wren_app {
+        o.serials.clear();
+        o.attrs
+            .remove(wrendns_observation::record::ATTR_SERIAL_REFUSED);
+    }
+    if let Some(raw) = o.raw.as_mut() {
+        if wren_app {
+            raw.remove("serial");
+            if let Some(Value::Object(h)) = raw.get_mut("hostName")
+                && let Some(Value::String(v)) = h.get_mut("value")
+            {
+                *v = hash(v);
+            }
+        }
+        hash_names(raw, &hash);
+    }
+}
+
+fn hash_names(m: &mut Map<String, Value>, hash: &dyn Fn(&str) -> String) {
+    for (k, v) in m.iter_mut() {
+        match v {
+            Value::String(s) if is_name_key(k) => *s = hash(s),
+            Value::Array(a) if is_name_key(k) => {
+                for x in a.iter_mut() {
+                    if let Value::String(s) = x {
+                        *s = hash(s);
+                    }
+                }
+            }
+            Value::Object(inner) => hash_names(inner, hash),
+            _ => {}
+        }
+    }
+}
+
+fn redact(m: &Map<String, Value>) -> Map<String, Value> {
+    m.iter()
+        .filter(|(k, _)| !is_secret_key(k))
+        .map(|(k, v)| {
+            let v = match v {
+                Value::Object(inner) => Value::Object(redact(inner)),
+                other => other.clone(),
+            };
+            (k.clone(), v)
+        })
+        .collect()
+}
+
+fn text<'a>(r: &'a Record, k: &str) -> Option<&'a str> {
+    r.attrs.get(k).and_then(Value::as_str)
+}
+
+impl Producer {
+    pub(crate) fn new(feed: Arc<Feed>, prefix: &str, collector: &str) -> Self {
+        Self {
+            feed,
+            prefix: prefix.to_owned(),
+            collector: collector.to_owned(),
+            track: HashMap::new(),
+        }
+    }
+
+    /// REQ: DSC-918 - one source record as a full observation (normalised by the crate), or `None`
+    /// when the source is not one of the feed's or the crate refuses the record.
+    #[allow(clippy::too_many_lines)] // one field of section 3.1 after another
+    pub(crate) fn observation(&self, r: &Record, at_ms: i64, ctx: &Ctx<'_>) -> Option<Observation> {
+        let sys = SourceSystem::new(kind_of(&r.source)).ok()?;
+        let instance = instance_of(&self.prefix, &r.source);
+        let window = (at_ms / 1_000)
+            .div_euclid(WINDOW_SECS)
+            .saturating_mul(WINDOW_SECS);
+        let mut o = Observation::new(
+            sys,
+            &instance,
+            &self.collector,
+            &r.key,
+            at_ms,
+            window,
+            Kind::Full,
+        );
+        o.ci_category = Some(category(r.kind));
+        if let Some(n) = text(r, "name") {
+            o.name = Some(n.to_owned());
+            o.name_kind = r.name_kind.map(name_kind).or_else(|| {
+                (kind_of(&r.source) == "config" && r.kind == RecKind::Device)
+                    .then_some(NameKind::ClientName)
+            });
+        }
+        if let Some(m) = text(r, "mac").and_then(|m| Mac::normalise(m).ok()) {
+            o.macs.push(m);
+        }
+        let class = match class_of(&r.source) {
+            c @ 1..=4 => c,
+            _ => 5,
+        };
+        if let Some(Value::Array(a)) = r.attrs.get("addresses") {
+            for ip in a.iter().filter_map(Value::as_str) {
+                if let Ok(ip) = ip.parse::<IpAddr>() {
+                    o.addresses.push(Address {
+                        ip: ip.to_canonical(),
+                        class,
+                    });
+                }
+            }
+        }
+        if let Some(s) = text(r, "serial") {
+            // REQ: DSC-918 (design section 5.3) - a UniFi infrastructure device's serial is
+            // identity-bearing; every other source's is an asset serial until T31.9d ranks SNMP's.
+            let unifi = kind_of(&r.source) == "unifi";
+            o.serials.push(Serial {
+                value: s.to_owned(),
+                rank: if unifi {
+                    SerialRank::Identity
+                } else {
+                    SerialRank::Asset
+                },
+                role: if unifi {
+                    SerialRole::Chassis
+                } else {
+                    SerialRole::Unknown
+                },
+            });
+        }
+        o.model = text(r, "model").map(str::to_owned);
+        o.firmware = text(r, "firmware").map(str::to_owned);
+        if r.kind == RecKind::Device {
+            o.device_type = text(r, "role").map(str::to_owned);
+        }
+        if let Some(k) = text(r, "device_key") {
+            let value = k
+                .strip_prefix(&format!("{}|", r.source))
+                .unwrap_or(k)
+                .to_owned();
+            o.stable_keys.push(StableKey {
+                kind: format!("{}_device_key", o.source_system.as_str()),
+                value,
+            });
+        }
+        if r.kind == RecKind::Port {
+            o.port = text(r, "port_id").and_then(norm_port);
+        } else if let (Some(owner), Some(port)) = (
+            text(r, "attached_owner"),
+            text(r, "attached_port").and_then(norm_port),
+        ) {
+            o.parent = Some(Parent {
+                source_record_id: format!("{owner}|{port}"),
+                relation: Relation::ConnectedTo,
+            });
+        }
+        o.last_seen = Some(r.seen.saturating_mul(1_000));
+        for (k, v) in &r.attrs {
+            if !NOT_ATTRS.contains(&k.as_str()) && !is_secret_key(k) {
+                o.attrs.insert(k.clone(), v.clone());
+            }
+        }
+        // `location`: the one location whose networks hold the record's current (class 1 to 3)
+        // addresses; none when none does or when they are in more than one.
+        if class <= 3 {
+            let mut found: Option<String> = None;
+            let mut several = false;
+            for a in &o.addresses {
+                if let Some(l) = (ctx.locate)(a.ip) {
+                    match &found {
+                        Some(f) if *f != l => several = true,
+                        Some(_) => {}
+                        None => found = Some(l),
+                    }
+                }
+            }
+            o.location = if several { None } else { found };
+        }
+        let raw: Map<String, Value> = r.attrs.clone().into_iter().collect();
+        o.raw = Some(redact(&raw));
+        apply_privacy(&mut o, ctx.level);
+        o.finish().ok()
+    }
+
+    /// REQ: DSC-918 - one batch: a full observation for a new or changed record, a `seen` once per
+    /// window for an unchanged one, and a `gone` for one a complete batch left out twice. The
+    /// encoding happens here, outside the shared lock; the changes are applied under one lock.
+    #[allow(clippy::too_many_lines)] // one pass over the batch, then the gone rule
+    pub(crate) fn observe(&mut self, batch: &SourceBatch, ctx: &Ctx<'_>) {
+        let at_ms = batch.at.saturating_mul(1_000);
+        let window = batch.at.div_euclid(WINDOW_SECS).saturating_mul(WINDOW_SECS);
+        let feed = feed_of(batch);
+        let mut ops: Vec<Op> = Vec::new();
+        let (mut refused, mut untracked) = (0u64, 0u64);
+        let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for r in &batch.records {
+            let Some(o) = self.observation(r, at_ms, ctx) else {
+                refused = refused.saturating_add(1);
+                continue;
+            };
+            let key = key_of(
+                o.source_system.as_str(),
+                &o.source_instance,
+                &o.source_record_id,
+            );
+            present.insert(key.clone());
+            match self.track.get_mut(&key) {
+                Some(t) if t.hash == o.body_hash => {
+                    t.missed = 0;
+                    t.feed.clone_from(&feed);
+                    if t.window != window {
+                        t.window = window;
+                        if let Some(body) = encode(&seen_of(&o, Kind::Seen)) {
+                            ops.push(Op::Seen(body));
+                        }
+                    }
+                }
+                Some(t) => {
+                    t.hash = o.body_hash;
+                    t.window = window;
+                    t.missed = 0;
+                    t.feed.clone_from(&feed);
+                    if let Some(body) = encode(&o) {
+                        ops.push(Op::Full(key, body));
+                    }
+                }
+                None => {
+                    if self.track.len() >= MAX_TRACKED {
+                        untracked = untracked.saturating_add(1);
+                        continue;
+                    }
+                    self.track.insert(
+                        key.clone(),
+                        Track {
+                            feed: feed.clone(),
+                            source_system: o.source_system.as_str().to_owned(),
+                            source_instance: o.source_instance.clone(),
+                            record_id: o.source_record_id.clone(),
+                            hash: o.body_hash,
+                            window,
+                            missed: 0,
+                        },
+                    );
+                    if let Some(body) = encode(&o) {
+                        ops.push(Op::Full(key, body));
+                    }
+                }
+            }
+        }
+        if batch.complete {
+            let mut gone: Vec<String> = Vec::new();
+            for (k, t) in &mut self.track {
+                if t.feed != feed || present.contains(k) {
+                    continue;
+                }
+                t.missed = t.missed.saturating_add(1);
+                if t.missed >= GONE_AFTER {
+                    gone.push(k.clone());
+                }
+            }
+            gone.sort();
+            for k in gone {
+                let Some(t) = self.track.remove(&k) else {
+                    continue;
+                };
+                if let Some(body) = self.gone_of(&t, at_ms, window).as_ref().and_then(encode) {
+                    ops.push(Op::Gone(k, body));
+                }
+            }
+        }
+        self.feed.apply(ops, refused, untracked);
+    }
+
+    fn gone_of(&self, t: &Track, at_ms: i64, window: i64) -> Option<Observation> {
+        let sys = SourceSystem::new(&t.source_system).ok()?;
+        let mut o = Observation::new(
+            sys,
+            &t.source_instance,
+            &self.collector,
+            &t.record_id,
+            at_ms,
+            window,
+            Kind::Gone,
+        );
+        o.body_hash = t.hash;
+        o.finish().ok()
+    }
+
+    /// How many records the producer tracks.
+    #[cfg(test)]
+    pub(crate) fn tracked(&self) -> usize {
+        self.track.len()
+    }
+}
+
+/// A `seen` (or `gone`) for a full observation: its envelope and body hash, its `last_seen`, no
+/// body and no raw record.
+fn seen_of(full: &Observation, kind: Kind) -> Observation {
+    let mut o = Observation::new(
+        full.source_system.clone(),
+        &full.source_instance,
+        &full.collector,
+        &full.source_record_id,
+        full.observed_at,
+        full.window,
+        kind,
+    );
+    o.body_hash = full.body_hash;
+    o.last_seen = full.last_seen;
+    o.obs_id = o.compute_obs_id();
+    o
+}
+
+fn encode(o: &Observation) -> Option<Arc<[u8]>> {
+    serde_json::to_vec(o).ok().map(Arc::from)
+}
+
+#[cfg(test)]
+#[path = "feed_tests.rs"]
+mod tests;

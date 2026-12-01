@@ -96,6 +96,7 @@ pub(crate) fn validate(
     secret_references(cfg, &mut r);
     discovery(cfg, &mut r);
     cmdb(cfg, &mut r);
+    cmdb_feed(cfg, &mut r);
     r.warnings
 }
 
@@ -2590,6 +2591,23 @@ fn cmdb(cfg: &Config, r: &mut Report<'_>) {
         r.err(
             "cmdb.enabled",
             "the CMDB needs client addresses and names, which telemetry.qlog.privacy_level 2 and 3 hide: set it to 0 or 1 first",
+        );
+    }
+}
+
+// REQ: DSC-918 (T31.9b, ADR-1118 note (c), ADR-1005 section 12) — `[cmdb_feed]`: the ring's size in
+// its range, and no enable at privacy level 2 or more (the feed sends device names and addresses; at
+// level 1 names are hashed).
+fn cmdb_feed(cfg: &Config, r: &mut Report<'_>) {
+    use crate::cmdb_feed as f;
+    let d = &cfg.cmdb_feed;
+    if !(f::RING_MIN_MIB..=f::RING_MAX_MIB).contains(&d.ring_mib) {
+        r.err("cmdb_feed.ring_mib", "from 1 to 16 (MiB)");
+    }
+    if d.enabled && cfg.telemetry.qlog.privacy_level >= 2 {
+        r.err(
+            "cmdb_feed.enabled",
+            "the observation feed sends device names and addresses, which telemetry.qlog.privacy_level 2 and 3 hide: set it to 0 or 1 first",
         );
     }
 }

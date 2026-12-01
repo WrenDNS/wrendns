@@ -220,6 +220,24 @@ pub(crate) fn cmdb_reasons(s: &wrendns_api::cmdb_api::CmdbStatus) -> Vec<HealthR
     out
 }
 
+/// REQ: DSC-918 (T31.9b; design section 3.3) — the observation feed runs and no companion has
+/// pulled for 24 hours (since the producer started or since the last pull): one degraded reason,
+/// never a DNS one. `quiet_ms` is how long it has been, when it is at least 24 hours.
+pub(crate) fn feed_reasons(quiet_ms: Option<i64>) -> Vec<HealthReason> {
+    let Some(ms) = quiet_ms else {
+        return Vec::new();
+    };
+    vec![reason(
+        DEGRADED,
+        "cmdb_feed_unpulled",
+        format!(
+            "the observation feed is on and no CMDB companion has pulled it for {} hours. DNS is unaffected",
+            ms / 3_600_000
+        ),
+        "#/settings",
+    )]
+}
+
 /// REQ: DSC-908, CLD-920 (ADR-1096 point 5; T36.10a0) — a change the upgrade gate is holding back
 /// because a member's build does not know the new section or secret kind: degraded, DNS
 /// unaffected. `holds` are the refusals' words, which name the member and its version.

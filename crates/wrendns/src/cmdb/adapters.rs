@@ -121,6 +121,7 @@ pub(crate) fn records_from_observations(
             && !r.attrs.contains_key("name")
         {
             r.text("name", name.clone());
+            r.name_kind = Some(*kind);
             if is_hostname_kind(*kind) && !r.attrs.contains_key("hostname") {
                 r.text("hostname", name.clone());
             }

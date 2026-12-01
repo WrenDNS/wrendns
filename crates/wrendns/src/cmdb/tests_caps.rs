@@ -507,14 +507,17 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
     for f in &files {
         let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
         // A test file may name it (this one does not live there); forward.rs only forwards settings
-        // writes of the `cmdb` kind, which is not CMDB data.
+        // writes of the `cmdb` kind, which is not CMDB data, and of the observation feed's
+        // `cmdb_feed` kind (T31.9b), which is not either.
         let text = std::fs::read_to_string(f)
             .unwrap_or_default()
             .to_ascii_lowercase();
         let allowed_kind_only = name == "forward.rs";
         let hits = text.matches("cmdb").count();
         let kind_hits =
-            text.matches("managedkind::cmdb").count() + text.matches("\"cmdb\"").count();
+            text.matches("managedkind::cmdb").count()
+                + text.matches("\"cmdb\"").count()
+                + text.matches("\"cmdb_feed\"").count();
         if hits > 0 && !(allowed_kind_only && hits == kind_hits) {
             bad.push(f.display().to_string());
         }

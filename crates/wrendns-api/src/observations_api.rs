@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: DSC-918 (T31.9b; ADR-1118 point 4 and its notes of 2026-11-30; design
+//! `docs/design/cmdb-companion.md` section 3.3) - the observation feed's read routes, which the
+//! CMDB companion pulls: `GET /api/v1/observations` (a page after a cursor), `/observations/snapshot`
+//! (every present record, paged) and `/observations/status` (the producer, its ring, the schema
+//! versions served, the last pull and the node's privacy level).
+//!
+//! The producer is the node `[discovery]` designates. Any node answers: one that is not the
+//! producer forwards the read over the cluster channel (a federated read; an older node answers
+//! "unknown call" and the read says so). Operators and admins may read; an agent token needs the
+//! scope `cmdb:observe`, which no default or wildcard grant holds. The fields are `snake_case`, as
+//! the observation records are. Nothing here is on the DNS path (CLU-004).
+
+use axum::extract::{Query, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
+
+use crate::Shared;
+use crate::auth::routes::principal;
+use crate::problem::{Code, Problem};
+
+/// The most items a page carries (design section 3.3).
+pub const MAX_ITEMS: usize = 500;
+/// The most bytes of items a page carries (design section 3.3).
+pub const MAX_BYTES: usize = 1 << 20;
+
+/// `GET /api/v1/observations` and `/observations/snapshot`: where to start and how much.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct FeedQuery {
+    /// Observations: the cursor `<epoch>.<seq>` (the `next` of the previous page, or a snapshot's
+    /// `cursor`). Snapshot: the `next` page token of the previous snapshot page; none for the first.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// Items per page, 1 to 500 (default 500). A page also stops at 1 MiB of items.
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// One read as the producer runs it: the query, the byte bound (smaller when the page crosses the
+/// cluster channel) and who pulls (the token's or user's name, counted per name).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedRequest {
+    pub after: Option<String>,
+    pub limit: usize,
+    pub max_bytes: usize,
+    pub by: String,
+}
+
+impl FeedRequest {
+    fn from_query(q: FeedQuery, by: String) -> Self {
+        Self {
+            after: q.after,
+            limit: q.limit.unwrap_or(MAX_ITEMS).clamp(1, MAX_ITEMS),
+            max_bytes: MAX_BYTES,
+            by,
+        }
+    }
+}
+
+/// A page of observations.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ObservationPage {
+    /// The node that produced them (its node ID).
+    pub producer: String,
+    /// The producer's epoch (16 hexadecimal digits): a new one after a restart, a failover or a
+    /// change of the ring's size.
+    pub epoch: String,
+    /// The oldest sequence number the ring still holds.
+    pub floor: u64,
+    /// The cursor to ask with next (`after=<next>`).
+    #[schema(example = "9f86d081884c7d65.1042")]
+    pub next: String,
+    /// More observations are waiting: ask again at once.
+    pub more: bool,
+    /// The observations, each a `wrendns.observation/1` record, oldest first.
+    #[schema(value_type = Vec<Object>)]
+    pub items: Vec<serde_json::Value>,
+}
+
+/// A page of the snapshot: the latest observation of every present source record.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ObservationSnapshot {
+    pub producer: String,
+    pub epoch: String,
+    /// Where the ring stood when this page was read: resume `GET /api/v1/observations` from the
+    /// first page's cursor once the last page is read.
+    #[schema(example = "9f86d081884c7d65.1042")]
+    pub cursor: String,
+    /// The page token of the next page (`after=<next>`); none on the last page.
+    pub next: Option<String>,
+    /// Full observations, in a stable order.
+    #[schema(value_type = Vec<Object>)]
+    pub items: Vec<serde_json::Value>,
+}
+
+/// Pulls by one token (or user).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Puller {
+    pub name: String,
+    pub pulls: u64,
+}
+
+/// `GET /api/v1/observations/status`: the producer and its ring, and the node's privacy level.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ObservationStatus {
+    /// `[cmdb_feed] enabled`.
+    pub enabled: bool,
+    /// Whether the producer runs (on the node that answered).
+    pub running: bool,
+    /// The producer's node ID.
+    pub producer: Option<String>,
+    pub epoch: Option<String>,
+    /// The oldest and newest sequence numbers the ring holds.
+    pub floor: u64,
+    pub head: u64,
+    /// The ring's fill and size, in bytes (`[cmdb_feed] ring_mib`).
+    pub ring_bytes: u64,
+    pub ring_capacity_bytes: u64,
+    pub ring_entries: u64,
+    /// Observations the full ring dropped before they were read.
+    pub dropped: u64,
+    /// Present source records (what a snapshot carries).
+    pub records: u64,
+    /// Source records the normaliser refused.
+    pub refused: u64,
+    /// New source records not sent because the producer tracks the most it keeps.
+    pub untracked: u64,
+    /// The schema versions served (`wrendns.observation/1`).
+    pub schemas: Vec<String>,
+    /// The node's observation window, in seconds (an unchanged record is sent once per window).
+    pub window_secs: u64,
+    /// When the producer started (Unix ms).
+    pub started_unix_ms: Option<i64>,
+    /// The last pull of observations or a snapshot (Unix ms); none since the producer's process
+    /// started.
+    pub last_pull_unix_ms: Option<i64>,
+    pub pulls: u64,
+    /// Pulls by token or user name.
+    pub pullers: Vec<Puller>,
+    /// `telemetry.qlog.privacy_level`, 0 to 3: at 1 names are hashed; the feed cannot be on at 2
+    /// or 3 (owner decision 2026-11-30).
+    pub privacy_level: u8,
+}
+
+/// What the producer answers a forwarded read with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FeedReply {
+    Page(Box<ObservationPage>),
+    Snapshot(Box<ObservationSnapshot>),
+    Status(Box<ObservationStatus>),
+    /// The producer refused the read (a gap, a bad cursor): its problem's code and words.
+    Refused {
+        code: Code,
+        detail: String,
+        hint: Option<String>,
+    },
+    /// The node asked is not the producer.
+    NotProducer,
+}
+
+impl FeedReply {
+    /// A problem as the producer said it.
+    pub fn refused(p: &Problem) -> Self {
+        Self::Refused {
+            code: p.code,
+            detail: p.detail.clone(),
+            hint: p.hint.clone(),
+        }
+    }
+
+    /// The problem again, on the node that forwarded the read.
+    pub fn problem(code: Code, detail: String, hint: Option<String>) -> Problem {
+        let p = Problem::new(code, detail);
+        match hint {
+            Some(h) => p.hint(h),
+            None => p,
+        }
+    }
+}
+
+/// This node does not produce observations and could not ask the node that does: 503 with a hint.
+pub fn not_producer() -> Problem {
+    Problem::unavailable("this node doesn't produce observations")
+        .hint("The producer is the node `[discovery]` designates (the named node, else the primary), with `[cmdb_feed] enabled` on (Settings, CMDB companion). DNS is unaffected.")
+}
+
+/// A cursor that can't continue: 410 `snapshot_required`, naming the floor's cursor.
+pub fn snapshot_required(floor: &str) -> Problem {
+    Problem::new(
+        Code::SnapshotRequired,
+        "this cursor can't continue: it is missing, of another epoch, or older than the ring holds",
+    )
+    .hint(format!(
+        "Page GET /api/v1/observations/snapshot and resume from its cursor (the ring's floor is {floor})."
+    ))
+}
+
+fn who(ext: &axum::http::Extensions) -> String {
+    principal(ext).map_or_else(
+        |_| String::new(),
+        |p| p.agent.map_or(p.username, |a| a.token_name),
+    )
+}
+
+/// The read routes (operators; agents with `cmdb:observe`).
+pub(crate) fn routes(backend: Shared) -> Router {
+    Router::new()
+        .route("/api/v1/observations", get(observations))
+        .route("/api/v1/observations/snapshot", get(observations_snapshot))
+        .route("/api/v1/observations/status", get(observations_status))
+        .with_state(backend)
+}
+
+/// Observations after a cursor.
+///
+/// REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),
+/// oldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one
+/// below the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.
+/// Operators (agents: `cmdb:observe`); any node answers by asking the producer.
+#[utoipa::path(get, path = "/api/v1/observations", tag = "stats",
+    params(FeedQuery),
+    responses(
+        (status = 200, body = ObservationPage, description = "The page."),
+        (status = 400, body = Problem, description = "`after` is not a cursor."),
+        (status = 410, body = Problem, description = "`snapshot_required`: take a snapshot."),
+        (status = 503, body = Problem, description = "The feed is off, or the producer can't be reached or is too old."),
+    ))]
+pub(crate) async fn observations(
+    State(b): State<Shared>,
+    Query(q): Query<FeedQuery>,
+    ext: axum::http::Extensions,
+) -> Response {
+    let req = FeedRequest::from_query(q, who(&ext));
+    match tokio::task::spawn_blocking(move || b.observations(&req)).await {
+        Ok(Ok(p)) => Json(p).into_response(),
+        Ok(Err(p)) => p.into_response(),
+        Err(_) => Problem::internal("the observation read failed").into_response(),
+    }
+}
+
+/// A snapshot of every present record.
+///
+/// REQ: DSC-918. The latest full observation of every source record the producer holds now, in
+/// pages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first
+/// page's `cursor` once the last page is read. Operators (agents: `cmdb:observe`).
+#[utoipa::path(get, path = "/api/v1/observations/snapshot", tag = "stats",
+    params(FeedQuery),
+    responses(
+        (status = 200, body = ObservationSnapshot, description = "The page."),
+        (status = 400, body = Problem, description = "`after` is not a page token."),
+        (status = 503, body = Problem, description = "The feed is off, or the producer can't be reached or is too old."),
+    ))]
+pub(crate) async fn observations_snapshot(
+    State(b): State<Shared>,
+    Query(q): Query<FeedQuery>,
+    ext: axum::http::Extensions,
+) -> Response {
+    let req = FeedRequest::from_query(q, who(&ext));
+    match tokio::task::spawn_blocking(move || b.observations_snapshot(&req)).await {
+        Ok(Ok(p)) => Json(p).into_response(),
+        Ok(Err(p)) => p.into_response(),
+        Err(_) => Problem::internal("the snapshot read failed").into_response(),
+    }
+}
+
+/// The observation feed's status.
+///
+/// REQ: DSC-918 (owner decision 2026-11-30). The producer, its epoch and floor, the ring's size and
+/// fill, the schema versions served, the last pull and the node's privacy level
+/// (`privacy_level`). Reading it is not a pull. Operators (agents: `cmdb:observe`).
+#[utoipa::path(get, path = "/api/v1/observations/status", tag = "stats",
+    responses(
+        (status = 200, body = ObservationStatus, description = "The status."),
+        (status = 503, body = Problem, description = "The producer can't be reached or is too old."),
+    ))]
+pub(crate) async fn observations_status(State(b): State<Shared>) -> Response {
+    match tokio::task::spawn_blocking(move || b.observations_status()).await {
+        Ok(Ok(s)) => Json(s).into_response(),
+        Ok(Err(p)) => p.into_response(),
+        Err(_) => Problem::internal("the status read failed").into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// REQ: DSC-918 - a gap is 410 `snapshot_required`, a node that is not the producer 503, and a
+    /// producer's refusal crosses the cluster channel with its code and words.
+    #[test]
+    fn dsc_918_feed_problems() {
+        let p = snapshot_required("0000000000000001.0");
+        assert_eq!(p.status, 410);
+        assert_eq!(p.code, Code::SnapshotRequired);
+        assert_eq!(not_producer().status, 503);
+        let back: FeedReply =
+            serde_json::from_slice(&serde_json::to_vec(&FeedReply::refused(&p)).unwrap()).unwrap();
+        let FeedReply::Refused { code, detail, hint } = back else {
+            panic!("refused");
+        };
+        let again = FeedReply::problem(code, detail, hint);
+        assert_eq!((again.status, again.code), (410, Code::SnapshotRequired));
+        assert!(again.hint.unwrap().contains("snapshot"));
+    }
+
+    /// REQ: DSC-918 - a query's page size is 1 to 500 (default 500) and 1 MiB.
+    #[test]
+    fn dsc_918_page_bounds() {
+        let r = FeedRequest::from_query(FeedQuery::default(), "t".into());
+        assert_eq!((r.limit, r.max_bytes), (500, 1 << 20));
+        let r = FeedRequest::from_query(
+            FeedQuery {
+                after: None,
+                limit: Some(10_000),
+            },
+            String::new(),
+        );
+        assert_eq!(r.limit, 500);
+        let r = FeedRequest::from_query(
+            FeedQuery {
+                after: None,
+                limit: Some(0),
+            },
+            String::new(),
+        );
+        assert_eq!(r.limit, 1);
+    }
+}

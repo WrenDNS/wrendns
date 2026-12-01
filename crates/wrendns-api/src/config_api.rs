@@ -245,6 +245,11 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
             "/api/v1/cmdb-settings/default",
             put(put_cmdb_settings).delete(delete_cmdb_settings),
         )
+        // REQ: DSC-918 (T31.9b, ADR-1118) — `[cmdb_feed]`: admin-only, no agent scope.
+        .route(
+            "/api/v1/cmdb-feed-settings/default",
+            put(put_cmdb_feed_settings).delete(delete_cmdb_feed_settings),
+        )
         .with_state((backend, auth))
 }
 
@@ -2587,6 +2592,71 @@ pub(crate) async fn delete_cmdb_settings(
     .await
 }
 
+/// Set the observation feed's settings (DSC-918, T31.9b, ADR-1118): whether the node produces
+/// observations for a paired CMDB companion, and the memory ring that holds them (1 to 16 MiB).
+///
+/// Admin only: an operator's change is 403, and no agent can change it. The feed runs on the node
+/// `[discovery]` designates, and `enabled` is refused at privacy level 2 and above. The first write
+/// is refused with 409 `members_too_old` while any member runs a version older than this one. The
+/// configuration files win field by field (`set_by_file`).
+#[utoipa::path(put, path = "/api/v1/cmdb-feed-settings/default", tag = "config",
+    params(DryRun),
+    request_body = Object,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin may change the observation feed's settings; agents never."),
+        (status = 409, body = Problem, description = "`set_by_file`, or `members_too_old`: a member runs an older version."),
+        (status = 422, body = Problem, description = "A field is unknown or out of range, or `enabled` at privacy level 2 or more."),
+    ))]
+pub(crate) async fn put_cmdb_feed_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    put_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        b,
+        ManagedKind::CmdbFeed,
+        "/cmdb-feed-settings/default",
+    )
+    .await
+}
+
+/// Go back to the config file's `[cmdb_feed]` section (DSC-918).
+///
+/// Removes what the API stored, so the file's settings (or the default: off) apply again. Admin
+/// only; no agent.
+#[utoipa::path(delete, path = "/api/v1/cmdb-feed-settings/default", tag = "config",
+    params(DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin may change the observation feed's settings; agents never."),
+        (status = 404, body = Problem, description = "Nothing was changed through the API: the file's settings are in effect already."),
+    ))]
+pub(crate) async fn delete_cmdb_feed_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    delete_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        ManagedKind::CmdbFeed,
+        "DELETE /cmdb-feed-settings/default",
+    )
+    .await
+}
+
 /// Set the objectives (`[slo]`): the availability and latency targets, the latency threshold and the window. Operators change them; the error budget and the burn-rate alerts follow on every node within a few seconds.
 ///
 /// REQ: OBS-016 (T27.5, ADR-1007). Admin only for the telemetry sections; operators for the rest. Agents never.
@@ -3805,6 +3875,7 @@ impl Op {
             Self::Managed(ManagedKind::Clients, _) => "clients_settings",
             Self::Managed(ManagedKind::Discovery, _) => "discovery",
             Self::Managed(ManagedKind::Cmdb, _) => "cmdb",
+            Self::Managed(ManagedKind::CmdbFeed, _) => "cmdb_feed",
             Self::Managed(ManagedKind::Cache, _) => "cache",
             Self::Managed(ManagedKind::Support, _) => "support",
             Self::Managed(ManagedKind::Updates, _) => "updates",

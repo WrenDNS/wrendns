@@ -120,6 +120,9 @@ pub(crate) struct Record {
     pub(crate) attrs: BTreeMap<String, Value>,
     /// Unix seconds.
     pub(crate) seen: i64,
+    /// REQ: DSC-918 (T31.9b) - what the `name` attribute is, when an inventory observation said
+    /// (ADR-910's name kinds). Only the observation feed reads it; the CMDB stores no copy.
+    pub(crate) name_kind: Option<crate::discovery::inventory::NameKind>,
 }
 
 impl Record {
@@ -130,6 +133,7 @@ impl Record {
             kind,
             attrs: BTreeMap::new(),
             seen,
+            name_kind: None,
         }
     }
 

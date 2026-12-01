@@ -146,6 +146,10 @@
       "description": "REQ: DSC-901, DSC-906 (T31.2, ADR-1005) — the CMDB (`[cmdb]`): off by default, runs on the\nnode `[discovery]` designates, admin-only writes. Serialized only when set (CLU-010).",
       "$ref": "#/$defs/CmdbConfig"
     },
+    "cmdb_feed": {
+      "description": "REQ: DSC-918 (T31.9b, ADR-1118 point 4) — the observation feed the CMDB companion pulls\n(`[cmdb_feed]`): off by default, produced on the node `[discovery]` designates, admin-only\nwrites. Serialized only when set (CLU-010).",
+      "$ref": "#/$defs/CmdbFeedConfig"
+    },
     "config_version": {
       "description": "Schema version of this file (currently 1).",
       "type": "integer",
@@ -1715,6 +1719,25 @@
           "type": "integer",
           "format": "uint32",
           "default": 24,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "CmdbFeedConfig": {
+      "description": "REQ: DSC-918 — the observation feed (`[cmdb_feed]`).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Turn the observation feed on, for a paired CMDB companion. Off by default: nothing is\nproduced and nothing is kept. It sends device names and addresses, so it cannot be on at\n`telemetry.qlog.privacy_level` 2 or 3 (at 1 names are hashed).",
+          "type": "boolean",
+          "default": false
+        },
+        "ring_mib": {
+          "description": "The memory the producer keeps unread observations in, in MiB (1 to 16). When it is full\nthe oldest go and the companion takes a snapshot. Nothing is written to disk.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 2,
           "minimum": 0
         }
       },

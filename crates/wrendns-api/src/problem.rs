@@ -92,6 +92,10 @@ pub enum Code {
     /// REQ: DSC-004 (T25.6, ADR-1002) - this node doesn't run the network inventory's SNMP poller:
     /// the inventory is off, or another node is the designated one.
     DiscoveryNotHere,
+    /// REQ: DSC-918 (T31.9b, ADR-1118 point 4) - the observation cursor can't continue: it is
+    /// missing, of another epoch (a restart, a failover, a new producer), or below the ring's
+    /// floor. Take a snapshot and resume from its cursor.
+    SnapshotRequired,
     /// REQ: API-014 (ADR-903 §4) — a write sent `<redacted>` back for a credential whose entry
     /// now points somewhere else (or that has no stored value): enter the credential again.
     CredentialReentryRequired,
@@ -215,6 +219,7 @@ impl Code {
             Self::NodeIsUp => "https://wrendns.com/problems/node_is_up",
             Self::ListsNotHere => "https://wrendns.com/problems/lists_not_here",
             Self::DiscoveryNotHere => "https://wrendns.com/problems/discovery_not_here",
+            Self::SnapshotRequired => "https://wrendns.com/problems/snapshot_required",
             Self::CredentialReentryRequired => {
                 "https://wrendns.com/problems/credential_reentry_required"
             }
@@ -293,6 +298,7 @@ impl Code {
             Self::NodeIsUp => "The node is up",
             Self::ListsNotHere => "Lists aren't downloaded here",
             Self::DiscoveryNotHere => "The network inventory doesn't run here",
+            Self::SnapshotRequired => "Take a snapshot",
             Self::CredentialReentryRequired => "Enter the credential again",
             Self::SecretsLocked => "Secrets key unavailable",
             Self::UpgradeRequired => "Upgrade needed",
@@ -395,6 +401,7 @@ impl Code {
             | Self::BudgetRefused
             | Self::SecretMissing => StatusCode::UNPROCESSABLE_ENTITY,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+            Self::SnapshotRequired => StatusCode::GONE,
         }
     }
 }

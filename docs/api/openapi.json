@@ -4708,6 +4708,166 @@
         }
       }
     },
+    "/api/v1/cmdb-feed-settings/default": {
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Set the observation feed's settings (DSC-918, T31.9b, ADR-1118): whether the node produces\nobservations for a paired CMDB companion, and the memory ring that holds them (1 to 16 MiB).",
+        "description": "Admin only: an operator's change is 403, and no agent can change it. The feed runs on the node\n`[discovery]` designates, and `enabled` is refused at privacy level 2 and above. The first write\nis refused with 409 `members_too_old` while any member runs a version older than this one. The\nconfiguration files win field by field (`set_by_file`).",
+        "operationId": "put_cmdb_feed_settings",
+        "parameters": [
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Validate and report the change without applying it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "simulate",
+            "in": "query",
+            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "simulateUntil",
+            "in": "query",
+            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Applied (or, with dryRun, what would change).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin may change the observation feed's settings; agents never.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`set_by_file`, or `members_too_old`: a member runs an older version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A field is unknown or out of range, or `enabled` at privacy level 2 or more.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Go back to the config file's `[cmdb_feed]` section (DSC-918).",
+        "description": "Removes what the API stored, so the file's settings (or the default: off) apply again. Admin\nonly; no agent.",
+        "operationId": "delete_cmdb_feed_settings",
+        "parameters": [
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Validate and report the change without applying it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "simulate",
+            "in": "query",
+            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "simulateUntil",
+            "in": "query",
+            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin may change the observation feed's settings; agents never.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing was changed through the API: the file's settings are in effect already.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cmdb-settings/default": {
       "put": {
         "tags": [
@@ -11190,6 +11350,174 @@
           },
           "503": {
             "description": "The node isn't reachable over the cluster channel (`node_unreachable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/observations": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Observations after a cursor.",
+        "description": "REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),\noldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one\nbelow the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.\nOperators (agents: `cmdb:observe`); any node answers by asking the producer.",
+        "operationId": "observations",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Observations: the cursor `<epoch>.<seq>` (the `next` of the previous page, or a snapshot's\n`cursor`). Snapshot: the `next` page token of the previous snapshot page; none for the first.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Items per page, 1 to 500 (default 500). A page also stops at 1 MiB of items.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`after` is not a cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "`snapshot_required`: take a snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The feed is off, or the producer can't be reached or is too old.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/observations/snapshot": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "A snapshot of every present record.",
+        "description": "REQ: DSC-918. The latest full observation of every source record the producer holds now, in\npages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first\npage's `cursor` once the last page is read. Operators (agents: `cmdb:observe`).",
+        "operationId": "observations_snapshot",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Observations: the cursor `<epoch>.<seq>` (the `next` of the previous page, or a snapshot's\n`cursor`). Snapshot: the `next` page token of the previous snapshot page; none for the first.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Items per page, 1 to 500 (default 500). A page also stops at 1 MiB of items.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`after` is not a page token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The feed is off, or the producer can't be reached or is too old.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/observations/status": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "The observation feed's status.",
+        "description": "REQ: DSC-918 (owner decision 2026-11-30). The producer, its epoch and floor, the ring's size and\nfill, the schema versions served, the last pull and the node's privacy level\n(`privacy_level`). Reading it is not a pull. Operators (agents: `cmdb:observe`).",
+        "operationId": "observations_status",
+        "responses": {
+          "200": {
+            "description": "The status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationStatus"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The producer can't be reached or is too old.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21829,6 +22157,7 @@
           "node_is_up",
           "lists_not_here",
           "discovery_not_here",
+          "snapshot_required",
           "credential_reentry_required",
           "secrets_locked",
           "upgrade_required",
@@ -32474,6 +32803,230 @@
         },
         "additionalProperties": false
       },
+      "ObservationPage": {
+        "type": "object",
+        "description": "A page of observations.",
+        "required": [
+          "producer",
+          "epoch",
+          "floor",
+          "next",
+          "more",
+          "items"
+        ],
+        "properties": {
+          "epoch": {
+            "type": "string",
+            "description": "The producer's epoch (16 hexadecimal digits): a new one after a restart, a failover or a\nchange of the ring's size."
+          },
+          "floor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The oldest sequence number the ring still holds.",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "The observations, each a `wrendns.observation/1` record, oldest first."
+          },
+          "more": {
+            "type": "boolean",
+            "description": "More observations are waiting: ask again at once."
+          },
+          "next": {
+            "type": "string",
+            "description": "The cursor to ask with next (`after=<next>`).",
+            "example": "9f86d081884c7d65.1042"
+          },
+          "producer": {
+            "type": "string",
+            "description": "The node that produced them (its node ID)."
+          }
+        }
+      },
+      "ObservationSnapshot": {
+        "type": "object",
+        "description": "A page of the snapshot: the latest observation of every present source record.",
+        "required": [
+          "producer",
+          "epoch",
+          "cursor",
+          "items"
+        ],
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "description": "Where the ring stood when this page was read: resume `GET /api/v1/observations` from the\nfirst page's cursor once the last page is read.",
+            "example": "9f86d081884c7d65.1042"
+          },
+          "epoch": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Full observations, in a stable order."
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The page token of the next page (`after=<next>`); none on the last page."
+          },
+          "producer": {
+            "type": "string"
+          }
+        }
+      },
+      "ObservationStatus": {
+        "type": "object",
+        "description": "`GET /api/v1/observations/status`: the producer and its ring, and the node's privacy level.",
+        "required": [
+          "enabled",
+          "running",
+          "floor",
+          "head",
+          "ring_bytes",
+          "ring_capacity_bytes",
+          "ring_entries",
+          "dropped",
+          "records",
+          "refused",
+          "untracked",
+          "schemas",
+          "window_secs",
+          "pulls",
+          "pullers",
+          "privacy_level"
+        ],
+        "properties": {
+          "dropped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Observations the full ring dropped before they were read.",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "`[cmdb_feed] enabled`."
+          },
+          "epoch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "floor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The oldest and newest sequence numbers the ring holds.",
+            "minimum": 0
+          },
+          "head": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last_pull_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The last pull of observations or a snapshot (Unix ms); none since the producer's process\nstarted."
+          },
+          "privacy_level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`telemetry.qlog.privacy_level`, 0 to 3: at 1 names are hashed; the feed cannot be on at 2\nor 3 (owner decision 2026-11-30).",
+            "minimum": 0
+          },
+          "producer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The producer's node ID."
+          },
+          "pullers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Puller"
+            },
+            "description": "Pulls by token or user name."
+          },
+          "pulls": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "records": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Present source records (what a snapshot carries).",
+            "minimum": 0
+          },
+          "refused": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Source records the normaliser refused.",
+            "minimum": 0
+          },
+          "ring_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The ring's fill and size, in bytes (`[cmdb_feed] ring_mib`).",
+            "minimum": 0
+          },
+          "ring_capacity_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ring_entries": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "running": {
+            "type": "boolean",
+            "description": "Whether the producer runs (on the node that answered)."
+          },
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The schema versions served (`wrendns.observation/1`)."
+          },
+          "started_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the producer started (Unix ms)."
+          },
+          "untracked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "New source records not sent because the producer tracks the most it keeps.",
+            "minimum": 0
+          },
+          "window_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The node's observation window, in seconds (an unchanged record is sent once per window).",
+            "minimum": 0
+          }
+        }
+      },
       "OidcButton": {
         "type": "object",
         "description": "A \"Sign in with ...\" button.",
@@ -33596,6 +34149,24 @@
           }
         },
         "additionalProperties": false
+      },
+      "Puller": {
+        "type": "object",
+        "description": "Pulls by one token (or user).",
+        "required": [
+          "name",
+          "pulls"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "pulls": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
       },
       "QueryFlow": {
         "type": "object",
