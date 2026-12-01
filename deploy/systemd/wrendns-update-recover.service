@@ -3,7 +3,7 @@
 # while a job is open: it finishes or undoes an interrupted swap, completes a start check, and
 # judges the service during the probation from systemd's own view (restoring with
 # service_failed). With no open job, or no previous binary, the conditions skip it. The command
-# line is fixed for every units version. Embedded in the binary (units version 2); @PREFIX@ is
+# line is fixed for every units version. Embedded in the binary (units version 3); @PREFIX@ is
 # the install prefix.
 [Unit]
 Description=WrenDNS update helper recovery

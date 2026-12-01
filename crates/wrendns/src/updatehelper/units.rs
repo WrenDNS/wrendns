@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The helper's six units, embedded in the binary (REQ: OPS-903; ADR-1124 points 1 and 9, design
-//! 4.1 and 4.10): the two sockets, the two socket-activated services, the recovery service and
-//! its timer, with [`super::UNITS_VERSION`]. Only root writes them (`wrendns update-helper
+//! The helper's eight units, embedded in the binary (REQ: OPS-903; ADR-1124 points 1 and 9,
+//! design 4.1 and 4.10): the two sockets, the two socket-activated services, the recovery service
+//! and its timer, and the restart service and its timer that the sockets' `OnFailure=` starts
+//! (units version 3, ADR-1125 point 30), with [`super::UNITS_VERSION`]. Only root writes them (`wrendns update-helper
 //! install`, T43.3); the helper never writes a unit file. The command lines of `serve`,
 //! `serve-job` and `recover` are fixed for every units version, so a newer units file never
 //! calls `wrendns.prev` with an argument it does not know.
@@ -12,7 +13,7 @@ use std::path::Path;
 pub(crate) const PREFIX_MARK: &str = "@PREFIX@";
 
 /// Each unit's file name and its embedded text.
-pub(crate) const UNITS: [(&str, &str); 6] = [
+pub(crate) const UNITS: [(&str, &str); 8] = [
     (
         "wrendns-update.socket",
         include_str!("../../../../deploy/systemd/wrendns-update.socket"),
@@ -36,6 +37,16 @@ pub(crate) const UNITS: [(&str, &str); 6] = [
     (
         "wrendns-update-recover.timer",
         include_str!("../../../../deploy/systemd/wrendns-update-recover.timer"),
+    ),
+    // REQ: OPS-903 (ADR-1125 point 30) — units version 3: the restart of a socket systemd
+    // stopped for its trigger limit, started by the sockets' `OnFailure=`.
+    (
+        "wrendns-update-restart.service",
+        include_str!("../../../../deploy/systemd/wrendns-update-restart.service"),
+    ),
+    (
+        "wrendns-update-restart.timer",
+        include_str!("../../../../deploy/systemd/wrendns-update-restart.timer"),
     ),
 ];
 

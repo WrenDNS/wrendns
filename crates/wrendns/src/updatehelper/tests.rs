@@ -13,6 +13,7 @@ mod index;
 mod install;
 mod probation;
 mod recovery;
+mod restart;
 mod review;
 mod review2;
 mod review3;
