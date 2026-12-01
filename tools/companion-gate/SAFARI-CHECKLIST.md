@@ -18,6 +18,10 @@ person opened refuses the session ("Safari was not launched for automation"). Th
 section B's steps 9 to 12 with `http://127.0.0.1:18440/proxy.pac` (or `sudo networksetup
 -setautoproxyurl <service> http://127.0.0.1:18440/proxy.pac`). The macOS run of 2026-12-01 went
 this way with `--insecure` and took about 2 minutes; its results are in the design's section 5.
+What still needs a person: the trusted-certificate rows, the cookie and storage rows of the
+automation session (BT-A1, M3, M9, BT-A13) in a normal Safari window, and BT-A3's click steps
+(script, link and form, steps 7 to 9) by a real click, because the run's WebDriver clicks were not
+verified to carry user activation.
 What it could not show stays for this hand run on the Mac, in a normal Safari window: section B's
 trusted CA (the S origin) and the rows that an automation session may change (BT-A1 steps 1 to 4,
 BT-A13 steps 34 to 41, and M3 and M9 in steps 44 to 53). The iPhone and iPad run stays by hand.

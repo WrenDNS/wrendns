@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // REQ: API-906 (T31.19, BT26): BT-A1 to BT-A13, BT29 and the M rows (M1 to M10) on real Safari,
 // driven by safaridriver over plain WebDriver HTTP (Node's own fetch; no dependency). The steps
-// follow SAFARI-CHECKLIST.md: real clicks are WebDriver element clicks (a user gesture in Safari's
-// automation), new tabs and popups are window handles, and a dialog is answered as a person would.
+// follow SAFARI-CHECKLIST.md: real clicks are WebDriver element clicks (expected to count as a user gesture;
+// not verified by this run), new tabs and popups are window handles, and a dialog is answered as a person would.
 // The results are the test pages' own lines (PASS, DIFFERS or recorded); this script adds only
 // what the hand run writes down (the top page's address after a click, a tab that opened, a
 // dialog that showed). A result that differs from the design is recorded, never made to pass.

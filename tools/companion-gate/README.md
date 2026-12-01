@@ -147,9 +147,9 @@ On the Mac, a person does three things first, and undoes them after the run:
 1. **Allow remote automation**, once, at the Mac itself: `safaridriver --enable` in Terminal,
    with the account's password. Over SSH this cannot be done: `safaridriver --enable` waits for
    an authorization that needs a person, and `automationmodetool` asks for a password, even
-   under `sudo`. Undo: `sudo automationmodetool disable-automationmode-without-authentication`
-   (check with `automationmodetool`), and turn off Develop, then Allow Remote Automation, if it
-   was off before.
+   under `sudo`. Undo: at the Mac, turn off "Allow remote automation" in Safari's settings (Developer
+   tab). `automationmodetool` is a separate system setting and does not undo
+   `safaridriver --enable`; `safaridriver` has no `--disable` option.
 2. **Trust the test CA** (checklist steps B2 to B8), or pass `--insecure` to the runner
    (`acceptInsecureCerts`), which weakens what the certificate rows show. Over SSH,
    `security add-trusted-cert` also waits for a person, and it adds the certificate before it
