@@ -439,6 +439,11 @@ fn dsc_918_feed_follows_privacy_levels() {
 /// a source's records group, a port joins its device and a client its port.
 #[test]
 fn dsc_918_level_1_hides_every_name_the_view_hides() {
+    // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
+    // made later: no test may change the process-wide key between.
+    let _key = crate::privacy::TEST_KEY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (feed, mut p) = running(2, 1);
     let epoch = u64::from_str_radix(&feed.status(true, 1).epoch.unwrap(), 16).unwrap();
     let w0 = AT - AT.rem_euclid(3600);
@@ -855,6 +860,11 @@ fn odd_source_names_are_hashed_whole() {
 /// 0 the identifiers are clear again, in another epoch.
 #[test]
 fn dsc_918_a_change_of_level_is_a_new_epoch() {
+    // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
+    // made later: no test may change the process-wide key between.
+    let _key = crate::privacy::TEST_KEY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (feed, mut p) = running(2, 0);
     let w0 = AT - AT.rem_euclid(3600);
     let snmp = "snmp:annas-switch";
@@ -962,6 +972,11 @@ fn dsc_918_a_change_of_level_is_a_new_epoch() {
 /// and a new one changes nothing.
 #[test]
 fn dsc_918_a_new_hash_key_is_a_new_epoch() {
+    // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
+    // made later: no test may change the process-wide key between.
+    let _key = crate::privacy::TEST_KEY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (feed, mut p) = running(2, 1);
     let w0 = AT - AT.rem_euclid(3600);
     let keyed = |key_gen: u64| Ctx {

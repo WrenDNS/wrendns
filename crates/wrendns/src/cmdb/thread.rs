@@ -287,6 +287,9 @@ fn run(args: &Args) {
                     };
                     let out = s.engine.manual(&op, &by, &reason, now, dry_run);
                     if let (false, Ok(o)) = (dry_run, &out) {
+                        // REQ: DSC-918 (T31.9b seventh review) - the user is a name a person gave:
+                        // hashed at level 1, as a pin's `by` is shown.
+                        let by = super::view::shown(&by, level);
                         tracing::info!(op = ManualOp::name(&op), by = %by, moved = o.preview.moves.len(), "the CMDB: a manual change was applied");
                     }
                     let _ = reply.send(out);

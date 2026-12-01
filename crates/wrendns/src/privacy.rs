@@ -42,8 +42,31 @@ fn write(data_dir: &Path, hex: &str) -> io::Result<()> {
     std::fs::rename(tmp, path(data_dir))
 }
 
-/// This node's key as hex, creating one on first use.
+/// REQ: OBS-003, DSC-918 (T31.9b seventh review; ADR-1118 note (m)) - this node's key as hex: the
+/// key in use, which is the one the primary publishes, so members hash as the primary does. A key
+/// in use that is not stored yet (held in memory while the data directory could not be written) is
+/// stored now when it can be, never replaced by a new one. Before a key is in use: the stored key,
+/// or a new one made and stored.
 pub(crate) fn current_hex(data_dir: &Path) -> Option<String> {
+    let in_use = IN_USE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .0;
+    let Some(key) = in_use else {
+        return stored_or_new(data_dir);
+    };
+    let hex = wrendns_api::auth::crypto::hex(&key);
+    let stored = std::fs::read_to_string(path(data_dir)).ok();
+    if stored.as_deref().map(str::trim) != Some(hex.as_str())
+        && let Err(e) = write(data_dir, &hex)
+    {
+        warn!("privacy key: can't store the key in use: {e}");
+    }
+    Some(hex)
+}
+
+/// The stored key as hex, creating one on first use.
+fn stored_or_new(data_dir: &Path) -> Option<String> {
     if let Some(k) = std::fs::read_to_string(path(data_dir))
         .ok()
         .filter(|s| parse(s).is_some())
@@ -92,7 +115,7 @@ pub(crate) fn key_generation() -> u64 {
 /// let anyone holding a level-1 label confirm a guessed name; the cost is that labels change at
 /// the next start.
 pub(crate) fn init(data_dir: &Path) {
-    if let Some(k) = current_hex(data_dir).as_deref().and_then(parse) {
+    if let Some(k) = stored_or_new(data_dir).as_deref().and_then(parse) {
         use_key(k);
     } else {
         warn!(
@@ -108,7 +131,7 @@ pub(crate) fn adopt(data_dir: &Path, hex: &str) {
         warn!("privacy key from the primary isn't 32 bytes of hex: ignored");
         return;
     };
-    if current_hex(data_dir).as_deref() == Some(hex.trim()) {
+    if stored_or_new(data_dir).as_deref() == Some(hex.trim()) {
         use_key(key);
         return;
     }
@@ -165,10 +188,32 @@ mod tests {
         // A data directory under a file: nothing can be stored there, even as root.
         let file = tempfile::NamedTempFile::new().unwrap();
         let bad = file.path().join("data");
-        assert!(current_hex(&bad).is_none());
+        assert!(stored_or_new(&bad).is_none());
         let g0 = key_generation();
         init(&bad);
         assert_eq!(key_generation(), g0 + 1, "a key is in use");
+        // REQ: DSC-918 (T31.9b seventh review) - the key the primary publishes is the key in use,
+        // while it cannot be stored and once it can (stored then, never a new one made).
+        let hex_in_use = wrendns_api::auth::crypto::hex(
+            &IN_USE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0
+                .unwrap(),
+        );
+        assert_eq!(current_hex(&bad).as_deref(), Some(hex_in_use.as_str()));
+        let writable = tempfile::tempdir().unwrap();
+        assert_eq!(
+            current_hex(writable.path()).as_deref(),
+            Some(hex_in_use.as_str()),
+            "published as in use"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path(writable.path())).unwrap(),
+            hex_in_use,
+            "and stored, not replaced by a new key"
+        );
+        assert_eq!(key_generation(), g0 + 1, "publishing changes no key");
         let name = b"\x05annas\x00";
         assert_ne!(
             wrendns_telemetry::event::hidden_name(name),

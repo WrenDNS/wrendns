@@ -346,10 +346,11 @@ fn plan(ops: &Ops<'_>, op: &ManualOp, by: &str, reason: &str, now: i64) -> Resul
             for r in records {
                 let rec = record(ops, r)?;
                 if rec.dci.as_deref() != Some(dev.id.as_str()) {
-                    return Err(ManualError::Invalid(format!(
-                        "the record `{}` from `{}` is not on this device",
-                        r.key, r.source
-                    )));
+                    // REQ: DSC-918 (T31.9b seventh review) - the record is not named back: at
+                    // level 1 its stored source and key are names the page shows only as labels.
+                    return Err(ManualError::Invalid(
+                        "a chosen record is not on this device".into(),
+                    ));
                 }
                 name = name.or_else(|| rec_name(&rec));
                 if let Some(mac) = &rec.mac {

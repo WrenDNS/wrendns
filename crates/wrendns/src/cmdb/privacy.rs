@@ -277,7 +277,10 @@ pub(crate) fn scoped_value(own: &SourceId, value: &str, level: u8) -> String {
 /// name ([`super::view::shown_key`] handles those): one scoped by the record's own source (a
 /// port's `<source>|<device>|<port>`) shows the source's label; one that starts with another
 /// source of several (`snmp:`) is hashed whole, since the name in it cannot be found without
-/// parsing; any other (a MAC, `ip:<address>`, `node:<id>`) is kept.
+/// parsing. Any other is kept only when it has a shape the node builds from typed values
+/// ([`typed_key`]: a MAC, an IP address, `ip:<address>`, `node:<id>`, `subnet:<CIDR>`,
+/// `network:<CIDR>|<VLAN>`, `service:<node>|...`) and hashed whole otherwise (T31.9b seventh review:
+/// a key in no shape is treated as a name, as an attribute in no list is).
 pub(crate) fn scoped_key(own: &SourceId, key: &str, level: u8) -> String {
     if level == 0 {
         return key.to_owned();
@@ -287,7 +290,36 @@ pub(crate) fn scoped_key(own: &SourceId, key: &str, level: u8) -> String {
     }
     match key.split_once(':') {
         Some((kind, _)) if INSTANCE_KINDS.contains(&kind) => super::view::shown(key, level),
-        _ => key.to_owned(),
+        _ if typed_key(key) => key.to_owned(),
+        _ => super::view::shown(key, level),
+    }
+}
+
+/// Whether a text is a MAC address (six or eight pairs of hex digits, `:` or `-` between them).
+pub(crate) fn is_mac(s: &str) -> bool {
+    let parts: Vec<&str> = s.split([':', '-']).collect();
+    (parts.len() == 6 || parts.len() == 8)
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// REQ: DSC-918 (T31.9b seventh review) - a record key of a shape the node builds from typed values
+/// (`adapters.rs`), which holds no name: a MAC, an IP address, `ip:<address>`, `node:<id>` (a
+/// cluster member's generated ID), `subnet:<CIDR>`, `network:<CIDR>|<VLAN>` and a listener's
+/// `service:<node>|<protocol and address>`.
+fn typed_key(key: &str) -> bool {
+    if is_mac(key) || is_ip(key) {
+        return true;
+    }
+    match key.split_once(':') {
+        Some(("ip", ip)) => is_ip(ip),
+        Some(("node" | "service", _)) => true,
+        Some(("subnet", c)) => is_cidr(c),
+        Some(("network", rest)) => rest
+            .split_once('|')
+            .is_some_and(|(c, v)| is_cidr(c) && v.parse::<u16>().is_ok()),
+        _ => false,
     }
 }
 
@@ -363,6 +395,12 @@ impl Sources {
                 .strip_prefix(k.as_str())
                 .and_then(|t| t.strip_prefix('\x1f'))
             {
+                // REQ: DSC-918 (T31.9b seventh review) - a record key never holds the separator:
+                // a rest that does is the rest of a longer source's name (a configured source's
+                // key is a prefix of it), so the whole subject is hashed.
+                if level > 0 && key.contains('\x1f') {
+                    return super::view::shown(a, level);
+                }
                 return pair(s, key);
             }
         }
@@ -433,7 +471,7 @@ fn is_ip(s: &str) -> bool {
 }
 
 /// Whether a text is an IP network (`192.0.2.0/24`, `2001:db8::/32`).
-fn is_cidr(s: &str) -> bool {
+pub(crate) fn is_cidr(s: &str) -> bool {
     s.split_once('/').is_some_and(|(ip, len)| {
         let Ok(ip) = ip.parse::<IpAddr>() else {
             return false;
@@ -470,6 +508,8 @@ fn clear_value(k: &str, v: &mut Value, rec: &Rec<'_>, top: bool, level: u8) {
         ("address", x) => only(x, is_address, rec, level),
         ("addresses" | "gateway", x) => only(x, is_ip, rec, level),
         ("cidr", x) => only(x, is_cidr, rec, level),
+        // REQ: DSC-918 (T31.9b seventh review) - a MAC must be one, at any depth.
+        ("mac", x) => only(x, is_mac, rec, level),
         ("vlan" | "vlan_id", x) => {
             if !x.is_number() {
                 hash_all(x, level);

@@ -575,8 +575,11 @@ impl Feed {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
+            // REQ: DSC-918 (T31.9b seventh review; ADR-1118 note (m)) - a puller is named by its
+            // API token or user, a name a person gave: hashed at level 1 (the same name still
+            // groups), as a pin's user is.
             .map(|(name, pulls)| Puller {
-                name: name.clone(),
+                name: super::view::shown(name, privacy_level),
                 pulls: *pulls,
             })
             .collect();
@@ -842,6 +845,8 @@ pub(crate) struct Producer {
     level: Option<u8>,
     /// The hash key's generation the tracked records were written with (`Ctx::key_gen`).
     key_gen: u64,
+    /// REQ: DSC-918 (T31.9b seventh review) - the sources whose refused records were logged once.
+    warned: std::collections::HashSet<String>,
 }
 
 /// The key a record is tracked and snapshotted by.
@@ -1005,6 +1010,7 @@ impl Producer {
             left_out: HashMap::new(),
             level: None,
             key_gen: 0,
+            warned: std::collections::HashSet::new(),
         }
     }
 
@@ -1264,6 +1270,21 @@ impl Producer {
                     );
                     ops.push(Op::Full(key, body));
                 }
+            }
+        }
+        // REQ: DSC-918 (T31.9b seventh review) - a source whose records the feed refuses (a
+        // configured name the configuration accepts but an observation's `source_instance` may not
+        // hold: a hidden format or bidirectional character, or more than its byte limit) is said
+        // once, by its label, besides `wrendns_cmdb_feed_refused_total`.
+        if refused > 0 {
+            let label = super::privacy::source_label(&batch.origin, ctx.level);
+            if self.warned.insert(label.clone()) {
+                tracing::warn!(
+                    source = %label,
+                    refused,
+                    "the observation feed refused records of a source: a configured name may hold a hidden format or bidirectional character, or be longer than {} bytes; rename it (DNS is unaffected)",
+                    wrendns_observation::record::INSTANCE_MAX
+                );
             }
         }
         if batch.complete {

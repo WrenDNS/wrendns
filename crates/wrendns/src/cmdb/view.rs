@@ -107,8 +107,10 @@ pub(crate) fn shown_key(own: &SourceId, key: &str, level: u8) -> String {
     if let Some(n) = key.strip_prefix("upstream:") {
         return format!("upstream:{}", shown(n, level));
     }
+    // REQ: DSC-918 (T31.9b seventh review) - the part before `|` is kept only when it is a CIDR.
     if let Some(rest) = key.strip_prefix("net:")
         && let Some((cidr, name)) = rest.split_once('|')
+        && super::privacy::is_cidr(cidr)
     {
         return format!("net:{cidr}|{}", shown(name, level));
     }
@@ -118,6 +120,39 @@ pub(crate) fn shown_key(own: &SourceId, key: &str, level: u8) -> String {
     // REQ: DSC-906, DSC-918 (owner decision 2026-12-01; T31.9b sixth review) - a key scoped by its
     // record's own source (a port's `<source>|<device>|<port>`) shows the source's label.
     super::privacy::scoped_key(own, key, level)
+}
+
+/// REQ: DSC-903, DSC-918 (T31.9b seventh review; ADR-1118 note (m)) - the stored record a manual
+/// change names by what the inventory page shows: at level 1 a record's source and key are shown as
+/// labels, so a change names the record by them. Each stored record's shown source and key are
+/// compared whole with these (a hash is never reversed, a key never parsed); a record named by its
+/// clear source or key matches only where that is what the page shows, so a caller cannot confirm
+/// a name by it. `None` when no record shows so, or more than one does.
+pub(crate) fn find_shown(
+    db: &CmdbDb,
+    source: &str,
+    key: &str,
+    level: u8,
+    sources: &Sources,
+) -> Result<Option<(String, String)>, CmdbError> {
+    db.read(|ops| {
+        let mut found = None;
+        for (stored, _, _) in ops.record_counts_by_source()? {
+            let own = sources.resolve(&stored);
+            if super::privacy::source_label(&own, level) != source {
+                continue;
+            }
+            for r in ops.records_of_source(&stored)? {
+                if shown_key(&own, &r.skey, level) == key {
+                    if found.is_some() {
+                        return Ok(None);
+                    }
+                    found = Some((stored.clone(), r.skey.clone()));
+                }
+            }
+        }
+        Ok(found)
+    })
 }
 
 /// The text of a `host_network` proposal, in its parts (`apply.rs` writes it).
@@ -443,6 +478,11 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)] // one store, every way a name could show
     fn dsc_906_level_one_hides_names_everywhere() {
+        // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
+        // made later: no test may change the process-wide key between.
+        let _key = crate::privacy::TEST_KEY_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (_d, mut e) = engine();
         // Every configured source is named with the searched word (owner decision 2026-12-01).
         let home = "unifi:secret-home";

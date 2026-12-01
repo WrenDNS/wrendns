@@ -366,8 +366,12 @@ impl Runtime {
             "gauge",
             "Source records held, by source instance.",
         );
+        // REQ: DSC-906, DSC-918 (T31.9b seventh review; ADR-1118 note (m)) - each source by its
+        // label at level 1, as the status shows it: metrics leave the node.
+        let (level, sources) = (self.level(), self.sources());
         for x in &s.sources {
-            w.sample("wrendns_cmdb_records", &[("source", &x.source)], x.held);
+            let label = super::privacy::source_label(&sources.resolve(&x.source), level);
+            w.sample("wrendns_cmdb_records", &[("source", &label)], x.held);
         }
         w.family(
             "wrendns_cmdb_proposals_open",
@@ -422,6 +426,11 @@ impl Runtime {
         let Some(inbox) = inbox.filter(|_| self.db().is_some()) else {
             return Err(self.not_here());
         };
+        // REQ: DSC-903, DSC-918 (T31.9b seventh review; ADR-1118 note (m)) - at privacy level 1
+        // a change names a record as the inventory shows it (its source's label and its key as
+        // shown), and its answer shows the records it moves the same way.
+        let level = self.level();
+        let sources = self.sources();
         let op = match w.op {
             CmdbOp::Link { source, key, to } => ManualOp::Link {
                 record: RecRef { source, key },
@@ -441,6 +450,15 @@ impl Runtime {
                     })
                     .collect(),
             },
+        };
+        let op = if level == 0 {
+            op
+        } else {
+            let db = self.db().ok_or_else(|| self.not_here())?;
+            let s = sources.clone();
+            tokio::task::spawn_blocking(move || shown_op(&db, op, level, &s))
+                .await
+                .map_err(|_| Problem::internal("the CMDB's record lookup did not finish"))??
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         inbox.command(Cmd::Manual {
@@ -465,18 +483,28 @@ impl Runtime {
                     .preview
                     .moves
                     .into_iter()
-                    .map(|m| CmdbMove {
-                        source: m.source,
-                        key: m.key,
-                        from: m.from,
-                        to: m.to,
-                        why: m.why.to_owned(),
+                    .map(|m| {
+                        let own = sources.resolve(&m.source);
+                        CmdbMove {
+                            source: super::privacy::source_label(&own, level),
+                            key: super::view::shown_key(&own, &m.key, level),
+                            from: m.from,
+                            to: m.to,
+                            why: m.why.to_owned(),
+                        }
                     })
                     .collect(),
                 devices: o.preview.devices,
                 notes: o.preview.notes,
                 result: o.result,
             }),
+            // At level 1 a record not found after the lookup is not named back (its stored
+            // source and key are clear); a CI id is the caller's own.
+            Err(ManualError::NotFound(s)) if level > 0 && !s.starts_with("no CI") => {
+                Err(Problem::not_found(
+                    "the record is gone (it may have left since the page was loaded)",
+                ))
+            }
             Err(ManualError::NotFound(s)) => Err(Problem::not_found(s)),
             Err(ManualError::Invalid(s)) => Err(Problem::new(Code::Conflict, s).hint(
                 "Preview it first with ?dryRun=true, and pick a record or device it applies to.",
@@ -484,6 +512,46 @@ impl Runtime {
             Err(ManualError::Db(s)) => Err(Problem::internal(s)),
         }
     }
+}
+
+/// REQ: DSC-903, DSC-918 (T31.9b seventh review) - a manual change's record references, given as
+/// the inventory shows them at level 1, as the stored records they name (`view::find_shown`). A
+/// reference that names no record as shown is not found: the answer is the same whether or not a
+/// record holds the clear name, so a caller cannot confirm one.
+fn shown_op(
+    db: &CmdbDb,
+    op: ManualOp,
+    level: u8,
+    sources: &super::privacy::Sources,
+) -> Result<ManualOp, Problem> {
+    let find = |r: RecRef| -> Result<RecRef, Problem> {
+        match super::view::find_shown(db, &r.source, &r.key, level, sources) {
+            Ok(Some((source, key))) => Ok(RecRef { source, key }),
+            // The reference is not echoed: the answer is the same for any reference that names
+            // no record as shown.
+            Ok(None) => Err(Problem::not_found(
+                "no record with that source and key as the inventory shows them",
+            )
+            .hint(
+                "At privacy level 1 a record is named by the source and key the inventory page shows.",
+            )),
+            Err(e) => Err(Problem::internal(e.to_string())),
+        }
+    };
+    Ok(match op {
+        ManualOp::Link { record, to } => ManualOp::Link {
+            record: find(record)?,
+            to,
+        },
+        ManualOp::Unlink { record } => ManualOp::Unlink {
+            record: find(record)?,
+        },
+        ManualOp::Split { device, records } => ManualOp::Split {
+            device,
+            records: records.into_iter().map(find).collect::<Result<_, _>>()?,
+        },
+        m @ ManualOp::Merge { .. } => m,
+    })
 }
 
 #[cfg(test)]
@@ -514,6 +582,11 @@ mod tests {
     /// one of several keeps its name.
     #[test]
     fn dsc_906_the_status_shows_a_sources_label_at_level_1() {
+        // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
+        // made later: no test may change the process-wide key between.
+        let _key = crate::privacy::TEST_KEY_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let c = cfg(
             "[[router]]\nname = \"secret#secret-hash\"\ntype = \"unifi\"\nurl = \"https://192.0.2.1\"\n\
              api_key_ref = \"k\"\n\

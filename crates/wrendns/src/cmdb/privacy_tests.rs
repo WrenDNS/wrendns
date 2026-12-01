@@ -800,6 +800,45 @@ fn dsc_918_a_clear_key_holds_only_what_its_class_allows() {
     let mut open = original.as_object().unwrap().clone();
     hide(&mut open, &cluster, "node:dns1", 0);
     assert_eq!(Value::Object(open), original, "level 0 changes nothing");
+    // REQ: DSC-918 (T31.9b seventh review) - a `mac` must be a MAC, at any depth; a record key
+    // is kept only in a shape the node builds from typed values, and a network's key keeps its
+    // `net:` part only when that is a CIDR.
+    let mut macs = json!({"mac": "marker-mac-text", "raw": {"mac": ["marker-mac-list", ["marker-mac-nested"]]}})
+        .as_object()
+        .unwrap()
+        .clone();
+    hide(&mut macs, &cluster, "node:dns1", 1);
+    let text = Value::Object(macs).to_string();
+    assert!(!text.contains("marker"), "{text}");
+    let mut mac = json!({"mac": "aa:bb:cc:00:00:01"})
+        .as_object()
+        .unwrap()
+        .clone();
+    hide(&mut mac, &cluster, "node:dns1", 1);
+    assert_eq!(mac["mac"], "aa:bb:cc:00:00:01", "a MAC stays");
+    let config = SourceId::fixed("config");
+    for k in [
+        "marker",
+        "ip:marker",
+        "subnet:marker",
+        "network:marker|0",
+        "net:marker|x",
+    ] {
+        let shown = crate::cmdb::view::shown_key(&config, k, 1);
+        assert!(!shown.contains("marker"), "{k}: {shown}");
+        assert_eq!(crate::cmdb::view::shown_key(&config, k, 0), k);
+    }
+    for k in [
+        "aa:bb:cc:00:00:01",
+        "192.0.2.7",
+        "ip:192.0.2.7",
+        "node:n1",
+        "subnet:192.0.2.0/24",
+        "network:192.0.2.0/24|20",
+        "service:n1|Udp:0.0.0.0:53",
+    ] {
+        assert_eq!(crate::cmdb::view::shown_key(&config, k, 1), k, "{k} stays");
+    }
     // Through the feed: the parent and the stable key built from plain text are hashed whole.
     let feed = Arc::new(Feed::default());
     feed.start("node-a", 2, 1);
@@ -859,6 +898,11 @@ const ODD_NAMES: &[&str] = &[
 /// the kind hashed.
 #[test]
 fn dsc_918_a_configured_source_has_one_label() {
+    // REQ: DSC-918 (T31.9b seventh review) - labels computed now are compared with output
+    // made later: no test may change the process-wide key between.
+    let _key = crate::privacy::TEST_KEY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let shown = |s: &str| crate::cmdb::view::shown(s, 1);
     let h = shown("marker-router");
     let router = SourceId::named("unifi", "marker-router");
@@ -959,5 +1003,29 @@ fn dsc_918_a_configured_source_has_one_label() {
     assert_eq!(
         none.subject("config\u{1f}client:marker-laptop", 0),
         "config/client:marker-laptop"
+    );
+}
+
+/// REQ: DSC-918 (T31.9b seventh review) - a pin's subject whose source is longer than a configured
+/// source it starts with (the rest of the name holds the separator) is hashed whole at level 1, not
+/// split at the separator; a subject of the configured source itself still shows its label.
+#[test]
+fn dsc_918_a_pin_subject_under_a_prefix_source_is_hashed_whole() {
+    let _key = crate::privacy::TEST_KEY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let sources = super::Sources::new(vec![SourceId::named("snmp", "marker-l")]);
+    for a in [
+        "snmp:marker-l\x1fmarker-r\x1f3c:22:fb:01:00:01",
+        "snmp:marker-l\x1fmarker|a|b\x1f3c:22:fb:01:00:01",
+    ] {
+        let s = sources.subject(a, 1);
+        assert!(!s.contains("marker"), "{s}");
+        assert_eq!(s, crate::cmdb::view::shown(a, 1));
+    }
+    let ok = sources.subject("snmp:marker-l\x1f3c:22:fb:01:00:01", 1);
+    assert!(
+        !ok.contains("marker") && ok.ends_with("/3c:22:fb:01:00:01"),
+        "{ok}"
     );
 }

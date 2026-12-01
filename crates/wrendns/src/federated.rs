@@ -348,6 +348,17 @@ fn settle_policy(
     }
 }
 
+/// REQ: DSC-918 (T31.9b seventh review) - a peer's read, given as it travels (JSON), answered as
+/// this node answers it: for the test that sweeps every way CMDB data leaves the node.
+#[cfg(test)]
+pub(crate) fn answer_wire(b: &dyn Backend, read: &serde_json::Value) -> String {
+    let r: Read = serde_json::from_value(read.clone()).unwrap_or_else(|e| panic!("{e}: {read}"));
+    match answer(b, r) {
+        Ok(v) => String::from_utf8_lossy(&v).into_owned(),
+        Err(e) => e,
+    }
+}
+
 /// Answers a peer's read from this node's own data.
 #[allow(clippy::too_many_lines)] // one arm per read
 fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {

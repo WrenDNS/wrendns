@@ -21,6 +21,8 @@ pub(crate) mod replication;
 pub(crate) mod resolve;
 pub(crate) mod runtime;
 #[cfg(test)]
+mod sweep_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_caps;
