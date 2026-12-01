@@ -458,11 +458,11 @@ pub fn schema_info() -> &'static SchemaInfo {
     })
 }
 
-/// A key that looks like a credential: the second net, whatever the table says. `*_file`, `*_path`,
-/// `*_scheme` and `*_ref` fields name where a secret is, or how it is sent, and aren't secrets
-/// themselves.
 /// Whether a key's name says it holds a credential (a secret, a password, a token, key material,
-/// a cookie). Shared with the observation feed's raw-record redaction (DSC-918).
+/// a cookie): the second net, whatever the table says. `*_file`, `*_path`, `*_scheme`, `*_ref` and
+/// `*_refs` fields name where a secret is, or how it is sent, and aren't secrets themselves. Shared
+/// with the observation feed's raw-record redaction (DSC-918), which adds its own words so that
+/// exemption never applies to a device's raw record.
 pub fn credential_name(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     // REQ: OPS-014 (ADR-903 §4) — `*_ref` and `header_refs` name a stored secret: a name, not

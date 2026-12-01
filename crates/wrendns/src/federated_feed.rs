@@ -12,7 +12,7 @@
 
 use wrendns_api::observations_api::{
     FeedReply, FeedRequest, ObservationPage, ObservationSnapshot, ObservationStatus, not_producer,
-    privacy_refused,
+    privacy_below, privacy_refused,
 };
 use wrendns_api::problem::Problem;
 use wrendns_api::{Backend, Shared};
@@ -104,9 +104,34 @@ impl Federated {
         Err(not_producer())
     }
 
+    /// The producer's status, asked by a member before it forwards a read.
+    fn producer_status(&self) -> Result<ObservationStatus, Problem> {
+        match self.ask_producer(&Read::ObservationsStatus)? {
+            FeedReply::Status(s) => Ok(*s),
+            FeedReply::Refused { code, detail, hint } => {
+                Err(FeedReply::problem(code, detail, hint))
+            }
+            _ => Err(not_producer()),
+        }
+    }
+
+    /// REQ: DSC-918, DSC-922 (ADR-1005 section 12; ADR-1118 note (m)) - before a member forwards
+    /// the observations or the snapshot it asks the producer's level: one below its own is refused
+    /// (422 `privacy_level`), so a member at level 1 never passes on a level-0 producer's clear
+    /// names. The producer itself answers 503 while its level changes, so a level lowered between
+    /// the two calls is not served either.
+    fn may_forward(&self, mine: u8) -> Result<(), Problem> {
+        let theirs = self.producer_status()?.privacy_level;
+        if theirs < mine {
+            return Err(privacy_below(mine, theirs));
+        }
+        Ok(())
+    }
+
     /// REQ: DSC-918 - a page: this node's own feed when it produces, else the producer's. A node
     /// at privacy level 2 or 3 refuses before it forwards (its `telemetry` is its own, so the
-    /// producer may run at a lower level; ADR-1005 section 12).
+    /// producer may run at a lower level; ADR-1005 section 12), and so does one above the
+    /// producer's level ([`Self::may_forward`]).
     pub(super) fn feed_page(&self, req: &FeedRequest) -> Result<ObservationPage, Problem> {
         let mine = self.local.observations_status()?;
         if mine.privacy_level >= 2 {
@@ -115,6 +140,7 @@ impl Federated {
         if mine.running || !mine.enabled {
             return self.local.observations(req);
         }
+        self.may_forward(mine.privacy_level)?;
         match self.ask_producer(&Read::Observations { req: req.clone() })? {
             FeedReply::Page(p) => Ok(*p),
             FeedReply::Refused { code, detail, hint } => {
@@ -124,7 +150,8 @@ impl Federated {
         }
     }
 
-    /// REQ: DSC-918 - a snapshot page, likewise (refused at privacy level 2 and above).
+    /// REQ: DSC-918 - a snapshot page, likewise (refused at privacy level 2 and above, and above the
+    /// producer's level).
     pub(super) fn feed_snapshot(&self, req: &FeedRequest) -> Result<ObservationSnapshot, Problem> {
         let mine = self.local.observations_status()?;
         if mine.privacy_level >= 2 {
@@ -133,6 +160,7 @@ impl Federated {
         if mine.running || !mine.enabled {
             return self.local.observations_snapshot(req);
         }
+        self.may_forward(mine.privacy_level)?;
         match self.ask_producer(&Read::ObservationsSnapshot { req: req.clone() })? {
             FeedReply::Snapshot(p) => Ok(*p),
             FeedReply::Refused { code, detail, hint } => {
@@ -143,19 +171,16 @@ impl Federated {
     }
 
     /// REQ: DSC-918 - the status: this node's own when it produces or the feed is off, else the
-    /// producer's.
+    /// producer's, with `refused_here` set when this node refuses the reads itself (its level is 2
+    /// or 3, or above the producer's), so its Settings card says so.
     pub(super) fn feed_status(&self) -> Result<ObservationStatus, Problem> {
         let mine = self.local.observations_status()?;
         if mine.running || !mine.enabled {
             return Ok(mine);
         }
-        match self.ask_producer(&Read::ObservationsStatus)? {
-            FeedReply::Status(s) => Ok(*s),
-            FeedReply::Refused { code, detail, hint } => {
-                Err(FeedReply::problem(code, detail, hint))
-            }
-            _ => Err(not_producer()),
-        }
+        let mut s = self.producer_status()?;
+        s.refused_here = mine.privacy_level >= 2 || mine.privacy_level > s.privacy_level;
+        Ok(s)
     }
 }
 

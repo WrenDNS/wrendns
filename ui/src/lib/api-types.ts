@@ -12298,7 +12298,7 @@ export interface components {
             /**
              * Format: int32
              * @description `telemetry.qlog.privacy_level`, 0 to 3: at 1 names are hashed; the feed cannot be on at 2
-             *     or 3 (owner decision 2026-11-30).
+             *     or 3 (owner decision 2026-11-30). Through a member that forwards, the producer's level.
              */
             privacy_level: number;
             /** @description The producer's node ID. */
@@ -12317,6 +12317,12 @@ export interface components {
              * @description Source records the normaliser refused.
              */
             refused: number;
+            /**
+             * @description The node that answered refuses the observations and the snapshot itself (422
+             *     `privacy_level`): its own privacy level is 2 or 3, or above the producer's, so it does not
+             *     pass on names the producer sends less hidden than its own level allows.
+             */
+            refused_here?: boolean;
             /**
              * Format: int64
              * @description The ring's fill and size, in bytes (`[cmdb_feed] ring_mib`).
@@ -23536,7 +23542,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3. */
+            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -23545,7 +23551,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level. */
+            /** @description The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -23600,7 +23606,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3. */
+            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -23609,7 +23615,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level. */
+            /** @description The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads. */
             503: {
                 headers: {
                     [name: string]: unknown;

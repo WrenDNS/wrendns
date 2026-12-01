@@ -462,8 +462,29 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
         d.text("attached_port", "port3");
         d
     };
+    // A router's network named after a person, and a configured upstream: their record ids
+    // (`net:<cidr>|<name>`, `upstream:<name>`) and the upstream's `key` hold the name.
+    let network = |t: i64| {
+        let mut n = Record::new(
+            "unifi:office",
+            "net:192.0.2.0/24|annas-iot",
+            RecKind::Network,
+            t,
+        );
+        n.text("key", "network:192.0.2.0/24|0")
+            .text("name", "annas-iot")
+            .text("cidr", "192.0.2.0/24");
+        n
+    };
+    let upstream = |t: i64| {
+        let mut u = Record::new("config", "upstream:annas-resolver", RecKind::Upstream, t);
+        u.text("key", "upstream:annas-resolver")
+            .text("name", "annas-resolver");
+        u
+    };
     for t in [w0, w0 + 60, w0 + 3_600] {
-        p.observe(&batch("config", vec![client(t)], t), &ctx(1));
+        p.observe(&batch("config", vec![client(t), upstream(t)], t), &ctx(1));
+        p.observe(&batch("unifi:office", vec![network(t)], t), &ctx(1));
         p.observe(&batch("k8s", vec![workload(t)], t), &ctx(1));
         p.observe(&batch("unifi:home", vec![placed()], t), &ctx(1));
     }
@@ -475,7 +496,9 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
     k.sort();
     assert_eq!(
         k,
-        ["full", "full", "full", "gone", "seen", "seen", "seen"],
+        [
+            "full", "full", "full", "full", "full", "gone", "seen", "seen", "seen", "seen", "seen"
+        ],
         "a stable hashed id: no new full ({items:?})"
     );
     let mut texts: Vec<String> = items.iter().map(Value::to_string).collect();
@@ -505,6 +528,14 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
         .iter()
         .find(|i| i["source_record_id"] == "aa:bb:cc:00:00:02" && i["kind"] == "full")
         .unwrap();
+    let net = format!(
+        "net:192.0.2.0/24|{}",
+        crate::cmdb::view::shown("annas-iot", 1)
+    );
+    assert!(
+        items.iter().any(|i| i["source_record_id"] == net.as_str()),
+        "the network's CIDR stays, its name is hashed ({net})"
+    );
     assert_eq!(placed["attrs"]["ap"], placed["raw"]["ap"]);
     assert_eq!(placed["raw"]["lldp"].as_array().unwrap().len(), 1);
 }
@@ -522,17 +553,26 @@ fn dsc_918_raw_redaction_and_names_reach_into_lists() {
             json!([
                 {"name": "annas-switch", "password": "pw-1", "x_passphrase": "pp-1", "community": "cm-1"},
                 [{"wpa_key": "wk-1", "bearer": "bt-1", "pin": "pn-1", "private": "pv-1"}],
+                {"cookie_file": "cf-1", "api_key_path": "kp-1", "apikey_ref": "kr-1",
+                 "bearer_file": "bf-1", "private_path": "pp-2", "api_key": "ak-2"},
+                {"preshared_key": "sk-1", "pre_shared_key": "sk-2", "shared_key": "sk-3",
+                 "x_iapp_key": "sk-4", "wlan_key": "sk-5", "encryption_key": "sk-6",
+                 "key": "sk-7", "wlankey": "sk-8"},
             ]),
         );
         r.text("auth_key", "ak-1");
+        r.text("device_key", "unifi:home|dk-1");
         p.observe(&batch("unifi:home", vec![r], AT), &ctx(level));
         let o = feed.snapshot(&req(None), level).unwrap().items.remove(0);
         let text = o.to_string();
         for s in [
-            "pw-1", "pp-1", "cm-1", "wk-1", "bt-1", "pn-1", "pv-1", "ak-1",
+            "pw-1", "pp-1", "cm-1", "wk-1", "bt-1", "pn-1", "pv-1", "ak-1", "cf-1", "kp-1", "kr-1",
+            "bf-1", "pp-2", "ak-2", "sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6", "sk-7", "sk-8",
         ] {
             assert!(!text.contains(s), "{s} left at level {level}: {text}");
         }
+        // The adapters' own non-secret keys stay: a device's key and a record's `key`.
+        assert_eq!(o["raw"]["device_key"], "unifi:home|dk-1", "{text}");
         assert_eq!(
             text.contains("annas-switch"),
             level == 0,
@@ -545,7 +585,7 @@ fn dsc_918_raw_redaction_and_names_reach_into_lists() {
 /// REQ: DSC-918 (T31.9b review; ADR-1118 note (m)) - the snapshot store (the latest body of every
 /// present record) never passes its cap, `ring_mib` and at least 4 MiB, whatever the records'
 /// sizes: a new record past it is not tracked and a tracked one whose body grows past it is
-/// forgotten, both counted `untracked`; the status and the metrics show the bytes.
+/// forgotten (and sent `gone`), both counted `untracked`; the status and the metrics show the bytes.
 #[test]
 fn dsc_918_snapshot_store_never_exceeds_its_cap() {
     let (feed, mut p) = running(1, 0);
@@ -603,6 +643,95 @@ fn dsc_918_snapshot_store_never_exceeds_its_cap() {
         )),
         "{text}"
     );
+}
+
+/// REQ: DSC-918 (T31.9b second review; ADR-1118 note (m)) - a tracked record that grows while the
+/// snapshot store is full loses its body but stays tracked: it is not sent `gone` while present (a
+/// `gone` means absent from two complete batches), it is sent `gone` once it really leaves, so the
+/// companion does not keep its stale body for ever, and `full` again once there is room. While a
+/// source's latest batch leaves records out the health reason `cmdb_feed_full` says so (never a
+/// DNS one), and it clears once that source's batches fit again.
+#[test]
+fn dsc_918_a_record_without_room_is_still_sent_gone_when_it_leaves() {
+    let (feed, mut p) = running(1, 0);
+    let epoch = u64::from_str_radix(&feed.status(true, 0).epoch.unwrap(), 16).unwrap();
+    let first = "aa:bb:cc:00:00:00";
+    let records = |first_note: Option<usize>, count: u32| -> Vec<Record> {
+        (0..count)
+            .filter_map(|n| {
+                let size = if n == 0 { first_note? } else { 6 * 1024 };
+                // The name changes with the note, so the record's body (and its hash) changes.
+                let mut r = device("unifi:home", n, &format!("dev-{n}-{size}"));
+                r.text("note", "z".repeat(size));
+                Some(r)
+            })
+            .collect()
+    };
+    let of_first = |items: &[Value], kind: &str| {
+        items
+            .iter()
+            .filter(|i| i["kind"] == kind && i["source_record_id"] == first)
+            .count()
+    };
+    p.observe(
+        &batch("unifi:home", records(Some(6 * 1024), 600), AT),
+        &ctx(0),
+    );
+    let st = feed.status(true, 0);
+    assert!(st.untracked > 0, "the store is full: {st:?}");
+    assert!(feed.left_out().is_some());
+    assert_eq!(
+        crate::health::feed_full_reasons(feed.left_out()).len(),
+        1,
+        "records left out raise one reason"
+    );
+    assert_eq!(crate::health::feed_full_reasons(None).len(), 0);
+    // The first record (stored) grows past the room left: its body leaves the snapshot, and
+    // nothing is sent for it (it is still there).
+    let head = st.head;
+    p.observe(
+        &batch("unifi:home", records(Some(15 * 1024), 600), AT + 60),
+        &ctx(0),
+    );
+    let (items, _) = read_all_at(&feed, &cursor(epoch, head), 0);
+    assert_eq!(of_first(&items, "gone"), 0, "{:?}", kinds(&items));
+    assert_eq!(of_first(&items, "full"), 0, "{:?}", kinds(&items));
+    let st = feed.status(true, 0);
+    assert!(st.snapshot_bytes <= st.snapshot_capacity_bytes, "{st:?}");
+    let in_snapshot = |feed: &Feed| {
+        let mut after = None;
+        let mut n = 0usize;
+        loop {
+            let s = feed.snapshot(&req(after.clone()), 0).unwrap();
+            n += s
+                .items
+                .iter()
+                .filter(|i| i["source_record_id"] == first)
+                .count();
+            match s.next {
+                Some(x) => after = Some(x),
+                None => break n,
+            }
+        }
+    };
+    assert_eq!(in_snapshot(&feed), 0, "its body is not in the snapshot");
+    // It leaves: two complete batches without it send `gone`.
+    let head = feed.status(true, 0).head;
+    p.observe(&batch("unifi:home", records(None, 600), AT + 120), &ctx(0));
+    p.observe(&batch("unifi:home", records(None, 600), AT + 180), &ctx(0));
+    let (items, _) = read_all_at(&feed, &cursor(epoch, head), 0);
+    assert_eq!(of_first(&items, "gone"), 1, "{:?}", kinds(&items));
+    // The others leave too, so there is room: the reason clears, and it comes back `full`.
+    p.observe(&batch("unifi:home", records(None, 3), AT + 240), &ctx(0));
+    p.observe(&batch("unifi:home", records(None, 3), AT + 300), &ctx(0));
+    let head = feed.status(true, 0).head;
+    p.observe(
+        &batch("unifi:home", records(Some(6 * 1024), 3), AT + 360),
+        &ctx(0),
+    );
+    let (items, _) = read_all_at(&feed, &cursor(epoch, head), 0);
+    assert_eq!(of_first(&items, "full"), 1, "{:?}", kinds(&items));
+    assert_eq!(feed.left_out(), None);
 }
 
 /// REQ: DSC-918, DSC-922 (T31.9b review; ADR-1005 section 12) - a read is answered only at the

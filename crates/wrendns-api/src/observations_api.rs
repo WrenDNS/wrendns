@@ -26,6 +26,26 @@ use crate::problem::{Code, Problem};
 pub const MAX_ITEMS: usize = 500;
 /// The most bytes of items a page carries (design section 3.3).
 pub const MAX_BYTES: usize = 1 << 20;
+/// REQ: DSC-918 (ADR-1118 note (m)) - the most reads of observations or of the snapshot one node
+/// serves at once: each decodes and encodes up to 1 MiB, so a further read is 503 until one ends.
+pub const MAX_CONCURRENT_READS: usize = 2;
+
+/// The routes' state: the backend and the permits for the two data reads.
+#[derive(Clone)]
+pub(crate) struct FeedState {
+    b: Shared,
+    reads: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+/// A permit for one data read, or 503 while [`MAX_CONCURRENT_READS`] are being served.
+fn read_permit(
+    reads: &std::sync::Arc<tokio::sync::Semaphore>,
+) -> Result<tokio::sync::OwnedSemaphorePermit, Problem> {
+    std::sync::Arc::clone(reads).try_acquire_owned().map_err(|_| {
+        Problem::unavailable("the node is already serving as many observation reads as it allows")
+            .hint("Ask again in a moment: a node serves two reads of observations or of the snapshot at once. DNS is unaffected.")
+    })
+}
 
 /// `GET /api/v1/observations` and `/observations/snapshot`: where to start and how much.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
@@ -150,8 +170,13 @@ pub struct ObservationStatus {
     /// Pulls by token or user name.
     pub pullers: Vec<Puller>,
     /// `telemetry.qlog.privacy_level`, 0 to 3: at 1 names are hashed; the feed cannot be on at 2
-    /// or 3 (owner decision 2026-11-30).
+    /// or 3 (owner decision 2026-11-30). Through a member that forwards, the producer's level.
     pub privacy_level: u8,
+    /// The node that answered refuses the observations and the snapshot itself (422
+    /// `privacy_level`): its own privacy level is 2 or 3, or above the producer's, so it does not
+    /// pass on names the producer sends less hidden than its own level allows.
+    #[serde(default)]
+    pub refused_here: bool,
 }
 
 /// What the producer answers a forwarded read with.
@@ -207,6 +232,19 @@ pub fn privacy_refused(level: u8) -> Problem {
     .hint("At query-log privacy level 2 and 3 no node sends observations (ADR-1005 section 12). Read the feed through a node at level 0 or 1, or lower this node's level.")
 }
 
+/// REQ: DSC-918, DSC-922 (ADR-1005 section 12; ADR-1118 note (m)) - a member would forward the read
+/// to a producer at a lower privacy level than its own: it refuses rather than pass on names less
+/// hidden than its own level allows.
+pub fn privacy_below(mine: u8, producer: u8) -> Problem {
+    Problem::new(
+        Code::PrivacyLevel,
+        format!(
+            "this node is at privacy level {mine} and the producer of observations at level {producer}: it doesn't pass on the producer's records"
+        ),
+    )
+    .hint("Read the feed through the producer or a node at its level, or set the same `telemetry.qlog.privacy_level` on both (ADR-1005 section 12).")
+}
+
 /// A cursor that can't continue: 410 `snapshot_required`, naming the floor's cursor.
 pub fn snapshot_required(floor: &str) -> Problem {
     Problem::new(
@@ -241,7 +279,10 @@ pub(crate) fn routes(backend: Shared) -> Router {
         .route("/api/v1/observations", get(observations))
         .route("/api/v1/observations/snapshot", get(observations_snapshot))
         .route("/api/v1/observations/status", get(observations_status))
-        .with_state(backend)
+        .with_state(FeedState {
+            b: backend,
+            reads: std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS)),
+        })
 }
 
 /// Observations after a cursor.
@@ -258,11 +299,11 @@ pub(crate) fn routes(backend: Shared) -> Router {
         (status = 400, body = Problem, description = "`after` is not a cursor."),
         (status = 403, body = Problem, description = "Not an API token with the scope `cmdb:observe`."),
         (status = 410, body = Problem, description = "`snapshot_required`: take a snapshot."),
-        (status = 422, body = Problem, description = "`privacy_level`: the node that answered is at privacy level 2 or 3."),
-        (status = 503, body = Problem, description = "The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level."),
+        (status = 422, body = Problem, description = "`privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's."),
+        (status = 503, body = Problem, description = "The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads."),
     ))]
 pub(crate) async fn observations(
-    State(b): State<Shared>,
+    State(st): State<FeedState>,
     Query(q): Query<FeedQuery>,
     ext: axum::http::Extensions,
 ) -> Response {
@@ -270,6 +311,12 @@ pub(crate) async fn observations(
         Ok(by) => by,
         Err(p) => return p.into_response(),
     };
+    // Held until the page is encoded below.
+    let _permit = match read_permit(&st.reads) {
+        Ok(p) => p,
+        Err(p) => return p.into_response(),
+    };
+    let b = st.b;
     let req = FeedRequest::from_query(q, by);
     match tokio::task::spawn_blocking(move || b.observations(&req)).await {
         Ok(Ok(p)) => Json(p).into_response(),
@@ -289,11 +336,11 @@ pub(crate) async fn observations(
         (status = 200, body = ObservationSnapshot, description = "The page."),
         (status = 400, body = Problem, description = "`after` is not a page token."),
         (status = 403, body = Problem, description = "Not an API token with the scope `cmdb:observe`."),
-        (status = 422, body = Problem, description = "`privacy_level`: the node that answered is at privacy level 2 or 3."),
-        (status = 503, body = Problem, description = "The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level."),
+        (status = 422, body = Problem, description = "`privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's."),
+        (status = 503, body = Problem, description = "The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads."),
     ))]
 pub(crate) async fn observations_snapshot(
-    State(b): State<Shared>,
+    State(st): State<FeedState>,
     Query(q): Query<FeedQuery>,
     ext: axum::http::Extensions,
 ) -> Response {
@@ -301,6 +348,12 @@ pub(crate) async fn observations_snapshot(
         Ok(by) => by,
         Err(p) => return p.into_response(),
     };
+    // Held until the page is encoded below.
+    let _permit = match read_permit(&st.reads) {
+        Ok(p) => p,
+        Err(p) => return p.into_response(),
+    };
+    let b = st.b;
     let req = FeedRequest::from_query(q, by);
     match tokio::task::spawn_blocking(move || b.observations_snapshot(&req)).await {
         Ok(Ok(p)) => Json(p).into_response(),
@@ -319,7 +372,8 @@ pub(crate) async fn observations_snapshot(
         (status = 200, body = ObservationStatus, description = "The status."),
         (status = 503, body = Problem, description = "The producer can't be reached or is too old."),
     ))]
-pub(crate) async fn observations_status(State(b): State<Shared>) -> Response {
+pub(crate) async fn observations_status(State(st): State<FeedState>) -> Response {
+    let b = st.b;
     match tokio::task::spawn_blocking(move || b.observations_status()).await {
         Ok(Ok(s)) => Json(s).into_response(),
         Ok(Err(p)) => p.into_response(),
@@ -347,6 +401,19 @@ mod tests {
         let again = FeedReply::problem(code, detail, hint);
         assert_eq!((again.status, again.code), (410, Code::SnapshotRequired));
         assert!(again.hint.unwrap().contains("snapshot"));
+    }
+
+    /// REQ: DSC-918 (T31.9b second review; ADR-1118 note (m)) - a node serves two data reads at
+    /// once: a third is 503 until one ends.
+    #[test]
+    fn dsc_918_two_reads_at_once() {
+        let reads = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_READS));
+        let a = read_permit(&reads).unwrap();
+        let _b = read_permit(&reads).unwrap();
+        let p = read_permit(&reads).unwrap_err();
+        assert_eq!(p.status, 503);
+        drop(a);
+        assert!(read_permit(&reads).is_ok());
     }
 
     /// REQ: DSC-918 - a query's page size is 1 to 500 (default 500) and 1 MiB.

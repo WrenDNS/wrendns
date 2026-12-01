@@ -3276,6 +3276,7 @@ impl Backend for ApiBackend {
         crate::health::slo_settings(&self.src.config.load())
     }
 
+    #[allow(clippy::too_many_lines)] // one reason list, each source's reasons in turn
     fn health(&self) -> wrendns_api::model::Health {
         let now = crate::pipeline::unix_now();
         let recent = self.timeseries(Step::Minute, now.saturating_sub(300), now);
@@ -3327,6 +3328,11 @@ impl Backend for ApiBackend {
                 )
                 .unwrap_or(i64::MAX),
             ),
+        ));
+        // REQ: DSC-918 (ADR-1118 note (m)) — a feed whose latest batches left records out for
+        // want of room: degraded, DNS unaffected.
+        reasons.extend(crate::health::feed_full_reasons(
+            self.src.cmdb.feed().left_out(),
         ));
         // REQ: OPS-014 (ADR-903 §3) — a locked store, or secrets on a data directory that isn't
         // kept: degraded, DNS unaffected.

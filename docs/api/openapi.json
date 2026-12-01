@@ -11432,7 +11432,7 @@
             }
           },
           "422": {
-            "description": "`privacy_level`: the node that answered is at privacy level 2 or 3.",
+            "description": "`privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11442,7 +11442,7 @@
             }
           },
           "503": {
-            "description": "The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level.",
+            "description": "The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11515,7 +11515,7 @@
             }
           },
           "422": {
-            "description": "`privacy_level`: the node that answered is at privacy level 2 or 3.",
+            "description": "`privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11525,7 +11525,7 @@
             }
           },
           "503": {
-            "description": "The feed is off, the producer can't be reached or is too old, or it is restarting at a new privacy level.",
+            "description": "The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads.",
             "content": {
               "application/json": {
                 "schema": {
@@ -32984,7 +32984,7 @@
           "privacy_level": {
             "type": "integer",
             "format": "int32",
-            "description": "`telemetry.qlog.privacy_level`, 0 to 3: at 1 names are hashed; the feed cannot be on at 2\nor 3 (owner decision 2026-11-30).",
+            "description": "`telemetry.qlog.privacy_level`, 0 to 3: at 1 names are hashed; the feed cannot be on at 2\nor 3 (owner decision 2026-11-30). Through a member that forwards, the producer's level.",
             "minimum": 0
           },
           "producer": {
@@ -33017,6 +33017,10 @@
             "format": "int64",
             "description": "Source records the normaliser refused.",
             "minimum": 0
+          },
+          "refused_here": {
+            "type": "boolean",
+            "description": "The node that answered refuses the observations and the snapshot itself (422\n`privacy_level`): its own privacy level is 2 or 3, or above the producer's, so it does not\npass on names the producer sends less hidden than its own level allows."
           },
           "ring_bytes": {
             "type": "integer",

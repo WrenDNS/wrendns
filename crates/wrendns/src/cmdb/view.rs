@@ -95,15 +95,26 @@ pub(crate) const NAME_ATTRS: [&str; 8] = [
     "namespace",
 ];
 
-/// A record key as shown: the keys built from a name (`client:<name>`, the workloads'
-/// `namespace/kind/name`) are hashed at privacy level 1, the others (MACs, device ids) stay. The
-/// observation feed's `source_record_id` follows the same rule (`feed.rs`, DSC-918).
+/// A record key as shown: the keys built from a name are hashed at privacy level 1 (a configured
+/// client's `client:<name>`, an upstream's `upstream:<name>`, the name part of a network's
+/// `net:<cidr>|<name>`, which keeps its CIDR, and the workloads' `namespace/kind/name`); the others
+/// (MACs, device ids, a node's id, a listener's `service:<node>|<address>`) stay. A record's `key`
+/// attribute is shown by the same rule. The observation feed's `source_record_id` and raw `key`
+/// follow it too (`feed.rs`, DSC-918, ADR-1118 note (m)).
 pub(crate) fn shown_key(source: &str, key: &str, level: u8) -> String {
     if level == 0 {
         return key.to_owned();
     }
     if let Some(n) = key.strip_prefix("client:") {
         return format!("client:{}", shown(n, level));
+    }
+    if let Some(n) = key.strip_prefix("upstream:") {
+        return format!("upstream:{}", shown(n, level));
+    }
+    if let Some(rest) = key.strip_prefix("net:")
+        && let Some((cidr, name)) = rest.split_once('|')
+    {
+        return format!("net:{cidr}|{}", shown(name, level));
     }
     if source == "k8s" {
         return shown(key, level);
@@ -141,6 +152,9 @@ fn record_of(r: &RecordRow, level: u8) -> CmdbRecord {
     if level > 0
         && let Some(o) = attrs.as_object_mut()
     {
+        if let Some(serde_json::Value::String(k)) = o.get_mut("key") {
+            *k = shown_key(&r.source, k, level);
+        }
         for k in NAME_ATTRS {
             match o.get(k).cloned() {
                 Some(serde_json::Value::String(s)) => {
@@ -380,6 +394,7 @@ mod tests {
     /// text, a record's key, the attributes that carry a name (access point, port, neighbours,
     /// owner) or a search (which then matches ids and MACs only).
     #[test]
+    #[allow(clippy::too_many_lines)] // one store, every way a name could show
     fn dsc_906_level_one_hides_names_everywhere() {
         let (_d, mut e) = engine();
         let mk = |k: &str, m: &str| {
@@ -411,11 +426,33 @@ mod tests {
         .unwrap();
         let mut keyless = host("config", "client:secret-keyless", "", 1_000_000);
         keyless.text("name", "secret-keyless");
+        // A configured upstream and a router's network, named by a person: the record key
+        // (`upstream:<name>`, `net:<cidr>|<name>`) and the upstream's `key` hold the name.
+        let mut upstream = crate::cmdb::model::Record::new(
+            "config",
+            "upstream:secret-resolver",
+            crate::cmdb::model::RecKind::Upstream,
+            1_000_000,
+        );
+        upstream
+            .text("key", "upstream:secret-resolver")
+            .text("name", "secret-resolver");
         e.ingest(
-            batch("config", vec![client, keyless], true, 1_000_000),
+            batch("config", vec![client, keyless, upstream], true, 1_000_000),
             1_000_000,
         )
         .unwrap();
+        let mut net = crate::cmdb::model::Record::new(
+            "unifi:office",
+            "net:192.0.2.0/24|secret-iot",
+            crate::cmdb::model::RecKind::Network,
+            1_000_000,
+        );
+        net.text("key", "network:192.0.2.0/24|0")
+            .text("name", "secret-iot")
+            .text("cidr", "192.0.2.0/24");
+        e.ingest(batch("unifi:office", vec![net], true, 1_000_000), 1_000_000)
+            .unwrap();
         let everything = |level: u8| -> String {
             let page = list(
                 e.db(),
@@ -445,6 +482,10 @@ mod tests {
         let hidden = everything(1);
         assert!(!hidden.contains("secret"), "a name leaked: {hidden}");
         assert!(hidden.contains("client:"), "the key keeps its shape");
+        assert!(
+            hidden.contains("net:192.0.2.0/24|") && hidden.contains("upstream:"),
+            "a network's key keeps its CIDR, an upstream's its shape: {hidden}"
+        );
         // A search finds an id or a MAC, never a name.
         let by = |q: &str, level: u8| {
             list(
@@ -459,7 +500,11 @@ mod tests {
             .items
             .len()
         };
-        assert_eq!(by("secret", 0), 4);
+        assert_eq!(
+            by("secret", 0),
+            6,
+            "four devices, the upstream and the network"
+        );
         assert_eq!(
             by("keyless", 1),
             0,

@@ -1307,6 +1307,11 @@ fn obs_003_answer_search_skips_peers_that_do_not_announce_the_feature() {
 /// and a status from this build, or, from an older build, the error its handler gives a read it
 /// can't decode.
 fn feed_handler(old: bool) -> wrendns_cluster::net::RpcHandler {
+    feed_handler_at(old, 1)
+}
+
+/// [`feed_handler`] with a producer at privacy level `level`.
+fn feed_handler_at(old: bool, level: u8) -> wrendns_cluster::net::RpcHandler {
     use wrendns_api::observations_api::{FeedReply, ObservationPage, ObservationStatus};
     Arc::new(move |_peer, _kind, body| {
         let text = String::from_utf8_lossy(&body).into_owned();
@@ -1322,7 +1327,7 @@ fn feed_handler(old: bool) -> wrendns_cluster::net::RpcHandler {
                     enabled: true,
                     running: true,
                     producer: Some("the-primary".into()),
-                    privacy_level: 1,
+                    privacy_level: level,
                     ..ObservationStatus::default()
                 }))
             } else if text.contains("\"observations\"") && text.contains("\"after\":null") {
@@ -1478,6 +1483,29 @@ fn dsc_918_level_2_member_does_not_forward() {
         assert_ne!(*status, StatusCode::OK, "{i}: {body}");
         assert!(body.get("items").is_none(), "{i}: {body}");
     }
+}
+
+/// REQ: DSC-918, DSC-922 (T31.9b second review; ADR-1005 section 12, ADR-1118 note (m)) - a member
+/// at privacy level 1 does not pass on a level-0 producer's records: the observations and the
+/// snapshot are refused (422 `privacy_level`) and its status says it refuses them; at the
+/// producer's level it forwards. A level-2 member's status says it refuses too.
+#[test]
+fn dsc_918_member_above_the_producers_level_does_not_forward() {
+    let r = feed_reads_at(feed_handler_at(false, 0), Some(1));
+    for i in [0, 1, 3] {
+        let (status, body) = &r[i];
+        assert_eq!(*status, StatusCode::UNPROCESSABLE_ENTITY, "{i}: {body}");
+        assert_eq!(body["code"], "privacy_level", "{i}: {body}");
+        assert!(body.get("items").is_none(), "{i}: {body}");
+    }
+    assert_eq!(r[2].0, StatusCode::OK, "{:?}", r[2].1);
+    assert_eq!(r[2].1["privacy_level"], 0);
+    assert_eq!(r[2].1["refused_here"], true, "{:?}", r[2].1);
+    let same = feed_reads_at(feed_handler_at(false, 1), Some(1));
+    assert_eq!(same[0].0, StatusCode::OK, "{:?}", same[0].1);
+    assert_eq!(same[2].1["refused_here"], false, "{:?}", same[2].1);
+    let two = feed_reads_at(feed_handler_at(false, 1), Some(2));
+    assert_eq!(two[2].1["refused_here"], true, "{:?}", two[2].1);
 }
 
 /// REQ: DSC-918 (T31.9b review; design section 3.3; ADR-1118 note (m)) - the observations and the

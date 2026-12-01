@@ -238,6 +238,23 @@ pub(crate) fn feed_reasons(quiet_ms: Option<i64>) -> Vec<HealthReason> {
     )]
 }
 
+/// REQ: DSC-918 (T31.9b review; ADR-1118 note (m)) - the latest batch of a source left records out
+/// of the observation feed for want of room (the snapshot store's cap or the tracked records' cap):
+/// new devices are then not sent to the companion. One degraded reason, never a DNS one.
+pub(crate) fn feed_full_reasons(left_out: Option<u64>) -> Vec<HealthReason> {
+    let Some(n) = left_out else {
+        return Vec::new();
+    };
+    vec![reason(
+        DEGRADED,
+        "cmdb_feed_full",
+        format!(
+            "the observation feed has no room for {n} source records, so they are not sent to the CMDB companion (a new device may be among them). Raise `[cmdb_feed] ring_mib`. DNS is unaffected"
+        ),
+        "#/settings",
+    )]
+}
+
 /// REQ: DSC-908, CLD-920 (ADR-1096 point 5; T36.10a0) — a change the upgrade gate is holding back
 /// because a member's build does not know the new section or secret kind: degraded, DNS
 /// unaffected. `holds` are the refusals' words, which name the member and its version.
