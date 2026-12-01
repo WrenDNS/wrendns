@@ -142,6 +142,9 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
     comp: `https://${COMP_HOST}:${P.comp}`,
     evil: `https://${EVIL_HOST}:${P.comp}`,
     plain: `http://${ip}:${P.plain}`,
+    // H by a name (M9): plain HTTP on the shell's name, reached through the proxy, so the browser
+    // does not see loopback even when the stubs run on it (`--lan 127.0.0.1`, the tunnel run).
+    plainName: `http://${NODE_HOST}:${P.plain}`,
   };
   const frameOrigins = [O.ss]; // same-site with the companion's name (section 7.14.2)
   const launchOrigins = [O.ss, O.xs]; // every HTTPS shell origin
@@ -235,7 +238,7 @@ export async function startStubs({ portBase = 18440, lan = null, quiet = false }
     const sfd = req.headers['sec-fetch-dest'];
     const sfm = req.headers['sec-fetch-mode'];
     const origin = req.headers.origin;
-    const shellOrigins = https ? [O.ss, O.xs] : [O.plain];
+    const shellOrigins = https ? [O.ss, O.xs] : [O.plain, O.plainName];
     const { all, session } = sessionOf(req, https);
     const entry = {
       server: 'node',
