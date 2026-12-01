@@ -681,7 +681,7 @@ fn clu_004_replicated_sink_meets_api_limits() {
             json!({"type": "webhook", "url": "https://u:p@c.example/in"}),
         ),
     ];
-    let (ok, bad) = node_managed::sinks(&entries);
+    let (ok, bad, _) = node_managed::sinks(&entries);
     let names: Vec<String> = ok.iter().map(|s| s.name.to_string()).collect();
     assert_eq!(names, vec!["ok"], "{bad:?}");
     assert_eq!(bad.len(), 5);
@@ -689,13 +689,15 @@ fn clu_004_replicated_sink_meets_api_limits() {
 
 /// REQ: API-014, CLU-004 (review of 2026-12-01) - at upgrade, a sink an older version stored with
 /// a URL whose secret it did not count (`?secret=`, one of the names added in this version) is
-/// left out alone: the configuration still builds (the node starts, the other sinks and the OTLP
-/// export run), and the reason names the field, shows the URL redacted and says what to do. The
-/// stored OTLP export is not held to the API's rule at start and keeps running.
-#[test]
-fn api_014_upgrade_leaves_out_a_stored_sink_with_a_newly_secret_url() {
-    let dir = tempfile::tempdir().unwrap();
-    let state = wrendns_store::state::State::open(&dir.path().join("state.db")).unwrap();
+/// left out alone: the configuration still builds (the node starts, the other sinks run), and the
+/// reason names the field, shows the URL redacted and says what to do. A stored OTLP export whose
+/// endpoint holds such a credential (`?jwt=`) is held to the same rule and left out the same way.
+/// Both are shown, not running, with the reason: the sinks list and the export's page (which the
+/// UI shows), not only the log.
+#[tokio::test]
+async fn api_014_upgrade_leaves_out_a_stored_sink_with_a_newly_secret_url() {
+    let h = bare();
+    let state = h.auth.state();
     for (kind, name, body) in [
         (
             SINK,
@@ -717,7 +719,7 @@ fn api_014_upgrade_leaves_out_a_stored_sink_with_a_newly_secret_url() {
             .put_managed(kind, name, &body.to_string(), None, None, 1, "test")
             .unwrap();
     }
-    let entries = crate::managed::entries(&state);
+    let entries = crate::managed::entries(state);
     let merged = crate::managed::merge(&Config::default(), &entries).unwrap();
     let names: Vec<&str> = merged
         .telemetry
@@ -726,7 +728,38 @@ fn api_014_upgrade_leaves_out_a_stored_sink_with_a_newly_secret_url() {
         .map(|s| s.name.as_str())
         .collect();
     assert_eq!(names, ["fine"]);
-    assert!(merged.telemetry.managed_otlp.is_some());
+    assert!(merged.telemetry.managed_otlp.is_none(), "left out too");
+    assert_eq!(merged.telemetry.managed_sink_left_out.len(), 1);
+    assert!(merged.telemetry.managed_otlp_left_out.is_some());
+    // Through the node: a change through the API reloads the configuration with the stored rows.
+    let (s, _, out) = h
+        .call("PUT", &format!("{SINKS}/other"), Some(&webhook()))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let (s, _, list) = h.call("GET", SINKS, None).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let text = list.to_string();
+    assert!(!text.contains("PlantedS1nk"), "{text}");
+    let items = list["items"].as_array().unwrap();
+    let old = items.iter().find(|i| i["name"] == "old").unwrap();
+    assert_eq!(old["running"], false, "{old}");
+    let reason = old["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("left out at load")
+            && reason.contains("https://c.example/in?secret=<redacted>"),
+        "{reason}"
+    );
+    assert!(items.iter().any(|i| i["name"] == "fine"), "{text}");
+    let (s, _, otlp) = h.call("GET", OTLP_URL, None).await;
+    assert_eq!(s, StatusCode::OK, "{otlp}");
+    assert!(!otlp.to_string().contains("PlantedOtlp"), "{otlp}");
+    assert_eq!(otlp["active"], false, "{otlp}");
+    assert_eq!(otlp["source"], "api", "{otlp}");
+    let reason = otlp["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("left out at load") && reason.contains("`endpoint` carries a credential"),
+        "{reason}"
+    );
     let old = entries.sinks.iter().find(|(n, _)| n == "old").unwrap();
     let why = crate::sink_settings::stored_limits(&old.1).unwrap_err();
     assert!(

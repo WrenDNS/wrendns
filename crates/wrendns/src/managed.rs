@@ -331,10 +331,16 @@ impl Entries {
 }
 
 impl Entries {
-    /// REQ: API-016 (T23.11) — the stored sinks that validate (those that don't are logged and
-    /// left out alone, CLU-004), with the fields a body never carries cleared.
-    pub(crate) fn valid_sinks(&self) -> Vec<wrendns_config::SinkConfig> {
+    /// REQ: API-016 (T23.11) — the stored sinks that validate, with the fields a body never
+    /// carries cleared, and those that don't (logged and left out alone, CLU-004), with why.
+    pub(crate) fn valid_sinks(
+        &self,
+    ) -> (
+        Vec<wrendns_config::SinkConfig>,
+        Vec<(wrendns_config::SinkConfig, String)>,
+    ) {
         let mut ok = Vec::new();
+        let mut left_out = Vec::new();
         for (name, s) in &self.sinks {
             let mut s = s.clone();
             s.name = wrendns_config::SafeString::new(name).unwrap_or(s.name);
@@ -350,25 +356,40 @@ impl Entries {
             if errs.is_empty() {
                 ok.push(s);
             } else {
-                warn!(sink = %name, "left out the stored event sink `{name}`: {}", errs.join("; "));
+                let why = errs.join("; ");
+                warn!(sink = %name, "left out the stored event sink `{name}`: {why}");
+                left_out.push((s, why));
             }
         }
-        ok
+        (ok, left_out)
     }
 
-    /// REQ: API-016 (T23.11) — the stored OTLP export, if it validates.
-    pub(crate) fn valid_otlp(&self) -> Option<wrendns_config::OtlpConfig> {
-        let mut o = self.otlp.clone()?;
+    /// REQ: API-016 (T23.11) — the stored OTLP export, if it validates; else, when there is one,
+    /// it with why it was left out.
+    pub(crate) fn valid_otlp(
+        &self,
+    ) -> (
+        Option<wrendns_config::OtlpConfig>,
+        Option<(wrendns_config::OtlpConfig, String)>,
+    ) {
+        let Some(mut o) = self.otlp.clone() else {
+            return (None, None);
+        };
         o.headers.clear();
         o.traces_sample_every = 0;
         o.traces_slow_ms = 0;
         o.tls_ca = None;
-        let errs = wrendns_config::otlp_errors(&o);
+        let mut errs = wrendns_config::otlp_errors(&o);
+        // REQ: API-014 (ADR-1118) - held at start to the API's rule, as a sink is.
+        if let Err(why) = crate::sink_settings::stored_otlp_limits(&o) {
+            errs.push(why);
+        }
         if errs.is_empty() {
-            Some(o)
+            (Some(o), None)
         } else {
-            warn!("skipping the stored OTLP export: {}", errs.join("; "));
-            None
+            let why = errs.join("; ");
+            warn!("left out the stored OTLP export: {why}");
+            (None, Some((o, why)))
         }
     }
 }
@@ -650,8 +671,11 @@ fn apply_one_of(cfg: &mut Config, own: &Config, e: &Entries) {
 /// dropped alone).
 fn overlay_node_managed(cfg: &mut Config, e: &Entries) {
     crate::node_managed::overlay_providers(cfg, e.valid_oidc_providers());
-    crate::node_managed::overlay_sinks(cfg, e.valid_sinks());
-    crate::node_managed::overlay_otlp(cfg, e.valid_otlp());
+    let (sinks, sinks_left_out) = e.valid_sinks();
+    let (otlp, otlp_left_out) = e.valid_otlp();
+    crate::node_managed::overlay_sinks(cfg, sinks);
+    crate::node_managed::overlay_otlp(cfg, otlp);
+    crate::node_managed::note_left_out(cfg, sinks_left_out, otlp_left_out);
 }
 
 /// `file` plus the entries (names the files already use are skipped), if the result validates

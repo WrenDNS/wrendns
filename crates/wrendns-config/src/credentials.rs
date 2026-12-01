@@ -410,17 +410,18 @@ struct Scan {
 /// is taken and the union of their spans is the secret, so an ambiguous URL is redacted more,
 /// never less:
 /// - Every [`MARKER`] already there (it stands for a credential).
-/// - The user information, read two ways: up to the last `@` inside the authority that a host
-///   follows (RFC 3986), and up to the last `@` anywhere that a host follows when the authority
-///   holds an `@`, or a `:` that isn't a port (a password with a raw `/`, `?`, `#` or `@`); else
-///   up to the last such `@` with no `/` or `=` between the authority and it (a user name or a
-///   password of digits with a raw `?` or `#`). Of the user information, the password is the
-///   credential, or the user name when there is none; the whole of it when the user name holds
-///   one of `@ / ? # ; & =`.
+/// - The user information, read three ways, none of which lets a host test decide whether there
+///   is any: up to the last `@` of the authority (the text between `://` and the first
+///   `/ ? #`), whatever follows it; up to the last `@` before the first `?` or `#` (the reading
+///   of `main`, kept as the floor); and, when the authority holds an `@` or a `:` that isn't a
+///   port (a password with a raw `/`, `?`, `#` or `@`), up to the last `@` anywhere that a host
+///   follows, else the last `@`; or else up to the last `@` with no `/` or `=` between the
+///   authority and it (a user name or a password of digits with a raw `?` or `#`). Of the user
+///   information, the password is the credential, or the user name when there is none; the
+///   whole of it when the user name holds one of `@ / ? # ; & =`.
 /// - Without a scheme (`user:password@host:port`, a member's advertised address) the same, with
-///   a port required after the host, so `name@example.com` is not read as one.
-/// - Each secret parameter ([`param_spans`]) after the host of every reading, and, when no `@`
-///   in the authority is followed by a host, after the authority itself.
+///   a host and port required after the `@`, so `name@example.com` is not read as one.
+/// - Each secret parameter's value, anywhere ([`param_spans`]).
 fn scan(url: &str) -> Scan {
     let mut spans: Vec<(usize, usize)> = url
         .match_indices(MARKER)
@@ -443,34 +444,48 @@ fn scan(url: &str) -> Scan {
     };
     let a_end = end_of(0);
     let auth = &rest[..a_end];
-    let ats: Vec<usize> = rest
-        .match_indices('@')
-        .map(|(i, _)| i)
+    let all: Vec<usize> = rest.match_indices('@').map(|(i, _)| i).collect();
+    let hosted: Vec<usize> = all
+        .iter()
+        .copied()
         .filter(|&i| host_port(&rest[i + 1..end_of(i + 1)], scheme.is_none()))
         .collect();
-    let rfc = ats.iter().copied().rfind(|&i| i < a_end);
+    // With a scheme, the host test never decides whether there is user information: any `@`
+    // counts. Without one (`user:password@host:port`) a host and port must follow it.
+    let any = if scheme.is_some() { &all } else { &hosted };
+    let rfc = any.iter().copied().rfind(|&i| i < a_end);
     let wide = if auth.contains('@') || (auth.contains(':') && !host_port(auth, false)) {
-        ats.last().copied()
+        // The host test only chooses among the `@` (the last one a host follows), else the last.
+        hosted
+            .last()
+            .or_else(|| scheme.and_then(|_| all.last()))
+            .copied()
     } else {
-        ats.iter()
+        any.iter()
             .copied()
             .rfind(|&i| i > a_end && !rest[a_end..i].contains(['/', '=']))
     };
     let mut hosts = Vec::new();
-    let mut tails = Vec::new();
     for at in [rfc, wide].into_iter().flatten() {
         userinfo_span(url, s, s + at, &mut spans);
-        let host_end = end_of(at + 1);
-        hosts.push((s + at + 1, s + host_end));
-        tails.push(s + host_end);
+        hosts.push((s + at + 1, s + end_of(at + 1)));
+    }
+    // The reading of `main` (the floor): from the first `://`, the last `@` before the first
+    // `?` or `#`, whatever is around it.
+    if let Some(m) = url.find("://").map(|i| i + 3) {
+        let stop = url[m..].find(['?', '#']).map_or(url.len(), |e| m + e);
+        if let Some(at) = url[m..stop].rfind('@').map(|a| m + a) {
+            userinfo_span(url, m, at, &mut spans);
+            let host_end = url[at + 1..]
+                .find(['/', '?', '#'])
+                .map_or(url.len(), |e| at + 1 + e);
+            hosts.push((at + 1, host_end));
+        }
     }
     if rfc.is_none() {
         hosts.push((s, s + a_end));
-        tails.push(s + a_end);
     }
-    for t in tails {
-        param_spans(url, t, &mut spans);
-    }
+    param_spans(url, &mut spans);
     hosts.sort_unstable();
     hosts.dedup();
     spans.sort_unstable();
@@ -569,14 +584,16 @@ fn name_at(b: &[u8], p: usize) -> Option<usize> {
     (i > p && b.get(i) == Some(&b'=')).then_some(i)
 }
 
-/// The secret values of the parameters in `url` after `from` (a separator, or the end). A name
-/// starts after any of `/ ; ? & #` (path parameters, a second `?`, a fragment's own path and
-/// query); a secret value runs to the next separator that starts another `name=`, so a value
-/// holding a raw `;`, `@`, `?` or `#` is covered whole.
-fn param_spans(url: &str, from: usize, out: &mut Vec<(usize, usize)>) {
+/// The secret values of the parameters anywhere in `url`. A name starts after any of
+/// `/ ; ? & #` (path parameters, a second `?`, a fragment's own path and query, and a `?` inside
+/// a password, as `main` read it); a secret value ends only at `&`, or at `#` while it is in the
+/// query (before any `#`), so a value holding a raw `/ ? ; = @` is hidden whole.
+fn param_spans(url: &str, out: &mut Vec<(usize, usize)>) {
     let b = url.as_bytes();
-    let mut p = from + 1;
+    let mut fragment = false;
+    let mut p = 1;
     while p < b.len() {
+        fragment |= b[p - 1] == b'#';
         let eq = separator(b[p - 1])
             .then(|| name_at(b, p))
             .flatten()
@@ -586,7 +603,7 @@ fn param_spans(url: &str, from: usize, out: &mut Vec<(usize, usize)>) {
             continue;
         };
         let mut q = eq + 1;
-        while q < b.len() && !(separator(b[q]) && name_at(b, q + 1).is_some()) {
+        while q < b.len() && b[q] != b'&' && (fragment || b[q] != b'#') {
             q += 1;
         }
         if q > eq + 1 {
@@ -1042,6 +1059,113 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// REQ: API-014 (review of 2026-12-01) — the floor: `redact_url` as it is on `main`, copied
+    /// unchanged (only renamed `main_redact_url`). The branch may hide more than this, never less.
+    #[allow(clippy::all, clippy::pedantic, dead_code, unreachable_pub)]
+    mod main_oracle {
+        use super::super::MARKER;
+
+        /// `scheme://user:password@host...` → where the password starts and ends. Conservative: the user
+        /// information runs to the last `@` before any `?` or `#`, so a password with a stray `/` is
+        /// still found.
+        fn password_span(url: &str) -> Option<(usize, usize)> {
+            let start = url.find("://")? + 3;
+            let stop = url[start..]
+                .find(['?', '#'])
+                .map_or(url.len(), |i| start + i);
+            let at = start + url[start..stop].rfind('@')?;
+            let colon = start + url[start..at].find(':')?;
+            (colon + 1 < at).then_some((colon + 1, at))
+        }
+
+        /// `(from, to)` of the user name of `url` when it has no password: a token can be the user name
+        /// (`https://ghp_…@github.com/org/repo.git`).
+        fn user_span(url: &str) -> Option<(usize, usize)> {
+            let start = url.find("://")? + 3;
+            let stop = url[start..]
+                .find(['?', '#'])
+                .map_or(url.len(), |i| start + i);
+            let at = start + url[start..stop].rfind('@')?;
+            let end = match url[start..at].find(':') {
+                Some(i) => start + i,
+                None => at,
+            };
+            (end > start).then_some((start, end))
+        }
+
+        /// Query parameters whose values are credentials (ADR-903 §4, amended): a list URL can carry its
+        /// token there (`https://lists.example/ads.txt?token=…`).
+        const SECRET_QUERY_PARAMS: &[&str] = &[
+            "token",
+            "key",
+            "apikey",
+            "api_key",
+            "access_token",
+            "auth",
+            "sig",
+            "signature",
+            "password",
+        ];
+
+        /// `(from, to)` of each secret query value in `url` (the name is kept).
+        fn secret_query_spans(url: &str) -> Vec<(usize, usize)> {
+            let end = url.find('#').unwrap_or(url.len());
+            let Some(q) = url[..end].find('?') else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            let mut pos = q + 1;
+            for seg in url[q + 1..end].split('&') {
+                let seg_start = pos;
+                pos += seg.len() + 1;
+                let Some(eq) = seg.find('=') else {
+                    continue;
+                };
+                let name = &seg[..eq];
+                if eq + 1 < seg.len()
+                    && SECRET_QUERY_PARAMS
+                        .iter()
+                        .any(|p| name.eq_ignore_ascii_case(p))
+                {
+                    out.push((seg_start + eq + 1, seg_start + seg.len()));
+                }
+            }
+            out
+        }
+
+        /// The spans of `url` that are credentials, in order: the password, else the user name, and each
+        /// secret query value.
+        pub(super) fn url_edits(url: &str) -> Vec<(usize, usize)> {
+            let mut edits = Vec::new();
+            match password_span(url) {
+                Some(span) => edits.push(span),
+                None => edits.extend(user_span(url)),
+            }
+            edits.extend(secret_query_spans(url));
+            edits.sort_unstable();
+            edits
+        }
+
+        /// REQ: API-014 — `url` with its credentials replaced by [`MARKER`]: the password (or, without
+        /// one, the user name) and the secret query values. `None` when it holds none.
+        #[must_use]
+        pub fn main_redact_url(url: &str) -> Option<String> {
+            let edits = url_edits(url);
+            if edits.is_empty() {
+                return None;
+            }
+            let mut out = String::with_capacity(url.len());
+            let mut last = 0;
+            for (from, to) in edits {
+                out.push_str(&url[last..from]);
+                out.push_str(MARKER);
+                last = to;
+            }
+            out.push_str(&url[last..]);
+            Some(out)
+        }
+    }
+
     fn upstream() -> Value {
         json!({
             "name": "nextdns",
@@ -1083,8 +1207,8 @@ mod tests {
         );
         assert_eq!(
             redact_url("https://h.example/a?x=1&API_KEY=k#frag").as_deref(),
-            Some("https://h.example/a?x=1&API_KEY=<redacted>"),
-            "names are case-insensitive; a value runs to the next `name=` (`#frag` may be its tail)"
+            Some("https://h.example/a?x=1&API_KEY=<redacted>#frag"),
+            "names are case-insensitive; a query value ends at `&` or `#`"
         );
         assert_eq!(redact_url("https://h.example/a?tokens=1&q=token"), None);
         assert_eq!(redact_url("https://h.example/a?token="), None, "empty");
@@ -1473,21 +1597,41 @@ client_secret = "cl13nt"
         secrets: Vec<String>,
     }
 
+    /// Every host the generated set puts after user information, plain and odd.
+    const HOSTS: [&str; 18] = [
+        "h.example",
+        "h.example:8443",
+        "192.0.2.7:443",
+        "[2001:db8::7]:853",
+        "[fe80::1%25eth0]:853",
+        "[fe80::1%eth0]",
+        "b\u{fc}cher.example",
+        "xn--bcher-kva.example",
+        "host.example:",
+        "host.example:dns",
+        "h.example:443:1",
+        "a.example,b.example",
+        "h.example\\x",
+        "h.example x",
+        "{host}",
+        "",
+        "h.example:99999999",
+        "x@y.example",
+    ];
+
     /// The generated set: user information with and without a password (passwords holding each
-    /// of `@ : / ? # ; & = %` and all of them), ports, no path; secret query and fragment values
-    /// under every listed name in mixed case and percent-encoded, holding `@` and `;`; a second
-    /// `?`, a fragment with a path and its own query or a leading `?`, path parameters; and the
+    /// of `@ : / ? # ; & = %` and all of them), followed by any host at all ([`HOSTS`]: IPv6 with
+    /// a zone, raw and percent-encoded, internationalised, characters outside a host's alphabet,
+    /// missing and odd ports, none) and by a path, a query, a fragment or nothing; secret query
+    /// and fragment values under every listed name in mixed case and percent-encoded, holding
+    /// `@ ; / ? =` and base64 padding, followed by another parameter or a fragment; a second `?`,
+    /// a fragment with a path and its own query or a leading `?`, path parameters; and the
     /// scheme-less `user:password@host:port`.
     fn generated() -> Vec<Planted> {
         let mut passwords: Vec<String> = "@:/?#;&=%".chars().map(|c| format!("ZQ{c}WK")).collect();
         passwords.extend(["ZQ@:/?#;&=%WK".into(), "ZQ%40W%2FK".into(), "ZQWKXV".into()]);
-        let hosts = [
-            "h.example",
-            "h.example:8443",
-            "192.0.2.7:443",
-            "[2001:db8::7]:853",
-        ];
-        let paths = ["", "/dns-query", "/a/b.txt"];
+        let hosts = HOSTS;
+        let paths = ["", "/dns-query", "/a/b.txt", "?q=1", "#f", "/p?x=1#y"];
         let mixed = |n: &str, k: usize| -> String {
             match k % 3 {
                 0 => n.to_owned(),
@@ -1509,7 +1653,9 @@ client_secret = "cl13nt"
                 }
             }
         };
-        let values = ["JQXZV", "JQX@ZV", "JQX;ZV"];
+        let values = [
+            "JQXZV", "JQX@ZV", "JQX;ZV", "JQ/XZ=", "JQ?XZ=", "JQ;XZ==", "JQX/ZV==", "JQ=XZ",
+        ];
         let mut out = Vec::new();
         for (k, pw) in passwords.iter().enumerate() {
             for host in hosts {
@@ -1539,10 +1685,17 @@ client_secret = "cl13nt"
         for (k, n) in SECRET_QUERY_PARAMS.iter().enumerate() {
             for (j, v) in values.iter().enumerate() {
                 let name = mixed(n, k + j);
-                for host in ["h.example", "h.example:443"] {
+                for host in [
+                    "h.example",
+                    "h.example:443",
+                    "[fe80::1%25eth0]:853",
+                    "b\u{fc}cher.example",
+                ] {
                     for form in [
                         format!("https://{host}?{name}={v}"),
                         format!("https://{host}/q?a=1&{name}={v}&b=2"),
+                        format!("https://{host}/q?{name}={v}#frag"),
+                        format!("https://{host}/q#{name}={v}&b=2"),
                         format!("https://{host}/q?a=1?{name}={v}"),
                         format!("https://{host}/q??{name}={v}"),
                         format!("https://{host}/q#{name}={v}"),
@@ -1642,13 +1795,20 @@ client_secret = "cl13nt"
             ),
             ("https://h/q??token=S", "https://h/q??token=<redacted>"),
             ("https://h/a;token=S", "https://h/a;token=<redacted>"),
+            ("https://tok/en@h/", "https://<redacted>@h/"),
+            // An `@` before the query, as `main` read it: the whole text before it is the user
+            // name (the cost of redacting more: the host is hidden in the display).
+            (
+                "https://cdn.example/gh/o/r@latest/list.txt",
+                "https://<redacted>@latest/list.txt",
+            ),
         ] {
             assert_eq!(redact_url(url).as_deref(), Some(shown), "{url}");
             assert!(url_has_marker(shown), "{shown}");
         }
         for plain in [
             "bob@example.com",
-            "https://cdn.example/gh/o/r@latest/list.txt",
+            "https://h.example/a?email=a@b.example",
             "https://h.example/a?q=a:b@c",
             "https://h.example/a?tokens=1#x=token",
             "/dns-query?q=a:b@c",
@@ -1674,5 +1834,195 @@ client_secret = "cl13nt"
             json!({"url": "https://me:<redacted>@evil.example/p/@x", "headers": {"A": MARKER}});
         let current = json!({"url": "https://me:pw@good.example/p/@x", "headers": {"A": "v"}});
         assert!(restore_markers("upstream", &mut sent, Some(&current)).is_err());
+    }
+
+    /// A deterministic set of odd strings: pieces of URLs (schemes, `@ : / ? # ; & =`, listed
+    /// names, odd hosts, the marker) joined at random.
+    fn fuzzed(n: usize) -> Vec<String> {
+        const PIECES: &[&str] = &[
+            "https://",
+            "tls://",
+            "1x://",
+            "me",
+            ":",
+            "@",
+            "/",
+            "?",
+            "#",
+            ";",
+            "&",
+            "=",
+            "==",
+            "%40",
+            "%25",
+            "token=",
+            "key=",
+            "Sig=",
+            "h.example",
+            ":443",
+            "[fe80::1%25eth0]",
+            "[2001:db8::7]",
+            "b\u{fc}cher",
+            ",",
+            "\\",
+            " ",
+            "ZQ",
+            "WK",
+            "7443",
+            MARKER,
+        ];
+        let mut state: u64 = 0x5eed_1234_abcd_0001;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(state >> 33).unwrap_or(0)
+        };
+        (0..n)
+            .map(|_| {
+                let len = 1 + next() % 9;
+                (0..len).map(|_| PIECES[next() % PIECES.len()]).collect()
+            })
+            .collect()
+    }
+
+    /// The text of a shown URL with each marker as one character no URL here holds.
+    fn without_markers(s: &str) -> String {
+        s.replace(MARKER, "\u{0}")
+    }
+
+    /// REQ: API-014 — the floor: every piece of 3 or more characters of what `main` hid in `u`,
+    /// and does not show elsewhere, is hidden by `redact_url` too. A string `main` panics on
+    /// (overlapping spans) shows nothing there and is skipped.
+    fn assert_floor(u: &str) {
+        let edits = main_oracle::url_edits(u);
+        if edits.windows(2).any(|w| w[0].1 > w[1].0) {
+            return;
+        }
+        let Some(main) = main_oracle::main_redact_url(u) else {
+            return;
+        };
+        let main = without_markers(&main);
+        let new = without_markers(&url_shown(u));
+        for &(a, b) in &edits {
+            let hidden: Vec<char> = u[a..b].chars().collect();
+            for i in 0..hidden.len() {
+                for j in i + 3..=hidden.len() {
+                    let piece: String = hidden[i..j].iter().collect();
+                    assert!(
+                        main.contains(&piece) || !new.contains(&piece),
+                        "{u}: main hides `{piece}`, the branch shows {new}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// REQ: API-014 (review of 2026-12-01) — the branch hides at least what `main` hid, over the
+    /// generated set, the earlier rounds' forms and a large fuzzed set.
+    #[test]
+    fn api_014_redaction_hides_at_least_what_main_hid() {
+        let mut all: Vec<String> = generated().into_iter().map(|p| p.url).collect();
+        all.extend(fuzzed(30_000));
+        all.extend(
+            [
+                "https://me:A?B@d3.example/dns-query/@x",
+                "https://cdn.example/gh/o/r@latest/list.txt",
+                "https://h.example:443/a@b",
+                "https://me:x?token=a@h/?key=b",
+                "https://me:S3CR?token=x@h/",
+                "https://user@h.example/?email=a@b.example",
+                "https://h.example/a?x=1&API_KEY=k#frag",
+            ]
+            .map(str::to_owned),
+        );
+        assert!(all.len() > 30_000);
+        for u in &all {
+            assert_floor(u);
+        }
+    }
+
+    /// REQ: API-014 (review of 2026-12-01) — the round trip over the fuzzed set: every string
+    /// `redact_url` changes reads as holding the marker, redacts to itself, and sent back gives
+    /// the original.
+    #[test]
+    fn api_014_fuzzed_urls_round_trip() {
+        let mut changed = 0;
+        // A URL that already holds the marker is refused at load (`marker_paths`): never stored.
+        for u in fuzzed(30_000).into_iter().filter(|u| !u.contains(MARKER)) {
+            let Some(r) = redact_url(&u) else {
+                continue;
+            };
+            changed += 1;
+            assert!(url_has_marker(&r), "{u}: {r}");
+            assert_eq!(redact_url(&r).as_deref(), Some(r.as_str()), "{u}");
+            let current = json!({"name": "x", "url": u});
+            let mut shown = current.clone();
+            redact_entry("list", &mut shown);
+            restore_markers("list", &mut shown, Some(&current))
+                .unwrap_or_else(|e| panic!("{u}: {e:?}"));
+            assert_eq!(shown, current, "{u}");
+        }
+        assert!(changed > 1000, "{changed}");
+    }
+
+    /// REQ: API-014 (review of 2026-12-01) — the last check's HIGH and MEDIUM probes, exactly as
+    /// written: user information followed by a host outside a host's alphabet is redacted whole
+    /// to the authority's last `@`, and a secret value holding a raw `/ ? ;` and padding is
+    /// hidden whole (it ends only at `&`, or `#` in a query).
+    #[test]
+    fn api_014_review_probes_are_redacted() {
+        for host_and_rest in [
+            "[fe80::1%25eth0]:853/dns-query",
+            "b\u{fc}cher.example/dns-query",
+            "host.example:/x",
+            "host.example:dns/x",
+            "h.example:443:1/",
+            "a.example,b.example/x",
+            "h.example\\x",
+            "h.example /x",
+            "{host}/x",
+            "/x",
+            "",
+        ] {
+            let url = format!("https://me:PW@{host_and_rest}");
+            assert_eq!(
+                redact_url(&url),
+                Some(format!("https://me:<redacted>@{host_and_rest}")),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            redact_url("tls://me:PW@[fe80::1%25eth0]:853").as_deref(),
+            Some("tls://me:<redacted>@[fe80::1%25eth0]:853")
+        );
+        for (url, shown) in [
+            (
+                "https://h.example/x?key=Zq9X/w7Kp=",
+                "https://h.example/x?key=<redacted>",
+            ),
+            (
+                "https://h.example/x?sig=Zq9X/w7Kp==&x=1",
+                "https://h.example/x?sig=<redacted>&x=1",
+            ),
+            (
+                "https://h.example/x?token=Zq9X?w7Kp=a",
+                "https://h.example/x?token=<redacted>",
+            ),
+            (
+                "https://h.example/x?token=Zq9X;w7Kp==",
+                "https://h.example/x?token=<redacted>",
+            ),
+            (
+                "https://h.example/x?token=a;b=c#f",
+                "https://h.example/x?token=<redacted>#f",
+            ),
+            (
+                "https://h.example/x#token=a#b&c=1",
+                "https://h.example/x#token=<redacted>&c=1",
+            ),
+        ] {
+            assert_eq!(redact_url(url).as_deref(), Some(shown), "{url}");
+        }
     }
 }

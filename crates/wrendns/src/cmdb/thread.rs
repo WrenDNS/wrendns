@@ -595,34 +595,39 @@ mod tests {
         );
     }
 
-    /// REQ: API-014, DSC-902 (ADR-1118, note of 2026-12-01) - an upstream record an older version
-    /// stored with the password in its address is rewritten by the configuration batch the thread
-    /// reads at start, so an upgrade cleans the store without waiting for a reload. The old value
-    /// is left neither in unused space of the database nor in its WAL (`secure_delete`, and a
-    /// truncating checkpoint after the first flush): a byte check of a short value a node
-    /// advertised, which the compression of its record keeps readable.
-    #[test]
-    #[allow(clippy::too_many_lines)] // one planted store, its start and every check of it
-    fn api_014_start_rewrites_an_upstream_address_stored_with_its_password() {
-        const URL: &str = "https://me:plantedpw4b2d@doh.example/dns-query?token=plantedq9";
-        const NODE: &str = "https://adv:S3CRadv@192.0.2.50:8443";
-        const NODE_PW: &[u8] = b"S3CRadv";
-        // REQ: API-014 (review of 2026-12-01) - records no source reports again: an upstream
-        // since removed from the configuration, and a member that left the cluster.
-        const GONE_URL: &str = "https://me:ZQgoneUP77@old.example/dns-query?token=ZQgoneTK78";
-        const LEFT: &str = "https://adv:ZQgoneND79@192.0.2.60:8443";
-        const LEFT_PW: &[u8] = b"ZQgoneND79";
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(FILE_NAME);
-        let holds = |what: &[u8]| {
-            ["", "-wal"].iter().any(|s| {
-                std::fs::read(format!("{}{s}", file.display()))
-                    .is_ok_and(|b| b.windows(what.len()).any(|w| w == what))
-            })
-        };
+    const URL: &str = "https://me:plantedpw4b2d@doh.example/dns-query?token=plantedq9";
+    const NODE: &str = "https://adv:S3CRadv@192.0.2.50:8443";
+    const NODE_PW: &[u8] = b"S3CRadv";
+    // REQ: API-014 (review of 2026-12-01) - records no source reports again: an upstream since
+    // removed from the configuration, and a member that left the cluster.
+    const GONE_URL: &str = "https://me:ZQgoneUP77@old.example/dns-query?token=ZQgoneTK78";
+    const LEFT: &str = "https://adv:ZQgoneND79@192.0.2.60:8443";
+    const LEFT_PW: &[u8] = b"ZQgoneND79";
+    /// The planted secrets a byte check looks for: short values a node advertised (which the
+    /// compression of its record keeps readable) and the removed upstream's.
+    const PLANTED: [&[u8]; 4] = [NODE_PW, LEFT_PW, b"ZQgoneUP77", b"ZQgoneTK78"];
+
+    /// Whether the database file or its WAL holds `what`.
+    fn holds(file: &std::path::Path, what: &[u8]) -> bool {
+        ["", "-wal"].iter().any(|s| {
+            std::fs::read(format!("{}{s}", file.display()))
+                .is_ok_and(|b| b.windows(what.len()).any(|w| w == what))
+        })
+    }
+
+    /// The planted secrets `file` or its WAL holds, readable.
+    fn held(file: &std::path::Path) -> Vec<String> {
+        PLANTED
+            .iter()
+            .filter(|pw| holds(file, pw))
+            .map(|pw| String::from_utf8_lossy(pw).into_owned())
+            .collect()
+    }
+
+    /// What an older version wrote: the addresses as configured.
+    fn plant_old_store(file: &std::path::Path) {
         {
-            // What an older version wrote: the addresses as configured.
-            let db = Arc::new(CmdbDb::open(&file).unwrap());
+            let db = Arc::new(CmdbDb::open(file).unwrap());
             let mut e = Engine::open(&db, 999_000).unwrap();
             let mut r = Record::new("config", "upstream:nextdns", RecKind::Upstream, 999_000);
             r.text("key", "upstream:nextdns")
@@ -663,10 +668,24 @@ mod tests {
             }
             e.flush(999_000, true).unwrap();
         }
+        // The node addresses are short enough to stay readable in the compressed records.
         assert!(
-            holds(NODE_PW) && holds(LEFT_PW),
+            holds(file, NODE_PW) && holds(file, LEFT_PW),
             "the planted addresses are readable in the file"
         );
+    }
+
+    /// REQ: API-014, DSC-902 (ADR-1118, note of 2026-12-01) - an upstream record an older version
+    /// stored with the password in its address is rewritten at start, so an upgrade cleans the
+    /// store without waiting for a reload. The old value is left neither in unused space of the
+    /// database nor in its WAL (`secure_delete`, and a truncating checkpoint after the first
+    /// pass): checked on the running node once it publishes its first status, before the stop,
+    /// and again once it is closed.
+    #[test]
+    fn api_014_start_rewrites_an_upstream_address_stored_with_its_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE_NAME);
+        plant_old_store(&file);
         let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000_000);
         let (mut a, inbox, snap, dbslot) = args(dir.path(), clock);
         a.feeds.nodes = Some(Arc::new(|| {
@@ -690,6 +709,7 @@ mod tests {
         let h = spawn(a).unwrap();
         let mut attrs = String::new();
         let mut left_behind = Vec::new();
+        let mut running = vec!["not reached".to_owned()];
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(50));
             if let Some(db) = dbslot.load().as_ref() {
@@ -698,19 +718,26 @@ mod tests {
                     .unwrap()
                     .map(|r| r.attrs)
                     .unwrap_or_default();
-                // The start rewrite runs before the first pass; wait for that pass too (it
-                // publishes the first status).
+                // The start rewrite runs before the first pass; that pass checkpoints the WAL
+                // and then publishes the first status.
                 if attrs.contains("<redacted>") && snap.load().disk_bytes > 0 {
                     left_behind = [("config", "upstream:oldone"), ("cluster", "node:n9")]
                         .iter()
                         .map(|(s, k)| db.read(|o| o.record_get(s, k)).unwrap().unwrap())
                         .collect();
+                    // REQ: API-014 (review of 2026-12-01) - on the running node, before the
+                    // stop: the checkpoint after the pass did it, not the one at stop.
+                    running = held(&file);
                     break;
                 }
             }
         }
         inbox.stop();
         h.join().unwrap();
+        assert!(
+            running.is_empty(),
+            "running: {running:?} in the file or its WAL"
+        );
         // The records no source reports keep their rows, rewritten.
         assert_eq!(left_behind.len(), 2);
         for r in &left_behind {
@@ -732,22 +759,30 @@ mod tests {
             !attrs.contains("plantedpw4b2d") && !attrs.contains("plantedq9"),
             "{attrs}"
         );
-        // While the database is still open (as on a running node), and once it is closed.
-        for pw in [NODE_PW, LEFT_PW, &b"ZQgoneUP77"[..], &b"ZQgoneTK78"[..]] {
-            assert!(
-                !holds(pw),
-                "open: {} is in the file or its WAL",
-                String::from_utf8_lossy(pw)
-            );
-        }
+        // Once it is closed.
         dbslot.store(Arc::new(None));
-        for pw in [NODE_PW, LEFT_PW, &b"ZQgoneUP77"[..], &b"ZQgoneTK78"[..]] {
-            assert!(
-                !holds(pw),
-                "closed: {} is in the file or its WAL",
-                String::from_utf8_lossy(pw)
-            );
-        }
+        assert_eq!(held(&file), Vec::<String>::new(), "closed");
+    }
+
+    /// REQ: API-014 (ADR-1118, review of 2026-12-01) - a stop that comes before the first pass
+    /// still empties the WAL of the start rewrite: checked while the database is still open.
+    #[test]
+    fn api_014_a_stop_before_the_first_pass_still_empties_the_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE_NAME);
+        plant_old_store(&file);
+        let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000_000);
+        let (a, inbox, snap, dbslot) = args(dir.path(), clock);
+        // Stopped before it starts: the first `take` returns the stop, before any pass.
+        inbox.stop();
+        spawn(a).unwrap().join().unwrap();
+        assert_eq!(
+            snap.load().disk_bytes,
+            0,
+            "no pass ran (no status was published)"
+        );
+        assert!(dbslot.load().is_some(), "the database is still open");
+        assert_eq!(held(&file), Vec::<String>::new(), "open, after the stop");
     }
 
     /// REQ: API-014 (ADR-1118, review of 2026-12-01) - a truncating checkpoint another

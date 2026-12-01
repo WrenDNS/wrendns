@@ -370,11 +370,15 @@ pub(crate) fn providers(entries: &[Entry]) -> (Vec<OidcProvider>, Vec<String>) {
     (ok, bad)
 }
 
-/// REQ: API-016 (T23.11) — the sinks among `entries` that validate, and what was wrong with the
-/// others. The name is the entry's, whatever the body says.
-pub(crate) fn sinks(entries: &[Entry]) -> (Vec<SinkConfig>, Vec<String>) {
+/// REQ: API-016 (T23.11) — the sinks among `entries` that validate, what was wrong with the
+/// others, and those of the others that could be read, with why they were left out. The name is
+/// the entry's, whatever the body says.
+pub(crate) fn sinks(
+    entries: &[Entry],
+) -> (Vec<SinkConfig>, Vec<String>, Vec<(SinkConfig, String)>) {
     let mut ok = Vec::new();
     let mut bad = Vec::new();
+    let mut left_out = Vec::new();
     for e in entries.iter().filter(|e| e.kind == SINK) {
         let mut body = e.body.clone();
         if let Some(o) = body.as_object_mut() {
@@ -394,18 +398,30 @@ pub(crate) fn sinks(entries: &[Entry]) -> (Vec<SinkConfig>, Vec<String>) {
                 if errs.is_empty() {
                     ok.push(s);
                 } else {
-                    bad.push(format!("sink `{}`: {}", e.name, errs.join("; ")));
+                    let why = errs.join("; ");
+                    bad.push(format!("sink `{}`: {why}", e.name));
+                    left_out.push((s, why));
                 }
             }
             Err(err) => bad.push(format!("sink `{}`: {err}", e.name)),
         }
     }
-    (ok, bad)
+    (ok, bad, left_out)
 }
 
-/// REQ: API-016 (T23.11) — the OTLP export among `entries`, if it validates.
-pub(crate) fn otlp(entries: &[Entry]) -> (Option<OtlpConfig>, Vec<String>) {
+/// The OTLP export among `entries` if it validates, what was wrong otherwise, and the export
+/// left out with why, when it could be read.
+type OtlpChecked = (
+    Option<OtlpConfig>,
+    Vec<String>,
+    Option<(OtlpConfig, String)>,
+);
+
+/// REQ: API-016 (T23.11) — the OTLP export among `entries`, if it validates. REQ: API-014
+/// (ADR-1118) — held to the API's rule for its `endpoint` too, as a sink is.
+pub(crate) fn otlp(entries: &[Entry]) -> OtlpChecked {
     let mut bad = Vec::new();
+    let mut left_out = None;
     for e in entries.iter().filter(|e| e.kind == OTLP) {
         match serde_json::from_value::<OtlpConfig>(e.body.clone()) {
             Ok(mut o) => {
@@ -413,16 +429,44 @@ pub(crate) fn otlp(entries: &[Entry]) -> (Option<OtlpConfig>, Vec<String>) {
                 o.traces_sample_every = 0;
                 o.traces_slow_ms = 0;
                 o.tls_ca = None;
-                let errs = wrendns_config::otlp_errors(&o);
-                if errs.is_empty() {
-                    return (Some(o), bad);
+                let mut errs = wrendns_config::otlp_errors(&o);
+                if let Err(why) = crate::sink_settings::stored_otlp_limits(&o) {
+                    errs.push(why);
                 }
-                bad.push(format!("the OTLP export: {}", errs.join("; ")));
+                if errs.is_empty() {
+                    return (Some(o), bad, None);
+                }
+                let why = errs.join("; ");
+                bad.push(format!("the OTLP export: {why}"));
+                left_out = Some((o, why));
             }
             Err(err) => bad.push(format!("the OTLP export: {err}")),
         }
     }
-    (None, bad)
+    (None, bad, left_out)
+}
+
+/// REQ: API-014, CLU-004 (ADR-1118) — records the sinks and the OTLP export made in the UI that
+/// were left out, so the sinks list and the export's page show them as not running with the
+/// reason. A sink the files define (by name) wins and is not listed as left out.
+pub(crate) fn note_left_out(
+    cfg: &mut Config,
+    sinks: Vec<(SinkConfig, String)>,
+    otlp: Option<(OtlpConfig, String)>,
+) {
+    for (s, why) in sinks {
+        let t = &mut cfg.telemetry;
+        if t.sink.iter().any(|f| f.name == s.name)
+            || t.managed_sink.iter().any(|m| m.name == s.name)
+        {
+            continue;
+        }
+        t.managed_sink_left_out.retain(|(q, _)| q.name != s.name);
+        t.managed_sink_left_out.push((s, why));
+    }
+    if otlp.is_some() {
+        cfg.telemetry.managed_otlp_left_out = otlp;
+    }
 }
 
 /// REQ: API-016 (T23.11) — merges `sinks` into `cfg` as the node-managed ones: a sink the files
@@ -512,14 +556,15 @@ pub(crate) fn overlay_blob(cfg: &mut Config, bytes: &[u8]) {
         }
     };
     let (ok, bad) = providers(&entries);
-    let (sink_ok, sink_bad) = sinks(&entries);
-    let (otlp_ok, otlp_bad) = otlp(&entries);
+    let (sink_ok, sink_bad, sink_left) = sinks(&entries);
+    let (otlp_ok, otlp_bad, otlp_left) = otlp(&entries);
     for b in bad.iter().chain(&sink_bad).chain(&otlp_bad) {
         warn_once("an entry", b);
     }
     overlay_providers(cfg, ok);
     overlay_sinks(cfg, sink_ok);
     overlay_otlp(cfg, otlp_ok);
+    note_left_out(cfg, sink_left, otlp_left);
     // REQ: DNS-006, OPS-011, OPS-012 (T27.2, T27.11, ADR-1006) — this node's per-node sections.
     crate::node_settings::overlay_blob(cfg, &entries);
     // REQ: API-902 (T27.13, ADR-956 §2) — this node's guarded entries, under its own files.
@@ -612,14 +657,15 @@ pub(crate) fn overlay_own(cfg: &mut Config, state_path: &Path) {
     };
     let entries = parse(&export(&state)).unwrap_or_default();
     let (ok, bad) = providers(&entries);
-    let (sink_ok, sink_bad) = sinks(&entries);
-    let (otlp_ok, otlp_bad) = otlp(&entries);
+    let (sink_ok, sink_bad, sink_left) = sinks(&entries);
+    let (otlp_ok, otlp_bad, otlp_left) = otlp(&entries);
     for b in bad.iter().chain(&sink_bad).chain(&otlp_bad) {
         warn!("a node-managed entry on this node is ignored: {b}");
     }
     overlay_providers(cfg, ok);
     overlay_sinks(cfg, sink_ok);
     overlay_otlp(cfg, otlp_ok);
+    note_left_out(cfg, sink_left, otlp_left);
     // REQ: DNS-006, OPS-011, OPS-012 (T27.2, T27.11, ADR-1006) — the per-node sections it holds.
     crate::node_settings::overlay_blob(cfg, &entries);
     // REQ: DSC-919 (T42.1) - the IDs this node keeps for the devices a file defines without one.
@@ -653,8 +699,8 @@ pub(crate) fn seed_once(state_path: &Path, cluster_dir: &Path, hash: &str, bytes
         .map(|m| (m.kind, m.name))
         .collect();
     let (valid, _) = providers(&entries);
-    let (valid_sinks, _) = sinks(&entries);
-    let (valid_otlp, _) = otlp(&entries);
+    let (valid_sinks, ..) = sinks(&entries);
+    let (valid_otlp, ..) = otlp(&entries);
     let rows: Vec<(String, String, String)> = entries
         .iter()
         .filter(|e| !have.iter().any(|(k, n)| *k == e.kind && *n == e.name))

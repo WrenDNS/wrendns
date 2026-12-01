@@ -583,6 +583,127 @@ async fn api_014_a_shown_url_sent_back_keeps_a_password_with_raw_characters() {
     }
 }
 
+/// REQ: API-014 (review of 2026-12-01, third round) — the last check's probes through the real
+/// API: a password before a host outside a host's alphabet (an IPv6 zone, a non-ASCII name, an
+/// empty port, a comma) and a secret value holding a raw `/ ? ;` with base64 padding. No piece
+/// of 3 or more characters of the secret is shown by `GET /config/entries`, the PUT response or
+/// `GET /lists`, and the definition sent back unchanged keeps the real secret.
+#[tokio::test]
+async fn api_014_odd_hosts_and_values_are_hidden_and_kept() {
+    let toml: Vec<String> = ODD_URLS
+        .iter()
+        .map(|(name, upstream, url, _)| {
+            let table = if *upstream { "upstream" } else { "list" };
+            format!("[[{table}]]\nname = \"{name}\"\nurl = '{url}'\n")
+        })
+        .collect();
+    let h = harness(&toml.concat());
+    let pieces = |secret: &str| -> Vec<String> {
+        let c: Vec<char> = secret.chars().collect();
+        c.windows(3).map(|w| w.iter().collect()).collect()
+    };
+    let (s, _, lists) = h.call("GET", "/api/v1/lists", None).await;
+    assert_eq!(s, StatusCode::OK, "{lists}");
+    let lists = lists.to_string();
+    for (name, upstream, _, secret) in ODD_URLS {
+        let (s, _, v) = h.call("GET", "/api/v1/config/entries", None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let def = entry(&v, name)["definition"].clone();
+        let shown = def["url"].as_str().unwrap_or_default().to_owned();
+        let route = if upstream {
+            format!("/api/v1/upstreams/{name}")
+        } else {
+            format!("/api/v1/lists/{name}")
+        };
+        let (s, _, r) = h.call("PUT", &route, Some(&def)).await;
+        assert_eq!(s, StatusCode::OK, "{name}: {r}");
+        let r = r.to_string();
+        for p in pieces(secret) {
+            assert!(
+                shown.contains("<redacted>") && !shown.contains(&p),
+                "{name}: `{p}` in {shown}"
+            );
+            assert!(!r.contains(&p), "{name}: `{p}` in the PUT response {r}");
+            assert!(!lists.contains(&p), "{name}: `{p}` in GET /lists");
+        }
+    }
+    let cfg = h.src.config.load();
+    for (name, upstream, url, _) in ODD_URLS {
+        let got = if upstream {
+            cfg.upstream
+                .iter()
+                .find(|u| u.name.as_str() == name)
+                .map(|u| u.url.to_string())
+        } else {
+            cfg.list
+                .iter()
+                .find(|l| l.name.as_str() == name)
+                .and_then(|l| l.url.as_ref().map(ToString::to_string))
+        };
+        assert_eq!(got.as_deref(), Some(url), "{name}");
+    }
+}
+
+/// The URLs of `api_014_odd_hosts_and_values_are_hidden_and_kept`: name, whether an upstream
+/// (else a list), URL and the secret planted in it.
+const ODD_URLS: [(&str, bool, &str, &str); 10] = [
+    (
+        "u1",
+        true,
+        "https://me:ZqPW1x@[fe80::1%25eth0]:853/dns-query",
+        "ZqPW1x",
+    ),
+    (
+        "u2",
+        true,
+        "https://me:ZqPW2x@b\u{fc}cher.example/dns-query",
+        "ZqPW2x",
+    ),
+    ("u3", true, "https://me:ZqPW3x@host.example:/x", "ZqPW3x"),
+    (
+        "u5",
+        true,
+        "https://me:ZqPW5x@a.example,b.example/x",
+        "ZqPW5x",
+    ),
+    (
+        "d4",
+        true,
+        "https://doh4.example/dns-query?key=Zq4X/w7Kp=",
+        "Zq4X/w7Kp=",
+    ),
+    (
+        "d8",
+        true,
+        "https://doh8.example/dns-query?sig=Zq8X;w7Kp==",
+        "Zq8X;w7Kp==",
+    ),
+    (
+        "l2",
+        false,
+        "https://lists.example/a.txt?key=Lq2X/w7Kp=",
+        "Lq2X/w7Kp=",
+    ),
+    (
+        "l3",
+        false,
+        "https://lists.example/a.txt?token=Lq3X?w7Kp=a",
+        "Lq3X?w7Kp=a",
+    ),
+    (
+        "l8",
+        false,
+        "https://lists.example/a.txt?sig=Lq8Xzq/Qzw7Kp==&v=2",
+        "Lq8Xzq/Qzw7Kp==",
+    ),
+    (
+        "l4",
+        false,
+        "https://l:LqPW4x@[fe80::1%25eth0]:853/a.txt",
+        "LqPW4x",
+    ),
+];
+
 /// REQ: API-014 — `<redacted>` for something with no stored value is 422.
 #[tokio::test]
 async fn api_014_redacted_marker_without_value_422() {

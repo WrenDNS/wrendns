@@ -130,6 +130,23 @@ pub(crate) fn stored_limits(s: &SinkConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// REQ: API-014, CLU-004 (ADR-1118) — the API's rule for the OTLP export's `endpoint`, applied
+/// again to a stored export (a stored row, a replicated blob), as [`stored_limits`] does for a
+/// sink: an export an older version stored with a credential this version counts (`?jwt=`) is
+/// left out at start with this reason.
+pub(crate) fn stored_otlp_limits(o: &OtlpConfig) -> Result<(), String> {
+    if let Some(shown) = o
+        .endpoint
+        .as_deref()
+        .and_then(wrendns_config::credentials::redact_url)
+    {
+        return Err(format!(
+            "`endpoint` carries a credential (shown as `{shown}`): an export made in the UI holds none, so it is left out and not exporting; save it again without the credential (send it as a header from a stored secret in `header_refs`) or define it in the configuration file"
+        ));
+    }
+    Ok(())
+}
+
 /// The most sinks a node takes from the API (and from a replicated blob).
 pub(crate) const fn max_sinks() -> usize {
     MAX_SINKS
@@ -678,6 +695,13 @@ pub(crate) fn list(src: &Sources) -> SinkList {
     };
     let mut items: Vec<SinkEntry> = t.sink.iter().map(|s| entry(s, true)).collect();
     items.extend(t.managed_sink.iter().map(|s| entry(s, false)));
+    // REQ: API-014, CLU-004 (ADR-1118) - a stored sink left out at load (at upgrade, one whose
+    // URL holds a credential this version counts) stays in the list, not running, with why.
+    items.extend(t.managed_sink_left_out.iter().map(|(s, why)| SinkEntry {
+        running: false,
+        reason: Some(format!("left out at load, not running: {why}")),
+        ..entry(s, false)
+    }));
     SinkList {
         items,
         files_dir: dir.to_string_lossy().into_owned(),
@@ -688,10 +712,20 @@ pub(crate) fn list(src: &Sources) -> SinkList {
 pub(crate) fn otlp_entry(src: &Sources) -> OtlpEntry {
     let cfg = src.config.load_full();
     let t = &cfg.telemetry;
-    let o = t.otlp_effective();
+    // REQ: API-014, CLU-004 (ADR-1118) - an export made in the UI that was left out at load
+    // (at upgrade, an endpoint holding a credential this version counts) is shown, not
+    // exporting, with why; the files win over it.
+    let left_out = t
+        .managed_otlp_left_out
+        .as_ref()
+        .filter(|_| !t.otlp_set_by_file() && t.managed_otlp.is_none());
+    let o = match left_out {
+        Some((stored, _)) => std::borrow::Cow::Owned(stored.clone()),
+        None => t.otlp_effective(),
+    };
     let source = if t.otlp_set_by_file() {
         "file"
-    } else if t.managed_otlp.is_some() {
+    } else if t.managed_otlp.is_some() || left_out.is_some() {
         "api"
     } else {
         "none"
@@ -731,6 +765,10 @@ pub(crate) fn otlp_entry(src: &Sources) -> OtlpEntry {
         })
     };
     let (active, reason) = match (&o.endpoint, pod_skips) {
+        _ if left_out.is_some() => (
+            false,
+            left_out.map(|(_, why)| format!("left out at load, not exporting: {why}")),
+        ),
         (None, _) => (false, None),
         (Some(_), true) => (
             false,

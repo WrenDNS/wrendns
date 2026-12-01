@@ -2877,6 +2877,17 @@ pub struct TelemetryConfig {
     #[serde(skip)]
     #[schemars(skip)]
     pub managed_otlp: Option<OtlpConfig>,
+    /// REQ: API-014, CLU-004 (ADR-1118) — the sinks made in the UI that were left out at load,
+    /// each with why (no secret in it): the sinks list shows them as not running with the
+    /// reason, not only the log. Never serialized.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub managed_sink_left_out: Vec<(SinkConfig, String)>,
+    /// REQ: API-014, CLU-004 (ADR-1118) — the OTLP export made in the UI, when it was left out
+    /// at load, with why: the export's page shows it as not exporting with the reason.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub managed_otlp_left_out: Option<(OtlpConfig, String)>,
 }
 
 impl TelemetryConfig {
@@ -3218,6 +3229,8 @@ impl Default for TelemetryConfig {
             internal_names: Vec::new(),
             managed_sink: Vec::new(),
             managed_otlp: None,
+            managed_sink_left_out: Vec::new(),
+            managed_otlp_left_out: None,
         }
     }
 }
