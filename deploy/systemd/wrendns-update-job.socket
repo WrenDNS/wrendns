@@ -14,9 +14,12 @@ SocketGroup=wrendns
 SocketMode=0660
 Accept=yes
 MaxConnections=4
-# Not the rate control (see wrendns-update.socket).
+# Not the rate control, and the poll limit keeps a storm under it from systemd 255 (see
+# wrendns-update.socket).
 TriggerLimitIntervalSec=60s
 TriggerLimitBurst=6000
+PollLimitIntervalSec=2s
+PollLimitBurst=150
 
 [Install]
 WantedBy=sockets.target

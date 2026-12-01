@@ -18,10 +18,17 @@ MaxConnections=4
 # trigger limit is not the rate control, and a socket that trips it stops listening until root
 # restarts it (the node then reports update_helper_unreachable). Every connection counts,
 # those refused at MaxConnections too: 6,000 in 60 s is nearly three times the 2,100 of T43.2's
-# flood however fast systemd takes them, and keeps a storm to 100 root instances a second on
-# average, at most 4 at once, before the socket stops (ADR-1125 point 23b).
+# flood however fast systemd takes them, with at most 4 root instances at once.
 TriggerLimitIntervalSec=60s
 TriggerLimitBurst=6000
+# The rate at which systemd takes connections at all: 150 per 2 s, systemd's own default from
+# 255, stated so the arithmetic does not rest on a distribution's default. Any 60 s then holds at
+# most 31 x 150 = 4,650 connections, under the 6,000 above, so a storm from the node cannot stop
+# the socket. systemd before 255 has no such limit (it logs these two keys as unknown and
+# ignores them); there a storm stops the socket within seconds, after about 75 to 90 root
+# instances, until root restarts it (ADR-1125 point 23f).
+PollLimitIntervalSec=2s
+PollLimitBurst=150
 
 [Install]
 WantedBy=sockets.target

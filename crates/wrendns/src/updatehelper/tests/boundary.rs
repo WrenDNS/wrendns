@@ -583,17 +583,25 @@ fn ops_903_units_run_as_root_without_user() {
     }
 }
 
-/// A service's text has no `User=`, `Group=`, `DynamicUser=` or `SupplementaryGroups=` line.
+/// A service's text has no `User=`, `Group=`, `DynamicUser=` or `SupplementaryGroups=` line, and
+/// a failure gives the reason for the key it found.
 fn assert_no_user_line(name: &str, text: &str) {
-    for k in ["User", "Group", "DynamicUser", "SupplementaryGroups"] {
-        assert!(
-            values(text, k).is_empty(),
-            "{name}: {k}= is back; with User= (root too), NoNewPrivileges=yes and a seccomp \
-             filter, systemd starts the helper without CAP_SETUID and no child can drop to \
-             wrendns-upd (ADR-1125 point 23a)"
-        );
+    for (k, why) in [
+        ("User", LOSES_SETUID),
+        ("DynamicUser", LOSES_SETUID),
+        ("Group", NOT_DEFAULT),
+        ("SupplementaryGroups", NOT_DEFAULT),
+    ] {
+        assert!(values(text, k).is_empty(), "{name}: {k}= is back; {why}");
     }
 }
+
+/// Why `User=` and `DynamicUser=` stay out of the services.
+const LOSES_SETUID: &str = "with it (root too), NoNewPrivileges=yes and a seccomp filter, systemd \
+    starts the helper without CAP_SETUID and no child can drop to wrendns-upd (ADR-1125 point 23a)";
+/// Why `Group=` and `SupplementaryGroups=` stay out of the services.
+const NOT_DEFAULT: &str = "root's identity comes only from systemd's default (uid 0, gid 0, no \
+    supplementary group beyond what PID 1 has), not from a line in the unit (ADR-1125 point 23a)";
 
 // REQ: OPS-903 (T43.2 AC 9; ADR-1124 point 1) — the timer's schedule, the sockets' ownership
 // and limits, and the CLI takes no argument after the three commands.
@@ -637,6 +645,11 @@ fn ops_903_embedded_timer_and_sockets_are_fixed() {
             // instances a second, 4 at once, before the socket stops.
             ("TriggerLimitIntervalSec", "60s"),
             ("TriggerLimitBurst", "6000"),
+            // REQ: OPS-903, NFR-003 (T43.2 AC 3; ADR-1125 point 23f) — systemd's own default from
+            // 255, stated: any 60 s holds at most 31 x 150 = 4,650 connections, under 6,000, so a
+            // storm from the node cannot stop a socket (before 255 the keys are ignored).
+            ("PollLimitIntervalSec", "2s"),
+            ("PollLimitBurst", "150"),
         ] {
             assert_eq!(values(&t, k), vec![v], "{name} {k}");
         }

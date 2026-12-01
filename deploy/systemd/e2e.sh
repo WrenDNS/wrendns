@@ -425,8 +425,11 @@ inspect_instance() { # pid what unit-glob
   [ "$v" = 0000 ] || ufail "$3" "$2: its uids are $v, not root's"
   v="$(awk '$1 == "Gid:" {print $2 $3 $4 $5}' <<<"$s")"
   [ "$v" = 0000 ] || ufail "$3" "$2: its gids are $v, not root's"
+  # Without User= a service inherits PID 1's supplementary groups: none on a host or VM, but
+  # gid 0 in a container whose init runs with `Groups: 0`. Gid 0 adds nothing to the primary
+  # gid 0 above; any other group fails.
   v="$(awk '$1 == "Groups:" {$1 = ""; print}' <<<"$s" | tr -d ' ')"
-  [ -z "$v" ] || ufail "$3" "$2: it has supplementary groups ($v)"
+  [ -z "$v" ] || [ "$v" = 0 ] || ufail "$3" "$2: it has supplementary groups ($v)"
   conn="$(readlink "/proc/$1/fd/0" 2>/dev/null)" || ufail "$3" "$2: no standard input"
   case "$conn" in
     socket:*) ;;
@@ -766,6 +769,18 @@ for u in wrendns-update.socket wrendns-update-job.socket; do
   { [ "$burst" = 6000 ] && [ "$ivl" = 1min ]; } || fail "$u runs with the trigger limit $burst in $ivl, not 6000 in 1min"
   [ $(( total * 2 )) -le "$burst" ] \
     || fail "$u took $total connections, more than half its trigger limit ($burst in $ivl): the flood case has no margin"
+  # REQ: OPS-903, NFR-003 (ADR-1125 point 23f) — from systemd 255 the poll limit holds any 60 s
+  # to 31 x 150 = 4,650 connections, under the burst, so a storm cannot stop the socket either.
+  # An older systemd has no such property (empty): there a storm can, and the line says so.
+  pb="$(systemctl show -p PollLimitBurst --value "$u")"
+  pi="$(systemctl show -p PollLimitIntervalUSec --value "$u")"
+  if [ -n "$pb" ]; then
+    { [ "$pb" = 150 ] && [ "$pi" = 2s ]; } || fail "$u runs with the poll limit $pb in $pi, not 150 in 2s"
+    [ $(( (60 / 2 + 1) * pb )) -lt "$burst" ] || fail "$u: the poll limit lets a storm reach the trigger limit"
+    echo "ops_903: $u poll limit $pb in $pi: at most $(( (60 / 2 + 1) * pb )) connections in any 60 s"
+  else
+    echo "ops_903: $u: this systemd has no poll limit; a connection storm can stop the socket (ADR-1125 point 23f)"
+  fi
 done
 # Every one of the 2,000 connected (none refused by a full listen queue or a stopped socket).
 for f in pace-main pace-job; do
