@@ -1502,7 +1502,15 @@
         },
         {
           "name": "return_done",
-          "line": "You signed in again, and the cluster's primary started {what}."
+          "line": "You signed in again. The cluster reports an update to {version}, {state}: the progress shows where {what} stands."
+        },
+        {
+          "name": "return_none",
+          "line": "The cluster reports no update under way, so {what} did not start or has already ended. Check the progress, or start again from the Update button."
+        },
+        {
+          "name": "return_refused",
+          "line": "The cluster's primary refused it. Start again from the Update button."
         },
         {
           "name": "return_code",

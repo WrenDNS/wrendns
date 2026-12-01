@@ -13,6 +13,7 @@
   import PauseControl from './lib/components/PauseControl.svelte';
   import AgentInbox from './lib/components/AgentInbox.svelte';
   import UpdateHost from './lib/components/UpdateHost.svelte';
+  import { watchUpdateReturn } from './lib/updates.svelte';
   import HealthIcon from './lib/components/HealthIcon.svelte';
   import { health, watchHealth } from './lib/health.svelte';
   import AgentChanges from './pages/AgentChanges.svelte';
@@ -138,6 +139,9 @@
   });
   const nextTheme = $derived<Theme>(theme === 'auto' ? 'dark' : theme === 'dark' ? 'light' : 'auto');
 
+  // REQ: API-910 (ADR-1125 point 25a) — an OIDC return's outcome and code-wait handle leave the address
+  // before anything renders, whether or not a session is still open.
+  watchUpdateReturn();
   void refreshSession();
 
   // Each user has their own Simple/Advanced choice, and their own domain icon choice (OBS-039).

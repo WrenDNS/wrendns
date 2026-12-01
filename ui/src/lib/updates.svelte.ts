@@ -8,6 +8,7 @@
 import type { Component } from 'svelte';
 import { api, type S } from './api';
 import { loadTopics } from './help';
+import { navigate, route } from './router.svelte';
 
 export const updates = $state({
   overview: null as S['UpdateOverview'] | null,
@@ -43,6 +44,61 @@ export function loadUpdateFlow(): Promise<{ default: Component }> {
     throw e;
   });
   return chunk;
+}
+
+/**
+ * REQ: API-910 (T43.7; design 8.1 steps 4 and 5, ADR-1125 point 25a) — the OIDC return's outcome, as
+ * the entry node put it in the address (`#/cluster?update=done|code|failed&op&node&code&reason&proof`).
+ * The main bundle takes it out of the address and the history entry at once (`history.replaceState`),
+ * on any route and before the page or the update chunk loads, so the code wait's handle does not stay
+ * in the address bar when the chunk fails to load, the sign-in page shows, or another page opens. It
+ * is kept here, in memory only, for the return page. Only the known values are kept: the outcome and
+ * the operation are one of three words; `node` is free text the page shows only when it names a
+ * member the update status lists.
+ */
+export type UpdateReturn = {
+  outcome: 'done' | 'code' | 'failed';
+  op: 'start' | 'retry' | 'skip';
+  node: string;
+  code: string;
+  reason: string;
+  proof: string;
+};
+const RETURN_KEYS = ['update', 'op', 'node', 'code', 'reason', 'proof'];
+const OUTCOMES = ['done', 'code', 'failed'] as const;
+const OPS = ['start', 'retry', 'skip'] as const;
+const pick = <T extends string>(v: string | null, of: readonly T[], or: T | null): T | null => (of as readonly string[]).includes(v ?? '') ? (v as T) : or;
+
+export const updateReturn = $state({ value: null as UpdateReturn | null });
+
+/** Takes the return's parameters out of the address (any route), keeping a Cluster-page outcome in memory. */
+export function takeUpdateReturn(): void {
+  const p = route.params;
+  if (!p.has('update') && !p.has('proof')) return;
+  const outcome = pick(p.get('update'), OUTCOMES, null);
+  if (outcome && route.path === '/cluster') {
+    updateReturn.value = {
+      outcome,
+      op: pick(p.get('op'), OPS, 'start') ?? 'start',
+      node: (p.get('node') ?? '').slice(0, 128),
+      code: (p.get('code') ?? '').slice(0, 64),
+      reason: (p.get('reason') ?? '').slice(0, 64),
+      proof: outcome === 'code' ? (p.get('proof') ?? '').slice(0, 256) : '',
+    };
+  }
+  const rest: Record<string, string> = {};
+  for (const [k, v] of p) if (!RETURN_KEYS.includes(k)) rest[k] = v;
+  navigate(route.path, rest, true);
+}
+
+let watching = false;
+
+/** Called once by the app at start: takes the return out of the address now and on every later address change. */
+export function watchUpdateReturn(): void {
+  takeUpdateReturn();
+  if (watching) return;
+  watching = true;
+  window.addEventListener('hashchange', takeUpdateReturn);
 }
 
 export function openUpdate(view: UpdateView, newer = false) {

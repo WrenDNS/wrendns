@@ -316,9 +316,11 @@ test('api_910 oidc admin signs in again', async ({ browser }) => {
   // No password field: the button sends the admin to the provider.
   await expect(dialog.getByTestId('update-password')).toHaveCount(0);
   await expect(dialog.getByTestId('update-proof')).toContainText('corp-sso');
+  // The primary started it: the status the return page reads reports the rollout.
+  m.overview = { ...cluster4(), rollout: rollout({ steps: [{ number: 1, node: 'pi-a', state: 'waiting', primary: false }] }) };
   await dialog.getByTestId('update-oidc').click();
-  // The return page shows the outcome.
-  await expect(page.getByTestId('update-return-done')).toContainText('You signed in again, and the cluster\'s primary started the update.', { timeout: 15_000 });
+  // The return page shows the outcome the cluster reports.
+  await expect(page.getByTestId('update-return-done')).toContainText('You signed in again. The cluster reports an update to 1.4.0, running', { timeout: 15_000 });
   expect(idp).toContain('https://idp.example.test/authorize');
   expect(sentTo(m, '/proof/oidc')[0].body).toEqual({ operation: 'start', planId: 'p1-abc-def', bakeSecs: 300 });
   // The outcome is taken out of the address.
@@ -346,12 +348,48 @@ test('api_910 oidc admin signs in again', async ({ browser }) => {
 
   // A build whose primary has no proof route yet says so in words.
   await page.keyboard.press('Escape');
+  m.overview = cluster4();
   m.oidc = () => problem(404, 'not_found');
   const again = await dialogFromSettings(page);
   await again.getByTestId('update-oidc').click();
   await expect(again.getByTestId('update-error')).toContainText("can't check a single sign-on proof for updates yet");
   expect(problems).toEqual([]);
   await page.context().close();
+});
+
+// REQ: API-910 (ADR-1125 point 25a) — anyone can write a return link: the page states only what the
+// cluster reports, and the main bundle takes the parameters (and a code wait's handle) out of the
+// address whatever page or sign-in state the link lands on.
+test('api_910 a crafted return link states nothing the cluster does not report', async ({ browser }) => {
+  const { page, m, problems } = await open(browser, 'viewer');
+  // No rollout under way: "done" does not claim a start, and a name the status does not list is not shown.
+  await page.goto('/#/cluster?update=done&op=retry&node=mallory-node');
+  await expect(page.getByTestId('update-return-none')).toContainText('The cluster reports no update under way', { timeout: 15_000 });
+  await expect(page.getByTestId('update-return-done')).toHaveCount(0);
+  await expect(page.getByTestId('update-return')).not.toContainText('mallory-node');
+  expect(page.url()).not.toContain('update=');
+  // A refusal code the glossary does not know is not echoed.
+  await page.goto('about:blank');
+  await page.goto('/#/cluster?update=failed&code=made_up_code&reason=made_up_reason');
+  await expect(page.getByTestId('update-return-failed')).toContainText("The cluster's primary refused it.");
+  await expect(page.getByTestId('update-return-failed')).not.toContainText('made up');
+  // On another page the handle leaves the address too, and no update view opens.
+  await page.goto('about:blank');
+  await page.goto('/#/queries?update=code&proof=h-elsewhere');
+  await expect(page.getByRole('heading', { name: 'Query log' })).toBeVisible({ timeout: 15_000 });
+  expect(page.url()).not.toContain('h-elsewhere');
+  await expect(page.getByTestId('update-dialog')).toHaveCount(0);
+  expect(m.sent).toEqual([]);
+  expect(problems).toEqual([]);
+  await page.context().close();
+
+  // Signed out on return: the sign-in page shows, and the handle has already left the address.
+  const ctx = await browser.newContext();
+  const out = await ctx.newPage();
+  await out.goto('/#/cluster?update=code&op=start&proof=h-signed-out');
+  await expect(out.getByRole('heading', { name: 'Sign in' })).toBeVisible({ timeout: 30_000 });
+  expect(out.url()).not.toContain('h-signed-out');
+  await ctx.close();
 });
 
 test('api_910 single node acknowledges the dns gap', async ({ browser }) => {

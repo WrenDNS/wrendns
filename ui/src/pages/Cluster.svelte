@@ -27,8 +27,7 @@
   // its views are a lazy chunk (`UpdateHost` in App) opened from here.
   import UpdateBanner from '../lib/components/UpdateBanner.svelte';
   import CopyBox from '../lib/components/CopyBox.svelte';
-  import { activeRollout, howFor, nodeWord, openUpdate, refreshUpdates, stepTone, stepWord, updates } from '../lib/updates.svelte';
-  import { route } from '../lib/router.svelte';
+  import { activeRollout, howFor, nodeWord, openUpdate, refreshUpdates, stepTone, stepWord, updateReturn, updates } from '../lib/updates.svelte';
 
   let view = $state<S['ClusterView'] | null>(null);
   let info = $state<S['SystemInfo'] | null>(null);
@@ -49,9 +48,10 @@
   }
   $effect(() => poll(load, 5000));
   // REQ: API-910 (design 8.1, D5) — the return from the identity provider after "Sign in again to
-  // update" lands here with the outcome: the chunk's return page shows it (and asks for the code).
+  // update" lands here with the outcome, which the main bundle already took out of the address
+  // (`takeUpdateReturn`): the chunk's return page shows it (and asks for the code).
   $effect(() => {
-    if (route.params.get('update')) openUpdate('return');
+    if (updateReturn.value) openUpdate('return');
   });
   const urollout = $derived(activeRollout(updates.overview));
 

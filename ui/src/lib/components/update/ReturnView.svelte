@@ -1,28 +1,33 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // REQ: API-910 (T43.7; design 8.1 steps 4 and 5, 8.4, D5) — the OIDC admin's return page: the entry
-  // node sends the browser back to the Cluster page with the outcome in the address's #fragment
-  // (`update=done|code|failed`, with `op`, `node`, and `code` and `reason` for a refusal, or `proof`, the
-  // one-use handle of a code wait). The page reads it once and takes it out of the address and the
-  // history at once (the handle is never sent to a server by the browser in a fragment); a code wait
-  // asks for the authenticator code, which the primary checks before it performs the operation.
-  import { api, ApiError, type S } from '../../api';
-  import { navigate, route } from '../../router.svelte';
-  import { say } from '../../updates.svelte';
+  // REQ: API-910 (T43.7; design 8.1 steps 4 and 5, 8.4, D5; ADR-1125 point 25a) — the OIDC admin's
+  // return page: the entry node sends the browser back to the Cluster page with the outcome in the
+  // address's #fragment, which the main bundle took out of the address at once (`takeUpdateReturn`)
+  // and keeps in memory. Anyone can write such a link, so the page states nothing on the fragment's
+  // word alone: on `done` it reads the update status and shows the rollout the cluster reports (or
+  // that none is under way); a node's name shows only when the status lists that member; a refusal
+  // shows only a code the glossary knows. A code wait asks for the authenticator code, which the
+  // primary checks, with the handle, against the user and the browser that began the flow.
+  import { ApiError, api, type S } from '../../api';
+  import { activeRollout, known, refreshUpdates, say, updateReturn, updates } from '../../updates.svelte';
   import { problemText } from './text';
 
   let { onprogress }: { onprogress: () => void } = $props();
 
-  // Read once at mount, then cleared from the address.
-  const p = new URLSearchParams(route.params);
-  const outcome = p.get('update') ?? '';
-  const op = p.get('op') ?? 'start';
-  const node = p.get('node') ?? '';
-  let proof = $state(p.get('proof') ?? '');
-  const refusal = new ApiError({ status: 403, code: (p.get('code') ?? 'reauth_failed') as S['Code'], reason: p.get('reason') ?? undefined, detail: '' });
-  navigate('/cluster', undefined, true);
+  // Read once at mount, then dropped from memory too.
+  const back = updateReturn.value;
+  updateReturn.value = null;
+  const outcome = back?.outcome ?? '';
+  let proof = $state(back?.proof ?? '');
+  const refusal = new ApiError({ status: 403, code: (back?.code || 'reauth_failed') as S['Code'], reason: back?.reason || undefined, detail: '' });
 
-  const what = $derived(say(`return_${op === 'retry' || op === 'skip' ? op : 'start'}`, { node }));
+  // What the cluster reports, read now: the fragment alone proves nothing.
+  let checked = $state(false);
+  void refreshUpdates().finally(() => (checked = true));
+  const rollout = $derived(checked ? activeRollout(updates.overview) : null);
+  // A node's name from the address shows only when the status lists that member.
+  const node = $derived(back?.node && updates.overview?.nodes.some((n) => n.node === back.node) ? back.node : '');
+  const what = $derived(say(`return_${back && back.op !== 'start' && node ? back.op : 'start'}`, { node }));
   let totp = $state('');
   let busy = $state(false);
   let error = $state<unknown>(null);
@@ -50,7 +55,13 @@
 
 <section class="return" data-testid="update-return" data-outcome={outcome}>
   {#if outcome === 'done'}
-    <p class="notice ok" role="status" data-testid="update-return-done">{say('return_done', { what })}</p>
+    {#if !checked}
+      <p class="muted" role="status" data-testid="update-return-checking">Checking with the cluster…</p>
+    {:else if rollout}
+      <p class="notice ok" role="status" data-testid="update-return-done">{say('return_done', { what, version: rollout.targetVersion, state: rollout.state })}</p>
+    {:else}
+      <p class="notice" role="status" data-testid="update-return-none">{say('return_none', { what })}</p>
+    {/if}
     <button class="primary" onclick={onprogress} data-testid="update-return-progress">Show the progress</button>
   {:else if outcome === 'code'}
     <p data-testid="update-return-code">{say('return_code', { what })}</p>
@@ -63,7 +74,9 @@
       <p class="muted small">{say('return_again')}</p>
     {/if}
   {:else if outcome === 'failed'}
-    <p class="notice bad" role="alert" data-testid="update-return-failed">Nothing was done. {problemText(refusal)}</p>
+    <p class="notice bad" role="alert" data-testid="update-return-failed">
+      Nothing was done. {known(`problem:${refusal.code}`) ? problemText(refusal) : say('return_refused')}
+    </p>
   {:else}
     <p class="muted">Nothing to show.</p>
   {/if}
