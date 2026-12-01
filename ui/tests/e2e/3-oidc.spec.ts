@@ -19,8 +19,13 @@ const USERS = {
 async function providerLogin(page: Page, id: string, user: keyof typeof USERS) {
   const pass = USERS[user].pass;
   if (id === 'keycloak') {
-    await page.locator('#username').fill(user);
-    await page.locator('#password').fill(pass);
+    // On a re-authentication (`prompt=login` with a session at the provider) Keycloak shows the
+    // user's name as text and asks for the password alone: there is no `#username` field then.
+    const password = page.locator('#password');
+    await password.waitFor({ state: 'visible' });
+    const username = page.locator('#username');
+    if (await username.isVisible()) await username.fill(user);
+    await password.fill(pass);
     await page.locator('#kc-login').click();
   } else {
     // Authentik: identification, then password (web components; Playwright pierces shadow DOM).
