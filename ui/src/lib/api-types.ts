@@ -790,6 +790,11 @@ export interface paths {
          *     verifies the ID token, maps groups to a role (creating the user on first sign-in), sets
          *     the session cookie, and redirects to the UI. Failures redirect to `/#/?loginError=...`.
          *     Register `<public_url>/api/v1/auth/oidc/{id}/callback` with the provider.
+         *
+         *     REQ: API-910 (T43.6) — a `state` that begins with `upd_` is an administrator's fresh sign-in
+         *     for one update operation: this node never exchanges its code (it has no verifier) and hands the
+         *     state, the code and the binding cookie's value to the cluster's primary, which checks the
+         *     sign-in and performs the bound operation; the browser goes to `/#/cluster` with the outcome.
          */
         get: operations["oidc_callback"];
         put?: never;
@@ -5316,6 +5321,59 @@ export interface paths {
          *     admin's click).
          */
         post: operations["update_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/proof/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sends the authenticator code for an update proof when the provider reported no sign-in time.
+         * @description After the return page asks for it: `proof` (the one-use handle in the return address) and
+         *     `totp`. The primary takes it only from the user who began the flow, in the same browser (the
+         *     cookie the callback set), once, within 2 minutes, from an authenticator added at least 24
+         *     hours ago (no recovery code), then performs the operation: 202 with the rollout. An account
+         *     without such an authenticator gets 403 `local_factor_required`. Admin session only. No MCP tool.
+         */
+        post: operations["update_proof_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/proof/oidc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begins an OIDC administrator's fresh sign-in for one update operation.
+         * @description For an admin who signs in through an identity provider (no password here): send `operation`
+         *     (`start`, `retry` or `skip`) and its fields (`planId`, `bakeSecs`, `reason`,
+         *     `acknowledgeDnsGap` for a start; `node` for Retry and Continue). The cluster's primary makes a
+         *     one-use flow bound to the operation, the plan, you, this node and this browser (a cookie this
+         *     answer sets) and answers the provider's address with `prompt=login` and `max_age=0`: send the
+         *     browser there. The provider returns to this node's callback, which hands the sign-in to the
+         *     primary; the primary checks it (a sign-in within the last 2 minutes, made for this flow) and
+         *     performs the operation, then the browser lands on the Cluster page with the outcome. A flow
+         *     lasts 5 minutes; at most 2 are open per user (a new one replaces the oldest). Admin session
+         *     only, never an agent or another token, never through the cloud's tunnel. No MCP tool.
+         */
+        post: operations["update_proof_oidc"];
         delete?: never;
         options?: never;
         head?: never;
@@ -14278,6 +14336,16 @@ export interface components {
             /** Format: int64 */
             windowSeconds: number;
         };
+        /**
+         * @description REQ: API-910 (design 8.1 step 5) — the authenticator code when the provider reported no sign-in
+         *     time: the one-use handle the return page got, and the code.
+         */
+        UpdateCodeRequest: {
+            /** @description The handle in the return address (`proof`), valid 2 minutes, used once. */
+            proof: components["schemas"]["Secret"];
+            /** @description The code from your authenticator. */
+            totp: components["schemas"]["Secret"];
+        };
         /** @description REQ: OPS-903 (T43.4, ADR-1124 point 8) — the helper's last job. */
         UpdateHelperJob: {
             /** @description The helper's code (`start_failed`, `service_failed`, ...). */
@@ -14372,6 +14440,31 @@ export interface components {
              */
             units?: number | null;
             version: string;
+        };
+        /**
+         * @description REQ: API-910 (T43.6, design 8.1 step 1, ADR-1125 point 25a) — begins an OIDC administrator's
+         *     fresh sign-in at the provider for one start, Retry or Continue without a node.
+         */
+        UpdateOidcBeginRequest: {
+            /** @description A start on a single node: DNS stops during its restart. */
+            acknowledgeDnsGap?: boolean | null;
+            /**
+             * Format: int32
+             * @description A start: how long each node's update is watched (60 to 3600; default 300).
+             */
+            bakeSecs?: number | null;
+            /** @description Retry and Continue: the node's ID. */
+            node?: string | null;
+            /** @description `start`, `retry` or `skip` (Continue without the node). */
+            operation: string;
+            /** @description A start: the plan's ID. */
+            planId?: string | null;
+            /** @description A start: why (one line, at most 200 characters). */
+            reason?: string | null;
+        };
+        /** @description Where to send the browser: the provider's sign-in page. */
+        UpdateOidcBegun: {
+            authorizeUrl: string;
         };
         /** @description The answer of `GET /api/v1/updates`. */
         UpdateOverview: {
@@ -16565,7 +16658,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Signed in (to the UI), or back to sign-in with `loginError`. */
+            /** @description Signed in (to the UI), or back to sign-in with `loginError`; for an update proof, to `/#/cluster?update=done|code|failed`. */
             302: {
                 headers: {
                     [name: string]: unknown;
@@ -26983,6 +27076,135 @@ export interface operations {
                 };
             };
             /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_proof_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Performed. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRolloutInfo"];
+                };
+            };
+            /** @description `reauth_failed` (`flow_expired`, `binding_mismatch`, `wrong_user`, `wrong_code`, `not_admin`), `local_factor_required`, `agent_not_allowed`, `reauth_required`, `remote_not_allowed`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the operation (`plan_stale`, `update_running`, ...). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed proofs (`too_many_attempts`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_proof_oidc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOidcBeginRequest"];
+            };
+        };
+        responses: {
+            /** @description Send the browser to `authorizeUrl`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateOidcBegun"];
+                };
+            };
+            /** @description A missing or wrong field (`invalid_parameter` with `field`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `agent_not_allowed`, `reauth_required`, `remote_not_allowed`, `forbidden` (an account with a password here), `reauth_failed` (`provider_unknown`, `wrong_user`, `not_admin`, `bad_redirect`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `plan_stale`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many proofs through this node (`too_many_attempts`, `entry_node_limited`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `primary_unreachable`, `provider_unreachable`. */
             503: {
                 headers: {
                     [name: string]: unknown;

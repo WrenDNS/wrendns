@@ -2510,7 +2510,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 212 with OBS-902's POST /map/geoip/check (T26.9).
     // 218 with API-910's /updates, /updates/plan, /updates/rollout, /updates/rollout/cancel and
     // /updates/rollout/nodes/{node}/retry and /skip (T43.6).
-    assert_eq!(paths.len(), 218);
+    // 220 with API-910's /updates/proof/oidc and /updates/proof/code (T43.6 criterion 4).
+    assert_eq!(paths.len(), 220);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

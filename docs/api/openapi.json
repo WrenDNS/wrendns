@@ -1967,7 +1967,7 @@
           "auth"
         ],
         "summary": "OIDC redirect URI.",
-        "description": "The provider returns here with `code` and `state`. Validates both, exchanges the code,\nverifies the ID token, maps groups to a role (creating the user on first sign-in), sets\nthe session cookie, and redirects to the UI. Failures redirect to `/#/?loginError=...`.\nRegister `<public_url>/api/v1/auth/oidc/{id}/callback` with the provider.",
+        "description": "The provider returns here with `code` and `state`. Validates both, exchanges the code,\nverifies the ID token, maps groups to a role (creating the user on first sign-in), sets\nthe session cookie, and redirects to the UI. Failures redirect to `/#/?loginError=...`.\nRegister `<public_url>/api/v1/auth/oidc/{id}/callback` with the provider.\n\nREQ: API-910 (T43.6) — a `state` that begins with `upd_` is an administrator's fresh sign-in\nfor one update operation: this node never exchanges its code (it has no verifier) and hands the\nstate, the code and the binding cookie's value to the cluster's primary, which checks the\nsign-in and performs the bound operation; the browser goes to `/#/cluster` with the outcome.",
         "operationId": "oidc_callback",
         "parameters": [
           {
@@ -2018,7 +2018,7 @@
         ],
         "responses": {
           "302": {
-            "description": "Signed in (to the UI), or back to sign-in with `loginError`."
+            "description": "Signed in (to the UI), or back to sign-in with `loginError`; for an update proof, to `/#/cluster?update=done|code|failed`."
           }
         }
       }
@@ -16231,6 +16231,160 @@
           },
           "503": {
             "description": "The primary can't be reached (`primary_unreachable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/updates/proof/code": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Sends the authenticator code for an update proof when the provider reported no sign-in time.",
+        "description": "After the return page asks for it: `proof` (the one-use handle in the return address) and\n`totp`. The primary takes it only from the user who began the flow, in the same browser (the\ncookie the callback set), once, within 2 minutes, from an authenticator added at least 24\nhours ago (no recovery code), then performs the operation: 202 with the rollout. An account\nwithout such an authenticator gets 403 `local_factor_required`. Admin session only. No MCP tool.",
+        "operationId": "update_proof_code",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Performed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateRolloutInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`reauth_failed` (`flow_expired`, `binding_mismatch`, `wrong_user`, `wrong_code`, `not_admin`), `local_factor_required`, `agent_not_allowed`, `reauth_required`, `remote_not_allowed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "As for the operation (`plan_stale`, `update_running`, ...).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed proofs (`too_many_attempts`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached (`primary_unreachable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/updates/proof/oidc": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Begins an OIDC administrator's fresh sign-in for one update operation.",
+        "description": "For an admin who signs in through an identity provider (no password here): send `operation`\n(`start`, `retry` or `skip`) and its fields (`planId`, `bakeSecs`, `reason`,\n`acknowledgeDnsGap` for a start; `node` for Retry and Continue). The cluster's primary makes a\none-use flow bound to the operation, the plan, you, this node and this browser (a cookie this\nanswer sets) and answers the provider's address with `prompt=login` and `max_age=0`: send the\nbrowser there. The provider returns to this node's callback, which hands the sign-in to the\nprimary; the primary checks it (a sign-in within the last 2 minutes, made for this flow) and\nperforms the operation, then the browser lands on the Cluster page with the outcome. A flow\nlasts 5 minutes; at most 2 are open per user (a new one replaces the oldest). Admin session\nonly, never an agent or another token, never through the cloud's tunnel. No MCP tool.",
+        "operationId": "update_proof_oidc",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOidcBeginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Send the browser to `authorizeUrl`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateOidcBegun"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A missing or wrong field (`invalid_parameter` with `field`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`agent_not_allowed`, `reauth_required`, `remote_not_allowed`, `forbidden` (an account with a password here), `reauth_failed` (`provider_unknown`, `wrong_user`, `not_admin`, `bad_redirect`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_stale`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many proofs through this node (`too_many_attempts`, `entry_node_limited`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`primary_unreachable`, `provider_unreachable`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37564,6 +37718,25 @@
           }
         }
       },
+      "UpdateCodeRequest": {
+        "type": "object",
+        "description": "REQ: API-910 (design 8.1 step 5) — the authenticator code when the provider reported no sign-in\ntime: the one-use handle the return page got, and the code.",
+        "required": [
+          "proof",
+          "totp"
+        ],
+        "properties": {
+          "proof": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "The handle in the return address (`proof`), valid 2 minutes, used once."
+          },
+          "totp": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "The code from your authenticator."
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdateHelperJob": {
         "type": "object",
         "description": "REQ: OPS-903 (T43.4, ADR-1124 point 8) — the helper's last job.",
@@ -37790,6 +37963,69 @@
             "minimum": 0
           },
           "version": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateOidcBeginRequest": {
+        "type": "object",
+        "description": "REQ: API-910 (T43.6, design 8.1 step 1, ADR-1125 point 25a) — begins an OIDC administrator's\nfresh sign-in at the provider for one start, Retry or Continue without a node.",
+        "required": [
+          "operation"
+        ],
+        "properties": {
+          "acknowledgeDnsGap": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "A start on a single node: DNS stops during its restart."
+          },
+          "bakeSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A start: how long each node's update is watched (60 to 3600; default 300).",
+            "minimum": 0
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Retry and Continue: the node's ID."
+          },
+          "operation": {
+            "type": "string",
+            "description": "`start`, `retry` or `skip` (Continue without the node)."
+          },
+          "planId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A start: the plan's ID."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A start: why (one line, at most 200 characters)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateOidcBegun": {
+        "type": "object",
+        "description": "Where to send the browser: the provider's sign-in page.",
+        "required": [
+          "authorizeUrl"
+        ],
+        "properties": {
+          "authorizeUrl": {
             "type": "string"
           }
         }
