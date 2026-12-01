@@ -94,6 +94,9 @@ pub(crate) fn overlay(cfg: &mut Config, map: &[(String, String)]) {
         if let Ok(s) = SafeString::new(id) {
             used.insert(id.clone());
             c.id = Some(s);
+            // REQ: DSC-919 (second review of T42.1) - marked: this device does not hold the ID
+            // itself, so [`plan`] keeps the map's entry for it.
+            cfg.client_id_from_map.push(c.name.to_string());
         }
     }
 }
@@ -120,13 +123,15 @@ pub(crate) type Row = (String, String, String);
 /// The device CI a MAC selects in the CMDB (the upgrade's read).
 pub(crate) type CiLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// What [`plan`] settles: the rows to write, the map rows to remove, and the file devices left
-/// without an ID because their map entry's ID is another device's (`(name, id)`).
+/// What [`plan`] settles: the rows to write, the map rows to remove, the file devices left without
+/// an ID because their map entry's ID is another device's (`(name, id)`), and whether `cfg` lacks
+/// an ID the store already holds (it was built before another writer stored it: build again).
 #[derive(Debug, Default)]
 pub(crate) struct Plan {
     pub(crate) puts: Vec<Row>,
     pub(crate) removes: Vec<(String, String)>,
     pub(crate) held: Vec<(String, String)>,
+    pub(crate) stale: bool,
 }
 
 impl Plan {
@@ -135,25 +140,14 @@ impl Plan {
     }
 }
 
-/// Whether the stored device `r` is the device `c` in force: the same entry, apart from its `id`
-/// (which the build may clear or give from the map) and its `location` (which the start-up hold
-/// takes out of the configuration in force). A file's device of the same name that differs is the
-/// one in force, and the stored row is shadowed (the files win).
-fn same_device(r: &ClientConfig, c: &ClientConfig) -> bool {
-    let bare = |c: &ClientConfig| {
-        let mut c = c.clone();
-        c.id = None;
-        c.location = None;
-        c
-    };
-    bare(r) == bare(c)
-}
-
 /// The writes that give every device of `cfg` without an ID one, and keep the name-to-ID map to the
 /// devices the files define.
 ///
-/// - A device in force from a stored row (`api`, by name; [`same_device`]) keeps its ID in that
-///   row: the row's own, else the one the build gave it from the map (a promoted primary's seeded
+/// Where a device comes from is what the merge recorded (`cfg.client_stored`), never a comparison
+/// of a file's device with a stored row (REQ: DSC-919, second review of T42.1): a file's device
+/// identical to the row it shadows is still the file's.
+///
+/// - A device in force from a stored row keeps its ID in that row: the row's own, else the one the build gave it from the map (a promoted primary's seeded
 ///   entries, or the blob's while older members held the IDs out), else, when `cmdb` is given (the
 ///   first run), the device CI one of its MACs selects, else a new `dev_` value. Its map row, if
 ///   any, is removed in the same write: the map holds only the files' devices, so a deleted
@@ -164,6 +158,11 @@ fn same_device(r: &ClientConfig, c: &ClientConfig) -> bool {
 ///   a new one. When the map's ID for its name is another device's (an `id` line copied into the
 ///   wrong entry), the device is left without one and the map row is kept, so removing the
 ///   mistaken line gives it back (`held`).
+/// - A device a file defines with the `id` its map row holds (the line the UI offers, copied into
+///   the entry) holds the ID itself now: the map row goes, so a rename in the file takes the ID
+///   along and leaves the old name free (REQ: DSC-919, second review of T42.1). So does a map row
+///   whose name no device in force has, when a device holds its ID: the entry was renamed with its
+///   `id` line in one edit, and the row could never be applied again.
 ///
 /// An ID another device holds is never taken. `cfg` may be older than `api` and `map` (another
 /// writer stored IDs meanwhile): an ID already stored for the device is then kept, not replaced.
@@ -199,7 +198,7 @@ pub(crate) fn plan(
                 .filter_map(|m| look(m))
                 .find(|id| id.starts_with("ci_") && is_device_id(id) && !used.contains(id))
         };
-        let from_api = stored.as_ref().is_some_and(|r| same_device(r, c));
+        let from_api = cfg.client_stored.iter().any(|n| n == name);
         if from_api && let Some(row) = row {
             let id = if let Some(id) = &c.id {
                 id.to_string()
@@ -210,6 +209,9 @@ pub(crate) fn plan(
                     .or_else(|| map_id.clone().filter(|id| !used.contains(id)))
                     .or_else(|| from_cmdb(&used))
                     .unwrap_or_else(new_id);
+                if stored_id.as_deref() == Some(id.as_str()) {
+                    out.stale = true;
+                }
                 used.insert(id.clone());
                 id
             };
@@ -229,7 +231,12 @@ pub(crate) fn plan(
             }
             continue;
         }
-        if c.id.is_some() {
+        if let Some(id) = &c.id {
+            // REQ: DSC-919 (second review of T42.1) - the entry holds its map row's ID itself.
+            let own = !cfg.client_id_from_map.iter().any(|n| n == name);
+            if own && map_id.as_deref() == Some(id.as_str()) {
+                out.removes.push((KIND.to_owned(), name.to_owned()));
+            }
             continue;
         }
         if let Some(id) = &map_id
@@ -244,12 +251,26 @@ pub(crate) fn plan(
             .or_else(|| from_cmdb(&used))
             .unwrap_or_else(new_id);
         used.insert(id.clone());
-        if map_id.as_deref() != Some(id.as_str()) {
+        if map_id.as_deref() == Some(id.as_str()) {
+            out.stale = true;
+        } else {
             out.puts.push((
                 KIND.to_owned(),
                 name.to_owned(),
                 serde_json::json!({ "id": id }).to_string(),
             ));
+        }
+    }
+    // REQ: DSC-919 (second review of T42.1) - a map row for a name no device in force has, whose ID
+    // a device holds: renamed with its `id` line.
+    for (name, id) in map {
+        if !cfg.client.iter().any(|c| c.name.as_str() == name)
+            && cfg
+                .client
+                .iter()
+                .any(|c| c.id.as_ref().is_some_and(|x| x.as_str() == id))
+        {
+            out.removes.push((KIND.to_owned(), name.clone()));
         }
     }
     out
@@ -273,13 +294,27 @@ pub(crate) fn mints() -> bool {
 
 /// Gives every device of `cfg` (the configuration about to be in force on this node, which takes
 /// the writes) that has no ID one, in one stored write (one configuration version). Returns whether
-/// it wrote anything: the caller then builds the configuration again. A node without `state.db`
-/// yet, or one that cannot write it, mints nothing and says why in the log (DNS is unaffected).
+/// the configuration must be built again: it wrote, or `cfg` lacks IDs the store already holds. A
+/// node without `state.db` yet, or one that cannot write it, mints nothing and says why in the log
+/// (DNS is unaffected).
 pub(crate) fn mint(cfg: &Config) -> bool {
+    mint_with(cfg, false)
+}
+
+/// [`mint`], creating `state.db` first when `create` and the node has none yet but has a device
+/// without an ID: the server's start, once it holds the data directory (REQ: DSC-919, second
+/// review of T42.1), so a fresh node has its IDs before it serves anything.
+pub(crate) fn mint_with(cfg: &Config, create: bool) -> bool {
     let data_dir = Path::new(cfg.node.data_dir.as_str());
     let path = data_dir.join("state.db");
     if !path.is_file() {
-        return false;
+        if !create || cfg.client.iter().all(|c| c.id.is_some()) {
+            return false;
+        }
+        if let Err(e) = std::fs::create_dir_all(data_dir) {
+            warn!("device IDs can't be given now: {}: {e}", data_dir.display());
+            return false;
+        }
     }
     let state = match State::open(&path) {
         Ok(s) => s,
@@ -328,6 +363,9 @@ pub(crate) fn mint_in(state: &State, cfg: &Config, data_dir: &Path) -> bool {
         held.clone_from(&p.held);
         if p.is_empty() {
             settled = true;
+            // REQ: DSC-919 (second review of T42.1) - nothing to write, but `cfg` was built before
+            // another writer stored IDs it lacks: the caller builds again.
+            wrote = p.stale;
             break;
         }
         if store(state, &p, version) {

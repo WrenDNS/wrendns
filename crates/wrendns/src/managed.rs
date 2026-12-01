@@ -723,6 +723,9 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
     // REQ: API-014 (T23.2, ADR-903 §4) — a stored path the rules refuse isn't read
     // (`effective` logs why; the entries list it in `credentialIssues`).
     crate::credential_rules::confine(&mut cfg, own, e);
+    // REQ: DSC-919 (second review of T42.1) - which devices in force are the stored ones: the
+    // merge knows, so the registry IDs never guess it by comparing a file's device with a row.
+    cfg.client_stored.clear();
     for c in &e.clients {
         if !cfg.client.iter().any(|f| f.name == c.name) {
             let mut c = c.clone();
@@ -736,6 +739,7 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
                 warn!(device = %c.name, "a device made through the API has the registry ID a config file's device holds; it gets another");
                 c.id = None;
             }
+            cfg.client_stored.push(c.name.to_string());
             cfg.client.push(c);
         }
     }

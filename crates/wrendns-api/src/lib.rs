@@ -2163,15 +2163,17 @@ pub(crate) fn device_key(b: &dyn Backend, key: String) -> String {
     b.client_name_of_id(&key).unwrap_or(key)
 }
 
-/// [`device_key`] for a write: also the ID, when the segment was one a device holds here (the
-/// applying node resolves it again, [`ClientWrite::id`]).
+/// [`device_key`] for a write: also the ID, whenever the segment has an ID's form (the applying node
+/// resolves it again, [`ClientWrite::id`]). REQ: DSC-919 (second review of T42.1) - even one no
+/// device holds here: a replica a few seconds behind its primary forwards it as the ID, and the
+/// primary that holds it applies the write to its device (the name is then the segment itself).
 pub(crate) fn device_key_of_write(b: &dyn Backend, key: String) -> (String, Option<String>) {
     if !wrendns_config::is_device_id(&key) {
         return (key, None);
     }
     match b.client_name_of_id(&key) {
         Some(name) => (name, Some(key)),
-        None => (key, None),
+        None => (key.clone(), Some(key)),
     }
 }
 

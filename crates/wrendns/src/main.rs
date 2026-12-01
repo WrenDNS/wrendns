@@ -2048,6 +2048,14 @@ fn run(config: Vec<PathBuf>) -> io::Result<ExitCode> {
     );
 
     let data_dir = data_dir.to_owned();
+    // REQ: DSC-919 (second review of T42.1) - the build above was made before the lock, so it gave
+    // no device an ID: now that this process holds the data directory, they get theirs before
+    // anything is served.
+    let cfg = if lock.is_some() {
+        server::with_ids_at_start(&files, cfg)
+    } else {
+        cfg
+    };
     // REQ: API-902 (ADR-956 §4) — a confirmed guarded listener that can't bind at this start falls
     // back to the file's value, once, on a fresh runtime.
     let served = guarded::serve_with_fallback(

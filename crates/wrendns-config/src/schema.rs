@@ -144,6 +144,19 @@ pub struct Config {
     /// shown as "set by file" (ADR-040, ADR-914). Not part of the TOML.
     #[serde(skip)]
     pub file_set: Vec<String>,
+    /// REQ: DSC-919 (second review of T42.1) - the names of the `[[client]]` devices in force that
+    /// came from rows stored through the UI or API, filled in by the merge that adds them (empty
+    /// for the files alone and for a cluster version). It says where a device comes from, so the
+    /// node that keeps the registry IDs never takes a file's device for the stored one it shadows.
+    /// Not part of the TOML.
+    #[serde(skip)]
+    pub client_stored: Vec<String>,
+    /// REQ: DSC-919 (second review of T42.1) - the names of the `[[client]]` devices whose
+    /// registry ID the build gave them from the node's name-to-ID map (no `id` of their own), filled
+    /// in where the map is applied. Every other device with an `id` holds it itself. Not part of
+    /// the TOML.
+    #[serde(skip)]
+    pub client_id_from_map: Vec<String>,
 }
 
 impl Default for Config {
@@ -194,6 +207,8 @@ impl Default for Config {
             discovery: crate::discovery::DiscoveryConfig::default(),
             cmdb: crate::cmdb::CmdbConfig::default(),
             file_set: Vec::new(),
+            client_stored: Vec::new(),
+            client_id_from_map: Vec::new(),
             cache: CacheConfig::default(),
             dnssec: DnssecConfig::default(),
             agents: AgentsConfig::default(),

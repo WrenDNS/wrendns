@@ -180,6 +180,25 @@ pub(crate) fn with_device_ids(file: &Config, mints: bool) -> Config {
     cfg
 }
 
+/// REQ: DSC-919 (second review of T42.1) - the server's first build (`cfg`, of `file`) is made
+/// before it holds the data directory, so it minted nothing. Once it holds it (`mints`), every
+/// device without an ID gets one, `state.db` made for them on a node's very first start, and the
+/// configuration is built again: the node serves nothing without its devices' IDs. A pinned
+/// primary mints for what it would publish once unpinned, as a reload does.
+pub(crate) fn ids_at_start(file: &Config, cfg: Config, mints: bool) -> Config {
+    if !mints || !takes_writes(file) {
+        return cfg;
+    }
+    let pinned = identity(file).is_some_and(|id| matches!(id.meta.role, Some(node::Role::Primary)))
+        && rollout::pinned_manifest(&node::dir_of(data_dir(file))).is_some();
+    let wrote = if pinned {
+        crate::client_ids::mint_with(&unpinned(file), true)
+    } else {
+        crate::client_ids::mint_with(&cfg, true)
+    };
+    if wrote { effective(file) } else { cfg }
+}
+
 /// REQ: DSC-919 (T42.1) - whether this node mints registry IDs: a standalone node or the primary,
 /// never a replica, an emergency primary or a resolver pod.
 pub(crate) fn takes_writes(file: &Config) -> bool {

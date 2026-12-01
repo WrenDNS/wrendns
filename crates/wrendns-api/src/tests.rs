@@ -6470,3 +6470,20 @@ fn obs_902_mcp_search_queries_takes_locate() {
     let calls = (tool.calls)(&serde_json::json!({})).unwrap();
     assert!(!calls[0].1.contains("locate"), "{calls:?}");
 }
+
+/// REQ: DSC-919, API-909 (second review of T42.1) - a write whose path segment has a registry ID's
+/// form carries it as the ID even when this node does not know it yet (a replica a few seconds
+/// behind its primary): the node that applies the write resolves it. A name is passed on as it is.
+#[test]
+fn dsc_919_a_write_by_an_id_unknown_here_still_carries_the_id() {
+    let fake = Fake::default();
+    let id = "dev_0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        device_key_of_write(&fake, id.to_owned()),
+        (id.to_owned(), Some(id.to_owned()))
+    );
+    assert_eq!(
+        device_key_of_write(&fake, "tv".to_owned()),
+        ("tv".to_owned(), None)
+    );
+}

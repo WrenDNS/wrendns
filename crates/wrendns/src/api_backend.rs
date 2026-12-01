@@ -5265,9 +5265,18 @@ impl Backend for ApiBackend {
             // entry node resolved may be another device's after a rename meanwhile.
             let mut w = w;
             if let Some(id) = w.id.clone() {
-                w.name = device_of_id(&src, &id).ok_or_else(|| {
-                    Problem::not_found(format!("no device has the registry ID `{id}`"))
-                })?;
+                match device_of_id(&src, &id) {
+                    Some(name) => w.name = name,
+                    // REQ: DSC-919 (second review of T42.1) - the entry node did not know the ID
+                    // either (the name it sent is the path's segment): the segment is taken as
+                    // the name it is, as on that node (a new device of an ID's form is refused).
+                    None if w.name == id => {}
+                    None => {
+                        return Err(Problem::not_found(format!(
+                            "no device has the registry ID `{id}`"
+                        )));
+                    }
+                }
             }
             let state = src
                 .auth
