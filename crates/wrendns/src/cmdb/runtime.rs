@@ -102,6 +102,24 @@ fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// REQ: DSC-906 (owner decision 2026-12-01; T31.9b sixth review) - one source's counts as the
+/// status shows them: the source by its label at `level` (its configured name hashed whole at
+/// level 1, matched whole against the configured `sources`).
+fn source_status(
+    x: &thread::SourceSnap,
+    sources: &super::privacy::Sources,
+    level: u8,
+) -> CmdbSourceStatus {
+    CmdbSourceStatus {
+        source: super::privacy::source_label(&sources.resolve(&x.source), level),
+        records: x.records,
+        held: x.held,
+        last_batch_unix: x.last_at,
+        complete: x.complete,
+        batches: x.batches,
+    }
+}
+
 impl Runtime {
     /// The queue the feeds push to (the discovery thread's SNMP, UniFi and Home Assistant reads).
     pub(crate) fn sink(&self) -> Arc<SinkSlot> {
@@ -275,11 +293,21 @@ impl Runtime {
         self.db().ok_or_else(|| self.not_here())
     }
 
-    /// The status the API shows.
+    /// REQ: DSC-906, DSC-918 (T31.9b sixth review) - the configured sources, for the labels of the
+    /// sources the store holds by their composed key.
+    pub(crate) fn sources(&self) -> super::privacy::Sources {
+        super::privacy::Sources::configured(&self.cfg.load())
+    }
+
+    /// The status the API shows. REQ: DSC-906 (owner decision 2026-12-01; T31.9b sixth review) - at
+    /// privacy level 1 each source's configured name is its label, as in the inventory view and the
+    /// feed, for every role: the status is shown on the inventory page.
     pub(crate) fn status(&self) -> CmdbStatus {
         let h = (**self.header.load()).clone();
         let s = self.snapshot.load();
         let running = self.db().is_some();
+        let level = self.level();
+        let sources = self.sources();
         CmdbStatus {
             enabled: h.enabled,
             designated: h.designated,
@@ -300,14 +328,7 @@ impl Runtime {
             sources: s
                 .sources
                 .iter()
-                .map(|x| CmdbSourceStatus {
-                    source: x.source.clone(),
-                    records: x.records,
-                    held: x.held,
-                    last_batch_unix: x.last_at,
-                    complete: x.complete,
-                    batches: x.batches,
-                })
+                .map(|x| source_status(x, &sources, level))
                 .collect(),
             queue_depth: s.queue_depth,
             dropped: CmdbDropped {
@@ -485,6 +506,43 @@ mod tests {
             .load()
             .unwrap()
             .config
+    }
+
+    /// REQ: DSC-906 (owner decision 2026-12-01; T31.9b sixth review) - the status's per-source
+    /// counts show each configured source by its label at level 1, whatever its name holds (a
+    /// router's name matched whole, with its feed), and as it is at level 0; a source that is not
+    /// one of several keeps its name.
+    #[test]
+    fn dsc_906_the_status_shows_a_sources_label_at_level_1() {
+        let c = cfg(
+            "[[router]]\nname = \"secret#secret-hash\"\ntype = \"unifi\"\nurl = \"https://192.0.2.1\"\n\
+             api_key_ref = \"k\"\n\
+             [[router]]\nname = \"secret|secret-pipe\"\ntype = \"unifi\"\nurl = \"https://192.0.2.2\"\n\
+             api_key_ref = \"k\"\n",
+        );
+        let sources = super::super::privacy::Sources::configured(&c);
+        let snap = |source: &str| thread::SourceSnap {
+            source: source.into(),
+            ..thread::SourceSnap::default()
+        };
+        let shown = |s: &str| super::super::view::shown(s, 1);
+        for (stored, label) in [
+            (
+                "unifi:secret#secret-hash#devices",
+                format!("unifi:{}#devices", shown("secret#secret-hash")),
+            ),
+            (
+                "unifi:secret|secret-pipe",
+                format!("unifi:{}", shown("secret|secret-pipe")),
+            ),
+            ("snmp:secret-gone", format!("snmp:{}", shown("secret-gone"))),
+            ("neighbor", "neighbor".to_owned()),
+        ] {
+            let s = source_status(&snap(stored), &sources, 1);
+            assert_eq!(s.source, label, "{stored}");
+            assert!(!s.source.contains("secret"), "{stored}");
+            assert_eq!(source_status(&snap(stored), &sources, 0).source, stored);
+        }
     }
 
     /// REQ: DSC-901 (`dsc_901_off_by_default_starts_nothing`) - a node with the section off reports it

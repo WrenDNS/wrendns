@@ -194,7 +194,7 @@ async fn run(
                 if let Some(s) = providers.cmdb.as_ref().filter(|s| s.listening()) {
                     s.push(crate::cmdb::adapters::batch_from_observations(
                         &out.observations,
-                        &format!("snmp:{}", out.agent),
+                        crate::cmdb::model::SourceId::named("snmp", &out.agent),
                         i64::try_from(now).unwrap_or(i64::MAX),
                     ));
                 }

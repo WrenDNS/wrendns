@@ -13,7 +13,7 @@ use wrendns_observation::{Kind, Observation, SourceSystem};
 
 use super::*;
 use crate::cmdb::adapters::records_from_observations;
-use crate::cmdb::model::{RecKind, Record, SourceBatch};
+use crate::cmdb::model::{RecKind, Record, SourceBatch, SourceId};
 use crate::discovery::inventory::{NameKind as Inv, Observation as InvObs, Source};
 
 const AT: i64 = 1_800_000_000;
@@ -26,6 +26,7 @@ fn ctx(level: u8) -> Ctx<'static> {
     Ctx {
         level,
         locate: &nowhere,
+        key_gen: 0,
     }
 }
 
@@ -57,12 +58,7 @@ fn device(source: &str, n: u32, name: &str) -> Record {
 }
 
 fn batch(source: &str, records: Vec<Record>, at: i64) -> SourceBatch {
-    SourceBatch {
-        source: source.into(),
-        complete: true,
-        records,
-        at,
-    }
+    SourceBatch::new(SourceId::test(source), records, true, at)
 }
 
 fn running(mib: u32, level: u8) -> (Arc<Feed>, Producer) {
@@ -379,7 +375,7 @@ fn wren_app(level: u8) -> Value {
         "adapters": [{"mac": {"value": "aa:bb:cc:dd:ee:01"}, "server": "x"}],
     });
     o.raw = raw.as_object().cloned();
-    apply_privacy(&mut o, "wren_app", level);
+    apply_privacy(&mut o, &SourceId::fixed("wren_app"), level);
     serde_json::to_value(o.finish().unwrap()).unwrap()
 }
 
@@ -564,6 +560,7 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
     let located = Ctx {
         level: 1,
         locate: &place,
+        key_gen: 0,
     };
     for t in [w0, w0 + 60, w0 + 3_600] {
         p.observe(
@@ -743,6 +740,111 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
     // Matching by MAC, serial and stable key reads clear identifiers.
     assert_eq!(scan["macs"], json!(["aabbcc000020"]));
     assert_eq!(scan["stable_keys"][0]["value"], "row1");
+    odd_source_names_are_hashed_whole();
+}
+
+/// REQ: DSC-906, DSC-918 (T31.9b sixth review) - the part of
+/// `dsc_918_level_1_hides_every_name_the_view_hides` for configured names that hold a separator
+/// the labels and keys are built with (`#`, `|`, `:`, `/`, `\x1f`, `\0`) or a control,
+/// bidirectional or format character, with the searched word on both sides of it: a router's
+/// devices feed and an SNMP agent, each with a device, its port and a client on the port. No part
+/// of a name leaves, in the ring, the snapshot or its page tokens; each source's records share one
+/// `source_instance`, the port joins its device and the client its port.
+fn odd_source_names_are_hashed_whole() {
+    let (feed, mut p) = running(2, 1);
+    let epoch = u64::from_str_radix(&feed.status(true, 1).epoch.unwrap(), 16).unwrap();
+    let names = [
+        "annas#annas-hash",
+        "annas|annas-pipe",
+        "annas:annas-colon",
+        "annas/annas-slash",
+        "annas\u{1f}annas-unit",
+        "annas\0annas-nul",
+        "annas\nannas-newline",
+        "annas\u{202e}annas-bidi",
+        "annas\u{200b}annas-zwsp",
+        "annas\u{feff}annas-bom",
+        "annas#devices",
+        "annas|x#devices|y",
+    ];
+    let mut origins = Vec::new();
+    for name in names {
+        origins.push(SourceId::named("unifi", name).with_feed("devices"));
+        origins.push(SourceId::named("snmp", name));
+    }
+    let mut n = 0x400u32;
+    for origin in &origins {
+        let key = origin.key();
+        let mut d = device(&key, n, "annas-device");
+        d.text("device_key", format!("{key}|dk"));
+        let mut port = Record::new(&key, &format!("{key}|dk|3"), RecKind::Port, AT);
+        port.text("owner", format!("{key}|dk")).text("port_id", "3");
+        let mut on = device(&key, n + 1, "annas-client");
+        on.text("attached_owner", format!("{key}|dk"))
+            .text("attached_port", "3");
+        n += 2;
+        p.observe(
+            &SourceBatch::new(origin.clone(), vec![d, port, on], true, AT),
+            &ctx(1),
+        );
+    }
+    let (items, _) = read_all_at(&feed, &cursor(epoch, 0), 1);
+    assert_eq!(items.len(), origins.len() * 3, "{items:?}");
+    let mut texts: Vec<String> = items.iter().map(Value::to_string).collect();
+    let mut after = None;
+    loop {
+        let one = FeedRequest {
+            limit: 1,
+            ..req(after.clone())
+        };
+        let s = feed.snapshot(&one, 1).unwrap();
+        texts.extend(s.items.iter().map(Value::to_string));
+        let Some(n) = s.next else { break };
+        texts.push(unhex(&n).unwrap());
+        texts.push(n.clone());
+        after = Some(n);
+    }
+    for t in &texts {
+        assert!(!t.contains("annas"), "a clear name: {t}");
+    }
+    for origin in &origins {
+        let name = origin.instance.as_deref().unwrap();
+        let shown = crate::cmdb::view::shown(name, 1);
+        let feed_part = origin
+            .feed
+            .as_ref()
+            .map(|f| format!("#{f}"))
+            .unwrap_or_default();
+        let instance = format!("cluster-1/{shown}{feed_part}");
+        let label = format!("{}:{shown}{feed_part}", origin.kind);
+        let of: Vec<&Value> = items
+            .iter()
+            .filter(|i| i["source_instance"] == instance.as_str())
+            .collect();
+        assert_eq!(
+            of.len(),
+            3,
+            "{name:?}: one instance for the source's records"
+        );
+        let dev = of
+            .iter()
+            .find(|i| i["raw"].get("device_key").is_some())
+            .unwrap();
+        let port = of.iter().find(|i| i["ci_category"] == "interface").unwrap();
+        let client = of.iter().find(|i| i.get("parent").is_some()).unwrap();
+        assert_eq!(
+            dev["raw"]["device_key"],
+            format!("{label}|dk").as_str(),
+            "{name:?}"
+        );
+        assert_eq!(dev["stable_keys"][0]["value"], "dk", "{name:?}");
+        assert_eq!(port["source_record_id"], format!("{label}|dk|3").as_str());
+        assert_eq!(port["raw"]["owner"], dev["raw"]["device_key"], "{name:?}");
+        assert_eq!(
+            client["parent"]["source_record_id"], port["source_record_id"],
+            "{name:?}: the client joins its port"
+        );
+    }
 }
 
 /// REQ: DSC-918, DSC-922 (owner decision 2026-12-01; ADR-1118 note (m)) - a change of privacy level
@@ -854,6 +956,48 @@ fn dsc_918_a_change_of_level_is_a_new_epoch() {
     assert!(!feed.held_text().contains(&client), "no level-1 id is held");
 }
 
+/// REQ: DSC-918 (T31.9b sixth review; ADR-1118 note (m)) - a new hash key at level 1 (a member
+/// adopting the primary's) is a new epoch, as a change of level is: the old cursor answers 410 and
+/// the snapshot holds each record once, not under both labels. At level 0 the key hashes nothing
+/// and a new one changes nothing.
+#[test]
+fn dsc_918_a_new_hash_key_is_a_new_epoch() {
+    let (feed, mut p) = running(2, 1);
+    let w0 = AT - AT.rem_euclid(3600);
+    let keyed = |key_gen: u64| Ctx {
+        level: 1,
+        locate: &nowhere,
+        key_gen,
+    };
+    let records = || vec![device("snmp:core", 1, "a"), device("snmp:core", 2, "b")];
+    p.observe(&batch("snmp:core", records(), w0), &keyed(1));
+    let st = feed.status(true, 1);
+    let old = cursor(
+        u64::from_str_radix(st.epoch.as_ref().unwrap(), 16).unwrap(),
+        st.head,
+    );
+    p.observe(&batch("snmp:core", records(), w0 + 60), &keyed(2));
+    let st2 = feed.status(true, 1);
+    assert_ne!(st2.epoch, st.epoch, "a new key is a new epoch");
+    let e = feed.page(&req(Some(old)), 1).unwrap_err();
+    assert_eq!(e.status, 410, "{e:?}");
+    assert_eq!(feed.snapshot(&req(None), 1).unwrap().items.len(), 2);
+    // The same key again: the same epoch.
+    p.observe(&batch("snmp:core", records(), w0 + 120), &keyed(2));
+    assert_eq!(feed.status(true, 1).epoch, st2.epoch);
+    // At level 0 a new key changes nothing.
+    let (feed0, mut p0) = running(2, 0);
+    let plain = |key_gen: u64| Ctx {
+        level: 0,
+        locate: &nowhere,
+        key_gen,
+    };
+    p0.observe(&batch("snmp:core", records(), w0), &plain(1));
+    let e0 = feed0.status(true, 0).epoch;
+    p0.observe(&batch("snmp:core", records(), w0 + 60), &plain(2));
+    assert_eq!(feed0.status(true, 0).epoch, e0);
+}
+
 /// REQ: DSC-918 (T31.9b review; design section 3.2) - the raw record's redaction and the level-1
 /// hashing reach into lists of objects: no credential, Wi-Fi key, SNMP community or PIN leaves,
 /// whatever its depth, and a name inside a list is hashed at level 1.
@@ -900,7 +1044,12 @@ fn dsc_918_raw_redaction_and_names_reach_into_lists() {
         // shown as its label at level 1) and a record's `key`.
         assert_eq!(
             o["raw"]["device_key"],
-            crate::cmdb::privacy::scoped_label("unifi:home", "unifi:home|dk-1", level).as_str(),
+            crate::cmdb::privacy::scoped_value(
+                &SourceId::test("unifi:home"),
+                "unifi:home|dk-1",
+                level
+            )
+            .as_str(),
             "{text}"
         );
         assert_eq!(
@@ -908,7 +1057,12 @@ fn dsc_918_raw_redaction_and_names_reach_into_lists() {
             level == 0,
             "level {level}: {text}"
         );
-        assert!(o["raw"]["neighbours"][0].get("name").is_some(), "{text}");
+        // A top-level key in no list is hashed itself at level 1 (T31.9b sixth review).
+        let neighbours = crate::cmdb::view::shown("neighbours", level);
+        assert!(
+            o["raw"][neighbours.as_str()][0].get("name").is_some(),
+            "{text}"
+        );
     }
 }
 
@@ -1202,6 +1356,7 @@ fn dsc_918_location_is_stamped() {
     let c = Ctx {
         level: 0,
         locate: &home,
+        key_gen: 0,
     };
     p.observe(
         &batch("unifi:home", vec![device("unifi:home", 1, "a")], AT),

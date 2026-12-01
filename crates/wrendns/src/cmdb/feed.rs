@@ -40,7 +40,7 @@ use wrendns_observation::{
     Serial, SerialRank, SerialRole, SourceSystem, StableKey,
 };
 
-use super::model::{RecKind, Record, SourceBatch, class_of, kind_of, norm_port};
+use super::model::{RecKind, Record, SourceBatch, SourceId, class_of, kind_of, norm_port};
 use crate::discovery::inventory::NameKind as InvNameKind;
 
 /// The most items one page carries (design section 3.3).
@@ -808,11 +808,17 @@ pub(crate) struct Ctx<'a> {
     pub(crate) level: u8,
     /// The `[[location]]` slug whose networks hold an address, when exactly one does.
     pub(crate) locate: &'a dyn Fn(IpAddr) -> Option<String>,
+    /// REQ: DSC-918 (T31.9b sixth review) - which key level-1 names are hashed with
+    /// (`crate::privacy::key_generation`): a new key is a new epoch, as a new level is.
+    pub(crate) key_gen: u64,
 }
 
 impl std::fmt::Debug for Ctx<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Ctx").field("level", &self.level).finish()
+        f.debug_struct("Ctx")
+            .field("level", &self.level)
+            .field("key_gen", &self.key_gen)
+            .finish()
     }
 }
 
@@ -834,6 +840,8 @@ pub(crate) struct Producer {
     left_out: HashMap<String, LeftOut>,
     /// The privacy level the tracked records were written at (`None` before the first batch).
     level: Option<u8>,
+    /// The hash key's generation the tracked records were written with (`Ctx::key_gen`).
+    key_gen: u64,
 }
 
 /// The key a record is tracked and snapshotted by.
@@ -856,12 +864,10 @@ fn feed_of(batch: &SourceBatch) -> String {
 
 /// `source_instance`: `<cluster id>/<router, agent or import id>` (a router's feed keeps its
 /// `#fields`, `#devices` or `#history` suffix, so two feeds of one router never share a record),
-/// or `<cluster id>/<source>` for a source that is not one of several.
-pub(crate) fn instance_of(prefix: &str, source: &str) -> String {
-    match source.split_once(':') {
-        Some((_, rest)) => format!("{prefix}/{rest}"),
-        None => format!("{prefix}/{source}"),
-    }
+/// or `<cluster id>/<source>` for a source that is not one of several. Built from the source's
+/// parts, its name shown as at `level` (`privacy::instance_label`).
+pub(crate) fn instance_of(prefix: &str, origin: &SourceId, level: u8) -> String {
+    format!("{prefix}/{}", super::privacy::instance_label(origin, level))
 }
 
 const fn category(kind: RecKind) -> CiCategory {
@@ -920,26 +926,25 @@ const NOT_ATTRS: &[&str] = &[
 /// `wren_app` record's serial is left out with its raw `serial`. The id is hashed before `finish()`
 /// computes `obs_id`, so it is stable, and the tracking key and the snapshot's page token hold no
 /// clear name. A configured source's name (owner decision 2026-12-01) is shown as its label in the
-/// record id, the parent, a stable key and the device keys of `raw` (`privacy::scoped_label`);
-/// `source_instance` is built from the label by [`Producer::observation`]. `source` is the
-/// record's source (`unifi:<router>#devices`). At level 0 nothing changes. The feed is never on
-/// at level 2 and above (a validation error, and the reads refuse); the rule still hashes there,
-/// the most cautious reading.
-pub(crate) fn apply_privacy(o: &mut Observation, source: &str, level: u8) {
+/// record id, the parent and the device keys of `raw` (`privacy::scoped_value`, from the source's
+/// parts, T31.9b sixth review); `source_instance` is built from the label by
+/// [`Producer::observation`], and a stable key holds only the device's own id. `origin` is the
+/// record's source as its parts. At level 0 nothing changes. The feed is never on at level 2 and
+/// above (a validation error, and the reads refuse); the rule still hashes there, the most
+/// cautious reading.
+pub(crate) fn apply_privacy(o: &mut Observation, origin: &SourceId, level: u8) {
     if level == 0 {
         return;
     }
     let hash = |s: &str| super::view::shown(s, level);
     let record_key = o.source_record_id.clone();
-    o.source_record_id = super::view::shown_key(source, &record_key, level);
-    // REQ: DSC-918 (owner decision 2026-12-01) - a device's parent (a port's `<source>|<device>|
-    // <port>`) and a stable key scoped by its source show the source's label, the same as the
-    // port's own record id, so a child still joins its port.
+    o.source_record_id = super::view::shown_key(origin, &record_key, level);
+    // REQ: DSC-918 (owner decision 2026-12-01; T31.9b sixth review) - a device's parent (a port's
+    // `<source>|<device>|<port>`) shows the source's label, the same as the port's own record id,
+    // so a child still joins its port; a parent not scoped by the record's own source is hashed
+    // whole.
     if let Some(p) = o.parent.as_mut() {
-        p.source_record_id = super::privacy::scoped_label(source, &p.source_record_id, level);
-    }
-    for k in &mut o.stable_keys {
-        k.value = super::privacy::scoped_label(source, &k.value, level);
+        p.source_record_id = super::privacy::scoped_value(origin, &p.source_record_id, level);
     }
     o.name = o.name.take().map(|n| hash(&n));
     o.fqdn = None;
@@ -954,13 +959,13 @@ pub(crate) fn apply_privacy(o: &mut Observation, source: &str, level: u8) {
             .remove(wrendns_observation::record::ATTR_SERIAL_REFUSED);
     }
     let mut attrs: Map<String, Value> = std::mem::take(&mut o.attrs).into_iter().collect();
-    super::privacy::hide(&mut attrs, source, &record_key, level);
+    super::privacy::hide(&mut attrs, origin, &record_key, level);
     o.attrs = attrs.into_iter().collect();
     if let Some(raw) = o.raw.as_mut() {
         if wren_app {
             raw.remove("serial");
         }
-        super::privacy::hide(raw, source, &record_key, level);
+        super::privacy::hide(raw, origin, &record_key, level);
     }
 }
 
@@ -999,6 +1004,7 @@ impl Producer {
             snapshot_bytes: 0,
             left_out: HashMap::new(),
             level: None,
+            key_gen: 0,
         }
     }
 
@@ -1007,10 +1013,14 @@ impl Producer {
     /// a client's `client:<name>`), so what is tracked is forgotten and the feed starts a new epoch
     /// (`Feed::restart`). The companion's cursor answers 410 and the snapshot gives every present
     /// record under its new identifiers as the next batches send them; no `gone` of an old
-    /// identifier is ever sent, so nothing written at the old level reaches the new epoch.
-    fn follow_level(&mut self, level: u8) {
+    /// identifier is ever sent, so nothing written at the old level reaches the new epoch. A new
+    /// hash key at level 1 (a member adopting the primary's, T31.9b sixth review) changes every
+    /// label the same way, so it is a new epoch too; at level 0 the key hashes nothing.
+    fn follow_level(&mut self, level: u8, key_gen: u64) {
         let live = self.feed.level();
-        if self.level == Some(level) && live.is_none_or(|l| l == level) {
+        let rekeyed = level > 0 && self.level.is_some() && self.key_gen != key_gen;
+        if self.level == Some(level) && live.is_none_or(|l| l == level) && !rekeyed {
+            self.key_gen = key_gen;
             return;
         }
         if self.level.is_some() || live.is_some_and(|l| l != level) {
@@ -1020,19 +1030,25 @@ impl Producer {
             self.feed.restart(level);
         }
         self.level = Some(level);
+        self.key_gen = key_gen;
     }
 
     /// REQ: DSC-918 - one source record as a full observation (normalised by the crate), or `None`
-    /// when the source is not one of the feed's or the crate refuses the record.
+    /// when the source is not one of the feed's or the crate refuses the record. `origin` is the
+    /// record's source as its parts (the batch's, as the adapter built it).
     #[allow(clippy::too_many_lines)] // one field of section 3.1 after another
-    pub(crate) fn observation(&self, r: &Record, at_ms: i64, ctx: &Ctx<'_>) -> Option<Observation> {
+    pub(crate) fn observation(
+        &self,
+        r: &Record,
+        origin: &SourceId,
+        at_ms: i64,
+        ctx: &Ctx<'_>,
+    ) -> Option<Observation> {
         let sys = SourceSystem::new(kind_of(&r.source)).ok()?;
-        // REQ: DSC-918 (owner decision 2026-12-01) - the instance as sent: a router's, agent's or
-        // import's configured name is its label at level 1, so `obs_id` is stable within a level.
-        let instance = instance_of(
-            &self.prefix,
-            &super::privacy::source_label(&r.source, ctx.level),
-        );
+        // REQ: DSC-918 (owner decision 2026-12-01; T31.9b sixth review) - the instance as sent: a
+        // router's, agent's or import's configured name is its label at level 1, built from the
+        // source's parts, so `obs_id` is stable within a level.
+        let instance = instance_of(&self.prefix, origin, ctx.level);
         let window = (at_ms / 1_000)
             .div_euclid(WINDOW_SECS)
             .saturating_mul(WINDOW_SECS);
@@ -1094,10 +1110,15 @@ impl Producer {
             o.device_type = text(r, "role").map(str::to_owned);
         }
         if let Some(k) = text(r, "device_key") {
-            let value = k
-                .strip_prefix(&format!("{}|", r.source))
-                .unwrap_or(k)
-                .to_owned();
+            // REQ: DSC-918 (T31.9b sixth review) - the device's own id after its source, matched
+            // whole; a device key not scoped by the record's own source is hashed whole at level 1.
+            let value = match k
+                .strip_prefix(origin.key().as_str())
+                .and_then(|t| t.strip_prefix('|'))
+            {
+                Some(id) => id.to_owned(),
+                None => super::view::shown(k, ctx.level),
+            };
             o.stable_keys.push(StableKey {
                 kind: format!("{}_device_key", o.source_system.as_str()),
                 value,
@@ -1138,7 +1159,7 @@ impl Producer {
         }
         let raw: Map<String, Value> = r.attrs.clone().into_iter().collect();
         o.raw = Some(redact(&raw));
-        apply_privacy(&mut o, &r.source, ctx.level);
+        apply_privacy(&mut o, origin, ctx.level);
         o.finish().ok()
     }
 
@@ -1147,7 +1168,7 @@ impl Producer {
     /// encoding happens here, outside the shared lock; the changes are applied under one lock.
     #[allow(clippy::too_many_lines)] // one pass over the batch, then the gone rule
     pub(crate) fn observe(&mut self, batch: &SourceBatch, ctx: &Ctx<'_>) {
-        self.follow_level(ctx.level);
+        self.follow_level(ctx.level, ctx.key_gen);
         let at_ms = batch.at.saturating_mul(1_000);
         let window = batch.at.div_euclid(WINDOW_SECS).saturating_mul(WINDOW_SECS);
         let feed = feed_of(batch);
@@ -1163,7 +1184,7 @@ impl Producer {
         // `untracked`, and the batch's count raises `cmdb_feed_full`.
         let cap = self.feed.snapshot_cap();
         for r in &batch.records {
-            let Some(o) = self.observation(r, at_ms, ctx) else {
+            let Some(o) = self.observation(r, &batch.origin, at_ms, ctx) else {
                 refused = refused.saturating_add(1);
                 continue;
             };

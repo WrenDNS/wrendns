@@ -14,7 +14,8 @@ use wrendns_store::cmdb::{
     CiRow, CmdbDb, CmdbError, FLAG_UNCONFIRMED, FLAG_UNMAPPED_PORT, Ops, Pin, Proposal, RecordRow,
 };
 
-use super::model::kind_of;
+use super::model::{SourceId, kind_of};
+use super::privacy::Sources;
 
 fn db_problem(e: &CmdbError) -> Problem {
     Problem::internal(e.to_string())
@@ -92,11 +93,11 @@ pub(crate) fn hides_address(record_key: &str) -> bool {
 /// client's `client:<name>`, an upstream's `upstream:<name>`, the name part of a network's
 /// `net:<cidr>|<name>`, which keeps its CIDR, and the workloads' `namespace/kind/name`), a key
 /// scoped by a configured source (a port's `<source>|<device>|<port>`) shows the source's label
-/// (`privacy::scoped_label`, owner decision 2026-12-01); the others
+/// (`privacy::scoped_key`, owner decision 2026-12-01); the others
 /// (MACs, device ids, a node's id, a listener's `service:<node>|<address>`) stay. A record's `key`
 /// attribute is shown by the same rule. The observation feed's `source_record_id` and raw `key`
 /// follow it too (`feed.rs`, DSC-918, ADR-1118 note (m)).
-pub(crate) fn shown_key(source: &str, key: &str, level: u8) -> String {
+pub(crate) fn shown_key(own: &SourceId, key: &str, level: u8) -> String {
     if level == 0 {
         return key.to_owned();
     }
@@ -111,51 +112,67 @@ pub(crate) fn shown_key(source: &str, key: &str, level: u8) -> String {
     {
         return format!("net:{cidr}|{}", shown(name, level));
     }
-    if source == "k8s" {
+    if own.kind == "k8s" && own.instance.is_none() {
         return shown(key, level);
     }
-    // REQ: DSC-906, DSC-918 (owner decision 2026-12-01) - a key scoped by a configured source (a
-    // port's `<source>|<device>|<port>`) shows the source's label.
-    super::privacy::scoped_label(source, key, level)
+    // REQ: DSC-906, DSC-918 (owner decision 2026-12-01; T31.9b sixth review) - a key scoped by its
+    // record's own source (a port's `<source>|<device>|<port>`) shows the source's label.
+    super::privacy::scoped_key(own, key, level)
 }
 
-/// A proposal's text with the names in it hidden at privacy level 1: the host names between
-/// backticks are hashed, and a text that names a record key is replaced.
+/// The text of a `host_network` proposal, in its parts (`apply.rs` writes it).
+const HOST_NETWORK: (&str, &str, &str) = (
+    "the host name `",
+    "` on the network `",
+    "` appears on both devices",
+);
+
+/// A proposal's text with the names in it hidden at privacy level 1: a `host_network` proposal's
+/// host name and network are hashed, each whole (T31.9b sixth review: the text is matched against
+/// the one form `apply.rs` writes, not split at a backtick a name may hold; a text that does not
+/// match it once and only once is replaced), and a text that names a record key is replaced.
 fn shown_detail(kind: &str, detail: &str, level: u8) -> String {
     if level == 0 {
         return detail.to_owned();
     }
+    let hidden =
+        "the record points at more than one device (its details are hidden at privacy level 1)";
     if kind != "host_network" {
-        return "the record points at more than one device (its details are hidden at privacy level 1)"
-            .to_owned();
+        return hidden.to_owned();
     }
-    detail
-        .split('`')
-        .enumerate()
-        .map(|(i, part)| {
-            if i % 2 == 1 {
-                shown(part, level)
-            } else {
-                part.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("`")
+    let (head, mid, tail) = HOST_NETWORK;
+    let Some(inner) = detail.strip_prefix(head).and_then(|d| d.strip_suffix(tail)) else {
+        return hidden.to_owned();
+    };
+    let mut parts = inner.split(mid);
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(host), Some(net), None) => {
+            format!(
+                "{head}{}{mid}{}{tail}",
+                shown(host, level),
+                shown(net, level)
+            )
+        }
+        _ => hidden.to_owned(),
+    }
 }
 
-fn record_of(r: &RecordRow, level: u8) -> CmdbRecord {
+fn record_of(r: &RecordRow, level: u8, sources: &Sources) -> CmdbRecord {
     let mut attrs: serde_json::Value =
         serde_json::from_str(&r.attrs).unwrap_or(serde_json::Value::Null);
+    // REQ: DSC-906, DSC-918 (T31.9b sixth review) - the store holds the record's source as its
+    // composed key: its parts are the configured source it is, matched whole.
+    let own = sources.resolve(&r.source);
     // REQ: DSC-906, DSC-918 (ADR-1118 note (m)) - the one rule of `privacy.rs`: every name, and
     // every key in no list, hashed at level 1.
     if let Some(o) = attrs.as_object_mut() {
-        super::privacy::hide(o, &r.source, &r.skey, level);
+        super::privacy::hide(o, &own, &r.skey, level);
     }
     CmdbRecord {
         // REQ: DSC-906 (owner decision 2026-12-01) - a router's, agent's or import's configured
         // name is hashed at level 1, the same label the feed sends.
-        source: super::privacy::source_label(&r.source, level),
-        key: shown_key(&r.source, &r.skey, level),
+        source: super::privacy::source_label(&own, level),
+        key: shown_key(&own, &r.skey, level),
         ty: r.ty.clone(),
         state: r.state.clone(),
         link: r.link.clone(),
@@ -181,33 +198,40 @@ fn proposal_of(p: &Proposal, level: u8) -> CmdbProposal {
     }
 }
 
-/// A pin's subject as shown: a record's `<source>/<key>` with the source's label and the key as
-/// shown at `level`; any other subject (a MAC) as it is.
-fn pin_subject(a: &str, level: u8) -> String {
-    match a.split_once('\x1f') {
-        Some((source, key)) => format!(
-            "{}/{}",
-            super::privacy::source_label(source, level),
-            shown_key(source, key, level)
-        ),
-        None => a.to_owned(),
+/// REQ: DSC-906 (T31.9b sixth review; ADR-1118 note (m)) - a pin as shown: its subject with the
+/// source's label (`privacy::Sources::subject`), and at level 1 the user who made it (a person's
+/// name) and its reason (free text a person wrote) each hashed whole, by the rule for a key in no
+/// list (a name, the same rule a record's free-text `note` follows).
+fn pin_of(p: &Pin, level: u8, sources: &Sources) -> CmdbPin {
+    CmdbPin {
+        kind: p.kind.clone(),
+        subject: sources.subject(&p.a, level),
+        target: p.b.clone(),
+        at: p.at,
+        by: shown_text(&p.by, level),
+        reason: shown_text(&p.reason, level),
     }
 }
 
-fn pin_of(p: &Pin, level: u8) -> CmdbPin {
-    CmdbPin {
-        kind: p.kind.clone(),
-        subject: pin_subject(&p.a, level),
-        target: p.b.clone(),
-        at: p.at,
-        by: p.by.clone(),
-        reason: p.reason.clone(),
+/// A person's text as shown: hashed whole at level 1 ([`shown`]); an empty text stays empty.
+fn shown_text(s: &str, level: u8) -> String {
+    if s.is_empty() {
+        String::new()
+    } else {
+        shown(s, level)
     }
 }
 
 /// One CI with what reconciliation holds about it. An id that was merged away leads to the CI it
-/// became while its alias lasts; after that it is 404.
-pub(crate) fn detail(db: &CmdbDb, id: &str, now: i64, level: u8) -> Result<CmdbCiDetail, Problem> {
+/// became while its alias lasts; after that it is 404. `sources` are the configured sources, for
+/// the labels of the stored records' sources at level 1.
+pub(crate) fn detail(
+    db: &CmdbDb,
+    id: &str,
+    now: i64,
+    level: u8,
+    sources: &Sources,
+) -> Result<CmdbCiDetail, Problem> {
     let r = db.read(|ops| {
         let Some(live) = ops.resolve_id(id, now)? else {
             return Ok(None);
@@ -243,7 +267,7 @@ pub(crate) fn detail(db: &CmdbDb, id: &str, now: i64, level: u8) -> Result<CmdbC
             .pins()?
             .iter()
             .filter(|p| p.b == row.id || macs.contains(&p.a))
-            .map(|p| pin_of(p, level))
+            .map(|p| pin_of(p, level, sources))
             .collect();
         let aliases = ops
             .aliases()?
@@ -254,7 +278,10 @@ pub(crate) fn detail(db: &CmdbDb, id: &str, now: i64, level: u8) -> Result<CmdbC
         Ok(Some(CmdbCiDetail {
             ci,
             interfaces,
-            records: records.iter().map(|r| record_of(r, level)).collect(),
+            records: records
+                .iter()
+                .map(|r| record_of(r, level, sources))
+                .collect(),
             proposals,
             pins,
             aliases,
@@ -341,7 +368,7 @@ mod tests {
         .unwrap();
         assert_eq!(found.items.len(), 1, "a MAC finds its device");
         let id = found.items[0].id.clone();
-        let d = detail(e.db(), &id, 1_000_001, 0).unwrap();
+        let d = detail(e.db(), &id, 1_000_001, 0, &Sources::default()).unwrap();
         assert_eq!(d.records.len(), 1);
         assert_eq!(d.records[0].attrs["name"], "host-b");
         assert_eq!(d.interfaces.len(), 1);
@@ -358,14 +385,40 @@ mod tests {
             false,
         )
         .unwrap();
-        let moved = detail(e.db(), &id, 1_000_003, 0).unwrap();
+        let moved = detail(e.db(), &id, 1_000_003, 0, &Sources::default()).unwrap();
         assert_eq!(moved.ci.id, other, "the alias redirects");
         assert!(moved.aliases.iter().any(|a| a.id == id));
         assert_eq!(
-            detail(e.db(), &id, 1_000_003 + 91 * 86_400, 0)
+            detail(e.db(), &id, 1_000_003 + 91 * 86_400, 0, &Sources::default())
                 .unwrap_err()
                 .status,
             404
+        );
+    }
+
+    /// REQ: DSC-906 (T31.9b sixth review) - a `host_network` proposal's text at level 1: the host
+    /// name and the network are each hashed whole, even when they hold a backtick (the text's own
+    /// separator); a text that does not have the one form `apply.rs` writes is replaced.
+    #[test]
+    fn dsc_906_a_proposal_text_hides_names_holding_its_separator() {
+        let text = |host: &str, net: &str| {
+            format!("the host name `{host}` on the network `{net}` appears on both devices")
+        };
+        for (host, net) in [
+            ("secret`secret-tick", "secret-net"),
+            ("secret-host", "secret``secret-tick` x `secret"),
+            ("secret` on the network `secret-mid", "secret-net"),
+        ] {
+            let shown_text = shown_detail("host_network", &text(host, net), 1);
+            assert!(!shown_text.contains("secret"), "{shown_text}");
+            assert_eq!(
+                shown_detail("host_network", &text(host, net), 0),
+                text(host, net)
+            );
+        }
+        assert_eq!(
+            shown_detail("host_network", &text("kitchen-hub", "iot"), 1),
+            text(&shown("kitchen-hub", 1), &shown("iot", 1))
         );
     }
 
@@ -547,6 +600,13 @@ mod tests {
             1_000_000,
         )
         .unwrap();
+        // The configured sources, as the node's configuration gives them (the import is left out:
+        // a source the configuration does not name is labelled with all its text hashed).
+        let sources = Sources::new(vec![
+            SourceId::named("unifi", "secret-home"),
+            SourceId::named("snmp", "secret-switch"),
+            SourceId::named("unifi", "secret-office").with_feed("networks"),
+        ]);
         // Every page (devices and the rest, then the interfaces) and every CI's detail.
         let everything = |level: u8| -> String {
             let mut text = String::new();
@@ -563,9 +623,10 @@ mod tests {
                 .unwrap();
                 text += &serde_json::to_string(&page).unwrap();
                 for c in &page.items {
-                    text +=
-                        &serde_json::to_string(&detail(e.db(), &c.id, 1_000_001, level).unwrap())
-                            .unwrap();
+                    text += &serde_json::to_string(
+                        &detail(e.db(), &c.id, 1_000_001, level, &sources).unwrap(),
+                    )
+                    .unwrap();
                 }
             }
             text += &serde_json::to_string(&proposals(e.db(), level).unwrap()).unwrap();
@@ -622,16 +683,42 @@ mod tests {
         ] {
             assert!(hidden.contains(&clear), "{clear} stays clear: {hidden}");
         }
-        // A pin on a record names its source and key: shown with the label at level 1.
+        // A pin on a record names its source and key: shown with the label at level 1. Its user
+        // (a person's name) and its reason (free text a person wrote) are hashed whole (T31.9b
+        // sixth review).
+        let pin = |a: &str| Pin {
+            kind: "rec_device".into(),
+            a: a.into(),
+            b: "ci-1".into(),
+            at: 1,
+            by: "secret-anna".into(),
+            reason: "the secret printer is on the secret desk".into(),
+        };
+        let shown_pin = pin_of(
+            &pin("snmp:secret-switch\x1fsnmp:secret-switch|device|3"),
+            1,
+            &sources,
+        );
         assert_eq!(
-            pin_subject("snmp:secret-switch\x1fsnmp:secret-switch|device|3", 1),
+            shown_pin.subject,
             format!("{snmp_label}/{snmp_label}|device|3")
         );
+        assert_eq!(shown_pin.by, shown("secret-anna", 1));
         assert_eq!(
-            pin_subject("config\x1fclient:secret-laptop", 0),
-            "config/client:secret-laptop"
+            shown_pin.reason,
+            shown("the secret printer is on the secret desk", 1)
         );
-        assert_eq!(pin_subject("aa:bb:cc:00:00:01", 1), "aa:bb:cc:00:00:01");
+        let open_pin = pin_of(&pin("config\x1fclient:secret-laptop"), 0, &sources);
+        assert_eq!(open_pin.subject, "config/client:secret-laptop");
+        assert_eq!(
+            (open_pin.by.as_str(), open_pin.reason.as_str()),
+            ("secret-anna", "the secret printer is on the secret desk"),
+            "level 0 shows them"
+        );
+        assert_eq!(
+            pin_of(&pin("aa:bb:cc:00:00:01"), 1, &sources).subject,
+            "aa:bb:cc:00:00:01"
+        );
         // A search finds an id or a MAC, never a name.
         let by = |q: &str, level: u8| {
             list(
@@ -664,6 +751,150 @@ mod tests {
         );
         assert_eq!(by("secret", 1), 0, "a search cannot confirm a name");
         assert_eq!(by("00:00:01", 1), 1, "a MAC is still found");
+        odd_source_names_are_hashed_whole();
+    }
+
+    /// REQ: DSC-906 (T31.9b sixth review) - the part of `dsc_906_level_one_hides_names_everywhere`
+    /// for configured names that hold a separator the labels and keys are built with (`#`, `|`,
+    /// `:`, `/`, `\x1f`, `\0`) or a control, bidirectional or format character, with the searched
+    /// word on both sides of it: a router's devices feed and an SNMP agent, each with a device, its
+    /// port and a client on the port, configured (matched whole) and not (a router since removed:
+    /// all its text hashed). No part of a name shows in a page, a CI's detail or a pin, and each
+    /// source shows one label in `source`, device keys, owners and port keys.
+    #[allow(clippy::too_many_lines)] // one store, every odd name, every way it could show
+    fn odd_source_names_are_hashed_whole() {
+        let (_d, mut e) = engine();
+        let names = [
+            "secret#secret-hash",
+            "secret|secret-pipe",
+            "secret:secret-colon",
+            "secret/secret-slash",
+            "secret\u{1f}secret-unit",
+            "secret\0secret-nul",
+            "secret\nsecret-newline",
+            "secret\u{202e}secret-bidi",
+            "secret\u{200b}secret-zwsp",
+            "secret\u{feff}secret-bom",
+            "secret#devices",
+            "secret|x#devices|y",
+        ];
+        let mut origins = Vec::new();
+        for name in names {
+            origins.push(SourceId::named("unifi", name).with_feed("devices"));
+            origins.push(SourceId::named("snmp", name));
+        }
+        let mut n = 0x40u32;
+        for origin in &origins {
+            let key = origin.key();
+            let mac = |n: u32| format!("aa:bb:cc:00:{:02x}:{:02x}", n >> 8, n & 0xff);
+            let mut d = host(&key, &mac(n), &mac(n), 1_000_000);
+            d.text("name", "secret-device")
+                .text("device_key", format!("{key}|dk"));
+            let mut port = crate::cmdb::model::Record::new(
+                &key,
+                &format!("{key}|dk|3"),
+                crate::cmdb::model::RecKind::Port,
+                1_000_000,
+            );
+            port.text("owner", format!("{key}|dk")).text("port_id", "3");
+            let mut on = host(&key, &mac(n + 1), &mac(n + 1), 1_000_000);
+            on.text("attached_owner", format!("{key}|dk"))
+                .text("attached_port", "3");
+            n += 2;
+            e.ingest(
+                crate::cmdb::model::SourceBatch::new(
+                    origin.clone(),
+                    vec![d, port, on],
+                    true,
+                    1_000_000,
+                ),
+                1_000_000,
+            )
+            .unwrap();
+        }
+        for sources in [Sources::new(origins.clone()), Sources::default()] {
+            let mut text = String::new();
+            for ty in [None, Some("interface".to_owned())] {
+                let page = list(
+                    e.db(),
+                    &CmdbQuery {
+                        limit: Some(500),
+                        ty,
+                        ..CmdbQuery::default()
+                    },
+                    1,
+                )
+                .unwrap();
+                text += &serde_json::to_string(&page).unwrap();
+                for c in &page.items {
+                    text += &serde_json::to_string(
+                        &detail(e.db(), &c.id, 1_000_001, 1, &sources).unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+            for origin in &origins {
+                let key = origin.key();
+                let p = pin_of(
+                    &Pin {
+                        kind: "rec_device".into(),
+                        a: format!("{key}\x1f{key}|dk|3"),
+                        b: "ci-1".into(),
+                        at: 1,
+                        by: "secret-anna".into(),
+                        reason: "secret".into(),
+                    },
+                    1,
+                    &sources,
+                );
+                text += &serde_json::to_string(&p).unwrap();
+            }
+            assert!(!text.contains("secret"), "a name leaked: {text}");
+        }
+        // Configured: one label per source, the kind and the feed kept.
+        let sources = Sources::new(origins.clone());
+        for origin in &origins {
+            let name = origin.instance.as_deref().unwrap();
+            let feed = origin
+                .feed
+                .as_ref()
+                .map(|f| format!("#{f}"))
+                .unwrap_or_default();
+            let label = format!("{}:{}{feed}", origin.kind, shown(name, 1));
+            let rec = |k: &str| RecordRow {
+                rid: 1,
+                source: origin.key(),
+                skey: k.to_owned(),
+                ty: "device".into(),
+                attrs: serde_json::json!({
+                    "device_key": format!("{}|dk", origin.key()),
+                    "owner": format!("{}|dk", origin.key()),
+                    "attached_owner": format!("{}|dk", origin.key()),
+                })
+                .to_string(),
+                hash: 0,
+                first_seen: 0,
+                last_changed: 0,
+                last_seen: 0,
+                state: "present".into(),
+                mac: None,
+                serial: None,
+                devkey: None,
+                host: None,
+                net: None,
+                owner: None,
+                port: None,
+                ici: None,
+                dci: None,
+                link: String::new(),
+            };
+            let r = record_of(&rec(&format!("{}|dk|3", origin.key())), 1, &sources);
+            assert_eq!(r.source, label, "{name:?}");
+            assert_eq!(r.key, format!("{label}|dk|3"), "{name:?}");
+            for k in ["device_key", "owner", "attached_owner"] {
+                assert_eq!(r.attrs[k], format!("{label}|dk").as_str(), "{name:?} {k}");
+            }
+        }
     }
 
     /// REQ: DSC-903 (R5), DSC-906 (T31.9b fourth review; ADR-1118 note (m)) - hashing a device's
@@ -716,7 +947,9 @@ mod tests {
             .map(|r| r.attrs)
             .collect::<String>();
         assert!(stored.contains("annas-iot"), "the store keeps the name");
-        let shown_rec = serde_json::to_string(&detail(e.db(), ci, 1_000_002, 1).unwrap()).unwrap();
+        let shown_rec =
+            serde_json::to_string(&detail(e.db(), ci, 1_000_002, 1, &Sources::default()).unwrap())
+                .unwrap();
         assert!(!shown_rec.contains("annas-iot"), "{shown_rec}");
         assert!(shown_rec.contains(&shown("annas-iot", 1)), "{shown_rec}");
     }

@@ -19,32 +19,41 @@
 //! Some clear attributes carry a record rule: a record's `key` is shown as the record key is
 //! ([`super::view::shown_key`]), a configured upstream's `address` (its URL) is hashed whole
 //! ([`super::view::hides_address`]), and a device key, a port's `owner` and a device's
-//! `attached_owner` show their source's label ([`scoped_label`]).
+//! `attached_owner` show their source's label when they start with the record's own source, and
+//! are hashed whole otherwise ([`scoped_value`]).
 //!
 //! **A key in no list is a name** (hashed at level 1, never sent clear): the safe default for a
 //! key a later source adds. The lists are matched in exact case, so a key spelt differently
-//! (`Key`, `Address`) is in no list. Below the top of a record a key in no list is hashed itself
-//! too, and inside a name's value every key in no list is (a map keyed by a user or a host name).
+//! (`Key`, `Address`) is in no list. A key in no list is hashed itself too, at the top of a record
+//! and below it (T31.9b sixth review), and inside a name's value every key in no list is (a map
+//! keyed by a user or a host name).
 //! The tests `dsc_918_every_adapter_key_is_classified` (driven from the adapters' output over
 //! fixtures of every source) and `dsc_918_every_attribute_literal_is_classified` (a scan of the
 //! cmdb module's code) fail when a key is added without being listed.
 //!
-//! A clear key holds only what its class allows: an `addresses` item that is not an IP address,
-//! an `address` that is neither an IP address nor an IP address and port, and a `vlan` or
-//! `vlan_id` that is not a number are hashed at level 1.
+//! A clear key holds only what its class allows, at any depth (inside lists too): an `addresses`
+//! or `gateway` string that is not an IP address, an `address` that is neither an IP address nor
+//! an IP address and port, a `cidr` that is not an IP network, and a `vlan` or `vlan_id` that is
+//! not a number are hashed at level 1.
 //!
-//! **The configured names of sources** (owner decision 2026-12-01, ADR-1118 note (m)): a source
-//! is `<kind>:<instance>` (`snmp:<agent>`, `unifi:<router>#devices`, `import:<id>`), and the
-//! instance is a name a person gave in the configuration. At level 1 it is hashed wherever it
-//! leaves the node or shows in the inventory view ([`source_label`]): in the feed's
-//! `source_instance`, the view's `source`, and every value scoped by it ([`scoped_label`]: a
-//! device key, a port's owner and record id, a device's `parent`). The hash is the same
+//! **The configured names of sources** (owner decision 2026-12-01, ADR-1118 note (m) items (32)
+//! and (34)): a source is `<kind>:<instance>[#<feed>]` (`snmp:<agent>`, `unifi:<router>#devices`,
+//! `import:<id>`), and the instance is a name a person gave in the configuration, which may hold
+//! any character (`#`, `|`, `:` included: a router's name is not limited to the label form). At
+//! level 1 it is hashed whole wherever it leaves the node or shows in the inventory view
+//! ([`source_label`]): in the feed's `source_instance`, the view's `source`, the status's counts,
+//! a pin's subject, and every value scoped by it ([`scoped_value`], [`scoped_key`]: a device key,
+//! a port's owner and record id, a device's `parent`). The label is built from the source's parts
+//! as the adapter gave them ([`SourceId`]), never by parsing a composed key; a key the store
+//! holds is matched whole against the configured sources ([`Sources`]). The hash is the same
 //! everywhere, so a source's records still group and a port still joins its device. The
 //! cluster's ID and the node IDs are not names a person gave and stay clear.
 
 use std::net::{IpAddr, SocketAddr};
 
 use serde_json::{Map, Value};
+
+use super::model::SourceId;
 
 /// The class of one attribute key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +104,7 @@ pub(crate) const CLEAR_ATTRS: &[&str] = &[
     "attached_port",
     "port_id",
     // A device key scoped by its source (`<source>|<id>`), as a port names its device: the
-    // source's configured name in it is shown as its label at level 1 ([`scoped_label`]).
+    // source's configured name in it is shown as its label at level 1 ([`scoped_value`]).
     "owner",
     "attached_owner",
     // A network: its CIDR, VLAN ID, gateway address and the router's fixed purpose word.
@@ -199,51 +208,176 @@ pub(crate) fn class(k: &str, top: bool) -> AttrClass {
 pub(crate) const INSTANCE_KINDS: &[&str] =
     &["unifi", "opnsense", "home_assistant", "snmp", "import"];
 
-/// REQ: DSC-906, DSC-918 (owner decision 2026-12-01; ADR-1118 note (m)) - the label of a
-/// configured source at `level`: clear at 0; at 1 and above its instance (the router's, agent's or
-/// import's name) hashed with the keyed hash every name uses, its kind and a feed suffix
-/// (`#devices`) kept. The same instance gives the same label wherever it is named, so a source's
+/// The feeds of one router, each a source of its own (`unifi:<router>#devices`).
+pub(crate) const FEEDS: &[&str] = &["devices", "fields", "history", "networks"];
+
+/// REQ: DSC-906, DSC-918 (owner decision 2026-12-01; ADR-1118 note (m); T31.9b sixth review) - the
+/// label of a source at `level`: its composed key at 0; at 1 and above its instance (the router's,
+/// agent's or import's configured name) hashed whole with the keyed hash every name uses, whatever
+/// characters it holds, and its kind and feed kept. It is built from the parts the adapter gave
+/// ([`SourceId`]), never by parsing a composed key, so a separator in a name (`#`, `|`, `:`) cannot
+/// cut the name short. The same instance gives the same label wherever it is named, so a source's
 /// records still group. A source that is not one of several (`config`, `cluster`, `mdns`) has no
 /// instance and is kept.
-pub(crate) fn source_label(source: &str, level: u8) -> String {
+pub(crate) fn source_label(s: &SourceId, level: u8) -> String {
     if level == 0 {
-        return source.to_owned();
+        return s.key();
     }
-    let Some((kind, rest)) = source.split_once(':') else {
-        return source.to_owned();
-    };
-    let (instance, suffix) = rest.find('#').map_or((rest, ""), |i| rest.split_at(i));
-    if instance.is_empty() {
-        return source.to_owned();
+    let mut out = s.kind.clone();
+    if let Some(i) = &s.instance {
+        out.push(':');
+        out.push_str(&super::view::shown(i, level));
     }
-    format!("{kind}:{}{suffix}", super::view::shown(instance, level))
+    if let Some(f) = &s.feed {
+        out.push('#');
+        out.push_str(f);
+    }
+    out
 }
 
-/// REQ: DSC-906, DSC-918 (owner decision 2026-12-01) - a value scoped by a source
-/// (`<source>|<rest>`: a device key, a port's owner, a port's record id, a device's `parent`) with
-/// the source shown as [`source_label`] shows it and the rest kept (an id the device gives). A
-/// value is scoped when its first part is the record's own `source` or a source of
-/// [`INSTANCE_KINDS`]; any other value is kept. At level 0 nothing changes.
-pub(crate) fn scoped_label(source: &str, value: &str, level: u8) -> String {
+/// REQ: DSC-918 (T31.9b sixth review) - the feed's `source_instance` after the cluster's ID: the
+/// instance as [`source_label`] shows it and the feed (`<router>#devices`), or the kind of a source
+/// that is not one of several (`config`).
+pub(crate) fn instance_label(s: &SourceId, level: u8) -> String {
+    let mut out = match &s.instance {
+        Some(i) => super::view::shown(i, level),
+        None => s.kind.clone(),
+    };
+    if let Some(f) = &s.feed {
+        out.push('#');
+        out.push_str(f);
+    }
+    out
+}
+
+/// What follows `<own source>|` in a value scoped by the record's own source, compared with the
+/// source's whole composed key (never split at a separator).
+fn own_tail<'a>(own: &SourceId, value: &'a str) -> Option<&'a str> {
+    value
+        .strip_prefix(own.key().as_str())
+        .and_then(|t| t.strip_prefix('|'))
+}
+
+/// REQ: DSC-906, DSC-918 (owner decision 2026-12-01; T31.9b sixth review) - a value that names a
+/// device by its source (`<source>|<id>`: a device key, a port's owner, a device's
+/// `attached_owner` and `parent`): the record's own source, matched whole, shows its label and the
+/// rest (an id the device gives) is kept. Any other value is hashed whole at level 1: it is not
+/// parsed to find a source in it, so no piece of it passes clear. At level 0 nothing changes.
+pub(crate) fn scoped_value(own: &SourceId, value: &str, level: u8) -> String {
     if level == 0 {
         return value.to_owned();
     }
-    let Some((head, tail)) = value.split_once('|') else {
-        return value.to_owned();
-    };
-    let instance = head
-        .split_once(':')
-        .is_some_and(|(k, _)| INSTANCE_KINDS.contains(&k));
-    if head == source || instance {
-        format!("{}|{tail}", source_label(head, level))
-    } else {
-        value.to_owned()
+    match own_tail(own, value) {
+        Some(t) => format!("{}|{t}", source_label(own, level)),
+        None => super::view::shown(value, level),
+    }
+}
+
+/// REQ: DSC-906, DSC-918 (T31.9b sixth review) - a record key at level 1 that is not built from a
+/// name ([`super::view::shown_key`] handles those): one scoped by the record's own source (a
+/// port's `<source>|<device>|<port>`) shows the source's label; one that starts with another
+/// source of several (`snmp:`) is hashed whole, since the name in it cannot be found without
+/// parsing; any other (a MAC, `ip:<address>`, `node:<id>`) is kept.
+pub(crate) fn scoped_key(own: &SourceId, key: &str, level: u8) -> String {
+    if level == 0 {
+        return key.to_owned();
+    }
+    if let Some(t) = own_tail(own, key) {
+        return format!("{}|{t}", source_label(own, level));
+    }
+    match key.split_once(':') {
+        Some((kind, _)) if INSTANCE_KINDS.contains(&kind) => super::view::shown(key, level),
+        _ => key.to_owned(),
+    }
+}
+
+/// REQ: DSC-906, DSC-918 (T31.9b sixth review) - the configured sources, as their parts, for a
+/// source the store holds only as its composed key (a record of the store, a pin's subject, the
+/// status's counts): every router with each of its feeds and every SNMP agent. A stored key is
+/// matched against them whole ([`Sources::resolve`]); one that matches none (a router since
+/// removed from the configuration) is labelled with everything after its kind hashed whole.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Sources {
+    /// Each source with its composed key, the longest key first (then the longest instance).
+    known: Vec<(String, SourceId)>,
+}
+
+impl Sources {
+    /// These sources.
+    pub(crate) fn new(list: Vec<SourceId>) -> Self {
+        let mut known: Vec<(String, SourceId)> = list.into_iter().map(|s| (s.key(), s)).collect();
+        known.sort_by(|(a, x), (b, y)| {
+            b.len().cmp(&a.len()).then_with(|| {
+                let n = |s: &SourceId| s.instance.as_ref().map_or(0, String::len);
+                n(y).cmp(&n(x))
+            })
+        });
+        known.dedup_by(|a, b| a.0 == b.0);
+        Self { known }
+    }
+
+    /// The sources the configuration names: each router (by its kind) with each of its feeds, and
+    /// each SNMP agent.
+    pub(crate) fn configured(cfg: &wrendns_config::Config) -> Self {
+        let mut list = Vec::new();
+        for (name, kind) in super::adapters::router_kinds(cfg) {
+            let s = SourceId::named(kind, &name);
+            for f in FEEDS {
+                list.push(s.clone().with_feed(f));
+            }
+            list.push(s);
+        }
+        for a in &cfg.discovery.snmp_agents {
+            list.push(SourceId::named("snmp", a.name.as_str()));
+        }
+        Self::new(list)
+    }
+
+    /// The parts of a source the store holds as its composed key: a configured source whose key is
+    /// exactly this one; else a source that is not one of several (no `:`); else the kind (the text
+    /// before the first `:`, a fixed word) and everything after it as one instance, hashed whole.
+    pub(crate) fn resolve(&self, stored: &str) -> SourceId {
+        if let Some((_, s)) = self.known.iter().find(|(k, _)| k == stored) {
+            return s.clone();
+        }
+        match stored.split_once(':') {
+            None => SourceId::fixed(stored),
+            Some((kind, rest)) => SourceId::named(kind, rest),
+        }
+    }
+
+    /// A pin's subject as shown: a record's `<source>\x1f<key>` as `<label>/<key as shown>`, its
+    /// source matched whole against the configured sources (the longest first), or a source that
+    /// is not one of several; any other subject naming a record is hashed whole at level 1. A
+    /// subject that names no record (a MAC) is kept.
+    pub(crate) fn subject(&self, a: &str, level: u8) -> String {
+        let pair = |s: &SourceId, key: &str| {
+            format!(
+                "{}/{}",
+                source_label(s, level),
+                super::view::shown_key(s, key, level)
+            )
+        };
+        for (k, s) in &self.known {
+            if let Some(key) = a
+                .strip_prefix(k.as_str())
+                .and_then(|t| t.strip_prefix('\x1f'))
+            {
+                return pair(s, key);
+            }
+        }
+        match a.split_once('\x1f') {
+            None => a.to_owned(),
+            Some((head, key)) if !head.contains(':') => pair(&SourceId::fixed(head), key),
+            Some((head, key)) if level == 0 => format!("{head}/{key}"),
+            Some(_) => super::view::shown(a, level),
+        }
     }
 }
 
 /// What a record's rules need: its source, and whether its `address` is an upstream's URL.
 struct Rec<'a> {
-    source: &'a str,
+    own: &'a SourceId,
     upstream: bool,
 }
 
@@ -251,20 +385,21 @@ struct Rec<'a> {
 /// 1 and above the credentials are dropped, every name is hashed (`view::shown`), the `key` is
 /// shown as the record key is, an upstream's `address` is hashed, a value scoped by a source
 /// shows the source's label, and a clear key holding what its class does not allow is hashed.
-/// `source` and `record_key` are the record's. At level 0 nothing changes.
-pub(crate) fn hide(m: &mut Map<String, Value>, source: &str, record_key: &str, level: u8) {
+/// `own` and `record_key` are the record's. At level 0 nothing changes.
+pub(crate) fn hide(m: &mut Map<String, Value>, own: &SourceId, record_key: &str, level: u8) {
     if level == 0 {
         return;
     }
     let rec = Rec {
-        source,
+        own,
         upstream: super::view::hides_address(record_key),
     };
     hide_in(m, &rec, true, level);
 }
 
-/// One object of a record: its credentials dropped, its names hashed, the rest searched. Below the
-/// top of the record a key in no list is hashed itself too (T31.9b fifth review).
+/// One object of a record: its credentials dropped, its names hashed, the rest searched. A key in
+/// no list is hashed itself too, at the top of a record as below it (T31.9b sixth review: a key
+/// built at run time could hold a name).
 fn hide_in(m: &mut Map<String, Value>, rec: &Rec<'_>, top: bool, level: u8) {
     let old = std::mem::take(m);
     for (k, mut v) in old {
@@ -272,7 +407,7 @@ fn hide_in(m: &mut Map<String, Value>, rec: &Rec<'_>, top: bool, level: u8) {
             AttrClass::Credential => continue,
             AttrClass::Name => {
                 hash_all(&mut v, level);
-                if top || listed(&k).is_some() {
+                if listed(&k).is_some() {
                     k
                 } else {
                     super::view::shown(&k, level)
@@ -292,41 +427,58 @@ fn is_address(s: &str) -> bool {
     s.parse::<IpAddr>().is_ok() || s.parse::<SocketAddr>().is_ok()
 }
 
-/// A text hashed unless it is an IP address.
-fn ip_or_hash(s: &mut String, level: u8) {
-    if s.parse::<IpAddr>().is_err() {
-        *s = super::view::shown(s, level);
-    }
+/// Whether a text is an IP address.
+fn is_ip(s: &str) -> bool {
+    s.parse::<IpAddr>().is_ok()
 }
 
-/// REQ: DSC-906, DSC-918 (T31.9b fifth review) - a clear key's value: the record rules, and only
-/// what its class allows (an address must be one, a VLAN a number); anything else is hashed.
-fn clear_value(k: &str, v: &mut Value, rec: &Rec<'_>, top: bool, level: u8) {
-    match (k, &mut *v) {
-        ("key", Value::String(s)) if top => *s = super::view::shown_key(rec.source, s, level),
-        ("address", _) if top && rec.upstream => hash_all(v, level),
-        ("address", Value::String(s)) => {
-            if !is_address(s) {
+/// Whether a text is an IP network (`192.0.2.0/24`, `2001:db8::/32`).
+fn is_cidr(s: &str) -> bool {
+    s.split_once('/').is_some_and(|(ip, len)| {
+        let Ok(ip) = ip.parse::<IpAddr>() else {
+            return false;
+        };
+        let max = if ip.is_ipv4() { 32 } else { 128 };
+        len.parse::<u8>().is_ok_and(|n| n <= max)
+    })
+}
+
+/// REQ: DSC-906, DSC-918 (T31.9b sixth review) - an address class's value: every string in it, at
+/// any depth (inside lists too), kept only when `ok` says it is of the class, hashed otherwise; an
+/// object in it is searched by the record's rule.
+fn only(v: &mut Value, ok: fn(&str) -> bool, rec: &Rec<'_>, level: u8) {
+    match v {
+        Value::String(s) => {
+            if !ok(s) {
                 *s = super::view::shown(s, level);
             }
         }
-        ("addresses", Value::Array(a)) => {
-            for x in a.iter_mut() {
-                match x {
-                    Value::String(s) => ip_or_hash(s, level),
-                    other => hide_inside(other, rec, level),
-                }
-            }
-        }
-        ("addresses", Value::String(s)) => ip_or_hash(s, level),
+        Value::Array(a) => a.iter_mut().for_each(|x| only(x, ok, rec, level)),
+        Value::Object(o) => hide_in(o, rec, false, level),
+        _ => {}
+    }
+}
+
+/// REQ: DSC-906, DSC-918 (T31.9b fifth and sixth reviews) - a clear key's value: the record rules,
+/// and only what its class allows (an address, a gateway or a CIDR must be one, at any depth; a
+/// VLAN a number; a device key, an owner or an attached owner a value scoped by the record's own
+/// source); anything else is hashed.
+fn clear_value(k: &str, v: &mut Value, rec: &Rec<'_>, top: bool, level: u8) {
+    match (k, &mut *v) {
+        ("key", Value::String(s)) if top => *s = super::view::shown_key(rec.own, s, level),
+        ("address", _) if top && rec.upstream => hash_all(v, level),
+        ("address", x) => only(x, is_address, rec, level),
+        ("addresses" | "gateway", x) => only(x, is_ip, rec, level),
+        ("cidr", x) => only(x, is_cidr, rec, level),
         ("vlan" | "vlan_id", x) => {
             if !x.is_number() {
                 hash_all(x, level);
             }
         }
         ("device_key" | "owner" | "attached_owner", Value::String(s)) => {
-            *s = scoped_label(rec.source, s, level);
+            *s = scoped_value(rec.own, s, level);
         }
+        ("device_key" | "owner" | "attached_owner", x) => hash_all(x, level),
         _ => hide_inside(v, rec, level),
     }
 }

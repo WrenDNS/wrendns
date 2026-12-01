@@ -18,7 +18,7 @@ use crate::cmdb::adapters::{
     from_lease_view, from_networks, from_queries, from_workloads,
 };
 use crate::cmdb::feed::{Ctx, Feed, Producer};
-use crate::cmdb::model::{Record, SourceBatch, kind_of};
+use crate::cmdb::model::{Record, SourceBatch, SourceId, kind_of};
 use crate::discovery::inventory::{Hint, NameKind, Observation as InvObs, Source};
 
 const NOW: u64 = 1_800_000_000;
@@ -142,14 +142,30 @@ fn every_batch() -> Vec<SourceBatch> {
     let mut out = Vec::new();
     out.push(batch_from_observations(
         &snmp_observations(),
-        "snmp:core",
+        SourceId::named("snmp", "core"),
         AT,
     ));
     let (dev, fields, history) = unifi_observations();
-    out.push(batch_from_observations(&dev, "unifi:udm#devices", AT));
-    out.push(batch_from_observations(&fields, "unifi:udm#fields", AT));
-    out.push(batch_from_observations(&history, "unifi:udm#history", AT));
-    out.push(batch_from_observations(&[every_field()], "unifi:udm", AT));
+    out.push(batch_from_observations(
+        &dev,
+        SourceId::test("unifi:udm#devices"),
+        AT,
+    ));
+    out.push(batch_from_observations(
+        &fields,
+        SourceId::test("unifi:udm#fields"),
+        AT,
+    ));
+    out.push(batch_from_observations(
+        &history,
+        SourceId::test("unifi:udm#history"),
+        AT,
+    ));
+    out.push(batch_from_observations(
+        &[every_field()],
+        SourceId::test("unifi:udm"),
+        AT,
+    ));
     let ha = crate::discovery::sources::ha_observations(
         &[crate::routers::HaDevice {
             id: Some("dev1".into()),
@@ -163,7 +179,11 @@ fn every_batch() -> Vec<SourceBatch> {
         )]),
         NOW,
     );
-    out.push(batch_from_observations(&ha, "home_assistant:ha", AT));
+    out.push(batch_from_observations(
+        &ha,
+        SourceId::test("home_assistant:ha"),
+        AT,
+    ));
     let mut leases = crate::devices::Leases::new();
     for (n, router) in [(61u8, "udm"), (62, "opn")] {
         let ip = Ipv4Addr::new(192, 168, 1, n);
@@ -197,7 +217,7 @@ fn every_batch() -> Vec<SourceBatch> {
         },
     );
     let m = crate::discovery::sources::lease_observations(&mdns, Source::Mdns, NOW);
-    out.push(batch_from_observations(&m, "mdns", AT));
+    out.push(batch_from_observations(&m, SourceId::fixed("mdns"), AT));
     let cfg = wrendns_config::Loader::new()
         .toml_str(
             "t",
@@ -232,7 +252,7 @@ url = "https://dns.example/dns-query"
     out.extend(from_networks(
         &[
             NetRow {
-                source: "unifi:udm#networks".into(),
+                source: SourceId::test("unifi:udm#networks"),
                 name: "IoT".into(),
                 cidr: "192.168.20.0/24".into(),
                 vlan: Some(20),
@@ -241,7 +261,7 @@ url = "https://dns.example/dns-query"
                 purpose: Some("corporate".into()),
             },
             NetRow {
-                source: "cluster".into(),
+                source: SourceId::fixed("cluster"),
                 name: "eth0".into(),
                 cidr: "192.168.1.0/24".into(),
                 vlan: None,
@@ -401,10 +421,14 @@ fn dsc_918_every_adapter_key_is_classified() {
     let ctx = Ctx {
         level: 0,
         locate: &nowhere,
+        key_gen: 0,
     };
     let mut observed = 0usize;
-    for r in &records {
-        if let Some(o) = p.observation(r, AT * 1000, &ctx) {
+    for (origin, r) in batches
+        .iter()
+        .flat_map(|b| b.records.iter().map(move |r| (&b.origin, r)))
+    {
+        if let Some(o) = p.observation(r, origin, AT * 1000, &ctx) {
             observed += 1;
             let attrs: Map<String, Value> = o.attrs.into_iter().collect();
             keys_of(&attrs, &mut keys);
@@ -579,13 +603,20 @@ fn dsc_918_every_attribute_literal_is_classified() {
     }
 }
 
-/// REQ: DSC-906, DSC-918 (T31.9b fourth review) - at level 1 a key in no list is a name: its whole
-/// value is hashed, at any depth; a listed clear key stays; a credential is dropped; at level 0
-/// nothing changes.
+/// The router `home`'s source, as an adapter gives it.
+fn home() -> SourceId {
+    SourceId::named("unifi", "home")
+}
+
+/// REQ: DSC-906, DSC-918 (T31.9b fourth and sixth reviews) - at level 1 a key in no list is a
+/// name: its whole value is hashed, at any depth, and the key itself is hashed too, at the top of
+/// a record as below it (a key built at run time could hold a name); a listed clear key stays; a
+/// credential is dropped; at level 0 nothing changes.
 #[test]
 fn dsc_918_an_unknown_key_is_hashed_at_level_1() {
     let original = json!({
         "note": "marker-note",
+        "marker-topnum": 3,
         "extra": {"inner": "marker-inner", "list": ["marker-list"]},
         "network": "marker-net",
         "mac": "aa:bb:cc:00:00:01",
@@ -595,10 +626,10 @@ fn dsc_918_an_unknown_key_is_hashed_at_level_1() {
         "vlan": 20,
     });
     let mut open = original.as_object().unwrap().clone();
-    hide(&mut open, "unifi:home", "aa:bb:cc:00:00:01", 0);
+    hide(&mut open, &home(), "aa:bb:cc:00:00:01", 0);
     assert_eq!(Value::Object(open), original, "level 0 changes nothing");
     let mut m = original.as_object().unwrap().clone();
-    hide(&mut m, "unifi:home", "aa:bb:cc:00:00:01", 1);
+    hide(&mut m, &home(), "aa:bb:cc:00:00:01", 1);
     let text = Value::Object(m.clone()).to_string();
     assert!(!text.contains("marker"), "{text}");
     assert!(m.get("wifiPass").is_none(), "a credential is dropped");
@@ -613,11 +644,18 @@ fn dsc_918_an_unknown_key_is_hashed_at_level_1() {
         m["network"],
         crate::cmdb::view::shown("marker-net", 1).as_str()
     );
+    // A top-level key in no list is hashed itself (sixth review), its value too.
+    let shown = |s: &str| crate::cmdb::view::shown(s, 1);
+    assert!(
+        m.get("note").is_none() && m.get("extra").is_none(),
+        "{text}"
+    );
+    assert_eq!(m[shown("note").as_str()], shown("marker-note").as_str());
+    assert_eq!(m[shown("marker-topnum").as_str()], 3);
     // The keys of a name's map are hashed too (fifth review).
-    let list = crate::cmdb::view::shown("list", 1);
     assert_eq!(
-        m["extra"][list.as_str()][0],
-        crate::cmdb::view::shown("marker-list", 1).as_str()
+        m[shown("extra").as_str()][shown("list").as_str()][0],
+        shown("marker-list").as_str()
     );
 }
 
@@ -642,7 +680,7 @@ fn dsc_918_a_key_in_another_case_never_passes_clear() {
         assert_ne!(class(k, true), AttrClass::Clear, "{k}");
     }
     let mut m = original.as_object().unwrap().clone();
-    hide(&mut m, "unifi:home", "aa:bb:cc:00:00:01", 1);
+    hide(&mut m, &home(), "aa:bb:cc:00:00:01", 1);
     let text = Value::Object(m.clone()).to_string();
     assert!(!text.contains("marker"), "{text}");
     assert_eq!(
@@ -651,7 +689,7 @@ fn dsc_918_a_key_in_another_case_never_passes_clear() {
     );
     assert_eq!(
         m["device_key"],
-        scoped_label("unifi:home", "unifi:home|dk-1", 1).as_str()
+        scoped_value(&home(), "unifi:home|dk-1", 1).as_str()
     );
     // Through the feed: the record's attributes and its raw record.
     let feed = Arc::new(Feed::default());
@@ -661,6 +699,7 @@ fn dsc_918_a_key_in_another_case_never_passes_clear() {
     let ctx = Ctx {
         level: 1,
         locate: &nowhere,
+        key_gen: 0,
     };
     let mut r = Record::new(
         "unifi:home",
@@ -672,114 +711,253 @@ fn dsc_918_a_key_in_another_case_never_passes_clear() {
     for (k, v) in original.as_object().unwrap() {
         r.attrs.insert(k.clone(), v.clone());
     }
-    let o = p.observation(&r, AT * 1000, &ctx).unwrap();
+    let o = p.observation(&r, &home(), AT * 1000, &ctx).unwrap();
     let text = serde_json::to_string(&o).unwrap();
     assert!(!text.contains("marker"), "{text}");
 }
 
-/// REQ: DSC-906, DSC-918 (T31.9b fifth review) - at level 1 the keys of a map are hashed like its
-/// values, inside a name and inside a key in no list, at any depth (a map keyed by a user, a group
-/// or a host name); a listed key inside stays as written.
+/// REQ: DSC-906, DSC-918 (T31.9b fifth and sixth reviews) - at level 1 the keys of a map are
+/// hashed like its values, inside a name and inside a key in no list, at any depth (a map keyed by
+/// a user, a group or a host name); a listed key inside stays as written. Inside a clear key's
+/// object a key in no list (one that holds no credential word) is hashed with its value.
 #[test]
 fn dsc_918_the_keys_of_a_map_are_hashed_at_level_1() {
     let original = json!({
         "per_user": {"marker-anna": 3, "inner": {"marker-bob": "x"}, "mac": "aa:bb:cc:00:00:07"},
         "member_of": [{"marker-group": true}],
-        "adapters": [{"marker-key-in-clear": "v", "mac": "aa:bb:cc:00:00:02"}],
+        "adapters": [{"marker-in-clear": "v", "mac": "aa:bb:cc:00:00:02"}],
     });
     let mut m = original.as_object().unwrap().clone();
-    hide(&mut m, "unifi:home", "aa:bb:cc:00:00:01", 1);
+    hide(&mut m, &home(), "aa:bb:cc:00:00:01", 1);
     let text = Value::Object(m.clone()).to_string();
     assert!(!text.contains("marker"), "{text}");
-    let anna = crate::cmdb::view::shown("marker-anna", 1);
-    assert_eq!(m["per_user"][anna.as_str()], 3, "{text}");
+    let shown = |s: &str| crate::cmdb::view::shown(s, 1);
+    let per_user = shown("per_user");
     assert_eq!(
-        m["per_user"]["mac"],
-        crate::cmdb::view::shown("aa:bb:cc:00:00:07", 1).as_str(),
+        m[per_user.as_str()][shown("marker-anna").as_str()],
+        3,
+        "{text}"
+    );
+    assert_eq!(
+        m[per_user.as_str()]["mac"],
+        shown("aa:bb:cc:00:00:07").as_str(),
         "a listed key in a name keeps its key, its value is the name's"
     );
     assert_eq!(m["adapters"][0]["mac"], "aa:bb:cc:00:00:02");
+    assert_eq!(
+        m["adapters"][0][shown("marker-in-clear").as_str()],
+        shown("v").as_str(),
+        "a key in no list inside a clear key's object is hashed with its value: {text}"
+    );
     let mut open = original.as_object().unwrap().clone();
-    hide(&mut open, "unifi:home", "aa:bb:cc:00:00:01", 0);
+    hide(&mut open, &home(), "aa:bb:cc:00:00:01", 0);
     assert_eq!(Value::Object(open), original, "level 0 changes nothing");
 }
 
-/// REQ: DSC-906, DSC-918 (T31.9b fifth review) - a clear key holds only what its class allows at
-/// level 1: an `addresses` item that is not an IP address is hashed, an `address` on a record that
-/// is not an upstream is kept only when it is an IP address (or one and a port), and a `vlan` or
-/// `vlan_id` that is not a number is hashed.
+/// REQ: DSC-906, DSC-918 (T31.9b fifth and sixth reviews) - a clear key holds only what its class
+/// allows at level 1, at any depth: an `addresses` or `gateway` string that is not an IP address,
+/// an `address` that is neither an IP address nor one and a port, and a `cidr` that is not an IP
+/// network are hashed, inside lists and nested lists too; a `vlan` or `vlan_id` that is not a
+/// number is hashed; a `device_key`, `owner` or `attached_owner` not scoped by the record's own
+/// source is hashed whole, and so are the feed's `parent` and stable key built from them.
 #[test]
 fn dsc_918_a_clear_key_holds_only_what_its_class_allows() {
     let original = json!({
         "addresses": ["192.0.2.77", "marker-addr.local", "2001:db8::1",
-                      {"address": "marker-pi.home.example:8443", "prefixLength": 24}],
+                      {"address": "marker-pi.home.example:8443", "prefixLength": 24},
+                      ["marker-nested-addr", "192.0.2.78"]],
         "address": "marker-pi.home.example:8443",
         "vlan": "marker-vlan",
         "vlan_id": 20,
-        "nested": {"vlan": "marker-inner-vlan", "address": "192.0.2.9"},
+        "gateway": "marker-gateway.local",
+        "cidr": ["marker-cidr", "192.0.2.0/24"],
+        "nested": {"vlan": "marker-inner-vlan", "address": ["marker-addr-list.local", "192.0.2.9"]},
+        "device_key": "marker-devkey-text",
+        "owner": "marker-owner-text",
+        "attached_owner": "marker-att-text",
     });
+    let cluster = SourceId::fixed("cluster");
     let mut m = original.as_object().unwrap().clone();
-    hide(&mut m, "cluster", "node:dns1", 1);
+    hide(&mut m, &cluster, "node:dns1", 1);
     let text = Value::Object(m.clone()).to_string();
     assert!(!text.contains("marker"), "{text}");
     assert_eq!(m["addresses"][0], "192.0.2.77");
     assert_eq!(m["addresses"][2], "2001:db8::1");
     assert_eq!(m["addresses"][3]["prefixLength"], 24);
+    assert_eq!(m["addresses"][4][1], "192.0.2.78");
+    assert_eq!(m["cidr"][1], "192.0.2.0/24");
     assert_eq!(m["vlan_id"], 20);
     for clear in ["192.0.2.53", "192.0.2.53:8443", "[2001:db8::1]:443"] {
-        let mut a = json!({ "address": clear }).as_object().unwrap().clone();
-        hide(&mut a, "cluster", "node:dns1", 1);
-        assert_eq!(a["address"], clear, "an address stays");
+        let mut a = json!({ "address": [clear], "gateway": "192.0.2.1", "cidr": "2001:db8::/32" })
+            .as_object()
+            .unwrap()
+            .clone();
+        hide(&mut a, &cluster, "node:dns1", 1);
+        assert_eq!(a["address"][0], clear, "an address stays");
+        assert_eq!(a["gateway"], "192.0.2.1");
+        assert_eq!(a["cidr"], "2001:db8::/32");
     }
     let mut open = original.as_object().unwrap().clone();
-    hide(&mut open, "cluster", "node:dns1", 0);
+    hide(&mut open, &cluster, "node:dns1", 0);
     assert_eq!(Value::Object(open), original, "level 0 changes nothing");
+    // Through the feed: the parent and the stable key built from plain text are hashed whole.
+    let feed = Arc::new(Feed::default());
+    feed.start("node-a", 2, 1);
+    let p = Producer::new(Arc::clone(&feed), "cluster-1", "node-a");
+    let nowhere = |_: std::net::IpAddr| -> Option<String> { None };
+    let ctx = Ctx {
+        level: 1,
+        locate: &nowhere,
+        key_gen: 0,
+    };
+    let mut r = Record::new(
+        "unifi:home",
+        "aa:bb:cc:00:00:01",
+        crate::cmdb::model::RecKind::Device,
+        AT,
+    );
+    r.text("mac", "aa:bb:cc:00:00:01")
+        .text("device_key", "marker-devkey-text")
+        .text("attached_owner", "marker-att-text")
+        .text("attached_port", "port1");
+    let o = p.observation(&r, &home(), AT * 1000, &ctx).unwrap();
+    let text = serde_json::to_string(&o).unwrap();
+    assert!(!text.contains("marker"), "{text}");
+    assert_eq!(
+        o.parent.as_ref().unwrap().source_record_id,
+        crate::cmdb::view::shown("marker-att-text|port1", 1)
+    );
 }
 
-/// REQ: DSC-906, DSC-918 (owner decision 2026-12-01; ADR-1118 note (m)) - a configured source's
-/// label: clear at level 0; at level 1 its instance hashed, the same hash for every feed of one
-/// router and in every value scoped by it, its kind and a feed suffix kept; a source that is not
-/// one of several, a record key built from a name, a network's key and a listener's key keep their
-/// own rules.
+/// The configured names a test puts in sources: a marker word on both sides of each separator the
+/// labels and keys are built with (`#`, `|`, `:`, `/`, the pin's `\x1f`, the feed's `\0`), and of
+/// a control, a bidirectional and a format character. The configuration's validation is not relied
+/// on: a router's name may be any text (`wrendns-config` checks only that it is unique and not
+/// empty).
+const ODD_NAMES: &[&str] = &[
+    "marker#marker-hash",
+    "marker|marker-pipe",
+    "marker:marker-colon",
+    "marker/marker-slash",
+    "marker\u{1f}marker-unit",
+    "marker\0marker-nul",
+    "marker\nmarker-newline",
+    "marker\u{202e}marker-bidi",
+    "marker\u{200b}marker-zwsp",
+    "marker\u{feff}marker-bom",
+    "marker#devices",
+    "marker|x#devices|y",
+];
+
+/// REQ: DSC-906, DSC-918 (owner decision 2026-12-01; ADR-1118 note (m); T31.9b sixth review) - a
+/// configured source's label: its composed key at level 0; at level 1 its instance hashed whole,
+/// whatever characters it holds, the same hash for every feed of one router and in every value
+/// scoped by it, its kind and feed kept; a source that is not one of several keeps its kind. A
+/// value not scoped by the record's own source is hashed whole, never parsed; a record key that is
+/// not a source's (a MAC, a node's) is kept. A source the store holds by its composed key is
+/// matched whole against the configured ones, and one that matches none has all of its text after
+/// the kind hashed.
 #[test]
 fn dsc_918_a_configured_source_has_one_label() {
-    let h = crate::cmdb::view::shown("marker-router", 1);
-    assert_eq!(
-        source_label("unifi:marker-router", 0),
-        "unifi:marker-router"
-    );
-    assert_eq!(source_label("unifi:marker-router", 1), format!("unifi:{h}"));
-    assert_eq!(
-        source_label("unifi:marker-router#devices", 1),
-        format!("unifi:{h}#devices")
-    );
+    let shown = |s: &str| crate::cmdb::view::shown(s, 1);
+    let h = shown("marker-router");
+    let router = SourceId::named("unifi", "marker-router");
+    assert_eq!(source_label(&router, 0), "unifi:marker-router");
+    assert_eq!(source_label(&router, 1), format!("unifi:{h}"));
+    let devices = router.clone().with_feed("devices");
+    assert_eq!(source_label(&devices, 1), format!("unifi:{h}#devices"));
+    assert_eq!(instance_label(&devices, 1), format!("{h}#devices"));
     for s in ["config", "cluster", "mdns", "neighbor", "queries", "k8s"] {
-        assert_eq!(source_label(s, 1), s);
+        assert_eq!(source_label(&SourceId::fixed(s), 1), s);
+        assert_eq!(instance_label(&SourceId::fixed(s), 1), s);
     }
     assert_eq!(
-        scoped_label(
-            "unifi:marker-router#devices",
-            "unifi:marker-router#devices|64ab",
-            1
-        ),
+        scoped_value(&devices, "unifi:marker-router#devices|64ab", 1),
         format!("unifi:{h}#devices|64ab")
     );
-    // A value scoped by another configured source is relabelled too.
+    // A value scoped by another source is hashed whole, never parsed (sixth review).
     assert_eq!(
-        scoped_label("config", "snmp:marker-router|device|3", 1),
-        format!("snmp:{h}|device|3")
+        scoped_value(&SourceId::fixed("config"), "snmp:marker-router|device|3", 1),
+        shown("snmp:marker-router|device|3")
+    );
+    assert_eq!(
+        scoped_key(&SourceId::fixed("config"), "snmp:marker-router|device|3", 1),
+        shown("snmp:marker-router|device|3")
     );
     for kept in [
-        "net:192.0.2.0/24|x",
         "service:dns1|udp:0.0.0.0:53",
         "node:dns1",
         "aa:bb:cc:00:00:01",
+        "ip:192.0.2.1",
         "config|x",
     ] {
-        assert_eq!(scoped_label("config", kept, 1), kept);
+        assert_eq!(scoped_key(&SourceId::fixed("config"), kept, 1), kept);
     }
     assert_eq!(
-        scoped_label("snmp:marker-router", "snmp:marker-router|device", 0),
-        "snmp:marker-router|device"
+        scoped_value(&router, "unifi:marker-router|device", 0),
+        "unifi:marker-router|device"
+    );
+    // Every name, whatever it holds, is hashed whole: in the label, the instance, a scoped value
+    // and key, and when the store's composed key is resolved against the configured sources.
+    let mut configured = Vec::new();
+    for name in ODD_NAMES {
+        for kind in ["unifi", "snmp", "import", "home_assistant"] {
+            configured.push(SourceId::named(kind, name));
+            configured.push(SourceId::named(kind, name).with_feed("devices"));
+        }
+    }
+    let sources = Sources::new(configured.clone());
+    for s in &configured {
+        let name = s.instance.as_deref().unwrap();
+        let label = source_label(s, 1);
+        let kind = &s.kind;
+        let feed = s
+            .feed
+            .as_deref()
+            .map(|f| format!("#{f}"))
+            .unwrap_or_default();
+        assert_eq!(label, format!("{kind}:{}{feed}", shown(name)), "{name:?}");
+        let key = s.key();
+        let values = [
+            scoped_value(s, &format!("{key}|dk"), 1),
+            scoped_key(s, &format!("{key}|dk|3"), 1),
+            instance_label(s, 1),
+            sources.subject(&format!("{key}\u{1f}{key}|dk|3"), 1),
+            crate::cmdb::view::shown_key(s, &format!("{key}|dk|3"), 1),
+        ];
+        assert_eq!(values[0], format!("{label}|dk"), "{name:?}");
+        assert_eq!(values[1], format!("{label}|dk|3"), "{name:?}");
+        for v in &values {
+            assert!(!v.contains("marker"), "{name:?}: {v:?}");
+        }
+        // The store's key resolves to a configured source with the same label (two configured
+        // sources can share one composed key, `unifi:marker#devices`: either is hashed whole).
+        let back = sources.resolve(&key);
+        assert_eq!(back.key(), key);
+        assert!(!source_label(&back, 1).contains("marker"), "{name:?}");
+    }
+    // Not configured (a router since removed): everything after the kind is hashed whole.
+    let none = Sources::default();
+    for name in ODD_NAMES {
+        let stored = format!("unifi:{name}#devices");
+        let s = none.resolve(&stored);
+        assert_eq!(s.key(), stored);
+        assert_eq!(
+            source_label(&s, 1),
+            format!("unifi:{}", shown(&format!("{name}#devices")))
+        );
+        assert_eq!(
+            none.subject(&format!("{stored}\u{1f}{stored}|dk|3"), 1),
+            shown(&format!("{stored}\u{1f}{stored}|dk|3"))
+        );
+    }
+    assert_eq!(
+        none.subject("config\u{1f}client:marker-laptop", 1),
+        format!("config/client:{}", shown("marker-laptop"))
+    );
+    assert_eq!(none.subject("aa:bb:cc:00:00:01", 1), "aa:bb:cc:00:00:01");
+    assert_eq!(
+        none.subject("config\u{1f}client:marker-laptop", 0),
+        "config/client:marker-laptop"
     );
 }

@@ -284,6 +284,7 @@ impl Engine {
             let last = rest.is_empty();
             let part = SourceBatch {
                 source: b.source.clone(),
+                origin: b.origin.clone(),
                 complete: b.complete && last,
                 records: std::mem::replace(&mut b.records, rest),
                 at: b.at,
@@ -732,11 +733,11 @@ pub(crate) mod test_support {
         complete: bool,
         at: i64,
     ) -> SourceBatch {
-        SourceBatch {
-            source: source.to_owned(),
-            complete,
+        SourceBatch::new(
+            crate::cmdb::model::SourceId::test(source),
             records,
+            complete,
             at,
-        }
+        )
     }
 }

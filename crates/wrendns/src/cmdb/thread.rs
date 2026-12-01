@@ -23,6 +23,7 @@ use super::engine::Engine;
 use super::feed::{Ctx, Feed, Producer};
 use super::inbox::{Cmd, Inbox};
 use super::manual::ManualOp;
+use super::model::SourceId;
 use crate::devices::Leases;
 use crate::discovery::inventory::Source;
 
@@ -245,9 +246,11 @@ fn run(args: &Args) {
             }
         };
         let level = args.cfg.load().telemetry.qlog.privacy_level;
+        let key_gen = crate::privacy::key_generation();
         let ctx = Ctx {
             level,
             locate: &|ip| locator.locate(ip),
+            key_gen,
         };
         for b in taken.batches {
             if let Some(p) = producer.as_mut() {
@@ -306,6 +309,7 @@ fn run(args: &Args) {
             let ctx = Ctx {
                 level,
                 locate: &|ip| locator.locate(ip),
+                key_gen,
             };
             for b in tick_batches(args, now) {
                 if let Some(p) = producer.as_mut() {
@@ -442,7 +446,8 @@ pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBat
                 let obs = crate::discovery::sources::neighbour_observations(
                     &neigh, &names, &subnets, unow,
                 );
-                out.push(adapters::batch_from_observations(&obs, "neighbor", now));
+                let neighbor = SourceId::fixed("neighbor");
+                out.push(adapters::batch_from_observations(&obs, neighbor, now));
             }
             Err(e) => tracing::debug!(error = %e, "the CMDB: the neighbour table is unreadable"),
         }
@@ -456,7 +461,8 @@ pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBat
     }
     if let Some(view) = &feeds.mdns {
         let obs = crate::discovery::sources::lease_observations(&view.load(), Source::Mdns, unow);
-        out.push(adapters::batch_from_observations(&obs, "mdns", now));
+        let mdns = SourceId::fixed("mdns");
+        out.push(adapters::batch_from_observations(&obs, mdns, now));
     }
     out.push(adapters::from_config(&cfg, &args.node, now));
     let nodes = feeds.nodes.as_ref().map_or_else(
@@ -477,7 +483,7 @@ pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBat
         for r in n.load().iter() {
             let kind = kinds.get(&r.router).copied().unwrap_or("unifi");
             nets.push(NetRow {
-                source: format!("{kind}:{}#networks", r.router),
+                source: SourceId::named(kind, &r.router).with_feed("networks"),
                 name: r.name.clone(),
                 cidr: format!("{}/{}", r.subnet, r.prefix),
                 vlan: r.vlan,
@@ -490,7 +496,7 @@ pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBat
     if feeds.own_networks {
         for n in &crate::own_networks::current() {
             nets.push(NetRow {
-                source: "cluster".to_owned(),
+                source: SourceId::fixed("cluster"),
                 name: n.name.clone(),
                 cidr: format!("{}/{}", n.subnet, n.prefix),
                 vlan: n.vlan,
@@ -566,12 +572,12 @@ mod tests {
         let h = spawn(a).unwrap();
         let mut r = Record::new("neighbor", "n1", RecKind::Device, 1_000_000);
         r.text("mac", "aa:bb:cc:00:00:01");
-        inbox.push(SourceBatch {
-            source: "neighbor".into(),
-            complete: true,
-            records: vec![r],
-            at: 1_000_000,
-        });
+        inbox.push(SourceBatch::new(
+            SourceId::fixed("neighbor"),
+            vec![r],
+            true,
+            1_000_000,
+        ));
         let mut ok = false;
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(50));
@@ -648,12 +654,12 @@ mod tests {
                 r
             })
             .collect();
-        inbox.push(SourceBatch {
-            source: "unifi:home".into(),
-            complete: true,
+        inbox.push(SourceBatch::new(
+            SourceId::named("unifi", "home"),
             records,
-            at: 1_000_000,
-        });
+            true,
+            1_000_000,
+        ));
         wait("records left out", &|| feed.left_out().is_some());
         inbox.command(Cmd::Tick);
         wait("the reconcile forgets them", &|| feed.left_out().is_none());

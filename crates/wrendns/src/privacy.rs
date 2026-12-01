@@ -61,12 +61,44 @@ pub(crate) fn current_hex(data_dir: &Path) -> Option<String> {
     }
 }
 
-/// Loads (or creates) this node's key and hashes level-1 names with it from now on.
+/// The key in use, and how many different keys have been put in use (the generation).
+static IN_USE: std::sync::Mutex<(Option<[u8; 32]>, u64)> = std::sync::Mutex::new((None, 0));
+
+/// Hashes level-1 names with `key` from now on; a key other than the one in use raises the
+/// generation ([`key_generation`]).
+fn use_key(key: [u8; 32]) {
+    let mut g = IN_USE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if g.0 != Some(key) {
+        g.0 = Some(key);
+        g.1 = g.1.saturating_add(1);
+        wrendns_telemetry::event::set_privacy_key(key);
+    }
+}
+
+/// REQ: DSC-918 (T31.9b sixth review) - which key level-1 names are hashed with: it changes only
+/// when another key is put in use (a member adopting the primary's), so the CMDB's observation
+/// feed starts a new epoch then, as for a change of level.
+pub(crate) fn key_generation() -> u64 {
+    IN_USE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .1
+}
+
+/// Loads (or creates) this node's key and hashes level-1 names with it from now on. When no key
+/// can be stored, a random key held in memory is used (T31.9b sixth review): an unkeyed hash would
+/// let anyone holding a level-1 label confirm a guessed name; the cost is that labels change at
+/// the next start.
 pub(crate) fn init(data_dir: &Path) {
     if let Some(k) = current_hex(data_dir).as_deref().and_then(parse) {
-        wrendns_telemetry::event::set_privacy_key(k);
+        use_key(k);
     } else {
-        warn!("privacy key unavailable: level-1 names are hashed without a key");
+        warn!(
+            "privacy key unavailable: level-1 names are hashed with a key held in memory until the next start"
+        );
+        use_key(rand::random());
     }
 }
 
@@ -77,12 +109,13 @@ pub(crate) fn adopt(data_dir: &Path, hex: &str) {
         return;
     };
     if current_hex(data_dir).as_deref() == Some(hex.trim()) {
+        use_key(key);
         return;
     }
     if let Err(e) = write(data_dir, hex.trim()) {
         warn!("privacy key: can't store the cluster's: {e}");
     }
-    wrendns_telemetry::event::set_privacy_key(key);
+    use_key(key);
     info!("privacy key: using the cluster's (level-1 names now hash as on the primary)");
 }
 
@@ -115,5 +148,46 @@ mod tests {
         assert_eq!(current_hex(dir.path()), Some(primary.clone()));
         adopt(dir.path(), "not hex");
         assert_eq!(current_hex(dir.path()), Some(primary), "nonsense ignored");
+    }
+
+    /// REQ: OBS-003, DSC-918 (T31.9b sixth review) - when no key can be stored, level-1 names are
+    /// still hashed with a key (one held in memory), never unkeyed; putting another key in use
+    /// raises the generation the observation feed starts a new epoch on, the same key does not.
+    #[test]
+    fn obs_003_without_a_stored_key_names_are_still_keyed() {
+        let _key = TEST_KEY_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = IN_USE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+        // A data directory under a file: nothing can be stored there, even as root.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let bad = file.path().join("data");
+        assert!(current_hex(&bad).is_none());
+        let g0 = key_generation();
+        init(&bad);
+        assert_eq!(key_generation(), g0 + 1, "a key is in use");
+        let name = b"\x05annas\x00";
+        assert_ne!(
+            wrendns_telemetry::event::hidden_name(name),
+            wrendns_telemetry::event::hidden_name_with(None, name),
+            "never the unkeyed hash"
+        );
+        let in_use = IN_USE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+            .unwrap();
+        use_key(in_use);
+        assert_eq!(
+            key_generation(),
+            g0 + 1,
+            "the same key: the same generation"
+        );
+        if let Some(k) = before {
+            use_key(k);
+        }
     }
 }

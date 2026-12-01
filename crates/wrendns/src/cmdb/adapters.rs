@@ -18,7 +18,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use wrendns_config::Config;
 
-use super::model::{RecKind, Record, SourceBatch, norm_port};
+use super::model::{RecKind, Record, SourceBatch, SourceId, norm_port};
 use crate::devices::Leases;
 use crate::discovery::inventory::{NameKind, Observation, Source};
 
@@ -209,28 +209,25 @@ pub(crate) fn from_lease_view(
     by_router
         .into_iter()
         .map(|(router, obs)| {
-            let source = match kinds.get(&router) {
-                Some(k) => format!("{k}:{router}"),
-                None => "lease".to_owned(),
+            let origin = match kinds.get(&router) {
+                Some(k) => SourceId::named(k, &router),
+                None => SourceId::fixed("lease"),
             };
-            SourceBatch {
-                records: records_from_observations(&obs, &source, now),
-                source,
-                complete: true,
-                at: now,
-            }
+            let records = records_from_observations(&obs, &origin.key(), now);
+            SourceBatch::new(origin, records, true, now)
         })
         .collect()
 }
 
-/// A feed's observations as one complete batch under `source`.
-pub(crate) fn batch_from_observations(obs: &[Observation], source: &str, now: i64) -> SourceBatch {
-    SourceBatch {
-        source: source.to_owned(),
-        complete: true,
-        records: records_from_observations(obs, source, now),
-        at: now,
-    }
+/// A feed's observations as one complete batch under `origin` (its parts as the caller knows
+/// them: the router's or agent's configured name is never parsed out of a composed key).
+pub(crate) fn batch_from_observations(
+    obs: &[Observation],
+    origin: SourceId,
+    now: i64,
+) -> SourceBatch {
+    let records = records_from_observations(obs, &origin.key(), now);
+    SourceBatch::new(origin, records, true, now)
 }
 
 // -- config and cluster ------------------------------------------------------------------------
@@ -334,12 +331,7 @@ pub(crate) fn from_config(cfg: &Config, node: &str, now: i64) -> SourceBatch {
             .text("node", node);
         records.push(r);
     }
-    SourceBatch {
-        source: "config".to_owned(),
-        complete: true,
-        records,
-        at: now,
-    }
+    SourceBatch::new(SourceId::fixed("config"), records, true, now)
 }
 
 /// A cluster member, as the CMDB needs it.
@@ -365,18 +357,14 @@ pub(crate) fn from_cluster(nodes: &[NodeRow], now: i64) -> SourceBatch {
             r
         })
         .collect();
-    SourceBatch {
-        source: "cluster".to_owned(),
-        complete: true,
-        records,
-        at: now,
-    }
+    SourceBatch::new(SourceId::fixed("cluster"), records, true, now)
 }
 
 /// A network a router reported or this node is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NetRow {
-    pub(crate) source: String,
+    /// The router's `#networks` feed, or this node's own networks under `cluster`.
+    pub(crate) source: SourceId,
     pub(crate) name: String,
     pub(crate) cidr: String,
     pub(crate) vlan: Option<u16>,
@@ -388,11 +376,12 @@ pub(crate) struct NetRow {
 /// Networks as batches, one per source (a router's networks, or this node's interfaces under
 /// `cluster`). A network is one CI by its CIDR and VLAN whoever reports it.
 pub(crate) fn from_networks(rows: &[NetRow], now: i64) -> Vec<SourceBatch> {
-    let mut by: BTreeMap<String, Vec<Record>> = BTreeMap::new();
+    let mut by: BTreeMap<String, (SourceId, Vec<Record>)> = BTreeMap::new();
     for n in rows {
+        let source = n.source.key();
         let key = format!("network:{}|{}", n.cidr, n.vlan.unwrap_or(0));
         let mut r = Record::new(
-            &n.source,
+            &source,
             &format!("net:{}|{}", n.cidr, n.name),
             RecKind::Network,
             now,
@@ -406,15 +395,13 @@ pub(crate) fn from_networks(rows: &[NetRow], now: i64) -> Vec<SourceBatch> {
         r.opt_text("gateway", n.gateway.clone());
         r.opt_text("domain", n.domain.clone());
         r.opt_text("purpose", n.purpose.clone());
-        by.entry(n.source.clone()).or_default().push(r);
+        by.entry(source)
+            .or_insert_with(|| (n.source.clone(), Vec::new()))
+            .1
+            .push(r);
     }
-    by.into_iter()
-        .map(|(source, records)| SourceBatch {
-            source,
-            complete: true,
-            records,
-            at: now,
-        })
+    by.into_values()
+        .map(|(origin, records)| SourceBatch::new(origin, records, true, now))
         .collect()
 }
 
@@ -451,12 +438,7 @@ pub(crate) fn from_queries(clients: &[([u8; 16], u64)], cfg: &Config, now: i64) 
         records.push(r);
     }
     records.sort_by(|a, b| a.key.cmp(&b.key));
-    SourceBatch {
-        source: "queries".to_owned(),
-        complete: true,
-        records,
-        at: now,
-    }
+    SourceBatch::new(SourceId::fixed("queries"), records, true, now)
 }
 
 /// A workload of the Kubernetes feature, as the CMDB needs it.
@@ -485,12 +467,7 @@ pub(crate) fn from_workloads(rows: &[WorkloadRow], now: i64) -> SourceBatch {
             r
         })
         .collect();
-    SourceBatch {
-        source: "k8s".to_owned(),
-        complete: true,
-        records,
-        at: now,
-    }
+    SourceBatch::new(SourceId::fixed("k8s"), records, true, now)
 }
 
 #[cfg(test)]
@@ -713,7 +690,7 @@ cidr = "192.168.1.0/24"
         let mut written = 0;
         for cycle in 0..3i64 {
             let at = secs(NOW) + cycle * 60;
-            let b = batch_from_observations(&ha, "home_assistant:ha", at);
+            let b = batch_from_observations(&ha, SourceId::named("home_assistant", "ha"), at);
             let r = e.ingest(b, at).unwrap();
             if cycle > 0 {
                 written += r.written + r.went_absent;

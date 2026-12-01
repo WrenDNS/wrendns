@@ -380,12 +380,7 @@ fn dsc_906_write_volume_of_a_stable_network() {
                 .collect();
             let rep = e
                 .ingest(
-                    SourceBatch {
-                        source: s.clone(),
-                        complete: true,
-                        records: recs,
-                        at,
-                    },
+                    SourceBatch::new(crate::cmdb::model::SourceId::test(s), recs, true, at),
                     at,
                 )
                 .unwrap();
@@ -686,12 +681,7 @@ fn dsc_906_figures_at_the_caps() {
                     })
                     .collect();
                 e.ingest(
-                    SourceBatch {
-                        source: (*s).to_owned(),
-                        complete: false,
-                        records: recs,
-                        at,
-                    },
+                    SourceBatch::new(crate::cmdb::model::SourceId::test(s), recs, false, at),
                     at,
                 )
                 .unwrap();
@@ -729,12 +719,12 @@ fn dsc_906_figures_at_the_caps() {
                         .collect();
                     let rep = e
                         .ingest(
-                            SourceBatch {
-                                source: (*s).to_owned(),
-                                complete: false,
-                                records: recs,
+                            SourceBatch::new(
+                                crate::cmdb::model::SourceId::test(s),
+                                recs,
+                                false,
                                 at,
-                            },
+                            ),
                             at,
                         )
                         .unwrap();

@@ -3848,7 +3848,8 @@ impl Backend for ApiBackend {
         Box::pin(async move {
             let db = rt.db_or_503()?;
             let level = rt.level();
-            blocking_cmdb(move || crate::cmdb::view::detail(&db, &id, now, level)).await
+            let sources = rt.sources();
+            blocking_cmdb(move || crate::cmdb::view::detail(&db, &id, now, level, &sources)).await
         })
     }
 
