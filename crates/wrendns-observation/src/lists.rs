@@ -32,9 +32,9 @@ pub const PLACEHOLDER_SERIALS: &[&str] = &[
 /// Added on the owner's decision of 2026-12-01, from Cisco's documented virtual MAC formats:
 /// - `00000c9ff` is HSRP version 2, `0000.0c9f.f000` to `0000.0c9f.ffff`;
 /// - `000573a00` is HSRP for IPv6, `0005.73a0.0000` to `0005.73a0.0fff`;
-/// - `0007b40001` is GLBP, `0007.b400.0100` to `0007.b400.01ff`, the range the owner gave. Cisco
-///   writes the format as `0007.b400.XXYY` (group, then forwarder), so a group above 255 falls
-///   outside this range and is not refused (ADR-1118, note (m)).
+/// - `0007b400` is GLBP, every group: `0007.b400.0000` to `0007.b400.ffff`. Cisco's documented
+///   virtual MAC format is `0007.b400.XXYY`, where `XX` is the GLBP group number and `YY` the
+///   forwarder number (ADR-1118, note (m)).
 ///
 /// A range that stops inside a byte uses a prefix of 9 digits, so the entries differ in length.
 pub const REFUSED_MAC_PREFIXES: &[&str] = &[
@@ -43,7 +43,7 @@ pub const REFUSED_MAC_PREFIXES: &[&str] = &[
     "00000c07ac",
     "00000c9ff",
     "000573a00",
-    "0007b40001",
+    "0007b400",
 ];
 
 /// The `source_system` values of design section 3.1; `external_<name>` is also accepted for a

@@ -10,7 +10,8 @@ fields are only added (design `docs/design/cmdb-companion.md` section 3.4).
 ### Changed (2026-12-01, owner decision)
 
 - `lists`: `PLACEHOLDER_SERIALS` gains `DEFAULTSTRING`, `NOTSPECIFIED`, `NULL` and `1234567890`;
-  `REFUSED_MAC_PREFIXES` gains HSRP version 2, HSRP for IPv6 and GLBP. A record those entries
+  `REFUSED_MAC_PREFIXES` gains HSRP version 2, HSRP for IPv6 and GLBP (every group, Cisco's
+  documented format `0007.b400.XXYY`, prefix `0007b400`). A record those entries
   match is now refused; no other record changes.
 
 ### Added (T31.9a, 2026-11-30)

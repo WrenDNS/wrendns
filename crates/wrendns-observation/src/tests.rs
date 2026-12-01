@@ -94,6 +94,9 @@ fn dsc_918_mac_table() {
         ("00:07:b4:00:01:00", MacRefused::VirtualRouter),
         ("00:07:B4:00:01:FF", MacRefused::VirtualRouter),
         ("0007.b400.0102", MacRefused::VirtualRouter),
+        ("00:07:b4:00:02:00", MacRefused::VirtualRouter),
+        ("00:07:b4:00:00:ff", MacRefused::VirtualRouter),
+        ("00:07:b4:00:ff:ff", MacRefused::VirtualRouter),
         ("", MacRefused::NotAMac),
         ("00:11:22:33:44", MacRefused::NotAMac),
         ("00:11:22:33:44:55:66", MacRefused::NotAMac),
@@ -135,8 +138,8 @@ fn dsc_918_mac_table() {
         ("00:00:0c:9e:f0:00", "00000c9ef000"),
         ("00:05:73:a0:10:00", "000573a01000"),
         ("00:05:73:a1:00:00", "000573a10000"),
-        ("00:07:b4:00:02:00", "0007b4000200"),
-        ("00:07:b4:00:00:ff", "0007b40000ff"),
+        ("00:07:b4:01:00:00", "0007b4010000"),
+        ("00:07:b3:ff:ff:ff", "0007b3ffffff"),
         // Locally administered: kept, and read by matching.
         ("da:a1:19:00:00:01", "daa119000001"),
     ];
