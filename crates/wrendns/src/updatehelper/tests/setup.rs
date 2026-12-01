@@ -97,7 +97,7 @@ fn refused_cleanly(fx: &Fixture, add: &FakeAccounts, code: Code) {
 }
 
 // REQ: OPS-904 (T43.3 AC 1, 2, the library part; design 7.1) — on a node with no helper: the
-// user created, the six units written with the prefix (root `0644`), systemd reloaded and the
+// user created, the eight units written with the prefix (root `0644`), systemd reloaded and the
 // two sockets and the timer enabled, the units version recorded and in `status.json`. A second
 // run keeps them and creates no second user.
 #[test]
@@ -265,8 +265,9 @@ fn ops_904_install_and_remove_wait_for_an_open_job() {
 }
 
 // REQ: OPS-904 (T43.3 AC 5; design 7.1) — with no job open, `remove` disables the two sockets
-// and the timer, removes the six units and clears the units version (so the helper refuses
-// installs, `units_outdated`, and the status shows none); the user and the state stay.
+// and the timer (the restart timer stopped first), removes the eight units and clears the units
+// version (so the helper refuses installs, `units_outdated`, and the status shows none); the
+// user and the state stay.
 #[test]
 fn ops_904_remove_takes_the_units_away() {
     let fx = Fixture::new();
@@ -278,6 +279,9 @@ fn ops_904_remove_takes_the_units_away() {
     assert_eq!(
         calls(&fx),
         vec![
+            // REQ: OPS-903 (ADR-1125 point 30) — the restart timer first, so no tripped socket is
+            // started again behind the remove.
+            "stop wrendns-update-restart.timer".to_owned(),
             format!("disable --now {}", ENABLED.join(" ")),
             "daemon-reload".to_owned()
         ]
@@ -374,7 +378,7 @@ fn ops_904_install_and_status_print_the_configuration_files() {
         "{:?}",
         rep.notes
     );
-    assert_eq!(unit_files(&fx).len(), 6);
+    assert_eq!(unit_files(&fx).len(), 8);
     let st = fx.helper().setup_status().unwrap();
     assert!(st.text.contains("config_untrusted"), "{}", st.text);
 }

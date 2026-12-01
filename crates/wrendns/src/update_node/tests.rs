@@ -616,6 +616,18 @@ fn ops_903_the_helper_state_and_its_switches() {
         .state,
         HelperState::UnitsOutdated
     );
+    // REQ: OPS-903 (ADR-1125 point 30) — units version 2 (no restart of a tripped socket) is
+    // outdated for this binary too.
+    assert_eq!(
+        st(
+            Some(status_with(2, false, false, false)),
+            true,
+            Probe::Answered,
+            true
+        )
+        .state,
+        HelperState::UnitsOutdated
+    );
     // REQ: OPS-903 (ADR-1125 point 26) — units version 1 (its services start without
     // CAP_SETUID) is outdated for this binary: the node shows the root command that writes
     // version 2.
@@ -678,6 +690,13 @@ fn ops_903_how_words_the_step_by_the_helper() {
         t.contains("sudo systemctl restart wrendns-update.socket wrendns-update-job.socket"),
         "{t}"
     );
+    // REQ: OPS-903 (ADR-1125 point 30) — the note says a tripped socket comes back by itself and
+    // where root sees the sockets' state.
+    assert!(
+        t.contains("starts again by itself within about a minute"),
+        "{t}"
+    );
+    assert!(t.contains("sudo wrendns update-helper status"), "{t}");
     let locked = v(
         Some(status_with(UNITS_VERSION, true, false, false)),
         true,

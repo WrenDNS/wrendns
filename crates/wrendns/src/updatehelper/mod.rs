@@ -14,7 +14,7 @@
 //!
 //! The steps, the checks in their order and the probation are in [`install`] and [`job`]; the
 //! CLI's swap (`self-update`, `--rollback`, `--close-probation`) in [`cli`]; the status with
-//! its live `restore_mismatch` check in [`status`]. The trigger boundary (T43.2): the six
+//! its live `restore_mismatch` check in [`status`]. The trigger boundary (T43.2): the eight
 //! embedded units ([`units`]), `update-helper serve`, `serve-job` and `recover` with the line
 //! reader, the peer check and the verbs per socket ([`serve`]), the accounts ([`users`]) and
 //! the children as `wrendns-upd` with their group kills and the sweep by user ID ([`child`]).
@@ -35,6 +35,7 @@ pub(crate) mod job;
 pub(crate) mod request;
 pub(crate) mod serve;
 pub(crate) mod setup;
+pub(crate) mod sockets;
 pub(crate) mod state;
 pub(crate) mod status;
 mod systemd;
@@ -92,8 +93,10 @@ pub(crate) const STATE_VERSION: u32 = 1;
 /// a release that needs the new text is refused (`units_outdated`) on a node whose units are
 /// older, and `update-helper install` restarts the sockets and the timer it finds running:
 /// version 2 runs the services without `User=` (`CAP_SETUID` kept), `/run` read-only, and the
-/// trigger limits at 6,000 in 60 s (ADR-1125 point 26).
-pub(crate) const UNITS_VERSION: u32 = 2;
+/// trigger limits at 6,000 in 60 s (ADR-1125 point 26); version 3 adds the restart of a socket
+/// systemd stopped for its trigger limit (`OnFailure=` on both sockets, the restart timer and
+/// service; ADR-1125 point 30).
+pub(crate) const UNITS_VERSION: u32 = 3;
 /// REQ: OPS-903 (design 4.6 step 0) — where `systemctl` may be, never found through `PATH`.
 pub(crate) const SYSTEMCTL_PATHS: [&str; 2] = ["/usr/bin/systemctl", "/bin/systemctl"];
 /// The node's unit and the recovery timer the installing instance starts (design 4.1).

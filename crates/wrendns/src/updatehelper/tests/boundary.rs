@@ -457,7 +457,7 @@ fn ops_903_embedded_units_are_fixed() {
             .map(|(_, t)| t.clone())
             .unwrap()
     };
-    assert_eq!(units.len(), 6);
+    assert_eq!(units.len(), 8);
     assert!(UNITS.iter().all(|(_, t)| t.contains("[Unit]")));
     for (name, text) in &units {
         assert!(!text.contains("@PREFIX@"), "{name}");
@@ -563,13 +563,14 @@ fn ops_903_embedded_units_are_fixed() {
 // drop to `wrendns-upd` and every install from the UI would fail. Root is systemd's default
 // without them. Units version 2 is the first text without them (design 7.3: a node with older
 // units refuses a release that needs these, `units_outdated`, until root runs `update-helper
-// install`, which writes them and restarts what runs).
+// install`, which writes them and restarts what runs); version 3 adds the restart of a tripped
+// socket (ADR-1125 point 30), whose service runs as root the same way.
 #[test]
 fn ops_903_units_run_as_root_without_user() {
-    assert_eq!(UNITS_VERSION, 2);
+    assert_eq!(UNITS_VERSION, 3);
     for (name, text) in UNITS {
         assert!(
-            text.contains("(units version 2)"),
+            text.contains("(units version 3)"),
             "{name} does not name the units version"
         );
     }
@@ -577,6 +578,7 @@ fn ops_903_units_run_as_root_without_user() {
         "wrendns-update@.service",
         "wrendns-update-job@.service",
         "wrendns-update-recover.service",
+        "wrendns-update-restart.service",
     ] {
         let (_, text) = UNITS.iter().find(|(n, _)| *n == name).unwrap();
         assert_no_user_line(name, text);
@@ -656,7 +658,14 @@ fn ops_903_embedded_timer_and_sockets_are_fixed() {
     }
     // REQ: OPS-903 (ADR-1125 point 15e) — the two hidden children the helper starts take no
     // argument either; their real runs are in `tests/update_helper_children.rs`.
-    for cmd in ["serve", "serve-job", "recover", "fetch", "sweep-check"] {
+    for cmd in [
+        "serve",
+        "serve-job",
+        "recover",
+        "fetch",
+        "sweep-check",
+        "restart-sockets",
+    ] {
         assert!(crate::Cli::try_parse_from(["wrendns", "update-helper", cmd]).is_ok());
         assert!(
             crate::Cli::try_parse_from(["wrendns", "update-helper", cmd, "--x"]).is_err(),

@@ -493,8 +493,9 @@ enum UpdateHelperCommand {
     Install,
     /// Remove the helper's units (refused while an update job is open).
     Remove,
-    /// Show the helper: its state, units version, off switches, configuration files and last
-    /// job. Exits 3 while an update job is open.
+    /// Show the helper: its state, units version, sockets, off switches, configuration files and
+    /// last job. Exits 3 while an update job is open, 4 while another update action runs, 5 for a
+    /// job a stopped process left, and 6 when a socket is stopped or failed.
     Status,
     /// Turn updates from the web UI off on this node (a root-only marker).
     Disable,
@@ -506,6 +507,11 @@ enum UpdateHelperCommand {
         /// The new binary.
         file: std::path::PathBuf,
     },
+    /// Restart a helper socket that systemd stopped for its trigger limit
+    /// (`wrendns-update-restart.service`, started by the sockets' failure).
+    // REQ: OPS-903 (ADR-1125 point 30)
+    #[command(hide = true)]
+    RestartSockets,
     /// Serve one connection on the main socket (`wrendns-update@.service`).
     #[command(hide = true)]
     Serve,
@@ -1826,6 +1832,7 @@ fn run_update_helper(command: &UpdateHelperCommand) -> u8 {
         UpdateHelperCommand::InstallBinary { file } => {
             root_main(&RootCommand::InstallBinary(file.clone()))
         }
+        UpdateHelperCommand::RestartSockets => updatehelper::sockets::restart_main(),
         UpdateHelperCommand::Serve => serve(Socket::Main),
         UpdateHelperCommand::ServeJob => serve(Socket::Job),
         UpdateHelperCommand::Recover => recover_main(),

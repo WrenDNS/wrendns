@@ -18,13 +18,33 @@ fn dsc_918_serial_table() {
             normalise_serial(&p.to_ascii_lowercase()).is_err(),
             "{p} in lower case must be refused"
         );
+        // With separators and spaces between every character, in either case.
+        let spaced: Vec<String> = p.chars().map(String::from).collect();
+        for sep in ["-", " ", ".", "/", " - "] {
+            let s = spaced.join(sep);
+            assert!(normalise_serial(&s).is_err(), "{s:?} must be refused");
+            assert!(
+                normalise_serial(&s.to_ascii_lowercase()).is_err(),
+                "{s:?} in lower case must be refused"
+            );
+        }
     }
     let cases: &[(&str, Result<&str, SerialRefused>)] = &[
         ("To Be Filled By O.E.M.", Err(SerialRefused::Placeholder)),
         ("N/A", Err(SerialRefused::TooShort)),
         ("none", Err(SerialRefused::Placeholder)),
-        // Only `DEFAULT` is on the list, not `DEFAULTSTRING`: the list is data, not a guess.
-        ("Default string", Ok("DEFAULTSTRING")),
+        ("Default string", Err(SerialRefused::Placeholder)),
+        ("Not Specified", Err(SerialRefused::Placeholder)),
+        ("NULL", Err(SerialRefused::Placeholder)),
+        ("1234567890", Err(SerialRefused::Placeholder)),
+        // The rule is the whole normalised serial equal to an entry: a serial that holds a
+        // listed word, or one that runs on past it, is a real serial.
+        ("NULL-1234", Ok("NULL1234")),
+        ("XNULL", Ok("XNULL")),
+        ("12345678901", Ok("12345678901")),
+        ("A1234567890", Ok("A1234567890")),
+        ("DEFAULTSTRING1", Ok("DEFAULTSTRING1")),
+        ("NOTSPECIFIED2", Ok("NOTSPECIFIED2")),
         ("System Serial Number", Err(SerialRefused::Placeholder)),
         ("Chassis Serial Number", Err(SerialRefused::Placeholder)),
         ("0123456789", Err(SerialRefused::Placeholder)),
@@ -65,6 +85,18 @@ fn dsc_918_mac_table() {
         ("00:00:5e:00:02:0a", MacRefused::VirtualRouter),
         ("00:00:0c:07:ac:01", MacRefused::VirtualRouter),
         ("0000.0c07.ac2a", MacRefused::VirtualRouter),
+        ("00:00:0c:9f:f0:00", MacRefused::VirtualRouter),
+        ("00:00:0c:9f:ff:ff", MacRefused::VirtualRouter),
+        ("0000.0C9F.F123", MacRefused::VirtualRouter),
+        ("00:05:73:a0:00:00", MacRefused::VirtualRouter),
+        ("00-05-73-A0-0F-FF", MacRefused::VirtualRouter),
+        ("0005.73a0.0123", MacRefused::VirtualRouter),
+        ("00:07:b4:00:01:00", MacRefused::VirtualRouter),
+        ("00:07:B4:00:01:FF", MacRefused::VirtualRouter),
+        ("0007.b400.0102", MacRefused::VirtualRouter),
+        ("00:07:b4:00:02:00", MacRefused::VirtualRouter),
+        ("00:07:b4:00:00:ff", MacRefused::VirtualRouter),
+        ("00:07:b4:00:ff:ff", MacRefused::VirtualRouter),
         ("", MacRefused::NotAMac),
         ("00:11:22:33:44", MacRefused::NotAMac),
         ("00:11:22:33:44:55:66", MacRefused::NotAMac),
@@ -75,12 +107,22 @@ fn dsc_918_mac_table() {
         assert_eq!(Mac::normalise(raw), Err(*want), "mac {raw:?}");
     }
     for p in REFUSED_MAC_PREFIXES {
-        let mac = format!("{p}42");
-        assert_eq!(
-            Mac::normalise(&mac),
-            Err(MacRefused::VirtualRouter),
-            "{mac}"
-        );
+        // Fill the prefix to 12 digits, in lower and in upper case and with `:` separators.
+        let mac = format!("{p}{}", &"42".repeat(6)[..12 - p.len()]);
+        let upper = mac.to_ascii_uppercase();
+        let colons = mac
+            .as_bytes()
+            .chunks(2)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join(":");
+        for form in [&mac, &upper, &colons] {
+            assert_eq!(
+                Mac::normalise(form),
+                Err(MacRefused::VirtualRouter),
+                "{form}"
+            );
+        }
     }
     let accepted: &[(&str, &str)] = &[
         ("00:11:22:AA:bb:CC", "001122aabbcc"),
@@ -91,6 +133,13 @@ fn dsc_918_mac_table() {
         // The VRRP range's neighbours are ordinary addresses.
         ("00:00:5e:00:03:01", "00005e000301"),
         ("00:00:0c:07:ad:01", "00000c07ad01"),
+        // The new ranges' edges: one step outside each is an ordinary address.
+        ("00:00:0c:9f:ef:ff", "00000c9fefff"),
+        ("00:00:0c:9e:f0:00", "00000c9ef000"),
+        ("00:05:73:a0:10:00", "000573a01000"),
+        ("00:05:73:a1:00:00", "000573a10000"),
+        ("00:07:b4:01:00:00", "0007b4010000"),
+        ("00:07:b3:ff:ff:ff", "0007b3ffffff"),
         // Locally administered: kept, and read by matching.
         ("da:a1:19:00:00:01", "daa119000001"),
     ];

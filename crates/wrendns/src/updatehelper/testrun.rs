@@ -85,6 +85,22 @@ pub(crate) fn reported(output: &str) -> Option<(&str, &str)> {
     Some((version, commit))
 }
 
+/// REQ: OPS-904, OPS-004 (ADR-1125 point 30b) — the version and commit a binary root installed
+/// itself (`self-update`, `install-binary`) reports, kept as the journal entry's "to" for
+/// `update-helper status`: only when both are short and plain (a version of at most 40 of
+/// `A-Z a-z 0-9 . + -`, a commit of at most 40 letters and digits), so its text reaches no
+/// file or terminal as it is.
+pub(crate) fn recorded(output: &str) -> Option<(String, String)> {
+    let (v, c) = reported(output)?;
+    let plain_version = !v.is_empty()
+        && v.len() <= super::VERSION_MAX_LEN
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'));
+    let plain_commit =
+        !c.is_empty() && c.len() <= 40 && c.bytes().all(|b| b.is_ascii_alphanumeric());
+    (plain_version && plain_commit).then(|| (v.to_owned(), c.to_owned()))
+}
+
 /// The binary reports the index's version and commit (the binary stamps at most 12 characters
 /// of the commit, so the shorter is a prefix of the longer, and at least 7 are compared).
 pub(crate) fn matches(output: &str, version: &str, commit: &str) -> bool {
