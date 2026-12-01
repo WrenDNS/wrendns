@@ -1,0 +1,31 @@
+[package]
+name = "wrendns-observation"
+description = "The observation record `wrendns.observation/1` and its normalisers, shared by the node and the CMDB companion (ADR-1118)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# REQ: DSC-918 (T31.9a, ADR-1118 point 4 and note (a) of 2026-11-30) — a small library the
+# companion links without the node: it must never depend on wrendns-net, wrendns-proto,
+# wrendns-filter or the node's runtime (`wrendns`, tokio). `tests/deps.rs` checks this list.
+[dependencies]
+# SHA-256 for `obs_id` (design section 3.1: "the first 128 bits of SHA-256"); pure Rust, already
+# in the tree through ed25519-dalek and totp-rs.
+sha2 = "0.11"
+# FQDNs as IDNA A-labels (design section 3.1); already in the tree through wrendns-filter.
+idna = "1.1.0"
+# NFC, to count a report's characters as docs/design/device-link.md counts them (ADR-1118 note
+# (l)); already in the tree through idna, with compiled data, so no new crate is built.
+icu_normalizer = { version = "2.3.0", default-features = false, features = ["compiled_data"] }
+# `SafeString`'s schema, moved here from wrendns-config (ADR-1118 note (a)).
+schemars = "1.2.2"
+serde = { version = "1.0.229", features = ["derive"] }
+# float_roundtrip: a number in `attrs` or `raw` reads back bit-exact, so a record written and read
+# again is the same bytes (ADR-1118 note (k)); the node already builds serde_json with it.
+serde_json = { version = "1.0.151", features = ["float_roundtrip"] }

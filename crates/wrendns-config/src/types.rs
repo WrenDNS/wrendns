@@ -2,97 +2,15 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::ops::Deref;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A string that contains no control characters (newlines, tabs, NUL, DEL, ...).
-///
-/// REQ: 08 §6 — config values with newlines/control characters are rejected at the schema
-/// layer, which closes the newline-injection class of bugs at the source.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct SafeString(String);
-
-impl SafeString {
-    /// Validates and wraps `s`.
-    pub fn new(s: impl Into<String>) -> Result<Self, String> {
-        let s = s.into();
-        if let Some(c) = s.chars().find(|c| c.is_control()) {
-            return Err(format!(
-                "control character U+{:04X} is not allowed",
-                u32::from(c)
-            ));
-        }
-        Ok(Self(s))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Deref for SafeString {
-    type Target = str;
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl AsRef<str> for SafeString {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for SafeString {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.0, f)
-    }
-}
-
-impl fmt::Display for SafeString {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl From<&'static str> for SafeString {
-    /// For compile-time constants only; panics in debug builds on control characters.
-    fn from(s: &'static str) -> Self {
-        debug_assert!(!s.chars().any(char::is_control));
-        Self(s.to_owned())
-    }
-}
-
-impl Serialize for SafeString {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for SafeString {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        SafeString::new(s).map_err(de::Error::custom)
-    }
-}
-
-impl JsonSchema for SafeString {
-    fn schema_name() -> Cow<'static, str> {
-        "SafeString".into()
-    }
-    fn inline_schema() -> bool {
-        true
-    }
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({
-            "type": "string",
-            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
-        })
-    }
-}
+/// REQ: DSC-918 (T31.9a; ADR-1118 note (a) of 2026-11-30) — `SafeString` lives in
+/// `wrendns-observation`, so the CMDB companion need not link this crate; re-exported here
+/// unchanged.
+pub use wrendns_observation::SafeString;
 
 /// A byte count, written either as an integer (`33554432`) or with a unit
 /// (`"32MiB"`, `"2 GiB"`, `"500MB"`).
