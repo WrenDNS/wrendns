@@ -1550,6 +1550,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         update: Arc::new(std::sync::Mutex::new(crate::updates::initial(
             cfg.updates.check,
         ))),
+        #[cfg(unix)]
+        update_limits: crate::update_node::order::Limits::default(),
         rollups: rollups.clone(),
         tail,
         anomalies: anomalies.clone(),

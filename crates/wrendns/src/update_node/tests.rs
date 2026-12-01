@@ -834,10 +834,10 @@ fn lone_primary(dir: &std::path::Path) -> Arc<wrendns_cluster::net::Cluster> {
     wrendns_cluster::net::Cluster::new(id, crate::build_info::VERSION)
 }
 
-// REQ: CLU-902 (T43.4 AC 4) — a refused order through the RPC handler: answered `step_refused`
-// with the reason, audited `update.step_refused` with the sender, reported in the heartbeat's
-// order field, and nothing asked of the helper (the order of a stranger, a bad body, and the
-// node's own order with no record).
+// REQ: CLU-902 (T43.4 AC 4, ADR-1125 point 22c) — a refused order through the RPC handler: answered
+// `step_refused` with the reason, audited `update.step_refused` with the sender, and nothing asked
+// of the helper (the order of a stranger, a bad body, and the node's own order with no record);
+// only the node's own order's refusal reaches the heartbeat's order field.
 #[tokio::test]
 async fn clu_902_a_refused_order_is_audited_and_reported() {
     let dir = tempfile::tempdir().unwrap();
@@ -862,10 +862,11 @@ async fn clu_902_a_refused_order_is_audited_and_reported() {
     assert_eq!(a["ok"], false);
     assert_eq!(a["code"], "step_refused");
     assert_eq!(a["reason"], "not_registered");
-    let mark = c.local_state().update.order.unwrap();
-    assert_eq!(mark.outcome, "refused");
-    assert_eq!(mark.code, "not_registered");
-    assert_eq!(mark.rollout_id, "r1");
+    assert_eq!(
+        c.local_state().update.order,
+        None,
+        "a stranger writes no mark"
+    );
 
     let me = c.identity.meta.node_id.clone();
     let a = order::handle(
@@ -879,6 +880,15 @@ async fn clu_902_a_refused_order_is_audited_and_reported() {
     .unwrap();
     let a: serde_json::Value = serde_json::from_slice(&a).unwrap();
     assert_eq!(a["reason"], "no_record", "{a}");
+    let mark = c.local_state().update.order.unwrap();
+    assert_eq!(
+        (
+            mark.outcome.as_str(),
+            mark.code.as_str(),
+            mark.rollout_id.as_str()
+        ),
+        ("refused", "no_record", "r1")
+    );
     let a = order::handle(
         Arc::clone(&src),
         Arc::clone(&c),
@@ -1168,22 +1178,158 @@ fn clu_902_an_orders_strings_are_bounded() {
     }
 }
 
-// REQ: CLU-902 (ADR-1125 point 19k) — a refusal is audited at most once a minute per sender and
-// reason; the next row counts the ones left out; another sender or reason has its own minute.
+// REQ: CLU-902 (ADR-1125 points 19k and 22f) — a refusal is audited at most once a minute per
+// sender, order kind and reason; the next row counts the ones left out; another sender, kind or
+// reason has its own minute.
 #[test]
 fn clu_902_refusal_audits_are_limited_per_sender_and_reason() {
+    let due = |n| {
+        Some(order::Due {
+            left_out: n,
+            left_out_dropped: 0,
+        })
+    };
+    let s = order::KIND_STEP;
     let mut l = order::RefusalLimit::default();
-    assert_eq!(l.due("pi-c", "not_primary", 1_000), Some(0));
-    assert_eq!(l.due("pi-c", "not_primary", 2_000), None);
-    assert_eq!(l.due("pi-c", "not_primary", 60_999), None);
-    assert_eq!(l.due("pi-c", "stale_order", 3_000), Some(0));
-    assert_eq!(l.due("pi-d", "not_primary", 3_000), Some(0));
-    assert_eq!(l.due("pi-c", "not_primary", 61_000), Some(2));
-    assert_eq!(l.due("pi-c", "not_primary", 61_001), None);
+    assert_eq!(l.due("pi-c", s, "not_primary", 1_000), due(0));
+    assert_eq!(l.due("pi-c", s, "not_primary", 2_000), None);
+    assert_eq!(l.due("pi-c", s, "not_primary", 60_999), None);
+    assert_eq!(l.due("pi-c", s, "stale_order", 3_000), due(0));
+    assert_eq!(l.due("pi-d", s, "not_primary", 3_000), due(0));
+    assert_eq!(l.due("pi-c", s, "not_primary", 61_000), due(2));
+    assert_eq!(l.due("pi-c", s, "not_primary", 61_001), None);
+    // The kind is part of the key: a refused `restore` is not hidden by a refused step.
+    assert_eq!(
+        l.due("pi-c", order::KIND_RESTORE, "not_primary", 61_002),
+        due(0)
+    );
 }
 
-// REQ: CLU-902 (ADR-1125 point 19k) — a flood of refused orders from one sender writes one audit
-// row a minute, while every refusal still reaches the heartbeat's order field.
+// REQ: CLU-902 (ADR-1125 point 22f) — the refusal table is capped at `KEEP` keys even when every
+// key is younger than a minute (the oldest goes, its count carried to the next row), and the member
+// of `member_mid_job` is not part of the key, so the members cannot multiply the keys.
+#[test]
+fn clu_902_the_refusal_table_is_capped() {
+    let s = order::KIND_STEP;
+    let mut l = order::RefusalLimit::default();
+    assert!(l.due("pi-c", s, "member_mid_job:pi-d", 1_000).is_some());
+    assert_eq!(l.due("pi-c", s, "member_mid_job:pi-e", 1_001), None);
+    assert_eq!(l.len(), 1);
+    let mut dropped = 0;
+    for i in 0..order::RefusalLimit::KEEP + 10 {
+        let d = l.due(&format!("m{i}"), s, "not_primary", 2_000 + i as u64);
+        dropped += d.expect("a new key").left_out_dropped;
+        assert!(l.len() <= order::RefusalLimit::KEEP, "{i}: {}", l.len());
+    }
+    assert_eq!(dropped, 1, "the dropped key's left-out count reaches a row");
+}
+
+// REQ: CLU-902 (ADR-1125 points 22e and 22f) — the limits belong to the process's `Sources` and
+// count by their own clock: two nodes (two tests) never share a minute, and a minute later a row
+// is due again; the helper is asked `commit` or `restore` for one job once at a time and at most
+// once each 4 s.
+#[test]
+fn clu_902_the_order_limits_are_per_process_with_their_own_clock() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let c2 = Arc::clone(&clock);
+    let a = order::Limits::with_clock(Box::new(move || c2.load(Ordering::Relaxed)));
+    let b = order::Limits::default();
+    let s = order::KIND_STEP;
+    assert!(a.refusal_due("stranger", s, "not_registered").is_some());
+    assert!(b.refusal_due("stranger", s, "not_registered").is_some());
+    assert!(a.refusal_due("stranger", s, "not_registered").is_none());
+    clock.store(61_000, Ordering::Relaxed);
+    assert_eq!(
+        a.refusal_due("stranger", s, "not_registered")
+            .map(|d| d.left_out),
+        Some(1)
+    );
+    let g = a
+        .begin_ask(order::KIND_COMMIT, JOB_B)
+        .expect("the first ask");
+    assert!(a.begin_ask(order::KIND_COMMIT, JOB_B).is_none(), "waiting");
+    assert!(
+        a.begin_ask(order::KIND_RESTORE, JOB_B).is_some(),
+        "another verb"
+    );
+    drop(g);
+    assert!(a.begin_ask(order::KIND_COMMIT, JOB_B).is_none(), "4 s");
+    clock.store(61_000 + order::JOB_ASK_EVERY_MS, Ordering::Relaxed);
+    assert!(a.begin_ask(order::KIND_COMMIT, JOB_B).is_some());
+}
+
+// REQ: CLU-902 (ADR-1125 point 22c) — a refusal reaches the heartbeat's order field only for this
+// node's own order or one from the member it knows as primary; on a node that is itself primary,
+// only its own.
+#[test]
+fn clu_902_only_the_known_primarys_refusals_are_marked() {
+    let s = snap();
+    assert!(order::marks(&s, "pi-a"));
+    assert!(order::marks(&s, "pi-b"));
+    for peer in ["pi-c", "wit", "pod", "plain", "stranger"] {
+        assert!(!order::marks(&s, peer), "{peer}");
+    }
+    let mut s = snap();
+    s.members[1].primary = true;
+    assert!(!order::marks(&s, "pi-a"), "two announce: no known primary");
+    for role in [Role::Primary, Role::Emergency] {
+        let mut s = snap();
+        s.role = role;
+        assert!(!order::marks(&s, "pi-a"), "{role:?}");
+        assert!(order::marks(&s, "pi-b"));
+    }
+}
+
+// REQ: CLU-902 (ADR-1125 point 22d) — a body that does not parse and a stale order are refused
+// before anything is read from disk (no snapshot); the authority is read from `cluster.json` alone
+// (a node whose key cannot be read still sees an authority learned later), and one that cannot be
+// read is taken as Git, never the copy from the start.
+#[tokio::test]
+async fn clu_902_cheap_refusals_read_nothing_and_the_authority_is_read_alone() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let c = lone_primary(dir.path());
+    let src = sources_with(dir.path(), Some(Arc::clone(&c)), true);
+    let stale = serde_json::to_vec(&Order {
+        sent_ms: crate::maintenance::now_ms() - 120_000,
+        ..order()
+    })
+    .unwrap();
+    for (body, reason) in [
+        (b"{\"rollout\":".to_vec(), "bad_order"),
+        (stale, "stale_order"),
+    ] {
+        let a = order::handle(
+            Arc::clone(&src),
+            Arc::clone(&c),
+            "pi-x".into(),
+            order::KIND_STEP.into(),
+            body,
+        )
+        .await
+        .unwrap();
+        let a: serde_json::Value = serde_json::from_slice(&a).unwrap();
+        assert_eq!(a["reason"], reason);
+    }
+    assert_eq!(src.update_limits.snapshots.load(Ordering::Relaxed), 0);
+    assert_eq!(c.local_state().update.order, None);
+    // The key and the certificates are not read: with the key gone, a Git authority written after
+    // the start still counts.
+    c.identity.save_authority("gitops").unwrap();
+    std::fs::remove_file(dir.path().join("node/cluster/node.key")).unwrap();
+    assert!(order::snapshot(&src, &c).authority_gitops);
+    assert_eq!(src.update_limits.snapshots.load(Ordering::Relaxed), 1);
+    std::fs::write(dir.path().join("node/cluster/cluster.json"), b"{").unwrap();
+    assert!(
+        order::snapshot(&src, &c).authority_gitops,
+        "unreadable: the cautious side"
+    );
+}
+
+// REQ: CLU-902 (ADR-1125 points 19k and 22c) — a flood of refused orders from one sender writes one
+// audit row a minute and never touches the heartbeat's order field (each change of it would send a
+// heartbeat on every stream).
 #[tokio::test]
 async fn clu_902_a_flood_of_refused_orders_writes_one_row() {
     let dir = tempfile::tempdir().unwrap();
@@ -1207,7 +1353,7 @@ async fn clu_902_a_flood_of_refused_orders_writes_one_row() {
         .unwrap();
         let a: serde_json::Value = serde_json::from_slice(&a).unwrap();
         assert_eq!(a["reason"], "not_registered");
-        assert_eq!(c.local_state().update.order.unwrap().step, step);
+        assert_eq!(c.local_state().update.order, None);
     }
     let rows = src
         .auth
@@ -1260,6 +1406,27 @@ async fn clu_902_a_helper_refusal_is_audited() {
     assert_eq!(rows.len(), 1);
     assert!(rows[0].detail.contains("\"reason\":\"helper_refused\""));
     assert!(rows[0].detail.contains("\"code\":\"rate_limited\""));
+    // REQ: CLU-902 (ADR-1125 point 22e) — the same refusal again within the minute writes no row.
+    order::note_answer(
+        &src,
+        Some(&c),
+        "pi-a",
+        &order(),
+        order::KIND_STEP,
+        &answer,
+        "job",
+    )
+    .await;
+    assert_eq!(
+        src.auth
+            .get()
+            .unwrap()
+            .state()
+            .audit_page(None, 10, Some("update.step_refused"), None)
+            .unwrap()
+            .len(),
+        1
+    );
     // An answer that is not a refusal writes nothing more.
     let fine: Result<serde_json::Value, client::AskError> =
         Ok(serde_json::json!({"ok": true, "job": JOB_B}));
@@ -1422,4 +1589,106 @@ async fn clu_902_a_single_nodes_own_order() {
     assert_eq!(a["ok"], true);
     assert!(until(|| got.lock().unwrap().len() == 2).await);
     assert!(until(|| window().is_none()).await, "the refusal ends it");
+}
+
+// REQ: CLU-902 (ADR-1125 point 22e) — a `commit` repeated for the same job within 4 s is refused
+// `order_repeated` without asking the helper again or writing a second `update.node.commit` row,
+// and leaves the first answer's order mark; `extend` is never limited.
+#[tokio::test]
+async fn clu_902_a_repeated_commit_asks_the_helper_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = test_paths(dir.path());
+    let src = sources_with(dir.path(), None, true);
+    let single = UpdateRolloutMsg {
+        id: "r1".into(),
+        epoch: 1,
+        rev: 2,
+        state: "running".into(),
+        current: 1,
+        steps: vec![UpdateStepMsg {
+            number: 1,
+            node_id: "local".into(),
+            state: "committing".into(),
+            job_id: JOB_B.into(),
+            ..UpdateStepMsg::default()
+        }],
+        ..UpdateRolloutMsg::default()
+    };
+    let got = fake_helper(&p.job_socket, vec![r#"{"ok":true}"#; 4]);
+    let ask = |kind: &'static str| {
+        let body = serde_json::to_vec(&Order {
+            step: 1,
+            epoch: 1,
+            job: Some(JOB_B.into()),
+            sent_ms: crate::maintenance::now_ms(),
+            ..order()
+        })
+        .unwrap();
+        order::handle_local_at(
+            Arc::clone(&src),
+            "local".into(),
+            single.clone(),
+            kind.into(),
+            body,
+            p.clone(),
+        )
+    };
+    let a = ask(order::KIND_COMMIT).await;
+    assert_eq!(a["ok"], true, "{a}");
+    let a = ask(order::KIND_COMMIT).await;
+    assert_eq!(
+        (a["code"].as_str(), a["reason"].as_str()),
+        (Some("step_refused"), Some("order_repeated")),
+        "{a}"
+    );
+    assert_eq!(got.lock().unwrap().len(), 1, "the helper was asked once");
+    let auth = src.auth.get().unwrap();
+    let commits = auth
+        .state()
+        .audit_page(None, 10, Some("update.node.commit"), None)
+        .unwrap();
+    assert_eq!(commits.len(), 1);
+    // `extend` twice: both reach the helper.
+    assert_eq!(ask(order::KIND_EXTEND).await["ok"], true);
+    assert_eq!(ask(order::KIND_EXTEND).await["ok"], true);
+    assert_eq!(got.lock().unwrap().len(), 3);
+}
+
+// REQ: CLU-902 (ADR-1125 points 21j and 22b) — after `busy`, the window ends only when every read of
+// `status.json` over the re-read time still names a job from before the window: an ended job of
+// the last update, then this step's job appearing on a later read (its install was still in its
+// checks under the helper's lock), keeps the window; the old job alone ends it.
+#[tokio::test]
+async fn clu_902_busy_reads_the_status_again_before_ending_the_window() {
+    use crate::update_node::order::{busy_settles, start_step_window_at};
+    let dir = tempfile::tempdir().unwrap();
+    let p = test_paths(dir.path());
+    let src = sources_with(dir.path(), None, true);
+    let now = crate::maintenance::now_ms();
+    let o = Order {
+        sent_ms: now,
+        ..order()
+    };
+    start_step_window_at(&src, &o, now).unwrap();
+    let job = |state: &str, started_s: u64| {
+        format!(
+            r#"{{"version":1,"units":1,"job":{{"id":"{JOB_B}","state":"{state}","from_version":"1.3.0","to_version":"1.4.0","started":{started_s}}}}}"#
+        )
+    };
+    let old = job("committed", now / 1000 - 86_400);
+    std::fs::write(&p.status, &old).unwrap();
+    let writer = {
+        let (path, new) = (p.status.clone(), job("downloading", now / 1000));
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            std::fs::write(path, new).unwrap();
+        })
+    };
+    let every = std::time::Duration::from_millis(50);
+    assert!(!busy_settles(&src, "r1", &p.status, 10, every).await);
+    writer.await.unwrap();
+    assert!(src.maintenance.current(now).is_some());
+    std::fs::write(&p.status, &old).unwrap();
+    assert!(busy_settles(&src, "r1", &p.status, 3, every).await);
+    assert!(u128::from(order::BUSY_READS) * order::BUSY_EVERY.as_millis() >= 10_000);
 }

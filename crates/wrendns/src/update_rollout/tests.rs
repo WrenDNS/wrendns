@@ -2228,7 +2228,7 @@ fn clu_902_a_repeated_step_order_keeps_the_windows_start() {
     let w = src.maintenance.current(now).unwrap();
     assert_eq!(
         (w.since_ms, w.until_ms),
-        (first, first + crate::update_node::order::STEP_WINDOW_MS)
+        (first, now + crate::update_node::order::STEP_WINDOW_MS)
     );
     assert!(!busy_ends_window(
         Some(&w),
@@ -2285,4 +2285,38 @@ fn clu_902_a_repeated_step_order_keeps_the_windows_start() {
         start_step_window_at(&src, &order("r1"), now),
         Err(Reason::Maintenance)
     );
+}
+
+// REQ: CLU-902, OPS-010 (ADR-1124 point 13, ADR-1125 point 22a) — a Retry of the same step inside
+// the first attempt's window (its helper gave no answer, the window stayed) gets the step's full 20
+// minutes from the new order, keeping the first window's start; never the first attempt's remainder.
+#[test]
+fn clu_902_a_retried_step_gets_a_full_window() {
+    use crate::update_node::order::{Order, STEP_WINDOW_MS, start_step_window_at};
+    let dir = tempfile::tempdir().unwrap();
+    let src = crate::http::tests::sources_in(dir.path());
+    let now = crate::maintenance::now_ms();
+    let first = now - 18 * 60 * 1000;
+    let order = |sent_ms: u64| Order {
+        rollout: "r1".into(),
+        step: 1,
+        job: None,
+        target_version: NEW.into(),
+        target_commit: String::new(),
+        epoch: 5,
+        sent_ms,
+        by: "alice".into(),
+    };
+    start_step_window_at(&src, &order(first), first).unwrap();
+    start_step_window_at(&src, &order(now), now).unwrap();
+    let w = src.maintenance.current(now).unwrap();
+    assert_eq!(w.since_ms, first, "the start still tells the step's job");
+    assert!(
+        w.until_ms >= now + STEP_WINDOW_MS,
+        "{} < {}",
+        w.until_ms,
+        now + STEP_WINDOW_MS
+    );
+    assert!(!w.handover);
+    assert_eq!(w.update.as_deref(), Some("r1"));
 }

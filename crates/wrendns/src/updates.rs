@@ -41,7 +41,9 @@ pub(crate) struct Index {
 /// REQ: CLU-902 (T43.5) — the last index this node verified, for the rollout's plan.
 static LAST_INDEX: Mutex<Option<Index>> = Mutex::new(None);
 
-/// The last index this node verified (none before the first check).
+/// The last index this node verified (none before the first check). Read only by the rollout, which
+/// is built for Unix only (ADR-1125 point 22g: unused, and so a warning, elsewhere).
+#[cfg(unix)]
 pub(crate) fn last_index() -> Option<Index> {
     LAST_INDEX
         .lock()

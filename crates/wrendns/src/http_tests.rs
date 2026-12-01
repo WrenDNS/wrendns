@@ -69,6 +69,8 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         unheld: ArcSwapOption::empty(),
         config_files: Vec::new(),
         update: Arc::new(std::sync::Mutex::new(crate::updates::initial(false))),
+        #[cfg(unix)]
+        update_limits: crate::update_node::order::Limits::default(),
         rollups: None,
         tail: None,
         anomalies: None,

@@ -21,10 +21,13 @@
 //! DNS and is out of maintenance (a node outside a cluster excepted); and its own `[updates]
 //! from_ui`, the switch the UI sets included, is on. `commit`, `restore` and `extend` are taken only
 //! for the job the record names for this node. Otherwise the answer is `step_refused` with the
-//! reason, audited as `update.step_refused`, and nothing is asked of the helper. Refusals are
-//! audited and logged at most once a minute per sender and reason (the row counts the ones left
-//! out), off the async workers, with the sending node as the actor; an order's strings are bounded
-//! when it is parsed.
+//! reason, audited as `update.step_refused`, and nothing is asked of the helper. Refusals, the
+//! helper's included, are audited and logged at most once a minute per sender, order kind and
+//! reason (the row counts the ones left out), off the async workers, with the sending node as the
+//! actor; an order's strings are bounded when it is parsed, and a body that does not parse or a
+//! stale order is refused before anything is read from disk. Only a refusal of this node's own
+//! order or of the known primary's reaches the heartbeat's order field. `commit` and `restore` ask
+//! the helper once at a time per job, at most once each 4 s (ADR-1125 point 22).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -146,6 +149,9 @@ pub(crate) enum Reason {
     Maintenance,
     /// REQ: CLU-902 (T43.5) — the step's maintenance window could not be written.
     WindowUnwritable,
+    /// REQ: CLU-902 (ADR-1125 point 22e) — the same `commit` or `restore` for the same job is still
+    /// with the helper, or was asked less than 4 s ago.
+    Repeated,
 }
 
 impl Reason {
@@ -173,6 +179,7 @@ impl Reason {
             Self::BadOrder => "bad_order".into(),
             Self::Maintenance => "maintenance".into(),
             Self::WindowUnwritable => "window_unwritable".into(),
+            Self::Repeated => "order_repeated".into(),
         }
     }
 }
@@ -206,9 +213,12 @@ pub(crate) struct Snapshot {
 
 /// REQ: CLU-902 (ADR-1124 point 11) — the order is no older and no further ahead than 30 s.
 fn fresh(s: &Snapshot, o: &Order) -> Result<(), Reason> {
-    if s.now_ms > o.sent_ms.saturating_add(STALE_MS)
-        || o.sent_ms > s.now_ms.saturating_add(STALE_MS)
-    {
+    fresh_at(s.now_ms, o)
+}
+
+/// [`fresh`] by the clock `now_ms`.
+fn fresh_at(now_ms: u64, o: &Order) -> Result<(), Reason> {
+    if now_ms > o.sent_ms.saturating_add(STALE_MS) || o.sent_ms > now_ms.saturating_add(STALE_MS) {
         return Err(Reason::Stale);
     }
     Ok(())
@@ -422,8 +432,12 @@ pub(crate) fn observe_claims(
     }
 }
 
-/// This node's snapshot for an order.
+/// This node's snapshot for an order: two small reads from disk (`cluster.json` for the authority
+/// and `nodes.json`), never the key or the certificates (ADR-1125 point 22d).
 pub(crate) fn snapshot(src: &crate::http::Sources, cluster: &Cluster) -> Snapshot {
+    src.update_limits
+        .snapshots
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let now_ms = crate::maintenance::now_ms();
     let members = cluster.members();
     let claims = super::claims_now(&members, now_ms);
@@ -434,8 +448,10 @@ pub(crate) fn snapshot(src: &crate::http::Sources, cluster: &Cluster) -> Snapsho
         epoch: role_epoch.max(cluster.local_state().epoch),
         role,
         lease: cluster.may_publish(),
-        // As it is on disk now: the authority learned after this process started counts.
-        authority_gitops: cluster.identity.reload().meta.config_authority == "gitops",
+        // As it is on disk now: the authority learned after this process started counts. One that
+        // cannot be read is taken as Git (the cautious side: a primary that is not Git-managed is
+        // then an emergency one, and no order of it is taken), never the copy from the start.
+        authority_gitops: cluster.identity.authority().is_none_or(|a| a == "gitops"),
         members,
         registry: cluster.identity.registry(),
         own_record: cluster.local_state().update.rollout,
@@ -466,32 +482,35 @@ pub(crate) async fn handle(
     kind: String,
     body: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
-    // The snapshot reads the registry and the identity from disk: off the async workers.
+    // REQ: CLU-902 (ADR-1125 point 22d) — the refusals that need nothing from disk come first: a
+    // body that does not parse and a stale order cost no snapshot, and write no order mark (the
+    // sender is not known yet; the answer still carries the reason).
+    let Some(o) = parse(&body) else {
+        let r = Reason::BadOrder;
+        refuse(&src, Some(&cluster), false, &peer, &kind, None, &r).await;
+        return serde_json::to_vec(&refused(&r)).map_err(|e| e.to_string());
+    };
+    if let Err(r) = fresh_at(crate::maintenance::now_ms(), &o) {
+        refuse(&src, Some(&cluster), false, &peer, &kind, Some(&o), &r).await;
+        return serde_json::to_vec(&refused(&r)).map_err(|e| e.to_string());
+    }
+    // The snapshot reads the registry and the authority from disk: off the async workers.
     let snap = {
         let (src, cluster) = (Arc::clone(&src), Arc::clone(&cluster));
         tokio::task::spawn_blocking(move || snapshot(&src, &cluster))
             .await
             .map_err(|e| format!("update order worker failed: {e}"))?
     };
-    let answer = match parse(&body) {
-        None => {
-            let r = Reason::BadOrder;
-            refuse(&src, Some(&cluster), &peer, &kind, None, &r).await;
-            refused(&r)
-        }
-        Some(o) => {
-            take(
-                &src,
-                Some(&cluster),
-                &snap,
-                &peer,
-                &kind,
-                &o,
-                super::paths(),
-            )
-            .await
-        }
-    };
+    let answer = take(
+        &src,
+        Some(&cluster),
+        &snap,
+        &peer,
+        &kind,
+        &o,
+        super::paths(),
+    )
+    .await;
     serde_json::to_vec(&answer).map_err(|e| e.to_string())
 }
 
@@ -533,7 +552,7 @@ pub(crate) async fn handle_local_at(
     match parse(&body) {
         None => {
             let r = Reason::BadOrder;
-            refuse(&src, None, &me, &kind, None, &r).await;
+            refuse(&src, None, false, &me, &kind, None, &r).await;
             refused(&r)
         }
         Some(o) => take(&src, None, &snap, &me, &kind, &o, paths).await,
@@ -551,10 +570,13 @@ fn start_step_window(src: &crate::http::Sources, o: &Order) -> Result<(), Reason
     start_step_window_at(src, o, crate::maintenance::now_ms())
 }
 
-/// [`start_step_window`] at `now` (Unix ms). REQ: CLU-902 (ADR-1125 point 21p) — a repeated order
-/// of a step whose window this rollout already holds (not its primary's hand-over window) keeps that
-/// window as it is: its start is what tells the step's job from an older one (`end_rollout_window`),
-/// and its end stays the step's 20 minutes from the first order.
+/// [`start_step_window`] at `now` (Unix ms). REQ: CLU-902 (ADR-1125 points 21p and 22a) — a repeated
+/// order of a step whose window this rollout already holds (not its primary's hand-over window)
+/// keeps that window's start, which is what tells the step's job from an older one
+/// (`end_rollout_window`), and moves its end to 20 minutes from this order when that is later: a
+/// Retry of the step (same rollout, same window) then gets the step's full 20 minutes, never the
+/// first attempt's remainder. The job's probation or end still ends it, and the primary's step limit
+/// runs from its own order.
 pub(crate) fn start_step_window_at(
     src: &crate::http::Sources,
     o: &Order,
@@ -563,7 +585,19 @@ pub(crate) fn start_step_window_at(
     if let Some(w) = src.maintenance.current(now) {
         match w.update.as_deref() {
             None => return Err(Reason::Maintenance),
-            Some(r) if r == o.rollout && !w.handover => return Ok(()),
+            Some(r) if r == o.rollout && !w.handover => {
+                let until_ms = now + STEP_WINDOW_MS;
+                if w.until_ms >= until_ms {
+                    return Ok(());
+                }
+                return src
+                    .maintenance
+                    .start(crate::maintenance::Window { until_ms, ..w })
+                    .map_err(|e| {
+                        tracing::warn!("the update step's maintenance window: {e}");
+                        Reason::WindowUnwritable
+                    });
+            }
             Some(_) => {}
         }
     }
@@ -611,6 +645,37 @@ pub(crate) fn busy_ends_window(
         .is_some_and(|j| !job_inside_window(j, w))
 }
 
+/// REQ: CLU-902 (ADR-1125 point 22b) — how often, and how far apart, `status.json` is read after
+/// `busy` before the window ends: 15 reads a second apart.
+pub(crate) const BUSY_READS: u32 = 15;
+pub(crate) const BUSY_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// REQ: CLU-902 (ADR-1125 points 21j and 22b) — after `busy` to an install, whether the step's
+/// window ends: only when every one of `reads` reads of `status.json`, `every` apart, still finds
+/// this rollout's window and a job named that did not start inside it ([`busy_ends_window`]). The
+/// helper also answers `busy` while another instance holds its lock, which may be this step's own
+/// install still in its checks: `status.json` names the last update's job until that install's
+/// intent is written. Any read with the step's job, no job, an unreadable file or no window keeps it.
+pub(crate) async fn busy_settles(
+    src: &crate::http::Sources,
+    rollout: &str,
+    status: &std::path::Path,
+    reads: u32,
+    every: std::time::Duration,
+) -> bool {
+    for i in 0..reads {
+        if i > 0 {
+            tokio::time::sleep(every).await;
+        }
+        let st = super::view::read_status(status);
+        let w = src.maintenance.current(crate::maintenance::now_ms());
+        if !busy_ends_window(w.as_ref(), rollout, st.as_ref()) {
+            return false;
+        }
+    }
+    reads > 0
+}
+
 /// REQ: CLU-902 (ADR-1124 point 13) — ends this node's window when the rollout `rollout` owns it.
 pub(crate) fn end_step_window(src: &crate::http::Sources, rollout: &str, why: &str) {
     let now = crate::maintenance::now_ms();
@@ -626,28 +691,43 @@ pub(crate) fn end_step_window(src: &crate::http::Sources, rollout: &str, why: &s
     }
 }
 
-/// A refused order: the heartbeat's order field always; the audit row and the log line at most once
-/// a minute per sender and reason.
+/// A refused order: the heartbeat's order field only for an order of this node itself or of the
+/// member it knows as primary (`mark`); the audit row and the log line at most once a minute per
+/// sender, kind and reason.
 async fn refuse(
     src: &Arc<crate::http::Sources>,
     cluster: Option<&Arc<Cluster>>,
+    mark: bool,
     peer: &str,
     kind: &str,
     o: Option<&Order>,
     r: &Reason,
 ) {
-    record_order(cluster, o, kind, "refused", &r.as_str(), "");
-    let Some(left_out) = refusal_due(peer, &r.as_str(), crate::maintenance::now_ms()) else {
+    if mark {
+        record_order(cluster, o, kind, "refused", &r.as_str(), "");
+    }
+    let Some(due) = src.update_limits.refusal_due(peer, kind, &r.as_str()) else {
         return;
     };
     tracing::warn!(
         from = peer,
         kind,
         reason = %r.as_str(),
-        left_out,
+        left_out = due.left_out,
         "update order refused: nothing was asked of the update helper"
     );
-    audit_refusal(src, peer, kind, o, &r.as_str(), "", left_out).await;
+    audit_refusal(src, peer, kind, o, &r.as_str(), "", due).await;
+}
+
+/// REQ: CLU-902 (ADR-1125 point 22c) — whether a refusal of `peer`'s order is written to the
+/// heartbeat's order field: only for this node's own order, or one from the member it knows as
+/// primary (and never a peer's on a node that is itself primary). A refusal of anyone else's order
+/// would otherwise send a heartbeat on every stream for each order (the field changes each time)
+/// and replace the mark the primary reads for the real step.
+pub(crate) fn marks(s: &Snapshot, peer: &str) -> bool {
+    peer == s.me
+        || (!matches!(s.role, Role::Primary | Role::Emergency)
+            && known_primary(s).is_ok_and(|m| m.node_id == peer))
 }
 
 /// The checks, then the helper.
@@ -669,7 +749,7 @@ async fn take(
     };
     let job = match checked {
         Err(r) => {
-            refuse(src, cluster, peer, kind, Some(o), &r).await;
+            refuse(src, cluster, marks(snap, peer), peer, kind, Some(o), &r).await;
             return refused(&r);
         }
         Ok(job) => job,
@@ -705,27 +785,31 @@ async fn take(
                 .await;
                 if refusal_ends_window(&r) {
                     end_step_window(&src, &o.rollout, "the update helper refused the install");
-                } else if refused_busy(&r) {
-                    let status = super::view::read_status(&paths.status);
-                    let now = crate::maintenance::now_ms();
-                    if busy_ends_window(
-                        src.maintenance.current(now).as_ref(),
-                        &o.rollout,
-                        status.as_ref(),
-                    ) {
-                        end_step_window(
-                            &src,
-                            &o.rollout,
-                            "the update helper is busy with a job from before this step",
-                        );
-                    }
                 }
                 note_answer(&src, cluster.as_ref(), &peer, &o, &kind, &r, "job").await;
+                if refused_busy(&r)
+                    && busy_settles(&src, &o.rollout, &paths.status, BUSY_READS, BUSY_EVERY).await
+                {
+                    end_step_window(
+                        &src,
+                        &o.rollout,
+                        "the update helper is busy with a job from before this step",
+                    );
+                }
             });
             json!({"ok": true, "outcome": "asked"})
         }
         Some(job) => {
             let verb = kind.trim_start_matches("update.");
+            // REQ: CLU-902 (ADR-1125 point 22e) — `commit` and `restore` for one job: one ask of the
+            // helper (a root instance) at a time and at most one each 4 s, with its audit row.
+            // `extend` is not limited: the primary reads its refusal as a failed bake.
+            let ask = (kind != KIND_EXTEND).then(|| src.update_limits.begin_ask(kind, &job));
+            if matches!(ask, Some(None)) {
+                let r = Reason::Repeated;
+                refuse(src, cluster, false, peer, kind, Some(o), &r).await;
+                return refused(&r);
+            }
             if kind != KIND_EXTEND {
                 audit(
                     src,
@@ -797,10 +881,16 @@ pub(crate) async fn note_answer(
         Err(e) => ("helper_refused", e.code().to_owned(), String::new()),
     };
     record_order(cluster, Some(o), kind, outcome, &code, &job);
-    if outcome == "helper_refused" {
-        tracing::warn!(from = peer, kind, code = %code, "the update helper refused the order");
-        audit_refusal(src, peer, kind, Some(o), "helper_refused", &code, 0).await;
+    if outcome != "helper_refused" {
+        return;
     }
+    // REQ: CLU-902 (ADR-1125 point 22e) — limited like every refusal, keyed by the helper's code.
+    let key: String = format!("helper_refused_{code}").chars().take(64).collect();
+    let Some(due) = src.update_limits.refusal_due(peer, kind, &key) else {
+        return;
+    };
+    tracing::warn!(from = peer, kind, code = %code, left_out = due.left_out, "the update helper refused the order");
+    audit_refusal(src, peer, kind, Some(o), "helper_refused", &code, due).await;
 }
 
 /// Sets the heartbeat's last order (a single node has no heartbeat).
@@ -830,44 +920,171 @@ fn record_order(
     }
 }
 
-/// REQ: CLU-902 (ADR-1125 point 19k) — how many refusals per sender and reason were left out of
-/// the audit since its last row, and when that row was written.
+/// REQ: CLU-902 (ADR-1125 points 19k and 22f) — what a due refusal row carries: the refusals of
+/// the same sender, kind and reason left out since that key's last row, and the counts of keys
+/// dropped from a full table since any row was written (their own rows will not come).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Due {
+    pub(crate) left_out: u64,
+    pub(crate) left_out_dropped: u64,
+}
+
+/// REQ: CLU-902 (ADR-1125 points 19k and 22f) — how many refusals per sender, order kind and reason
+/// were left out of the audit since its last row, and when that row was written. At most
+/// [`RefusalLimit::KEEP`] keys: when full, the keys older than a minute go first, then the oldest.
 #[derive(Debug, Default)]
 pub(crate) struct RefusalLimit {
-    seen: HashMap<(String, String), (u64, u64)>,
+    seen: HashMap<(String, String, String), (u64, u64)>,
+    dropped: u64,
 }
 
 impl RefusalLimit {
-    /// The most `(sender, reason)` pairs kept: the senders are members the cluster's CA certified.
-    const KEEP: usize = 1024;
+    /// The most `(sender, kind, reason)` keys kept.
+    pub(crate) const KEEP: usize = 1024;
 
-    /// `Some(left_out)` when a row is due for this refusal (the count of the ones left out since the
-    /// last row), `None` when it is left out.
-    pub(crate) fn due(&mut self, peer: &str, reason: &str, now_ms: u64) -> Option<u64> {
-        let key = (peer.to_owned(), reason.to_owned());
+    /// `Some` when a row is due for this refusal, `None` when it is left out. A reason's detail
+    /// after `:` (the member of `member_mid_job`) is not part of the key, so it cannot multiply
+    /// the keys by the members.
+    pub(crate) fn due(&mut self, peer: &str, kind: &str, reason: &str, now_ms: u64) -> Option<Due> {
+        let reason = reason.split(':').next().unwrap_or_default();
+        let key = (peer.to_owned(), kind.to_owned(), reason.to_owned());
         if let Some((at, left_out)) = self.seen.get_mut(&key)
             && now_ms.saturating_sub(*at) < REFUSAL_AUDIT_EVERY_MS
         {
             *left_out += 1;
             return None;
         }
-        if self.seen.len() >= Self::KEEP {
-            self.seen
-                .retain(|_, (at, _)| now_ms.saturating_sub(*at) < REFUSAL_AUDIT_EVERY_MS);
+        if !self.seen.contains_key(&key) && self.seen.len() >= Self::KEEP {
+            let mut dropped = 0;
+            self.seen.retain(|_, (at, n)| {
+                let keep = now_ms.saturating_sub(*at) < REFUSAL_AUDIT_EVERY_MS;
+                if !keep {
+                    dropped += *n;
+                }
+                keep
+            });
+            self.dropped += dropped;
+            while self.seen.len() >= Self::KEEP {
+                let Some(oldest) = self
+                    .seen
+                    .iter()
+                    .min_by_key(|(_, (at, _))| *at)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                if let Some((_, n)) = self.seen.remove(&oldest) {
+                    self.dropped += n;
+                }
+            }
         }
         let left_out = self.seen.insert(key, (now_ms, 0)).map_or(0, |(_, n)| n);
-        Some(left_out)
+        Some(Due {
+            left_out,
+            left_out_dropped: std::mem::take(&mut self.dropped),
+        })
+    }
+
+    /// How many keys are kept.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.seen.len()
     }
 }
 
-static REFUSALS: Mutex<Option<RefusalLimit>> = Mutex::new(None);
+/// REQ: CLU-902 (ADR-1125 point 22e) — the least time between two asks of the helper for the same
+/// `commit` or `restore` and job (the primary sends them again every 5 s; this is below that).
+pub(crate) const JOB_ASK_EVERY_MS: u64 = 4_000;
 
-fn refusal_due(peer: &str, reason: &str, now_ms: u64) -> Option<u64> {
-    REFUSALS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(RefusalLimit::default)
-        .due(peer, reason, now_ms)
+/// REQ: CLU-902 (ADR-1125 points 22e and 22f) — the node's limits on update orders, one per process
+/// and held in `Sources` (each test has its own), with the clock they count by: the refusal audit
+/// per sender, kind and reason, and the helper asks of `commit` and `restore` per job.
+pub(crate) struct Limits {
+    clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    refusals: Mutex<RefusalLimit>,
+    /// `(kind, job)` → when the last ask began, and whether it is still waiting for the helper.
+    asks: Mutex<HashMap<(String, String), (u64, bool)>>,
+    /// How many order snapshots were taken (the disk reads an order costs).
+    pub(crate) snapshots: std::sync::atomic::AtomicU64,
+}
+
+impl std::fmt::Debug for Limits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Limits").finish_non_exhaustive()
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::with_clock(Box::new(crate::maintenance::now_ms))
+    }
+}
+
+/// An ask of the helper under way: released when dropped (an answer, an error or a dropped call).
+pub(crate) struct AskGuard<'a> {
+    limits: &'a Limits,
+    key: (String, String),
+}
+
+impl Drop for AskGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(e) = self
+            .limits
+            .asks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&self.key)
+        {
+            e.1 = false;
+        }
+    }
+}
+
+impl Limits {
+    pub(crate) fn with_clock(clock: Box<dyn Fn() -> u64 + Send + Sync>) -> Self {
+        Self {
+            clock,
+            refusals: Mutex::new(RefusalLimit::default()),
+            asks: Mutex::new(HashMap::new()),
+            snapshots: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// The limits' clock (Unix ms).
+    pub(crate) fn now_ms(&self) -> u64 {
+        (self.clock)()
+    }
+
+    /// Whether a refusal row is due (see [`RefusalLimit::due`]).
+    pub(crate) fn refusal_due(&self, peer: &str, kind: &str, reason: &str) -> Option<Due> {
+        let now = self.now_ms();
+        self.refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .due(peer, kind, reason, now)
+    }
+
+    /// REQ: CLU-902 (ADR-1125 point 22e) — the helper may be asked `kind` for `job` now: no such ask
+    /// is still waiting and none began in the last [`JOB_ASK_EVERY_MS`]. The keys are the jobs the
+    /// record names (at most its 64 steps); when [`RefusalLimit::KEEP`] are held, the ask is refused.
+    pub(crate) fn begin_ask(&self, kind: &str, job: &str) -> Option<AskGuard<'_>> {
+        let now = self.now_ms();
+        let key = (kind.to_owned(), job.to_owned());
+        let mut asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, waiting)) = asks.get(&key)
+            && (*waiting || now.saturating_sub(*at) < JOB_ASK_EVERY_MS)
+        {
+            return None;
+        }
+        if !asks.contains_key(&key) && asks.len() >= RefusalLimit::KEEP {
+            asks.retain(|_, (at, waiting)| *waiting || now.saturating_sub(*at) < JOB_ASK_EVERY_MS);
+            if asks.len() >= RefusalLimit::KEEP {
+                return None;
+            }
+        }
+        asks.insert(key.clone(), (now, true));
+        Some(AskGuard { limits: self, key })
+    }
 }
 
 /// The actor of an order the node took: who started the rollout, through which node. A refused
@@ -932,7 +1149,7 @@ async fn audit_refusal(
     o: Option<&Order>,
     reason: &str,
     code: &str,
-    left_out: u64,
+    due: Due,
 ) {
     let mut detail = json!({
         "order": kind,
@@ -945,8 +1162,11 @@ async fn audit_refusal(
         if !code.is_empty() {
             d.insert("code".into(), json!(code));
         }
-        if left_out > 0 {
-            d.insert("left_out".into(), json!(left_out));
+        if due.left_out > 0 {
+            d.insert("left_out".into(), json!(due.left_out));
+        }
+        if due.left_out_dropped > 0 {
+            d.insert("left_out_dropped".into(), json!(due.left_out_dropped));
         }
     }
     write_audit(
