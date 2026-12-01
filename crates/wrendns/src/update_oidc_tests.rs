@@ -1163,9 +1163,10 @@ async fn api_910_no_node_accepts_an_id_token() {
     assert_eq!(r.map(|_| ()).unwrap_err().code, "bad_request");
 }
 
-// REQ: API-910 (design 8.1, ADR-1125 point 27a) — an authenticator code given on the primary
-// itself counts in today's sign-in lockout by user name: after 6 wrong codes the next proof the
-// user makes there is 429 `too_many_attempts`, and nothing was performed.
+// REQ: API-910 (design 8.1, ADR-1125 points 27a, 28b and 28c) — an authenticator code given on the
+// primary itself counts in today's sign-in lockout by user name: after 6 wrong codes the next code
+// the user gives there is 429 `too_many_attempts` (the return before it is not refused: it has
+// nothing to guess), the spent code wait is audited `locked`, and nothing was performed.
 #[tokio::test]
 async fn api_910_a_direct_code_counts_in_the_sign_in_lockout() {
     let fx = fixture();
@@ -1173,34 +1174,122 @@ async fn api_910_a_direct_code_counts_in_the_sign_in_lockout() {
     let retry = || Op::Retry {
         node: "pi-b".into(),
     };
-    let mut last = None;
     for attempt in 0..7 {
         let b = begin_as(&fx, "bob", &here, retry(), ISSUER).await.unwrap();
         let code = sign_in(&fx, &b, "sub-bob", None, ADMINS);
-        let r = back(&fx, &here, "corp", b.state(), &code, &b.binding).await;
-        let r = match r {
-            Ok(v) => {
-                let handle = v["codeWait"].as_str().unwrap().to_owned();
-                code_for(&fx, &here, "bob", &handle, "000000", &b.binding).await
-            }
-            Err(e) => Err(e),
-        };
+        // The return gives the code prompt every time, the seventh included.
+        let v = back(&fx, &here, "corp", b.state(), &code, &b.binding)
+            .await
+            .unwrap_or_else(|e| panic!("attempt {attempt}: {e:?}"));
+        let handle = v["codeWait"].as_str().unwrap().to_owned();
+        let r = code_for(&fx, &here, "bob", &handle, "000000", &b.binding).await;
         if attempt < 6 {
             assert_eq!(
                 reason(&r),
                 (403, "reauth_failed".into(), Some("wrong_code".into())),
                 "attempt {attempt}"
             );
+        } else {
+            // The seventh is refused at the code, by the lockout.
+            assert_eq!(reason(&r).0, 429, "{r:?}");
+            assert_eq!(reason(&r).1, "too_many_attempts");
         }
-        last = Some(r);
     }
-    let r = last.unwrap();
-    assert_eq!(reason(&r).0, 429, "{r:?}");
-    assert_eq!(reason(&r).1, "too_many_attempts");
     assert!(!fx.performed());
     // The lockout is today's sign-in lockout, and its first lock is audited.
     assert!(fx.auth().update_proof_locked("bob", now_s()).is_some());
     assert_eq!(fx.rows("auth.lockout").len(), 1);
+    let reasons = fx.reasons();
+    assert_eq!(
+        reasons.iter().filter(|r| *r == "wrong_code").count(),
+        6,
+        "{reasons:?}"
+    );
+    assert_eq!(
+        reasons.iter().filter(|r| *r == "locked").count(),
+        1,
+        "{reasons:?}"
+    );
+}
+
+// REQ: API-910 (design 8.1, ADR-1125 point 27a) — a return of a flow begun on the primary itself
+// that the primary refuses (here `binding_mismatch`, another browser's binding) counts in today's
+// sign-in lockout by the flow's user: after 6 such returns the name is locked, and nothing was
+// performed.
+#[tokio::test]
+async fn api_910_a_refused_direct_return_counts_in_the_sign_in_lockout() {
+    let fx = fixture();
+    let here = Entry::direct("pi-a");
+    for attempt in 0..6 {
+        let b = begin_as(&fx, "ana", &here, start_op(&fx), ISSUER)
+            .await
+            .unwrap();
+        let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
+        let r = back(&fx, &here, "corp", b.state(), &code, "another-browser").await;
+        assert_eq!(
+            reason(&r),
+            (403, "reauth_failed".into(), Some("binding_mismatch".into())),
+            "attempt {attempt}"
+        );
+    }
+    assert!(!fx.performed());
+    assert!(fx.auth().update_proof_locked("ana", now_s()).is_some());
+    let rows = fx.rows("update.proof_failed");
+    assert_eq!(rows.len(), 6);
+    for row in rows {
+        let d: Value = serde_json::from_str(&row.detail).unwrap();
+        assert_eq!(
+            (d["entryNode"].as_str(), d["forwarded"].as_bool()),
+            (Some("pi-a"), Some(false))
+        );
+    }
+}
+
+// REQ: API-910 (design 8.1 "a compromised replica cannot lock admins out of the primary", ADR-1125
+// point 28b) — a flow begun through pi-b (which gets its state back) and returned on the primary's
+// own callback is `binding_mismatch` counted against pi-b, never in the user's sign-in lockout:
+// after 6 tries the name is not locked on the primary, pi-b's key for the user is (its sixth begin
+// for that user is 429), the rows name pi-b, and the admin's own proof on the primary still works.
+#[tokio::test]
+async fn api_910_a_direct_return_of_another_nodes_flow_counts_against_that_node() {
+    let fx = fixture();
+    let pi_b = Entry::forwarded("pi-b");
+    let here = Entry::direct("pi-a");
+    let mut refused_begins = 0;
+    for _ in 0..6 {
+        let b = match begin_as(&fx, "ana", &pi_b, start_op(&fx), ISSUER).await {
+            Ok(b) => b,
+            Err(e) => {
+                assert_eq!((e.status, e.code.as_str()), (429, "too_many_attempts"));
+                refused_begins += 1;
+                continue;
+            }
+        };
+        let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
+        let r = back(&fx, &here, "corp", b.state(), &code, "made-up").await;
+        assert_eq!(
+            reason(&r),
+            (403, "reauth_failed".into(), Some("binding_mismatch".into()))
+        );
+    }
+    assert_eq!(refused_begins, 1, "pi-b's key for ana locks after 5");
+    assert!(!fx.performed());
+    assert!(fx.auth().update_proof_locked("ana", now_s()).is_none());
+    assert_eq!(fx.rows("auth.lockout").len(), 0);
+    let rows = fx.rows("update.proof_failed");
+    assert_eq!(rows.len(), 5);
+    for row in rows {
+        let d: Value = serde_json::from_str(&row.detail).unwrap();
+        assert_eq!(d["entryNode"], "pi-b", "{d}");
+    }
+    let b = begin_as(&fx, "ana", &here, start_op(&fx), ISSUER)
+        .await
+        .unwrap();
+    let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
+    let v = back(&fx, &here, "corp", b.state(), &code, &b.binding)
+        .await
+        .unwrap();
+    assert_eq!(v["proof"], "oidc");
 }
 
 // REQ: API-910 (design 8.1 step 2, ADR-1125 point 27b) — a store full of sign-ins in progress
@@ -1250,6 +1339,19 @@ async fn api_910_a_locked_entry_node_completes_no_flow() {
         (429, "too_many_attempts", Some("entry_node_limited"))
     );
     assert!(!fx.performed());
+    // REQ: API-910 (ADR-1125 point 28c) — the flow is spent: its refusal is audited, naming pi-b
+    // and the user, with the reason `locked`.
+    let rows = fx.rows("update.proof_failed");
+    let locked: Vec<Value> = rows
+        .iter()
+        .map(|r| serde_json::from_str::<Value>(&r.detail).unwrap())
+        .filter(|d| d["reason"] == "locked")
+        .collect();
+    assert_eq!(locked.len(), 1, "{rows:?}");
+    assert_eq!(
+        (locked[0]["entryNode"].as_str(), locked[0]["user"].as_str()),
+        (Some("pi-b"), Some("ana"))
+    );
 }
 
 // REQ: API-910 (design 8.1 step 3, ADR-1125 point 27d) — the provider returns to the entry node's

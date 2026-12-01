@@ -413,9 +413,9 @@ pub struct Auth {
     /// REQ: API-910 (ADR-1125 point 24f) — update plans each caller asked through this node in its
     /// current minute.
     update_plans: crate::updates_api::PlanCallers,
-    /// REQ: API-910 (ADR-1125 point 27f) — update proof returns this node's callback handed to the
-    /// primary in its current minute.
-    update_returns: crate::updates_api::PlanCallers,
+    /// REQ: API-910 (ADR-1125 point 28a) — the browser bindings this node's update proof begins
+    /// issued, by hash, until a return uses them or they are 5 minutes old.
+    update_bindings: crate::updates_api::IssuedBindings,
 }
 
 /// A slot for one password check; given back when dropped.
@@ -505,14 +505,14 @@ impl Auth {
             password_checks: std::sync::atomic::AtomicU32::new(0),
             audit_gap: Mutex::new(None),
             update_plans: crate::updates_api::PlanCallers::default(),
-            update_returns: crate::updates_api::PlanCallers::default(),
+            update_bindings: crate::updates_api::IssuedBindings::default(),
         }
     }
 
-    /// REQ: API-910 (ADR-1125 point 27f) — the count of update proof returns this node handed to
-    /// the primary.
-    pub fn update_returns(&self) -> &crate::updates_api::PlanCallers {
-        &self.update_returns
+    /// REQ: API-910 (ADR-1125 point 28a) — the browser bindings this node's update proof begins
+    /// issued: only a return that carries one of them goes to the primary.
+    pub fn update_bindings(&self) -> &crate::updates_api::IssuedBindings {
+        &self.update_bindings
     }
 
     /// REQ: API-910 (ADR-1125 point 24f) — the per-caller count of update plans on this node.

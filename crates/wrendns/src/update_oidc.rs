@@ -25,8 +25,11 @@
 //!   with `proof: "oidc_totp"`.
 //!
 //! Every refusal is `update.proof_failed` with its reason, never a state, a code, a binding or a
-//! handle; refusals that arrive forwarded count in the entry node's buckets like a wrong password,
-//! and those made on the primary itself in today's sign-in lockout by user name.
+//! handle (a refusal because of a lock, after the flow or the code wait was taken, with the reason
+//! `locked`, not counted; a state no flow has writes nothing, ADR-1125 point 26e); refusals that
+//! arrive forwarded count in the entry node's buckets like a wrong password, and those made on the
+//! primary itself in today's sign-in lockout by user name, except a direct return of a flow begun
+//! through another node, which counts against that node (ADR-1125 point 28b).
 
 use std::sync::Arc;
 
@@ -333,9 +336,12 @@ fn locked_out(wait: u64) -> Refused {
     .wait(wait)
 }
 
-/// REQ: API-910 (design 8.1, ADR-1125 point 27c) — a forwarded return held as a proof being checked
-/// in its node's buckets, as a forwarded password proof is: refused while the node or its key is
-/// locked, counted until its answer is known, released when dropped.
+/// REQ: API-910 (design 8.1, ADR-1125 points 27c and 28b) — a forwarded return held as a proof being
+/// checked in its node's buckets, as a forwarded password proof is: refused while the node or its
+/// key is locked, counted until its answer is known, released when dropped. A return on the primary
+/// itself is not refused by the sign-in lockout: it has nothing to guess (a one-use 128-bit state,
+/// the binding, a token the provider signed), and the lockout by name is one anyone can set where
+/// password sign-in is on; the guessable code keeps it (`Auth::check_update_code`).
 struct Hold {
     src: Arc<crate::http::Sources>,
     node: String,
@@ -344,21 +350,13 @@ struct Hold {
 }
 
 impl Hold {
-    /// The limits for `via` and `user`: the node's forwarded buckets, or today's lockout for a
-    /// return on the primary itself. Blocking (none of it reads the disk, but it runs there).
-    fn take(
-        src: &Arc<crate::http::Sources>,
-        auth: &Auth,
-        via: &Entry,
-        user: &str,
-    ) -> Result<Self, Refused> {
+    /// The limits for `via` and `user`: the node's forwarded buckets (none for a return on the
+    /// primary itself). Blocking (none of it reads the disk, but it runs there).
+    fn take(src: &Arc<crate::http::Sources>, via: &Entry, user: &str) -> Result<Self, Refused> {
         let now = clock(src);
         let held = if via.forwarded {
             Some(ur::hub(src).proofs().reserve(&via.node, user, now)?)
         } else {
-            if let Some(wait) = auth.update_proof_locked(user, now) {
-                return Err(locked_out(wait));
-            }
             None
         };
         Ok(Self {
@@ -500,15 +498,25 @@ async fn callback(
     let hold = off_async(move || -> Result<Hold, Refused> {
         // REQ: API-910 (design 8.1, ADR-1125 point 27c) — a forwarded return is a forwarded proof:
         // refused while its node or its key is locked, and held as being checked until counted.
-        let hold = Hold::take(&s, &a, &v, &u)?;
-        // REQ: API-910 (design 8.1 step 3, ADR-1125 point 27d) — the provider returns to the
-        // entry node's own callback (the flow's redirect URI): a return through any other node is
-        // `binding_mismatch`, counted against the node it came through.
+        // The flow is spent: the refusal is audited (`locked`, not counted, ADR-1125 point 28c).
+        let hold = Hold::take(&s, &v, &u)
+            .inspect_err(|_| record_refusal(&a, &v, &u, &op, "locked", false))?;
+        // REQ: API-910 (design 8.1 step 3, ADR-1125 points 27d and 28b) — the provider returns to
+        // the entry node's own callback (the flow's redirect URI): a return through any other node
+        // is `binding_mismatch`, counted against the node it came through; a return on the
+        // primary's own callback of a flow begun through another node counts against that node
+        // (which got the state back from the begin), never in the user's sign-in lockout, so a
+        // compromised entry node cannot lock an admin out of the primary with it.
         if v.node != flow_entry {
+            let blame = if v.forwarded {
+                v.clone()
+            } else {
+                Entry::forwarded(&flow_entry)
+            };
             return Err(refuse(
                 &s,
                 &a,
-                &v,
+                &blame,
                 &u,
                 &op,
                 failed("binding_mismatch"),
@@ -625,7 +633,10 @@ fn signed_in(
             }
             Err(CodeRefusal::NotAdmin) => refuse_with("not_admin"),
             Err(CodeRefusal::WrongCode) => refuse_with("wrong_code"),
-            Err(CodeRefusal::Locked(wait)) => Err(locked_out(wait)),
+            Err(CodeRefusal::Locked(wait)) => {
+                record_refusal(auth, via, &b.user, op, "locked", false);
+                Err(locked_out(wait))
+            }
             Err(CodeRefusal::Unavailable) => Err(unavailable()),
         },
     }
@@ -642,6 +653,7 @@ fn local_factor() -> Refused {
 
 /// REQ: API-910 (design 8.1 step 5) — the authenticator code for a code wait, from the session's
 /// user, through the node the return came through, with the same binding.
+#[allow(clippy::too_many_lines)] // the code's checks, in the order the design names them
 async fn code(
     src: Arc<crate::http::Sources>,
     via: &Entry,
@@ -691,8 +703,13 @@ async fn code(
             .map_err(|e| refuse(&s, &auth, &v, &r.by, &r.op, e, false))?;
         let now = clock(&s);
         // As for a password proof: the limits and the attempt in one lock section first.
+        // The code wait is spent: a refusal because of a lock is audited (`locked`, not counted,
+        // ADR-1125 point 28c).
         let held = if v.forwarded {
-            Some(ur::hub(&s).proofs().reserve(&v.node, &b.user, now)?)
+            let reserved = ur::hub(&s).proofs().reserve(&v.node, &b.user, now);
+            Some(reserved.inspect_err(|_| {
+                record_refusal(&auth, &v, &b.user, &r.op, "locked", false);
+            })?)
         } else {
             None
         };
@@ -731,7 +748,10 @@ async fn code(
                 Err(local_factor())
             }
             Err(CodeRefusal::Unavailable) => Err(unavailable()),
-            Err(CodeRefusal::Locked(wait)) => Err(locked_out(wait)),
+            Err(CodeRefusal::Locked(wait)) => {
+                record_refusal(&auth, &v, &b.user, &r.op, "locked", false);
+                Err(locked_out(wait))
+            }
             Err(CodeRefusal::WrongCode) => {
                 record_refusal(&auth, &v, &b.user, &r.op, "wrong_code", locked);
                 Err(failed("wrong_code"))

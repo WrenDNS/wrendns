@@ -687,6 +687,50 @@ impl PlanCallers {
     }
 }
 
+/// REQ: API-910 (design 8.1 steps 1 and 3, ADR-1125 point 28a) — the browser bindings this node's
+/// update proof begins issued, by their hash, each until a return uses it or it is 5 minutes old (a
+/// flow's life). The callback needs no sign-in, so only a return whose binding cookie is one of
+/// these goes to the primary: a made-up cookie sends nothing and uses up nothing. Bounded: a begin
+/// needs an admin's session, and at most [`IssuedBindings::KEEP`] are kept (the oldest goes first).
+#[derive(Debug, Default)]
+pub struct IssuedBindings(std::sync::Mutex<std::collections::HashMap<Vec<u8>, u64>>);
+
+impl IssuedBindings {
+    /// The most bindings kept.
+    pub const KEEP: usize = 4096;
+    /// How long a binding is kept (a flow's life on the primary).
+    pub const LIFE_S: u64 = 300;
+
+    /// Records `binding` (the cookie's value) as issued at `now` (Unix seconds).
+    pub fn issue(&self, binding: &str, now: u64) {
+        let mut m = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        m.retain(|_, at| now >= *at && now - *at < Self::LIFE_S);
+        while m.len() >= Self::KEEP {
+            let Some(oldest) = m.iter().min_by_key(|(_, at)| **at).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            m.remove(&oldest);
+        }
+        m.insert(crate::auth::crypto::secret_hash(binding), now);
+    }
+
+    /// Whether `binding` was issued here within its life; it is removed either way (one use).
+    pub fn take(&self, binding: &str, now: u64) -> bool {
+        if binding.is_empty() {
+            return false;
+        }
+        let mut m = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        m.remove(&crate::auth::crypto::secret_hash(binding))
+            .is_some_and(|at| now >= at && now - at < Self::LIFE_S)
+    }
+}
+
 /// REQ: API-910 (design 8.2) — audited on the entry node when another node (the primary) performed
 /// it; the primary writes its own row (`role: primary`), so a request made on the primary itself
 /// has that one. Who, from which entry node, the plan, the reason and the kind of proof; never the
@@ -1086,6 +1130,8 @@ pub(crate) async fn update_proof_oidc(
     match backend.update_proof_begin(begin).await {
         // The provider's address only (an `http(s)` URL), never another place.
         Ok(url) if url.starts_with("https://") || url.starts_with("http://") => {
+            // REQ: API-910 (ADR-1125 point 28a) — only a return with this binding goes on.
+            auth.update_bindings().issue(&binding, crate::plans::now());
             let https = crate::auth::routes::is_https(&auth, &ext, &headers);
             let mut r = Json(UpdateOidcBegun { authorize_url: url }).into_response();
             r.headers_mut().insert(
@@ -1226,10 +1272,10 @@ pub(crate) async fn oidc_return(
     // REQ: API-910 (ADR-1124 point 18, ADR-1125 point 27g) — the return makes the primary perform
     // the operation, so a request through the cloud's tunnel sends nothing, as the begin is refused.
     let tunnel = ext.get::<ThroughTunnel>().is_some();
-    // REQ: API-910 (ADR-1125 point 27f) — the callback needs no sign-in: only a state of the exact
-    // shape the primary makes (`upd_` and 32 lowercase hexadecimal digits), a code within 4 KiB and
-    // a binding cookie go to the primary, and at most [`RETURNS_PER_MINUTE`] a minute from this
-    // node; anything else goes nowhere.
+    // REQ: API-910 (ADR-1125 points 27f and 28a) — the callback needs no sign-in: only a state of
+    // the exact shape the primary makes (`upd_` and 32 lowercase hexadecimal digits), a code within
+    // 4 KiB and a binding cookie this node's own begin issued (used once) go to the primary;
+    // anything else goes nowhere and uses up nothing.
     let sendable = |code: &str, state: &str| {
         !code.is_empty() && code.len() <= 4096 && update_state_shape(state)
     };
@@ -1240,12 +1286,10 @@ pub(crate) async fn oidc_return(
             (failed("reauth_failed", "binding_mismatch"), None)
         }
         (None, Some(code), Some(state)) if sendable(&code, &state) => {
-            if auth
-                .update_returns()
-                .allow("returns", crate::plans::now(), RETURNS_PER_MINUTE)
-                .is_err()
-            {
-                tracing::debug!("update proof return not sent: too many this minute");
+            if !auth.update_bindings().take(&binding, crate::plans::now()) {
+                // Not a binding this node issued, already used, or older than a flow: the flow (if
+                // any) lapses on the primary.
+                tracing::debug!("update proof return not sent: no binding this node issued");
                 return finish_return(&failed("reauth_failed", "flow_expired"), None, https);
             }
             let call = UpdateOidcCallback {
@@ -1300,10 +1344,6 @@ pub(crate) async fn oidc_return(
     };
     finish_return(&location, code_cookie, https)
 }
-
-/// REQ: API-910 (ADR-1125 point 27f) — the most update proof returns one node hands to the primary
-/// in a minute (each admin has at most 2 flows open; beyond this the return is `flow_expired` here).
-pub const RETURNS_PER_MINUTE: u32 = 30;
 
 /// Whether `state` has the exact shape of an update proof flow's state: `upd_` and 32 lowercase
 /// hexadecimal digits (128 random bits, `Oidc::begin_update`).

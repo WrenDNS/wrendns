@@ -823,6 +823,12 @@ async fn api_910_proof_oidc_begins_with_a_binding_cookie() {
 #[tokio::test]
 async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
     let (app, fake) = app();
+    // Each return carries a binding this node's begin issued (point 28a).
+    let issue = || {
+        app.auth
+            .update_bindings()
+            .issue("B-123", crate::plans::now());
+    };
     let back = |q: &str| {
         Request::get(format!("/api/v1/auth/oidc/corp/callback?{q}"))
             .header("cookie", "wrendns_upd_bind=B-123")
@@ -835,6 +841,7 @@ async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
             .unwrap_or_default()
             .to_owned()
     };
+    issue();
     let (s, h, _) = send(
         &app,
         back(&format!("state={}&code=xyz&id_token=eyJevil", st("ab"))),
@@ -878,6 +885,7 @@ async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
         op: "start".into(),
         node: None,
     }));
+    issue();
     let (_, h, _) = send(&app, back(&format!("state={}&code=xyz", st("cd")))).await;
     assert_eq!(location(&h), "/#/cluster?update=code&op=start&proof=h-1");
     let code = set_cookies(&h)
@@ -897,6 +905,7 @@ async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
     *fake.oidc_answer.lock().unwrap() = Some(Err(
         Problem::new(Code::ReauthFailed, "x").reason("stale_sign_in")
     ));
+    issue();
     let (_, h, _) = send(&app, back(&format!("state={}&code=xyz", st("ef")))).await;
     assert_eq!(
         location(&h),
@@ -918,10 +927,10 @@ async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
     assert_eq!(fake.oidc_returns.lock().unwrap().len(), before);
 }
 
-// REQ: API-910 (ADR-1124 point 18, ADR-1125 points 27f and 27g) - the callback needs no sign-in, so
-// a return goes to the primary only with a state of the exact shape the primary makes, a code and
-// the binding cookie, at most 30 a minute from this node; one through the cloud's tunnel sends
-// nothing (`remote_not_allowed`).
+// REQ: API-910 (ADR-1124 point 18, ADR-1125 points 27f, 27g and 28a) - the callback needs no sign-in,
+// so a return goes to the primary only with a state of the exact shape the primary makes, a code and
+// a binding cookie this node's own begin issued, once; one through the cloud's tunnel sends nothing
+// (`remote_not_allowed`).
 #[tokio::test]
 async fn api_910_the_callback_sends_only_well_formed_returns() {
     let (app, fake) = app();
@@ -943,6 +952,9 @@ async fn api_910_the_callback_sends_only_well_formed_returns() {
             .to_owned()
     };
     let bind = Some("wrendns_upd_bind=B-123");
+    app.auth
+        .update_bindings()
+        .issue("B-123", crate::plans::now());
     let failed = "/#/cluster?update=failed&code=reauth_failed";
     // Not the shape: too short, upper case, not hexadecimal, one digit too many.
     for state in [
@@ -968,15 +980,74 @@ async fn api_910_the_callback_sends_only_well_formed_returns() {
         "/#/cluster?update=failed&code=remote_not_allowed"
     );
     assert!(fake.oidc_returns.lock().unwrap().is_empty());
-    // Well formed: sent, up to 30 a minute; the 31st goes nowhere.
-    for _ in 0..crate::updates_api::RETURNS_PER_MINUTE {
-        send(&app, back(&q, bind, false)).await;
-    }
-    let sent = fake.oidc_returns.lock().unwrap().len();
-    assert_eq!(sent, crate::updates_api::RETURNS_PER_MINUTE as usize);
+    // Well formed, with the binding this node issued: sent once; the same binding again goes
+    // nowhere (`flow_expired`).
+    let (_, h, _) = send(&app, back(&q, bind, false)).await;
+    assert_eq!(location(&h), "/#/cluster?update=done&op=retry&node=pi-c");
+    assert_eq!(fake.oidc_returns.lock().unwrap().len(), 1);
     let (_, h, _) = send(&app, back(&q, bind, false)).await;
     assert_eq!(location(&h), format!("{failed}&reason=flow_expired"));
-    assert_eq!(fake.oidc_returns.lock().unwrap().len(), sent);
+    assert_eq!(fake.oidc_returns.lock().unwrap().len(), 1);
+    // A binding older than a flow's 5 minutes goes nowhere either.
+    let now = crate::plans::now();
+    app.auth
+        .update_bindings()
+        .issue("B-old", now - crate::updates_api::IssuedBindings::LIFE_S);
+    let (_, h, _) = send(&app, back(&q, Some("wrendns_upd_bind=B-old"), false)).await;
+    assert_eq!(location(&h), format!("{failed}&reason=flow_expired"));
+    assert_eq!(fake.oidc_returns.lock().unwrap().len(), 1);
+}
+
+// REQ: API-910 (design 8.1 step 2, ADR-1125 point 28a) - anyone can reach the callback without a
+// sign-in, but a made-up binding cookie sends nothing and uses up nothing: 31 returns with made-up
+// cookies (and any state of the right shape) reach no primary, and an admin's real return through
+// the same node afterwards still goes to the primary. The binding the begin route sets is the one
+// the callback then takes.
+#[tokio::test]
+async fn api_910_made_up_returns_do_not_stop_a_real_one() {
+    let (app, fake) = app();
+    with_provider(&app);
+    let (ana, csrf) = oidc_admin(&app);
+    let (s, h, v) = send(
+        &app,
+        with_session(&ana, &csrf, "POST", PROOFS[0], oidc_body()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let real = set_cookies(&h)
+        .into_iter()
+        .find(|c| c.starts_with("wrendns_upd_bind="))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let back = |cookie: &str| {
+        Request::get(format!(
+            "/api/v1/auth/oidc/corp/callback?state={}&code=xyz",
+            st("ab")
+        ))
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .unwrap()
+    };
+    let location = |h: &axum::http::HeaderMap| {
+        h.get("location")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    for k in 0..31 {
+        let (_, h, _) = send(&app, back(&format!("wrendns_upd_bind=made-up-{k}"))).await;
+        assert_eq!(
+            location(&h),
+            "/#/cluster?update=failed&code=reauth_failed&reason=flow_expired"
+        );
+    }
+    assert!(fake.oidc_returns.lock().unwrap().is_empty());
+    let (_, h, _) = send(&app, back(&real)).await;
+    assert_eq!(location(&h), "/#/cluster?update=done&op=retry&node=pi-c");
+    assert_eq!(fake.oidc_returns.lock().unwrap().len(), 1);
 }
 
 // REQ: API-910 (T43.6 AC 4, design 8.1 step 5) - `proof/code` sends the session's user, the handle,
