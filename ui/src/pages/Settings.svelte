@@ -517,6 +517,16 @@
       checking = false;
     }
   }
+
+  // REQ: OPS-903 (T43.4, design 6.2) — the update helper's state in words.
+  const helperState = (s: string) =>
+    ({
+      absent: 'Not installed on this node',
+      present: 'Installed',
+      unreachable: 'Installed, but its sockets do not answer',
+      off: 'Installed; updates from the web UI are off',
+      units_outdated: 'Installed, with units older than this build needs',
+    })[s] ?? s;
 </script>
 
 <div class="page">
@@ -1070,6 +1080,37 @@
             </div>
             <ErrorNote error={checkError} />
           </dd>
+          {#if info.update.helper}
+            <!-- REQ: OPS-903, API-910 (T43.4) — the update helper as this node reads it; root's switches read-only. -->
+            {@const h = info.update.helper}
+            <dt>Update helper</dt>
+            <dd data-testid="update-helper">
+              {helperState(h.state)}{h.helperVersion ? ` · version ${h.helperVersion}` : ''}{h.units !== undefined && h.units !== null ? ` · units ${h.units}` : ''}
+              {#if h.state !== 'absent'}
+                <div class="small" data-testid="update-helper-switches">
+                  Root's switches (read-only):
+                  <span class="badge" class:warn={h.switches.marker}>marker {h.switches.marker ? 'off' : 'not set'}</span>
+                  <span class="badge" class:warn={h.switches.file}>file {h.switches.file ? 'from_ui = false' : 'not set'}</span>
+                  <span class="badge" class:warn={h.switches.environment}>environment {h.switches.environment ? 'off' : 'not set'}</span>
+                  {#if !h.fromUi}<span class="badge warn">this node's switch: off</span>{/if}
+                </div>
+              {/if}
+              {#if h.job}
+                <div class="small muted" data-testid="update-helper-job">
+                  Last job: {h.job.state.replaceAll('_', ' ')}{h.job.code ? ` (${h.job.code.replaceAll('_', ' ')})` : ''},
+                  {h.job.fromVersion}{h.job.toVersion ? ` → ${h.job.toVersion}` : ''}{h.job.probationUntilUnixSeconds
+                    ? `; in probation until ${new Date(h.job.probationUntilUnixSeconds * 1000).toLocaleString()}`
+                    : ''}
+                </div>
+              {/if}
+              {#if h.note === 'restore_mismatch'}
+                <div class="notice warn small" role="alert">
+                  The previous binary is missing or damaged, so nothing can be restored automatically; run
+                  <code>sudo wrendns self-update --close-probation</code> on this node to keep the release it runs.
+                </div>
+              {/if}
+            </dd>
+          {/if}
         </dl>
         <p class="small">{info.update.how}</p>
       </section>

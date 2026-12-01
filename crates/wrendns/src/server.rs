@@ -919,7 +919,8 @@ fn restart_only_changes(old: &Config, new: &Config) -> Vec<&'static str> {
         v.push("[support]");
     }
     // REQ: OPS-012 (T27.11, ADR-1006) — the update check's loop starts with the value it had.
-    if old.updates != new.updates {
+    // REQ: API-910 (T43.4) — `from_ui` is read at each update order: it applies on reload.
+    if old.updates.check != new.updates.check || old.updates.index_url != new.updates.index_url {
         v.push("[updates]");
     }
     // REQ: OPS-012 — the watchdog thread reads its settings once, at start.
@@ -1549,6 +1550,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         update: Arc::new(std::sync::Mutex::new(crate::updates::initial(
             cfg.updates.check,
         ))),
+        #[cfg(unix)]
+        update_limits: crate::update_node::order::Limits::default(),
         rollups: rollups.clone(),
         tail,
         anomalies: anomalies.clone(),
@@ -1804,6 +1807,20 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     readiness.set_bound();
     // REQ: OPS-901 (ADR-1014) — from here `/readyz` also asks the UDP listener.
     readiness.enable_dns_check();
+    // REQ: OPS-903, CLU-902 (T43.4) — the node's update helper: its status in heartbeats and the
+    // API, `ready` once this node serves, nothing on a container or Helm install.
+    #[cfg(unix)]
+    tokio::spawn(crate::update_node::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
+    // REQ: CLU-902 (T43.5) — the update rollout: the primary (or a single node) drives it and
+    // carries its record; every other member keeps the primary's record.
+    #[cfg(unix)]
+    tokio::spawn(crate::update_rollout::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
     // REQ: NFR-001 (T10.2) — once start-up has settled, the code that ran only for it (config
     // loading, the API router and OpenAPI document) stops counting as resident.
     tokio::spawn(async {

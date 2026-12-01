@@ -146,6 +146,10 @@ pub enum Code {
     WouldLockOutAdmins,
     /// REQ: API-902 (T27.13, ADR-956) — the node declares no supervisor (`WRENDNS_SUPERVISOR`), so it won't exit: restart it yourself.
     NoSupervisor,
+    /// REQ: API-910, OPS-903 (T43.4, ADR-1124 point 7) — an update is in probation on this node:
+    /// **Restart now** waits until it is judged (a restart inside the probation restores the
+    /// previous binary).
+    UpdateRunning,
     /// REQ: API-902 (T27.13, ADR-956) — the new directory already holds state that a copy would overwrite.
     TargetNotEmpty,
     /// REQ: API-902 (T27.13, ADR-956) — this change needs the extra acknowledgement named in the preview.
@@ -234,6 +238,7 @@ impl Code {
             Self::WouldDisconnectYou => "https://wrendns.com/problems/would_disconnect_you",
             Self::WouldLockOutAdmins => "https://wrendns.com/problems/would_lock_out_admins",
             Self::NoSupervisor => "https://wrendns.com/problems/no_supervisor",
+            Self::UpdateRunning => "https://wrendns.com/problems/update_running",
             Self::TargetNotEmpty => "https://wrendns.com/problems/target_not_empty",
             Self::AcknowledgementRequired => {
                 "https://wrendns.com/problems/acknowledgement_required"
@@ -309,6 +314,7 @@ impl Code {
             Self::WouldDisconnectYou => "The change would cut you off",
             Self::WouldLockOutAdmins => "The change would lock every admin out",
             Self::NoSupervisor => "Nothing will restart the node",
+            Self::UpdateRunning => "An update is running on this node",
             Self::TargetNotEmpty => "The target directory isn't empty",
             Self::AcknowledgementRequired => "A second acknowledgement is needed",
             Self::ClusteredNode => "The node is a cluster member",
@@ -362,6 +368,7 @@ impl Code {
             | Self::WouldDisconnectYou
             | Self::WouldLockOutAdmins
             | Self::NoSupervisor
+            | Self::UpdateRunning
             | Self::TargetNotEmpty
             | Self::AcknowledgementRequired
             | Self::ClusteredNode

@@ -715,6 +715,7 @@ impl Engine {
             restarting: g.restarting,
             ignored: super::ignored(),
             confirm_window_secs: u32::try_from(self.window_secs()).unwrap_or(120),
+            update_probation_until: self.host.update_probation_until(),
         }
     }
 

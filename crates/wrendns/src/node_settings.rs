@@ -1,5 +1,6 @@
 //! REQ: DNS-006, OPS-011, OPS-012 (T27.2, T27.11, ADR-1006) - the per-node sections: `[cache]`
-//! (15 fields), `[support] persist_logs` and `[updates] check`, as node-managed entries.
+//! (15 fields), `[support] persist_logs` and `[updates] check` and `from_ui` (API-910, T43.4),
+//! as node-managed entries.
 //!
 //! - **Named by node.** An entry is named by the node it applies to (`node_label`, the name guarded
 //!   phrases use: the cluster node ID for a member, the configured name or hostname otherwise).
@@ -11,7 +12,8 @@
 //!   refused until that node is upgraded (409 `upgrade_required`), as the other settings are.
 //! - **The files win.** A field the configuration files set can't be changed here (409
 //!   `set_by_file`) and is kept when a request leaves it out (`settings_kinds::prepare`).
-//! - **Restart.** Each of these sections is read once, when the node starts (`restart_only_changes`
+//! - **Restart.** Each of these sections is read once, when the node starts (except `[updates]
+//!   from_ui`, which the node reads at each update order, so it applies at once) (`restart_only_changes`
 //!   in `server.rs`, and the start-time snapshot below), so a change is "pending restart" until the
 //!   node restarts.
 
@@ -169,9 +171,9 @@ pub(crate) fn describe(
                 .collect();
             let pending_restart = mine
                 && started.is_some_and(|s| {
-                    s.iter()
-                        .find(|(k, _)| *k == kind)
-                        .is_some_and(|(_, v)| *v != fields)
+                    s.iter().find(|(k, _)| *k == kind).is_some_and(|(_, v)| {
+                        restart_fields(kind, v) != restart_fields(kind, &fields)
+                    })
                 });
             NodeSection {
                 section: section.to_owned(),
@@ -232,13 +234,28 @@ pub(crate) fn plan(src: &Sources, state: &State, w: &ManagedWrite) -> Result<Man
     let merged = crate::managed::merge(&file, &entries)
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
     let mut warnings = wrendns_config::validate_config(&merged).unwrap_or_default();
-    if before != after {
+    let restart_changed = restart_fields(w.kind, &before) != restart_fields(w.kind, &after);
+    if restart_changed {
         warnings.push(format!(
             "Takes effect after a restart of `{node}`: {}.",
             restart_reason(w.kind)
         ));
     }
-    let impact = if stored.is_some() {
+    // REQ: API-910 (T43.4, design 8.4) - the switch for updates from the web UI applies at once,
+    // and is not a lock.
+    if w.kind == ManagedKind::Updates && before.get("from_ui") != after.get("from_ui") {
+        warnings.push(FROM_UI_NOT_A_LOCK.to_owned());
+    }
+    let impact = if stored.is_some() && w.kind == ManagedKind::Updates && !restart_changed {
+        format!(
+            "Applies at once on `{node}`: {}",
+            if after.get("from_ui") == Some(&Value::Bool(false)) {
+                "the Update button is hidden for it and it refuses the cluster's update order."
+            } else {
+                "it can be updated from the web UI again (where its update helper allows it)."
+            }
+        )
+    } else if stored.is_some() {
         format!(
             "Takes effect after a restart of `{node}`: {}.",
             restart_reason(w.kind)
@@ -304,6 +321,21 @@ pub(crate) fn may_change(
         )
         .hint("Ask an admin to make this change.")),
     }
+}
+
+/// REQ: API-910 (T43.4, design 8.4) - what the switch for updates from the web UI is not.
+pub(crate) const FROM_UI_NOT_A_LOCK: &str = "This switch hides the Update button for this node and makes it refuse the cluster's update order. It is not a lock: the update helper runs as root and does not read it. To lock updates from the UI on this node, set `[updates] from_ui = false` in `/etc/wrendns/wrendns.toml` or run `sudo wrendns update-helper disable`.";
+
+/// REQ: API-910 (T43.4) - the fields of a section that need a restart: all of them, except
+/// `[updates] from_ui`, which the node reads at each update order (so it applies at once).
+fn restart_fields(kind: ManagedKind, v: &Value) -> Value {
+    let mut v = v.clone();
+    if kind == ManagedKind::Updates
+        && let Value::Object(o) = &mut v
+    {
+        o.remove("from_ui");
+    }
+    v
 }
 
 /// Why a change to a per-node section applies only after a restart.

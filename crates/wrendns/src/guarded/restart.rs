@@ -138,6 +138,19 @@ impl Engine {
             )
             .hint("Restart it yourself (systemd: `systemctl restart wrendns`; Compose: `docker compose restart`; Kubernetes: delete the pod). The shipped unit, bundles and chart set WRENDNS_SUPERVISOR."));
         }
+        // REQ: API-910, OPS-903 (T43.4, ADR-1124 point 7, design 4.7) — inside an update's
+        // probation a restart is read by the root recovery unit as a failure and restores the
+        // previous binary: refused until the probation is judged.
+        if let Some(until) = self.host.update_probation_until() {
+            return Err(Problem::new(
+                Code::UpdateRunning,
+                format!(
+                    "an update is in probation on this node; it is judged by {}",
+                    wrendns_api::time::format_us(until.saturating_mul(1_000_000))
+                ),
+            )
+            .hint("Restart now waits until then. A restart by hand inside the probation puts the previous version back; to keep the new one, run `sudo wrendns self-update --close-probation` first."));
+        }
         let staged = self.staged_ids();
         let kind = &self.supervisor.kind;
         let mut warnings = vec![format!(

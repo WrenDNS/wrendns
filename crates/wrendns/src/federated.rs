@@ -559,6 +559,30 @@ pub(crate) fn rpc_handler(
                 // through an ephemeral member), a drill's window to record, or a read.
                 return crate::drill::handle(src, cluster, peer, body, ephemeral).await;
             }
+            #[cfg(unix)]
+            if crate::update_node::order::is_order(&kind) {
+                // REQ: CLU-902, OPS-903 (T43.4, ADR-1124 point 11) — an update order: taken only
+                // from the member this node knows as primary, after its own checks (refused with
+                // `step_refused` and audited otherwise). Never through an ephemeral member.
+                if ephemeral {
+                    return Err("an ephemeral member can't send update orders".into());
+                }
+                return crate::update_node::order::handle(src, cluster, peer, kind, body).await;
+            }
+            #[cfg(unix)]
+            if kind == crate::update_rollout::KIND {
+                // REQ: CLU-902, API-910 (T43.5, ADR-1124 point 11) — an administrator's start,
+                // Retry, Continue or Cancel made on another node: performed only on the primary,
+                // which checks the proof itself; or the primary's plan asked for (rate-limited per
+                // entry node, ADR-1125 point 21k). Never through an ephemeral member, nor a
+                // witness, which serves no UI either (ADR-1125 point 21i).
+                if !crate::maintenance::full_member(&cluster.identity.registry(), &peer) {
+                    return Err(
+                        "an ephemeral member or a witness can't forward update operations".into(),
+                    );
+                }
+                return crate::update_rollout::handle(src, peer, body).await;
+            }
             if kind == crate::rollout::surface::KIND {
                 // REQ: CLU-013 — a replica's rollout request (a user acted there). An ephemeral
                 // member serves no UI: nothing comes through it.

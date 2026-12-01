@@ -40,6 +40,8 @@
 
   const outcomeText = (o: { outcome: string; reason?: string | null }) =>
     o.outcome === 'rolled_back' ? `rolled back: ${reasonText(o.reason)}` : o.outcome;
+  // A server time (Unix seconds) as the browser's local date and time.
+  const when = (t: number) => new Date(t * 1000).toLocaleString();
   const ago = (t: number) => {
     const s = Math.max(0, Math.round(Date.now() / 1000 - t));
     return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
@@ -120,10 +122,26 @@
         {/if}
       </div>
     {/if}
+    {#if n.updateProbationUntil}
+      <!-- REQ: API-910, OPS-903 (T43.4, ADR-1124 point 7) — a restart inside an update's probation restores the previous version. -->
+      <div class="notice warn" role="status" data-testid="guarded-update-probation">
+        An update is in probation on this node until <strong>{when(n.updateProbationUntil)}</strong>: Restart now waits
+        until it is judged{n.pendingRestart.length ? ', and the change pending a restart is applied after that' : ''}. A
+        restart by hand inside the probation puts the previous version back; to keep the new one, run
+        <code>sudo wrendns self-update --close-probation</code> on the node first.
+      </div>
+    {/if}
     {#if hasSupervisor(n)}
       <!-- Kept mounted while a restart is under way, so its outcome shows after the node is back. -->
       {#key n.node}
-        <GuardedChange id="restart-now" label="Restart now" startLabel="Restart now…" node={target} hideIdle={n.pendingRestart.length === 0} />
+        <GuardedChange
+          id="restart-now"
+          label="Restart now"
+          startLabel={n.updateProbationUntil ? `Restart now (waits for the update's probation, until ${when(n.updateProbationUntil)})` : 'Restart now…'}
+          disabled={!!n.updateProbationUntil}
+          node={target}
+          hideIdle={n.pendingRestart.length === 0}
+        />
       {/key}
     {/if}
     {#if listed.length}

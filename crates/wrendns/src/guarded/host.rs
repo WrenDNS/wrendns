@@ -141,6 +141,12 @@ pub(crate) trait Host: Send + Sync + 'static {
     /// Starts a drain and exit with code 75 (ADR-956 §4a). Production sets the restart flag and
     /// wakes the main loop; the end-to-end build and the tests replace it.
     fn restart(&self) -> BoxFuture<()>;
+    /// REQ: API-910, OPS-903 (T43.4, ADR-1124 point 7) — while this node's update helper reports a
+    /// probation, when it is judged at the latest (Unix seconds). **Restart now** is refused until
+    /// then (a restart inside the probation would restore the previous binary).
+    fn update_probation_until(&self) -> Option<u64> {
+        None
+    }
     /// Binds a listener for the proof of a window change, serving the API tagged with the address it
     /// was reached on. A failed bind is an error naming why.
     fn proof_socket(&self, addr: SocketAddr) -> BoxFuture<Result<Arc<dyn ProofSocket>, String>>;
