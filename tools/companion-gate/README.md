@@ -22,6 +22,8 @@ it is not part of the node's build or the UI bundle, and it is not in the requir
 - `tests/gate.spec.mjs`: Playwright runs BT-A1 to BT-A13 and BT29 on Chromium, Firefox and
   WebKit. It also runs a helper that records the M rows (M1 to M10) for BT26, without asserting
   them.
+- `tests/partitioned.spec.mjs`: BT-A1 on the cross-site shell again, on Chromium and Firefox
+  with storage and cookie partitioning turned back on (see the harness limits).
 - `SAFARI-CHECKLIST.md`: the hand run on real Safari, macOS and iOS (BT26).
 
 ## Names and origins
@@ -86,6 +88,18 @@ Harness limits (each one is also in the design's section 5):
   only that the tab is not sandboxed. It does not show whether a real browser allows a tab opened
   without a user gesture in the shell. Only the Safari run (and a person on Chromium or Firefox)
   can show that.
+- **Playwright turns off storage and cookie partitioning** in Chromium (it starts it with
+  `ThirdPartyStoragePartitioning` in `--disable-features`) and in Firefox (its Firefox build sets
+  `network.cookie.cookieBehavior` to 4). Shipping browsers partition a cross-site frame's
+  storage. So `gate.spec.mjs`'s `bt-a1.xs.local_storage_same_as_direct_visit` is not
+  representative for those two engines. `partitioned.spec.mjs` launches its own browser with
+  partitioning on: Chromium without that one disabled feature (it reads Playwright's exact
+  `--disable-features` switch from the browser and replaces it), Firefox with `cookieBehavior` 5,
+  its shipped default. That run is the reading for T31.19 criterion 2. WebKit is not rerun: no
+  such switch is known for Playwright's WebKit build.
+- BT-A3's first check (a top navigation on load, with no gesture) proves nothing in Firefox,
+  which refuses that for any cross-origin frame. The click checks (script, link and form, each
+  after a real click in the frame) are the reading.
 - In the automated run, the H origin is loopback, and browsers treat loopback as potentially
   trustworthy. So M9's plain-HTTP results count only from the hand run on a LAN address.
 
