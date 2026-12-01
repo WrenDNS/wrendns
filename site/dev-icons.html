@@ -36,7 +36,7 @@
     <li class="step"><b>The generator</b> reads the two packs, minifies the glyph paths, and writes two committed files: <code>brands.json</code> (a colour, a path, and sometimes a grid size per brand: data the node serves at <code>/icons/brands.json</code>, outside the UI bundle, fetched when the first icon is drawn) and <code>map.data.ts</code> (the domains and the titles).</li>
     <li class="step"><b>The page</b> (<code>DomainIcon.svelte</code>) looks a name up by its longest matching suffix on whole labels. A brand it knows gets its colour as a tile with the glyph on it; any other name gets a monogram in a stable colour; a name of the network itself gets a house; a name the privacy level hid gets nothing.</li>
   </ol>
-  <p>Nothing is fetched at any point. The tile is drawn from data already in the page.</p>
+  <p>Nothing is fetched from a third party at any point. The glyphs come from the node's own <code>/icons/brands.json</code>, read once when the first brand icon is drawn; the tile is drawn from that data in the page.</p>
 </section>
 
 <section id="rules">
