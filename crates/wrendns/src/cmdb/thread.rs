@@ -704,4 +704,66 @@ mod tests {
             "not read at level 2"
         );
     }
+
+    /// REQ: API-014, DSC-902 (ADR-1118, note of 2026-12-01) - an upstream record an older version
+    /// stored with the password in its address is rewritten by the configuration batch the thread
+    /// reads at start, so an upgrade cleans the store without waiting for a reload.
+    #[test]
+    fn api_014_start_rewrites_an_upstream_address_stored_with_its_password() {
+        const URL: &str = "https://me:plantedpw4b2d@doh.example/dns-query?token=plantedq9";
+        let dir = tempfile::tempdir().unwrap();
+        {
+            // What an older version wrote: the address as configured.
+            let db = Arc::new(CmdbDb::open(&dir.path().join(FILE_NAME)).unwrap());
+            let mut e = Engine::open(&db, 999_000).unwrap();
+            let mut r = Record::new("config", "upstream:nextdns", RecKind::Upstream, 999_000);
+            r.text("key", "upstream:nextdns")
+                .text("name", "nextdns")
+                .text("address", URL)
+                .text("protocol", "https");
+            e.ingest(
+                SourceBatch::new(SourceId::fixed("config"), vec![r], true, 999_000),
+                999_000,
+            )
+            .unwrap();
+            e.flush(999_000, true).unwrap();
+        }
+        let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000_000);
+        let (a, inbox, _snap, dbslot) = args(dir.path(), clock);
+        a.cfg.store(Arc::new(
+            wrendns_config::Loader::new()
+                .toml_str(
+                    "t",
+                    format!("[[upstream]]\nname = \"nextdns\"\nurl = \"{URL}\"\n"),
+                )
+                .load()
+                .unwrap()
+                .config,
+        ));
+        let h = spawn(a).unwrap();
+        let mut attrs = String::new();
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(50));
+            if let Some(db) = dbslot.load().as_ref() {
+                attrs = db
+                    .read(|o| o.record_get("config", "upstream:nextdns"))
+                    .unwrap()
+                    .map(|r| r.attrs)
+                    .unwrap_or_default();
+                if attrs.contains("<redacted>") {
+                    break;
+                }
+            }
+        }
+        inbox.stop();
+        h.join().unwrap();
+        assert!(
+            attrs.contains("https://me:<redacted>@doh.example/dns-query?token=<redacted>"),
+            "{attrs}"
+        );
+        assert!(
+            !attrs.contains("plantedpw4b2d") && !attrs.contains("plantedq9"),
+            "{attrs}"
+        );
+    }
 }

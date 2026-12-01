@@ -19,8 +19,13 @@ const USERS = {
 async function providerLogin(page: Page, id: string, user: keyof typeof USERS) {
   const pass = USERS[user].pass;
   if (id === 'keycloak') {
-    await page.locator('#username').fill(user);
-    await page.locator('#password').fill(pass);
+    // On a re-authentication (`prompt=login` with a session at the provider) Keycloak shows the
+    // user's name as text and asks for the password alone: there is no `#username` field then.
+    const password = page.locator('#password');
+    await password.waitFor({ state: 'visible' });
+    const username = page.locator('#username');
+    if (await username.isVisible()) await username.fill(user);
+    await password.fill(pass);
     await page.locator('#kc-login').click();
   } else {
     // Authentik: identification, then password (web components; Playwright pierces shadow DOM).
@@ -45,9 +50,13 @@ for (const id of providers) {
   // A cold Authentik (its first request after start-up, on a busy runner) needs longer than the
   // 30 s default for the provider's own pages; the steps below wait on those pages. Only the
   // provider tests get this; the rest of the suite keeps the default.
-  const providerTest = { tag: '@oidc', timeout: 120_000 };
+  // The limit is set in each test with `test.setTimeout`: a `timeout` in a test's details object
+  // is not an option Playwright reads, so these ran with the 30 s default (CI 2026-12-01).
+  const providerTest = { tag: '@oidc' };
+  const PROVIDER_TIMEOUT = 120_000;
 
   test(`${id}: a mapped admin signs in and lands where they started`, providerTest, async ({ browser }) => {
+    test.setTimeout(PROVIDER_TIMEOUT);
     const page = await browser.newPage();
     await signIn(page, id, name, 'alice');
     await expect(page.getByRole('heading', { name: 'Query log' })).toBeVisible({ timeout: 20_000 });
@@ -76,6 +85,7 @@ for (const id of providers) {
   });
 
   test(`${id}: groups decide the role`, providerTest, async ({ browser }) => {
+    test.setTimeout(PROVIDER_TIMEOUT);
     const page = await browser.newPage();
     await signIn(page, id, name, 'bob');
     await expect(page.locator('header .who .role')).toHaveText('viewer', { timeout: 20_000 });
@@ -83,12 +93,57 @@ for (const id of providers) {
   });
 
   test(`${id}: a user in no mapped group is refused with a reason`, providerTest, async ({ browser }) => {
+    test.setTimeout(PROVIDER_TIMEOUT);
     const page = await browser.newPage();
     await signIn(page, id, name, 'carol');
     await expect(page.locator('.provider-error')).toContainText('group', { timeout: 20_000 });
     await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
     await page.close();
   });
+
+  // REQ: API-910 (T43.6 criterion 4, ADR-1124 point 18, design 8.1) — an OIDC admin's proof for an
+  // update against the real provider: only the update status is mocked (a stopped rollout, so Retry is
+  // offered); the proof route, the flow on this node (a single node is its own primary), the
+  // provider's fresh sign-in (`prompt=login`, `max_age=0`), the callback and the primary's checks are
+  // real. This node has no rollout, so the primary takes the sign-in and then refuses the Retry itself
+  // (`node_unknown`): the return page says nothing was done, and the address keeps no outcome. Keycloak
+  // only: it honours `prompt=login` with its own sign-in form.
+  if (id === 'keycloak') {
+    test(`${id}: an oidc admin's update proof signs in again at the provider`, providerTest, async ({ browser }) => {
+      const page = await browser.newPage();
+      await signIn(page, id, name, 'alice');
+      await expect(page.getByRole('heading', { name: 'Query log' })).toBeVisible({ timeout: 20_000 });
+      const member = (node: string, o: Record<string, unknown> = {}) => ({
+        node, site: node, version: '1.3.2', channel: 'stable', connected: true, ready: true, maintenance: false,
+        thisNode: false, installType: 'native', helper: 'present', offBy: [], ...o,
+      });
+      const now = Math.floor(Date.now() / 1000);
+      await page.route('**/api/v1/updates', (route) => route.fulfill({ json: {
+        node: 'pi-a', primary: 'pi-a',
+        available: { version: '1.4.0', channel: 'stable', commit: 'abc1234', date: '2026-11-28' },
+        nodes: [member('pi-a', { thisNode: true }), member('pi-b')],
+        rollout: {
+          id: 'r1', state: 'stopped', reason: 'step_failed', targetVersion: '1.4.0', targetCommit: 'abc1234',
+          channel: 'stable', by: 'alice', entryNode: 'pi-a', bakeSecs: 300, current: 1,
+          startedUnixSeconds: now - 600, advancedUnixSeconds: now - 30,
+          steps: [{ number: 1, node: 'pi-b', state: 'restored', code: 'guard_probe_failing', primary: false },
+            { number: 2, node: 'pi-a', state: 'waiting', primary: true }],
+        },
+      } }));
+      await page.goto('/#/settings?tab=system');
+      await page.getByTestId('update-progress-open').click();
+      const row = page.getByRole('dialog').locator('[data-testid="update-progress-step"][data-node="pi-b"]');
+      await row.getByTestId('update-retry').click();
+      const proof = page.waitForResponse((r) => r.url().endsWith('/api/v1/updates/proof/oidc'));
+      await row.getByTestId('update-oidc').click();
+      expect((await proof).status()).toBe(200);
+      // `prompt=login`: the provider asks for the password again, whatever its own session.
+      await providerLogin(page, id, 'alice');
+      await expect(page.getByTestId('update-return-failed')).toContainText('Nothing was done.', { timeout: 30_000 });
+      expect(page.url()).not.toContain('update=');
+      await page.close();
+    });
+  }
 }
 
 

@@ -4231,9 +4231,11 @@ pub struct AffinityPage {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthReason {
-    /// `degraded` or `severe`.
+    /// `degraded` or `severe`; `info` for a note that leaves the level as it is
+    /// (`update_helper_units_outdated`).
     pub level: String,
-    /// Stable: `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,
+    /// Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,
+    /// `update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,
     /// `sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,
     /// `slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,
     /// `rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,

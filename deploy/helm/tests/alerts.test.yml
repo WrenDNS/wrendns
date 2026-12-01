@@ -216,6 +216,28 @@ tests:
         alertname: WrenDNSClusterPinned
         exp_alerts: []
 
+  # REQ: API-910 (T43.6) — an update step that ended restored alerts for 15 minutes; an updated
+  # step does not.
+  - interval: 1m
+    input_series:
+      - series: 'wrendns_update_steps_total{job="wrendns-metrics",instance="ctl",outcome="restored"}'
+        values: "0x10 1x60"
+      - series: 'wrendns_update_steps_total{job="wrendns-metrics",instance="ctl",outcome="updated"}'
+        values: "0x5 1x5 2x60"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: WrenDNSUpdateFailed
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: WrenDNSUpdateFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: ctl, outcome: restored }
+            exp_annotations:
+              summary: "An update rollout restored a node or could not (ctl): the rollout stopped. The Cluster page shows the node and the reason; Retry, Continue without the node, or Cancel."
+      - eval_time: 40m
+        alertname: WrenDNSUpdateFailed
+        exp_alerts: []
+
   # REQ: OPS-010 (T13.4) — a node in maintenance stays quiet, even once it stops reporting (its
   # last window, until 3600 s, is still open); others alert as usual; when the window ends, it
   # alerts again. The same for a peer the cluster reports down.

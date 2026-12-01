@@ -18,6 +18,8 @@ use wrendns_api::model::{ClusterView, Health, HealthReason, ListInfo, TimeBucket
 
 pub(crate) const DEGRADED: &str = "degraded";
 pub(crate) const SEVERE: &str = "severe";
+/// REQ: API-910 (T43.6) — a note that is shown and leaves the level as it is.
+pub(crate) const INFO: &str = "info";
 /// SERVFAIL shares (percent) over the last 5 minutes that degrade or are severe...
 pub(crate) const SERVFAIL_DEGRADED: f64 = 5.0;
 pub(crate) const SERVFAIL_SEVERE: f64 = 25.0;
@@ -899,7 +901,12 @@ pub(crate) fn summarize(
     missing_nodes: Vec<String>,
     checked_at: String,
 ) -> Health {
-    let rank = |r: &HealthReason| u8::from(r.level == SEVERE);
+    // REQ: API-910 (T43.6) — severe, then degraded, then `info` notes last.
+    let rank = |r: &HealthReason| match r.level.as_str() {
+        SEVERE => 2u8,
+        INFO => 0,
+        _ => 1,
+    };
     reasons.sort_by(|a, b| {
         rank(b)
             .cmp(&rank(a))
@@ -908,7 +915,9 @@ pub(crate) fn summarize(
     });
     let level = if reasons.iter().any(|r| r.level == SEVERE) {
         SEVERE
-    } else if reasons.is_empty() {
+    } else if reasons.iter().all(|r| r.level == INFO) {
+        // REQ: API-910 (T43.6, design 8.2) — an `info` note (`update_helper_units_outdated`) is
+        // shown, and leaves the level healthy.
         "healthy"
     } else {
         DEGRADED
@@ -1191,6 +1200,31 @@ mod tests {
             cert_days_left: cert_days,
             ..wrendns_api::model::ProbeResult::default()
         }
+    }
+
+    // REQ: API-910 (T43.6, design 8.2) — an `info` note leaves the level healthy and is listed after
+    // the degraded and severe reasons, whatever its node or code.
+    #[test]
+    fn api_910_info_notes_rank_below_degraded() {
+        let r = vec![
+            reason(INFO, "a_note", "n".into(), ""),
+            reason(DEGRADED, "z_fault", "d".into(), ""),
+            reason(SEVERE, "zz_down", "s".into(), ""),
+        ];
+        assert_eq!(
+            codes(&summarize(r, vec![], String::new())),
+            vec![
+                ("severe", "zz_down"),
+                ("degraded", "z_fault"),
+                ("info", "a_note")
+            ]
+        );
+        let h = summarize(
+            vec![reason(INFO, "a_note", "n".into(), "")],
+            vec![],
+            String::new(),
+        );
+        assert_eq!(h.level, "healthy");
     }
 
     // REQ: OBS-020 (ADR-107) — a probe failing twice degrades; every listener failing is

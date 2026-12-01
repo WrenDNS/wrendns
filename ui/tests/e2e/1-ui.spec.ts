@@ -454,6 +454,35 @@ test('obs_015 health icon, its reasons, and the phone dot', async () => {
   await page.setViewportSize({ width: 1280, height: 800 });
 });
 
+// REQ: API-910 (T43.6, design 8.2) — an `info` reason in a healthy health: the icon stays healthy,
+// the reason has its own shape and the word "Information", never "Degraded".
+test('api_910 an info health note is not shown as degraded', async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/v1/system/health', (route) =>
+    route.fulfill({
+      json: {
+        level: 'healthy',
+        checkedAt: '2026-11-30T12:00:00.000Z',
+        reasons: [
+          { level: 'info', code: 'update_helper_units_outdated', summary: 'the update helper units are older than this build', node: 'pi-a' },
+        ],
+      },
+    }),
+  );
+  await page.goto('/#/');
+  await page.reload();
+  const icon = page.getByTestId('health-icon');
+  await expect(icon).toHaveAttribute('data-level', 'healthy');
+  await icon.click();
+  const panel = page.getByTestId('health-panel');
+  const mark = panel.getByTestId('health-reason-update_helper_units_outdated');
+  await expect(mark).toHaveAttribute('data-level', 'info');
+  await expect(mark).toHaveAttribute('aria-label', 'Information');
+  await expect(panel.getByRole('img', { name: 'Degraded' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.unroute('**/api/v1/system/health');
+});
+
 // REQ: FLT-004 — the Lists page names the nodes whose hits are left out; when the primary is one of
 // them, it says the download state isn't confirmed from the primary (it names the primary by its pod).
 test('flt_004 lists page names the unread nodes, and says so when the primary is one', async () => {
@@ -8702,7 +8731,7 @@ test('dsc_009 refused read shows on the inventory page', async () => {
 // REQ: OBS-039 (ADR-167) — domain icons: a brand tile for a name the map knows (Netflix), a monogram
 // or a house for the rest. The Domain icons card (Settings → Account) picks Brand and monogram,
 // Monogram only (no brand tile) or Off, and Default (20 px) or Small (16 px); the choice is kept for
-// this user in this browser. The glyphs are a lazy chunk: loading it must not trip the CSP.
+// this user in this browser. The glyphs are data the node serves (ADR-1125 point 25): fetching them must not trip the CSP.
 test('obs_039 domain icons', async () => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await query('www.netflix.com').catch(() => -1);

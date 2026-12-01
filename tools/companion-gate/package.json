@@ -1,0 +1,15 @@
+{
+  "name": "wrendns-companion-gate",
+  "private": true,
+  "description": "T31.19, the gate: throwaway stub node and stub companion, and the browser tests BT-A1 to BT-A13 and BT29 (docs/design/companion-plugins.md section 5). Not part of the product build.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "stubs": "node stubs/start.mjs",
+    "summary": "node tests/summary.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

@@ -302,9 +302,12 @@ pub(crate) fn from_config(cfg: &Config, node: &str, now: i64) -> SourceBatch {
             now,
         );
         let url = u.url.as_str();
+        // REQ: API-014 (ADR-1118, note of 2026-12-01) - the address as `redact_url` shows it: a
+        // password (else a user name) and secret query values never reach the store, the CMDB's
+        // routes or a search.
         r.text("key", format!("upstream:{}", u.name))
             .text("name", u.name.as_str())
-            .text("address", url)
+            .text("address", wrendns_config::credentials::url_shown(url))
             .text(
                 "protocol",
                 url.split_once("://").map_or("", |(s, _)| s).to_owned(),
@@ -349,9 +352,14 @@ pub(crate) fn from_cluster(nodes: &[NodeRow], now: i64) -> SourceBatch {
         .iter()
         .map(|n| {
             let mut r = Record::new("cluster", &format!("node:{}", n.id), RecKind::Node, now);
+            // REQ: API-014 - an advertised address is a URL (`[cluster.init] advertise`): kept as
+            // `redact_url` shows it, as an upstream's is.
             r.text("key", format!("node:{}", n.id))
                 .text("name", n.id.clone())
-                .text("address", n.address.clone())
+                .text(
+                    "address",
+                    wrendns_config::credentials::url_shown(&n.address),
+                )
                 .text("role", if n.primary { "primary" } else { "replica" })
                 .text("version", n.version.clone());
             r
@@ -623,6 +631,75 @@ cidr = "192.168.1.0/24"
                 .chain(nodes.records.iter())
                 .all(|r| !r.source.contains("pihole")),
             "no Pi-hole importer source (owner question 14)"
+        );
+    }
+
+    /// REQ: API-014, DSC-902 (ADR-1118, note of 2026-12-01) - an upstream's (and a node's) address
+    /// is kept without its credentials: the password (else the user name) and secret query values
+    /// become the marker; an address with none is kept as configured.
+    #[test]
+    fn api_014_upstream_address_holds_no_credential() {
+        let cfg = wrendns_config::Loader::new()
+            .toml_str(
+                "t",
+                r#"
+[[upstream]]
+name = "pw"
+url = "https://me:s3cretpw@doh.example/dns-query"
+[[upstream]]
+name = "user"
+url = "https://tokenuser@doh.example/dns-query"
+[[upstream]]
+name = "q"
+url = "https://doh.example/dns-query?key=s3cretkey&x=1"
+[[upstream]]
+name = "plain"
+url = "tls://1.1.1.1:853"
+"#,
+            )
+            .load()
+            .unwrap()
+            .config;
+        let b = from_config(&cfg, "dns1", secs(NOW));
+        let addr = |n: &str| {
+            b.records
+                .iter()
+                .find(|r| r.key == format!("upstream:{n}"))
+                .unwrap()
+                .attrs["address"]
+                .clone()
+        };
+        assert_eq!(
+            addr("pw"),
+            serde_json::json!("https://me:<redacted>@doh.example/dns-query")
+        );
+        assert_eq!(
+            addr("user"),
+            serde_json::json!("https://<redacted>@doh.example/dns-query")
+        );
+        assert_eq!(
+            addr("q"),
+            serde_json::json!("https://doh.example/dns-query?key=<redacted>&x=1")
+        );
+        assert_eq!(addr("plain"), serde_json::json!("tls://1.1.1.1:853"));
+        let nodes = from_cluster(
+            &[NodeRow {
+                id: "dns1".into(),
+                address: "https://n:s3cretnode@10.0.0.2:7443".into(),
+                primary: true,
+                version: "0.8.0".into(),
+            }],
+            secs(NOW),
+        );
+        assert_eq!(
+            nodes.records[0].attrs["address"],
+            serde_json::json!("https://n:<redacted>@10.0.0.2:7443")
+        );
+        let all =
+            serde_json::to_string(&b.records.iter().map(|r| &r.attrs).collect::<Vec<_>>()).unwrap();
+        assert!(
+            !all.contains("s3cret") && !all.contains("tokenuser"),
+            "{all}"
         );
     }
 

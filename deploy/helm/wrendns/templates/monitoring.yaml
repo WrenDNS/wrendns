@@ -117,6 +117,13 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "A staged rollout failed its guard ({{ "{{" }} $labels.instance {{ "}}" }}): the cluster is pinned to the version before it. The Cluster page shows the reason; unpin once the change is fixed."
+        # REQ: API-910 (T43.6) — an update rollout restored a node, or could not (the primary
+        # reports it; the update_failed alert goes out through its own destinations too).
+        - alert: WrenDNSUpdateFailed
+          expr: increase(wrendns_update_steps_total{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics",outcome=~"restored|failed"}[15m]) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "An update rollout restored a node or could not ({{ "{{" }} $labels.instance {{ "}}" }}): the rollout stopped. The Cluster page shows the node and the reason; Retry, Continue without the node, or Cancel."
         - alert: WrenDNSClusterPinned
           expr: wrendns_cluster_pinned{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} == 1
           for: 1h
