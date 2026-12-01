@@ -10,6 +10,10 @@
 # user and keeps them on a re-run, `update-helper status|disable|enable|install` and its
 # refusals, install.sh stopping while a job is open and replacing the binary through
 # `update-helper install-binary`, `--no-update-helper`, and the uninstall removing it all.
+# REQ: OPS-903, NFR-003 (T43.2) — the trigger boundary on this real systemd: the node user
+# reaching both sockets from inside its own unit, other uids closed, the job socket's conditions,
+# the services' capabilities, descriptors and sandbox as they run, `systemd-analyze security`,
+# the recovery timer, and 100 then 2,000 connections (tests/uh-client.py stands in for the node).
 set -euo pipefail
 
 BIN="$(realpath "${1:?usage: e2e.sh path/to/wrendns}")"
@@ -291,6 +295,406 @@ publish "$BIN"
 sh "$HERE/install.sh" --disable-resolved-stub >/dev/null
 cmp -s "$BIN" /usr/local/bin/wrendns || fail "the second replace did not put the binary back"
 systemctl is-active --quiet wrendns || fail "the service is not running after the replaces"
+
+# REQ: OPS-903, NFR-003 (T43.2 AC 2, 3, 9, 10 and 11) — the trigger boundary on a real systemd.
+# The node's own client of the sockets is T43.4's, so tests/uh-client.py stands in for it. It is
+# copied out of the checkout, which the node's ProtectHome= hides, to a root-owned directory every
+# sandbox can read. A dev build refuses every install, so no case here starts a job: an open job
+# is a journal entry and the job marker written by hand, as in the T43.3 cases above.
+UHC_DIR=/usr/local/lib/wrendns-e2e
+UHC="$UHC_DIR/uh-client.py"
+MAIN_SOCK=/run/wrendns-update.sock
+JOB_SOCK=/run/wrendns-update-job.sock
+SWAPPED=/var/lib/wrendns-update/private/swapped
+MAIN_UNITS='wrendns-update@*.service'
+JOB_UNITS='wrendns-update-job@*.service'
+RECOVER=wrendns-update-recover.service
+STATUS_LINE='{"op":"status"}'
+NO_JOB=e2e0000000000000000000000000000f
+NO_JOB_LINE="{\"op\":\"commit\",\"job\":\"$NO_JOB\"}"
+install -d -m 0755 "$UHC_DIR"
+install -m 0644 "$HERE/tests/uh-client.py" "$UHC"
+
+# The journal of the helper's units (a glob) on a failure, then fail.
+ufail() { # unit-glob message
+  echo "::group::journal of $1"
+  journalctl -u "$1" --no-pager -n 80 2>&1 || true
+  echo "::endgroup::"
+  fail "$2"
+}
+# Each from /, as the checkout's directory may be closed to the other users.
+uh_root() { (cd / && /usr/bin/python3 "$UHC" "$@"); }
+uh_node() { (cd / && setpriv --reuid=wrendns --regid=wrendns --init-groups /usr/bin/python3 "$UHC" "$@"); }
+# A uid that is not the node's but is in its group, so the socket's mode lets it connect and only
+# the helper's peer check can close it.
+uh_other() { (cd / && setpriv --reuid=nobody --regid=wrendns --clear-groups /usr/bin/python3 "$UHC" "$@"); }
+# How many lines of the units' journal since a time (s) hold a text; captured before grep, so
+# neither pipefail nor an early-exiting grep decides it.
+journal_count() { # since unit-glob text
+  local j
+  j="$(journalctl --no-pager -q --since "@$1" -u "$2" 2>/dev/null || true)"
+  grep -cF "$3" <<<"$j" || true
+}
+journal_wait() { # since unit-glob text count: at most 10 s for journald to catch up
+  for _ in $(seq 1 50); do
+    [ "$(journal_count "$1" "$2" "$3")" -ge "$4" ] && return 0
+    sleep 0.2
+  done
+  return 1
+}
+# The main process of a running instance of a template whose image is the binary (at most 5 s).
+instance_pid() { # unit-glob binary
+  local u pid
+  for _ in $(seq 1 50); do
+    u="$(systemctl list-units --no-legend --plain "$1" 2>/dev/null | awk 'NR == 1 {print $1}')" || true
+    if [ -n "$u" ]; then
+      pid="$(systemctl show -p MainPID --value "$u" 2>/dev/null)" || true
+      if [ -n "$pid" ] && [ "$pid" != 0 ] && [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$2" ]; then
+        echo "$pid"
+        return 0
+      fi
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+# REQ: OPS-903, NFR-003 (T43.2 AC 9 and 10; design 4.9) — what a running instance started with:
+# root, no new privileges, exactly CAP_KILL CAP_SETGID CAP_SETUID (bits 5 to 7, 0xe0) bounding,
+# permitted and effective, none ambient; the connection on standard input and output, and any
+# other descriptor of it close-on-exec (ADR-1125 point 15k). A capability set that differs is
+# collected in CAP_PROBLEMS and failed after both services were read, so one run shows both.
+CAP_PROBLEMS=""
+inspect_instance() { # pid what unit-glob
+  local s f v conn fd n t fl
+  s="$(cat "/proc/$1/status" 2>/dev/null)" || ufail "$3" "$2: the instance ended before it was read"
+  echo "$2: $(grep -E '^(Uid|Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs):' <<<"$s" | tr '\t\n' '  ')"
+  for f in CapBnd CapPrm CapEff; do
+    v="$(awk -v k="$f:" '$1 == k {print $2}' <<<"$s")"
+    [ "$v" = 00000000000000e0 ] \
+      || CAP_PROBLEMS="$CAP_PROBLEMS $2: $f is $v, not CAP_KILL CAP_SETGID CAP_SETUID (00000000000000e0);"
+  done
+  v="$(awk '$1 == "CapAmb:" {print $2}' <<<"$s")"
+  [ "$v" = 0000000000000000 ] || CAP_PROBLEMS="$CAP_PROBLEMS $2: ambient capabilities $v;"
+  v="$(awk '$1 == "NoNewPrivs:" {print $2}' <<<"$s")"
+  [ "$v" = 1 ] || ufail "$3" "$2: NoNewPrivs is $v"
+  v="$(awk '$1 == "Uid:" {print $2}' <<<"$s")"
+  [ "$v" = 0 ] || ufail "$3" "$2: runs as uid $v, not root"
+  conn="$(readlink "/proc/$1/fd/0" 2>/dev/null)" || ufail "$3" "$2: no standard input"
+  case "$conn" in
+    socket:*) ;;
+    *) ufail "$3" "$2: standard input is $conn, not the connection" ;;
+  esac
+  [ "$(readlink "/proc/$1/fd/1" 2>/dev/null)" = "$conn" ] || ufail "$3" "$2: standard output is not the connection"
+  for fd in /proc/"$1"/fd/*; do
+    n="${fd##*/}"
+    t="$(readlink "$fd" 2>/dev/null)" || continue
+    fl="$(awk '$1 == "flags:" {print $2}' "/proc/$1/fdinfo/$n" 2>/dev/null)" || continue
+    echo "$2: descriptor $n -> $t (flags $fl)"
+    [ "$n" -ge 3 ] || continue
+    # Every descriptor from 3 up is close-on-exec (O_CLOEXEC, octal 02000000), so no child
+    # inherits one (design 4.9).
+    (( (8#$fl & 8#2000000) != 0 )) || ufail "$3" "$2: descriptor $n ($t) is not close-on-exec"
+    if [ "$t" = "$conn" ]; then
+      echo "$2: systemd passes the connection as descriptor $n too, close-on-exec (ADR-1125 point 15k)"
+    fi
+  done
+  v="$(tr '\0' '\n' < "/proc/$1/environ" | grep -E '^LISTEN_' || true)"
+  echo "$2: environment: $(tr '\n' ' ' <<<"$v")"
+}
+# REQ: OPS-903, NFR-003 (T43.2 AC 10; design 4.9) — the sandbox of a running instance, seen from
+# its own mount namespace: $PREFIX/bin and /var/lib/wrendns-update writable, everything else
+# checked read-only (root's capabilities do not pass a read-only mount), and the list of every
+# writable mount printed.
+# shellcheck disable=SC2016 # the path is the inner shell's $1
+sandbox_paths() { # pid what unit-glob
+  local p err
+  for p in /usr/local/bin /var/lib/wrendns-update; do
+    err="$(nsenter --target "$1" --mount -- /bin/sh -c ': > "$1" && rm -f "$1"' sh "$p/.wrendns-e2e-rw" 2>&1)" \
+      || ufail "$3" "$2: $p is not writable in the unit's sandbox: $err"
+  done
+  for p in / /etc /etc/systemd/system /usr /usr/local/lib /var/lib /var/lib/wrendns; do
+    if err="$(nsenter --target "$1" --mount -- /bin/sh -c ': > "$1"' sh "$p/.wrendns-e2e-rw" 2>&1)"; then
+      rm -f "$p/.wrendns-e2e-rw"
+      ufail "$3" "$2: $p is writable in the unit's sandbox"
+    fi
+    grep -q "Read-only file system" <<<"$err" || ufail "$3" "$2: writing in $p failed, but not as a read-only file system: $err"
+  done
+  # ProtectSystem=strict leaves /run writable (with /dev, /proc and /sys, and the private /tmp):
+  # recorded, not failed, as T43.2's note says.
+  if nsenter --target "$1" --mount -- /bin/sh -c ': > "$1" && rm -f "$1"' sh /run/.wrendns-e2e-rw 2>/dev/null; then
+    echo "ops_903 finding: $2: /run is writable in its sandbox"
+  else
+    echo "ops_903: $2: /run is not writable in its sandbox"
+  fi
+  echo "$2: the writable mounts in its sandbox:"
+  nsenter --target "$1" --mount -- findmnt -rn -o TARGET,OPTIONS | awk '$2 ~ /^rw/ {print "  " $1}'
+  kill -0 "$1" 2>/dev/null || ufail "$3" "$2: the instance ended before its sandbox was read"
+}
+# A connection held open with no request (the helper waits 5 s for its line), the instance it
+# starts read while it waits.
+held_instance() { # socket unit-glob binary what
+  local holder pid
+  uh_node hold "$1" 4.5 > /dev/null &
+  holder=$!
+  pid="$(instance_pid "$2" "$3")" || {
+    wait "$holder" || true
+    ufail "$2" "$4: no instance running $3 within 5 s of a held connection"
+  }
+  inspect_instance "$pid" "$4" "$2"
+  sandbox_paths "$pid" "$4" "$2"
+  wait "$holder" || true
+}
+# The job socket closing a connection by its units' conditions: accepted by systemd, closed with
+# no answer, the instance skipped (no wrendns.prev process, nothing failed), the socket listening.
+job_socket_skips() { # why
+  local acc0 acc1 t0 out
+  acc0="$(systemctl show -p NAccepted --value wrendns-update-job.socket)"
+  t0="$(date +%s)"
+  out="$(uh_node ask "$JOB_SOCK" "$NO_JOB_LINE")" || true
+  [ "$out" = CLOSED ] || ufail "$JOB_UNITS" "$1: the job socket did not close the connection with no answer: $out"
+  acc1="$(systemctl show -p NAccepted --value wrendns-update-job.socket)"
+  [ "$acc1" -gt "$acc0" ] || fail "$1: the job socket did not accept the connection (NAccepted $acc0, then $acc1)"
+  journal_wait "$t0" "$JOB_UNITS" "unmet condition" 1 \
+    || ufail "$JOB_UNITS" "$1: no job service instance was skipped by its condition"
+  if pgrep -a -x wrendns.prev; then fail "$1: a wrendns.prev process runs"; fi
+  [ -z "$(systemctl list-units --failed --no-legend --plain "$JOB_UNITS")" ] \
+    || ufail "$JOB_UNITS" "$1: a job service instance is marked failed"
+  systemctl is-active --quiet wrendns-update-job.socket || fail "$1: the job socket stopped listening"
+  [ "$(systemctl show -p Result --value wrendns-update-job.socket)" = success ] \
+    || fail "$1: the job socket's result is $(systemctl show -p Result --value wrendns-update-job.socket)"
+}
+
+# REQ: NFR-003 (T43.2 AC 9) — systemd-analyze security of each of the three services, and the
+# capability bounding set each is configured with (the running ones are read below).
+echo "== ops_903: systemd-analyze security of the helper's services"
+for u in wrendns-update@e2e.service wrendns-update-job@e2e.service "$RECOVER"; do
+  echo "::group::systemd-analyze security $u"
+  systemd-analyze security --no-pager "$u" || fail "systemd-analyze security $u failed"
+  echo "::endgroup::"
+  caps="$(systemctl show -p CapabilityBoundingSet --value "$u" | tr ' ' '\n' | sort | tr '\n' ' ')"
+  [ "$caps" = "cap_kill cap_setgid cap_setuid " ] || fail "$u is configured with the capabilities '$caps'"
+done
+
+# REQ: OPS-903 (T43.2 AC 2; design 13 point 1) — the node user, inside its own unit's mount
+# namespace (ProtectSystem=strict, read-only there), gets a status from the main socket;
+# with no open job the job socket closes its connection by the condition, with no wrendns.prev
+# process (wrendns.prev exists now: the replaces above kept it; the job marker does not).
+echo "== ops_903: the node user reaches both sockets from inside its own unit's sandbox"
+[ "$(systemctl show -p ProtectSystem --value wrendns)" = strict ] || fail "wrendns.service does not have ProtectSystem=strict"
+node_pid="$(systemctl show -p MainPID --value wrendns)"
+{ [ -n "$node_pid" ] && [ "$node_pid" != 0 ]; } || fail "wrendns.service has no main process"
+opts="$(nsenter --target "$node_pid" --mount -- findmnt -n -o OPTIONS --target /usr/local/lib)"
+grep -qE '(^|,)ro(,|$)' <<<"$opts" || fail "/usr/local/lib is not read-only in the node's sandbox ($opts)"
+uh_in_node() {
+  nsenter --target "$node_pid" --mount --wd=/ -- \
+    setpriv --reuid=wrendns --regid=wrendns --init-groups /usr/bin/python3 "$UHC" "$@"
+}
+out="$(uh_in_node ask "$MAIN_SOCK" "$STATUS_LINE")" || true
+grep -q '^ANSWER {.*"ok":true' <<<"$out" || ufail "$MAIN_UNITS" "the node user in its sandbox got no status from the main socket: $out"
+[ -e /usr/local/bin/wrendns.prev ] || fail "no wrendns.prev for the job socket's case"
+[ ! -e "$SWAPPED" ] || fail "a job marker is left before the job socket's case"
+uh_job_from_node() { uh_in_node ask "$JOB_SOCK" "$NO_JOB_LINE"; }
+acc0="$(systemctl show -p NAccepted --value wrendns-update-job.socket)"
+out="$(uh_job_from_node)" || true
+[ "$out" = CLOSED ] || ufail "$JOB_UNITS" "the job socket answered the node in its sandbox with no open job: $out"
+[ "$(systemctl show -p NAccepted --value wrendns-update-job.socket)" -gt "$acc0" ] \
+  || fail "the job socket did not accept the node's connection from its sandbox"
+job_socket_skips "no job marker"
+
+# REQ: OPS-903 (T43.2 AC 2) — root, and a uid in the node's group that is not the node's, are
+# closed with no answer by the helper itself (its log says why).
+echo "== ops_903: root and another uid are closed with no answer"
+t0="$(date +%s)"
+out="$(uh_root ask "$MAIN_SOCK" "$STATUS_LINE")" || true
+[ "$out" = CLOSED ] || ufail "$MAIN_UNITS" "root was answered on the main socket: $out"
+out="$(uh_other ask "$MAIN_SOCK" "$STATUS_LINE")" || true
+[ "$out" = CLOSED ] || ufail "$MAIN_UNITS" "nobody (group wrendns) was answered on the main socket: $out"
+journal_wait "$t0" "$MAIN_UNITS" "a connection from another user was closed" 2 \
+  || ufail "$MAIN_UNITS" "the helper did not log two closed connections from other users"
+
+# REQ: OPS-903 (T43.2 AC 11; design 4.7 "No usable previous binary"; design 13 points 4 and 5) —
+# wrendns.prev gone during an open job: the status (root's and the node's) reports
+# restore_mismatch; the job socket and the recovery unit are both skipped by their condition,
+# neither marked failed; the recovery timer runs within 90 s of the marker. (The 10 minutes
+# with no job before it are not waited for here: see T43.2's note.)
+echo "== ops_903: wrendns.prev removed during a job: skipped units, restore_mismatch"
+cp -p "$JOURNAL" "$WORK/journal.bak"
+sha_now="$(sha256sum /usr/local/bin/wrendns | cut -d' ' -f1)"
+sha_prev="$(sha256sum /usr/local/bin/wrendns.prev | cut -d' ' -f1)"
+mv /usr/local/bin/wrendns.prev /usr/local/bin/.wrendns-e2e-prev
+printf '{"version":1,"job":{"id":"e2e00000000000000000000000000002","origin":"helper","state":"probation","phase":"install","code":null,"sentence":"","from_version":"0.0.0","from_commit":"e2e","to_version":"0.0.1","to_commit":"e2e","from_sha256":"%s","to_sha256":"%s","index":null,"index_date":null,"started":{"boot_id":"e2e","boottime_ms":1,"wall":1},"ended":null,"restart":null,"helper_restarts":[],"ready":true,"start_check_boots":[]}}\n' \
+  "$sha_prev" "$sha_now" > "$JOURNAL"
+chmod 0600 "$JOURNAL"
+cond0="$(systemctl show -p ConditionTimestampMonotonic --value "$RECOVER")"
+: > "$SWAPPED"
+chmod 0600 "$SWAPPED"
+marked="$(date +%s)"
+rc=0
+st="$(/usr/local/bin/wrendns update-helper status 2>&1)" || rc=$?
+[ "$rc" -eq 3 ] || fail "update-helper status exited $rc with a job open and wrendns.prev gone, not 3: $st"
+grep -qF "update_restore_mismatch (severe)" <<<"$st" || fail "the status has no restore_mismatch note: $st"
+grep -qF "the previous binary is missing" <<<"$st" || fail "the status does not say wrendns.prev is missing: $st"
+out="$(uh_node ask "$MAIN_SOCK" "$STATUS_LINE")" || true
+grep -qF '"code":"restore_mismatch"' <<<"$out" || ufail "$MAIN_UNITS" "the node's status has no restore_mismatch: $out"
+job_socket_skips "wrendns.prev gone"
+fired=""
+for _ in $(seq 1 90); do
+  cond="$(systemctl show -p ConditionTimestampMonotonic --value "$RECOVER")"
+  if [ -n "$cond" ] && [ "$cond" != 0 ] && [ "$cond" != "$cond0" ]; then fired=1; break; fi
+  sleep 1
+done
+elapsed=$(( $(date +%s) - marked ))
+systemctl list-timers --all --no-pager wrendns-update-recover.timer || true
+[ -n "$fired" ] || ufail "$RECOVER" "the recovery timer did not run its service within 90 s of the job marker"
+echo "ops_903 measurement: the recovery timer ran its service ${elapsed} s after the job marker appeared"
+[ "$(systemctl show -p ConditionResult --value "$RECOVER")" = no ] \
+  || ufail "$RECOVER" "the recovery service was not skipped by its condition with wrendns.prev gone"
+systemctl is-failed --quiet "$RECOVER" && ufail "$RECOVER" "the skipped recovery service is marked failed"
+if pgrep -a -x wrendns.prev; then fail "a wrendns.prev process runs with wrendns.prev gone"; fi
+rm -f "$SWAPPED"
+cp -p "$WORK/journal.bak" "$JOURNAL"
+mv /usr/local/bin/.wrendns-e2e-prev /usr/local/bin/wrendns.prev
+[ "$(sha256sum /usr/local/bin/wrendns.prev | cut -d' ' -f1)" = "$sha_prev" ] || fail "wrendns.prev did not come back as it was"
+
+# REQ: OPS-903 (T43.2 AC 3; design 13 point 3) — whether systemd counts connections it refuses
+# at MaxConnections toward the trigger limit, on a socket of this test's own (MaxConnections=1,
+# TriggerLimitBurst=5): one connection held, then eight more. Recorded either way.
+echo "== ops_903 measurement: connections refused at MaxConnections and the trigger limit"
+printf '[Socket]\nListenStream=/run/e2e-trigger.sock\nAccept=yes\nMaxConnections=1\nTriggerLimitIntervalSec=60s\nTriggerLimitBurst=5\n' \
+  > /run/systemd/system/e2e-trigger.socket
+printf '[Service]\nExecStart=/bin/sleep 30\nStandardInput=socket\nStandardOutput=journal\n' \
+  > /run/systemd/system/e2e-trigger@.service
+systemctl daemon-reload
+systemctl start e2e-trigger.socket
+uh_root hold /run/e2e-trigger.sock 20 > /dev/null &
+trig_holder=$!
+for _ in $(seq 1 50); do
+  [ "$(systemctl show -p NConnections --value e2e-trigger.socket)" = 1 ] && break
+  sleep 0.1
+done
+[ "$(systemctl show -p NConnections --value e2e-trigger.socket)" = 1 ] || ufail 'e2e-trigger*' "the test socket did not take its first connection"
+uh_root pace /run/e2e-trigger.sock 8 1 x
+counts=""
+for _ in $(seq 1 50); do
+  if [ "$(systemctl show -p Result --value e2e-trigger.socket)" = trigger-limit-hit ]; then counts=yes; break; fi
+  sleep 0.1
+done
+systemctl show -p ActiveState -p Result -p NAccepted -p NConnections -p NRefused e2e-trigger.socket | tr '\n' ' '
+echo
+if [ "$counts" = yes ]; then
+  echo "ops_903 measurement: connections refused at MaxConnections COUNT toward the trigger limit (9 connections, 1 accepted, tripped TriggerLimitBurst=5)"
+else
+  echo "ops_903 measurement: connections refused at MaxConnections do NOT count toward the trigger limit (9 connections, 1 accepted, TriggerLimitBurst=5 not tripped)"
+fi
+kill "$trig_holder" 2>/dev/null || true
+wait "$trig_holder" 2>/dev/null || true
+systemctl stop e2e-trigger.socket 'e2e-trigger@*.service' 2>/dev/null || true
+rm -f /run/systemd/system/e2e-trigger.socket /run/systemd/system/e2e-trigger@.service
+systemctl daemon-reload
+systemctl reset-failed e2e-trigger.socket 2>/dev/null || true
+
+# REQ: OPS-903, NFR-003 (T43.2 AC 9 and 10) — a main service instance as it runs: the binary,
+# root with exactly the three capabilities, the connection, the sandbox's writable paths.
+echo "== ops_903: a running main service instance"
+held_instance "$MAIN_SOCK" "$MAIN_UNITS" /usr/local/bin/wrendns "the main service"
+
+# REQ: OPS-903 (T43.2 AC 2, 4, 9 and 10; ADR-1124 point 1) — with the job marker there, the job
+# socket runs wrendns.prev, with the same capabilities and sandbox; it answers a job verb
+# no_job when the journal's job has ended, and closes root with no answer. The recovery timer is
+# stopped meanwhile: its run would remove a marker that no open job backs.
+echo "== ops_903: the job socket runs wrendns.prev while the job marker is there"
+systemctl stop wrendns-update-recover.timer
+for _ in $(seq 1 100); do
+  case "$(systemctl is-active "$RECOVER" 2>/dev/null || true)" in
+    active | activating | deactivating) sleep 0.1 ;;
+    *) break ;;
+  esac
+done
+grep -q '"state": "committed"' "$JOURNAL" || fail "the journal's job is not ended before the job socket's case: $(cat "$JOURNAL")"
+: > "$SWAPPED"
+chmod 0600 "$SWAPPED"
+held_instance "$JOB_SOCK" "$JOB_UNITS" /usr/local/bin/wrendns.prev "the job service"
+out="$(uh_node ask "$JOB_SOCK" "$NO_JOB_LINE")" || true
+grep -qF '"code":"no_job"' <<<"$out" || ufail "$JOB_UNITS" "wrendns.prev did not answer no_job with no open job: $out"
+t0="$(date +%s)"
+out="$(uh_root ask "$JOB_SOCK" "$NO_JOB_LINE")" || true
+[ "$out" = CLOSED ] || ufail "$JOB_UNITS" "root was answered on the job socket: $out"
+journal_wait "$t0" "$JOB_UNITS" "a connection from another user was closed" 1 \
+  || ufail "$JOB_UNITS" "wrendns.prev did not log the closed connection from root"
+rm -f "$SWAPPED"
+systemctl start wrendns-update-recover.timer
+
+[ -z "$CAP_PROBLEMS" ] || ufail 'wrendns-update*' "the helper's services do not start with exactly CAP_KILL CAP_SETGID CAP_SETUID:$CAP_PROBLEMS"
+
+# REQ: OPS-903 (T43.2 AC 3) — 100 connections at once on each socket, then 2,000 in 10 s on each
+# (both at the same time), from the node user: every one answered or closed, no job started,
+# and afterwards both sockets still listen and a valid request is served.
+echo "== ops_903: 100 connections at once, then 2,000 in 10 s, on each socket"
+jsha="$(sha256sum "$JOURNAL" | cut -d' ' -f1)"
+for s in "$MAIN_SOCK" "$JOB_SOCK"; do
+  out="$(uh_node burst "$s" 100 "$STATUS_LINE")" || fail "the burst on $s failed: $out"
+  echo "ops_903: 100 at once on $s: $out"
+  grep -q ' refused=0 timeout=0$' <<<"$out" || ufail 'wrendns-update*' "100 at once on $s were not all answered or closed: $out"
+done
+# What systemd has taken from a socket's queue so far: accepted plus refused at MaxConnections.
+# (NRefused is empty on a systemd without it; then only the accepted ones are counted.)
+socket_taken() { # unit
+  local a r
+  a="$(systemctl show -p NAccepted --value "$1")"
+  r="$(systemctl show -p NRefused --value "$1")"
+  echo $(( ${a:-0} + ${r:-0} ))
+}
+taken_main="$(socket_taken wrendns-update.socket)"
+taken_job="$(socket_taken wrendns-update-job.socket)"
+uh_node pace "$MAIN_SOCK" 2000 10 "$STATUS_LINE" > "$WORK/pace-main" &
+pace_main=$!
+uh_node pace "$JOB_SOCK" 2000 10 "$STATUS_LINE" > "$WORK/pace-job" &
+pace_job=$!
+wait "$pace_main" || fail "the 2,000 connections to the main socket failed"
+wait "$pace_job" || fail "the 2,000 connections to the job socket failed"
+echo "ops_903: 2,000 in 10 s on $MAIN_SOCK: $(cat "$WORK/pace-main")"
+echo "ops_903: 2,000 in 10 s on $JOB_SOCK: $(cat "$WORK/pace-job")"
+# systemd takes the queued connections at its own pace, after the clients are done: wait (at
+# most 90 s) until it has taken all 2,000 from each socket, or a socket stopped, or (with no
+# NRefused) its count stopped moving for 3 s.
+same=0
+last=""
+for _ in $(seq 1 450); do
+  m="$(socket_taken wrendns-update.socket)"
+  j="$(socket_taken wrendns-update-job.socket)"
+  if [ $(( m - taken_main )) -ge 2000 ] && [ $(( j - taken_job )) -ge 2000 ]; then break; fi
+  systemctl is-active --quiet wrendns-update.socket || break
+  systemctl is-active --quiet wrendns-update-job.socket || break
+  if [ "$m $j" = "$last" ]; then same=$(( same + 1 )); else same=0; last="$m $j"; fi
+  [ -z "$(systemctl show -p NRefused --value wrendns-update.socket)" ] && [ "$same" -ge 15 ] && break
+  sleep 0.2
+done
+# The instances still serving finish within their 5 s read limit.
+for _ in $(seq 1 150); do
+  [ -z "$(systemctl list-units --no-legend --plain "$MAIN_UNITS" "$JOB_UNITS" 2>/dev/null)" ] && break
+  sleep 0.1
+done
+for u in wrendns-update.socket wrendns-update-job.socket; do
+  echo "ops_903: $u after the flood: $(systemctl show -p ActiveState -p Result -p NAccepted -p NConnections -p NRefused "$u" | tr '\n' ' ')"
+done
+for u in wrendns-update.socket wrendns-update-job.socket; do
+  r="$(systemctl show -p Result --value "$u")"
+  systemctl is-active --quiet "$u" \
+    || ufail "$u" "$u stopped listening after 2,000 connections in 10 s (Result=$r): with refusals at MaxConnections counted, TriggerLimitBurst=1000 in 10 s is below the flood; T43.2 sets the final numbers"
+done
+m=$(( $(socket_taken wrendns-update.socket) - taken_main ))
+j=$(( $(socket_taken wrendns-update-job.socket) - taken_job ))
+echo "ops_903: systemd took $m connections from the main socket and $j from the job socket"
+if [ -n "$(systemctl show -p NRefused --value wrendns-update.socket)" ]; then
+  { [ "$m" -ge 2000 ] && [ "$j" -ge 2000 ]; } || fail "systemd had not taken the 2,000 connections from each socket within 90 s ($m, $j)"
+fi
+[ "$(sha256sum "$JOURNAL" | cut -d' ' -f1)" = "$jsha" ] || fail "the flood changed the journal: $(cat "$JOURNAL")"
+[ ! -e /usr/local/bin/.wrendns.new ] || fail "the flood staged a binary"
+out="$(uh_node ask "$MAIN_SOCK" "$STATUS_LINE")" || true
+grep -q '^ANSWER {.*"ok":true' <<<"$out" || ufail "$MAIN_UNITS" "no valid status after the flood: $out"
+job_socket_skips "after the flood"
+helper_installed "after the T43.2 cases"
+rm -rf "$UHC_DIR"
 
 # REQ: OPS-001 (T7.6) — the guided setup on a fresh machine: answers on stdin, the first admin
 # made from the answers (its drop-in removed once the service is up), the answers in the config.
