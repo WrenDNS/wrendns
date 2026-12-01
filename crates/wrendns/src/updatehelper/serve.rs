@@ -272,11 +272,12 @@ fn bin_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "this binary has no directory".into())
 }
 
-/// REQ: OPS-903, NFR-003 (design 4.9; ADR-1125 point 15k) — every descriptor this process
-/// was given from 3 up made close-on-exec, before any child starts: for an `Accept=yes`
-/// service systemd passes the connection as descriptor 3 (`LISTEN_FDS`, named `connection`)
-/// as well as on standard input and output, and a child that inherited it could write to the
-/// node.
+/// REQ: OPS-903, NFR-003 (design 4.9; ADR-1125 points 15k and 26d) — every descriptor this
+/// process was given from 3 up made close-on-exec, before any child starts. With
+/// `StandardInput=socket` systemd passes the connection only as standard input and output (no
+/// descriptor 3, no `LISTEN_` variable; seen on systemd 255 and 257), so on the shipped units
+/// this finds nothing to seal: it stays as defence in depth, for a unit or a systemd that does
+/// pass more, since a child that inherited the connection could write to the node.
 pub(crate) fn seal_inherited_descriptors() -> Result<(), String> {
     wrendns_net::close_on_exec_from(3)
         .map(|_| ())
