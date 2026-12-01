@@ -1,0 +1,6 @@
+$ORIGIN rpz.example.
+$TTL 300
+@ IN SOA ns.example. host.example. 1 3600 600 86400 300
+bad.example.net CNAME .
+*.wild.example.net CNAME *.
+ok.example.net CNAME rpz-passthru.
