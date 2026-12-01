@@ -499,6 +499,7 @@ impl Backend for Fake {
                 checked_unix_seconds: None,
                 error: None,
                 how: "Run: sudo wrendns self-update --channel edge --restart.".into(),
+                helper: None,
             },
             maintenance: None,
         }

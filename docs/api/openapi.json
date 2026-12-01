@@ -8525,7 +8525,7 @@
             }
           },
           "409": {
-            "description": "preview_stale, set_by_file, guarded_change_pending, restarting, would_disconnect_you, no_supervisor, primary_unreachable.",
+            "description": "preview_stale, set_by_file, guarded_change_pending, restarting, would_disconnect_you, no_supervisor, update_running (Restart now while an update is in probation on the node), primary_unreachable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11012,7 +11012,7 @@
           "system"
         ],
         "summary": "Start maintenance on a node.",
-        "description": "For `forSecs` (60 to 86,400; agents at most 7,200; default the node's\n`[node] maintenance_default_secs`, 3,600) the node answers `/readyz` with 503 so load\nbalancers and Kubernetes stop sending it new queries, while every DNS listener keeps\nanswering whatever still arrives. Its alerts and health conditions are left out, and it\ndoesn't stand in elections, until the window ends (by itself, or with DELETE). The window\nsurvives a restart. Starting again replaces the window. `id` is `local` (the node answering)\nor a cluster node's ID, site, or pod name: the request goes to that node over the cluster\nchannel. On the primary under automatic failover, `handover` (default true) hands the primary\nrole to another eligible node first (configuration changes pause for about 30 s); otherwise\nthe primary keeps the role and the answer's `note` says to promote another node first. It\nchanges no configuration, so a GitOps-managed cluster takes it too. Needs the operator role\n(agents: the `ops:maintenance` scope); audit-logged as `node.maintenance.start`.",
+        "description": "For `forSecs` (60 to 86,400; agents at most 7,200; default the node's\n`[node] maintenance_default_secs`, 3,600) the node answers `/readyz` with 503 so load\nbalancers and Kubernetes stop sending it new queries, while every DNS listener keeps\nanswering whatever still arrives. Its alerts and health conditions are left out, and it\ndoesn't stand in elections, until the window ends (by itself, or with DELETE). The window\nsurvives a restart. Starting again replaces the window. `id` is `local` (the node answering)\nor a cluster node's ID, site, or pod name: the request goes to that node over the cluster\nchannel. On the primary under automatic failover, `handover` (default true) hands the primary\nrole to another eligible node first (configuration changes pause for about 30 s); otherwise\nthe primary keeps the role and the answer's `note` says to promote another node first. It\nchanges no configuration, so a GitOps-managed cluster takes it too. A window an update rollout\nowns (a node's update step) is replaced only by an administrator's interactive session\n(`update_running` otherwise). Needs the operator role (agents: the `ops:maintenance` scope);\naudit-logged as `node.maintenance.start`.",
         "operationId": "start",
         "parameters": [
           {
@@ -11056,6 +11056,16 @@
               }
             }
           },
+          "409": {
+            "description": "The node's window belongs to an update rollout, and only an administrator's session may replace it (`update_running`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
             "description": "No reason, or a window too short or too long (`maintenance_invalid`, `maintenance_too_long`; agents at most 2 h).",
             "content": {
@@ -11083,7 +11093,7 @@
           "system"
         ],
         "summary": "End maintenance on a node.",
-        "description": "The node is ready again at once (if it's otherwise ready), and alerts and the health level\ncover it again: conditions that hold count from now, so an alert with `for_secs` waits its\nusual time. Nothing happens if it wasn't in maintenance. `id` as for starting. Needs the\noperator role (agents: `ops:maintenance`); audit-logged as `node.maintenance.end`.",
+        "description": "The node is ready again at once (if it's otherwise ready), and alerts and the health level\ncover it again: conditions that hold count from now, so an alert with `for_secs` waits its\nusual time. Nothing happens if it wasn't in maintenance. `id` as for starting. A window an\nupdate rollout owns (a node's update step) is ended early only by the rollout or an\nadministrator's interactive session, never by a token (`update_running`). Needs the operator\nrole (agents: `ops:maintenance`); audit-logged as `node.maintenance.end`.",
         "operationId": "end",
         "parameters": [
           {
@@ -11109,6 +11119,16 @@
           },
           "404": {
             "description": "No such node (`node_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The node's window belongs to an update rollout, and only the rollout or an administrator's session may end it (`update_running`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -15965,8 +15985,8 @@
         "tags": [
           "config"
         ],
-        "summary": "REQ: OPS-012 (T27.11, ADR-1006) — `[updates] check` for one node. Admins only.",
-        "description": "The node checks for a newer build once a day (or not), from its next start; the files' value wins.",
+        "summary": "REQ: OPS-012 (T27.11, ADR-1006), API-910 (T43.4) — `[updates] check` and `from_ui` for one\nnode. Admins only.",
+        "description": "`check`: the node checks for a newer build once a day (or not), from its next start. `from_ui`\n(*Allow updates from the web UI*, on by default): off hides the Update button for the node and\nmakes it refuse the cluster's update order, at once; it is not a lock (the root update helper\ndoes not read it: `[updates] from_ui = false` in the files, or `sudo wrendns update-helper\ndisable`, is). Turning it back on needs a sign-in from the last 10 minutes. The files' values win.",
         "operationId": "put_updates_settings",
         "parameters": [
           {
@@ -16028,7 +16048,7 @@
             }
           },
           "403": {
-            "description": "Only an admin can change this.",
+            "description": "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16074,7 +16094,7 @@
           "config"
         ],
         "summary": "Removes the `[updates]` setting the API set for one node.",
-        "description": "The node then runs with the config files' setting, or the default, after a restart.",
+        "description": "The node then runs with the config files' setting, or the default (`check` after a restart,\n`from_ui` at once). Where that turns `from_ui` back on, a sign-in from the last 10 minutes is\nneeded.",
         "operationId": "delete_updates_settings",
         "parameters": [
           {
@@ -16126,7 +16146,7 @@
             }
           },
           "403": {
-            "description": "Only an admin can change this.",
+            "description": "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21750,6 +21770,7 @@
           "would_disconnect_you",
           "would_lock_out_admins",
           "no_supervisor",
+          "update_running",
           "target_not_empty",
           "acknowledgement_required",
           "clustered_node",
@@ -25481,6 +25502,15 @@
           },
           "supervisor": {
             "$ref": "#/components/schemas/Supervisor"
+          },
+          "updateProbationUntil": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "REQ: API-910, OPS-903 (T43.4, ADR-1124 point 7) - while the node's update helper reports a\nprobation: when it is judged at the latest (Unix seconds). **Restart now** is refused until\nthen (409 `update_running`), and a staged change waits for the next start after it. Absent\noutside a probation and from an older build.",
+            "minimum": 0
           }
         }
       },
@@ -37094,6 +37124,142 @@
           }
         }
       },
+      "UpdateHelperJob": {
+        "type": "object",
+        "description": "REQ: OPS-903 (T43.4, ADR-1124 point 8) — the helper's last job.",
+        "required": [
+          "id",
+          "state",
+          "fromVersion",
+          "startedUnixSeconds"
+        ],
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The helper's code (`start_failed`, `service_failed`, ...)."
+          },
+          "fromVersion": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "probationUntilUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "While in probation: when it is judged at the latest. **Restart now** waits until then.",
+            "minimum": 0
+          },
+          "startedUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "description": "`downloading`, `verifying`, `installing`, `waiting_ready` or `probation` while it runs;\n`committed`, `committed_unjudged`, `restored`, `restore_failed`, `refused` or `failed` once\nit ended."
+          },
+          "toVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateHelperStatus": {
+        "type": "object",
+        "description": "REQ: OPS-903, API-910 (T43.4, design 4.3, 4.8, 8.4) — a node's update helper, read-only: the\nhelper's own switches are root's (the marker and the files' `[updates] from_ui` are read by the\nhelper, never written through the API), and `fromUi` is the node's switch, which is not a lock.",
+        "required": [
+          "state",
+          "offBy",
+          "switches",
+          "fromUi"
+        ],
+        "properties": {
+          "fromUi": {
+            "type": "boolean",
+            "description": "`[updates] from_ui` as this node runs it (the files, then the switch set here)."
+          },
+          "helperVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The helper's version and its installed units version, from `status.json`."
+          },
+          "job": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateHelperJob",
+                "description": "The helper's last job."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A severe note from the helper (`restore_mismatch`: nothing can be restored automatically)."
+          },
+          "offBy": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What turns updates from the web UI off on this node: `marker` (`sudo wrendns update-helper\ndisable`), `file` (`[updates] from_ui = false` in the configuration files), `environment`\n(`WRENDNS_UPDATES_FROM_UI=false` in the service's environment) and `ui` (the switch\n*Allow updates from the web UI*). The first three are locks root holds; `ui` is not."
+          },
+          "state": {
+            "type": "string",
+            "description": "`absent` (no helper on this node), `present`, `unreachable` (its socket refuses\nconnections), `off` (updates from the web UI are off: see `offBy`) or `units_outdated`."
+          },
+          "switches": {
+            "$ref": "#/components/schemas/UpdateHelperSwitches",
+            "description": "The helper's switches as its `status.json` reports them (read-only)."
+          },
+          "units": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "UpdateHelperSwitches": {
+        "type": "object",
+        "description": "REQ: OPS-903 (T43.4) — the root switches as the helper's `status.json` reports them.",
+        "required": [
+          "marker",
+          "file",
+          "environment"
+        ],
+        "properties": {
+          "environment": {
+            "type": "boolean",
+            "description": "`WRENDNS_UPDATES_FROM_UI=false` in the service's environment."
+          },
+          "file": {
+            "type": "boolean",
+            "description": "`[updates] from_ui = false` in the root-owned configuration files."
+          },
+          "marker": {
+            "type": "boolean",
+            "description": "`/var/lib/wrendns-update/disabled` (`sudo wrendns update-helper disable`)."
+          }
+        }
+      },
       "UpdateStatus": {
         "type": "object",
         "description": "Update status from the signed release index (ADR-046).",
@@ -37117,6 +37283,17 @@
               "null"
             ],
             "description": "Why the last check failed."
+          },
+          "helper": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateHelperStatus",
+                "description": "REQ: OPS-903, API-910 (T43.4) — this node's update helper as the node reads it: the socket,\nthe helper's `status.json` and the node's own switch. Absent until the node has looked (and\nfrom an older build)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "how": {
             "type": "string",

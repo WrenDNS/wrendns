@@ -26,6 +26,29 @@ pub(crate) struct Index {
     pub date: String,
     #[serde(default)]
     pub notes: Option<String>,
+    /// REQ: CLU-902 (T43.5, ADR-1124 point 10) — the target triples the release has an asset for
+    /// (their names and hashes are the helper's; the plan reads only which targets), the oldest
+    /// version that may upgrade straight to it, and the cluster protocol it speaks. Absent from
+    /// older indexes: no asset known, no limit, protocol unknown.
+    #[serde(default)]
+    pub assets: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub upgrade_from: Option<String>,
+    #[serde(default)]
+    pub protocol: Option<u32>,
+}
+
+/// REQ: CLU-902 (T43.5) — the last index this node verified, for the rollout's plan.
+static LAST_INDEX: Mutex<Option<Index>> = Mutex::new(None);
+
+/// The last index this node verified (none before the first check). Read only by the rollout, which
+/// is built for Unix only (ADR-1125 point 22g: unused, and so a warning, elsewhere).
+#[cfg(unix)]
+pub(crate) fn last_index() -> Option<Index> {
+    LAST_INDEX
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 /// Where this build's channel publishes its index (`[updates] index_url` overrides, e.g. a
@@ -107,6 +130,7 @@ pub(crate) fn initial(check: bool) -> UpdateStatus {
         checked_unix_seconds: None,
         error: None,
         how: how(&b.install, &b.channel),
+        helper: None,
     }
 }
 
@@ -170,6 +194,7 @@ async fn check_and_record(status: &Mutex<UpdateStatus>, override_url: Option<&st
     let mut s = status.lock().unwrap_or_else(PoisonError::into_inner);
     match result {
         Ok(ix) => {
+            *LAST_INDEX.lock().unwrap_or_else(PoisonError::into_inner) = Some(ix.clone());
             let state = compare(build_info::VERSION, &ix.version);
             if state == "available" && s.state != "available" {
                 info!(latest = %ix.version, "a newer WrenDNS build is available");

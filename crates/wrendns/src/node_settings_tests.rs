@@ -385,3 +385,139 @@ async fn flt_004_filter_refresh_and_stale_settings() {
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
+
+/// A request from the admin's session signed in `age` seconds ago.
+fn from_admin_session(
+    h: &Harness,
+    age: u64,
+    method: &str,
+    uri: &str,
+    body: Option<&serde_json::Value>,
+) -> axum::http::Request<axum::body::Body> {
+    use wrendns_api::auth;
+    let user = h.auth.state().user(h.admin_id).unwrap().unwrap();
+    let now = crate::pipeline::unix_now().saturating_sub(age);
+    let s = h
+        .auth
+        .start_session(&user, "127.0.0.1".parse().unwrap(), now)
+        .unwrap();
+    let id_hash = auth::crypto::secret_hash(&s.cookie);
+    h.auth
+        .state()
+        .touch_session(&id_hash, crate::pipeline::unix_now())
+        .unwrap();
+    axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("cookie", format!("{}={}", auth::routes::COOKIE, s.cookie))
+        .header("x-csrf-token", &s.csrf)
+        .header("content-type", "application/json")
+        .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            40000,
+        ))))
+        .body(body.map_or_else(axum::body::Body::empty, |b| {
+            axum::body::Body::from(b.to_string())
+        }))
+        .unwrap()
+}
+
+/// REQ: API-910 (T43.4 AC 5 and 6, ADR-1124 point 20, design 8.4) - *Allow updates from the web UI*:
+/// `[updates] from_ui` per node, on by default, admin-only; turning it off applies at once (not
+/// pending a restart) and says it is not a lock; turning it back on (a `PUT` that leaves it on, or a
+/// `DELETE` back to the files) needs a sign-in from the last 10 minutes; an operator is refused.
+#[tokio::test]
+async fn api_910_allow_updates_from_the_web_ui_switch() {
+    let h = bare();
+    let node = me(&h);
+    let (s, _, st) = h.call("GET", "/api/v1/node-settings", None).await;
+    assert_eq!(s, StatusCode::OK, "{st}");
+    assert_eq!(st["sections"][2]["section"], "updates");
+    assert_eq!(
+        st["sections"][2]["fields"]["from_ui"], true,
+        "on by default"
+    );
+    let uri = format!("{UPDATES_URL}/{node}");
+
+    // Off: an admin's token may, at once, with the not-a-lock warning.
+    let (s, _, out) = h
+        .call(
+            "PUT",
+            &format!("{uri}?dryRun=true"),
+            Some(&json!({"from_ui": false})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(out.to_string().contains("It is not a lock"), "{out}");
+    assert!(out.to_string().contains("Applies at once"), "{out}");
+    let (s, _, out) = h.call("PUT", &uri, Some(&json!({"from_ui": false}))).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(!h.src.config.load_full().updates.from_ui);
+    let (_, _, st) = h.call("GET", "/api/v1/node-settings", None).await;
+    assert_eq!(st["sections"][2]["fields"]["from_ui"], false);
+    assert_eq!(
+        st["sections"][2]["pendingRestart"], false,
+        "the switch applies at once: {st}"
+    );
+
+    // Back on: a token never has a recent sign-in; neither has an old session.
+    for body in [json!({"from_ui": true}), json!({"check": true})] {
+        let (s, _, out) = h.call("PUT", &uri, Some(&body)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{out}");
+        assert_eq!(out["code"], "reauth_required", "{out}");
+    }
+    let (s, _, out) = h.call("DELETE", &uri, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{out}");
+    assert_eq!(out["code"], "reauth_required", "{out}");
+    let old = from_admin_session(&h, 11 * 60, "PUT", &uri, Some(&json!({"from_ui": true})));
+    let (s, _, out) = h.send(old).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{out}");
+    assert!(!h.src.config.load_full().updates.from_ui, "still off");
+    // Changing `check` while it stays off needs nothing more.
+    let (s, _, out) = h
+        .call(
+            "PUT",
+            &uri,
+            Some(&json!({"from_ui": false, "check": false})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    // A session signed in just now turns it back on.
+    let fresh = from_admin_session(&h, 60, "PUT", &uri, Some(&json!({"from_ui": true})));
+    let (s, _, out) = h.send(fresh).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(h.src.config.load_full().updates.from_ui);
+
+    // Admin-only: an operator is refused.
+    let op = token(&h, "ops", Role::Operator, None);
+    let (s, _, _) = call_as(&h, &op, "PUT", &uri, Some(&json!({"from_ui": false})), &[]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+/// REQ: API-910 (T43.4 AC 5) - a value the files set is read-only here (409 `set_by_file`), listed
+/// as set by file, and in effect.
+#[tokio::test]
+async fn api_910_a_file_from_ui_is_read_only() {
+    let h = with_toml("[updates]\nfrom_ui = false\n");
+    let node = me(&h);
+    let (_, _, st) = h.call("GET", "/api/v1/node-settings", None).await;
+    assert_eq!(st["sections"][2]["fields"]["from_ui"], false, "{st}");
+    assert!(
+        st["sections"][2]["setByFile"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("from_ui")),
+        "{st}"
+    );
+    let fresh = from_admin_session(
+        &h,
+        60,
+        "PUT",
+        &format!("{UPDATES_URL}/{node}"),
+        Some(&json!({"from_ui": true, "check": false})),
+    );
+    let (s, _, out) = h.send(fresh).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{out}");
+    assert!(out.contains("set_by_file"), "{out}");
+    assert!(!h.src.config.load_full().updates.from_ui);
+}

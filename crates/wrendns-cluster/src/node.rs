@@ -443,6 +443,22 @@ impl Identity {
             .unwrap_or_else(|| self.clone())
     }
 
+    /// REQ: CLU-902 (ADR-1125 point 22d) — the cluster's configuration authority as `cluster.json`
+    /// holds it now, read alone (not the key or the certificates). `None` when the file cannot be
+    /// read or does not parse: the caller decides the cautious side, as no copy from the start is
+    /// used in its place.
+    pub fn authority(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Authority {
+            #[serde(default = "default_authority")]
+            config_authority: String,
+        }
+        let b = std::fs::read(self.dir.join("cluster.json")).ok()?;
+        serde_json::from_slice::<Authority>(&b)
+            .ok()
+            .map(|a| a.config_authority)
+    }
+
     /// Records the cluster's config authority (from the primary's manifests).
     pub fn save_authority(&self, authority: &str) -> Result<(), String> {
         let mut id = self.reload();

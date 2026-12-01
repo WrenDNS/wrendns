@@ -243,7 +243,7 @@ pub(crate) async fn guarded_preview(
         (status = 202, body = GuardedApplied, description = "Staged for the next start, waiting for confirmation, or restarting."),
         (status = 400, body = Problem, description = "The phrase doesn't match, or the request is malformed."),
         (status = 403, body = Problem, description = "Not an admin session, an agent token, another token, or a weakening change without a recent sign-in."),
-        (status = 409, body = Problem, description = "preview_stale, set_by_file, guarded_change_pending, restarting, would_disconnect_you, no_supervisor, primary_unreachable."),
+        (status = 409, body = Problem, description = "preview_stale, set_by_file, guarded_change_pending, restarting, would_disconnect_you, no_supervisor, update_running (Restart now while an update is in probation on the node), primary_unreachable."),
         (status = 421, body = Problem, description = "Ask the primary."),
         (status = 429, body = Problem, description = "Too many requests, or too many failed confirmations from this session."),
     ))]
