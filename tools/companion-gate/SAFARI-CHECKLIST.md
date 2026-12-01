@@ -232,7 +232,7 @@ is still needed. The run of 2026-12-01 used an iPhone 17 simulator (iOS 27.2) fr
 1. **Stubs and tunnel** as in section H (`node stubs/start.mjs --lan 127.0.0.1`, ports 18440 to
    18443 forwarded to the Mac's loopback). The simulator reaches the Mac's loopback as its own.
 2. **Proxy on the Mac.** The simulator uses the Mac's network settings, so the Mac's automatic
-   proxy (`http://127.0.0.1:18440/proxy.pac`, section H) also serves the simulator. Nothing is
+   proxy (`http://127.0.0.1:18440/proxy.pac`, section H) also serves the simulator. No proxy is
    set inside the simulated device.
 3. **The CA into the simulated device only.** Check the CA's SHA-256 against the stubs' start
    line, then `xcrun simctl keychain booted add-root-cert <path to ca.cer>`. The Mac's own

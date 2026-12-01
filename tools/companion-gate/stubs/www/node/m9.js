@@ -28,7 +28,7 @@
     a.id = 'm9-https-echo';
     a.href = `${https}/m9/echo`;
     a.textContent = `${https}/m9/echo`;
-    p.append(a, ': if "__Host-m9" is in its "cookies" list, the browser stored the cookie set on plain HTTP (m9.host_cookie_reaches_https_same_name).');
+    p.append(a, ': if "__Host-m9" is in its "cookies" list, the browser stored the cookie set on plain HTTP. This is read by eye; the page prints no result line for it.');
     document.body.append(p);
   }
   const st = document.getElementById('status');
