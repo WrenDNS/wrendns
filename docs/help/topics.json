@@ -1491,7 +1491,7 @@
       "summary": "Each named device shows when its name last changed and what changed it: an administrator, an operator, an agent, an API token, Basic credentials, an import, a restore, or the config file. Editing its groups, addresses, kind or location leaves this as it was; a rename sets it again.",
       "when": "You want to know whether a person or a script gave a device its current name.",
       "example": "A device renamed in the UI by an administrator shows \"Name set 2 hours ago by an administrator\", and moving it to another group later does not change that.",
-      "caution": "A name set before this was recorded shows no time and no origin. The record is kept by the node that takes the writes; a replica shows only what it saw itself.",
+      "caution": "A name set before this was recorded shows no time and no origin; one changed by a path that doesn't say who (WrenDNS's own repair of stored names) shows the time alone. The record is kept by the node that takes the writes; a replica shows only what it saw itself.",
       "docs": "naming-devices-in-the-ui"
     },
     {

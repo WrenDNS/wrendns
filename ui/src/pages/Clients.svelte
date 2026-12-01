@@ -47,10 +47,12 @@
     restore: 'a restore',
     config_file: 'the config file',
   };
+  // A change time with origin `unknown` (a path that does not say who, such as the node's own
+  // repair of stored names) shows the time alone; only a name with no time predates the record.
   const nameOriginLine = (c: S['ClientInfo']) => {
     const by = originText[c.nameOrigin ?? ''];
-    if (!by) return 'Name set before WrenDNS recorded who sets names';
-    return c.nameChangedAt ? `Name set ${ago(c.nameChangedAt)} by ${by}` : `Name set by ${by}`;
+    if (c.nameChangedAt) return by ? `Name set ${ago(c.nameChangedAt)} by ${by}` : `Name set ${ago(c.nameChangedAt)}`;
+    return by ? `Name set by ${by}` : 'Name set before WrenDNS recorded who sets names';
   };
   // REQ: T24.14 (API-012) — name the router that named the device ("udm", "home-assistant"),
   // not the bare word "router". Its type (UniFi, Home Assistant) comes from GET /api/v1/routers (T23.7).
