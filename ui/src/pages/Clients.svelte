@@ -206,6 +206,27 @@
       .catch((e) => (rhythmError = e));
   });
 
+  // REQ: DSC-919 (T31.10a) — "Use this name": the CMDB hint's name copied into the configuration as a
+  // rename by the person who clicks (the usual device write, audited); the device keeps everything else.
+  let hintStatus = $state<{ name: string; text: string; ok: boolean } | null>(null);
+  async function useHintName(c: S['ClientInfo']) {
+    const h = c.cmdbHint;
+    if (!h || h.nameHidden) return;
+    try {
+      await api.putClient(c.id ?? c.name, {
+        name: h.name,
+        match: c.match,
+        groups: c.groups,
+        kind: c.kind ?? undefined,
+        location: c.locationPinned ? (c.location ?? undefined) : undefined,
+      });
+      hintStatus = { name: h.name, text: `Renamed to “${h.name}”.`, ok: true };
+      load();
+    } catch (e) {
+      hintStatus = { name: c.name, text: e instanceof Error ? e.message : String(e), ok: false };
+    }
+  }
+
   async function remove(name: string) {
     try {
       await api.deleteClient(name);
@@ -259,6 +280,9 @@
   {:else if tab === 'devices'}
     <section class="card">
       <h2>Devices</h2>
+      {#if hintStatus}
+        <p class={`notice small ${hintStatus.ok ? 'ok' : 'bad'}`} role="status" data-testid="cmdb-hint-status">{hintStatus.text}</p>
+      {/if}
       {#if configured.length === 0}
         <p class="empty">No devices yet. Click an address anywhere (here, the dashboard, or the query log) and choose “Name this device…”, or add <code>[[client]]</code> entries to the config file.</p>
       {:else}
@@ -290,6 +314,30 @@
                           <span role="status" aria-live="polite">{copyStatus(`line:${c.name}`)}</span>
                         </div>
                       {/if}
+                    {/if}
+                    <!-- REQ: DSC-919 (T31.10a) — the person it belongs to (hashed at privacy level 1). -->
+                    {#if c.owner}
+                      <div class="muted small" data-testid="device-owner">
+                        Owner <span class:mono={c.ownerHidden}>{c.owner}</span>{#if c.ownerHidden} <span class="muted">(hidden at this privacy level)</span>{/if}
+                        <HelpButton id="device-owner" />
+                      </div>
+                    {/if}
+                    <!-- REQ: DSC-919, DSC-901 (T31.10a) — the CMDB companion's hint, beside the configured name, never instead of it. -->
+                    {#if c.cmdbHint}
+                      {@const h = c.cmdbHint}
+                      <div class="small" data-testid="cmdb-hint">
+                        <span class="badge info">from the CMDB</span>
+                        <b class:mono={h.nameHidden}>{h.name}</b>{#if h.class} <span class="muted">({h.class})</span>{/if}
+                        {#if h.stale}<span class="badge warn" data-testid="cmdb-hint-stale" title={`Written ${ago(h.at)}: older than 7 days`}>stale</span>{/if}
+                        {#if h.nameHidden}
+                          <span class="muted">(hidden at this privacy level)</span>
+                        {:else if h.name !== c.name && canEdit && c.source === 'api'}
+                          <button type="button" class="link small copy-btn" aria-label={`Use the CMDB name for ${c.name}`} onclick={() => useHintName(c)}>Use this name</button>
+                        {:else if h.name !== c.name && c.source !== 'api'}
+                          <span class="muted">(defined in the config file: change the name there)</span>
+                        {/if}
+                        <HelpButton id="cmdb-hint" />
+                      </div>
                     {/if}
                   </td>
                   <td class="mono small">{c.match.join(', ')}</td>

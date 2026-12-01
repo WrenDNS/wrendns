@@ -354,3 +354,90 @@ test('dsc_919 device id is shown and kept across a rename', async () => {
     await r.delete(`/api/v1/clients/${id}`, { headers: h() });
   }
 });
+
+// REQ: DSC-919 (T31.10a) — the owner field of the naming form, and the CMDB companion's hint beside the
+// configured name with "from the CMDB" and "Use this name" (a rename by the person, through the usual
+// device write). The hint is written through the API as the companion would (an operator may too).
+test('dsc_919 the owner and the CMDB hint with its copy button', async () => {
+  const name = 'e2e-owner-hint';
+  const hinted = 'E2E office printer';
+  const ip = '192.0.2.81';
+  const r = page.request;
+  const made = await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: [ip] } });
+  expect(made.status()).toBe(200);
+  const id = (await made.json()).after.id as string;
+  const top = /\/api\/v1\/stats\/top\?.*kind=clients/;
+  await page.route(top, async (route) => {
+    await route.fulfill({ json: { items: [{ key: ip, count: 2, name, groups: ['default'] }], missingNodes: [] } });
+  });
+  try {
+    // The owner, set in the naming form.
+    await page.goto('/#/clients?tab=seen');
+    await page.reload();
+    await page.getByRole('button', { name: ip, exact: true }).first().click();
+    await page.getByRole('menuitem', { name: 'Name this device…' }).click();
+    const owner = page.locator('input[name="device-owner"]');
+    await expect(owner).toHaveValue('');
+    await owner.fill('Alex Example');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+    expect((await (await r.get(`/api/v1/clients/${id}`)).json()).owner).toBe('Alex Example');
+
+    // A hint for an ID no device holds is 404; for this device it is stored.
+    const missing = await r.put('/api/v1/clients/dev_ffffffffffffffffffffffffffffffff/cmdb-hint', {
+      headers: h(),
+      data: { uid: 'ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0', name: hinted },
+    });
+    expect(missing.status()).toBe(404);
+    const stored = await r.put(`/api/v1/clients/${id}/cmdb-hint`, {
+      headers: h(),
+      data: { uid: 'ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0', name: hinted, class: 'printer' },
+    });
+    expect(stored.status()).toBe(200);
+
+    // The Devices tab: the owner, the hint beside the name, its help, and "Use this name".
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    const row = page.getByRole('row').filter({ hasText: name });
+    await expect(row.getByTestId('device-owner')).toContainText('Alex Example');
+    await expect(row.getByTestId('device-owner').getByRole('button', { name: /help/i })).toBeVisible();
+    const hint = row.getByTestId('cmdb-hint');
+    await expect(hint).toContainText('from the CMDB');
+    await expect(hint).toContainText(hinted);
+    await expect(hint).toContainText('(printer)');
+    await expect(hint.getByTestId('cmdb-hint-stale')).toHaveCount(0);
+    await expect(hint.getByRole('button', { name: /help/i })).toBeVisible();
+    await hint.getByRole('button', { name: `Use the CMDB name for ${name}` }).click();
+    await expect(page.getByTestId('cmdb-hint-status')).toContainText(`Renamed to “${hinted}”.`);
+
+    // The same device, by its ID: renamed, the owner and the hint kept.
+    const after = await (await r.get(`/api/v1/clients/${id}`)).json();
+    expect(after.name).toBe(hinted);
+    expect(after.owner).toBe('Alex Example');
+    expect(after.cmdbHint.name).toBe(hinted);
+    const renamedRow = page.getByRole('row').filter({ hasText: hinted }).first();
+    await expect(renamedRow.getByRole('button', { name: /Use the CMDB name/ })).toHaveCount(0);
+
+    // A stale hint (mocked: written 8 days ago) is marked.
+    await page.route(/\/api\/v1\/clients(\?.*)?$/, async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      for (const c of body.items ?? []) {
+        if (c.id === id && c.cmdbHint) {
+          c.cmdbHint.stale = true;
+          c.cmdbHint.at = Math.floor(Date.now() / 1000) - 8 * 86_400;
+        }
+      }
+      await route.fulfill({ response: res, json: body });
+    });
+    try {
+      await page.reload();
+      await expect(page.getByRole('row').filter({ hasText: hinted }).first().getByTestId('cmdb-hint-stale')).toBeVisible();
+    } finally {
+      await page.unroute(/\/api\/v1\/clients(\?.*)?$/);
+    }
+  } finally {
+    await page.unroute(top);
+    await r.delete(`/api/v1/clients/${id}`, { headers: h() });
+  }
+});
