@@ -84,7 +84,7 @@ npm run test:e2e                # the Playwright suite (needs a built binary)</c
       <tr><td><code>docs/config-schema.json</code>, and the <a href="config.html">configuration reference</a></td><td>The doc comments in <code>crates/wrendns-config/src/schema.rs</code></td><td><code>UPDATE_SCHEMA=1 cargo test -p wrendns-config doc_002_committed_schema</code></td></tr>
       <tr><td><code>docs/v1-requirements.md</code></td><td>The requirement IDs in code and test names, the roadmap, and <code>spec/trace-evidence.toml</code></td><td><code>python3 spec/trace.py</code> (<code>--check</code> verifies)</td></tr>
       <tr><td>The Grafana dashboard and the alert rules</td><td>The generators under <code>deploy/grafana</code> and <code>deploy/prometheus</code></td><td><code>python3 deploy/grafana/build.py</code>, <code>bash deploy/prometheus/build.sh</code> (<code>--check</code> verifies)</td></tr>
-      <tr><td><code>ui/src/lib/icons/brands.ts</code>, <code>map.data.ts</code></td><td>The curated list and the two icon packs</td><td>See <a href="dev-icons.html">Extend the domain icons</a></td></tr>
+      <tr><td><code>ui/src/lib/icons/brands.json</code>, <code>map.data.ts</code></td><td>The curated list and the two icon packs</td><td>See <a href="dev-icons.html">Extend the domain icons</a></td></tr>
     </tbody>
   </table></div>
   <div class="callout warn"><p><b>Regenerate the requirements trace last.</b> It reads what the other generators wrote, so after you change an API or a test name, <code>python3 spec/trace.py --check</code> can say the file is stale even though you ran it earlier. Run it again, then re-run the gate.</p></div>

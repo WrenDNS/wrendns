@@ -8731,7 +8731,7 @@ test('dsc_009 refused read shows on the inventory page', async () => {
 // REQ: OBS-039 (ADR-167) — domain icons: a brand tile for a name the map knows (Netflix), a monogram
 // or a house for the rest. The Domain icons card (Settings → Account) picks Brand and monogram,
 // Monogram only (no brand tile) or Off, and Default (20 px) or Small (16 px); the choice is kept for
-// this user in this browser. The glyphs are a lazy chunk: loading it must not trip the CSP.
+// this user in this browser. The glyphs are data the node serves (ADR-1125 point 25): fetching them must not trip the CSP.
 test('obs_039 domain icons', async () => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await query('www.netflix.com').catch(() => -1);

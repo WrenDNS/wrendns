@@ -155,3 +155,7 @@ Nothing here is open after that decision. If brotli is looked at again, the ques
 ## Implemented: the glossary on demand (2026-11-26)
 
 Idea 1 was built, not as a lazy chunk (the gate counts every file in `ui/dist`, so that would save nothing) but as data fetched from the node: the glossary is embedded in the server outside `ui/dist` and served at `/help/topics.json`. Gate: 508.0 KiB before, 459.2 KiB after (-48.8 KiB). See the ADR-1020 amendment in `spec/11-decisions.md`. The first load still fetches the file (161,052 bytes (157 KiB) raw and 51,659 bytes (about 50 KiB) at `gzip -9`, not gzipped on the wire), after first paint and once per page load, because the "?" tooltips need the titles.
+
+## Implemented: the brand glyphs as data (2026-11-30, T43.7)
+
+The updates from the UI (T43.7) did not fit: the gate was 503.8 KiB before them and 518.3 KiB with them, their sentences already moved into the glossary. The brand glyphs (the `brands-*.js` chunk, 23.4 KiB) are data and now go the glossary's way: `ui/scripts/brand-icons.mjs` writes `ui/src/lib/icons/brands.json`, `wrendns-api` embeds it outside `ui/dist` and serves `/icons/brands.json` (the UI asks with a content hash, `max-age=3600`), and the icons fetch it when the first brand icon is drawn. Gate: 495.0 KiB with T43.7 (-23.3 KiB). The binary carries the 57,963 bytes raw. See ADR-1125 point 25f and the ADR-1020 amendment of 2026-11-30.
