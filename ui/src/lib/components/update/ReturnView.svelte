@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // REQ: API-910 (T43.7, T43.6; design 8.1 steps 4 and 5, 8.4, D5; ADR-1125 points 25a and 29) — the
+  // REQ: API-910 (T43.7, T43.6; design 8.1 steps 4 and 5, 8.4, D5; ADR-1125 points 25a and 27) — the
   // OIDC admin's return page: the entry node sends the browser back to the Cluster page with the
   // outcome in the address's #fragment, which the main bundle took out of the address at once
   // (`takeUpdateReturn`) and keeps in memory. Anyone can write such a link, so the page states only

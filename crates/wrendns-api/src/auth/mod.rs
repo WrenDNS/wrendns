@@ -413,7 +413,7 @@ pub struct Auth {
     /// REQ: API-910 (ADR-1125 point 24f) — update plans each caller asked through this node in its
     /// current minute.
     update_plans: crate::updates_api::PlanCallers,
-    /// REQ: API-910 (ADR-1125 point 31a) — the browser bindings this node's update proof begins
+    /// REQ: API-910 (ADR-1125 point 29a) — the browser bindings this node's update proof begins
     /// issued, by hash, until a return uses them or they are 5 minutes old.
     update_bindings: crate::updates_api::IssuedBindings,
 }
@@ -509,7 +509,7 @@ impl Auth {
         }
     }
 
-    /// REQ: API-910 (ADR-1125 point 31a) — the browser bindings this node's update proof begins
+    /// REQ: API-910 (ADR-1125 point 29a) — the browser bindings this node's update proof begins
     /// issued: only a return that carries one of them goes to the primary.
     pub fn update_bindings(&self) -> &crate::updates_api::IssuedBindings {
         &self.update_bindings
@@ -1116,13 +1116,13 @@ impl Auth {
         }
     }
 
-    /// REQ: API-910 (T43.6, design 8.1, ADR-1125 point 30a) — today's sign-in lockout for an update
+    /// REQ: API-910 (T43.6, design 8.1, ADR-1125 point 28a) — today's sign-in lockout for an update
     /// proof made on this node itself: the seconds `username` must wait, if it is locked.
     pub fn update_proof_locked(&self, username: &str, now: u64) -> Option<u64> {
         self.locked(&format!("u:{}", username.to_lowercase()), now)
     }
 
-    /// REQ: API-910 (T43.6, design 8.1, ADR-1125 point 30a) — a refused update proof made on this
+    /// REQ: API-910 (T43.6, design 8.1, ADR-1125 point 28a) — a refused update proof made on this
     /// node itself (an OIDC flow's return or code) counts in today's sign-in lockout for the user
     /// name, as a wrong password there does.
     pub fn update_proof_failed(&self, username: &str, now: u64) {

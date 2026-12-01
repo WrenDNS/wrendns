@@ -366,7 +366,7 @@ test('api_910 oidc admin signs in again', async ({ browser }) => {
   await page.context().close();
 });
 
-// REQ: API-910 (T43.6 criterion 4, ADR-1125 point 29) — the button reaches the e2e server's own
+// REQ: API-910 (T43.6 criterion 4, ADR-1125 point 27) — the button reaches the e2e server's own
 // `POST /api/v1/updates/proof/oidc` (not mocked): the route exists, checks the session and the body,
 // and answers in words; for this local account (shown as an OIDC one by the mocked status) it is
 // "give the password", never the old "can't check a single sign-on proof yet".
@@ -401,7 +401,7 @@ test('api_910 a crafted return link states nothing the cluster does not report',
   await page.goto('/#/cluster?update=failed&code=made_up_code&reason=made_up_reason');
   await expect(page.getByTestId('update-return-failed')).toContainText("The cluster's primary refused it.");
   await expect(page.getByTestId('update-return-failed')).not.toContainText('made up');
-  // REQ: API-910 (ADR-1125 point 29) — nor a blocker reason it does not know.
+  // REQ: API-910 (ADR-1125 point 27) — nor a blocker reason it does not know.
   await page.goto('about:blank');
   await page.goto('/#/cluster?update=failed&code=update_blocked&reason=evil_reason_words');
   await expect(page.getByTestId('update-return-failed')).toContainText('The update is blocked now.');
@@ -434,7 +434,7 @@ test('api_910 a crafted return link states nothing the cluster does not report',
   await ctx.close();
 });
 
-// REQ: API-910 (ADR-1125 point 29) — a return page whose read of the update status fails says so,
+// REQ: API-910 (ADR-1125 point 27) — a return page whose read of the update status fails says so,
 // with a retry, and never reads it as "no update under way".
 test('api_910 a failed status read on the return page offers a retry', async ({ browser }) => {
   const { page, m, problems } = await open(browser, 'admin', { overviewFails: true });

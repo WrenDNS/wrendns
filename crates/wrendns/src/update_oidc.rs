@@ -26,10 +26,10 @@
 //!
 //! Every refusal is `update.proof_failed` with its reason, never a state, a code, a binding or a
 //! handle (a refusal because of a lock, after the flow or the code wait was taken, with the reason
-//! `locked`, not counted; a state no flow has writes nothing, ADR-1125 point 29e); refusals that
+//! `locked`, not counted; a state no flow has writes nothing, ADR-1125 point 27e); refusals that
 //! arrive forwarded count in the entry node's buckets like a wrong password, and those made on the
 //! primary itself in today's sign-in lockout by user name, except a direct return of a flow begun
-//! through another node, which counts against that node (ADR-1125 point 31b).
+//! through another node, which counts against that node (ADR-1125 point 29b).
 
 use std::sync::Arc;
 
@@ -313,7 +313,7 @@ fn refuse(
     let reason = refusal.reason.clone().unwrap_or_default();
     let locked = match (count, via.forwarded) {
         (true, true) => ur::hub(src).proofs().fail(&via.node, user, clock(src)),
-        // REQ: API-910 (design 8.1, ADR-1125 point 30a) — a proof made on the primary itself
+        // REQ: API-910 (design 8.1, ADR-1125 point 28a) — a proof made on the primary itself
         // counts in today's sign-in lockout by user name.
         (true, false) => {
             auth.update_proof_failed(user, clock(src));
@@ -336,7 +336,7 @@ fn locked_out(wait: u64) -> Refused {
     .wait(wait)
 }
 
-/// REQ: API-910 (design 8.1, ADR-1125 points 30c and 31b) — a forwarded return held as a proof being
+/// REQ: API-910 (design 8.1, ADR-1125 points 28c and 29b) — a forwarded return held as a proof being
 /// checked in its node's buckets, as a forwarded password proof is: refused while the node or its
 /// key is locked, counted until its answer is known, released when dropped. A return on the primary
 /// itself is not refused by the sign-in lockout: it has nothing to guess (a one-use 128-bit state,
@@ -477,7 +477,7 @@ async fn callback(
     let pending = oidc
         .as_ref()
         .and_then(|o| o.take_update(state.expose(), clock(&src)));
-    // REQ: API-910 (ADR-1125 point 29e) — a state no flow has is refused without an audit row or a
+    // REQ: API-910 (ADR-1125 point 27e) — a state no flow has is refused without an audit row or a
     // count: the callback needs no sign-in, so anyone can send one (to any node), and counting it
     // would let them lock an entry node's forwarded proofs or fill the audit log; a state can't be
     // guessed (128 random bits), so nothing is learned by trying.
@@ -496,12 +496,12 @@ async fn callback(
         user.clone(),
     );
     let hold = off_async(move || -> Result<Hold, Refused> {
-        // REQ: API-910 (design 8.1, ADR-1125 point 30c) — a forwarded return is a forwarded proof:
+        // REQ: API-910 (design 8.1, ADR-1125 point 28c) — a forwarded return is a forwarded proof:
         // refused while its node or its key is locked, and held as being checked until counted.
-        // The flow is spent: the refusal is audited (`locked`, not counted, ADR-1125 point 31c).
+        // The flow is spent: the refusal is audited (`locked`, not counted, ADR-1125 point 29c).
         let hold = Hold::take(&s, &v, &u)
             .inspect_err(|_| record_refusal(&a, &v, &u, &op, "locked", false))?;
-        // REQ: API-910 (design 8.1 step 3, ADR-1125 points 30d and 31b) — the provider returns to
+        // REQ: API-910 (design 8.1 step 3, ADR-1125 points 28d and 29b) — the provider returns to
         // the entry node's own callback (the flow's redirect URI): a return through any other node
         // is `binding_mismatch`, counted against the node it came through; a return on the
         // primary's own callback of a flow begun through another node counts against that node
@@ -704,7 +704,7 @@ async fn code(
         let now = clock(&s);
         // As for a password proof: the limits and the attempt in one lock section first.
         // The code wait is spent: a refusal because of a lock is audited (`locked`, not counted,
-        // ADR-1125 point 31c).
+        // ADR-1125 point 29c).
         let held = if v.forwarded {
             let reserved = ur::hub(&s).proofs().reserve(&v.node, &b.user, now);
             Some(reserved.inspect_err(|_| {
@@ -713,7 +713,7 @@ async fn code(
         } else {
             None
         };
-        // REQ: API-910 (design 8.1, ADR-1125 point 30a) — a code entered on the primary itself
+        // REQ: API-910 (design 8.1, ADR-1125 point 28a) — a code entered on the primary itself
         // counts in today's sign-in lockout (and is refused while it holds).
         let checked = auth.check_update_code(&b.user, totp.expose(), !v.forwarded, now);
         let counted = matches!(checked, Err(CodeRefusal::WrongCode | CodeRefusal::NotAdmin));

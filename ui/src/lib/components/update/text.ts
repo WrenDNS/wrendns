@@ -7,7 +7,7 @@ import { ApiError } from '../../api';
 import { clock, known, say, sentence } from '../../updates.svelte';
 
 /**
- * A blocker in words. REQ: API-910 (ADR-1125 point 29) — only a reason the glossary knows: a reason
+ * A blocker in words. REQ: API-910 (ADR-1125 point 27) — only a reason the glossary knows: a reason
  * it doesn't know (a return address can carry any) is never echoed.
  */
 export const blockerText = (b: string) => (b && known(b) ? sentence(say(b)) : say('problem:update_blocked'));

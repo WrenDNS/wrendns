@@ -264,7 +264,7 @@ pub struct UpdateCodeCall {
 /// REQ: API-910 (design 8.1 step 1) — the browser-binding cookie of an update proof flow: sent back
 /// on the provider's redirect to the callback (`SameSite=Lax`: a `Strict` cookie isn't), 5 minutes.
 pub const UPDATE_BIND_COOKIE: &str = "wrendns_upd_bind";
-/// REQ: API-910 (design 8.1 step 5, ADR-1125 point 29) — the same binding for a code wait, scoped
+/// REQ: API-910 (design 8.1 step 5, ADR-1125 point 27) — the same binding for a code wait, scoped
 /// to the code route (`SameSite=Strict`: the page sends it itself), 2 minutes.
 pub const UPDATE_CODE_COOKIE: &str = "wrendns_upd_code";
 
@@ -630,7 +630,7 @@ pub(crate) async fn update_plan(
         )
         .retry_after(wait));
     }
-    // REQ: API-910 (ADR-1125 point 29) — every caller that is not an admin's own (operators, agent
+    // REQ: API-910 (ADR-1125 point 27) — every caller that is not an admin's own (operators, agent
     // tokens) shares [`PLANS_NON_ADMIN`] a minute through this node, so admins keep at least
     // [`PLANS_PER_CALLER`] of the primary's 30 for this node however many operators plan at once.
     if (p.role != Role::Admin || p.agent.is_some())
@@ -648,7 +648,7 @@ pub(crate) async fn update_plan(
 /// REQ: API-910 (ADR-1125 point 24f) — the most update plans one caller asks through a node in a
 /// minute (the primary takes 30 a minute from each node).
 pub const PLANS_PER_CALLER: u32 = 6;
-/// REQ: API-910 (ADR-1125 point 29) — the most update plans every non-admin caller together asks
+/// REQ: API-910 (ADR-1125 point 27) — the most update plans every non-admin caller together asks
 /// through a node in a minute: the primary's 30 less one admin's share.
 pub const PLANS_NON_ADMIN: u32 = 24;
 /// The key every non-admin caller shares (no caller's own key has this form).
@@ -687,7 +687,7 @@ impl PlanCallers {
     }
 }
 
-/// REQ: API-910 (design 8.1 steps 1 and 3, ADR-1125 point 31a) — the browser bindings this node's
+/// REQ: API-910 (design 8.1 steps 1 and 3, ADR-1125 point 29a) — the browser bindings this node's
 /// update proof begins issued, by their hash, each until a return uses it or it is 5 minutes old (a
 /// flow's life). The callback needs no sign-in, so only a return whose binding cookie is one of
 /// these goes to the primary: a made-up cookie sends nothing and uses up nothing. Bounded: a begin
@@ -1130,7 +1130,7 @@ pub(crate) async fn update_proof_oidc(
     match backend.update_proof_begin(begin).await {
         // The provider's address only (an `http(s)` URL), never another place.
         Ok(url) if url.starts_with("https://") || url.starts_with("http://") => {
-            // REQ: API-910 (ADR-1125 point 31a) — only a return with this binding goes on.
+            // REQ: API-910 (ADR-1125 point 29a) — only a return with this binding goes on.
             auth.update_bindings().issue(&binding, crate::plans::now());
             let https = crate::auth::routes::is_https(&auth, &ext, &headers);
             let mut r = Json(UpdateOidcBegun { authorize_url: url }).into_response();
@@ -1269,10 +1269,10 @@ pub(crate) async fn oidc_return(
     let binding = crate::auth::routes::cookie(headers, UPDATE_BIND_COOKIE)
         .unwrap_or_default()
         .to_owned();
-    // REQ: API-910 (ADR-1124 point 18, ADR-1125 point 30g) — the return makes the primary perform
+    // REQ: API-910 (ADR-1124 point 18, ADR-1125 point 28g) — the return makes the primary perform
     // the operation, so a request through the cloud's tunnel sends nothing, as the begin is refused.
     let tunnel = ext.get::<ThroughTunnel>().is_some();
-    // REQ: API-910 (ADR-1125 points 30f and 31a) — the callback needs no sign-in: only a state of
+    // REQ: API-910 (ADR-1125 points 28f and 29a) — the callback needs no sign-in: only a state of
     // the exact shape the primary makes (`upd_` and 32 lowercase hexadecimal digits), a code within
     // 4 KiB and a binding cookie this node's own begin issued (used once) go to the primary;
     // anything else goes nowhere and uses up nothing.
