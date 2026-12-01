@@ -326,7 +326,8 @@ mod tests {
                 "qlog_answers".to_owned(),
                 "own_fetch_bypass".to_owned(),
                 "geoip_databases".to_owned(),
-                "ui_updates".to_owned()
+                "ui_updates".to_owned(),
+                "registry_ids".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

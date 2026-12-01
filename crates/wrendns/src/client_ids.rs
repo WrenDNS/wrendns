@@ -48,7 +48,7 @@ pub(crate) fn new_id() -> String {
 /// [`new_id`] as the configuration's string type.
 pub(crate) fn new_safe_id() -> SafeString {
     // A `dev_` ID is plain ASCII: it is always a valid string.
-    SafeString::new(&new_id()).unwrap_or_default()
+    SafeString::new(new_id()).unwrap_or_default()
 }
 
 /// The ID a map row holds, if it has the ID's form.
@@ -116,6 +116,9 @@ fn macs_of(c: &ClientConfig) -> Vec<String> {
 /// One write of [`plan`]: `(kind, name, body)`.
 pub(crate) type Row = (String, String, String);
 
+/// The device CI a MAC selects in the CMDB (the upgrade's read).
+pub(crate) type CiLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 /// The writes that give every device of `cfg` without an ID one: the stored row of a device made
 /// through the API (`api`, by name) gets the ID in its body, a file's device gets a map row. The ID
 /// is the map's for the name when it has one (a promoted primary's inherited map, or the blob's
@@ -126,7 +129,7 @@ pub(crate) fn plan(
     cfg: &Config,
     api: &[Managed],
     map: &[(String, String)],
-    cmdb: Option<&dyn Fn(&str) -> Option<String>>,
+    cmdb: Option<CiLookup<'_>>,
 ) -> Vec<Row> {
     let mut used: HashSet<String> = cfg
         .client
@@ -206,12 +209,7 @@ pub(crate) fn mint_in(state: &State, cfg: &Config, data_dir: &Path) -> bool {
         None
     };
     let rows = match &lookup {
-        Some(look) => plan(
-            cfg,
-            &api,
-            &map,
-            Some(look as &dyn Fn(&str) -> Option<String>),
-        ),
+        Some(look) => plan(cfg, &api, &map, Some(look as CiLookup<'_>)),
         None => plan(cfg, &api, &map, None),
     };
     let mut wrote = false;
