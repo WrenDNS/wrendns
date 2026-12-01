@@ -139,6 +139,8 @@ pub enum CodeRefusal {
     WrongCode,
     /// The account is disabled or not an admin here (`reauth_failed`, `not_admin`).
     NotAdmin,
+    /// Today's sign-in lockout holds for the user (a code entered on this node): seconds to wait.
+    Locked(u64),
     /// The user store can't be read.
     Unavailable,
 }
@@ -411,6 +413,9 @@ pub struct Auth {
     /// REQ: API-910 (ADR-1125 point 24f) — update plans each caller asked through this node in its
     /// current minute.
     update_plans: crate::updates_api::PlanCallers,
+    /// REQ: API-910 (ADR-1125 point 27f) — update proof returns this node's callback handed to the
+    /// primary in its current minute.
+    update_returns: crate::updates_api::PlanCallers,
 }
 
 /// A slot for one password check; given back when dropped.
@@ -500,7 +505,14 @@ impl Auth {
             password_checks: std::sync::atomic::AtomicU32::new(0),
             audit_gap: Mutex::new(None),
             update_plans: crate::updates_api::PlanCallers::default(),
+            update_returns: crate::updates_api::PlanCallers::default(),
         }
+    }
+
+    /// REQ: API-910 (ADR-1125 point 27f) — the count of update proof returns this node handed to
+    /// the primary.
+    pub fn update_returns(&self) -> &crate::updates_api::PlanCallers {
+        &self.update_returns
     }
 
     /// REQ: API-910 (ADR-1125 point 24f) — the per-caller count of update plans on this node.
@@ -1059,14 +1071,31 @@ impl Auth {
     /// REQ: API-910 (T43.6, ADR-1124 point 18) — the primary's check of the authenticator code an
     /// OIDC administrator gives for an update proof: [`Self::update_code_ready`], then the code
     /// through the sign-in's HMAC and this node's own record of used steps (accepted once). No
-    /// recovery code. Returns the kind of proof (`oidc_totp`). Blocking.
+    /// recovery code. Returns the kind of proof (`oidc_totp`). `direct`: the code was entered on
+    /// this node itself, so, as [`Self::check_update_proof`], it is refused while today's sign-in
+    /// lockout holds for the user name and a wrong one (or a non-admin) counts in it (design 8.1);
+    /// a forwarded code never touches it (the caller counts it per entry node and user). Blocking.
     pub fn check_update_code(
         &self,
         username: &str,
         code: &str,
+        direct: bool,
         now: u64,
     ) -> Result<&'static str, CodeRefusal> {
-        let user = self.update_code_ready(username, now)?;
+        let ukey = format!("u:{}", username.to_lowercase());
+        if direct && let Some(wait) = self.locked(&ukey, now) {
+            return Err(CodeRefusal::Locked(wait));
+        }
+        let fail = |r: CodeRefusal| {
+            if direct && matches!(r, CodeRefusal::WrongCode | CodeRefusal::NotAdmin) {
+                self.fail(&ukey, now);
+            }
+            Err(r)
+        };
+        let user = match self.update_code_ready(username, now) {
+            Ok(u) => u,
+            Err(r) => return fail(r),
+        };
         let secret = user.totp_secret.as_deref().unwrap_or_default();
         let step = (!code.trim().is_empty())
             .then(|| crypto::totp_step(secret, code, now))
@@ -1078,10 +1107,26 @@ impl Auth {
                     .advance_totp_step(user.id, step)
                     .map_err(|_| CodeRefusal::Unavailable)? =>
             {
+                if direct {
+                    self.succeed(&ukey);
+                }
                 Ok("oidc_totp")
             }
-            _ => Err(CodeRefusal::WrongCode),
+            _ => fail(CodeRefusal::WrongCode),
         }
+    }
+
+    /// REQ: API-910 (T43.6, design 8.1, ADR-1125 point 27a) — today's sign-in lockout for an update
+    /// proof made on this node itself: the seconds `username` must wait, if it is locked.
+    pub fn update_proof_locked(&self, username: &str, now: u64) -> Option<u64> {
+        self.locked(&format!("u:{}", username.to_lowercase()), now)
+    }
+
+    /// REQ: API-910 (T43.6, design 8.1, ADR-1125 point 27a) — a refused update proof made on this
+    /// node itself (an OIDC flow's return or code) counts in today's sign-in lockout for the user
+    /// name, as a wrong password there does.
+    pub fn update_proof_failed(&self, username: &str, now: u64) {
+        self.fail(&format!("u:{}", username.to_lowercase()), now);
     }
 
     /// REQ: API-007 (T23.9, ADR-903 §8) — a step that hands over every stored secret (a backup

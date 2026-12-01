@@ -1220,14 +1220,34 @@ pub(crate) async fn oidc_return(
     let failed = |code: &str, why: &str| {
         back_to_cluster(&[("update", "failed"), ("code", code), ("reason", why)])
     };
-    // An `upd_` state is 36 characters; a provider's code fits in 4 KiB. Anything else goes nowhere.
+    let binding = crate::auth::routes::cookie(headers, UPDATE_BIND_COOKIE)
+        .unwrap_or_default()
+        .to_owned();
+    // REQ: API-910 (ADR-1124 point 18, ADR-1125 point 27g) — the return makes the primary perform
+    // the operation, so a request through the cloud's tunnel sends nothing, as the begin is refused.
+    let tunnel = ext.get::<ThroughTunnel>().is_some();
+    // REQ: API-910 (ADR-1125 point 27f) — the callback needs no sign-in: only a state of the exact
+    // shape the primary makes (`upd_` and 32 lowercase hexadecimal digits), a code within 4 KiB and
+    // a binding cookie go to the primary, and at most [`RETURNS_PER_MINUTE`] a minute from this
+    // node; anything else goes nowhere.
+    let sendable = |code: &str, state: &str| {
+        !code.is_empty() && code.len() <= 4096 && update_state_shape(state)
+    };
     let (location, code_cookie) = match (q.error.as_deref(), q.code, q.state) {
-        (None, Some(code), Some(state))
-            if !code.is_empty() && code.len() <= 4096 && state.len() <= 64 =>
-        {
-            let binding = crate::auth::routes::cookie(headers, UPDATE_BIND_COOKIE)
-                .unwrap_or_default()
-                .to_owned();
+        _ if tunnel => (failed("remote_not_allowed", ""), None),
+        // Another browser than the one that began it (the flow lapses on the primary).
+        (None, Some(code), Some(state)) if sendable(&code, &state) && binding.is_empty() => {
+            (failed("reauth_failed", "binding_mismatch"), None)
+        }
+        (None, Some(code), Some(state)) if sendable(&code, &state) => {
+            if auth
+                .update_returns()
+                .allow("returns", crate::plans::now(), RETURNS_PER_MINUTE)
+                .is_err()
+            {
+                tracing::debug!("update proof return not sent: too many this minute");
+                return finish_return(&failed("reauth_failed", "flow_expired"), None, https);
+            }
             let call = UpdateOidcCallback {
                 provider,
                 state: Secret::from(state),
@@ -1278,7 +1298,29 @@ pub(crate) async fn oidc_return(
         // lapses on its own).
         _ => (failed("reauth_failed", ""), None),
     };
-    let mut r = crate::auth::routes::to_ui(&location);
+    finish_return(&location, code_cookie, https)
+}
+
+/// REQ: API-910 (ADR-1125 point 27f) — the most update proof returns one node hands to the primary
+/// in a minute (each admin has at most 2 flows open; beyond this the return is `flow_expired` here).
+pub const RETURNS_PER_MINUTE: u32 = 30;
+
+/// Whether `state` has the exact shape of an update proof flow's state: `upd_` and 32 lowercase
+/// hexadecimal digits (128 random bits, `Oidc::begin_update`).
+fn update_state_shape(state: &str) -> bool {
+    state
+        .strip_prefix(crate::auth::oidc::UPDATE_STATE_PREFIX)
+        .is_some_and(|h| h.len() == 32 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// The callback's answer: to `location` on this node's own UI, the binding cookie cleared, and a
+/// code wait's cookie when there is one.
+fn finish_return(
+    location: &str,
+    code_cookie: Option<axum::http::HeaderValue>,
+    https: bool,
+) -> Response {
+    let mut r = crate::auth::routes::to_ui(location);
     let h = r.headers_mut();
     h.append(
         axum::http::header::SET_COOKIE,

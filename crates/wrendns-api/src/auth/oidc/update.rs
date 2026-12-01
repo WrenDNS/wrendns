@@ -276,9 +276,11 @@ impl Oidc {
             };
             flows.remove(&oldest);
         }
-        if flows.len() >= MAX_FLOWS {
-            return Err(UpdateFlowError::Busy);
-        }
+        // REQ: API-910 (design 8.1 step 2, ADR-1125 point 27b) — a store full of sign-ins does not
+        // refuse a begin: anyone can start a sign-in without signing in, so a refusal would let them
+        // keep every OIDC admin from beginning. Update flows are bounded per admin above; when the
+        // store is full, the oldest sign-in in progress goes (that person starts it again).
+        make_room(&mut flows)?;
         flows.insert(
             state,
             Flow {
@@ -444,6 +446,23 @@ impl Oidc {
                     && now.saturating_sub(w.at_unix) < UPDATE_CODE_TTL.as_secs()
             })
     }
+}
+
+/// REQ: API-910 (design 8.1 step 2, ADR-1125 point 27b) — room for one update flow in a store that
+/// is full: the oldest sign-ins in progress go. `Busy` only when every flow is an update flow.
+fn make_room(flows: &mut std::collections::HashMap<String, Flow>) -> Result<(), UpdateFlowError> {
+    while flows.len() >= MAX_FLOWS {
+        let Some(oldest) = flows
+            .iter()
+            .filter(|(_, f)| f.update.is_none())
+            .min_by_key(|(_, f)| f.started)
+            .map(|(k, _)| k.clone())
+        else {
+            return Err(UpdateFlowError::Busy);
+        };
+        flows.remove(&oldest);
+    }
+    Ok(())
 }
 
 /// Lowercase user names, as the user store compares them.

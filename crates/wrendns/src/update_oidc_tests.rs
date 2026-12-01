@@ -550,7 +550,7 @@ const ADMINS: &[&str] = &["dns-admins"];
 // REQ: API-910 (T43.6 AC 4) — `proof/oidc` begins a flow on the primary whose authorization URL
 // asks for a fresh sign-in (`prompt=login`, `max_age=0`), with the state (`upd_` and 128 random
 // bits), the nonce and an S256 challenge, and the entry node's own callback as the redirect URI;
-// the callback forwarded by another node (pi-c) makes the primary exchange the code with its own
+// the callback forwarded by the entry node (pi-b) makes the primary exchange the code with its own
 // verifier and that redirect URI, verify the ID token and perform the bound start, audited with
 // `proof: "oidc"` and the token's `sub`; a replica that exchanges the code itself gets nothing (it
 // has no flow and no verifier), and no node's sign-in callback takes an update flow.
@@ -609,7 +609,7 @@ async fn api_910_the_oidc_proof_performs_the_bound_operation() {
     );
     let v = back(
         &fx,
-        &Entry::forwarded("pi-c"),
+        &Entry::forwarded("pi-b"),
         "corp",
         state,
         &code,
@@ -651,7 +651,7 @@ async fn api_910_the_oidc_proof_performs_the_bound_operation() {
     // The state is single use: a replay is `flow_expired`.
     let again = back(
         &fx,
-        &Entry::forwarded("pi-c"),
+        &Entry::forwarded("pi-b"),
         "corp",
         state,
         &code,
@@ -672,11 +672,19 @@ async fn api_910_the_oidc_proof_performs_the_bound_operation() {
 #[allow(clippy::too_many_lines)] // one case after the other, each with its reason
 async fn api_910_oidc_proof_refusals_do_nothing() {
     let fx = fixture();
-    let via = Entry::forwarded("pi-c");
+    // Each case through its own entry node: their failures would lock one node's key after 5.
+    let mut n = 0u32;
+    let mut fresh = || {
+        n += 1;
+        Entry::forwarded(&format!("pi-r{n}"))
+    };
     let mut want = Vec::new();
     // Without the binding cookie, and with another browser's.
     for binding in ["", "another-browsers-binding"] {
-        let b = begin(&fx, "ana", start_op(&fx)).await;
+        let via = fresh();
+        let b = begin_as(&fx, "ana", &via, start_op(&fx), ISSUER)
+            .await
+            .unwrap();
         let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
         let r = back(&fx, &via, "corp", b.state(), &code, binding).await;
         assert_eq!(
@@ -696,7 +704,10 @@ async fn api_910_oidc_proof_refusals_do_nothing() {
         ("sub-ana", &["family"][..], "not_admin"),
         ("sub-unknown", ADMINS, "wrong_user"),
     ] {
-        let b = begin(&fx, "ana", start_op(&fx)).await;
+        let via = fresh();
+        let b = begin_as(&fx, "ana", &via, start_op(&fx), ISSUER)
+            .await
+            .unwrap();
         let code = sign_in(&fx, &b, sub, Some(now_s()), groups);
         let r = back(&fx, &via, "corp", b.state(), &code, &b.binding).await;
         assert_eq!(
@@ -713,7 +724,10 @@ async fn api_910_oidc_proof_refusals_do_nothing() {
         |b| b.started + 120,
     ];
     for at in ats {
-        let b = begin(&fx, "ana", start_op(&fx)).await;
+        let via = fresh();
+        let b = begin_as(&fx, "ana", &via, start_op(&fx), ISSUER)
+            .await
+            .unwrap();
         let code = sign_in(&fx, &b, "sub-ana", Some(at(&b)), ADMINS);
         let r = back(&fx, &via, "corp", b.state(), &code, &b.binding).await;
         assert_eq!(
@@ -723,7 +737,10 @@ async fn api_910_oidc_proof_refusals_do_nothing() {
         want.push("stale_sign_in");
     }
     // A callback after 5 minutes.
-    let b = begin(&fx, "ana", start_op(&fx)).await;
+    let via = fresh();
+    let b = begin_as(&fx, "ana", &via, start_op(&fx), ISSUER)
+        .await
+        .unwrap();
     let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
     set_world(&fx.src, |_, off| *off = 301);
     let r = back(&fx, &via, "corp", b.state(), &code, &b.binding).await;
@@ -744,7 +761,10 @@ async fn api_910_oidc_proof_refusals_do_nothing() {
         Some("provider_unknown")
     );
     want.push("provider_unknown");
-    let b = begin(&fx, "ana", start_op(&fx)).await;
+    let via = fresh();
+    let b = begin_as(&fx, "ana", &via, start_op(&fx), ISSUER)
+        .await
+        .unwrap();
     let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
     let r = back(&fx, &via, "other", b.state(), &code, &b.binding).await;
     assert_eq!(reason(&r).2.as_deref(), Some("provider_unknown"));
@@ -775,7 +795,7 @@ async fn api_910_oidc_proof_refusals_do_nothing() {
 #[allow(clippy::too_many_lines)] // one account after the other
 async fn api_910_no_auth_time_gives_the_code_prompt() {
     let fx = fixture();
-    let via = Entry::forwarded("pi-c");
+    let via = Entry::forwarded("pi-b");
     let wait = |who: &'static str, sub: &'static str| {
         let fx = &fx;
         let via = via.clone();
@@ -942,7 +962,7 @@ async fn api_910_flows_per_user_and_begins_per_entry_node() {
     let first = begin(&fx, "ana", start_op(&fx)).await;
     let second = begin(&fx, "ana", start_op(&fx)).await;
     let third = begin(&fx, "ana", start_op(&fx)).await;
-    let via = Entry::forwarded("pi-c");
+    let via = Entry::forwarded("pi-b");
     let code = sign_in(&fx, &first, "sub-ana", Some(now_s()), ADMINS);
     let r = back(&fx, &via, "corp", first.state(), &code, &first.binding).await;
     assert_eq!(reason(&r).2.as_deref(), Some("flow_expired"));
@@ -1007,7 +1027,7 @@ async fn api_910_flows_per_user_and_begins_per_entry_node() {
 #[tokio::test]
 async fn api_910_a_primary_change_and_an_unreachable_provider() {
     let fx = fixture();
-    let via = Entry::forwarded("pi-c");
+    let via = Entry::forwarded("pi-b");
     let b = begin(&fx, "ana", start_op(&fx)).await;
     let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
     set_world(&fx.src, |w, _| w.epoch = 6);
@@ -1074,7 +1094,7 @@ async fn api_910_no_flow_secret_reaches_a_log_or_an_audit_row() {
         .finish();
     let _guard = tracing::subscriber::set_default(sub);
     tracing::callsite::rebuild_interest_cache();
-    let via = Entry::forwarded("pi-c");
+    let via = Entry::forwarded("pi-b");
     let mut secrets = Vec::new();
     let b = begin(&fx, "ana", start_op(&fx)).await;
     let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
@@ -1141,4 +1161,191 @@ async fn api_910_no_node_accepts_an_id_token() {
     // A begin's operation is a start, a Retry or a Continue only, and carries no proof.
     let r = begin_as(&fx, "ana", &Entry::forwarded("pi-b"), Op::Cancel, ISSUER).await;
     assert_eq!(r.map(|_| ()).unwrap_err().code, "bad_request");
+}
+
+// REQ: API-910 (design 8.1, ADR-1125 point 27a) — an authenticator code given on the primary
+// itself counts in today's sign-in lockout by user name: after 6 wrong codes the next proof the
+// user makes there is 429 `too_many_attempts`, and nothing was performed.
+#[tokio::test]
+async fn api_910_a_direct_code_counts_in_the_sign_in_lockout() {
+    let fx = fixture();
+    let here = Entry::direct("pi-a");
+    let retry = || Op::Retry {
+        node: "pi-b".into(),
+    };
+    let mut last = None;
+    for attempt in 0..7 {
+        let b = begin_as(&fx, "bob", &here, retry(), ISSUER).await.unwrap();
+        let code = sign_in(&fx, &b, "sub-bob", None, ADMINS);
+        let r = back(&fx, &here, "corp", b.state(), &code, &b.binding).await;
+        let r = match r {
+            Ok(v) => {
+                let handle = v["codeWait"].as_str().unwrap().to_owned();
+                code_for(&fx, &here, "bob", &handle, "000000", &b.binding).await
+            }
+            Err(e) => Err(e),
+        };
+        if attempt < 6 {
+            assert_eq!(
+                reason(&r),
+                (403, "reauth_failed".into(), Some("wrong_code".into())),
+                "attempt {attempt}"
+            );
+        }
+        last = Some(r);
+    }
+    let r = last.unwrap();
+    assert_eq!(reason(&r).0, 429, "{r:?}");
+    assert_eq!(reason(&r).1, "too_many_attempts");
+    assert!(!fx.performed());
+    // The lockout is today's sign-in lockout, and its first lock is audited.
+    assert!(fx.auth().update_proof_locked("bob", now_s()).is_some());
+    assert_eq!(fx.rows("auth.lockout").len(), 1);
+}
+
+// REQ: API-910 (design 8.1 step 2, ADR-1125 point 27b) — a store full of sign-ins in progress
+// (which anyone can start without signing in) does not refuse an admin's begin: the oldest sign-in
+// goes instead.
+#[tokio::test]
+async fn api_910_a_begin_succeeds_with_the_sign_in_store_full() {
+    let fx = fixture();
+    let oidc = fx.oidc();
+    for _ in 0..1000 {
+        oidc.start("corp", "/").await.unwrap();
+    }
+    assert!(oidc.start("corp", "/").await.is_err(), "the store is full");
+    let b = begin(&fx, "ana", start_op(&fx)).await;
+    let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
+    let v = back(
+        &fx,
+        &Entry::forwarded("pi-b"),
+        "corp",
+        b.state(),
+        &code,
+        &b.binding,
+    )
+    .await
+    .unwrap();
+    assert_eq!(v["proof"], "oidc");
+}
+
+// REQ: API-910 (design 8.1, ADR-1125 point 27c) — a forwarded return is a forwarded proof: a flow
+// begun through pi-b before pi-b was locked (`entry_node_limited`) is refused at its return (429)
+// and nothing is performed.
+#[tokio::test]
+async fn api_910_a_locked_entry_node_completes_no_flow() {
+    let fx = fixture();
+    let pi_b = Entry::forwarded("pi-b");
+    let b = begin(&fx, "ana", start_op(&fx)).await;
+    // 19 more begins through pi-b (bob's: ana's flow stays) lock it.
+    for _ in 1..crate::update_proof::ENTRY_FAILURES {
+        let _ = begin_as(&fx, "bob", &pi_b, start_op(&fx), ISSUER).await;
+    }
+    assert_eq!(fx.rows("update.proof_locked").len(), 1);
+    let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
+    let r = back(&fx, &pi_b, "corp", b.state(), &code, &b.binding).await;
+    let e = r.map(|_| ()).unwrap_err();
+    assert_eq!(
+        (e.status, e.code.as_str(), e.reason.as_deref()),
+        (429, "too_many_attempts", Some("entry_node_limited"))
+    );
+    assert!(!fx.performed());
+}
+
+// REQ: API-910 (design 8.1 step 3, ADR-1125 point 27d) — the provider returns to the entry node's
+// own callback: a return of pi-b's flow through pi-c is `binding_mismatch`, audited against pi-c,
+// no code is exchanged, nothing is performed, and the flow is spent.
+#[tokio::test]
+async fn api_910_a_return_through_another_node_is_refused() {
+    let fx = fixture();
+    let b = begin(&fx, "ana", start_op(&fx)).await;
+    let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
+    let r = back(
+        &fx,
+        &Entry::forwarded("pi-c"),
+        "corp",
+        b.state(),
+        &code,
+        &b.binding,
+    )
+    .await;
+    assert_eq!(
+        reason(&r),
+        (403, "reauth_failed".into(), Some("binding_mismatch".into()))
+    );
+    assert!(!fx.performed());
+    let rows = fx.rows("update.proof_failed");
+    assert_eq!(rows.len(), 1);
+    let d: Value = serde_json::from_str(&rows[0].detail).unwrap();
+    assert_eq!(d["entryNode"], "pi-c");
+    assert!(fx.idp.seen.lock().unwrap().is_empty(), "no code exchanged");
+    let r = back(
+        &fx,
+        &Entry::forwarded("pi-b"),
+        "corp",
+        b.state(),
+        &code,
+        &b.binding,
+    )
+    .await;
+    assert_eq!(reason(&r).2.as_deref(), Some("flow_expired"));
+}
+
+// REQ: API-910 (design 8.1 step 4, ADR-1125 point 27e) — a provider subject is never taken from a
+// forwarded request: a forwarded start that names one does not parse, and a password proof that
+// carries one in process leaves no `subject` in the primary's row.
+#[tokio::test]
+async fn api_910_no_forwarded_proof_names_a_subject() {
+    let fx = fixture();
+    let mut body = serde_json::to_value(Request {
+        op: start_op(&fx),
+        by: "zed".into(),
+        proof: Some(Proof {
+            kind: "password".into(),
+            password: Secret::new("correct horse battery staple"),
+            ..Proof::default()
+        }),
+    })
+    .unwrap();
+    body["proof"]["subject"] = json!("an-invented-subject");
+    let out = crate::update_rollout::handle(
+        Arc::clone(&fx.src),
+        "pi-b".into(),
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .await
+    .unwrap();
+    let v: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["refused"]["detail"], "the request does not parse", "{v}");
+    assert!(!fx.performed());
+    let (w, t) = fixed(&fx.src).unwrap();
+    let req = Request {
+        op: start_op(&fx),
+        by: "zed".into(),
+        proof: Some(Proof {
+            kind: "password".into(),
+            password: Secret::new("correct horse battery staple"),
+            subject: "an-invented-subject".into(),
+            ..Proof::default()
+        }),
+    };
+    let src = Arc::clone(&fx.src);
+    let done = tokio::task::spawn_blocking(move || {
+        perform_kind(
+            &crate::update_rollout::hub(&src),
+            &src,
+            &w,
+            t.as_ref(),
+            &Entry::forwarded("pi-b"),
+            &req,
+            crate::update_proof::verify,
+        )
+        .map(|(_, kind)| kind)
+    })
+    .await
+    .unwrap();
+    assert_eq!(done.unwrap(), "password");
+    let rows = fx.rows("update.start");
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].detail.contains("subject"), "{}", rows[0].detail);
 }

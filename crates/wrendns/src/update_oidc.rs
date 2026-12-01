@@ -11,8 +11,10 @@
 //! - **Begin** (from the entry node, or this node's own API): counted in the entry node's forwarded
 //!   bucket; the user must be an admin here who signs in through that provider; a start's plan
 //!   must be current.
-//! - **Return** (from any node's callback; the code is never exchanged there): the flow is taken
-//!   once, the binding compared, the code exchanged and the ID token verified by the sign-in code;
+//! - **Return** (from the entry node's callback, the flow's redirect URI; the code is never
+//!   exchanged there): the flow is taken once, the return held in that node's buckets as a
+//!   forwarded proof (or refused while locked), the node and the binding compared, the code
+//!   exchanged and the ID token verified by the sign-in code;
 //!   then the token maps to the user who began it, an admin here, with an `auth_time` made for this
 //!   flow ([`fresh_sign_in`]); the bound operation is performed exactly as for a password proof
 //!   (`perform_kind`), audited with `proof: "oidc"` and the token's `sub`. With no `auth_time`, the
@@ -23,7 +25,8 @@
 //!   with `proof: "oidc_totp"`.
 //!
 //! Every refusal is `update.proof_failed` with its reason, never a state, a code, a binding or a
-//! handle; refusals that arrive forwarded count in the entry node's buckets like a wrong password.
+//! handle; refusals that arrive forwarded count in the entry node's buckets like a wrong password,
+//! and those made on the primary itself in today's sign-in lockout by user name.
 
 use std::sync::Arc;
 
@@ -305,13 +308,76 @@ fn refuse(
     count: bool,
 ) -> Refused {
     let reason = refusal.reason.clone().unwrap_or_default();
-    let locked = if count && via.forwarded {
-        ur::hub(src).proofs().fail(&via.node, user, clock(src))
-    } else {
-        false
+    let locked = match (count, via.forwarded) {
+        (true, true) => ur::hub(src).proofs().fail(&via.node, user, clock(src)),
+        // REQ: API-910 (design 8.1, ADR-1125 point 27a) — a proof made on the primary itself
+        // counts in today's sign-in lockout by user name.
+        (true, false) => {
+            auth.update_proof_failed(user, clock(src));
+            false
+        }
+        _ => false,
     };
     record_refusal(auth, via, user, op, &reason, locked);
     refusal
+}
+
+/// Today's sign-in lockout as the refusal the API shows (a proof made on the primary itself).
+fn locked_out(wait: u64) -> Refused {
+    Refused::new(
+        429,
+        "too_many_attempts",
+        None,
+        format!("too many failed sign-ins; try again in {wait} s"),
+    )
+    .wait(wait)
+}
+
+/// REQ: API-910 (design 8.1, ADR-1125 point 27c) — a forwarded return held as a proof being checked
+/// in its node's buckets, as a forwarded password proof is: refused while the node or its key is
+/// locked, counted until its answer is known, released when dropped.
+struct Hold {
+    src: Arc<crate::http::Sources>,
+    node: String,
+    user: String,
+    held: Option<crate::update_proof::Held>,
+}
+
+impl Hold {
+    /// The limits for `via` and `user`: the node's forwarded buckets, or today's lockout for a
+    /// return on the primary itself. Blocking (none of it reads the disk, but it runs there).
+    fn take(
+        src: &Arc<crate::http::Sources>,
+        auth: &Auth,
+        via: &Entry,
+        user: &str,
+    ) -> Result<Self, Refused> {
+        let now = clock(src);
+        let held = if via.forwarded {
+            Some(ur::hub(src).proofs().reserve(&via.node, user, now)?)
+        } else {
+            if let Some(wait) = auth.update_proof_locked(user, now) {
+                return Err(locked_out(wait));
+            }
+            None
+        };
+        Ok(Self {
+            src: Arc::clone(src),
+            node: via.node.clone(),
+            user: user.to_owned(),
+            held,
+        })
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if let Some(h) = self.held.take() {
+            ur::hub(&self.src)
+                .proofs()
+                .release(&self.node, &self.user, h);
+        }
+    }
 }
 
 /// The operation bound to a flow, as the rollout encodes it (only a start, Retry or Continue).
@@ -423,21 +489,39 @@ async fn callback(
     };
     let user = pending.binding.user.clone();
     let epoch = pending.binding.epoch;
-    let s = Arc::clone(&src);
-    let fresh = off_async(move || still_primary(&s, epoch).map(|_| ()))
-        .await
-        .map_err(|e| worker(&e))?;
-    if let Err(r) = fresh {
-        let (s, a, v, op) = (
-            Arc::clone(&src),
-            Arc::clone(&auth),
-            via.clone(),
-            req.op.clone(),
-        );
-        return off_async(move || Err(refuse(&s, &a, &v, &user, &op, r, false)))
-            .await
-            .map_err(|e| worker(&e))?;
-    }
+    let flow_entry = pending.binding.entry.clone();
+    let (s, a, v, op, u) = (
+        Arc::clone(&src),
+        Arc::clone(&auth),
+        via.clone(),
+        req.op.clone(),
+        user.clone(),
+    );
+    let hold = off_async(move || -> Result<Hold, Refused> {
+        // REQ: API-910 (design 8.1, ADR-1125 point 27c) — a forwarded return is a forwarded proof:
+        // refused while its node or its key is locked, and held as being checked until counted.
+        let hold = Hold::take(&s, &a, &v, &u)?;
+        // REQ: API-910 (design 8.1 step 3, ADR-1125 point 27d) — the provider returns to the
+        // entry node's own callback (the flow's redirect URI): a return through any other node is
+        // `binding_mismatch`, counted against the node it came through.
+        if v.node != flow_entry {
+            return Err(refuse(
+                &s,
+                &a,
+                &v,
+                &u,
+                &op,
+                failed("binding_mismatch"),
+                true,
+            ));
+        }
+        if let Err(r) = still_primary(&s, epoch) {
+            return Err(refuse(&s, &a, &v, &u, &op, r, false));
+        }
+        Ok(hold)
+    })
+    .await
+    .map_err(|e| worker(&e))??;
     let signed = oidc
         .complete_update(
             pending,
@@ -453,17 +537,22 @@ async fn callback(
         via.clone(),
         req.op.clone(),
     );
-    off_async(move || match signed {
-        Err(e) => {
-            let count = !matches!(e, UpdateFlowError::Unreachable(_) | UpdateFlowError::Busy);
-            let r = flow_refusal(&e);
-            if r.code == "reauth_failed" {
-                Err(refuse(&s, &a, &v, &user, &op, r, count))
-            } else {
-                Err(r)
+    off_async(move || {
+        let answer = match signed {
+            Err(e) => {
+                let count = !matches!(e, UpdateFlowError::Unreachable(_) | UpdateFlowError::Busy);
+                let r = flow_refusal(&e);
+                if r.code == "reauth_failed" {
+                    Err(refuse(&s, &a, &v, &user, &op, r, count))
+                } else {
+                    Err(r)
+                }
             }
-        }
-        Ok(sign) => signed_in(&s, &a, &oidc, &v, &op, &sign),
+            Ok(sign) => signed_in(&s, &a, &oidc, &v, &op, &sign),
+        };
+        // The answer is counted: the return is no longer being checked.
+        drop(hold);
+        answer
     })
     .await
     .map_err(|e| worker(&e))?
@@ -536,6 +625,7 @@ fn signed_in(
             }
             Err(CodeRefusal::NotAdmin) => refuse_with("not_admin"),
             Err(CodeRefusal::WrongCode) => refuse_with("wrong_code"),
+            Err(CodeRefusal::Locked(wait)) => Err(locked_out(wait)),
             Err(CodeRefusal::Unavailable) => Err(unavailable()),
         },
     }
@@ -606,7 +696,9 @@ async fn code(
         } else {
             None
         };
-        let checked = auth.check_update_code(&b.user, totp.expose(), now);
+        // REQ: API-910 (design 8.1, ADR-1125 point 27a) — a code entered on the primary itself
+        // counts in today's sign-in lockout (and is refused while it holds).
+        let checked = auth.check_update_code(&b.user, totp.expose(), !v.forwarded, now);
         let counted = matches!(checked, Err(CodeRefusal::WrongCode | CodeRefusal::NotAdmin));
         let locked = {
             let hub = ur::hub(&s);
@@ -639,6 +731,7 @@ async fn code(
                 Err(local_factor())
             }
             Err(CodeRefusal::Unavailable) => Err(unavailable()),
+            Err(CodeRefusal::Locked(wait)) => Err(locked_out(wait)),
             Err(CodeRefusal::WrongCode) => {
                 record_refusal(&auth, &v, &b.user, &r.op, "wrong_code", locked);
                 Err(failed("wrong_code"))

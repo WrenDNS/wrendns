@@ -101,9 +101,11 @@ pub(crate) struct Proof {
     #[serde(default)]
     pub(crate) handle: Secret,
     /// REQ: API-910 (T43.6, design 8.1 step 4) — for an OIDC proof the primary checked itself: the
-    /// ID token's `sub`, for the audit row. Never taken from a forwarded request (the primary
-    /// builds such a proof after its own check, and the password check refuses any other kind).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// ID token's `sub`, for the audit row. Never taken from a forwarded request (ADR-1125 point
+    /// 27e): not read from the wire (a request that names it does not parse), and written to a row
+    /// only for a proof the primary accepted as `oidc` or `oidc_totp`, which only it builds after
+    /// its own check.
+    #[serde(skip_deserializing, skip_serializing_if = "String::is_empty")]
     pub(crate) subject: String,
 }
 
@@ -1078,8 +1080,13 @@ pub(crate) fn perform_kind(
             if !kind.is_empty() {
                 o.insert("proof".into(), kind.clone().into());
             }
-            // REQ: API-910 (design 8.1 step 4) — an OIDC proof names the token's `sub`.
-            if let Some(p) = req.proof.as_ref().filter(|p| !p.subject.is_empty()) {
+            // REQ: API-910 (design 8.1 step 4) — an OIDC proof names the token's `sub`; only a
+            // proof the primary accepted as `oidc` or `oidc_totp` (ADR-1125 point 27e).
+            if let Some(p) = req
+                .proof
+                .as_ref()
+                .filter(|p| !p.subject.is_empty() && matches!(kind.as_str(), "oidc" | "oidc_totp"))
+            {
                 o.insert("subject".into(), p.subject.clone().into());
             }
         }

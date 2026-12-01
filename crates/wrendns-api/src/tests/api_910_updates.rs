@@ -649,6 +649,12 @@ fn oidc_admin(app: &TestApp) -> (String, String) {
     app.session_for(&ana)
 }
 
+/// An update proof flow's state of the shape the primary makes: `upd_` and 32 hexadecimal digits
+/// (`pair` repeated 16 times).
+fn st(pair: &str) -> String {
+    format!("upd_{}", pair.repeat(16))
+}
+
 fn set_cookies(h: &axum::http::HeaderMap) -> Vec<String> {
     h.get_all("set-cookie")
         .iter()
@@ -829,7 +835,11 @@ async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
             .unwrap_or_default()
             .to_owned()
     };
-    let (s, h, _) = send(&app, back("state=upd_ab&code=xyz&id_token=eyJevil")).await;
+    let (s, h, _) = send(
+        &app,
+        back(&format!("state={}&code=xyz&id_token=eyJevil", st("ab"))),
+    )
+    .await;
     assert_eq!(s, StatusCode::FOUND);
     assert_eq!(location(&h), "/#/cluster?update=done&op=retry&node=pi-c");
     assert!(
@@ -846,7 +856,7 @@ async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
             calls[0].code.expose(),
             calls[0].binding.expose()
         ),
-        ("corp", "upd_ab", "xyz", "B-123")
+        ("corp", st("ab").as_str(), "xyz", "B-123")
     );
     assert!(!format!("{calls:?}").contains("eyJevil"));
     // The entry node's own row of what the primary performed (`proof: oidc`).
@@ -868,7 +878,7 @@ async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
         op: "start".into(),
         node: None,
     }));
-    let (_, h, _) = send(&app, back("state=upd_cd&code=xyz")).await;
+    let (_, h, _) = send(&app, back(&format!("state={}&code=xyz", st("cd")))).await;
     assert_eq!(location(&h), "/#/cluster?update=code&op=start&proof=h-1");
     let code = set_cookies(&h)
         .into_iter()
@@ -887,7 +897,7 @@ async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
     *fake.oidc_answer.lock().unwrap() = Some(Err(
         Problem::new(Code::ReauthFailed, "x").reason("stale_sign_in")
     ));
-    let (_, h, _) = send(&app, back("state=upd_ef&code=xyz")).await;
+    let (_, h, _) = send(&app, back(&format!("state={}&code=xyz", st("ef")))).await;
     assert_eq!(
         location(&h),
         "/#/cluster?update=failed&code=reauth_failed&reason=stale_sign_in"
@@ -906,6 +916,67 @@ async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
     let (_, h, _) = send(&app, back(&long)).await;
     assert_eq!(location(&h), "/#/cluster?update=failed&code=reauth_failed");
     assert_eq!(fake.oidc_returns.lock().unwrap().len(), before);
+}
+
+// REQ: API-910 (ADR-1124 point 18, ADR-1125 points 27f and 27g) - the callback needs no sign-in, so
+// a return goes to the primary only with a state of the exact shape the primary makes, a code and
+// the binding cookie, at most 30 a minute from this node; one through the cloud's tunnel sends
+// nothing (`remote_not_allowed`).
+#[tokio::test]
+async fn api_910_the_callback_sends_only_well_formed_returns() {
+    let (app, fake) = app();
+    let back = |q: &str, cookie: Option<&str>, tunnel: bool| {
+        let mut r = Request::get(format!("/api/v1/auth/oidc/corp/callback?{q}"));
+        if let Some(c) = cookie {
+            r = r.header("cookie", c);
+        }
+        let mut req = r.body(Body::empty()).unwrap();
+        if tunnel {
+            req.extensions_mut().insert(ThroughTunnel);
+        }
+        req
+    };
+    let location = |h: &axum::http::HeaderMap| {
+        h.get("location")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let bind = Some("wrendns_upd_bind=B-123");
+    let failed = "/#/cluster?update=failed&code=reauth_failed";
+    // Not the shape: too short, upper case, not hexadecimal, one digit too many.
+    for state in [
+        "upd_ab".to_owned(),
+        st("AB"),
+        st("zz"),
+        format!("{}0", st("ab")),
+    ] {
+        let (_, h, _) = send(&app, back(&format!("state={state}&code=xyz"), bind, false)).await;
+        assert_eq!(location(&h), failed, "{state}");
+    }
+    // No binding cookie: another browser than the one that began it.
+    let q = format!("state={}&code=xyz", st("ab"));
+    let (_, h, _) = send(&app, back(&q, None, false)).await;
+    assert_eq!(location(&h), format!("{failed}&reason=binding_mismatch"));
+    let (_, h, _) = send(&app, back(&q, Some("wrendns_upd_bind="), false)).await;
+    assert_eq!(location(&h), format!("{failed}&reason=binding_mismatch"));
+    // Through the tunnel: nothing is sent, whatever the request.
+    let (s, h, _) = send(&app, back(&q, bind, true)).await;
+    assert_eq!(s, StatusCode::FOUND);
+    assert_eq!(
+        location(&h),
+        "/#/cluster?update=failed&code=remote_not_allowed"
+    );
+    assert!(fake.oidc_returns.lock().unwrap().is_empty());
+    // Well formed: sent, up to 30 a minute; the 31st goes nowhere.
+    for _ in 0..crate::updates_api::RETURNS_PER_MINUTE {
+        send(&app, back(&q, bind, false)).await;
+    }
+    let sent = fake.oidc_returns.lock().unwrap().len();
+    assert_eq!(sent, crate::updates_api::RETURNS_PER_MINUTE as usize);
+    let (_, h, _) = send(&app, back(&q, bind, false)).await;
+    assert_eq!(location(&h), format!("{failed}&reason=flow_expired"));
+    assert_eq!(fake.oidc_returns.lock().unwrap().len(), sent);
 }
 
 // REQ: API-910 (T43.6 AC 4, design 8.1 step 5) - `proof/code` sends the session's user, the handle,
