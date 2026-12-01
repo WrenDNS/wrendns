@@ -350,7 +350,7 @@ impl Entries {
             if errs.is_empty() {
                 ok.push(s);
             } else {
-                warn!(sink = %name, "skipping a stored event sink: {}", errs.join("; "));
+                warn!(sink = %name, "left out the stored event sink `{name}`: {}", errs.join("; "));
             }
         }
         ok

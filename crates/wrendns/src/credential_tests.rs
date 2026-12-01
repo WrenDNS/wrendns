@@ -515,6 +515,74 @@ async fn api_014_redacted_marker_keeps_value() {
     assert_eq!(h.effective_upstream("plug").args[1].as_str(), ARG);
 }
 
+/// REQ: API-014 (review of 2026-12-01) — the review's four probes: a URL whose password holds a
+/// raw `?` and whose path holds an `@`, read from the entries and sent back unchanged, keeps the
+/// stored password; the marker is never stored over it.
+#[tokio::test]
+async fn api_014_a_shown_url_sent_back_keeps_a_password_with_raw_characters() {
+    const URLS: [(&str, &str, &str); 4] = [
+        (
+            "d3",
+            "/api/v1/upstreams/d3",
+            "https://me:A?B@d3.example/dns-query/@x",
+        ),
+        (
+            "l1",
+            "/api/v1/lists/l1",
+            "https://l:A?B@l1.example/@org/ads.txt",
+        ),
+        (
+            "l7",
+            "/api/v1/lists/l7",
+            "https://l:A?B@l7.example/a/b@c/ads.txt",
+        ),
+        (
+            "h1",
+            "/api/v1/alerts/destinations/h1",
+            "https://u:A?B@h1.example/hooks/@me/notify",
+        ),
+    ];
+    let h = harness(&format!(
+        "[[upstream]]\nname = \"d3\"\nurl = \"{}\"\n[[list]]\nname = \"l1\"\nurl = \"{}\"\n[[list]]\nname = \"l7\"\nurl = \"{}\"\n[[alerts.destination]]\nname = \"h1\"\ntype = \"webhook\"\nurl = \"{}\"\n",
+        URLS[0].2, URLS[1].2, URLS[2].2, URLS[3].2
+    ));
+    for (name, route, _) in URLS {
+        let (s, _, v) = h.call("GET", "/api/v1/config/entries", None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let def = entry(&v, name)["definition"].clone();
+        let shown = def["url"].as_str().unwrap_or_default().to_owned();
+        assert!(
+            shown.contains("<redacted>") && !shown.contains("A?B"),
+            "{name}: {shown}"
+        );
+        let (s, _, r) = h.call("PUT", route, Some(&def)).await;
+        assert_eq!(s, StatusCode::OK, "{name}: {r}");
+    }
+    let cfg = h.src.config.load();
+    let stored = [
+        cfg.upstream
+            .iter()
+            .find(|u| u.name.as_str() == "d3")
+            .map(|u| u.url.to_string()),
+        cfg.list
+            .iter()
+            .find(|l| l.name.as_str() == "l1")
+            .and_then(|l| l.url.as_ref().map(ToString::to_string)),
+        cfg.list
+            .iter()
+            .find(|l| l.name.as_str() == "l7")
+            .and_then(|l| l.url.as_ref().map(ToString::to_string)),
+        cfg.alerts
+            .destination
+            .iter()
+            .find(|d| d.name.as_str() == "h1")
+            .map(|d| d.url.to_string()),
+    ];
+    for ((name, _, url), got) in URLS.iter().zip(stored) {
+        assert_eq!(got.as_deref(), Some(*url), "{name}");
+    }
+}
+
 /// REQ: API-014 — `<redacted>` for something with no stored value is 422.
 #[tokio::test]
 async fn api_014_redacted_marker_without_value_422() {

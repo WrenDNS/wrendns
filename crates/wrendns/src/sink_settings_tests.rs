@@ -687,6 +687,57 @@ fn clu_004_replicated_sink_meets_api_limits() {
     assert_eq!(bad.len(), 5);
 }
 
+/// REQ: API-014, CLU-004 (review of 2026-12-01) - at upgrade, a sink an older version stored with
+/// a URL whose secret it did not count (`?secret=`, one of the names added in this version) is
+/// left out alone: the configuration still builds (the node starts, the other sinks and the OTLP
+/// export run), and the reason names the field, shows the URL redacted and says what to do. The
+/// stored OTLP export is not held to the API's rule at start and keeps running.
+#[test]
+fn api_014_upgrade_leaves_out_a_stored_sink_with_a_newly_secret_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = wrendns_store::state::State::open(&dir.path().join("state.db")).unwrap();
+    for (kind, name, body) in [
+        (
+            SINK,
+            "old",
+            json!({"type": "webhook", "url": "https://c.example/in?secret=PlantedS1nk"}),
+        ),
+        (
+            SINK,
+            "fine",
+            json!({"type": "webhook", "url": "https://c.example/in"}),
+        ),
+        (
+            OTLP,
+            "default",
+            json!({"endpoint": "http://c.example:4318/?jwt=PlantedOtlp"}),
+        ),
+    ] {
+        state
+            .put_managed(kind, name, &body.to_string(), None, None, 1, "test")
+            .unwrap();
+    }
+    let entries = crate::managed::entries(&state);
+    let merged = crate::managed::merge(&Config::default(), &entries).unwrap();
+    let names: Vec<&str> = merged
+        .telemetry
+        .managed_sink
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, ["fine"]);
+    assert!(merged.telemetry.managed_otlp.is_some());
+    let old = entries.sinks.iter().find(|(n, _)| n == "old").unwrap();
+    let why = crate::sink_settings::stored_limits(&old.1).unwrap_err();
+    assert!(
+        why.contains("`url` carries a credential")
+            && why.contains("https://c.example/in?secret=<redacted>")
+            && why.contains("left out")
+            && !why.contains("PlantedS1nk"),
+        "{why}"
+    );
+}
+
 /// A cluster member with no planted settings (the OTLP export is not set by file).
 fn member_of(cluster: Arc<wrendns_cluster::net::Cluster>) -> Harness {
     harness_toml(

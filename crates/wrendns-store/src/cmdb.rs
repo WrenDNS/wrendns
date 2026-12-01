@@ -2026,6 +2026,30 @@ impl Ops<'_> {
         Ok(())
     }
 
+    /// REQ: API-014 (ADR-1118) - passes the attributes of every record, whatever its source and
+    /// state (`present`, missed, `absent`), through `f`, and writes back those it changes (`Some`).
+    /// A rewritten record's hash is cleared, so its source's next report writes it again. Returns
+    /// how many were rewritten.
+    pub fn records_rewrite(&self, mut f: impl FnMut(&str) -> Option<String>) -> Result<usize> {
+        self.need_write()?;
+        let rows: Vec<(i64, String)> = {
+            let mut st = self.c.prepare("SELECT rid, attrs FROM record")?;
+            st.query_map([], |r| Ok((r.get(0)?, decode_attrs(r.get_ref(1)?))))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut n = 0;
+        for (rid, attrs) in rows {
+            if let Some(new) = f(&attrs).filter(|new| *new != attrs) {
+                self.c.execute(
+                    "UPDATE record SET attrs = ?2, hash = 0 WHERE rid = ?1",
+                    params![rid, encode_attrs(&new)],
+                )?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
     /// Calls `f` with every `(rid, last_seen)` of the `seen` table (the start-up read: two
     /// integers a row, nothing allocated).
     pub fn seen_each(&self, mut f: impl FnMut(i64, i64)) -> Result<()> {

@@ -131,11 +131,7 @@ fn run(args: &Args) {
             return;
         }
     };
-    // A node that becomes designated seeds its database from the authored data it holds as a
-    // standby (ADR-1005 section 6, ADR-1021).
-    if let Err(e) = super::replication::promote(&db, &args.data_dir, now_fn(args)) {
-        tracing::warn!(error = %e, "the CMDB's standby copy could not be applied; the sources rebuild the rest");
-    }
+    prepare(&db, &args.data_dir, now_fn(args));
     let mut engine = match Engine::open(&db, now_fn(args)) {
         Ok(e) => e,
         Err(e) => {
@@ -150,6 +146,7 @@ fn run(args: &Args) {
     let mut next_publish = 0i64;
     let mut last_error: Option<String> = None;
     let mut last_logged = 0i64;
+    let mut wal = WalClean::default();
     loop {
         let taken = args.inbox.take(Duration::from_millis(500));
         let now = now_fn(args);
@@ -189,6 +186,8 @@ fn run(args: &Args) {
             if let Err(e) = engine.flush(now, true) {
                 tracing::warn!(error = %e, "the CMDB's last-seen times could not be flushed");
             }
+            // A stop before the first pass finished still empties the WAL of the start rewrite.
+            let _ = wal.step(&db);
             break;
         }
         if now >= next_tick {
@@ -203,12 +202,8 @@ fn run(args: &Args) {
         if let Err(e) = engine.flush(now, false) {
             note("last-seen times could not be flushed", &e, &mut last_error);
         }
-        // REQ: API-014 (ADR-1118, note of 2026-12-01) - once the first pass has rewritten what an
-        // older version stored (an address with its password), the WAL is folded into the file
-        // and emptied, so no old page is left in it (`next_publish` is still 0 only on that pass).
-        if next_publish == 0
-            && let Err(e) = db.checkpoint()
-        {
+        // REQ: API-014 (ADR-1118) - the WAL is emptied once the start rewrite is written.
+        if let Some(e) = wal.step(&db) {
             note("the WAL could not be checkpointed", &e, &mut last_error);
         }
         if now >= next_maintain {
@@ -226,6 +221,85 @@ fn run(args: &Args) {
                 last_error.clone(),
             )));
         }
+    }
+}
+
+/// What runs on the database before the engine opens it.
+fn prepare(db: &CmdbDb, data_dir: &std::path::Path, now: i64) {
+    // A node that becomes designated seeds its database from the authored data it holds as a
+    // standby (ADR-1005 section 6, ADR-1021).
+    if let Err(e) = super::replication::promote(db, data_dir, now) {
+        tracing::warn!(error = %e, "the CMDB's standby copy could not be applied; the sources rebuild the rest");
+    }
+    // REQ: API-014 (ADR-1118, note of 2026-12-01) - before the first flush, the stored address
+    // of every record is rewritten as the configuration page shows it, whatever its source and
+    // state: a record an older version stored for an upstream since removed, or a member that
+    // left, is never reported again and would otherwise keep its password until it ages out.
+    match db.write(|o| o.records_rewrite(address_shown)) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(
+            records = n,
+            "the CMDB: stored addresses were rewritten without their credentials"
+        ),
+        Err(e) => tracing::warn!(error = %e, "the CMDB: stored addresses could not be rewritten"),
+    }
+}
+
+/// REQ: API-014 (ADR-1118) - a record's attributes with its `address` as the configuration page
+/// shows it ([`wrendns_config::credentials::url_shown`]); `None` when that changes nothing.
+fn address_shown(attrs: &str) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(attrs).ok()?;
+    let a = v.get("address")?.as_str()?;
+    let shown = wrendns_config::credentials::url_shown(a);
+    if shown == a {
+        return None;
+    }
+    v["address"] = serde_json::Value::String(shown);
+    Some(v.to_string())
+}
+
+/// Whether the WAL has been emptied since the start rewrite. A truncating checkpoint that
+/// another connection kept from finishing (`Ok(false)`) is tried again on every pass, and said
+/// once.
+#[derive(Debug, Default)]
+struct WalClean {
+    clean: bool,
+    warned: bool,
+}
+
+impl WalClean {
+    /// Whether this pass runs the checkpoint.
+    const fn due(&self) -> bool {
+        !self.clean
+    }
+
+    /// Runs the truncating checkpoint while it is due; the error, if it failed.
+    fn step(&mut self, db: &CmdbDb) -> Option<String> {
+        if !self.due() {
+            return None;
+        }
+        match db.checkpoint() {
+            Ok(done) => {
+                if self.answer(done) {
+                    tracing::warn!(
+                        "the CMDB: the WAL could not be emptied yet (a read was in progress); it is tried again on every pass"
+                    );
+                }
+                None
+            }
+            Err(e) => Some(e.to_string()),
+        }
+    }
+
+    /// Takes the checkpoint's answer; true when a warning is to be logged (the first `false`).
+    const fn answer(&mut self, done: bool) -> bool {
+        if done {
+            self.clean = true;
+            return false;
+        }
+        let first = !self.warned;
+        self.warned = true;
+        first
     }
 }
 
@@ -528,10 +602,16 @@ mod tests {
     /// truncating checkpoint after the first flush): a byte check of a short value a node
     /// advertised, which the compression of its record keeps readable.
     #[test]
+    #[allow(clippy::too_many_lines)] // one planted store, its start and every check of it
     fn api_014_start_rewrites_an_upstream_address_stored_with_its_password() {
         const URL: &str = "https://me:plantedpw4b2d@doh.example/dns-query?token=plantedq9";
         const NODE: &str = "https://adv:S3CRadv@192.0.2.50:8443";
         const NODE_PW: &[u8] = b"S3CRadv";
+        // REQ: API-014 (review of 2026-12-01) - records no source reports again: an upstream
+        // since removed from the configuration, and a member that left the cluster.
+        const GONE_URL: &str = "https://me:ZQgoneUP77@old.example/dns-query?token=ZQgoneTK78";
+        const LEFT: &str = "https://adv:ZQgoneND79@192.0.2.60:8443";
+        const LEFT_PW: &[u8] = b"ZQgoneND79";
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE_NAME);
         let holds = |what: &[u8]| {
@@ -549,18 +629,32 @@ mod tests {
                 .text("name", "nextdns")
                 .text("address", URL)
                 .text("protocol", "https");
-            let mut n = Record::new("cluster", "node:n2", RecKind::Node, 999_000);
-            n.text("key", "node:n2")
-                .text("name", "n2")
-                .text("address", NODE)
-                .text("role", "replica")
-                .text("version", "1.0.0");
-            for (source, r) in [("config", r), ("cluster", n)] {
+            let mut gone = Record::new("config", "upstream:oldone", RecKind::Upstream, 999_000);
+            gone.text("key", "upstream:oldone")
+                .text("name", "oldone")
+                .text("address", GONE_URL)
+                .text("protocol", "https");
+            let node = |key: &str, name: &str, address: &str| {
+                let mut n = Record::new("cluster", key, RecKind::Node, 999_000);
+                n.text("key", key)
+                    .text("name", name)
+                    .text("address", address)
+                    .text("role", "replica")
+                    .text("version", "1.0.0");
+                n
+            };
+            for (source, records) in [
+                ("config", vec![r, gone]),
+                (
+                    "cluster",
+                    vec![node("node:n2", "n2", NODE), node("node:n9", "n9", LEFT)],
+                ),
+            ] {
                 e.ingest(
                     SourceBatch {
                         source: source.into(),
                         complete: true,
-                        records: vec![r],
+                        records,
                         at: 999_000,
                     },
                     999_000,
@@ -570,11 +664,11 @@ mod tests {
             e.flush(999_000, true).unwrap();
         }
         assert!(
-            holds(NODE_PW),
-            "the planted address is readable in the file"
+            holds(NODE_PW) && holds(LEFT_PW),
+            "the planted addresses are readable in the file"
         );
         let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000_000);
-        let (mut a, inbox, _snap, dbslot) = args(dir.path(), clock);
+        let (mut a, inbox, snap, dbslot) = args(dir.path(), clock);
         a.feeds.nodes = Some(Arc::new(|| {
             vec![NodeRow {
                 id: "n2".into(),
@@ -595,6 +689,7 @@ mod tests {
         ));
         let h = spawn(a).unwrap();
         let mut attrs = String::new();
+        let mut left_behind = Vec::new();
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(50));
             if let Some(db) = dbslot.load().as_ref() {
@@ -603,13 +698,32 @@ mod tests {
                     .unwrap()
                     .map(|r| r.attrs)
                     .unwrap_or_default();
-                if attrs.contains("<redacted>") {
+                // The start rewrite runs before the first pass; wait for that pass too (it
+                // publishes the first status).
+                if attrs.contains("<redacted>") && snap.load().disk_bytes > 0 {
+                    left_behind = [("config", "upstream:oldone"), ("cluster", "node:n9")]
+                        .iter()
+                        .map(|(s, k)| db.read(|o| o.record_get(s, k)).unwrap().unwrap())
+                        .collect();
                     break;
                 }
             }
         }
         inbox.stop();
         h.join().unwrap();
+        // The records no source reports keep their rows, rewritten.
+        assert_eq!(left_behind.len(), 2);
+        for r in &left_behind {
+            assert!(
+                r.attrs.contains("<redacted>")
+                    && !r.attrs.contains("ZQgoneUP77")
+                    && !r.attrs.contains("ZQgoneTK78")
+                    && !r.attrs.contains("ZQgoneND79"),
+                "{}: {}",
+                r.skey,
+                r.attrs
+            );
+        }
         assert!(
             attrs.contains("https://me:<redacted>@doh.example/dns-query?token=<redacted>"),
             "{attrs}"
@@ -619,14 +733,35 @@ mod tests {
             "{attrs}"
         );
         // While the database is still open (as on a running node), and once it is closed.
-        assert!(
-            !holds(NODE_PW),
-            "open: the old address is in the file or its WAL"
-        );
+        for pw in [NODE_PW, LEFT_PW, &b"ZQgoneUP77"[..], &b"ZQgoneTK78"[..]] {
+            assert!(
+                !holds(pw),
+                "open: {} is in the file or its WAL",
+                String::from_utf8_lossy(pw)
+            );
+        }
         dbslot.store(Arc::new(None));
-        assert!(
-            !holds(NODE_PW),
-            "closed: the old address is in the file or its WAL"
-        );
+        for pw in [NODE_PW, LEFT_PW, &b"ZQgoneUP77"[..], &b"ZQgoneTK78"[..]] {
+            assert!(
+                !holds(pw),
+                "closed: {} is in the file or its WAL",
+                String::from_utf8_lossy(pw)
+            );
+        }
+    }
+
+    /// REQ: API-014 (ADR-1118, review of 2026-12-01) - a truncating checkpoint another
+    /// connection kept from finishing is tried again on every later pass and warned about once;
+    /// once it finishes, it is not run again.
+    #[test]
+    fn api_014_an_unfinished_checkpoint_is_retried_and_said_once() {
+        let mut w = WalClean::default();
+        assert!(w.due());
+        assert!(w.answer(false), "the first `false` is said");
+        assert!(w.due(), "and tried again");
+        assert!(!w.answer(false), "said once");
+        assert!(w.due());
+        assert!(!w.answer(true));
+        assert!(!w.due(), "done");
     }
 }

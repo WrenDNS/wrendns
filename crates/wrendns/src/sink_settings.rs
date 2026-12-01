@@ -117,9 +117,14 @@ pub(crate) fn stored_limits(s: &SinkConfig) -> Result<(), String> {
     if s.spill_max_bytes.is_some_and(|b| b.bytes() > MAX_SPILL) {
         return Err("`spill_max_bytes`: at most 1 GiB".into());
     }
+    // REQ: API-014 (review of 2026-12-01) - a sink an older version stored with a secret query
+    // value it did not yet count as one (`?secret=`) is left out at start like any other bad entry:
+    // the reason says what was found (redacted) and what to do.
     for (f, v) in [("url", s.url.as_deref()), ("address", s.address.as_deref())] {
-        if v.is_some_and(|v| wrendns_config::credentials::redact_url(v).is_some()) {
-            return Err(format!("`{f}`: a password in an address"));
+        if let Some(shown) = v.and_then(wrendns_config::credentials::redact_url) {
+            return Err(format!(
+                "`{f}` carries a credential (shown as `{shown}`): a sink made in the UI holds none, so it is left out and not running; save it again without the credential (name a stored secret in `token_ref`) or define it in the configuration file"
+            ));
         }
     }
     Ok(())
