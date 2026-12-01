@@ -247,6 +247,33 @@ pub(crate) fn fold_pins(entries: Vec<Entry>) -> Vec<Entry> {
     rest
 }
 
+/// REQ: DSC-919, CLU-010 (T31.10a) - the kind that carries a device's `owner` while a member does
+/// not know the field, keyed by the device's name: the body is `{"owner": …}`. An older build skips
+/// it as any unknown kind, and a replica promoted meanwhile puts it back on the device's row
+/// ([`fold_owners`]), so the owner is not lost.
+pub(crate) const OWNER_HELD: &str = "client_owner";
+
+/// REQ: DSC-919 (T31.10a) - puts each `client_owner` entry back on its device's `client` entry and
+/// drops the owner entries, as [`fold_pins`] does for pins. An owner whose device is not among the
+/// entries is dropped.
+pub(crate) fn fold_owners(entries: Vec<Entry>) -> Vec<Entry> {
+    let (owners, mut rest): (Vec<Entry>, Vec<Entry>) =
+        entries.into_iter().partition(|e| e.kind == OWNER_HELD);
+    for h in owners {
+        let Some(owner) = h.body.get("owner").filter(|o| o.is_string()).cloned() else {
+            continue;
+        };
+        if let Some(o) = rest
+            .iter_mut()
+            .find(|e| e.kind == crate::managed::CLIENT && e.name == h.name)
+            .and_then(|e| e.body.as_object_mut())
+        {
+            o.insert("owner".to_owned(), owner);
+        }
+    }
+    rest
+}
+
 /// REQ: DSC-919 (T42.1, CLU-010) - `blob` as published while a member does not know the registry
 /// IDs: each `client` row's `id` moves into a `client_id` entry of the same device (an older build
 /// refuses a `client` row with a field it does not know when it adopts the rows, and skips the
@@ -340,7 +367,11 @@ pub(crate) fn parse_shared(bytes: &[u8]) -> Result<Option<Vec<Entry>>, String> {
     Ok(Some(
         doc.entries
             .into_iter()
-            .filter(|e| SHARED_KINDS.contains(&e.kind.as_str()) || e.kind == LOCATION_PIN)
+            .filter(|e| {
+                SHARED_KINDS.contains(&e.kind.as_str())
+                    || e.kind == LOCATION_PIN
+                    || e.kind == OWNER_HELD
+            })
             .collect(),
     ))
 }

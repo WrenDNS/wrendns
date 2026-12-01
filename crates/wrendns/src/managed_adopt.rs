@@ -104,7 +104,8 @@ pub(crate) fn adopt(
         return Outcome::Failed;
     };
     let entries = match parse_shared(&bytes) {
-        Ok(Some(e)) => crate::node_managed::fold_pins(e),
+        // REQ: DSC-919 (T31.10a) - and the owners held out for an older member.
+        Ok(Some(e)) => crate::node_managed::fold_owners(crate::node_managed::fold_pins(e)),
         Ok(None) => return Outcome::NoRows,
         Err(why) => {
             warn!("the inherited cluster entries can't be adopted: {why}");

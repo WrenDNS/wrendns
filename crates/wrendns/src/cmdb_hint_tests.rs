@@ -384,6 +384,25 @@ fn dsc_919_hints_reach_members_and_an_older_build_skips_them() {
     assert!(laptop.body.get("owner").is_none(), "{laptop:?}");
     assert_eq!(laptop.body["id"], id);
     let _: wrendns_config::ClientConfig = serde_json::from_value(laptop.body.clone()).unwrap();
+    // An older build skips the held owner (an unknown kind); a newer replica promoted meanwhile
+    // puts it back on the device's row when it adopts the rows.
+    assert!(
+        crate::node_managed::parse_kinds(&held, &older)
+            .unwrap()
+            .iter()
+            .all(|e| e.kind != crate::node_managed::OWNER_HELD && e.kind != KIND)
+    );
+    let adopted = crate::node_managed::fold_owners(shared);
+    assert!(
+        adopted
+            .iter()
+            .all(|e| e.kind != crate::node_managed::OWNER_HELD)
+    );
+    let laptop = adopted
+        .iter()
+        .find(|e| e.kind == crate::managed::CLIENT)
+        .unwrap();
+    assert_eq!(laptop.body["owner"], "Alex Example");
     assert_eq!(
         of_entries(&crate::node_managed::parse(&held).unwrap()).len(),
         1

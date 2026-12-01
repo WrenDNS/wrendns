@@ -512,18 +512,30 @@ pub(crate) fn strip_owners(shared: &mut Value) {
 
 /// REQ: DSC-919, CLU-010 (T31.10a) - `blob` as published while a member does not know the owner:
 /// no `client` row carries one (an older build refuses such a row when a promoted replica adopts
-/// the rows). A blob that is not a document is returned as it was.
+/// the rows); each owner moves into a `client_owner` entry of the same device, which an older build
+/// skips and a newer replica promoted meanwhile puts back ([`crate::node_managed::fold_owners`]). A
+/// blob that is not a document is returned as it was.
 pub(crate) fn strip_owners_blob(blob: &[u8]) -> Vec<u8> {
     let Ok(mut doc) = serde_json::from_slice::<crate::node_managed::Doc>(blob) else {
         return blob.to_vec();
     };
+    let mut held = Vec::new();
     for e in &mut doc.entries {
         if e.kind == crate::managed::CLIENT
             && let Some(o) = e.body.as_object_mut()
+            && let Some(owner) = o.remove("owner")
+            && owner.is_string()
         {
-            o.remove("owner");
+            held.push(crate::node_managed::Entry {
+                kind: crate::node_managed::OWNER_HELD.to_owned(),
+                name: e.name.clone(),
+                body: serde_json::json!({ "owner": owner }),
+            });
         }
     }
+    doc.entries.extend(held);
+    doc.entries
+        .sort_by(|a, b| (&a.kind, &a.name).cmp(&(&b.kind, &b.name)));
     serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
 }
 
