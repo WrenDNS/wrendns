@@ -259,6 +259,8 @@ The owner wants one name for a companion that works at home and away, "in line w
 
 **Real Safari on macOS and iOS: not yet run** (BT26). Every Safari cell below says so.
 
+**The automated macOS attempt (2026-12-01): no test ran.** The target was macOS 27.2.1 (26B131) with Safari 27.2 (22625.2.8.11.9), driven by safaridriver over plain WebDriver (`tools/companion-gate/tests/safari-webdriver.mjs`). The stubs ran on the workstation on loopback. The Mac reached them through an SSH reverse tunnel, with the cross-site shell at `https://127.0.0.1`. From the Mac, through the tunnel, the PAC file, the shell and the companion (through the stubs' proxy), the cross-site shell and H by name all answered, and the proxy refused other hosts. Safari's remote automation could not be turned on over SSH: `safaridriver --enable` waits for an authorization that needs a person, and `automationmodetool enable-automationmode-without-authentication` asks for a password, even under `sudo`. Trusting the test CA in the login keychain also waits for a person over SSH. So no WebDriver session started, and every macOS cell stays "not yet run". There is no new difference. The next run needs remote automation turned on once at the Mac with the account's password (the README's "Safari on macOS, automated").
+
 | ID | What was checked | Chromium 159 | Firefox 159 | WebKit 27.2 (Playwright) | Safari, macOS | Safari, iOS |
 |---|---|---|---|---|---|---|
 | BT-A1 (SS) | The companion's `SameSite=Strict` host-only cookie is sent on the frame's navigation and on its `fetch`, and its `localStorage` equals a direct visit's | pass | pass | pass | not yet run | not yet run |

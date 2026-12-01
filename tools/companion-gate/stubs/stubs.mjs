@@ -117,15 +117,18 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
  * @param {{portBase?: number, lan?: string|null, quiet?: boolean}} o
  *   `lan`: this machine's LAN IPv4 address for a hand run from another device (the cross-site
  *   shell is then that address, and every listener binds all addresses); without it, loopback.
+ *   `lan` 127.0.0.1 keeps every listener on loopback, for a run through an SSH tunnel.
  */
 export async function startStubs({ portBase = 18440, lan = null, quiet = false } = {}) {
   // The cross-site shell (XS): the node by a `.local` name on loopback, or by its LAN address in
   // a hand run. (Playwright's WebKit on Windows crashes on a navigation to 127.0.0.1 through the
   // proxy, so the automated run uses the `.local` name of section 5's XS.)
+  // `lan` 127.0.0.1 is the tunnel run (the Mac reaches these ports through `ssh -R`): the
+  // cross-site shell is then https://127.0.0.1, and every listener stays on loopback.
   const ip = lan || '127.0.0.1';
   const xsHost = lan || 'pi-01.local';
   const xsIsName = !lan;
-  const bind = lan ? '0.0.0.0' : '127.0.0.1';
+  const bind = lan && lan !== '127.0.0.1' ? '0.0.0.0' : '127.0.0.1';
   const P = { proxy: portBase, node: portBase + 1, comp: portBase + 2, plain: portBase + 3 };
   const certs = makeCerts({
     domains: [DOMAIN, ...(xsIsName ? [xsHost] : [])],
