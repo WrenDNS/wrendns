@@ -602,6 +602,65 @@ mod tests {
         h.join().unwrap();
     }
 
+    /// REQ: DSC-918 (T31.9b fourth review; ADR-1118 note (m) item (29)) - the thread wires a
+    /// reconcile to the producer: once a source's batch left records out (`cmdb_feed_full`), a
+    /// `Cmd::Tick` through the inbox makes the producer forget it, so the reason clears.
+    #[test]
+    fn dsc_918_a_reconcile_through_the_inbox_forgets_what_was_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000_000);
+        let (mut a, inbox, ..) = args(dir.path(), clock);
+        let feed = Arc::new(Feed::default());
+        feed.start("n1", 1, 0);
+        a.cmdb = false;
+        a.feed = Some(FeedArgs {
+            feed: Arc::clone(&feed),
+            prefix: "c1".into(),
+            collector: "n1".into(),
+        });
+        let h = spawn(a).unwrap();
+        let wait = |what: &str, ok: &dyn Fn() -> bool| {
+            for _ in 0..200 {
+                if ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("timed out: {what}");
+        };
+        // The first tick's own records (configuration, this node) are tracked first, so they
+        // never wait for room below.
+        wait("the first tick", &|| feed.status(true, 0).records > 0);
+        // More than the snapshot store holds: records are left out.
+        let records: Vec<Record> = (0..800u32)
+            .map(|n| {
+                let mut r = Record::new(
+                    "unifi:home",
+                    &format!("aa:bb:cc:00:{:02x}:{:02x}", n >> 8, n & 0xff),
+                    RecKind::Device,
+                    1_000_000,
+                );
+                r.text(
+                    "mac",
+                    format!("aa:bb:cc:00:{:02x}:{:02x}", n >> 8, n & 0xff),
+                )
+                .text("note", "z".repeat(6 * 1024));
+                r
+            })
+            .collect();
+        inbox.push(SourceBatch {
+            source: "unifi:home".into(),
+            complete: true,
+            records,
+            at: 1_000_000,
+        });
+        wait("records left out", &|| feed.left_out().is_some());
+        inbox.command(Cmd::Tick);
+        wait("the reconcile forgets them", &|| feed.left_out().is_none());
+        inbox.stop();
+        h.join().unwrap();
+    }
+
     /// REQ: DSC-906 - the once-a-minute tick builds the configuration, cluster and network batches
     /// without any feed (a node alone is its own node), and reads the queries at privacy level 1 but
     /// not at 2.

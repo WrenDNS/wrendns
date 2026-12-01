@@ -81,23 +81,6 @@ pub(crate) fn list(db: &CmdbDb, q: &CmdbQuery, level: u8) -> Result<CmdbCiPage, 
     .map_err(|e| db_problem(&e))
 }
 
-/// The attributes whose text is a name a person gave (or one built from it): a host name, an access
-/// point, a switch name with a port, a neighbour's name, the owner of an attached port, a
-/// configured client's groups (`member_of`) and client IDs (`client_ids`). The observation feed
-/// hides the same ones at level 1 (`feed.rs`, DSC-918, ADR-1118 note (m)).
-pub(crate) const NAME_ATTRS: [&str; 10] = [
-    "name",
-    "hostname",
-    "ap",
-    "port",
-    "lldp",
-    "attached_owner",
-    "owner",
-    "namespace",
-    "member_of",
-    "client_ids",
-];
-
 /// REQ: DSC-906, DSC-918 (T31.9b third review; ADR-1118 note (m)) - whether a record's `address`
 /// is hashed at level 1: a configured upstream's URL (its host can be a name a person gave, as its
 /// name is). A cluster member's `address` stays, as its `node:<id>` does.
@@ -159,37 +142,10 @@ fn shown_detail(kind: &str, detail: &str, level: u8) -> String {
 fn record_of(r: &RecordRow, level: u8) -> CmdbRecord {
     let mut attrs: serde_json::Value =
         serde_json::from_str(&r.attrs).unwrap_or(serde_json::Value::Null);
-    if level > 0
-        && let Some(o) = attrs.as_object_mut()
-    {
-        if let Some(serde_json::Value::String(k)) = o.get_mut("key") {
-            *k = shown_key(&r.source, k, level);
-        }
-        if hides_address(&r.skey)
-            && let Some(serde_json::Value::String(a)) = o.get_mut("address")
-        {
-            *a = shown(a, level);
-        }
-        for k in NAME_ATTRS {
-            match o.get(k).cloned() {
-                Some(serde_json::Value::String(s)) => {
-                    o.insert(k.to_owned(), serde_json::Value::String(shown(&s, level)));
-                }
-                Some(serde_json::Value::Array(a)) => {
-                    let hidden = a
-                        .iter()
-                        .map(|v| match v {
-                            serde_json::Value::String(s) => {
-                                serde_json::Value::String(shown(s, level))
-                            }
-                            other => other.clone(),
-                        })
-                        .collect();
-                    o.insert(k.to_owned(), serde_json::Value::Array(hidden));
-                }
-                _ => {}
-            }
-        }
+    // REQ: DSC-906, DSC-918 (ADR-1118 note (m)) - the one rule of `privacy.rs`: every name, and
+    // every key in no list, hashed at level 1.
+    if let Some(o) = attrs.as_object_mut() {
+        super::privacy::hide(o, &r.source, &r.skey, level);
     }
     CmdbRecord {
         source: r.source.clone(),
@@ -407,7 +363,9 @@ mod tests {
 
     /// REQ: DSC-906 (ADR-1005 section 12) - at privacy level 1 no name leaks: not in the proposal's
     /// text, a record's key, the attributes that carry a name (access point, port, neighbours,
-    /// owner) or a search (which then matches ids and MACs only).
+    /// owner, the device's network, a network's domain), a key in no list, or a search (which then
+    /// matches ids and MACs only). Every record kind (device, port, network, node, service,
+    /// upstream) carries the searched word `secret` (T31.9b fourth review).
     #[test]
     #[allow(clippy::too_many_lines)] // one store, every way a name could show
     fn dsc_906_level_one_hides_names_everywhere() {
@@ -416,12 +374,28 @@ mod tests {
             let mut r = host("unifi:home", k, m, 1_000_000);
             r.text("name", "secret-host");
             r.text("hostname", "secret-host");
-            r.text("network", "Lan");
+            // The LAN or VLAN name the router reports (fourth review).
+            r.text("network", "secret-lan");
             r.text("ap", "secret-ap");
             r.text("port", "secret-switch port 3");
             r.list("lldp", vec!["secret-neighbour".to_owned()]);
+            // A key in no list is a name.
+            r.text("note", "secret-device-note");
+            r.text("device_key", format!("unifi:home|{k}"));
             r
         };
+        // A switch port under device `a`: its name and a key in no list (its id, the owner's
+        // device key and the interface id, stays clear by design).
+        let mut port = crate::cmdb::model::Record::new(
+            "unifi:home",
+            "unifi:home|a|port3",
+            crate::cmdb::model::RecKind::Port,
+            1_000_000,
+        );
+        port.text("owner", "unifi:home|a")
+            .text("port_id", "port3")
+            .text("name", "secret-port")
+            .text("note", "secret-port-note");
         let mut client = host(
             "config",
             "client:secret-laptop",
@@ -435,7 +409,11 @@ mod tests {
         e.ingest(
             batch(
                 "unifi:home",
-                vec![mk("a", "aa:bb:cc:00:00:01"), mk("b", "aa:bb:cc:00:00:02")],
+                vec![
+                    mk("a", "aa:bb:cc:00:00:01"),
+                    mk("b", "aa:bb:cc:00:00:02"),
+                    port,
+                ],
                 true,
                 1_000_000,
             ),
@@ -455,12 +433,44 @@ mod tests {
         upstream
             .text("key", "upstream:secret-resolver")
             .text("name", "secret-resolver")
-            .text("address", "https://secret-dns.example/dns-query");
+            .text("address", "https://secret-dns.example/dns-query")
+            .text("note", "secret-upstream-note");
+        // A listener and a cluster member: their keys, the node's ID and address stay clear.
+        let mut listener = crate::cmdb::model::Record::new(
+            "config",
+            "service:dns1|udp:0.0.0.0:53",
+            crate::cmdb::model::RecKind::Service,
+            1_000_000,
+        );
+        listener
+            .text("key", "service:dns1|udp:0.0.0.0:53")
+            .text("name", "secret-listener")
+            .text("protocol", "udp")
+            .text("node", "dns1")
+            .text("note", "secret-service-note");
         e.ingest(
-            batch("config", vec![client, keyless, upstream], true, 1_000_000),
+            batch(
+                "config",
+                vec![client, keyless, upstream, listener],
+                true,
+                1_000_000,
+            ),
             1_000_000,
         )
         .unwrap();
+        let mut member = crate::cmdb::model::Record::new(
+            "cluster",
+            "node:dns1",
+            crate::cmdb::model::RecKind::Node,
+            1_000_000,
+        );
+        member
+            .text("key", "node:dns1")
+            .text("name", "secret-node")
+            .text("address", "192.0.2.53:8443")
+            .text("note", "secret-node-note");
+        e.ingest(batch("cluster", vec![member], true, 1_000_000), 1_000_000)
+            .unwrap();
         let mut net = crate::cmdb::model::Record::new(
             "unifi:office",
             "net:192.0.2.0/24|secret-iot",
@@ -469,31 +479,51 @@ mod tests {
         );
         net.text("key", "network:192.0.2.0/24|0")
             .text("name", "secret-iot")
-            .text("cidr", "192.0.2.0/24");
+            .text("cidr", "192.0.2.0/24")
+            .text("domain", "secret-house.example")
+            .text("note", "secret-net-note");
         e.ingest(batch("unifi:office", vec![net], true, 1_000_000), 1_000_000)
             .unwrap();
+        // Every page (devices and the rest, then the interfaces) and every CI's detail.
         let everything = |level: u8| -> String {
-            let page = list(
-                e.db(),
-                &CmdbQuery {
-                    limit: Some(100),
-                    ..CmdbQuery::default()
-                },
-                level,
-            )
-            .unwrap();
-            let mut text = serde_json::to_string(&page).unwrap();
-            for c in &page.items {
-                text += &serde_json::to_string(&detail(e.db(), &c.id, 1_000_001, level).unwrap())
-                    .unwrap();
+            let mut text = String::new();
+            for ty in [None, Some("interface".to_owned())] {
+                let page = list(
+                    e.db(),
+                    &CmdbQuery {
+                        limit: Some(100),
+                        ty,
+                        ..CmdbQuery::default()
+                    },
+                    level,
+                )
+                .unwrap();
+                text += &serde_json::to_string(&page).unwrap();
+                for c in &page.items {
+                    text +=
+                        &serde_json::to_string(&detail(e.db(), &c.id, 1_000_001, level).unwrap())
+                            .unwrap();
+                }
             }
             text += &serde_json::to_string(&proposals(e.db(), level).unwrap()).unwrap();
             text
         };
         let open = everything(0);
         assert!(open.contains("secret-host") && open.contains("client:secret-laptop"));
-        for s in ["secret-group", "secret-id", "secret-dns.example"] {
-            assert!(open.contains(s), "level 0 shows {s}");
+        for s in [
+            "secret-group",
+            "secret-id",
+            "secret-dns.example",
+            "secret-lan",
+            "secret-house.example",
+            "secret-device-note",
+            "secret-port-note",
+            "secret-net-note",
+            "secret-upstream-note",
+            "secret-service-note",
+            "secret-node-note",
+        ] {
+            assert!(open.contains(s), "level 0 shows {s}: {open}");
         }
         assert!(
             serde_json::to_string(&proposals(e.db(), 0).unwrap())
@@ -508,6 +538,15 @@ mod tests {
             hidden.contains("net:192.0.2.0/24|") && hidden.contains("upstream:"),
             "a network's key keeps its CIDR, an upstream's its shape: {hidden}"
         );
+        // What stays clear by design: a member's ID and address, a listener's key, a port's id.
+        for clear in [
+            "node:dns1",
+            "192.0.2.53:8443",
+            "service:dns1|udp:0.0.0.0:53",
+            "unifi:home|a|port3",
+        ] {
+            assert!(hidden.contains(clear), "{clear} stays clear: {hidden}");
+        }
         // A search finds an id or a MAC, never a name.
         let by = |q: &str, level: u8| {
             list(
@@ -524,8 +563,8 @@ mod tests {
         };
         assert_eq!(
             by("secret", 0),
-            6,
-            "four devices, the upstream and the network"
+            8,
+            "four devices, the upstream, the network, the listener and the member"
         );
         assert_eq!(
             by("keyless", 1),
@@ -534,5 +573,60 @@ mod tests {
         );
         assert_eq!(by("secret", 1), 0, "a search cannot confirm a name");
         assert_eq!(by("00:00:01", 1), 1, "a MAC is still found");
+    }
+
+    /// REQ: DSC-903 (R5), DSC-906 (T31.9b fourth review; ADR-1118 note (m)) - hashing a device's
+    /// `network` at level 1 is the view's only: the engine's network matching reads the stored
+    /// attribute, so a host name and a network shared by two devices still propose a merge, the
+    /// stored record keeps the network's name, and the view shows it hashed (in the record and
+    /// in the proposal's text).
+    #[test]
+    fn dsc_906_network_matching_reads_the_stored_attribute_at_level_one() {
+        let (_d, mut e) = engine();
+        let h = |src: &str, key: &str, mac: &str| {
+            let mut r = host(src, key, mac, 1_000_000);
+            r.text("hostname", "kitchen-hub")
+                .text("network", "annas-iot");
+            r
+        };
+        e.ingest(
+            batch(
+                "unifi:home",
+                vec![h("unifi:home", "1", "aa:bb:cc:00:00:01")],
+                true,
+                1_000_000,
+            ),
+            1_000_000,
+        )
+        .unwrap();
+        e.ingest(
+            batch(
+                "mdns",
+                vec![h("mdns", "k", "aa:bb:cc:00:00:09")],
+                true,
+                1_000_001,
+            ),
+            1_000_001,
+        )
+        .unwrap();
+        let open = proposals(e.db(), 0).unwrap();
+        let hidden = proposals(e.db(), 1).unwrap();
+        assert_eq!(open.len(), 1, "R5 proposes: {open:?}");
+        assert_eq!(hidden.len(), 1, "the same proposal at level 1");
+        assert_eq!(hidden[0].kind, "host_network");
+        assert!(open[0].detail.contains("annas-iot"));
+        assert!(!hidden[0].detail.contains("annas-iot"), "{hidden:?}");
+        let ci = &open[0].a;
+        let stored = e
+            .db()
+            .read(|ops| ops.records_of_ci(ci))
+            .unwrap()
+            .into_iter()
+            .map(|r| r.attrs)
+            .collect::<String>();
+        assert!(stored.contains("annas-iot"), "the store keeps the name");
+        let shown_rec = serde_json::to_string(&detail(e.db(), ci, 1_000_002, 1).unwrap()).unwrap();
+        assert!(!shown_rec.contains("annas-iot"), "{shown_rec}");
+        assert!(shown_rec.contains(&shown("annas-iot", 1)), "{shown_rec}");
     }
 }

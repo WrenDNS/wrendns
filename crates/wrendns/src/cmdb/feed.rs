@@ -862,152 +862,45 @@ const NOT_ATTRS: &[&str] = &[
     "address",
 ];
 
-/// Raw-record keys that are not secret though their name ends in `key`: the ones the adapters
-/// emit themselves at the top of a record (a record's `key`, a device's `device_key`). Deeper in
-/// a record, inside a value a source sent, they are treated as secret like any other `*key`.
-const NOT_SECRET_KEYS: &[&str] = &["key", "device_key"];
-
-/// REQ: DSC-918 (design section 3.2, ADR-1118 note (m)) - raw-record keys that would carry a
-/// credential or a session: the support package's rule
-/// (`wrendns_support::classify::credential_name`) and the feed's own words, which hold every word
-/// of that rule too, so its exemption for a key ending `_file`, `_path`, `_scheme` or `_ref` (a
-/// configuration field naming where a secret is) never lets a device's raw key through. Any key
-/// that ends in `key` or `keys`, or holds `_key` or `key_` (a pre-shared key, a Wi-Fi or
-/// encryption key, `wep_key1`, `wpa_keys`, `key_data`) is secret too, but for the
-/// adapters' own [`NOT_SECRET_KEYS`] at the top of a record (`top`). Never sent, whatever a source
-/// puts in them.
-fn is_secret_key(k: &str, top: bool) -> bool {
-    if wrendns_support::classify::credential_name(k) {
-        return true;
-    }
-    let k = k.to_ascii_lowercase();
-    [
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "credential",
-        "private",
-        "apikey",
-        "api_key",
-        "bearer",
-        "cookie",
-        "passphrase",
-        "community",
-        "psk",
-        "session",
-        "authorization",
-        "wpa_key",
-        "wep_key",
-        "auth_key",
-    ]
-    .iter()
-    .any(|s| k.contains(s))
-        || ((k.ends_with("key") || k.ends_with("keys") || k.contains("_key") || k.contains("key_"))
-            && !(top && NOT_SECRET_KEYS.contains(&k.as_str())))
-        || k == "pin"
-        || k.ends_with("_pin")
-}
-
-/// Raw-record keys that hold a name, hashed at privacy level 1: a device's name keys and the
-/// attributes the inventory's view hides (`view::NAME_ATTRS`: an access point, a switch port's
-/// label, a neighbour, an attached port's owner, a namespace).
-fn is_name_key(k: &str) -> bool {
-    let k = k.to_ascii_lowercase();
-    matches!(
-        k.as_str(),
-        "name" | "hostname" | "host_name" | "client_name" | "alias" | "fqdn"
-    ) || super::view::NAME_ATTRS.contains(&k.as_str())
-}
-
 /// REQ: DSC-918, DSC-922 (ADR-1005 section 12, ADR-1118 notes (c), (f) and (m)) - the privacy rule
 /// for one observation before it is finished: at level 1 and above every name is hashed as the
-/// inventory's view hashes it (`view::shown_key`, `view::NAME_ATTRS`): the record id built from a
-/// name (`client:<name>`, a workload's `namespace/kind/name`), the name and the people's names, the
-/// name attributes in `attrs`, and the name keys of the raw record at any depth (inside lists
-/// too); the FQDN is left out, and a `wren_app` record's serial is left out with its raw `serial`.
-/// The id is hashed before `finish()` computes `obs_id`, so it is stable, and the tracking key and
-/// the snapshot's page token hold no clear name. At level 0 nothing changes. The feed is never on
-/// at level 2 and above (a validation error, and the reads refuse); the rule still hashes there,
-/// the most cautious reading.
+/// inventory's view hashes it, by the one rule of `privacy.rs` (`privacy::hide`, `view::shown_key`):
+/// the record id built from a name (`client:<name>`, `upstream:<name>`, the name part of
+/// `net:<cidr>|<name>`, a workload's `namespace/kind/name`), the name, the people's names and the
+/// location, and in `attrs` and the raw record every name attribute and every key in no list, at
+/// any depth (inside lists too), with the credentials dropped; the FQDN is left out, and a
+/// `wren_app` record's serial is left out with its raw `serial`. The id is hashed before `finish()`
+/// computes `obs_id`, so it is stable, and the tracking key and the snapshot's page token hold no
+/// clear name. At level 0 nothing changes. The feed is never on at level 2 and above (a validation
+/// error, and the reads refuse); the rule still hashes there, the most cautious reading.
 pub(crate) fn apply_privacy(o: &mut Observation, level: u8) {
     if level == 0 {
         return;
     }
     let hash = |s: &str| super::view::shown(s, level);
-    let hides_address = super::view::hides_address(&o.source_record_id);
-    o.source_record_id =
-        super::view::shown_key(o.source_system.as_str(), &o.source_record_id, level);
+    let record_key = o.source_record_id.clone();
+    let sys = o.source_system.as_str().to_owned();
+    o.source_record_id = super::view::shown_key(&sys, &record_key, level);
     o.name = o.name.take().map(|n| hash(&n));
     o.fqdn = None;
     o.assigned_to = o.assigned_to.take().map(|n| hash(&n));
     o.used_by = o.used_by.take().map(|n| hash(&n));
-    for (k, v) in &mut o.attrs {
-        if is_name_key(k) {
-            hash_value(v, &hash);
-        } else {
-            hash_inside(v, &hash);
-        }
-    }
+    // A `[[location]]` slug is a name a person gave.
+    o.location = o.location.take().map(|n| hash(&n));
     let wren_app = o.source_system.is_wren_app();
     if wren_app {
         o.serials.clear();
         o.attrs
             .remove(wrendns_observation::record::ATTR_SERIAL_REFUSED);
     }
+    let mut attrs: Map<String, Value> = std::mem::take(&mut o.attrs).into_iter().collect();
+    super::privacy::hide(&mut attrs, &sys, &record_key, level);
+    o.attrs = attrs.into_iter().collect();
     if let Some(raw) = o.raw.as_mut() {
-        if let Some(Value::String(k)) = raw.get_mut("key") {
-            *k = super::view::shown_key(o.source_system.as_str(), k, level);
-        }
-        if hides_address && let Some(Value::String(a)) = raw.get_mut("address") {
-            *a = hash(a);
-        }
         if wren_app {
             raw.remove("serial");
-            if let Some(Value::Object(h)) = raw.get_mut("hostName")
-                && let Some(Value::String(v)) = h.get_mut("value")
-            {
-                *v = hash(v);
-            }
         }
-        hash_names(raw, &hash);
-    }
-}
-
-/// A name's value hashed: a string, or each string of a list (an object in it is searched too).
-fn hash_value(v: &mut Value, hash: &dyn Fn(&str) -> String) {
-    match v {
-        Value::String(s) => *s = hash(s),
-        Value::Array(a) => {
-            for x in a.iter_mut() {
-                hash_value(x, hash);
-            }
-        }
-        Value::Object(inner) => hash_names(inner, hash),
-        _ => {}
-    }
-}
-
-/// The name keys inside a value that is not a name itself (an object, or a list of them).
-fn hash_inside(v: &mut Value, hash: &dyn Fn(&str) -> String) {
-    match v {
-        Value::Object(inner) => hash_names(inner, hash),
-        Value::Array(a) => {
-            for x in a.iter_mut() {
-                hash_inside(x, hash);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn hash_names(m: &mut Map<String, Value>, hash: &dyn Fn(&str) -> String) {
-    for (k, v) in m.iter_mut() {
-        if is_name_key(k) {
-            hash_value(v, hash);
-        } else {
-            hash_inside(v, hash);
-        }
+        super::privacy::hide(raw, &sys, &record_key, level);
     }
 }
 
@@ -1019,7 +912,7 @@ fn redact(m: &Map<String, Value>) -> Map<String, Value> {
 /// [`redact`] of one object: `top` when it is the record itself.
 fn redact_at(m: &Map<String, Value>, top: bool) -> Map<String, Value> {
     m.iter()
-        .filter(|(k, _)| !is_secret_key(k, top))
+        .filter(|(k, _)| !super::privacy::is_secret_key(k, top))
         .map(|(k, v)| (k.clone(), redact_value(v)))
         .collect()
 }
@@ -1137,7 +1030,7 @@ impl Producer {
         }
         o.last_seen = Some(r.seen.saturating_mul(1_000));
         for (k, v) in &r.attrs {
-            if !NOT_ATTRS.contains(&k.as_str()) && !is_secret_key(k, true) {
+            if !NOT_ATTRS.contains(&k.as_str()) && !super::privacy::is_secret_key(k, true) {
                 o.attrs.insert(k.clone(), redact_value(v));
             }
         }

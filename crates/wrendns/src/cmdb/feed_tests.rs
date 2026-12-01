@@ -435,7 +435,9 @@ fn dsc_918_feed_follows_privacy_levels() {
 /// (`client:<name>`), not a workload's (`namespace/kind/name`), not an access point, a port's
 /// label, a neighbour or a namespace, in `attrs` or in `raw`, not in a `seen` or a `gone`, and not
 /// in the snapshot's page token. The hashed id is the view's and is stable: a later batch of the
-/// same records sends no new `full`.
+/// same records sends no new `full`. Every record kind (device, port, network, node, service,
+/// upstream) carries a name and a key in no list, a device carries its network's name and the
+/// location is named, all with the searched word `annas` (fourth review: a class, not instances).
 #[test]
 fn dsc_918_level_1_hides_every_name_the_view_hides() {
     let (feed, mut p) = running(2, 1);
@@ -464,7 +466,42 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
         d.list("lldp", vec!["annas-switch".into()]);
         d.text("attached_owner", "unifi:home|aa:bb:cc:00:00:99");
         d.text("attached_port", "port3");
+        // The LAN or VLAN name the router reports (fourth review), and a key in no list.
+        d.text("network", "annas-iot");
+        d.text("note", "annas-note");
         d
+    };
+    // Every record kind carries a name and a key in no list: a switch port, a cluster member and
+    // a listener too (their record ids, a node's ID and address and a CIDR stay clear by design).
+    let port = || {
+        let mut p = Record::new(
+            "unifi:home",
+            "unifi:home|aa:bb:cc:00:00:99|port3",
+            RecKind::Port,
+            AT,
+        );
+        p.text("owner", "unifi:home|aa:bb:cc:00:00:99")
+            .text("port_id", "port3")
+            .text("name", "annas-desk-port")
+            .text("note", "annas-port-note");
+        p
+    };
+    let member = |t: i64| {
+        let mut n = Record::new("cluster", "node:dns1", RecKind::Node, t);
+        n.text("key", "node:dns1")
+            .text("name", "annas-node")
+            .text("address", "192.0.2.53:8443")
+            .text("note", "annas-node-note");
+        n
+    };
+    let listener = |t: i64| {
+        let mut s = Record::new("config", "service:dns1|udp:0.0.0.0:53", RecKind::Service, t);
+        s.text("key", "service:dns1|udp:0.0.0.0:53")
+            .text("name", "annas-listener")
+            .text("protocol", "udp")
+            .text("node", "dns1")
+            .text("note", "annas-service-note");
+        s
     };
     // A router's network named after a person, and a configured upstream: their record ids
     // (`net:<cidr>|<name>`, `upstream:<name>`) and the upstream's `key` hold the name.
@@ -477,35 +514,53 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
         );
         n.text("key", "network:192.0.2.0/24|0")
             .text("name", "annas-iot")
-            .text("cidr", "192.0.2.0/24");
+            .text("cidr", "192.0.2.0/24")
+            .text("domain", "annas-house.example")
+            .text("purpose", "corporate")
+            .text("note", "annas-net-note");
         n
     };
     let upstream = |t: i64| {
         let mut u = Record::new("config", "upstream:annas-resolver", RecKind::Upstream, t);
         u.text("key", "upstream:annas-resolver")
             .text("name", "annas-resolver")
-            .text("address", "https://annas-resolver.example/dns-query");
+            .text("address", "https://annas-resolver.example/dns-query")
+            .text("note", "annas-upstream-note");
         u
     };
+    // The location an address is in is a `[[location]]` a person named.
+    let place = |_: IpAddr| Some("annas-place".to_owned());
+    let located = Ctx {
+        level: 1,
+        locate: &place,
+    };
     for t in [w0, w0 + 60, w0 + 3_600] {
-        p.observe(&batch("config", vec![client(t), upstream(t)], t), &ctx(1));
-        p.observe(&batch("unifi:office", vec![network(t)], t), &ctx(1));
-        p.observe(&batch("k8s", vec![workload(t)], t), &ctx(1));
-        p.observe(&batch("unifi:home", vec![placed()], t), &ctx(1));
+        p.observe(
+            &batch("config", vec![client(t), upstream(t), listener(t)], t),
+            &located,
+        );
+        p.observe(&batch("unifi:office", vec![network(t)], t), &located);
+        p.observe(&batch("cluster", vec![member(t)], t), &located);
+        p.observe(&batch("k8s", vec![workload(t)], t), &located);
+        p.observe(&batch("unifi:home", vec![placed(), port()], t), &located);
     }
     // Two complete batches without the workload: gone.
-    p.observe(&batch("k8s", Vec::new(), w0 + 3_660), &ctx(1));
-    p.observe(&batch("k8s", Vec::new(), w0 + 3_720), &ctx(1));
+    p.observe(&batch("k8s", Vec::new(), w0 + 3_660), &located);
+    p.observe(&batch("k8s", Vec::new(), w0 + 3_720), &located);
     let (items, _) = read_all_at(&feed, &cursor(epoch, 0), 1);
-    let mut k = kinds(&items);
-    k.sort();
-    assert_eq!(
-        k,
-        [
-            "full", "full", "full", "full", "full", "gone", "seen", "seen", "seen", "seen", "seen"
-        ],
+    let mut fulls: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for i in items.iter().filter(|i| i["kind"] == "full") {
+        *fulls
+            .entry(i["source_record_id"].as_str().unwrap().to_owned())
+            .or_default() += 1;
+    }
+    assert_eq!(fulls.len(), 8, "every record is sent: {fulls:?}");
+    assert!(
+        fulls.values().all(|n| *n == 1),
         "a stable hashed id: no new full ({items:?})"
     );
+    assert_eq!(kinds(&items).iter().filter(|k| *k == "gone").count(), 1);
+    assert_eq!(kinds(&items).iter().filter(|k| *k == "seen").count(), 8);
     let mut texts: Vec<String> = items.iter().map(Value::to_string).collect();
     let mut after = None;
     loop {
@@ -542,6 +597,26 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
         "the network's CIDR stays, its name is hashed ({net})"
     );
     assert_eq!(placed["attrs"]["ap"], placed["raw"]["ap"]);
+    // The device's network is the network's own name, hashed the same way (fourth review), and
+    // its location is hashed.
+    assert_eq!(
+        placed["attrs"]["network"],
+        crate::cmdb::view::shown("annas-iot", 1).as_str()
+    );
+    assert_eq!(placed["attrs"]["network"], placed["raw"]["network"]);
+    assert_eq!(
+        placed["location"],
+        crate::cmdb::view::shown("annas-place", 1).as_str()
+    );
+    // What stays clear by design: a member's ID and address, a listener's key, a CIDR.
+    let all = items.iter().map(Value::to_string).collect::<String>();
+    for clear in [
+        "node:dns1",
+        "192.0.2.53:8443",
+        "service:dns1|udp:0.0.0.0:53",
+    ] {
+        assert!(all.contains(clear), "{clear} stays clear");
+    }
     assert_eq!(placed["raw"]["lldp"].as_array().unwrap().len(), 1);
     let client = items
         .iter()
@@ -582,8 +657,14 @@ fn dsc_918_raw_redaction_and_names_reach_into_lists() {
                  "key": "sk-7", "wlankey": "sk-8"},
                 {"wep_key1": "wp-1", "wpa_keys": ["wp-2"], "auth_keys": "wp-3",
                  "auth_key_hex": "wp-4", "ssh_keys": "wp-5", "key_data": "wp-6"},
+                // Camel case and no separator (fourth review): any key holding `key`, and
+                // `pass`, `pwd` and `pmk`.
+                {"wepKey1": "cc-1", "wepkey1": "cc-2", "keyData": "cc-3", "authKeyHex": "cc-4",
+                 "key1": "cc-5", "keyfile": "cc-6", "pass": "cc-7", "pwd": "cc-8", "pmk": "cc-9",
+                 "wifi_pass": "cc-10"},
             ]),
         );
+        r.text("wpaKey", "cc-11");
         r.text("wep_key4", "wp-7");
         r.text("auth_key", "ak-1");
         r.text("device_key", "unifi:home|dk-1");
@@ -593,7 +674,8 @@ fn dsc_918_raw_redaction_and_names_reach_into_lists() {
         for s in [
             "pw-1", "pp-1", "cm-1", "wk-1", "bt-1", "pn-1", "pv-1", "ak-1", "cf-1", "kp-1", "kr-1",
             "bf-1", "pp-2", "ak-2", "sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6", "sk-7", "sk-8",
-            "wp-1", "wp-2", "wp-3", "wp-4", "wp-5", "wp-6", "wp-7",
+            "wp-1", "wp-2", "wp-3", "wp-4", "wp-5", "wp-6", "wp-7", "cc-1", "cc-2", "cc-3", "cc-4",
+            "cc-5", "cc-6", "cc-7", "cc-8", "cc-9", "cc-11",
         ] {
             assert!(!text.contains(s), "{s} left at level {level}: {text}");
         }

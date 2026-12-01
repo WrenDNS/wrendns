@@ -16,6 +16,7 @@ pub(crate) mod feed;
 pub(crate) mod inbox;
 pub(crate) mod manual;
 pub(crate) mod model;
+pub(crate) mod privacy;
 pub(crate) mod replication;
 pub(crate) mod resolve;
 pub(crate) mod runtime;
