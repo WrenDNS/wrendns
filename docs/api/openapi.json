@@ -3467,7 +3467,7 @@
           "config"
         ],
         "summary": "One configured device, by its registry ID or its name (DSC-919, API-909).",
-        "description": "The same device as in `GET /api/v1/clients`: its registry `id` (opaque, minted once by the\nnode, kept through a rename, a MAC change and a group change), name, matchers, groups and\nwhere it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal\ncharacters) or its configured name; an ID wins over a device named like one. A\ngroup-restricted agent gets 404 for a device outside its group. Needs `config:read` for an\nagent.",
+        "description": "The same device as in `GET /api/v1/clients`: its registry `id` (opaque, minted once by the\nnode, kept through a rename, a MAC change and a group change), name, matchers, groups and\nwhere it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal\ncharacters) or its configured name; an ID wins over a device named like one. A\ngroup-restricted agent gets 404 for a device outside its group. Needs `config:read` for an\nagent. The `ETag` is the configuration version the device was read at: send it back as\n`If-Match` with a write built from this read, and a change made meanwhile is a 412 instead of\nbeing undone.",
         "operationId": "get_client",
         "parameters": [
           {
@@ -3482,7 +3482,15 @@
         ],
         "responses": {
           "200": {
-            "description": "The device.",
+            "description": "The device; `ETag` is the configuration version it was read at.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The configuration version, quoted (`\"7\"`): send it as `If-Match`."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {

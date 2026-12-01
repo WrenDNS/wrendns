@@ -441,3 +441,69 @@ test('dsc_919 the owner and the CMDB hint with its copy button', async () => {
     await r.delete(`/api/v1/clients/${id}`, { headers: h() });
   }
 });
+
+// REQ: DSC-919 (review of T31.10a) - the CMDB companion's token can be made from the UI: the agent
+// scope list has `cmdb:writeback`, unticked by default.
+test('dsc_919 the agent scope list has the CMDB hint scope', async () => {
+  await page.goto('/#/settings?tab=tokens');
+  await page.getByLabel('Kind', { exact: true }).selectOption('agent');
+  const scope = page.locator('fieldset.agent-scopes input[value="cmdb:writeback"]');
+  await expect(scope).toHaveCount(1);
+  await expect(scope).not.toBeChecked();
+  const label = page.locator('fieldset.agent-scopes label').filter({ has: page.locator('input[value="cmdb:writeback"]') });
+  await expect(label).toContainText('display hint');
+});
+
+// REQ: DSC-919, DSC-901 (review of T31.10a) - "Use this name" never undoes a change made after the
+// page loaded: it reads the device again and sends that read's version (If-Match). A write that
+// raced a change (a stale version) is refused and the page says so, with the device unchanged; a
+// matcher added meanwhile is kept by the rename.
+test('dsc_919 Use this name keeps a change made since the page loaded', async () => {
+  const name = 'e2e-hint-race';
+  const hinted = 'E2E hall camera';
+  const [ip, ip2] = ['192.0.2.82', '192.0.2.83'];
+  const r = page.request;
+  const made = await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: [ip] } });
+  expect(made.status()).toBe(200);
+  const id = (await made.json()).after.id as string;
+  const uid = 'ci_00000000000000000000000000000082';
+  expect((await r.put(`/api/v1/clients/${id}/cmdb-hint`, { headers: h(), data: { uid, name: hinted } })).status()).toBe(200);
+  const one = new RegExp(`/api/v1/clients/${id}$`);
+  try {
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    const row = page.getByRole('row').filter({ hasText: name });
+    await expect(row.getByTestId('cmdb-hint')).toContainText(hinted);
+    // Someone else adds a matcher after this page loaded.
+    expect((await r.put(`/api/v1/clients/${id}`, { headers: h(), data: { match: [ip, ip2] } })).status()).toBe(200);
+
+    // A write that raced it: the read hands back an older version, so the server refuses (412).
+    await page.route(one, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const res = await route.fetch();
+      await route.fulfill({ response: res, headers: { ...res.headers(), etag: '"1"' } });
+    });
+    try {
+      await row.getByRole('button', { name: `Use the CMDB name for ${name}` }).click();
+      await expect(page.getByTestId('cmdb-hint-status')).toContainText('changed since this page loaded');
+    } finally {
+      await page.unroute(one);
+    }
+    let now = await (await r.get(`/api/v1/clients/${id}`)).json();
+    expect(now.name).toBe(name);
+    expect(now.match).toEqual([ip, ip2]);
+
+    // Clicked again: read afresh, renamed, and the matcher added meanwhile is kept.
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    await page.getByRole('row').filter({ hasText: name }).getByRole('button', { name: `Use the CMDB name for ${name}` }).click();
+    await expect(page.getByTestId('cmdb-hint-status')).toContainText(`Renamed to “${hinted}”.`);
+    now = await (await r.get(`/api/v1/clients/${id}`)).json();
+    expect(now.name).toBe(hinted);
+    expect(now.match).toEqual([ip, ip2]);
+  } finally {
+    // The refused write is logged by the browser as a 412: expected here.
+    for (let i = problems.length - 1; i >= 0; i--) if (/status of 412 \(/.test(problems[i])) problems.splice(i, 1);
+    await r.delete(`/api/v1/clients/${id}`, { headers: h() });
+  }
+});

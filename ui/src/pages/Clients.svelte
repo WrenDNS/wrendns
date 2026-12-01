@@ -1,7 +1,7 @@
 <script lang="ts">
   // REQ: API-005, API-010 — configured devices and the clients seen in the last hour (60–65
   // minutes up to now, not the clock hour: ADR-158); name a device from either list.
-  import { api, type S } from '../lib/api';
+  import { api, ApiError, type S } from '../lib/api';
   import { flockCss } from '../lib/flock';
   import { href, navigate, route } from '../lib/router.svelte';
   import { ago, num } from '../lib/format';
@@ -208,22 +208,40 @@
 
   // REQ: DSC-919 (T31.10a) — "Use this name": the CMDB hint's name copied into the configuration as a
   // rename by the person who clicks (the usual device write, audited); the device keeps everything else.
+  // Review of T31.10a: the device is read again just before the write and the write carries that
+  // read's version (If-Match), so a change made since this page loaded (its groups, matchers, kind
+  // or pin) is never undone: the server refuses it (412) and the page says so.
   let hintStatus = $state<{ name: string; text: string; ok: boolean } | null>(null);
   async function useHintName(c: S['ClientInfo']) {
     const h = c.cmdbHint;
     if (!h || h.nameHidden) return;
+    const stale = 'The device changed since this page loaded; nothing was renamed. Look again and retry.';
     try {
-      await api.putClient(c.id ?? c.name, {
-        name: h.name,
-        match: c.match,
-        groups: c.groups,
-        kind: c.kind ?? undefined,
-        location: c.locationPinned ? (c.location ?? undefined) : undefined,
-      });
+      const { device: d, etag } = await api.client(c.id ?? c.name);
+      if (d.name !== c.name || d.cmdbHint?.name !== h.name || !etag) {
+        hintStatus = { name: c.name, text: stale, ok: false };
+        load();
+        return;
+      }
+      await api.putClient(
+        d.id ?? d.name,
+        {
+          name: h.name,
+          match: d.match,
+          groups: d.groups,
+          kind: d.kind ?? undefined,
+          location: d.locationPinned ? (d.location ?? undefined) : undefined,
+        },
+        false,
+        undefined,
+        etag,
+      );
       hintStatus = { name: h.name, text: `Renamed to “${h.name}”.`, ok: true };
       load();
     } catch (e) {
-      hintStatus = { name: c.name, text: e instanceof Error ? e.message : String(e), ok: false };
+      const text = e instanceof ApiError && e.status === 412 ? stale : e instanceof Error ? e.message : String(e);
+      hintStatus = { name: c.name, text, ok: false };
+      load();
     }
   }
 

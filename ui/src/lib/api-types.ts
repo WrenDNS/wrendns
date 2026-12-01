@@ -1443,7 +1443,9 @@ export interface paths {
          *     where it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal
          *     characters) or its configured name; an ID wins over a device named like one. A
          *     group-restricted agent gets 404 for a device outside its group. Needs `config:read` for an
-         *     agent.
+         *     agent. The `ETag` is the configuration version the device was read at: send it back as
+         *     `If-Match` with a write built from this read, and a change made meanwhile is a 412 instead of
+         *     being undone.
          */
         get: operations["get_client"];
         /**
@@ -17516,9 +17518,11 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The device. */
+            /** @description The device; `ETag` is the configuration version it was read at. */
             200: {
                 headers: {
+                    /** @description The configuration version, quoted (`"7"`): send it as `If-Match`. */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
