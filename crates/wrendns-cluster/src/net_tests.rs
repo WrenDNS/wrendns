@@ -1972,6 +1972,7 @@ fn clu_005_a_git_node_handover_ends_with_the_step_down() {
             since_ms: now,
             reason: "test".into(),
             by: "test".into(),
+            ..MaintenanceWindow::default()
         }),
         true,
     );
@@ -1980,6 +1981,39 @@ fn clu_005_a_git_node_handover_ends_with_the_step_down() {
     assert!(c.stepping_down());
     c.set_maintenance(None, false);
     assert!(!c.stepping_down());
+}
+
+// REQ: CLU-902, OPS-010 (T43.5, ADR-1125 point 21m) — the heartbeat names the update rollout that
+// owns the node's maintenance window, and nothing for an operator's window.
+#[test]
+fn clu_902_the_heartbeat_names_the_rollout_owning_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = Identity::init(
+        dir.path(),
+        "home",
+        vec!["https://127.0.0.1:1".into()],
+        "k8s",
+    )
+    .unwrap();
+    let c = Cluster::new(id, "0.1.0");
+    let now = now_ms();
+    let beat = |c: &Cluster| match c.heartbeat(&EchoSlot::default()).body {
+        Some(Body::Heartbeat(hb)) => hb,
+        other => panic!("{other:?}"),
+    };
+    let window = |update: &str| MaintenanceWindow {
+        until_ms: now + 600_000,
+        since_ms: now,
+        reason: "update to 1.5.0".into(),
+        by: "update rollout r1".into(),
+        update: update.into(),
+    };
+    c.set_maintenance(Some(window("r1")), false);
+    assert_eq!(beat(&c).maintenance_update.as_deref(), Some("r1"));
+    c.set_maintenance(Some(window("")), false);
+    let hb = beat(&c);
+    assert_eq!(hb.maintenance_update, None);
+    assert_eq!(hb.maintenance_by, "update rollout r1");
 }
 
 // REQ: CLU-001 (ADR-155, GitHub issue #5) — removing a node: the primary drops it from the
@@ -2269,7 +2303,9 @@ fn obs_010_t24_5_primary_silence_counts_from_start_when_none_was_heard() {
 /// from the heartbeats: the Hello's flag is stale after a promotion, so its URL was left out of the
 /// fetch list and a replica followed a dead primary (found by the 3-node failover run). An older
 /// node's heartbeat has no flag, and leaves the one the replica holds.
+// One replica's view through a promotion, then an emergency one: one scenario.
 #[test]
+#[allow(clippy::too_many_lines)]
 fn clu_005_a_promotion_reaches_a_replica_in_the_heartbeats() {
     let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let old = "https://127.0.0.1:1".to_owned();
@@ -2375,6 +2411,31 @@ fn clu_005_a_promotion_reaches_a_replica_in_the_heartbeats() {
         )
         .unwrap();
     assert!(!replica.primary_urls().contains(&new));
+
+    // REQ: CLU-902 (T43.4, ADR-1125 point 19d) — a promotion to emergency primary after the
+    // stream opened reaches the replica in the heartbeats too; an older node's (no flag) keeps it.
+    let emergency = |flag: Option<bool>| Frame {
+        body: Some(Body::Heartbeat(Heartbeat {
+            ts_ms: 1,
+            epoch: 3,
+            primary: Some(true),
+            emergency: flag,
+            ..Heartbeat::default()
+        })),
+    };
+    let is_emergency = || {
+        replica
+            .members()
+            .iter()
+            .any(|m| m.node_id == "new" && m.emergency)
+    };
+    assert!(!is_emergency());
+    for (flag, want) in [(Some(true), true), (None, true), (Some(false), false)] {
+        replica
+            .on_frame(&mut peer, emergency(flag), "outbound", &EchoSlot::default())
+            .unwrap();
+        assert_eq!(is_emergency(), want, "{flag:?}");
+    }
 }
 
 /// REQ: CLU-001 (ADR-960) — a replica with a stream only to its primary (manual failover) learns

@@ -50,6 +50,10 @@ pub(crate) fn start(
     } else {
         "file"
     });
+    // REQ: CLU-902 (T43.4, ADR-1125 point 19f) — the helper's job in the first heartbeat too, so a
+    // node its helper just restarted is seen mid-job by the others from its first frame.
+    #[cfg(unix)]
+    crate::update_node::seed(&cluster);
     // REQ: CLU-009 — the shared bootstrap secret works as a join token here (Helm). It's
     // re-read at every join, so a rotated Secret applies without a restart.
     if let Some(path) = &cfg.cluster.bootstrap_secret_file {

@@ -1835,6 +1835,16 @@
       "docs": "versions-and-updates"
     },
     {
+      "id": "update-from-ui",
+      "title": "Allow updates from the web UI",
+      "term": "Updates from the web UI ([updates] from_ui)",
+      "summary": "On by default. Off hides the Update button for this node and makes it refuse the cluster's update order, at once. Admins change it; a value set in the configuration file is shown read-only.",
+      "when": "You want this node left out of updates started from the web UI, for example while you update it by hand.",
+      "example": "Off on pi-b: an update of the cluster skips pi-b, and its status says updates from the web UI are off.",
+      "caution": "It is not a lock: the update helper runs as root and does not read this switch. To lock updates from the UI on this node, set [updates] from_ui = false in /etc/wrendns/wrendns.toml or run sudo wrendns update-helper disable. Turning the switch back on needs a sign-in from the last 10 minutes.",
+      "docs": "versions-and-updates"
+    },
+    {
       "id": "support-logs",
       "title": "Keeping support logs",
       "term": "Support logs",

@@ -371,6 +371,101 @@ test.describe('settings from T27.11', () => {
       await page.context().close();
     }
   });
+
+  test('api_910 allow updates from the web ui switch', async ({ browser }) => {
+    // REQ: API-910 (T43.4 AC 6, ADR-1124 point 20) — Settings → System: "Allow updates from the web UI",
+    // on by default, with its help line (not a lock, the file line, `update-helper disable`); an admin
+    // turns it off (at once) and on again (the sign-in is recent); a viewer can't; a file value is read-only.
+    const page = await signedIn(browser, ADMIN, 'settings?tab=system');
+    try {
+      const card = page.getByTestId('node-switches');
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      const sw = card.getByTestId('updates-from-ui');
+      await expect(sw).toBeChecked();
+      await expect(sw).toBeEnabled();
+      const help = card.getByTestId('updates-from-ui-help');
+      await expect(help).toContainText('It is not a lock');
+      await expect(help).toContainText('[updates] from_ui = false');
+      await expect(help).toContainText('/etc/wrendns/wrendns.toml');
+      await expect(help).toContainText('sudo wrendns update-helper disable');
+      await expect(card.locator('[data-help="update-from-ui"]')).toBeVisible();
+      await sw.click();
+      const preview = page.getByTestId('node-switches-preview');
+      await expect(preview).toContainText('Applies at once');
+      await expect(preview).toContainText('It is not a lock');
+      await preview.getByRole('button', { name: 'Apply' }).click();
+      await expect(card).toContainText('Saved. It applies at once.');
+      await expect(sw).not.toBeChecked();
+      // Back on: this session signed in moments ago, so no new sign-in is asked for.
+      await sw.click();
+      await page.getByTestId('node-switches-preview').getByRole('button', { name: 'Apply' }).click();
+      await expect(card).toContainText('Saved. It applies at once.');
+      await expect(sw).toBeChecked();
+    } finally {
+      await page.context().close();
+    }
+    const viewer = await signedIn(browser, VIEWER, 'settings?tab=system');
+    try {
+      const card = viewer.getByTestId('node-switches');
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      await expect(card.getByTestId('updates-from-ui')).toBeDisabled();
+      await expect(card).toContainText('Admins change these switches.');
+    } finally {
+      await viewer.context().close();
+    }
+    // A value the configuration file sets is shown read-only.
+    const filed = await signedIn(browser, ADMIN, 'settings?tab=system', async (p) => {
+      await p.route('**/api/v1/node-settings', async (route) => {
+        const resp = await route.fetch();
+        const json = await resp.json();
+        for (const s of json.sections) {
+          if (s.section === 'updates') {
+            s.fields.from_ui = false;
+            s.setByFile = [...s.setByFile, 'from_ui'];
+          }
+        }
+        await route.fulfill({ response: resp, json });
+      });
+    });
+    try {
+      const card = filed.getByTestId('node-switches');
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      await expect(card.getByTestId('updates-from-ui')).toBeDisabled();
+      await expect(card.getByTestId('updates-from-ui')).not.toBeChecked();
+      await expect(card.getByTestId('updates-from-ui-file')).toContainText('Set by the configuration file');
+    } finally {
+      await filed.context().close();
+    }
+  });
+
+  test('api_910 restart now waits for the probation', async ({ browser }) => {
+    // REQ: API-910, OPS-903 (T43.4 AC 8, ADR-1124 point 7) — while the node's update helper reports a
+    // probation, the guarded card says so and the Restart now button waits for it (disabled, with the time).
+    const until = Math.floor(Date.now() / 1000) + 3600;
+    const page = await signedIn(browser, ADMIN, 'settings?tab=system', async (p) => {
+      await p.route('**/api/v1/guarded', async (route) => {
+        const resp = await route.fetch();
+        const json = await resp.json();
+        json.nodes[0].updateProbationUntil = until;
+        json.nodes[0].supervisor = { kind: 'systemd', how: 'WRENDNS_SUPERVISOR' };
+        json.nodes[0].pendingRestart = ['listen'];
+        await route.fulfill({ response: resp, json });
+      });
+    });
+    try {
+      const card = page.getByTestId('guarded-card');
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      const note = card.getByTestId('guarded-update-probation');
+      await expect(note).toContainText('An update is in probation on this node');
+      await expect(note).toContainText('Restart now waits until it is judged');
+      await expect(note).toContainText('sudo wrendns self-update --close-probation');
+      const button = card.getByTestId('guarded-start-restart-now');
+      await expect(button).toBeDisabled();
+      await expect(button).toContainText("waits for the update's probation");
+    } finally {
+      await page.context().close();
+    }
+  });
 });
 
 

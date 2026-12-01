@@ -449,6 +449,7 @@ fn clu_014_restart_cancels() {
             by: "alice".into(),
             handover: false,
             drill: Some(id.into()),
+            update: None,
         })
         .unwrap();
     assert!(!src.readiness.ready());

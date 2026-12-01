@@ -3826,16 +3826,20 @@ export interface paths {
          *     channel. On the primary under automatic failover, `handover` (default true) hands the primary
          *     role to another eligible node first (configuration changes pause for about 30 s); otherwise
          *     the primary keeps the role and the answer's `note` says to promote another node first. It
-         *     changes no configuration, so a GitOps-managed cluster takes it too. Needs the operator role
-         *     (agents: the `ops:maintenance` scope); audit-logged as `node.maintenance.start`.
+         *     changes no configuration, so a GitOps-managed cluster takes it too. A window an update rollout
+         *     owns (a node's update step) is replaced only by an administrator's interactive session
+         *     (`update_running` otherwise). Needs the operator role (agents: the `ops:maintenance` scope);
+         *     audit-logged as `node.maintenance.start`.
          */
         post: operations["start"];
         /**
          * End maintenance on a node.
          * @description The node is ready again at once (if it's otherwise ready), and alerts and the health level
          *     cover it again: conditions that hold count from now, so an alert with `for_secs` waits its
-         *     usual time. Nothing happens if it wasn't in maintenance. `id` as for starting. Needs the
-         *     operator role (agents: `ops:maintenance`); audit-logged as `node.maintenance.end`.
+         *     usual time. Nothing happens if it wasn't in maintenance. `id` as for starting. A window an
+         *     update rollout owns (a node's update step) is ended early only by the rollout or an
+         *     administrator's interactive session, never by a token (`update_running`). Needs the operator
+         *     role (agents: `ops:maintenance`); audit-logged as `node.maintenance.end`.
          */
         delete: operations["end"];
         options?: never;
@@ -5249,14 +5253,21 @@ export interface paths {
         };
         get?: never;
         /**
-         * REQ: OPS-012 (T27.11, ADR-1006) — `[updates] check` for one node. Admins only.
-         * @description The node checks for a newer build once a day (or not), from its next start; the files' value wins.
+         * REQ: OPS-012 (T27.11, ADR-1006), API-910 (T43.4) — `[updates] check` and `from_ui` for one
+         *     node. Admins only.
+         * @description `check`: the node checks for a newer build once a day (or not), from its next start. `from_ui`
+         *     (*Allow updates from the web UI*, on by default): off hides the Update button for the node and
+         *     makes it refuse the cluster's update order, at once; it is not a lock (the root update helper
+         *     does not read it: `[updates] from_ui = false` in the files, or `sudo wrendns update-helper
+         *     disable`, is). Turning it back on needs a sign-in from the last 10 minutes. The files' values win.
          */
         put: operations["put_updates_settings"];
         post?: never;
         /**
          * Removes the `[updates]` setting the API set for one node.
-         * @description The node then runs with the config files' setting, or the default, after a restart.
+         * @description The node then runs with the config files' setting, or the default (`check` after a restart,
+         *     `from_ui` at once). Where that turns `from_ui` back on, a sign-in from the last 10 minutes is
+         *     needed.
          */
         delete: operations["delete_updates_settings"];
         options?: never;
@@ -7482,7 +7493,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required";
         /** @description What a change to local names or forwarded domains did (or would do, with `dryRun`). */
         ConfigChange: {
             /** @description The entry after (absent after a delete). */
@@ -9131,6 +9142,14 @@ export interface components {
             restarting: boolean;
             settings: components["schemas"]["GuardedSetting"][];
             supervisor: components["schemas"]["Supervisor"];
+            /**
+             * Format: int64
+             * @description REQ: API-910, OPS-903 (T43.4, ADR-1124 point 7) - while the node's update helper reports a
+             *     probation: when it is judged at the latest (Unix seconds). **Restart now** is refused until
+             *     then (409 `update_running`), and a staged change waits for the next start after it. Absent
+             *     outside a probation and from an older build.
+             */
+            updateProbationUntil?: number | null;
         };
         /** @description How a guarded change ended. */
         GuardedOutcome: {
@@ -14116,6 +14135,66 @@ export interface components {
             /** Format: int64 */
             windowSeconds: number;
         };
+        /** @description REQ: OPS-903 (T43.4, ADR-1124 point 8) — the helper's last job. */
+        UpdateHelperJob: {
+            /** @description The helper's code (`start_failed`, `service_failed`, ...). */
+            code?: string | null;
+            fromVersion: string;
+            id: string;
+            /**
+             * Format: int64
+             * @description While in probation: when it is judged at the latest. **Restart now** waits until then.
+             */
+            probationUntilUnixSeconds?: number | null;
+            /** Format: int64 */
+            startedUnixSeconds: number;
+            /**
+             * @description `downloading`, `verifying`, `installing`, `waiting_ready` or `probation` while it runs;
+             *     `committed`, `committed_unjudged`, `restored`, `restore_failed`, `refused` or `failed` once
+             *     it ended.
+             */
+            state: string;
+            toVersion?: string | null;
+        };
+        /**
+         * @description REQ: OPS-903, API-910 (T43.4, design 4.3, 4.8, 8.4) — a node's update helper, read-only: the
+         *     helper's own switches are root's (the marker and the files' `[updates] from_ui` are read by the
+         *     helper, never written through the API), and `fromUi` is the node's switch, which is not a lock.
+         */
+        UpdateHelperStatus: {
+            /** @description `[updates] from_ui` as this node runs it (the files, then the switch set here). */
+            fromUi: boolean;
+            /** @description The helper's version and its installed units version, from `status.json`. */
+            helperVersion?: string | null;
+            job?: components["schemas"]["UpdateHelperJob"] | null;
+            /** @description A severe note from the helper (`restore_mismatch`: nothing can be restored automatically). */
+            note?: string | null;
+            /**
+             * @description What turns updates from the web UI off on this node: `marker` (`sudo wrendns update-helper
+             *     disable`), `file` (`[updates] from_ui = false` in the configuration files), `environment`
+             *     (`WRENDNS_UPDATES_FROM_UI=false` in the service's environment) and `ui` (the switch
+             *     *Allow updates from the web UI*). The first three are locks root holds; `ui` is not.
+             */
+            offBy: string[];
+            /**
+             * @description `absent` (no helper on this node), `present`, `unreachable` (its socket refuses
+             *     connections), `off` (updates from the web UI are off: see `offBy`) or `units_outdated`.
+             */
+            state: string;
+            /** @description The helper's switches as its `status.json` reports them (read-only). */
+            switches: components["schemas"]["UpdateHelperSwitches"];
+            /** Format: int32 */
+            units?: number | null;
+        };
+        /** @description REQ: OPS-903 (T43.4) — the root switches as the helper's `status.json` reports them. */
+        UpdateHelperSwitches: {
+            /** @description `WRENDNS_UPDATES_FROM_UI=false` in the service's environment. */
+            environment: boolean;
+            /** @description `[updates] from_ui = false` in the root-owned configuration files. */
+            file: boolean;
+            /** @description `/var/lib/wrendns-update/disabled` (`sudo wrendns update-helper disable`). */
+            marker: boolean;
+        };
         /** @description Update status from the signed release index (ADR-046). */
         UpdateStatus: {
             /**
@@ -14125,6 +14204,7 @@ export interface components {
             checkedUnixSeconds?: number | null;
             /** @description Why the last check failed. */
             error?: string | null;
+            helper?: components["schemas"]["UpdateHelperStatus"] | null;
             /** @description How to update this install, step by step. */
             how: string;
             /** @description The newest version on this channel, when known. */
@@ -21028,7 +21108,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description preview_stale, set_by_file, guarded_change_pending, restarting, would_disconnect_you, no_supervisor, primary_unreachable. */
+            /** @description preview_stale, set_by_file, guarded_change_pending, restarting, would_disconnect_you, no_supervisor, update_running (Restart now while an update is in probation on the node), primary_unreachable. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -22901,6 +22981,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The node's window belongs to an update rollout, and only an administrator's session may replace it (`update_running`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description No reason, or a window too short or too long (`maintenance_invalid`, `maintenance_too_long`; agents at most 2 h). */
             422: {
                 headers: {
@@ -22944,6 +23033,15 @@ export interface operations {
             };
             /** @description No such node (`node_unknown`). */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The node's window belongs to an update rollout, and only the rollout or an administrator's session may end it (`update_running`). */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -26414,7 +26512,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin can change this. */
+            /** @description Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -26488,7 +26586,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin can change this. */
+            /** @description Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`. */
             403: {
                 headers: {
                     [name: string]: unknown;

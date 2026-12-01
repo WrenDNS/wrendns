@@ -3239,15 +3239,20 @@ pub(crate) async fn delete_support_settings(
     .await
 }
 
-/// REQ: OPS-012 (T27.11, ADR-1006) — `[updates] check` for one node. Admins only.
+/// REQ: OPS-012 (T27.11, ADR-1006), API-910 (T43.4) — `[updates] check` and `from_ui` for one
+/// node. Admins only.
 ///
-/// The node checks for a newer build once a day (or not), from its next start; the files' value wins.
+/// `check`: the node checks for a newer build once a day (or not), from its next start. `from_ui`
+/// (*Allow updates from the web UI*, on by default): off hides the Update button for the node and
+/// makes it refuse the cluster's update order, at once; it is not a lock (the root update helper
+/// does not read it: `[updates] from_ui = false` in the files, or `sudo wrendns update-helper
+/// disable`, is). Turning it back on needs a sign-in from the last 10 minutes. The files' values win.
 #[utoipa::path(put, path = "/api/v1/updates-settings/{node}", tag = "config",
     params(("node" = String, Path, description = "The node ID the settings apply to."), DryRun),
     request_body = Object,
     responses(
         (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
-        (status = 403, body = Problem, description = "Only an admin can change this."),
+        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`."),
         (status = 404, body = Problem, description = "No node of this cluster has that ID."),
         (status = 409, body = Problem, description = "`set_by_file`: the config files set this field."),
         (status = 422, body = Problem, description = "A field is wrong."),
@@ -3260,6 +3265,17 @@ pub(crate) async fn put_updates_settings(
     ext: axum::http::Extensions,
     b: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
+    // REQ: API-910 (T43.4) - a body that leaves `from_ui` out takes the files' value (on by default).
+    let turns_on = match &b {
+        Ok(Json(v)) => v.get("from_ui") != Some(&serde_json::Value::Bool(false)),
+        Err(_) => false,
+    };
+    if !q.dry_run.unwrap_or(false)
+        && turns_on
+        && let Err(p) = from_ui_on_needs_recent_sign_in(&backend, &auth, &ext, &node).await
+    {
+        return p.into_response();
+    }
     put_node_settings(
         backend,
         auth,
@@ -3274,14 +3290,53 @@ pub(crate) async fn put_updates_settings(
     .await
 }
 
+/// REQ: API-910 (T43.4, ADR-1124 points 18 and 20, design 8.4) — turning *Allow updates from the
+/// web UI* back on for a node where it is off needs a sign-in from the last 10 minutes (403
+/// `reauth_required`; a token or Basic credential never has one). Turning it off, or changing
+/// `check` while it stays on, does not. An agent is refused later, whatever this says.
+async fn from_ui_on_needs_recent_sign_in(
+    backend: &Arc<dyn Backend>,
+    auth: &Arc<Auth>,
+    ext: &axum::http::Extensions,
+    node: &str,
+) -> Result<(), Problem> {
+    let p = principal(ext)?;
+    if p.agent.is_some() {
+        return Ok(());
+    }
+    let off_now = backend
+        .node_settings(Some(node))
+        .ok()
+        .and_then(|ns| {
+            ns.sections
+                .into_iter()
+                .find(|s| s.section == "updates")
+                .and_then(|s| s.fields.get("from_ui").and_then(serde_json::Value::as_bool))
+        })
+        // Unknown counts as off: the cautious reading asks for the sign-in.
+        .is_none_or(|on| !on);
+    if !off_now {
+        return Ok(());
+    }
+    let (a2, now) = (Arc::clone(auth), backend.now_unix_seconds());
+    tokio::task::spawn_blocking(move || a2.recent_sign_in(&p, now))
+        .await
+        .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
+        .map_err(|e| {
+            e.hint("Turning updates from the web UI back on needs a sign-in from the last 10 minutes: sign in again, then retry.")
+        })
+}
+
 /// Removes the `[updates]` setting the API set for one node.
 ///
-/// The node then runs with the config files' setting, or the default, after a restart.
+/// The node then runs with the config files' setting, or the default (`check` after a restart,
+/// `from_ui` at once). Where that turns `from_ui` back on, a sign-in from the last 10 minutes is
+/// needed.
 #[utoipa::path(delete, path = "/api/v1/updates-settings/{node}", tag = "config",
     params(("node" = String, Path, description = "The node ID."), DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
-        (status = 403, body = Problem, description = "Only an admin can change this."),
+        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`."),
         (status = 404, body = Problem, description = "The API sets nothing on that node."),
     ))]
 pub(crate) async fn delete_updates_settings(
@@ -3291,6 +3346,12 @@ pub(crate) async fn delete_updates_settings(
     headers: HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
+    // REQ: API-910 (T43.4) - removing the stored switch puts the files' value back (on by default).
+    if !q.dry_run.unwrap_or(false)
+        && let Err(p) = from_ui_on_needs_recent_sign_in(&backend, &auth, &ext, &node).await
+    {
+        return p.into_response();
+    }
     delete_node_settings(
         backend,
         auth,
