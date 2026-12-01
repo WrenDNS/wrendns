@@ -12,6 +12,7 @@
   import Icon from './lib/components/Icon.svelte';
   import PauseControl from './lib/components/PauseControl.svelte';
   import AgentInbox from './lib/components/AgentInbox.svelte';
+  import UpdateHost from './lib/components/UpdateHost.svelte';
   import HealthIcon from './lib/components/HealthIcon.svelte';
   import { health, watchHealth } from './lib/health.svelte';
   import AgentChanges from './pages/AgentChanges.svelte';
@@ -344,6 +345,8 @@
       {#key current.path}
         <current.page />
       {/key}
+      <!-- REQ: API-910 (T43.7) — the update dialog and its views, a lazy chunk loaded at the first click. -->
+      <UpdateHost />
     </main>
   </div>
 {/if}
