@@ -1302,3 +1302,118 @@ fn obs_003_answer_search_skips_peers_that_do_not_announce_the_feature() {
     let (asked, _, _) = asked_by(None, Some("192.0.2.7"));
     assert_eq!(asked, 1);
 }
+
+/// REQ: DSC-918 (T31.9b) - what the producer (here the primary) answers the feed's reads: a page
+/// and a status from this build, or, from an older build, the error its handler gives a read it
+/// can't decode.
+fn feed_handler(old: bool) -> wrendns_cluster::net::RpcHandler {
+    use wrendns_api::observations_api::{FeedReply, ObservationPage, ObservationStatus};
+    Arc::new(move |_peer, _kind, body| {
+        let text = String::from_utf8_lossy(&body).into_owned();
+        Box::pin(async move {
+            if old {
+                return Err(
+                    "bad read: unknown variant `observations`, expected one of `timeseries`, `top`"
+                        .to_owned(),
+                );
+            }
+            let reply = if text.contains("\"observations_status\"") {
+                FeedReply::Status(Box::new(ObservationStatus {
+                    enabled: true,
+                    running: true,
+                    producer: Some("the-primary".into()),
+                    privacy_level: 1,
+                    ..ObservationStatus::default()
+                }))
+            } else if text.contains("\"observations\"") && text.contains("\"after\":null") {
+                FeedReply::Refused {
+                    code: wrendns_api::problem::Code::SnapshotRequired,
+                    detail: "this cursor can't continue".into(),
+                    hint: Some("Page the snapshot".into()),
+                }
+            } else if text.contains("\"observations\"") {
+                FeedReply::Page(Box::new(ObservationPage {
+                    producer: "the-primary".into(),
+                    epoch: "00000000000000aa".into(),
+                    floor: 1,
+                    next: "00000000000000aa.3".into(),
+                    more: false,
+                    items: vec![serde_json::json!({"kind": "full", "source_record_id": "x"})],
+                }))
+            } else {
+                FeedReply::NotProducer
+            };
+            serde_json::to_vec(&reply).map_err(|e| e.to_string())
+        })
+    })
+}
+
+/// A replica with the feed on (it is not the producer) asks the paths; each status and body.
+fn feed_reads(handler: wrendns_cluster::net::RpcHandler) -> Vec<(StatusCode, serde_json::Value)> {
+    finish_within(move || {
+        let rt = multi_thread_runtime(2);
+        let (replica, primary, stop, dirs) = rt.block_on(replica_of(handler));
+        let h = rt.block_on(async {
+            harness_in("[cmdb_feed]\nenabled = true\n", Some(Arc::clone(&replica)))
+        });
+        let cfg = h.src.config.load_full();
+        let own = crate::discovery::runtime::own_of(Some(&replica), &cfg);
+        let data = tempfile::tempdir().unwrap();
+        let g = h.src.cmdb.next_generation();
+        h.src.cmdb.reconcile(
+            g,
+            &cfg,
+            data.path(),
+            &own,
+            crate::cmdb::thread::Feeds::default(),
+        );
+        assert!(!h.src.cmdb.feed().running(), "a replica does not produce");
+        let out = rt.block_on(async {
+            let mut out = Vec::new();
+            for path in [
+                "/api/v1/observations?after=00000000000000aa.0",
+                "/api/v1/observations",
+                "/api/v1/observations/status",
+            ] {
+                let (status, _, text) = h.send(h.request("GET", path, None)).await;
+                out.push((
+                    status,
+                    serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default(),
+                ));
+            }
+            out
+        });
+        let _ = stop.send(true);
+        rt.shutdown_background();
+        drop((h, replica, primary, dirs, data));
+        out
+    })
+}
+
+/// REQ: DSC-918, CLU-002 (T31.9b AC 3; `dsc_918_non_producer_forwards_and_n1_is_unknown_call`) - a
+/// node that is not the producer forwards the read: the producer's page, its 410 and its status
+/// (with its privacy level) come back as they were; a producer of an older build that does not
+/// know the read is a 503 that says "unknown call", never a page.
+#[test]
+fn dsc_918_non_producer_forwards_and_n1_is_unknown_call() {
+    let r = feed_reads(feed_handler(false));
+    assert_eq!(r[0].0, StatusCode::OK, "{:?}", r[0].1);
+    assert_eq!(r[0].1["producer"], "the-primary");
+    assert_eq!(r[0].1["items"][0]["source_record_id"], "x");
+    assert_eq!(r[1].0, StatusCode::GONE, "{:?}", r[1].1);
+    assert_eq!(r[1].1["code"], "snapshot_required");
+    assert_eq!(r[2].0, StatusCode::OK, "{:?}", r[2].1);
+    assert_eq!(r[2].1["privacy_level"], 1);
+    assert_eq!(r[2].1["producer"], "the-primary");
+    let old = feed_reads(feed_handler(true));
+    for (status, body) in &old {
+        assert_eq!(*status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(
+            body["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("unknown call"),
+            "{body}"
+        );
+    }
+}

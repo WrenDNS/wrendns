@@ -1986,6 +1986,16 @@
       "docs": "cmdb-one-record-for-each-thing-on-the-network"
     },
     {
+      "id": "cmdb-companion",
+      "title": "Send what your sources read to a CMDB companion",
+      "term": "Observation feed",
+      "summary": "A CMDB companion is a separate program that keeps one record for each device. With the feed on, the node the network inventory is designated to turns what its sources read (the router, SNMP, Home Assistant, the neighbour table, the configuration) into observations and keeps them in memory until the companion pulls them.",
+      "when": "Turn it on when you run a CMDB companion and have given it an API token with the cmdb:observe scope. Leave it off otherwise: then nothing is produced and nothing is kept.",
+      "example": "The companion was switched off over a weekend and the memory filled up: when it comes back it is told to take a snapshot, reads one record for every device the node knows now, and carries on from there.",
+      "caution": "The companion reads device names and addresses. The feed can't be on at query-log privacy level 2 or 3; at level 1 names are hashed. Nothing is written to disk, DNS never waits for the companion, and the node raises a health note after 24 hours without a pull. Only an administrator changes these settings.",
+      "docs": "the-cmdb-companions-observation-feed"
+    },
+    {
       "id": "cmdb-sources",
       "title": "What each source said",
       "term": "Source record",

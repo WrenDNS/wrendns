@@ -514,10 +514,9 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
             .to_ascii_lowercase();
         let allowed_kind_only = name == "forward.rs";
         let hits = text.matches("cmdb").count();
-        let kind_hits =
-            text.matches("managedkind::cmdb").count()
-                + text.matches("\"cmdb\"").count()
-                + text.matches("\"cmdb_feed\"").count();
+        let kind_hits = text.matches("managedkind::cmdb").count()
+            + text.matches("\"cmdb\"").count()
+            + text.matches("\"cmdb_feed\"").count();
         if hits > 0 && !(allowed_kind_only && hits == kind_hits) {
             bad.push(f.display().to_string());
         }

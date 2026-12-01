@@ -272,6 +272,7 @@ impl Feed {
     }
 
     /// Whether the producer runs on this node.
+    #[cfg(test)]
     pub(crate) fn running(&self) -> bool {
         self.lock().is_some()
     }

@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// REQ: DSC-918 (T31.9b, ADR-1118 point 4) — Settings → CMDB companion against a real server: the
+// observation feed's two settings (`[cmdb_feed] enabled` and `ring_mib`), each with its help topic;
+// an admin turns the feed on and the status says this node produces, with the ring's size and the
+// privacy level; an operator reads the card and the API refuses the operator's change; a ring size
+// out of range names the field. The file runs after the admin exists (`1-ui.spec.ts`) and turns the
+// feed off again at the end.
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+
+test.describe.configure({ mode: 'serial' });
+
+const ADMIN = { user: 'admin', pass: 'correct horse battery' };
+const OPERATOR = { user: 'feed-op', pass: 'operator long password' };
+
+let ctx: BrowserContext;
+let page: Page;
+let csrf = '';
+const problems: string[] = [];
+const h = () => ({ 'x-csrf-token': csrf });
+
+test.beforeAll(async ({ browser }) => {
+  ctx = await browser.newContext();
+  page = await ctx.newPage();
+  page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !/status of (40[0134]|409|422|429|503) \(/.test(m.text())) problems.push(`console: ${m.text()} ${m.location().url}`);
+  });
+  await page.goto('/');
+  await page.getByLabel('Username', { exact: true }).fill(ADMIN.user);
+  await page.getByLabel('Password', { exact: true }).fill(ADMIN.pass);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
+  csrf = (await (await page.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+});
+
+test.afterEach(() => {
+  expect(problems, 'no page errors or CSP violations').toEqual([]);
+});
+
+test.afterAll(async () => {
+  await page.request.delete('/api/v1/cmdb-feed-settings/default', { headers: h() }).catch(() => {});
+  await page.request.delete(`/api/v1/users/${OPERATOR.user}`, { headers: h() }).catch(() => {});
+  await ctx.close();
+});
+
+const card = () => page.getByTestId('cmdb-feed-card');
+
+test('dsc_918 the companion card turns the feed on and shows what it produces', async () => {
+  await page.goto('/#/settings?tab=cmdb-companion');
+  await expect(card()).toBeVisible();
+  await expect(card().getByTestId('cmdb-feed-status')).toContainText('Off.', { timeout: 30_000 });
+  const editor = card().getByTestId('editor-cmdb_feed');
+  await expect(editor.getByTestId('entry-row')).toContainText('off; 2 MiB');
+  await editor.getByRole('button', { name: 'Edit' }).click();
+  // One field per setting, each with its mark.
+  for (const k of ['enabled', 'ring_mib']) {
+    await expect(page.locator(`[data-setting="cmdb_feed.${k}"]`), k).toHaveCount(1);
+  }
+  await page.getByRole('switch', { name: 'Send observations to a CMDB companion' }).check();
+  await page.getByRole('spinbutton', { name: 'Memory for unread observations (MiB)', exact: true }).fill('4');
+  await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await expect(page.getByTestId('entry-preview')).toContainText('Applies on the designated node');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(editor.getByTestId('entry-row')).toContainText('on; 4 MiB');
+  // The producer starts on this node (the standalone node is the designated one).
+  await expect
+    .poll(async () => ((await (await page.request.get('/api/v1/observations/status')).json()) as { running: boolean }).running, { timeout: 30_000 })
+    .toBe(true);
+  await page.goto('/#/');
+  await page.goto('/#/settings?tab=cmdb-companion');
+  const status = card().getByTestId('cmdb-feed-status');
+  await expect(status).toContainText('Producing on', { timeout: 30_000 });
+  await expect(status).toContainText('of 4.0 MiB');
+  await expect(status).toContainText('Not pulled yet.');
+  await expect(status).toContainText('Privacy level 0: names are sent as they are.');
+  // The feed answers the companion's pull: a cursor-less read is a gap (410), the snapshot pages.
+  const gap = await page.request.get('/api/v1/observations');
+  expect(gap.status()).toBe(410);
+  expect(((await gap.json()) as { code: string }).code).toBe('snapshot_required');
+  const snap = await page.request.get('/api/v1/observations/snapshot');
+  expect(snap.status(), await snap.text()).toBe(200);
+  const body = (await snap.json()) as { cursor: string; items: unknown[] };
+  expect(body.cursor).toMatch(/^[0-9a-f]{16}\.\d+$/);
+  const after = await page.request.get(`/api/v1/observations?after=${body.cursor}`);
+  expect(after.status()).toBe(200);
+});
+
+test('dsc_918 each companion setting has a help topic', async () => {
+  await page.goto('/#/settings?tab=cmdb-companion');
+  await card().getByRole('button', { name: 'Help: Send what your sources read to a CMDB companion' }).first().click();
+  await expect(page.getByTestId('help-panel')).toContainText('cmdb:observe');
+  await page.keyboard.press('Escape');
+  for (const label of ['Send observations to a CMDB companion', 'Memory for unread observations (MiB)']) {
+    // Escape closes the help panel and the editor's drawer: open the drawer for each field.
+    await page.goto('/#/');
+    await page.goto('/#/settings?tab=cmdb-companion');
+    await card().getByTestId('editor-cmdb_feed').getByRole('button', { name: 'Edit' }).click();
+    const field = page.locator('label', { hasText: label });
+    await field.getByRole('button', { name: 'Help: Send what your sources read to a CMDB companion' }).click();
+    await expect(page.getByTestId('help-panel')).toContainText('privacy level');
+    await page.keyboard.press('Escape');
+  }
+});
+
+test('dsc_918 a ring size out of range names the field; an operator reads and is refused', async ({ browser }) => {
+  await page.goto('/#/settings?tab=cmdb-companion');
+  await card().getByTestId('editor-cmdb_feed').getByRole('button', { name: 'Edit' }).click();
+  // The form holds the bounds (1 to 16): 17 is not sent.
+  const ring = page.getByRole('spinbutton', { name: 'Memory for unread observations (MiB)', exact: true });
+  await ring.fill('17');
+  await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await expect(page.getByTestId('entry-preview')).toHaveCount(0);
+  expect(await ring.evaluate((e) => (e as HTMLInputElement).validity.rangeOverflow)).toBe(true);
+  await page.keyboard.press('Escape');
+  // The server checks them too, and names the field.
+  const bad = await page.request.put('/api/v1/cmdb-feed-settings/default?dryRun=true', { headers: h(), data: { enabled: true, ring_mib: 17 } });
+  expect(bad.status()).toBe(422);
+  expect(await bad.text()).toContain('ring_mib');
+  const made = await page.request.post('/api/v1/users', { headers: h(), data: { username: OPERATOR.user, password: OPERATOR.pass, role: 'operator' } });
+  expect([200, 201, 409]).toContain(made.status());
+  const c = await browser.newContext({ baseURL: page.url().split('/#')[0] });
+  const p = await c.newPage();
+  try {
+    await p.goto('/#/settings?tab=cmdb-companion');
+    await p.getByLabel('Username', { exact: true }).fill(OPERATOR.user);
+    await p.getByLabel('Password', { exact: true }).fill(OPERATOR.pass);
+    await p.getByRole('button', { name: 'Sign in' }).click();
+    await expect(p.getByTestId('cmdb-feed-status')).toContainText('Producing on', { timeout: 30_000 });
+    const row = p.getByTestId('editor-cmdb_feed').getByTestId('entry-row');
+    await expect(row).toContainText('on; 4 MiB');
+    await expect(row.getByRole('button', { name: 'Edit' })).toHaveCount(0);
+    const ocsrf = (await (await c.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+    const refused = await c.request.put('/api/v1/cmdb-feed-settings/default', { headers: { 'x-csrf-token': ocsrf }, data: { enabled: false } });
+    expect(refused.status()).toBe(403);
+  } finally {
+    await c.close();
+  }
+});

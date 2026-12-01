@@ -170,7 +170,7 @@ function newKey(): string {
 /** REQ: OBS-902 (T26.10) - the editions of the GeoIP database (`[map.geoip] databases`). */
 export type GeoipEdition = 'country' | 'city' | 'network_owner';
 
-export type EntryPath = 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'anomaly-mutes' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'discovery-settings' | 'cmdb-settings' | 'sinks' | 'cache-settings' | 'support-settings' | 'updates-settings' | 'dnssec-settings' | 'filter-settings' | 'drill-settings' | 'access-settings' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings';
+export type EntryPath = 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'anomaly-mutes' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'discovery-settings' | 'cmdb-settings' | 'cmdb-feed-settings' | 'sinks' | 'cache-settings' | 'support-settings' | 'updates-settings' | 'dnssec-settings' | 'filter-settings' | 'drill-settings' | 'access-settings' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings';
 
 /** REQ: API-007 (T23.9) — a backup made through the API. */
 export type BackupResult = { blob: Blob; name: string; secrets: 'included' | 'omitted'; count: number; warnings: string[] };
@@ -629,6 +629,8 @@ export const api = {
   // side by side, the merge proposals, and the manual link, unlink, merge and split (each with a dry
   // run that previews the records that would move).
   cmdbStatus: () => get<S['CmdbStatus']>('/cmdb/status'),
+  // REQ: DSC-918 (T31.9b) — the observation feed's status (operators; the companion pulls the rest).
+  observationsStatus: () => get<S['ObservationStatus']>('/observations/status'),
   cmdbCis: (q: { type?: string; q?: string; after?: string; limit?: number } = {}) => get<S['CmdbCiPage']>('/cmdb/cis', q),
   cmdbCi: (id: string) => get<S['CmdbCiDetail']>(`/cmdb/cis/${encodeURIComponent(id)}`),
   cmdbProposals: () => get<S['CmdbProposal'][]>('/cmdb/proposals'),
