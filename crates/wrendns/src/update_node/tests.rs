@@ -616,7 +616,7 @@ fn ops_903_the_helper_state_and_its_switches() {
         .state,
         HelperState::UnitsOutdated
     );
-    // REQ: OPS-903 (ADR-1125 point 23) — units version 1 (its services start without
+    // REQ: OPS-903 (ADR-1125 point 26) — units version 1 (its services start without
     // CAP_SETUID) is outdated for this binary: the node shows the root command that writes
     // version 2.
     assert_eq!(
