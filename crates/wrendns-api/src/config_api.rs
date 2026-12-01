@@ -87,8 +87,10 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
     use axum::routing::put;
     Router::new()
         .route(
-            "/api/v1/clients/{name}",
-            put(put_client).delete(delete_client),
+            "/api/v1/clients/{id}",
+            axum::routing::get(get_client)
+                .put(put_client)
+                .delete(delete_client),
         )
         .route(
             "/api/v1/records/{name}",
@@ -3883,6 +3885,54 @@ pub fn name_origin(p: &crate::auth::Principal) -> &'static str {
     }
 }
 
+/// One configured device, by its registry ID or its name (DSC-919, API-909).
+///
+/// The same device as in `GET /api/v1/clients`: its registry `id` (opaque, minted once by the
+/// node, kept through a rename, a MAC change and a group change), name, matchers, groups and
+/// where it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal
+/// characters) or its configured name; an ID wins over a device named like one. A
+/// group-restricted agent gets 404 for a device outside its group. Needs `config:read` for an
+/// agent.
+#[utoipa::path(get, path = "/api/v1/clients/{id}", tag = "config",
+    params(("id" = String, Path, description = "The device's registry ID or its configured name.")),
+    responses(
+        (status = 200, body = crate::model::ClientInfo, description = "The device."),
+        (status = 404, body = Problem, description = "No configured device has that ID or name."),
+    ))]
+pub(crate) async fn get_client(
+    State((backend, _)): State<Ctx>,
+    ext: axum::http::Extensions,
+    Path(id): Path<String>,
+) -> Result<Json<crate::model::ClientInfo>, Problem> {
+    let b = crate::request_backend(&backend);
+    let items = blocking(move || Ok(b.clients())).await?;
+    let by_id = wrendns_config::is_device_id(&id)
+        .then(|| {
+            items
+                .iter()
+                .position(|c| c.id.as_deref() == Some(id.as_str()))
+        })
+        .flatten();
+    let at = by_id.or_else(|| items.iter().position(|c| c.name == id));
+    let found = at.and_then(|i| items.into_iter().nth(i));
+    // REQ: AGT-004 - a group-restricted agent sees its group's devices only.
+    let group = ext
+        .get::<crate::auth::Principal>()
+        .and_then(|p| p.agent.as_ref())
+        .and_then(|a| a.group.clone());
+    match found {
+        Some(c)
+            if group.as_ref().is_none_or(|g| {
+                c.groups.iter().any(|x| x == g) || c.effective_groups.iter().any(|x| x == g)
+            }) =>
+        {
+            Ok(Json(c))
+        }
+        _ => Err(Problem::not_found(format!("no configured device `{id}`"))
+            .hint("GET /api/v1/clients lists the configured devices with their IDs.")),
+    }
+}
+
 /// Create, rename, or change a device (API-010).
 ///
 /// Names devices across every view: the query log, live tail, charts, and history (names
@@ -3891,8 +3941,8 @@ pub fn name_origin(p: &crate::auth::Principal) -> &'static str {
 /// the operator role (or a `write` token). An agent token also needs `config:write:locations`
 /// when the write would set, change or remove the device's location pin; this is a full
 /// replace, so leaving `location` out removes the pin.
-#[utoipa::path(put, path = "/api/v1/clients/{name}", tag = "config",
-    params(("name" = String, Path, description = "The device's current name (or the name for a new one)."), DryRun),
+#[utoipa::path(put, path = "/api/v1/clients/{id}", tag = "config",
+    params(("id" = String, Path, description = "The device's registry ID or current name (or the name for a new one)."), DryRun),
     request_body = ClientInput,
     responses(
         (status = 200, body = ClientChange, description = "Applied (or, with dryRun, what would change)."),
@@ -3913,6 +3963,8 @@ pub(crate) async fn put_client(
         Ok(i) => i,
         Err(p) => return p.into_response(),
     };
+    // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does.
+    let name = crate::device_key(backend.as_ref(), name);
     let request = format!("PUT /clients/{name} {}", json_of(&input));
     write(
         backend,
@@ -3933,8 +3985,8 @@ pub(crate) async fn put_client(
 /// (the `default` group applies). Devices from the config files can't be deleted here (409).
 /// Needs the operator role (or a `write` token). An agent token also needs
 /// `config:write:locations` when the device has a location pin (deleting it removes the pin).
-#[utoipa::path(delete, path = "/api/v1/clients/{name}", tag = "config",
-    params(("name" = String, Path, description = "The device's name."), DryRun),
+#[utoipa::path(delete, path = "/api/v1/clients/{id}", tag = "config",
+    params(("id" = String, Path, description = "The device's registry ID or name."), DryRun),
     responses(
         (status = 200, body = ClientChange, description = "The result."),
         (status = 403, body = Problem, description = "An agent token without `config:write:locations` tried to delete a device that has a location pin."),
@@ -3949,6 +4001,8 @@ pub(crate) async fn delete_client(
     headers: HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
+    // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does.
+    let name = crate::device_key(backend.as_ref(), name);
     let request = format!("DELETE /clients/{name}");
     write(
         backend,

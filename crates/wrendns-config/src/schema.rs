@@ -1804,6 +1804,26 @@ pub struct ClientConfig {
     /// whatever its address: the manual override of the location its network gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<SafeString>,
+    /// REQ: DSC-919 (T42.1, ADR-1118 point 3) - the device's opaque registry ID: `ci_` or `dev_`
+    /// followed by 32 lowercase hexadecimal characters. The node mints it once and never reissues
+    /// it; it stays the same through a rename, a MAC change and a group change. Leave it out and
+    /// the node gives the entry one (kept on the node by the entry's name, so a rename in the file
+    /// makes a new device); copy the line the web UI offers into the entry to keep it for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<SafeString>,
+}
+
+/// REQ: DSC-919 (T42.1, ADR-1118 point 3) - whether `s` has the form of a registry device ID:
+/// `ci_` or `dev_` and exactly 32 lowercase hexadecimal characters. The form says nothing more:
+/// an ID is opaque, and nothing reads meaning into its prefix.
+#[must_use]
+pub fn is_device_id(s: &str) -> bool {
+    let hex = s.strip_prefix("ci_").or_else(|| s.strip_prefix("dev_"));
+    hex.is_some_and(|h| {
+        h.len() == 32
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 /// REQ: FLT-005, FLT-006 (T6.12, ADR-067) — a quick rule: allow or block a domain and its

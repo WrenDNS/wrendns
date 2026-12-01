@@ -418,6 +418,12 @@ pub trait Backend: Send + Sync + 'static {
         self.groups()
     }
     fn clients(&self) -> Vec<ClientInfo>;
+    /// REQ: DSC-919, API-909 (T42.1) - the configured name of the device whose registry ID is
+    /// `id`, from the configuration in force (no cluster call: every member holds it).
+    fn client_name_of_id(&self, id: &str) -> Option<String> {
+        let _ = id;
+        None
+    }
     fn upstreams(&self) -> Vec<UpstreamInfo>;
     /// The configuration version (bumped by every change made through the API; ADR-040).
     /// Device anomaly findings whose window started at or after `since_s`, newest first.
@@ -1985,7 +1991,7 @@ async fn fallback(
         auth::routes::create_user, auth::routes::update_user, auth::routes::delete_user,
         auth::routes::user_tokens, auth::routes::revoke_user_token,
         auth::routes::audit_log, auth::routes::audit_verify, auth::routes::oidc_start,
-        auth::routes::oidc_callback, config_api::put_client, config_api::delete_client,
+        auth::routes::oidc_callback, config_api::get_client, config_api::put_client, config_api::delete_client,
         local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
@@ -2135,6 +2141,16 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(f)
         .await
         .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
+}
+
+/// REQ: DSC-919, API-909 (T42.1, ADR-1123 point 12) - a `/api/v1/clients/{id}` segment as the
+/// paths below it take it: a device's registry ID names that device (its configured name is
+/// passed on), anything else is passed on as it is. An ID wins over a device named like one.
+pub(crate) fn device_key(b: &dyn Backend, key: String) -> String {
+    if !wrendns_config::is_device_id(&key) {
+        return key;
+    }
+    b.client_name_of_id(&key).unwrap_or(key)
 }
 
 /// The configuration version as an `ETag` (ADR-040, for `If-Match`). A replica asks its

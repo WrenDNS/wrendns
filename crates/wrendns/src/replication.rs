@@ -163,7 +163,29 @@ pub(crate) fn effective(file: &Config) -> Config {
             }
         }
     }
-    unpinned(file)
+    with_device_ids(file)
+}
+
+/// REQ: DSC-919 (T42.1, ADR-1118 point 3) - [`unpinned`], after every configured device was given
+/// its registry ID: on the node that takes the writes (a standalone node or the primary), a device
+/// with none gets one, stored, and the configuration is built again with it. A replica, an
+/// emergency primary and a resolver pod mint nothing: they take the IDs the primary publishes.
+fn with_device_ids(file: &Config) -> Config {
+    let cfg = unpinned(file);
+    if takes_writes(file) && crate::client_ids::mint(&cfg) {
+        return unpinned(file);
+    }
+    cfg
+}
+
+/// REQ: DSC-919 (T42.1) - whether this node mints registry IDs: a standalone node or the primary,
+/// never a replica, an emergency primary or a resolver pod.
+pub(crate) fn takes_writes(file: &Config) -> bool {
+    !file.cluster.ephemeral
+        && match identity(file) {
+            None => true,
+            Some(id) => matches!(id.meta.role, Some(Role::Primary)),
+        }
 }
 
 /// REQ: CLU-013 — [`effective`] as if the cluster weren't pinned: what the primary would
@@ -1307,6 +1329,12 @@ impl Primary {
         })
     }
 
+    /// REQ: DSC-919 (T42.1, CLU-010) - whether every member knows the registry IDs on `[[client]]`
+    /// (health names a member that does not while it holds them back).
+    fn ids_known(&self) -> bool {
+        crate::upgrade_gate::enforce(Some(self.cluster.as_ref()), Feature::RegistryIds).is_ok()
+    }
+
     /// The pinned manifest the primary serves, when pinned.
     fn pinned_manifest(&self) -> Option<ClusterManifest> {
         self.ro.pinned.as_ref()?;
@@ -1366,7 +1394,14 @@ impl Primary {
             });
             (bytes, filter)
         } else {
-            let shared = serde_json::to_vec(&shared_part(&cfg)).unwrap_or_default();
+            let mut shared_v = shared_part(&cfg);
+            // REQ: DSC-919 (T42.1, CLU-010) - a member that does not know the registry IDs
+            // refuses a device that carries one: the IDs stay out until every member knows
+            // them, and travel in the node-managed blob meanwhile.
+            if !self.ids_known() {
+                crate::client_ids::strip_shared(&mut shared_v);
+            }
+            let shared = serde_json::to_vec(&shared_v).unwrap_or_default();
             let compiled = self.sources.lists.load_full().and_then(|l| {
                 l.compiled
                     .lock()
@@ -1491,9 +1526,18 @@ impl Primary {
             let blob = self.nm_cache.as_ref().map(|(_, b, _)| b.clone());
             // REQ: DSC-908 (ADR-1104 point 5) - the start-up hold keeps the locations out of the
             // blob too (the cache keeps the full export, so the release needs no new write).
+            // REQ: DSC-919 (T42.1, CLU-010) - and the devices' IDs move to their own entries
+            // while a member does not know them.
+            let ids_known = self.ids_known();
             match blob {
-                Some(b) if crate::upgrade_gate::HOLD.active() => {
-                    let held = crate::node_managed::strip_held(&b);
+                Some(b) if crate::upgrade_gate::HOLD.active() || !ids_known => {
+                    let mut held = b;
+                    if crate::upgrade_gate::HOLD.active() {
+                        held = crate::node_managed::strip_held(&held);
+                    }
+                    if !ids_known {
+                        held = crate::node_managed::strip_ids(&held);
+                    }
                     let hh = hash(&held);
                     (Some(held), hh)
                 }

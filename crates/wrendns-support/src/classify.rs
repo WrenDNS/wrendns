@@ -84,6 +84,8 @@ const TABLE: &[(&str, Class)] = &[
     ("auth.oidc.provider[].username_claim", Plain),
     ("auth.oidc.public_url", Url),
     ("client[].groups[]", Name(C::Group)),
+    // REQ: DSC-919 (T42.1) - the registry device ID: a stable key for the device, given a pseudonym.
+    ("client[].id", Name(C::Device)),
     ("client[].location", Scan),
     ("client[].match[]", NameOrAddress(C::Device)),
     ("client[].name", Name(C::Device)),

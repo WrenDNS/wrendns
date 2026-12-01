@@ -1429,6 +1429,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clients/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One configured device, by its registry ID or its name (DSC-919, API-909).
+         * @description The same device as in `GET /api/v1/clients`: its registry `id` (opaque, minted once by the
+         *     node, kept through a rename, a MAC change and a group change), name, matchers, groups and
+         *     where it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal
+         *     characters) or its configured name; an ID wins over a device named like one. A
+         *     group-restricted agent gets 404 for a device outside its group. Needs `config:read` for an
+         *     agent.
+         */
+        get: operations["get_client"];
+        /**
+         * Create, rename, or change a device (API-010).
+         * @description Names devices across every view: the query log, live tail, charts, and history (names
+         *     are resolved when read, so earlier queries are relabelled too). To rename, send the new
+         *     `name` in the body. Devices defined in the config files are read-only here (409). Needs
+         *     the operator role (or a `write` token). An agent token also needs `config:write:locations`
+         *     when the write would set, change or remove the device's location pin; this is a full
+         *     replace, so leaving `location` out removes the pin.
+         */
+        put: operations["put_client"];
+        post?: never;
+        /**
+         * Delete a device named through the API.
+         * @description Its queries, past and future, go back to showing the address, and it leaves its groups
+         *     (the `default` group applies). Devices from the config files can't be deleted here (409).
+         *     Needs the operator role (or a `write` token). An agent token also needs
+         *     `config:write:locations` when the device has a location pin (deleting it removes the pin).
+         */
+        delete: operations["delete_client"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/clients/{id}/identity": {
         parameters: {
             query?: never;
@@ -1535,38 +1576,6 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/clients/{name}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Create, rename, or change a device (API-010).
-         * @description Names devices across every view: the query log, live tail, charts, and history (names
-         *     are resolved when read, so earlier queries are relabelled too). To rename, send the new
-         *     `name` in the body. Devices defined in the config files are read-only here (409). Needs
-         *     the operator role (or a `write` token). An agent token also needs `config:write:locations`
-         *     when the write would set, change or remove the device's location pin; this is a full
-         *     replace, so leaving `location` out removes the pin.
-         */
-        put: operations["put_client"];
-        post?: never;
-        /**
-         * Delete a device named through the API.
-         * @description Its queries, past and future, go back to showing the address, and it leaves its groups
-         *     (the `default` group applies). Devices from the config files can't be deleted here (409).
-         *     Needs the operator role (or a `write` token). An agent token also needs
-         *     `config:write:locations` when the device has a location pin (deleting it removes the pin).
-         */
-        delete: operations["delete_client"];
         options?: never;
         head?: never;
         patch?: never;
@@ -6596,6 +6605,20 @@ export interface components {
              * @example network
              */
             groupsFrom?: string;
+            /**
+             * @description REQ: DSC-919 (T42.1) - the device's registry ID: opaque, minted once by the node and never
+             *     reissued; a rename, a MAC change and a group change keep it. Absent only before the node
+             *     gave the device one (a replica shows it once the primary has published it).
+             * @example dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60
+             */
+            id?: string | null;
+            /**
+             * @description REQ: DSC-919 (T42.1) - the device is defined in a configuration file without `id`: its ID
+             *     is the one the node keeps for its name, so renaming it in the file makes a new device with
+             *     a new ID unless `id = "<id>"` is added to its entry first. Known on the node that takes the
+             *     writes; false elsewhere.
+             */
+            idFromNodeMap?: boolean;
             identity?: components["schemas"]["DeviceIdentity"] | null;
             /**
              * @description REQ: OBS-025 — what kind of device it is, as set (`[[client]] kind`), if set.
@@ -9760,6 +9783,20 @@ export interface components {
                  * @example network
                  */
                 groupsFrom?: string;
+                /**
+                 * @description REQ: DSC-919 (T42.1) - the device's registry ID: opaque, minted once by the node and never
+                 *     reissued; a rename, a MAC change and a group change keep it. Absent only before the node
+                 *     gave the device one (a replica shows it once the primary has published it).
+                 * @example dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60
+                 */
+                id?: string | null;
+                /**
+                 * @description REQ: DSC-919 (T42.1) - the device is defined in a configuration file without `id`: its ID
+                 *     is the one the node keeps for its name, so renaming it in the file makes a new device with
+                 *     a new ID unless `id = "<id>"` is added to its entry first. Known on the node that takes the
+                 *     writes; false elsewhere.
+                 */
+                idFromNodeMap?: boolean;
                 identity?: components["schemas"]["DeviceIdentity"] | null;
                 /**
                  * @description REQ: OBS-025 — what kind of device it is, as set (`[[client]] kind`), if set.
@@ -17341,12 +17378,196 @@ export interface operations {
             };
         };
     };
+    get_client: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID or its configured name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientInfo"];
+                };
+            };
+            /** @description No configured device has that ID or name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_client: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The device's registry ID or current name (or the name for a new one). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientInput"];
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientChange"];
+                };
+            };
+            /** @description An agent token without `config:write:locations` tried to set, change or remove the device's location pin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Defined in the config files, or an Idempotency-Key reused for another request. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description If-Match: the config changed since that version. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resulting configuration is invalid (e.g. an unknown group). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_client: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The device's registry ID or name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientChange"];
+                };
+            };
+            /** @description An agent token without `config:write:locations` tried to delete a device that has a location pin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No device by that name was created through the API. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Defined in the config files. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     identity: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description An address, or a named device's name. */
+                /** @description An address, or a named device's name or registry ID. */
                 id: string;
             };
             cookie?: never;
@@ -17378,7 +17599,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A device's name, an address, or a workload. */
+                /** @description A device's registry ID or name, an address, or a workload. */
                 id: string;
             };
             cookie?: never;
@@ -17413,7 +17634,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description An address, or a named device's name. */
+                /** @description An address, or a named device's name or registry ID. */
                 id: string;
             };
             cookie?: never;
@@ -17493,158 +17714,6 @@ export interface operations {
             };
             /** @description `privacy_level`: the query log's privacy level hides devices. */
             422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    put_client: {
-        parameters: {
-            query?: {
-                /** @description Validate and report the change without applying it. */
-                dryRun?: boolean;
-                /**
-                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
-                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
-                 *     change would have done to those queries (`simulation`). `auto`: only when
-                 *     `[simulate] plans_by_default` is on.
-                 */
-                simulate?: string;
-                /**
-                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
-                 *     Default now.
-                 */
-                simulateUntil?: string;
-            };
-            header?: never;
-            path: {
-                /** @description The device's current name (or the name for a new one). */
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ClientInput"];
-            };
-        };
-        responses: {
-            /** @description Applied (or, with dryRun, what would change). */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ClientChange"];
-                };
-            };
-            /** @description An agent token without `config:write:locations` tried to set, change or remove the device's location pin. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Defined in the config files, or an Idempotency-Key reused for another request. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description If-Match: the config changed since that version. */
-            412: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The resulting configuration is invalid (e.g. an unknown group). */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    delete_client: {
-        parameters: {
-            query?: {
-                /** @description Validate and report the change without applying it. */
-                dryRun?: boolean;
-                /**
-                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
-                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
-                 *     change would have done to those queries (`simulation`). `auto`: only when
-                 *     `[simulate] plans_by_default` is on.
-                 */
-                simulate?: string;
-                /**
-                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
-                 *     Default now.
-                 */
-                simulateUntil?: string;
-            };
-            header?: never;
-            path: {
-                /** @description The device's name. */
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The result. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ClientChange"];
-                };
-            };
-            /** @description An agent token without `config:write:locations` tried to delete a device that has a location pin. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description No device by that name was created through the API. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Defined in the config files. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The configuration changed since the If-Match version: re-read it and retry. */
-            412: {
                 headers: {
                     [name: string]: unknown;
                 };

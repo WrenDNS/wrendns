@@ -73,11 +73,16 @@ pub enum Feature {
     /// ADR-1124 point 11): nothing is replicated; a member that does not announce it is updated by
     /// hand, and the primary hands over only to members that announce it.
     UiUpdates,
+    /// The registry ID on `[[client]]` (`id`, DSC-919, T42.1, ADR-1118 point 3): `client` refuses
+    /// unknown fields, so an older member refuses a shared configuration whose devices carry one.
+    /// Until every member announces this, the primary publishes the devices without it and the IDs
+    /// travel in the node-managed blob's `client_id` entries, which an older member skips.
+    RegistryIds,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 17] = [
+    pub const ALL: [Feature; 18] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -95,6 +100,7 @@ impl Feature {
         Self::OwnFetchBypass,
         Self::GeoipDatabases,
         Self::UiUpdates,
+        Self::RegistryIds,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -117,6 +123,7 @@ impl Feature {
             Self::OwnFetchBypass => "own_fetch_bypass",
             Self::GeoipDatabases => "geoip_databases",
             Self::UiUpdates => "ui_updates",
+            Self::RegistryIds => "registry_ids",
         }
     }
 
@@ -142,6 +149,7 @@ impl Feature {
             Self::OwnFetchBypass => "the switch for the node's own downloads past its block lists",
             Self::GeoipDatabases => "the city and network-owner GeoIP databases",
             Self::UiUpdates => "updates from the web UI",
+            Self::RegistryIds => "the device IDs of configured devices",
         }
     }
 }
@@ -156,7 +164,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 17] = [
+const ANNOUNCED: [Feature; 18] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -174,6 +182,7 @@ const ANNOUNCED: [Feature; 17] = [
     Feature::OwnFetchBypass,
     Feature::GeoipDatabases,
     Feature::UiUpdates,
+    Feature::RegistryIds,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -396,6 +405,25 @@ mod tests {
         );
         let r = check_members(&[], &["pi-c".to_owned()], Feature::UiUpdates).unwrap_err();
         assert_eq!(r.blockers[0].node, "pi-c");
+    }
+
+    // REQ: DSC-919 (T42.1) - this build announces `registry_ids`, and a member whose build does not
+    // holds the IDs out of the shared configuration.
+    #[test]
+    fn dsc_919_the_gate_lists_a_member_without_registry_ids() {
+        assert!(knows(&own_features(), Feature::RegistryIds));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::Locations, Feature::UiUpdates]);
+        let ms = [
+            ("pi-a", "1.4.0", all.as_slice()),
+            ("pi-b", "1.3.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::RegistryIds).unwrap_err();
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.3.0, which does not know the device IDs of configured devices; upgrade it first"
+        );
     }
 
     // REQ: DSC-908 - a registered member that never connected counts as not knowing.

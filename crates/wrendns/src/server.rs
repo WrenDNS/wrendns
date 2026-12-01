@@ -1248,6 +1248,26 @@ async fn start_http(
         auth.agents()
             .set_require_approval(cfg.agents.require_approval);
         let _ = sources.auth.set(Arc::clone(&auth));
+        // REQ: DSC-919 (T42.1) - a node whose state database did not exist when its configuration
+        // was built (a first start) gives its devices their registry IDs now, and a reload puts
+        // them in force; on any other start the build already did.
+        {
+            let (file, cfg) = (sources.file_config.load_full(), sources.config.load_full());
+            let wrote = tokio::task::spawn_blocking(move || {
+                crate::replication::takes_writes(&file) && crate::client_ids::mint(&cfg)
+            })
+            .await
+            .unwrap_or(false);
+            if wrote {
+                let reload = sources.reload.clone();
+                tokio::spawn(async move {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    if reload.send(tx).await.is_ok() {
+                        let _ = rx.await;
+                    }
+                });
+            }
+        }
         // REQ: DSC-925 (T44.0) - when each device's name changed, from the configuration in force at
         // start (a restore's marker, a file edited while the node was down).
         {

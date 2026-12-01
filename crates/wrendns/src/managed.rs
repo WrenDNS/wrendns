@@ -304,6 +304,9 @@ pub(crate) struct Entries {
     pub(crate) telemetry_metrics: Option<serde_json::Value>,
     /// REQ: API-902 (T27.13) — this node's guarded entries (the reserved kind `guarded`).
     pub(crate) guarded: Vec<crate::guarded::store::Stored>,
+    /// REQ: DSC-919 (T42.1) - the node's name-to-ID map (`client_id`): a device's name and the
+    /// registry ID the node minted for it.
+    pub(crate) client_ids: Vec<(String, String)>,
 }
 
 impl Entries {
@@ -539,6 +542,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         telemetry_qlog: single(state, QLOG_SETTINGS),
         telemetry_metrics: single(state, METRICS_SETTINGS),
         guarded: crate::guarded::store::all(state),
+        client_ids: crate::client_ids::map_of(state),
     }
 }
 
@@ -721,9 +725,23 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
     crate::credential_rules::confine(&mut cfg, own, e);
     for c in &e.clients {
         if !cfg.client.iter().any(|f| f.name == c.name) {
-            cfg.client.push(c.clone());
+            let mut c = c.clone();
+            // REQ: DSC-919 (T42.1) - the files win: a stored device whose registry ID a file's
+            // device holds is merged without it (the node then gives it one of its own).
+            if c.id.as_ref().is_some_and(|id| {
+                cfg.client
+                    .iter()
+                    .any(|f| f.id.as_ref().is_some_and(|x| x == id))
+            }) {
+                warn!(device = %c.name, "a device made through the API has the registry ID a config file's device holds; it gets another");
+                c.id = None;
+            }
+            cfg.client.push(c);
         }
     }
+    // REQ: DSC-919 (T42.1, ADR-1118 point 3) - a file's device with no `id` takes the one the node
+    // keeps for its name.
+    crate::client_ids::overlay(&mut cfg, &e.client_ids);
     // A rule ID the files use wins (ADR-067).
     for r in &e.rules {
         if !cfg.rule.iter().any(|f| f.id == r.id) {
@@ -1023,6 +1041,7 @@ mod tests {
                 .collect(),
             kind: None,
             location: None,
+            id: None,
         }
     }
 

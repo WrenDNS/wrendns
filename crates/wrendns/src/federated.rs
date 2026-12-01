@@ -2259,6 +2259,11 @@ impl Backend for Federated {
     fn groups_local(&self) -> Vec<GroupInfo> {
         self.local.groups()
     }
+    // REQ: DSC-919, API-909 (T42.1) - every member holds the configuration and its IDs: this
+    // node's own copy answers, with no cluster call.
+    fn client_name_of_id(&self, id: &str) -> Option<String> {
+        self.local.client_name_of_id(id)
+    }
     // REQ: OBS-025 — each named device with the cluster's most confident identity.
     fn clients(&self) -> Vec<ClientInfo> {
         let mut rows = self.local.clients();

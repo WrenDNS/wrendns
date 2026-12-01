@@ -615,7 +615,14 @@ pub(crate) fn build(
             ));
             continue;
         }
-        let exists = current.client.iter().any(|x| x.name.as_str() == name);
+        let held = current.client.iter().find(|x| x.name.as_str() == name);
+        let exists = held.is_some();
+        // REQ: DSC-919 (T42.1) - a device the import changes keeps its registry ID; a new one gets
+        // one now.
+        let mut c = c.clone();
+        c.id = held
+            .and_then(|x| x.id.clone())
+            .or_else(|| Some(crate::client_ids::new_safe_id()));
         write_item(
             &mut items,
             &mut writes,
@@ -624,7 +631,7 @@ pub(crate) fn build(
             name,
             exists,
             false,
-            json_of(c)?,
+            json_of(&c)?,
         );
         set_detail(
             &mut items,

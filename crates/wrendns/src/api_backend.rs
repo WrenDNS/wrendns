@@ -2454,10 +2454,19 @@ impl Backend for ApiBackend {
             .get()
             .map(|a| crate::client_names::all(a.state()))
             .unwrap_or_default();
+        // REQ: DSC-919 (T42.1) - the file's devices whose ID is the node's map entry.
+        let id_map: std::collections::BTreeMap<String, String> = self
+            .src
+            .auth
+            .get()
+            .map(|a| crate::client_ids::map_of(a.state()).into_iter().collect())
+            .unwrap_or_default();
+        let from_map = crate::client_ids::from_map(&self.src.file_config.load(), &cfg, &id_map);
         cfg.client
             .iter()
             .map(|c| {
                 let mut info = client_info(c, &managed);
+                info.id_from_node_map = from_map.contains(c.name.as_str());
                 let meta = name_meta.get(c.name.as_str());
                 info.name_changed_at =
                     meta.and_then(|m| m.changed_at.and_then(|t| i64::try_from(t).ok()));
@@ -2482,6 +2491,16 @@ impl Backend for ApiBackend {
                 info
             })
             .collect()
+    }
+
+    // REQ: DSC-919, API-909 (T42.1) - the device a registry ID names, from the configuration in
+    // force (the start-up hold's build while it stands, as the device list reads).
+    fn client_name_of_id(&self, id: &str) -> Option<String> {
+        unheld_config(&self.src)
+            .client
+            .iter()
+            .find(|c| c.id.as_ref().is_some_and(|x| x.as_str() == id))
+            .map(|c| c.name.to_string())
     }
 
     // REQ: FLT-006, API-010 (T24.30, ADR-996) — a device's effective policy.
@@ -5476,6 +5495,8 @@ fn client_info(c: &wrendns_config::ClientConfig, managed: &[String]) -> ClientIn
         location_name: None,
         location_pinned: c.location.is_some(),
         identity: None,
+        id: c.id.as_ref().map(ToString::to_string),
+        id_from_node_map: false,
     }
 }
 
@@ -5682,13 +5703,30 @@ fn plan_client(
                     format!("there is already a device named `{name}`"),
                 ));
             }
+            // REQ: DSC-919 (T42.1) - a new name of a device ID's form would read as an ID in
+            // `/api/v1/clients/{id}`.
+            if wrendns_config::is_device_id(&name) && (name != w.name || before.is_none()) {
+                return Err(Problem::new(
+                    Code::InvalidParameter,
+                    format!("`{name}` has the form of a device ID"),
+                )
+                .hint("Name the device differently: names of the form ci_… or dev_… with 32 hexadecimal characters are device IDs."));
+            }
             let groups = if input.groups.is_empty() {
                 vec!["default".to_owned()]
             } else {
                 input.groups.clone()
             };
+            // REQ: DSC-919 (T42.1, ADR-1118 point 3) - the device keeps its registry ID through a
+            // rename and every edit; a new device gets one now, minted by this node.
+            let id = cfg
+                .client
+                .iter()
+                .find(|c| c.name.as_str() == w.name)
+                .and_then(|c| c.id.as_ref())
+                .map_or_else(crate::client_ids::new_id, ToString::to_string);
             // REQ: OBS-025 — `kind` overrides identification (a class name, or `unknown`).
-            let json = serde_json::json!({ "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()) });
+            let json = serde_json::json!({ "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()), "id": id });
             let c: wrendns_config::ClientConfig = serde_json::from_value(json)
                 .map_err(|e| Problem::new(Code::InvalidConfig, format!("device: {e}")))?;
             Some(c)

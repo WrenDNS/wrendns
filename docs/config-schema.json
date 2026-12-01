@@ -1438,6 +1438,14 @@
             "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
           }
         },
+        "id": {
+          "description": "REQ: DSC-919 (T42.1, ADR-1118 point 3) - the device's opaque registry ID: `ci_` or `dev_`\nfollowed by 32 lowercase hexadecimal characters. The node mints it once and never reissues\nit; it stays the same through a rename, a MAC change and a group change. Leave it out and\nthe node gives the entry one (kept on the node by the entry's name, so a rename in the file\nmakes a new device); copy the line the web UI offers into the entry to keep it for good.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
         "kind": {
           "description": "REQ: OBS-025 (T13.3) — what kind of device it is (`camera`, `tv`, ...), which wins\nover any guess; `unknown` stops the guessing.",
           "anyOf": [
