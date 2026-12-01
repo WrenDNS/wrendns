@@ -368,7 +368,7 @@ fn dsc_919_labels_are_hashed_per_field() {
     assert!(owner.starts_with('h') && owner.len() == 17, "{owner}");
 }
 
-/// REQ: DSC-919 (review of T31.10a; ADR-1118 note (m)(1)) - a hint confirmed again unchanged
+/// REQ: DSC-919 (review of T31.10a; ADR-1118 note (n)(1)) - a hint confirmed again unchanged
 /// within a day stores nothing (no new version, so no reload); a changed one, or the same one a
 /// day later, is stored.
 #[test]

@@ -39,7 +39,7 @@ const BY: &str = "wrendns (CMDB hints)";
 const LABEL_FIELD: &str = "cmdb_hint";
 /// A hint confirmed again unchanged (the same uid, name and class) within this long of the last
 /// write is not stored again: no new version and no reload (review of T31.10a; ADR-1118 note
-/// (m)(1)). Well inside the 7 days after which a hint is shown stale.
+/// (n)(1)). Well inside the 7 days after which a hint is shown stale.
 pub(crate) const REFRESH_AFTER_SECS: u64 = 86_400;
 
 /// One stored hint (the row's body; the row's name is the device's registry ID).
