@@ -2166,7 +2166,8 @@ pub(crate) fn device_key(b: &dyn Backend, key: String) -> String {
 /// [`device_key`] for a write: also the ID, whenever the segment has an ID's form (the applying node
 /// resolves it again, [`ClientWrite::id`]). REQ: DSC-919 (second review of T42.1) - even one no
 /// device holds here: a replica a few seconds behind its primary forwards it as the ID, and the
-/// primary that holds it applies the write to its device (the name is then the segment itself).
+/// primary that holds it applies the write to its device (the name is then the segment itself);
+/// one that holds it nowhere answers 404 (third review of T42.1).
 pub(crate) fn device_key_of_write(b: &dyn Backend, key: String) -> (String, Option<String>) {
     if !wrendns_config::is_device_id(&key) {
         return (key, None);

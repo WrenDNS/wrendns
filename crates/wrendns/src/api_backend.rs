@@ -5267,10 +5267,11 @@ impl Backend for ApiBackend {
             if let Some(id) = w.id.clone() {
                 match device_of_id(&src, &id) {
                     Some(name) => w.name = name,
-                    // REQ: DSC-919 (second review of T42.1) - the entry node did not know the ID
-                    // either (the name it sent is the path's segment): the segment is taken as
-                    // the name it is, as on that node (a new device of an ID's form is refused).
-                    None if w.name == id => {}
+                    // REQ: DSC-919 (third review of T42.1) - no device holds the ID: an ID is given
+                    // by the node, never chosen by a caller, so the write finds nothing (404), with
+                    // or without a name in its body. Only a device named exactly like the segment
+                    // (stored by an older build) is written by that name.
+                    None if w.name == id && device_named(&src, &id) => {}
                     None => {
                         return Err(Problem::not_found(format!(
                             "no device has the registry ID `{id}`"
@@ -5683,6 +5684,15 @@ fn device_of_id(src: &Sources, id: &str) -> Option<String> {
         .iter()
         .find(|c| c.id.as_ref().is_some_and(|x| x.as_str() == id))
         .map(|c| c.name.to_string())
+}
+
+/// REQ: DSC-919 (third review of T42.1) - whether a device named `name` is in the configuration a
+/// device write is judged against.
+fn device_named(src: &Sources, name: &str) -> bool {
+    unheld_config(src)
+        .client
+        .iter()
+        .any(|c| c.name.as_str() == name)
 }
 
 /// Checks a device write against the running configuration (ADR-040): files win, names are

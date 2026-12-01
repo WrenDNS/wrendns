@@ -3947,6 +3947,7 @@ pub(crate) async fn get_client(
     responses(
         (status = 200, body = ClientChange, description = "Applied (or, with dryRun, what would change)."),
         (status = 403, body = Problem, description = "An agent token without `config:write:locations` tried to set, change or remove the device's location pin."),
+        (status = 404, body = Problem, description = "Addressed by a registry ID no device holds (an ID is given by the node, never chosen by a caller)."),
         (status = 409, body = Problem, description = "Defined in the config files, or an Idempotency-Key reused for another request."),
         (status = 412, body = Problem, description = "If-Match: the config changed since that version."),
         (status = 422, body = Problem, description = "The resulting configuration is invalid (e.g. an unknown group)."),

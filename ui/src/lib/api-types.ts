@@ -17459,6 +17459,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Addressed by a registry ID no device holds (an ID is given by the node, never chosen by a caller). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Defined in the config files, or an Idempotency-Key reused for another request. */
             409: {
                 headers: {

@@ -73,6 +73,34 @@ pub(crate) fn map_of(state: &State) -> Vec<(String, String)> {
     }
 }
 
+/// The names whose map row is marked `"own": true`: the entry of that name was last seen holding
+/// the row's ID in its own `id` line (REQ: DSC-919, third review of T42.1). Members read only `id`
+/// from a row, so the mark is ignored by them.
+pub(crate) fn own_of(state: &State) -> Vec<String> {
+    state
+        .managed(KIND)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| {
+            serde_json::from_str::<Value>(&m.body)
+                .is_ok_and(|v| v.get(OWN).and_then(Value::as_bool) == Some(true))
+        })
+        .map(|m| m.name)
+        .collect()
+}
+
+/// The member of a map row that marks it as held by its entry's own `id` line ([`own_of`]).
+const OWN: &str = "own";
+
+/// A map row's body: the ID, and the mark when the entry holds it itself.
+fn map_body(id: &str, own: bool) -> String {
+    if own {
+        serde_json::json!({ "id": id, OWN: true }).to_string()
+    } else {
+        serde_json::json!({ "id": id }).to_string()
+    }
+}
+
 /// Gives each device of `cfg` that has no `id` the one `map` holds for its name, unless another
 /// device already holds it (two devices never share an ID, so the configuration stays valid).
 pub(crate) fn overlay(cfg: &mut Config, map: &[(String, String)]) {
@@ -159,10 +187,14 @@ impl Plan {
 ///   wrong entry), the device is left without one and the map row is kept, so removing the
 ///   mistaken line gives it back (`held`).
 /// - A device a file defines with the `id` its map row holds (the line the UI offers, copied into
-///   the entry) holds the ID itself now: the map row goes, so a rename in the file takes the ID
-///   along and leaves the old name free (REQ: DSC-919, second review of T42.1). So does a map row
-///   whose name no device in force has, when a device holds its ID: the entry was renamed with its
-///   `id` line in one edit, and the row could never be applied again.
+///   the entry) holds the ID itself now: the map row is kept and marked as the entry's own (`own`,
+///   REQ: DSC-919, third review of T42.1), so taking the line out again gives the device its ID
+///   back from the row (the mark then goes), while a rename in the file that takes the line along
+///   leaves the old name free: a later entry under the old name without `id`, whose marked row's
+///   ID another device holds, is a new device with a new ID in that row. An unmarked row whose ID
+///   another device holds stays as it is (the wrong paste above). A map row whose name no device
+///   in force has is removed when a device holds its ID: the entry was renamed with its `id` line,
+///   and the row could never be applied again (REQ: DSC-919, second review of T42.1).
 ///
 /// An ID another device holds is never taken. `cfg` may be older than `api` and `map` (another
 /// writer stored IDs meanwhile): an ID already stored for the device is then kept, not replaced.
@@ -170,6 +202,7 @@ pub(crate) fn plan(
     cfg: &Config,
     api: &[Managed],
     map: &[(String, String)],
+    own: &[String],
     cmdb: Option<CiLookup<'_>>,
 ) -> Plan {
     let mut used: HashSet<String> = cfg
@@ -231,20 +264,28 @@ pub(crate) fn plan(
             }
             continue;
         }
+        let marked = own.iter().any(|n| n == name);
         if let Some(id) = &c.id {
-            // REQ: DSC-919 (second review of T42.1) - the entry holds its map row's ID itself.
-            let own = !cfg.client_id_from_map.iter().any(|n| n == name);
-            if own && map_id.as_deref() == Some(id.as_str()) {
-                out.removes.push((KIND.to_owned(), name.to_owned()));
+            // REQ: DSC-919 (third review of T42.1) - the entry holds its map row's ID itself: the
+            // row is marked, and kept. Given the ID back from the row (the line taken out again),
+            // the mark goes.
+            let in_line = !cfg.client_id_from_map.iter().any(|n| n == name);
+            if map_id.as_deref() == Some(id.as_str()) && in_line != marked {
+                out.puts
+                    .push((KIND.to_owned(), name.to_owned(), map_body(id, in_line)));
             }
             continue;
         }
         if let Some(id) = &map_id
             && used.contains(id)
+            && !marked
         {
             out.held.push((name.to_owned(), id.clone()));
             continue;
         }
+        // REQ: DSC-919 (third review of T42.1) - a marked row whose ID another device holds: the
+        // entry was renamed with its line, and this is a new device under the old name.
+        let map_id = map_id.filter(|id| !used.contains(id));
         let id = map_id
             .clone()
             .or_else(|| stored_id.clone().filter(|id| !used.contains(id)))
@@ -254,11 +295,8 @@ pub(crate) fn plan(
         if map_id.as_deref() == Some(id.as_str()) {
             out.stale = true;
         } else {
-            out.puts.push((
-                KIND.to_owned(),
-                name.to_owned(),
-                serde_json::json!({ "id": id }).to_string(),
-            ));
+            out.puts
+                .push((KIND.to_owned(), name.to_owned(), map_body(&id, false)));
         }
     }
     // REQ: DSC-919 (second review of T42.1) - a map row for a name no device in force has, whose ID
@@ -356,9 +394,10 @@ pub(crate) fn mint_in(state: &State, cfg: &Config, data_dir: &Path) -> bool {
         };
         let api = state.managed(crate::managed::CLIENT).unwrap_or_default();
         let map = map_of(state);
+        let own = own_of(state);
         let p = match &lookup {
-            Some(look) => plan(cfg, &api, &map, Some(look as CiLookup<'_>)),
-            None => plan(cfg, &api, &map, None),
+            Some(look) => plan(cfg, &api, &map, &own, Some(look as CiLookup<'_>)),
+            None => plan(cfg, &api, &map, &own, None),
         };
         held.clone_from(&p.held);
         if p.is_empty() {

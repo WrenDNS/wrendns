@@ -3579,6 +3579,16 @@
               }
             }
           },
+          "404": {
+            "description": "Addressed by a registry ID no device holds (an ID is given by the node, never chosen by a caller).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Defined in the config files, or an Idempotency-Key reused for another request.",
             "content": {

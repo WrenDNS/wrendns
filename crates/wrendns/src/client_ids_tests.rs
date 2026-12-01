@@ -270,7 +270,18 @@ name = "kids"
     assert_eq!(s, StatusCode::NOT_FOUND);
     let (s, _) = send(&h, get(&h, "/api/v1/clients/nobody")).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    // A new device named like an ID is refused.
+    // A new device named like an ID is refused; a path of an ID no device holds finds nothing
+    // (third review of T42.1).
+    let (s, v) = send(
+        &h,
+        put(
+            &h,
+            "/api/v1/clients/new",
+            &json!({ "name": "dev_11111111111111111111111111111111", "match": ["192.0.2.99"] }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     let (s, v) = send(
         &h,
         put(
@@ -280,7 +291,7 @@ name = "kids"
         ),
     )
     .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
     // The removal of `cmdb.db` (here one the upgrade read): the ID stays.
     let file = h.src.file_config.load_full();
     let dir = Path::new(file.node.data_dir.as_str()).to_path_buf();
@@ -329,7 +340,7 @@ fn dsc_919_no_two_devices_share_an_id() {
     let map = [("tv".to_owned(), id.clone())];
     overlay(&mut cfg, &map);
     assert!(cfg.client[0].id.is_none(), "the ID is the nas's");
-    let p = plan(&cfg, &[], &map, None);
+    let p = plan(&cfg, &[], &map, &[], None);
     assert!(p.puts.is_empty(), "the map's entry is kept: {p:?}");
     assert!(p.removes.is_empty(), "{p:?}");
     assert_eq!(p.held, vec![("tv".to_owned(), id.clone())]);
@@ -341,7 +352,7 @@ fn dsc_919_no_two_devices_share_an_id() {
     let mut cfg = crate::credential_tests::config(FILE_DEVICES);
     cfg.client[1].id = Some(SafeString::new(&id).unwrap());
     let look = |_: &str| Some(id.clone());
-    let p = plan(&cfg, &[], &[], Some(&look));
+    let p = plan(&cfg, &[], &[], &[], Some(&look));
     assert_eq!(p.puts.len(), 1, "{p:?}");
     let got: Value = serde_json::from_str(&p.puts[0].2).unwrap();
     assert_ne!(
@@ -580,6 +591,39 @@ async fn dsc_919_the_documented_rename_keeps_the_id_and_frees_the_name() {
         let again = reload_with(&h, new_tv(renamed(with_line(file.clone())))).await;
         assert_eq!(again, last, "{steps}");
     }
+}
+
+/// REQ: DSC-919 (third review of T42.1) - the `id` line the Devices tab offers, added to the entry
+/// and later taken out again (a revert of the file, an older copy of it): the device has its old
+/// ID back, not a new one, the Devices tab offers the line again, and it then stays settled. A
+/// wrong paste of that line into another entry, after that, still leaves the ID to its device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_919_removing_the_id_line_gives_the_old_id_back() {
+    let h = node(FILE_DEVICES);
+    let file = (*h.src.file_config.load_full()).clone();
+    let start = reload_with(&h, file.clone()).await;
+    let x = start["tv"].0.clone().unwrap_or_else(|| panic!("{start:?}"));
+    let mut with_line = file.clone();
+    with_line.client[0].id = Some(SafeString::new(&x).unwrap());
+    let got = reload_with(&h, with_line).await;
+    assert_eq!(got["tv"], (Some(x.clone()), false), "{got:?}");
+    // The line taken out again.
+    let got = reload_with(&h, file.clone()).await;
+    assert_eq!(
+        got["tv"],
+        (Some(x.clone()), true),
+        "the old ID, back: {got:?}"
+    );
+    let version = h.auth.state().config_version().unwrap();
+    assert_eq!(reload_with(&h, file.clone()).await, got);
+    assert_eq!(h.auth.state().config_version().unwrap(), version, "settled");
+    // The line pasted into the wrong entry, then removed: the ID is the tv's again.
+    let mut wrong = file.clone();
+    wrong.client[1].id = Some(SafeString::new(&x).unwrap());
+    let got = reload_with(&h, wrong).await;
+    assert_eq!(got["tv"].0, None, "{got:?}");
+    let got = reload_with(&h, file.clone()).await;
+    assert_eq!(got["tv"].0.as_deref(), Some(x.as_str()), "{got:?}");
 }
 
 /// REQ: DSC-919 (second review of T42.1) - the server builds its configuration before it holds the
@@ -849,8 +893,8 @@ async fn dsc_919_a_write_by_id_follows_the_id() {
 
 /// REQ: DSC-919, API-909 (second review of T42.1) - a write forwarded by an entry node that did not
 /// know the ID yet carries the ID as its name too: the applying node finds the device by the ID;
-/// when none holds it, the segment is taken as the name it is (a new device named like an ID is
-/// refused, a delete finds nothing).
+/// when none holds it, the write finds nothing (404), unless a device is named exactly like the
+/// segment (third review of T42.1).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dsc_919_a_write_by_an_id_the_entry_node_did_not_know() {
     use wrendns_api::Backend as _;
@@ -893,11 +937,16 @@ async fn dsc_919_a_write_by_an_id_the_entry_node_did_not_know() {
         .write_client(write(unknown, Some(input)))
         .await
         .unwrap_err();
-    assert_eq!(
-        err.code,
-        wrendns_api::problem::Code::InvalidParameter,
-        "{err:?}"
-    );
+    assert_eq!(err.code, wrendns_api::problem::Code::NotFound, "{err:?}");
+    // With a name in the body too: no device is made under an ID no device holds.
+    let named: wrendns_api::model::ClientInput =
+        serde_json::from_value(json!({ "name": "ghost", "match": ["192.0.2.91"] })).unwrap();
+    let err = backend
+        .write_client(write(unknown, Some(named)))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, wrendns_api::problem::Code::NotFound, "{err:?}");
+    assert!(stored_row(&h, "ghost").is_none());
     let err = backend
         .write_client(write(unknown, None))
         .await
@@ -905,6 +954,111 @@ async fn dsc_919_a_write_by_an_id_the_entry_node_did_not_know() {
     assert_eq!(err.code, wrendns_api::problem::Code::NotFound, "{err:?}");
     backend.write_client(write(&id, None)).await.unwrap();
     assert!(stored_row(&h, "tv").is_none());
+}
+
+fn delete(h: &Harness, uri: &str) -> Request<Body> {
+    Request::builder()
+        .method("DELETE")
+        .uri(uri)
+        .header("authorization", format!("Bearer {}", h.bearer))
+        .header("x-wrendns-reason", "a test")
+        .extension(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            40000,
+        ))))
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// REQ: DSC-919, API-909 (third review of T42.1) - an ID is given by the node, never chosen by a
+/// caller: `PUT` and `DELETE` addressed by an ID no device holds answer 404 and make no device,
+/// with or without a name in the body, also for the ID of a device deleted before. A device named
+/// exactly like the segment (stored by an older build) is still written by that name, and a new
+/// device whose name has an ID's form is still refused (400).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_919_a_write_by_an_id_no_device_holds_makes_no_device() {
+    let h = node("");
+    let unknown = "dev_44444444444444444444444444444444";
+    for body in [
+        json!({ "name": "ghost", "match": ["192.0.2.92"] }),
+        json!({ "match": ["192.0.2.92"] }),
+    ] {
+        let (s, v) = send(&h, put(&h, &format!("/api/v1/clients/{unknown}"), &body)).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{body}: {v}");
+    }
+    assert!(stored_row(&h, "ghost").is_none());
+    assert!(stored_row(&h, unknown).is_none());
+    let (s, v) = send(&h, delete(&h, &format!("/api/v1/clients/{unknown}"))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    // A deleted device's ID, kept by a script, with a full replace: 404, and no `tv` again.
+    let (s, v) = send(
+        &h,
+        put(
+            &h,
+            "/api/v1/clients/tv",
+            &json!({ "match": ["192.0.2.93"] }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id = v["after"]["id"].as_str().unwrap().to_owned();
+    let (s, v) = send(&h, delete(&h, &format!("/api/v1/clients/{id}"))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = send(
+        &h,
+        put(
+            &h,
+            &format!("/api/v1/clients/{id}"),
+            &json!({ "name": "tv", "match": ["192.0.2.93"] }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    assert!(stored_row(&h, "tv").is_none());
+    // A new device whose name has an ID's form: 400.
+    let (s, v) = send(
+        &h,
+        put(
+            &h,
+            "/api/v1/clients/tablet",
+            &json!({ "name": unknown, "match": ["192.0.2.94"] }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(stored_row(&h, unknown).is_none());
+    // A device an older build stored under a name of an ID's form is still written by that name.
+    let like_id = "dev_55555555555555555555555555555555";
+    h.auth
+        .state()
+        .put_managed(
+            crate::managed::CLIENT,
+            like_id,
+            &json!({ "name": like_id, "match": ["192.0.2.95"], "groups": ["default"] }).to_string(),
+            None,
+            None,
+            1,
+            "an older build",
+        )
+        .unwrap();
+    let file = h.src.file_config.load_full();
+    h.src
+        .config
+        .store(Arc::new(crate::replication::effective(&file)));
+    let (s, v) = send(
+        &h,
+        put(
+            &h,
+            &format!("/api/v1/clients/{like_id}"),
+            &json!({ "match": ["192.0.2.96"] }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        stored_row(&h, like_id).unwrap()["match"],
+        json!(["192.0.2.96"])
+    );
 }
 
 /// REQ: DSC-919, CLU-010 - while a member does not know the IDs, the shared configuration carries
