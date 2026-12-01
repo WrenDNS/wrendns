@@ -477,6 +477,7 @@ async fn dsc_925_failed_write_withdraws_its_hint() {
             by: "admin".to_owned(),
             simulate: None,
             origin: Some("agent".to_owned()),
+            id: None,
         })
         .await;
     assert!(r.is_err(), "{r:?}");
@@ -513,6 +514,7 @@ async fn dsc_925_forwarded_origin_only_names_a_caller() {
                 by: "admin via node-b".to_owned(),
                 simulate: None,
                 origin: Some(said.to_owned()),
+                id: None,
             })
             .await
             .unwrap();

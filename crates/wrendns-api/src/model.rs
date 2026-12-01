@@ -1773,6 +1773,18 @@ pub struct ClientInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "admin_session")]
     pub name_origin: Option<String>,
+    /// REQ: DSC-919 (T42.1) - the device's registry ID: opaque, minted once by the node and never
+    /// reissued; a rename, a MAC change and a group change keep it. Absent only before the node
+    /// gave the device one (a replica shows it once the primary has published it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60")]
+    pub id: Option<String>,
+    /// REQ: DSC-919 (T42.1) - the device is defined in a configuration file without `id`: its ID
+    /// is the one the node keeps for its name, so renaming it in the file makes a new device with
+    /// a new ID unless `id = "<id>"` is added to its entry first. Known on the node that takes the
+    /// writes; false elsewhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub id_from_node_map: bool,
 }
 
 /// REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,

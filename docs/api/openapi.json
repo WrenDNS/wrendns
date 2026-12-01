@@ -3461,6 +3461,265 @@
         }
       }
     },
+    "/api/v1/clients/{id}": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "One configured device, by its registry ID or its name (DSC-919, API-909).",
+        "description": "The same device as in `GET /api/v1/clients`: its registry `id` (opaque, minted once by the\nnode, kept through a rename, a MAC change and a group change), name, matchers, groups and\nwhere it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal\ncharacters) or its configured name; an ID wins over a device named like one. A\ngroup-restricted agent gets 404 for a device outside its group. Needs `config:read` for an\nagent.",
+        "operationId": "get_client",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID or its configured name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The device.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientInfo"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No configured device has that ID or name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Create, rename, or change a device (API-010).",
+        "description": "Names devices across every view: the query log, live tail, charts, and history (names\nare resolved when read, so earlier queries are relabelled too). To rename, send the new\n`name` in the body. Devices defined in the config files are read-only here (409). Needs\nthe operator role (or a `write` token). An agent token also needs `config:write:locations`\nwhen the write would set, change or remove the device's location pin; this is a full\nreplace, so leaving `location` out removes the pin.",
+        "operationId": "put_client",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID or current name (or the name for a new one).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Validate and report the change without applying it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "simulate",
+            "in": "query",
+            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "simulateUntil",
+            "in": "query",
+            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Applied (or, with dryRun, what would change).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An agent token without `config:write:locations` tried to set, change or remove the device's location pin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Addressed by a registry ID no device holds (an ID is given by the node, never chosen by a caller).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Defined in the config files, or an Idempotency-Key reused for another request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match: the config changed since that version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The resulting configuration is invalid (e.g. an unknown group).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Delete a device named through the API.",
+        "description": "Its queries, past and future, go back to showing the address, and it leaves its groups\n(the `default` group applies). Devices from the config files can't be deleted here (409).\nNeeds the operator role (or a `write` token). An agent token also needs\n`config:write:locations` when the device has a location pin (deleting it removes the pin).",
+        "operationId": "delete_client",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID or name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Validate and report the change without applying it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "simulate",
+            "in": "query",
+            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "simulateUntil",
+            "in": "query",
+            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An agent token without `config:write:locations` tried to delete a device that has a location pin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No device by that name was created through the API.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Defined in the config files.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The configuration changed since the If-Match version: re-read it and retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/clients/{id}/identity": {
       "get": {
         "tags": [
@@ -3473,7 +3732,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "An address, or a named device's name.",
+            "description": "An address, or a named device's name or registry ID.",
             "required": true,
             "schema": {
               "type": "string"
@@ -3516,7 +3775,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "A device's name, an address, or a workload.",
+            "description": "A device's registry ID or name, an address, or a workload.",
             "required": true,
             "schema": {
               "type": "string"
@@ -3559,7 +3818,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "An address, or a named device's name.",
+            "description": "An address, or a named device's name or registry ID.",
             "required": true,
             "schema": {
               "type": "string"
@@ -3691,214 +3950,6 @@
           },
           "422": {
             "description": "`privacy_level`: the query log's privacy level hides devices.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/clients/{name}": {
-      "put": {
-        "tags": [
-          "config"
-        ],
-        "summary": "Create, rename, or change a device (API-010).",
-        "description": "Names devices across every view: the query log, live tail, charts, and history (names\nare resolved when read, so earlier queries are relabelled too). To rename, send the new\n`name` in the body. Devices defined in the config files are read-only here (409). Needs\nthe operator role (or a `write` token). An agent token also needs `config:write:locations`\nwhen the write would set, change or remove the device's location pin; this is a full\nreplace, so leaving `location` out removes the pin.",
-        "operationId": "put_client",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "description": "The device's current name (or the name for a new one).",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "dryRun",
-            "in": "query",
-            "description": "Validate and report the change without applying it.",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
-            "name": "simulate",
-            "in": "query",
-            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "simulateUntil",
-            "in": "query",
-            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ClientInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Applied (or, with dryRun, what would change).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientChange"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "An agent token without `config:write:locations` tried to set, change or remove the device's location pin.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Defined in the config files, or an Idempotency-Key reused for another request.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "412": {
-            "description": "If-Match: the config changed since that version.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The resulting configuration is invalid (e.g. an unknown group).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "tags": [
-          "config"
-        ],
-        "summary": "Delete a device named through the API.",
-        "description": "Its queries, past and future, go back to showing the address, and it leaves its groups\n(the `default` group applies). Devices from the config files can't be deleted here (409).\nNeeds the operator role (or a `write` token). An agent token also needs\n`config:write:locations` when the device has a location pin (deleting it removes the pin).",
-        "operationId": "delete_client",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "description": "The device's name.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "dryRun",
-            "in": "query",
-            "description": "Validate and report the change without applying it.",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
-            "name": "simulate",
-            "in": "query",
-            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "simulateUntil",
-            "in": "query",
-            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The result.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientChange"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "An agent token without `config:write:locations` tried to delete a device that has a location pin.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No device by that name was created through the API.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Defined in the config files.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "412": {
-            "description": "The configuration changed since the If-Match version: re-read it and retry.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19652,6 +19703,18 @@
             "description": "Where `effectiveGroups` comes from: `device`, `network`, or `default`.",
             "example": "network"
           },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: DSC-919 (T42.1) - the device's registry ID: opaque, minted once by the node and never\nreissued; a rename, a MAC change and a group change keep it. Absent only before the node\ngave the device one (a replica shows it once the primary has published it).",
+            "example": "dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60"
+          },
+          "idFromNodeMap": {
+            "type": "boolean",
+            "description": "REQ: DSC-919 (T42.1) - the device is defined in a configuration file without `id`: its ID\nis the one the node keeps for its name, so renaming it in the file makes a new device with\na new ID unless `id = \"<id>\"` is added to its entry first. Known on the node that takes the\nwrites; false elsewhere."
+          },
           "identity": {
             "oneOf": [
               {
@@ -27044,6 +27107,18 @@
                   "type": "string",
                   "description": "Where `effectiveGroups` comes from: `device`, `network`, or `default`.",
                   "example": "network"
+                },
+                "id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "REQ: DSC-919 (T42.1) - the device's registry ID: opaque, minted once by the node and never\nreissued; a rename, a MAC change and a group change keep it. Absent only before the node\ngave the device one (a replica shows it once the primary has published it).",
+                  "example": "dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60"
+                },
+                "idFromNodeMap": {
+                  "type": "boolean",
+                  "description": "REQ: DSC-919 (T42.1) - the device is defined in a configuration file without `id`: its ID\nis the one the node keeps for its name, so renaming it in the file makes a new device with\na new ID unless `id = \"<id>\"` is added to its entry first. Known on the node that takes the\nwrites; false elsewhere."
                 },
                 "identity": {
                   "oneOf": [

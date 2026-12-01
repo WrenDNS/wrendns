@@ -546,6 +546,70 @@ match = ["192.168.1.50"]
     }
 }
 
+/// REQ: DSC-919 (T42.1, AC 3) - a configured registry ID that does not match
+/// `^(ci|dev)_[0-9a-f]{32}$` is refused with the field named, so is one another device holds, and
+/// both prefixes of the right form load.
+#[test]
+fn dsc_919_a_bad_id_is_refused_with_the_field_named() {
+    for bad in [
+        "dev_0123",
+        "DEV_0123456789abcdef0123456789abcdef",
+        "dev_0123456789ABCDEF0123456789ABCDEF",
+        "ci_0123456789abcdef0123456789abcdef0",
+        "cmdb_0123456789abcdef0123456789abcdef",
+        "dev-0123456789abcdef0123456789abcdef",
+        "",
+    ] {
+        let errs = load_str(&format!(
+            "[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\nid = \"{bad}\"\n"
+        ))
+        .unwrap_err();
+        assert_eq!(paths(&errs), ["client[0].id"], "{bad}: {errs:?}");
+        assert!(
+            errs[0].message.contains("32 lowercase hexadecimal"),
+            "{}",
+            errs[0].message
+        );
+    }
+    let errs = load_str(
+        r#"
+[[client]]
+name = "tv"
+match = ["192.0.2.10"]
+id = "dev_0123456789abcdef0123456789abcdef"
+[[client]]
+name = "nas"
+match = ["192.0.2.11"]
+id = "dev_0123456789abcdef0123456789abcdef"
+"#,
+    )
+    .unwrap_err();
+    assert_eq!(paths(&errs), ["client[1].id"], "{errs:?}");
+    let ok = load_str(
+        r#"
+[[client]]
+name = "tv"
+match = ["192.0.2.10"]
+id = "dev_0123456789abcdef0123456789abcdef"
+[[client]]
+name = "nas"
+match = ["192.0.2.11"]
+id = "ci_0123456789abcdef0123456789abcdef"
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        ok.config.client[1].id.as_deref(),
+        Some("ci_0123456789abcdef0123456789abcdef")
+    );
+    assert!(wrendns_config::is_device_id(
+        "dev_0123456789abcdef0123456789abcdef"
+    ));
+    assert!(!wrendns_config::is_device_id(
+        "dev_0123456789abcdef0123456789abcde"
+    ));
+}
+
 #[test]
 fn flt_008_block_modes() {
     let loaded = load_str(
