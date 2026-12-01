@@ -2908,6 +2908,7 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
     }
     let mut names = HashSet::new();
     let mut keys: std::collections::HashMap<MatchKey, usize> = std::collections::HashMap::new();
+    let mut ids: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for (i, c) in cfg.client.iter().enumerate() {
         let p = format!("client[{i}]");
         if c.name.is_empty() {
@@ -2917,6 +2918,27 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
                 format!("{p}.name"),
                 format!("duplicate client `{}`", c.name),
             );
+        }
+        // REQ: DSC-919 (T42.1, ADR-1118 point 3) - the registry ID's form, and one device per ID.
+        if let Some(id) = &c.id {
+            if !crate::schema::is_device_id(id) {
+                r.err(
+                    format!("{p}.id"),
+                    "must be `ci_` or `dev_` followed by 32 lowercase hexadecimal characters (0-9, a-f)",
+                );
+            } else if let Some(other) = ids.insert(id.as_str(), i) {
+                r.err(
+                    format!("{p}.id"),
+                    format!("`{id}` is already the ID of client[{other}]"),
+                );
+            }
+        }
+        // A name of the ID's form would read as an ID in `/api/v1/clients/{id}`: the ID wins there.
+        if crate::schema::is_device_id(&c.name) {
+            r.warn(format!(
+                "{p}.name: `{}` has the form of a device ID; the API reads it as an ID first, so name the device differently",
+                c.name
+            ));
         }
         if c.match_keys.is_empty() {
             r.err(

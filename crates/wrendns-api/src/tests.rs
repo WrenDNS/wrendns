@@ -7,6 +7,7 @@ use tower::ServiceExt;
 
 use super::*;
 
+mod api_910_updates;
 mod flt_901_content;
 mod obs_901_map;
 mod obs_902_geoip;
@@ -40,6 +41,39 @@ struct Fake {
     /// `slow_done` (0: it answers at once): the "client hung up" test.
     slow_ms: std::sync::atomic::AtomicU64,
     slow_done: Arc<Mutex<Vec<String>>>,
+    /// REQ: API-910 (T43.6) - the update operations the routes handed to the backend.
+    update_calls: Mutex<Vec<crate::updates_api::UpdateCall>>,
+    /// REQ: API-910 (T43.6 AC 4) - the OIDC proof begins, provider returns and codes handed to the
+    /// backend, and what a return answers (`None`: performed).
+    oidc_begins: Mutex<Vec<crate::updates_api::UpdateOidcBegin>>,
+    oidc_returns: Mutex<Vec<crate::updates_api::UpdateOidcCallback>>,
+    oidc_answer: Mutex<Option<Result<crate::updates_api::UpdateOidcReturn, Problem>>>,
+    code_calls: Mutex<Vec<crate::updates_api::UpdateCodeCall>>,
+}
+
+/// What the fake's primary did: the rollout `r1`, performed on `pi-a` for `pi-b`.
+fn fake_done(by: &str, state: &str, proof: &str) -> crate::updates_api::UpdateDone {
+    crate::updates_api::UpdateDone {
+        rollout: crate::updates_api::UpdateRolloutInfo {
+            id: "r1".into(),
+            state: state.into(),
+            reason: String::new(),
+            target_version: "1.4.0".into(),
+            target_commit: "abc1234".into(),
+            channel: "stable".into(),
+            by: by.into(),
+            entry_node: "pi-b".into(),
+            why: String::new(),
+            bake_secs: 300,
+            started_unix_seconds: NOW,
+            advanced_unix_seconds: NOW,
+            current: 1,
+            steps: Vec::new(),
+        },
+        primary: "pi-a".into(),
+        entry: "pi-b".into(),
+        proof: proof.into(),
+    }
 }
 
 /// The GeoIP database the fake reports: its status and the country of each address prefix.
@@ -55,6 +89,73 @@ const NOW: u64 = 1_791_072_000;
 impl Backend for Fake {
     fn now_unix_seconds(&self) -> u64 {
         NOW
+    }
+    // REQ: API-910 (T43.6) - the update routes: the call is recorded and answered as performed.
+    fn update_operate(
+        &self,
+        call: crate::updates_api::UpdateCall,
+    ) -> BoxFuture<Result<crate::updates_api::UpdateDone, Problem>> {
+        self.update_calls.lock().unwrap().push(call.clone());
+        let proof = call
+            .proof
+            .as_ref()
+            .map(|p| {
+                if p.totp.is_empty() {
+                    "password"
+                } else {
+                    "password_totp"
+                }
+            })
+            .unwrap_or_default()
+            .to_owned();
+        Box::pin(async move {
+            let state = if call.op == crate::updates_api::UpdateOp::Cancel {
+                "cancelled"
+            } else {
+                "running"
+            };
+            Ok(fake_done(&call.by, state, &proof))
+        })
+    }
+    // REQ: API-910 (T43.6 AC 4) - an OIDC proof's begin: recorded, answered with a provider URL.
+    fn update_proof_begin(
+        &self,
+        begin: crate::updates_api::UpdateOidcBegin,
+    ) -> BoxFuture<Result<String, Problem>> {
+        self.oidc_begins.lock().unwrap().push(begin);
+        Box::pin(async { Ok("https://idp.test/authorize?state=upd_00".to_owned()) })
+    }
+    fn update_proof_callback(
+        &self,
+        callback: crate::updates_api::UpdateOidcCallback,
+    ) -> BoxFuture<Result<crate::updates_api::UpdateOidcReturn, Problem>> {
+        self.oidc_returns.lock().unwrap().push(callback);
+        let answer = self.oidc_answer.lock().unwrap().clone().unwrap_or_else(|| {
+            Ok(crate::updates_api::UpdateOidcReturn::Done(Box::new(
+                crate::updates_api::UpdateProofDone {
+                    done: fake_done("root", "running", "oidc"),
+                    op: "retry".into(),
+                    node: Some("pi-c".into()),
+                    by: "root".into(),
+                },
+            )))
+        });
+        Box::pin(async move { answer })
+    }
+    fn update_proof_code(
+        &self,
+        call: crate::updates_api::UpdateCodeCall,
+    ) -> BoxFuture<Result<crate::updates_api::UpdateProofDone, Problem>> {
+        let by = call.by.clone();
+        self.code_calls.lock().unwrap().push(call);
+        Box::pin(async move {
+            Ok(crate::updates_api::UpdateProofDone {
+                done: fake_done(&by, "running", "oidc_totp"),
+                op: "start".into(),
+                node: None,
+                by,
+            })
+        })
     }
     // REQ: OBS-901 — the map the test sets up.
     fn map_settings(&self) -> Option<crate::map::MapSettings> {
@@ -2407,7 +2508,10 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 210 with API-904's POST /guarded/pending/{id}/confirm-relay (T27.14g).
     // 211 with OBS-902's POST /system/notices/{id}/dismiss (T26.7 stage B).
     // 212 with OBS-902's POST /map/geoip/check (T26.9).
-    assert_eq!(paths.len(), 212);
+    // 218 with API-910's /updates, /updates/plan, /updates/rollout, /updates/rollout/cancel and
+    // /updates/rollout/nodes/{node}/retry and /skip (T43.6).
+    // 220 with API-910's /updates/proof/oidc and /updates/proof/code (T43.6 criterion 4).
+    assert_eq!(paths.len(), 220);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -6469,4 +6573,21 @@ fn obs_902_mcp_search_queries_takes_locate() {
     assert!(calls[0].1.contains("locate=true"), "{calls:?}");
     let calls = (tool.calls)(&serde_json::json!({})).unwrap();
     assert!(!calls[0].1.contains("locate"), "{calls:?}");
+}
+
+/// REQ: DSC-919, API-909 (second review of T42.1) - a write whose path segment has a registry ID's
+/// form carries it as the ID even when this node does not know it yet (a replica a few seconds
+/// behind its primary): the node that applies the write resolves it. A name is passed on as it is.
+#[test]
+fn dsc_919_a_write_by_an_id_unknown_here_still_carries_the_id() {
+    let fake = Fake::default();
+    let id = "dev_0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        device_key_of_write(&fake, id.to_owned()),
+        (id.to_owned(), Some(id.to_owned()))
+    );
+    assert_eq!(
+        device_key_of_write(&fake, "tv".to_owned()),
+        ("tv".to_owned(), None)
+    );
 }

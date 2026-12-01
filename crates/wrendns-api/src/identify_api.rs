@@ -46,7 +46,7 @@ pub(crate) async fn identities(State(b): State<Shared>) -> Json<Items<DeviceIden
 /// runner-up within 0.1 ("could also be …"). `available: false` with `reason`: `disabled`,
 /// `privacy_level`, or `not_seen` (no queries from it in the last day).
 #[utoipa::path(get, path = "/api/v1/clients/{id}/identity", tag = "config",
-    params(("id" = String, Path, description = "An address, or a named device's name.")),
+    params(("id" = String, Path, description = "An address, or a named device's name or registry ID.")),
     responses(
         (status = 200, body = DeviceIdentity, description = "The identity and its evidence."),
         (status = 404, body = Problem, description = "No named device by that name, and not an address."),
@@ -55,8 +55,12 @@ pub(crate) async fn identity(
     State(b): State<Shared>,
     Path(id): Path<String>,
 ) -> Result<Json<DeviceIdentity>, Problem> {
-    tokio::task::spawn_blocking(move || b.identity(&id))
-        .await
-        .map_err(|e| Problem::internal(format!("request worker failed: {e}")))?
-        .map(Json)
+    tokio::task::spawn_blocking(move || {
+        // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does.
+        let id = crate::device_key(b.as_ref(), id);
+        b.identity(&id)
+    })
+    .await
+    .map_err(|e| Problem::internal(format!("request worker failed: {e}")))?
+    .map(Json)
 }

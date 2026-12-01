@@ -276,3 +276,81 @@ test('dsc_925 a name changed by a path that does not say who shows the time alon
     await r.delete(`/api/v1/clients/${name}`, { headers: h() });
   }
 });
+
+// REQ: DSC-919, API-909 (T42.1) — a device's registry ID is on the Devices tab with a copy button and
+// its help topic; renaming it in the UI says beforehand that the ID stays, and after the rename the same
+// ID names the renamed device (GET /api/v1/clients/{id} by ID and by name). A file device without `id`
+// (the server's answer altered for one device: the e2e server's files define none) is offered the line
+// that keeps its ID. The last-hour list is mocked so the device's address has a chip to open.
+test('dsc_919 device id is shown and kept across a rename', async () => {
+  const name = 'e2e-registry-id';
+  const renamed = 'e2e-registry-id-renamed';
+  const ip = '192.0.2.79';
+  const r = page.request;
+  const made = await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: [ip] } });
+  expect(made.status()).toBe(200);
+  const id = (await made.json()).after.id as string;
+  expect(id).toMatch(/^dev_[0-9a-f]{32}$/);
+  const top = /\/api\/v1\/stats\/top\?.*kind=clients/;
+  await page.route(top, async (route) => {
+    await route.fulfill({ json: { items: [{ key: ip, count: 3, name, groups: ['default'] }], missingNodes: [] } });
+  });
+  try {
+    // The Devices tab: the ID, its copy button and its help.
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    const row = page.getByRole('row').filter({ hasText: name });
+    const line = row.getByTestId('device-id');
+    await expect(line).toContainText(id);
+    await expect(line.getByRole('button', { name: `Copy the ID of ${name}` })).toBeVisible();
+    await expect(line.getByRole('button', { name: /help/i })).toBeVisible();
+    await expect(row.getByTestId('id-not-in-file')).toHaveCount(0);
+
+    // Rename it from its chip: the form says the ID stays before anything is saved.
+    await page.goto('/#/clients?tab=seen');
+    await page.getByRole('button', { name: ip, exact: true }).first().click();
+    await page.getByRole('menuitem', { name: 'Name this device…' }).click();
+    const input = page.locator('input[name="device-name"]');
+    await expect(input).toHaveValue(name);
+    await expect(page.getByTestId('rename-keeps-id')).toHaveCount(0);
+    await input.fill(renamed);
+    await expect(page.getByTestId('rename-keeps-id')).toContainText(id);
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+
+    // The same ID, now naming the renamed device.
+    const byId = await (await r.get(`/api/v1/clients/${id}`)).json();
+    expect(byId.name).toBe(renamed);
+    expect(byId.id).toBe(id);
+    const byName = await (await r.get(`/api/v1/clients/${renamed}`)).json();
+    expect(byName).toEqual(byId);
+    expect((await r.get(`/api/v1/clients/${name}`)).status()).toBe(404);
+  } finally {
+    await page.unroute(top);
+  }
+
+  // A file device without `id` (mocked): the line that keeps its ID, with a copy button.
+  await page.route(/\/api\/v1\/clients(\?.*)?$/, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    for (const c of body.items ?? []) {
+      if (c.name === renamed) {
+        c.source = 'file';
+        c.idFromNodeMap = true;
+      }
+    }
+    await route.fulfill({ response: res, json: body });
+  });
+  try {
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    const row = page.getByRole('row').filter({ hasText: renamed });
+    const note = row.getByTestId('id-not-in-file');
+    await expect(note).toContainText('makes a new device');
+    await expect(note).toContainText(`id = "${id}"`);
+    await expect(note.getByRole('button', { name: `Copy the id line of ${renamed}` })).toBeVisible();
+  } finally {
+    await page.unroute(/\/api\/v1\/clients(\?.*)?$/);
+    await r.delete(`/api/v1/clients/${id}`, { headers: h() });
+  }
+});

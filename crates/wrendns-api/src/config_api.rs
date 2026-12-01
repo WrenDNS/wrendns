@@ -87,8 +87,10 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
     use axum::routing::put;
     Router::new()
         .route(
-            "/api/v1/clients/{name}",
-            put(put_client).delete(delete_client),
+            "/api/v1/clients/{id}",
+            axum::routing::get(get_client)
+                .put(put_client)
+                .delete(delete_client),
         )
         .route(
             "/api/v1/records/{name}",
@@ -3252,7 +3254,7 @@ pub(crate) async fn delete_support_settings(
     request_body = Object,
     responses(
         (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
-        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`."),
+        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`."),
         (status = 404, body = Problem, description = "No node of this cluster has that ID."),
         (status = 409, body = Problem, description = "`set_by_file`: the config files set this field."),
         (status = 422, body = Problem, description = "A field is wrong."),
@@ -3300,6 +3302,15 @@ async fn from_ui_on_needs_recent_sign_in(
     ext: &axum::http::Extensions,
     node: &str,
 ) -> Result<(), Problem> {
+    // REQ: API-910 (T43.6, ADR-1124 point 18, ADR-1125 points 19i and 23e) — never through the
+    // cloud's tunnel until the remote UI and its rule are recorded, whatever the value now.
+    if ext.get::<crate::auth::ThroughTunnel>().is_some() {
+        return Err(Problem::new(
+            Code::RemoteNotAllowed,
+            "updates from the web UI can't be turned on through the remote connection",
+        )
+        .hint("Sign in to the node's own web UI on your network."));
+    }
     let p = principal(ext)?;
     if p.agent.is_some() {
         return Ok(());
@@ -3336,7 +3347,7 @@ async fn from_ui_on_needs_recent_sign_in(
     params(("node" = String, Path, description = "The node ID."), DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
-        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`."),
+        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`."),
         (status = 404, body = Problem, description = "The API sets nothing on that node."),
     ))]
 pub(crate) async fn delete_updates_settings(
@@ -3883,6 +3894,54 @@ pub fn name_origin(p: &crate::auth::Principal) -> &'static str {
     }
 }
 
+/// One configured device, by its registry ID or its name (DSC-919, API-909).
+///
+/// The same device as in `GET /api/v1/clients`: its registry `id` (opaque, minted once by the
+/// node, kept through a rename, a MAC change and a group change), name, matchers, groups and
+/// where it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal
+/// characters) or its configured name; an ID wins over a device named like one. A
+/// group-restricted agent gets 404 for a device outside its group. Needs `config:read` for an
+/// agent.
+#[utoipa::path(get, path = "/api/v1/clients/{id}", tag = "config",
+    params(("id" = String, Path, description = "The device's registry ID or its configured name.")),
+    responses(
+        (status = 200, body = crate::model::ClientInfo, description = "The device."),
+        (status = 404, body = Problem, description = "No configured device has that ID or name."),
+    ))]
+pub(crate) async fn get_client(
+    State((backend, _)): State<Ctx>,
+    ext: axum::http::Extensions,
+    Path(id): Path<String>,
+) -> Result<Json<crate::model::ClientInfo>, Problem> {
+    let b = crate::request_backend(&backend);
+    let items = blocking(move || Ok(b.clients())).await?;
+    let by_id = wrendns_config::is_device_id(&id)
+        .then(|| {
+            items
+                .iter()
+                .position(|c| c.id.as_deref() == Some(id.as_str()))
+        })
+        .flatten();
+    let at = by_id.or_else(|| items.iter().position(|c| c.name == id));
+    let found = at.and_then(|i| items.into_iter().nth(i));
+    // REQ: AGT-004 - a group-restricted agent sees its group's devices only.
+    let group = ext
+        .get::<crate::auth::Principal>()
+        .and_then(|p| p.agent.as_ref())
+        .and_then(|a| a.group.clone());
+    match found {
+        Some(c)
+            if group.as_ref().is_none_or(|g| {
+                c.groups.iter().any(|x| x == g) || c.effective_groups.iter().any(|x| x == g)
+            }) =>
+        {
+            Ok(Json(c))
+        }
+        _ => Err(Problem::not_found(format!("no configured device `{id}`"))
+            .hint("GET /api/v1/clients lists the configured devices with their IDs.")),
+    }
+}
+
 /// Create, rename, or change a device (API-010).
 ///
 /// Names devices across every view: the query log, live tail, charts, and history (names
@@ -3891,12 +3950,13 @@ pub fn name_origin(p: &crate::auth::Principal) -> &'static str {
 /// the operator role (or a `write` token). An agent token also needs `config:write:locations`
 /// when the write would set, change or remove the device's location pin; this is a full
 /// replace, so leaving `location` out removes the pin.
-#[utoipa::path(put, path = "/api/v1/clients/{name}", tag = "config",
-    params(("name" = String, Path, description = "The device's current name (or the name for a new one)."), DryRun),
+#[utoipa::path(put, path = "/api/v1/clients/{id}", tag = "config",
+    params(("id" = String, Path, description = "The device's registry ID or current name (or the name for a new one)."), DryRun),
     request_body = ClientInput,
     responses(
         (status = 200, body = ClientChange, description = "Applied (or, with dryRun, what would change)."),
         (status = 403, body = Problem, description = "An agent token without `config:write:locations` tried to set, change or remove the device's location pin."),
+        (status = 404, body = Problem, description = "Addressed by a registry ID no device holds (an ID is given by the node, never chosen by a caller)."),
         (status = 409, body = Problem, description = "Defined in the config files, or an Idempotency-Key reused for another request."),
         (status = 412, body = Problem, description = "If-Match: the config changed since that version."),
         (status = 422, body = Problem, description = "The resulting configuration is invalid (e.g. an unknown group)."),
@@ -3906,13 +3966,19 @@ pub(crate) async fn put_client(
     Path(name): Path<String>,
     Query(q): Query<DryRun>,
     headers: HeaderMap,
-    ext: axum::http::Extensions,
+    mut ext: axum::http::Extensions,
     b: Result<Json<ClientInput>, JsonRejection>,
 ) -> Response {
     let input = match body(b) {
         Ok(i) => i,
         Err(p) => return p.into_response(),
     };
+    // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does; the node that
+    // applies the write finds it by the ID again.
+    let (name, id) = crate::device_key_of_write(backend.as_ref(), name);
+    if let Some(id) = id {
+        ext.insert(crate::PathDeviceId(id));
+    }
     let request = format!("PUT /clients/{name} {}", json_of(&input));
     write(
         backend,
@@ -3933,8 +3999,8 @@ pub(crate) async fn put_client(
 /// (the `default` group applies). Devices from the config files can't be deleted here (409).
 /// Needs the operator role (or a `write` token). An agent token also needs
 /// `config:write:locations` when the device has a location pin (deleting it removes the pin).
-#[utoipa::path(delete, path = "/api/v1/clients/{name}", tag = "config",
-    params(("name" = String, Path, description = "The device's name."), DryRun),
+#[utoipa::path(delete, path = "/api/v1/clients/{id}", tag = "config",
+    params(("id" = String, Path, description = "The device's registry ID or name."), DryRun),
     responses(
         (status = 200, body = ClientChange, description = "The result."),
         (status = 403, body = Problem, description = "An agent token without `config:write:locations` tried to delete a device that has a location pin."),
@@ -3947,8 +4013,14 @@ pub(crate) async fn delete_client(
     Path(name): Path<String>,
     Query(q): Query<DryRun>,
     headers: HeaderMap,
-    ext: axum::http::Extensions,
+    mut ext: axum::http::Extensions,
 ) -> Response {
+    // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does; the node that
+    // applies the write finds it by the ID again.
+    let (name, id) = crate::device_key_of_write(backend.as_ref(), name);
+    if let Some(id) = id {
+        ext.insert(crate::PathDeviceId(id));
+    }
     let request = format!("DELETE /clients/{name}");
     write(
         backend,
@@ -4575,6 +4647,7 @@ async fn write_inner(
                 by: actor.name.clone(),
                 simulate: simulate.clone(),
                 origin: Some(name_origin(&p).to_owned()),
+                id: ext.get::<crate::PathDeviceId>().map(|d| d.0.clone()),
             })
             .await
             .map(|c| serde_json::to_value(c).unwrap_or_default()),

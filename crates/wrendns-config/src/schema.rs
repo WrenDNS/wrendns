@@ -144,6 +144,19 @@ pub struct Config {
     /// shown as "set by file" (ADR-040, ADR-914). Not part of the TOML.
     #[serde(skip)]
     pub file_set: Vec<String>,
+    /// REQ: DSC-919 (second review of T42.1) - the names of the `[[client]]` devices in force that
+    /// came from rows stored through the UI or API, filled in by the merge that adds them (empty
+    /// for the files alone and for a cluster version). It says where a device comes from, so the
+    /// node that keeps the registry IDs never takes a file's device for the stored one it shadows.
+    /// Not part of the TOML.
+    #[serde(skip)]
+    pub client_stored: Vec<String>,
+    /// REQ: DSC-919 (second review of T42.1) - the names of the `[[client]]` devices whose
+    /// registry ID the build gave them from the node's name-to-ID map (no `id` of their own), filled
+    /// in where the map is applied. Every other device with an `id` holds it itself. Not part of
+    /// the TOML.
+    #[serde(skip)]
+    pub client_id_from_map: Vec<String>,
 }
 
 impl Default for Config {
@@ -194,6 +207,8 @@ impl Default for Config {
             discovery: crate::discovery::DiscoveryConfig::default(),
             cmdb: crate::cmdb::CmdbConfig::default(),
             file_set: Vec::new(),
+            client_stored: Vec::new(),
+            client_id_from_map: Vec::new(),
             cache: CacheConfig::default(),
             dnssec: DnssecConfig::default(),
             agents: AgentsConfig::default(),
@@ -1729,6 +1744,18 @@ pub enum AlertWhen {
     /// log's `settings.guarded*` records, so a second channel sees what an attacker with an admin
     /// session does.
     GuardedSettingChanged,
+    /// REQ: API-910 (T43.6, ADR-1124 point 19) — an update rollout stopped with a node restored or
+    /// one that could not be restored (warning; once per rollout). The primary sends it through
+    /// every alert destination whatever the rules: a rule for it can only add destinations, never
+    /// take one away.
+    UpdateFailed,
+    /// REQ: API-910 (T43.6, ADR-1124 points 18 and 19, design 5.2) — the primary performed an
+    /// update's start, Retry or Continue (the account, the node it was entered on, the kind of
+    /// proof, the operation), or locked a node's forwarded proofs after too many failures (info;
+    /// once each, from the primary's audit log). The primary sends it through every alert
+    /// destination whatever the rules (a rule for it can only add destinations): it is how an admin
+    /// learns of an update they did not make.
+    UpdateAction,
 }
 
 /// REQ: FLT-014 (T7.20) — one rewrite.
@@ -1804,6 +1831,26 @@ pub struct ClientConfig {
     /// whatever its address: the manual override of the location its network gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<SafeString>,
+    /// REQ: DSC-919 (T42.1, ADR-1118 point 3) - the device's opaque registry ID: `ci_` or `dev_`
+    /// followed by 32 lowercase hexadecimal characters. The node mints it once and never reissues
+    /// it; it stays the same through a rename, a MAC change and a group change. Leave it out and
+    /// the node gives the entry one (kept on the node by the entry's name, so a rename in the file
+    /// makes a new device); copy the line the web UI offers into the entry to keep it for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<SafeString>,
+}
+
+/// REQ: DSC-919 (T42.1, ADR-1118 point 3) - whether `s` has the form of a registry device ID:
+/// `ci_` or `dev_` and exactly 32 lowercase hexadecimal characters. The form says nothing more:
+/// an ID is opaque, and nothing reads meaning into its prefix.
+#[must_use]
+pub fn is_device_id(s: &str) -> bool {
+    let hex = s.strip_prefix("ci_").or_else(|| s.strip_prefix("dev_"));
+    hex.is_some_and(|h| {
+        h.len() == 32
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 /// REQ: FLT-005, FLT-006 (T6.12, ADR-067) — a quick rule: allow or block a domain and its

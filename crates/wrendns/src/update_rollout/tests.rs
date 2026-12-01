@@ -2320,3 +2320,288 @@ fn clu_902_a_retried_step_gets_a_full_window() {
     assert!(!w.handover);
     assert_eq!(w.update.as_deref(), Some("r1"));
 }
+
+/// Sources with sign-in and the audit log, in `dir`.
+fn sources_with_auth(dir: &std::path::Path) -> crate::http::Sources {
+    let src = crate::http::tests::sources_in(dir);
+    let db = Arc::new(wrendns_store::state::State::open(&dir.join("state.db")).unwrap());
+    let _ = src.auth.set(Arc::new(wrendns_api::auth::Auth::new(
+        db,
+        wrendns_api::auth::Settings::default(),
+    )));
+    src
+}
+
+#[allow(clippy::unnecessary_wraps)] // a `Verify`
+fn accept(_: &crate::http::Sources, _: &Entry, _: &Request) -> Result<String, Refused> {
+    Ok("password_totp".into())
+}
+
+// REQ: API-910, CLU-902 (T43.6 AC 6, design 8.2) — what the primary performed is audited there with
+// the administrator, the entry node, the plan, the reason and the kind of proof (`role: primary`),
+// for start, Retry, Continue and Cancel; and every start, Retry and Continue makes the
+// `update_action` alert name the account, the entry node, the kind of proof and the operation.
+#[test]
+#[allow(clippy::many_single_char_names)] // the world, the plan, the record, a row, a sentence
+fn api_910_the_primary_audits_what_it_performed_and_raises_update_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = sources_with_auth(dir.path());
+    let hub = Hub::new(dir.path().join(record::FILE));
+    let w = three();
+    let p = plan::plan(&w, &target());
+    let start = Request {
+        op: Op::Start {
+            plan_id: p.id.clone(),
+            bake_secs: 300,
+            why: "monthly".into(),
+            acknowledge_dns_gap: false,
+        },
+        by: "alice".into(),
+        proof: Some(Proof::default()),
+    };
+    let (r, kind) = perform_kind(
+        &hub,
+        &src,
+        &w,
+        Some(&target()),
+        &Entry::forwarded("pi-b"),
+        &start,
+        accept,
+    )
+    .unwrap();
+    assert_eq!(kind, "password_totp");
+    let cancel = Request {
+        op: Op::Cancel,
+        by: "alice".into(),
+        proof: None,
+    };
+    perform_kind(
+        &hub,
+        &src,
+        &w,
+        Some(&target()),
+        &Entry::direct("pi-a"),
+        &cancel,
+        accept,
+    )
+    .unwrap();
+    let auth = src.auth.get().unwrap();
+    let rows = auth
+        .state()
+        .audit_page(None, 10, Some("update."), None)
+        .unwrap();
+    let started = rows.iter().find(|e| e.action == "update.start").unwrap();
+    let d: serde_json::Value = serde_json::from_str(&started.detail).unwrap();
+    assert_eq!(d["role"], "primary");
+    assert_eq!(d["entryNode"], "pi-b");
+    assert_eq!(d["forwarded"], true);
+    assert_eq!(d["plan"], p.id.as_str());
+    assert_eq!(d["reason"], "monthly");
+    assert_eq!(d["proof"], "password_totp");
+    assert_eq!(d["rollout"], r.id.as_str());
+    assert_eq!(d["user"], "alice");
+    assert_eq!(started.actor, "alice (via pi-b)");
+    let cancelled = rows.iter().find(|e| e.action == "update.cancel").unwrap();
+    assert!(cancelled.detail.contains("\"forwarded\":false"));
+    assert!(!cancelled.detail.contains("\"proof\""));
+    let alerts = crate::alerts::recent_update_actions(auth, crate::maintenance::now_ms() / 1000);
+    assert_eq!(
+        alerts.len(),
+        1,
+        "start, Retry and Continue only: {alerts:?}"
+    );
+    let s = &alerts[0].1;
+    for part in [
+        "alice",
+        "pi-b",
+        "password_totp",
+        "started an update to 1.5.0",
+    ] {
+        assert!(s.contains(part), "{part}: {s}");
+    }
+    for (action, node, words) in [
+        ("update.retry", "pi-c", "retried the update of pi-c"),
+        ("update.skip", "pi-c", "continued the update without pi-c"),
+    ] {
+        let d = serde_json::json!({"role": "primary", "node": node, "user": "bob",
+            "entryNode": "pi-c", "proof": "oidc"});
+        let s = crate::alerts::update_action_summary(action, &d).unwrap();
+        assert!(
+            s.contains(words) && s.contains("bob") && s.contains("oidc"),
+            "{s}"
+        );
+        let mut entry_row = d.clone();
+        entry_row["role"] = "entry".into();
+        assert!(
+            crate::alerts::update_action_summary(action, &entry_row).is_none(),
+            "the entry node's row is not the primary's action"
+        );
+    }
+}
+
+// REQ: API-910, CLU-902 (T43.6, design 8.2) — the timeline's events and the counts: a new record is
+// `update.started`; a step's order `update.node_started`; its end `update.node_updated`,
+// `update.node_restored` or `update.node_skipped`; the rollout's `update.paused`, `update.stopped`,
+// `update.cancelled` and `update.finished`; and the outcomes counted once, only on the node that
+// drives the rollout.
+#[test]
+fn api_910_the_rollouts_events_and_counts() {
+    let r0 = Sim::start(three(), 300).rec;
+    let kinds = |c: &signals::Change| c.events.iter().map(|e| e.kind).collect::<Vec<_>>();
+    assert_eq!(kinds(&signals::diff(None, &r0)), ["update.started"]);
+    let mut r1 = r0.clone();
+    r1.steps[0].state = ss::ORDERED.into();
+    assert_eq!(
+        kinds(&signals::diff(Some(&r0), &r1)),
+        ["update.node_started"]
+    );
+    let mut r2 = r1.clone();
+    r2.steps[0].state = ss::UPDATED.into();
+    r2.steps[0].job_id = "j".into();
+    r2.steps[1].state = ss::RESTORED.into();
+    r2.steps[1].job_id = "k".into();
+    r2.state = rs::STOPPED.into();
+    r2.reason = "step_failed".into();
+    let c = signals::diff(Some(&r1), &r2);
+    assert_eq!(
+        kinds(&c),
+        [
+            "update.node_updated",
+            "update.node_restored",
+            "update.stopped"
+        ]
+    );
+    assert_eq!(c.steps, ["updated", "restored"]);
+    assert_eq!(c.rollout, Some("stopped"));
+    let mut r3 = r2.clone();
+    r3.steps[1].state = ss::SKIPPED.into();
+    r3.state = rs::FINISHED_WITH_SKIPS.into();
+    let c = signals::diff(Some(&r2), &r3);
+    assert_eq!(kinds(&c), ["update.node_skipped", "update.finished"]);
+    assert_eq!(c.rollout, Some("finished_with_skips"));
+    let mut r4 = r0.clone();
+    r4.state = rs::CANCELLED.into();
+    assert_eq!(kinds(&signals::diff(Some(&r0), &r4)), ["update.cancelled"]);
+    let mut r5 = r0.clone();
+    r5.state = rs::PAUSED.into();
+    assert_eq!(kinds(&signals::diff(Some(&r0), &r5)), ["update.paused"]);
+    // A step that ended `failed` before a job is a refusal for the metric.
+    let mut r6 = r1.clone();
+    r6.steps[0].state = ss::FAILED.into();
+    assert_eq!(signals::diff(Some(&r1), &r6).steps, ["refused"]);
+    // Counted where it is driven, once per change.
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(dir.path().join(record::FILE));
+    for r in [&r0, &r1, &r2, &r2, &r3] {
+        signals::observe(&hub, None, Some(r), true);
+    }
+    let other = Hub::new(dir.path().join("other.json"));
+    for r in [&r0, &r1, &r2, &r3] {
+        signals::observe(&other, None, Some(r), false);
+    }
+    let s = hub.signals.lock().unwrap();
+    assert_eq!(s.rollouts.get("stopped"), Some(&1));
+    assert_eq!(s.rollouts.get("finished_with_skips"), Some(&1));
+    assert_eq!(s.steps.get("updated"), Some(&1));
+    assert_eq!(s.steps.get("restored"), Some(&1));
+    assert_eq!(s.steps.get("skipped"), Some(&1));
+    assert!(other.signals.lock().unwrap().rollouts.is_empty());
+}
+
+// REQ: API-910, OPS-903 (T43.6 AC 7, design 8.2) — each health note is raised by its cause and
+// cleared when the cause is gone: `update_stopped` while the rollout is stopped with a node restored
+// (cleared by Retry, Continue, Cancel or the end), `update_restore_failed` and
+// `update_restore_mismatch` from the helper until its next job closes them,
+// `update_helper_unreachable` until the socket answers, `update_helper_units_outdated` (info, the
+// level stays healthy) until the units match.
+#[test]
+fn api_910_health_notes_are_raised_and_cleared() {
+    use crate::update_node::view::{HelperState, HelperView, JobView, StatusView};
+    let codes = |v: Vec<wrendns_api::model::HealthReason>| {
+        v.into_iter().map(|r| (r.code, r.level)).collect::<Vec<_>>()
+    };
+    let mut rec = Sim::start(three(), 300).rec;
+    rec.steps[0].state = ss::RESTORED.into();
+    rec.state = rs::STOPPED.into();
+    assert_eq!(
+        codes(signals::health_reasons(Some(&rec), None)),
+        [("update_stopped".to_owned(), "degraded".to_owned())]
+    );
+    for after in [rs::RUNNING, rs::CANCELLED, rs::FINISHED_WITH_SKIPS] {
+        rec.state = after.into();
+        assert!(
+            signals::health_reasons(Some(&rec), None).is_empty(),
+            "{after}"
+        );
+    }
+    let view = |state: HelperState, job: Option<&str>, note: Option<&str>| HelperView {
+        state,
+        off_by: Vec::new(),
+        from_ui: true,
+        status: Some(StatusView {
+            job: job.map(|s| JobView {
+                id: "j".into(),
+                state: s.into(),
+                ..JobView::default()
+            }),
+            ..StatusView::default()
+        }),
+        note: note.map(ToOwned::to_owned),
+    };
+    let h = view(
+        HelperState::Present,
+        Some("restore_failed"),
+        Some("restore_mismatch"),
+    );
+    assert_eq!(
+        codes(signals::health_reasons(None, Some(&h))),
+        [
+            ("update_restore_failed".to_owned(), "severe".to_owned()),
+            ("update_restore_mismatch".to_owned(), "severe".to_owned())
+        ]
+    );
+    let closed = view(HelperState::Present, Some("committed"), None);
+    assert!(signals::health_reasons(None, Some(&closed)).is_empty());
+    assert_eq!(
+        codes(signals::health_reasons(
+            None,
+            Some(&view(HelperState::Unreachable, None, None))
+        )),
+        [(
+            "update_helper_unreachable".to_owned(),
+            "degraded".to_owned()
+        )]
+    );
+    let outdated =
+        signals::health_reasons(None, Some(&view(HelperState::UnitsOutdated, None, None)));
+    assert_eq!(
+        codes(outdated.clone()),
+        [("update_helper_units_outdated".to_owned(), "info".to_owned())]
+    );
+    assert_eq!(
+        crate::health::summarize(outdated, Vec::new(), String::new()).level,
+        "healthy"
+    );
+}
+
+// REQ: API-910, CLU-902 (T43.6 AC 9, design 8.2) — the metrics are in `/metrics`, with no label
+// beyond the outcome or the state (no other node's series).
+#[test]
+fn api_910_update_metrics_in_metrics() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = crate::http::tests::sources_in(dir.path());
+    let text = crate::http::render(&src);
+    for line in [
+        "wrendns_update_rollouts_total{outcome=\"finished\"} 0",
+        "wrendns_update_rollouts_total{outcome=\"finished_with_skips\"} 0",
+        "wrendns_update_rollouts_total{outcome=\"stopped\"} 0",
+        "wrendns_update_rollouts_total{outcome=\"cancelled\"} 0",
+        "wrendns_update_steps_total{outcome=\"refused\"} 0",
+        "wrendns_update_helper{state=\"units_outdated\"} ",
+    ] {
+        assert!(text.contains(line), "{line}");
+    }
+    for l in text.lines().filter(|l| l.starts_with("wrendns_update_")) {
+        assert!(!l.contains("node="), "{l}");
+    }
+}

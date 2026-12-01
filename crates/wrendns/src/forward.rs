@@ -72,6 +72,11 @@ pub(crate) enum Write {
         /// `unknown`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<String>,
+        /// REQ: DSC-919 (review of T42.1) - the registry ID the path named: the primary finds the
+        /// device by it under its write lock. Absent from an older node, and when the path named a
+        /// device by name; an older primary ignores it (the field is not denied).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     /// REQ: OBS-014 (ADR-103) — acknowledging anomalies (not configuration, so a Git-managed cluster takes it too).
     AnomalyAck(AnomalyAckWrite),
@@ -124,6 +129,7 @@ impl std::fmt::Debug for Write {
                 by,
                 simulate,
                 origin,
+                id,
             } => f
                 .debug_struct("Client")
                 .field("name", name)
@@ -133,6 +139,7 @@ impl std::fmt::Debug for Write {
                 .field("by", by)
                 .field("simulate", simulate)
                 .field("origin", origin)
+                .field("id", id)
                 .finish(),
             Self::AnomalyAck(a) => f.debug_tuple("AnomalyAck").field(a).finish(),
             Self::ListsRefresh(a) => f.debug_tuple("ListsRefresh").field(a).finish(),
@@ -169,6 +176,7 @@ impl From<ClientWrite> for Write {
             by: w.by,
             simulate: w.simulate,
             origin: w.origin,
+            id: w.id,
         }
     }
 }
@@ -333,6 +341,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
             by,
             simulate,
             origin,
+            id,
         } => {
             let deleting = input.is_none();
             let r = local
@@ -344,6 +353,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                     by: format!("{by} via {via}"),
                     simulate,
                     origin,
+                    id,
                 })
                 .await
                 .map(|c| serde_json::to_value(c).unwrap_or_default());

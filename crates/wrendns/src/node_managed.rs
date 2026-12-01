@@ -42,6 +42,8 @@ pub(crate) const KINDS: &[&str] = &[
     crate::guarded::KIND,
     // REQ: CLD-919 (T36.10b step b3) - the DNS-provider ownership ledger: names and times only.
     crate::dns_provider::ledger::KIND,
+    // REQ: DSC-919 (T42.1) - the name-to-ID map of the devices a file defines without `id`.
+    crate::client_ids::KIND,
 ];
 /// REQ: CLU-015 (T24.37, ADR-1016) — the kinds of the shared configuration that the API stores:
 /// the blob also carries their rows, whole, so a replica that is promoted adopts exactly what the
@@ -241,6 +243,48 @@ pub(crate) fn fold_pins(entries: Vec<Entry>) -> Vec<Entry> {
         }
     }
     rest
+}
+
+/// REQ: DSC-919 (T42.1, CLU-010) - `blob` as published while a member does not know the registry
+/// IDs: each `client` row's `id` moves into a `client_id` entry of the same device (an older build
+/// refuses a `client` row with a field it does not know when it adopts the rows, and skips the
+/// kind it does not know), so a member that knows the kind still gives every device its ID, and a
+/// replica promoted meanwhile seeds the entries and gives each stored device its ID back.
+/// `in_force` (`(name, id)`, what [`crate::client_ids::strip_shared`] took out of the shared
+/// configuration) gives every other device its entry too: a file's device with an `id` line has no
+/// row here, and its ID would otherwise reach no member (review of T42.1).
+pub(crate) fn strip_ids(blob: &[u8], in_force: &[(String, String)]) -> Vec<u8> {
+    let Ok(mut doc) = serde_json::from_slice::<Doc>(blob) else {
+        return blob.to_vec();
+    };
+    let mut moved: Vec<Entry> = in_force
+        .iter()
+        .map(|(name, id)| Entry {
+            kind: crate::client_ids::KIND.to_owned(),
+            name: name.clone(),
+            body: serde_json::json!({ "id": id }),
+        })
+        .collect();
+    for e in &mut doc.entries {
+        if e.kind == crate::managed::CLIENT
+            && let Some(o) = e.body.as_object_mut()
+            && let Some(id) = o.remove("id")
+            && !id.is_null()
+            && !moved.iter().any(|m| m.name == e.name)
+        {
+            moved.push(Entry {
+                kind: crate::client_ids::KIND.to_owned(),
+                name: e.name.clone(),
+                body: serde_json::json!({ "id": id }),
+            });
+        }
+    }
+    doc.entries
+        .retain(|e| e.kind != crate::client_ids::KIND || !moved.iter().any(|m| m.name == e.name));
+    doc.entries.extend(moved);
+    doc.entries
+        .sort_by(|a, b| (&a.kind, &a.name).cmp(&(&b.kind, &b.name)));
+    serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
 }
 
 /// The blob to publish from `state`'s rows.
@@ -480,6 +524,9 @@ pub(crate) fn overlay_blob(cfg: &mut Config, bytes: &[u8]) {
     crate::node_settings::overlay_blob(cfg, &entries);
     // REQ: API-902 (T27.13, ADR-956 §2) — this node's guarded entries, under its own files.
     overlay_guarded(cfg, &entries);
+    // REQ: DSC-919 (T42.1) - a device the shared configuration carries without an ID (a file's
+    // device, or any device while an older member holds the IDs out) takes the blob's.
+    crate::client_ids::overlay(cfg, &crate::client_ids::map_of_entries(&entries));
 }
 
 /// REQ: API-902 (T27.13) — the guarded entries of `entries` that name this node, as stored
@@ -575,6 +622,8 @@ pub(crate) fn overlay_own(cfg: &mut Config, state_path: &Path) {
     overlay_otlp(cfg, otlp_ok);
     // REQ: DNS-006, OPS-011, OPS-012 (T27.2, T27.11, ADR-1006) — the per-node sections it holds.
     crate::node_settings::overlay_blob(cfg, &entries);
+    // REQ: DSC-919 (T42.1) - the IDs this node keeps for the devices a file defines without one.
+    crate::client_ids::overlay(cfg, &crate::client_ids::map_of_entries(&entries));
 }
 
 /// A promoted primary's seeding (ADR-903 §6): the entries of the blob it inherited that it has no

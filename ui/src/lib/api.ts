@@ -87,7 +87,13 @@ export class ApiError extends Error {
   readonly code: string;
   readonly hint?: string;
   readonly detail: string;
-  constructor(p: Partial<Problem> & { status: number }) {
+  /** REQ: API-910 (ADR-1124 point 19) — the code's own reason, where it has several (`reauth_failed`, `update_blocked`). */
+  readonly reason?: string;
+  /** The field at fault (`invalid_parameter`). */
+  readonly field?: string;
+  /** Seconds from a 429's `Retry-After`. */
+  readonly retryAfter?: number;
+  constructor(p: Partial<Problem> & { status: number; retryAfter?: number }) {
     const detail = p.detail ?? p.title ?? `HTTP ${p.status}`;
     const readable = p.code ? READABLE[p.code] : undefined;
     super(readable ? readable(detail) : detail);
@@ -97,6 +103,9 @@ export class ApiError extends Error {
     // A header or an argument has no field in the form, and the sentence already says how to enter it:
     // the server's hint ("send the value itself") would contradict it, so it isn't kept.
     this.hint = p.code === 'credential_reentry_required' && /`(headers|args)/.test(detail) ? undefined : (p.hint ?? undefined);
+    this.reason = p.reason ?? undefined;
+    this.field = p.field ?? undefined;
+    this.retryAfter = p.retryAfter;
   }
 }
 
@@ -155,7 +164,8 @@ async function call<T>(
   }
   if (!res.ok) {
     const p = (json ?? {}) as Partial<Problem>;
-    const err = new ApiError({ ...p, status: res.status, detail: p.detail ?? (text || res.statusText) });
+    const wait = Number(res.headers.get('retry-after'));
+    const err = new ApiError({ ...p, status: res.status, detail: p.detail ?? (text || res.statusText), retryAfter: wait > 0 ? wait : undefined });
     if (res.status === 401 && err.code === 'unauthorized' && !path.startsWith('/auth/')) onSignedOut?.();
     throw err;
   }
@@ -166,6 +176,16 @@ async function call<T>(
 function newKey(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+/** REQ: API-910 (design 8.1) — what an OIDC admin's fresh sign-in is for: one start, Retry or Continue. */
+export type UpdateOidcBegin = {
+  operation: 'start' | 'retry' | 'skip';
+  planId?: string;
+  node?: string;
+  bakeSecs?: number;
+  reason?: string;
+  acknowledgeDnsGap?: boolean;
+};
 
 /** REQ: OBS-902 (T26.10) - the editions of the GeoIP database (`[map.geoip] databases`). */
 export type GeoipEdition = 'country' | 'city' | 'network_owner';
@@ -379,6 +399,20 @@ export const api = {
   guardedCancel: (pending: string) => post<S['GuardedResult']>(`/guarded/pending/${encodeURIComponent(pending)}/cancel`),
   // REQ: OPS-004 — "Check now" (admin).
   checkUpdates: () => post<S['UpdateStatus']>('/system/update-check'),
+  // REQ: API-910 (T43.6, T43.7) — updates from the UI: the status (viewers), the plan (operators), and
+  // the admin's operations, each carrying the proof made at the click (never kept by the UI).
+  updates: () => get<S['UpdateOverview']>('/updates'),
+  updatePlan: () => post<S['UpdatePlan']>('/updates/plan'),
+  updateStart: (b: S['UpdateStartRequest']) => post<S['UpdateRolloutInfo']>('/updates/rollout', b),
+  updateCancel: () => post<S['UpdateRolloutInfo']>('/updates/rollout/cancel'),
+  updateRetry: (node: string, b: S['UpdateProofRequest']) =>
+    post<S['UpdateRolloutInfo']>(`/updates/rollout/nodes/${encodeURIComponent(node)}/retry`, b),
+  updateSkip: (node: string, b: S['UpdateProofRequest']) =>
+    post<S['UpdateRolloutInfo']>(`/updates/rollout/nodes/${encodeURIComponent(node)}/skip`, b),
+  // REQ: API-910 (design 8.1, D5) — an OIDC admin's fresh sign-in at the provider, and the code when the
+  // provider gave no sign-in time. The design's routes; the server's side is T43.6 criterion 4 (ADR-1125 point 25).
+  updateProofOidc: (b: UpdateOidcBegin) => post<{ authorizeUrl: string }>('/updates/proof/oidc', b),
+  updateProofCode: (b: { proof: string; totp: string }) => post<S['UpdateRolloutInfo']>('/updates/proof/code', b),
   // `scope`: `cluster` (default, every node), `node:<id>`, or `site:<name>` (CLU-002).
   summary: (from = '-24h', to?: string, scope?: string) =>
     get<S['Summary']>('/stats/summary', { from, to, scope }),

@@ -2454,10 +2454,19 @@ impl Backend for ApiBackend {
             .get()
             .map(|a| crate::client_names::all(a.state()))
             .unwrap_or_default();
+        // REQ: DSC-919 (T42.1) - the file's devices whose ID is the node's map entry.
+        let id_map: std::collections::BTreeMap<String, String> = self
+            .src
+            .auth
+            .get()
+            .map(|a| crate::client_ids::map_of(a.state()).into_iter().collect())
+            .unwrap_or_default();
+        let from_map = crate::client_ids::from_map(&self.src.file_config.load(), &cfg, &id_map);
         cfg.client
             .iter()
             .map(|c| {
                 let mut info = client_info(c, &managed);
+                info.id_from_node_map = from_map.contains(c.name.as_str());
                 let meta = name_meta.get(c.name.as_str());
                 info.name_changed_at =
                     meta.and_then(|m| m.changed_at.and_then(|t| i64::try_from(t).ok()));
@@ -2482,6 +2491,12 @@ impl Backend for ApiBackend {
                 info
             })
             .collect()
+    }
+
+    // REQ: DSC-919, API-909 (T42.1) - the device a registry ID names, from the configuration in
+    // force (the start-up hold's build while it stands, as the device list reads).
+    fn client_name_of_id(&self, id: &str) -> Option<String> {
+        device_of_id(&self.src, id)
     }
 
     // REQ: FLT-006, API-010 (T24.30, ADR-996) — a device's effective policy.
@@ -3330,6 +3345,10 @@ impl Backend for ApiBackend {
         ));
         // REQ: API-007 (T35.1) — names a configuration file defines with HTML codes in them.
         reasons.extend(crate::names_repair::health_reasons());
+        // REQ: API-910, OPS-903 (T43.6, design 8.2) — a stopped update, a restore that failed or
+        // does not match, an unreachable helper, outdated units.
+        #[cfg(unix)]
+        reasons.extend(crate::update_rollout::signals::health_here(&self.src));
         // REQ: DNS-901 (ADR-1090 point 1) — a listener gated only by the default refuses clients
         // without a key after an upgrade: shown until the file sets the flag (true or false).
         reasons.extend(crate::health::gate_default_reasons(
@@ -4878,6 +4897,60 @@ impl Backend for ApiBackend {
         Box::pin(async move { Ok(fut.await) })
     }
 
+    // REQ: API-910 (T43.6) — every member's build and update helper, and the rollout.
+    #[cfg(unix)]
+    fn update_overview(
+        &self,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateOverview, Problem>> {
+        Box::pin(crate::update_api::overview(Arc::clone(&self.src)))
+    }
+
+    // REQ: API-910, CLU-902 (T43.6, ADR-1125 point 21k) — the primary's plan.
+    #[cfg(unix)]
+    fn update_plan(
+        &self,
+        by: String,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdatePlan, Problem>> {
+        Box::pin(crate::update_api::plan(Arc::clone(&self.src), by))
+    }
+
+    // REQ: API-910, CLU-902 (T43.6, ADR-1124 points 11 and 18) — start, Retry, Continue, Cancel.
+    #[cfg(unix)]
+    fn update_operate(
+        &self,
+        call: wrendns_api::updates_api::UpdateCall,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateDone, Problem>> {
+        Box::pin(crate::update_api::operate(Arc::clone(&self.src), call))
+    }
+
+    // REQ: API-910, CLU-902 (T43.6, ADR-1124 point 18) — an OIDC admin's proof flow, on the primary.
+    #[cfg(unix)]
+    fn update_proof_begin(
+        &self,
+        begin: wrendns_api::updates_api::UpdateOidcBegin,
+    ) -> wrendns_api::BoxFuture<Result<String, Problem>> {
+        Box::pin(crate::update_api::proof_begin(Arc::clone(&self.src), begin))
+    }
+
+    #[cfg(unix)]
+    fn update_proof_callback(
+        &self,
+        callback: wrendns_api::updates_api::UpdateOidcCallback,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateOidcReturn, Problem>> {
+        Box::pin(crate::update_api::proof_callback(
+            Arc::clone(&self.src),
+            callback,
+        ))
+    }
+
+    #[cfg(unix)]
+    fn update_proof_code(
+        &self,
+        call: wrendns_api::updates_api::UpdateCodeCall,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateProofDone, Problem>> {
+        Box::pin(crate::update_api::proof_code(Arc::clone(&self.src), call))
+    }
+
     // REQ: FLT-012 (T7.9) — the blockable services catalog.
     fn services(&self) -> Vec<wrendns_api::model::ServiceInfo> {
         wrendns_config::services::catalog()
@@ -5245,6 +5318,25 @@ impl Backend for ApiBackend {
             // the next write looks (two writes planned on the same snapshot could each be
             // valid and together not: the reload would then fall back to the files alone).
             let one_at_a_time = src.config_writes.lock().await;
+            // REQ: DSC-919, API-909 (review of T42.1) - a write the path addressed by registry ID
+            // goes to the device that holds the ID here, now, under the write lock: the name the
+            // entry node resolved may be another device's after a rename meanwhile.
+            let mut w = w;
+            if let Some(id) = w.id.clone() {
+                match device_of_id(&src, &id) {
+                    Some(name) => w.name = name,
+                    // REQ: DSC-919 (third review of T42.1) - no device holds the ID: an ID is given
+                    // by the node, never chosen by a caller, so the write finds nothing (404), with
+                    // or without a name in its body. Only a device named exactly like the segment
+                    // (stored by an older build) is written by that name.
+                    None if w.name == id && device_named(&src, &id) => {}
+                    None => {
+                        return Err(Problem::not_found(format!(
+                            "no device has the registry ID `{id}`"
+                        )));
+                    }
+                }
+            }
             let state = src
                 .auth
                 .get()
@@ -5281,6 +5373,13 @@ impl Backend for ApiBackend {
                     return Err(version_conflict(current));
                 }
                 let mut out = change(false, current);
+                // REQ: DSC-919 (review of T42.1) - a new device's ID is minted by the stored write
+                // only: a previewed one would never exist.
+                if plan.before.is_none()
+                    && let Some(a) = out.after.as_mut()
+                {
+                    a.id = None;
+                }
                 // REQ: OBS-024 — `simulate`: what the device change would have done. Other
                 // writes needn't wait for the replay.
                 drop(one_at_a_time);
@@ -5476,6 +5575,8 @@ fn client_info(c: &wrendns_config::ClientConfig, managed: &[String]) -> ClientIn
         location_name: None,
         location_pinned: c.location.is_some(),
         identity: None,
+        id: c.id.as_ref().map(ToString::to_string),
+        id_from_node_map: false,
     }
 }
 
@@ -5633,6 +5734,25 @@ fn unheld_config(src: &Sources) -> Arc<wrendns_config::Config> {
     }
 }
 
+/// REQ: DSC-919 (T42.1) - the name of the device that holds registry ID `id` in the configuration
+/// a device write is judged against.
+fn device_of_id(src: &Sources, id: &str) -> Option<String> {
+    unheld_config(src)
+        .client
+        .iter()
+        .find(|c| c.id.as_ref().is_some_and(|x| x.as_str() == id))
+        .map(|c| c.name.to_string())
+}
+
+/// REQ: DSC-919 (third review of T42.1) - whether a device named `name` is in the configuration a
+/// device write is judged against.
+fn device_named(src: &Sources, name: &str) -> bool {
+    unheld_config(src)
+        .client
+        .iter()
+        .any(|c| c.name.as_str() == name)
+}
+
 /// Checks a device write against the running configuration (ADR-040): files win, names are
 /// unique, and the resulting configuration must validate.
 fn plan_client(
@@ -5682,13 +5802,30 @@ fn plan_client(
                     format!("there is already a device named `{name}`"),
                 ));
             }
+            // REQ: DSC-919 (T42.1) - a new name of a device ID's form would read as an ID in
+            // `/api/v1/clients/{id}`.
+            if wrendns_config::is_device_id(&name) && (name != w.name || before.is_none()) {
+                return Err(Problem::new(
+                    Code::InvalidParameter,
+                    format!("`{name}` has the form of a device ID"),
+                )
+                .hint("Name the device differently: names of the form ci_… or dev_… with 32 hexadecimal characters are device IDs."));
+            }
             let groups = if input.groups.is_empty() {
                 vec!["default".to_owned()]
             } else {
                 input.groups.clone()
             };
+            // REQ: DSC-919 (T42.1, ADR-1118 point 3) - the device keeps its registry ID through a
+            // rename and every edit; a new device gets one now, minted by this node.
+            let id = cfg
+                .client
+                .iter()
+                .find(|c| c.name.as_str() == w.name)
+                .and_then(|c| c.id.as_ref())
+                .map_or_else(crate::client_ids::new_id, ToString::to_string);
             // REQ: OBS-025 — `kind` overrides identification (a class name, or `unknown`).
-            let json = serde_json::json!({ "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()) });
+            let json = serde_json::json!({ "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()), "id": id });
             let c: wrendns_config::ClientConfig = serde_json::from_value(json)
                 .map_err(|e| Problem::new(Code::InvalidConfig, format!("device: {e}")))?;
             Some(c)

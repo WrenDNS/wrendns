@@ -1773,6 +1773,18 @@ pub struct ClientInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "admin_session")]
     pub name_origin: Option<String>,
+    /// REQ: DSC-919 (T42.1) - the device's registry ID: opaque, minted once by the node and never
+    /// reissued; a rename, a MAC change and a group change keep it. Absent only before the node
+    /// gave the device one (a replica shows it once the primary has published it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60")]
+    pub id: Option<String>,
+    /// REQ: DSC-919 (T42.1) - the device is defined in a configuration file without `id`: its ID
+    /// is the one the node keeps for its name, so renaming it in the file makes a new device with
+    /// a new ID unless `id = "<id>"` is added to its entry first. Known on the node that takes the
+    /// writes; false elsewhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub id_from_node_map: bool,
 }
 
 /// REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,
@@ -4219,9 +4231,11 @@ pub struct AffinityPage {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthReason {
-    /// `degraded` or `severe`.
+    /// `degraded` or `severe`; `info` for a note that leaves the level as it is
+    /// (`update_helper_units_outdated`).
     pub level: String,
-    /// Stable: `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,
+    /// Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,
+    /// `update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,
     /// `sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,
     /// `slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,
     /// `rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,

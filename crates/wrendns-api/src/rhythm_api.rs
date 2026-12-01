@@ -205,7 +205,7 @@ pub fn finish(mut rows: Vec<RhythmDomain>, bins: bool) -> Vec<RhythmDomain> {
 /// query-log privacy level 0. `bins=false` leaves the bins out. Example:
 /// `GET /api/v1/clients/10.20.2.14/rhythm`.
 #[utoipa::path(get, path = "/api/v1/clients/{id}/rhythm", tag = "stats",
-    params(("id" = String, Path, description = "An address, or a named device's name."), RhythmParams),
+    params(("id" = String, Path, description = "An address, or a named device's name or registry ID."), RhythmParams),
     responses(
         (status = 200, body = ClientRhythm, description = "The device's rhythm per domain."),
         (status = 404, body = Problem, description = "No named device by that name, and not an address."),
@@ -224,14 +224,17 @@ pub(crate) async fn client_rhythm(
         )
         .hint("The anomaly engine, which measures the rhythm, runs only at privacy level 0."));
     }
-    let mut out =
-        tokio::task::spawn_blocking(move || b.client_rhythm(&id).map(|r| (r, b.missing_nodes())))
-            .await
-            .map_err(|e| Problem::internal(format!("request worker failed: {e}")))?
-            .map(|(mut r, missing)| {
-                r.missing_nodes = missing;
-                r
-            })?;
+    let mut out = tokio::task::spawn_blocking(move || {
+        // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does.
+        let id = crate::device_key(b.as_ref(), id);
+        b.client_rhythm(&id).map(|r| (r, b.missing_nodes()))
+    })
+    .await
+    .map_err(|e| Problem::internal(format!("request worker failed: {e}")))?
+    .map(|(mut r, missing)| {
+        r.missing_nodes = missing;
+        r
+    })?;
     out.bins_s = BIN_EDGES_S.to_vec();
     out.domains = finish(std::mem::take(&mut out.domains), p.bins.unwrap_or(true));
     Ok(Json(out))

@@ -64,6 +64,15 @@ fn warn_ui_gates(file: &Config, effective: &Config) {
     }
 }
 
+/// REQ: DSC-919 (second review of T42.1) - `cfg`, the start's build of `files`, once the server
+/// holds the data directory: with every device's registry ID ([`crate::replication::ids_at_start`]).
+pub(crate) fn with_ids_at_start(files: &[PathBuf], cfg: Config) -> Config {
+    match load_files_quiet(files) {
+        Some(file) => crate::replication::ids_at_start(&file, cfg, crate::client_ids::mints()),
+        None => cfg,
+    }
+}
+
 /// Loads and validates `files` + environment only (without what the UI/API stored).
 pub(crate) fn load_files(files: &[PathBuf]) -> Option<Config> {
     load_files_logging(files, true)
@@ -1248,6 +1257,9 @@ async fn start_http(
         auth.agents()
             .set_require_approval(cfg.agents.require_approval);
         let _ = sources.auth.set(Arc::clone(&auth));
+        // REQ: DSC-919 (second review of T42.1) - the devices' registry IDs were given before this
+        // (`with_ids_at_start`, once the server held the data directory, a first start's
+        // `state.db` made for them): the configuration served here already has them.
         // REQ: DSC-925 (T44.0) - when each device's name changed, from the configuration in force at
         // start (a restore's marker, a file edited while the node was down).
         {
@@ -1824,7 +1836,10 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         http_stopped.clone(),
     ));
     // REQ: CLU-902 (T43.5) — the update rollout: the primary (or a single node) drives it and
-    // carries its record; every other member keeps the primary's record.
+    // carries its record; every other member keeps the primary's record. REQ: API-910 (T43.6) —
+    // the primary checks an administrator's proof itself (`update_proof::verify`).
+    #[cfg(unix)]
+    crate::update_rollout::set_verifier(crate::update_proof::verify);
     #[cfg(unix)]
     tokio::spawn(crate::update_rollout::run(
         Arc::clone(&sources),

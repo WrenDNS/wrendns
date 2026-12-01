@@ -505,12 +505,10 @@ jobs:
       - name: ct install (every ci/*-values.yaml)
         run: KUBECONFIG="$RUNNER_TEMP/kubeconfig" ct install --config ct.yaml --all --helm-extra-set-args "--set=image.pullPolicy=IfNotPresent"
 
-  # REQ: OPS-004 — the Pi/Linux paths end to end on a disposable runner: the Compose bundle
-  # (host network, healthcheck, hardening) and install.sh + the systemd unit (signed fake
-  # release, DNS on port 53, upgrade in place, tampered releases refused).
-  # Helm scaled mode on kind is the job `native-helm` below: kind needs a privileged node
-  # container with its own systemd, which an unprivileged container does not give.
-  native:
+  # REQ: OPS-903, NFR-003 — the update helper's tests that need root, in a job of their own: they
+  # compile the unit tests, which `native` does not otherwise build, so beside it they made it
+  # run past its limit. Same events and runners as `native`.
+  helper-root:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
     # OPS-004: the self-hosted runners when the repo variable names them (trusted events; pull
     # requests only while WRENDNS_PR_RUNNER is set, never from forks or Dependabot: they build third-party code), else GitHub-hosted.
@@ -518,10 +516,7 @@ jobs:
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && vars.WRENDNS_PR_RUNNER || '"ubuntu-latest"') || vars.WRENDNS_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: read
-    # The cluster e2e's maintenance steps (T13.4) add about six minutes; the moved part took about
-    # 23 minutes on a hosted runner. The update helper's root step (T43.2) builds the unit tests
-    # in this profile: about 28 minutes more on a self-hosted runner (CI 2026-11-30).
-    timeout-minutes: 100
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -531,8 +526,6 @@ jobs:
           toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
-      # `wedge-test` is the watchdog e2e's hook (OPS-012): inert without WRENDNS_WEDGE_AFTER_SECS.
-      - run: cargo build --profile bench-fast -p wrendns --features wedge-test
       # REQ: OPS-903, NFR-003 (T43.2 AC 7 and 12; ADR-1125 point 15l) — the update helper's tests
       # that drop to another uid are #[ignore]d in the unprivileged test jobs (listed there as
       # ignored, never passed unrun) and run here as root, with the module's other tests and the
@@ -540,8 +533,8 @@ jobs:
       # nothing passes with 0 tests, so each run must report tests passed.
       # `--color never`: the job sets CARGO_TERM_COLOR=always, and cargo's coloured "Executable"
       # does not match the pattern (CI 2026-11-30: both paths empty, then "sudo: '': command not
-      # found"). `--features wedge-test` as in the build above, so the integration test reuses
-      # the binary built there instead of linking another. Each path is checked on its own:
+      # found"). `--features wedge-test` as in `native`'s build, so both jobs test the same
+      # binary. Each path is checked on its own:
       # `set -e` does not stop on the first command of an `&&` list.
       - name: update helper children (as root)
         run: |
@@ -564,6 +557,36 @@ jobs:
           }
           as_root "$exe" --include-ignored updatehelper::tests::children
           as_root "$it" --include-ignored
+
+  # REQ: OPS-004 — the Pi/Linux paths end to end on a disposable runner: the Compose bundle
+  # (host network, healthcheck, hardening) and install.sh + the systemd unit (signed fake
+  # release, DNS on port 53, upgrade in place, tampered releases refused).
+  # Helm scaled mode on kind is the job `native-helm` below: kind needs a privileged node
+  # container with its own systemd, which an unprivileged container does not give.
+  native:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
+    # OPS-004: the self-hosted runners when the repo variable names them (trusted events; pull
+    # requests only while WRENDNS_PR_RUNNER is set, never from forks or Dependabot: they build third-party code), else GitHub-hosted.
+    # Each runner has its own network namespace now, so this job's fixed host ports no longer collide.
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && vars.WRENDNS_PR_RUNNER || '"ubuntu-latest"') || vars.WRENDNS_RUNNER || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    # The cluster e2e's maintenance steps (T13.4) add about six minutes; the moved part took about
+    # 23 minutes on a hosted runner. The update helper's root tests are the job `helper-root`
+    # above: built here, their second compile took this job past its limit on busy runners
+    # (CI 2026-12-01: 62 minutes for that step alone, the job cancelled at 100).
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+        with:
+          toolchain: "1.99.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
+      # `wedge-test` is the watchdog e2e's hook (OPS-012): inert without WRENDNS_WEDGE_AFTER_SECS.
+      - run: cargo build --profile bench-fast -p wrendns --features wedge-test
       - name: Compose bundle
         run: |
           sh .github/scripts/apt-install.sh dnsutils minisign

@@ -8,6 +8,24 @@ to see. On every test page, each result is a line that ends in **PASS** or **DIF
 down the name of every line that says DIFFERS, with its value. In the steps, `<ip>` is the stub
 computer's LAN address.
 
+**On a Mac, the same steps can run automated** with `tests/safari-webdriver.mjs` through
+safaridriver and an SSH tunnel (README.md, "Safari on macOS, automated"). A person still turns on
+remote automation once at the Mac (`safaridriver --enable` and the account's password), and trusts
+the CA as in B2 to B8 (or the runner uses `--insecure`). The person also starts safaridriver in
+Terminal at the Mac (`safaridriver -p 18449`): started over SSH, it cannot reach Safari. Safari
+itself must be quit (Command-Q; closing its windows is not enough) before the run: a Safari the
+person opened refuses the session ("Safari was not launched for automation"). The proxy is
+section B's steps 9 to 12 with `http://127.0.0.1:18440/proxy.pac` (or `sudo networksetup
+-setautoproxyurl <service> http://127.0.0.1:18440/proxy.pac`). The macOS run of 2026-12-01 went
+this way with `--insecure` and took about 2 minutes; its results are in the design's section 5.
+What still needs a person: the trusted-certificate rows, the cookie and storage rows of the
+automation session (BT-A1, M3, M9, BT-A13) in a normal Safari window, and BT-A3's click steps
+(script, link and form, steps 7 to 9) by a real click, because the run's WebDriver clicks were not
+verified to carry user activation.
+What it could not show stays for this hand run on the Mac, in a normal Safari window: section B's
+trusted CA (the S origin) and the rows that an automation session may change (BT-A1 steps 1 to 4,
+BT-A13 steps 34 to 41, and M3 and M9 in steps 44 to 53). The iPhone and iPad run stays by hand.
+
 ## A. Start (on the computer that runs the stubs)
 
 1. Run `cd tools/companion-gate`. The prompt shows the directory.

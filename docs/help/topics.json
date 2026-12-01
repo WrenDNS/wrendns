@@ -277,6 +277,16 @@
       "docs": "naming-devices-in-the-ui"
     },
     {
+      "id": "device-id",
+      "title": "The device's ID",
+      "term": "Device ID",
+      "summary": "Every configured device has an ID such as dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60, given once by WrenDNS and never given again. It stays the same when the device is renamed, gets another MAC address or moves to another group, so a script can find the same device later by its ID. Every /api/v1/clients/{id} path takes the ID as well as the name.",
+      "when": "A script or tool needs to refer to one device for good, whatever it is called.",
+      "example": "GET /api/v1/clients/dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60 gives the device that is now called \"Kids tablet\", even after it was renamed from \"Tablet\".",
+      "caution": "A device in a config file without an id line gets an ID that WrenDNS keeps for its name: renaming it in the file makes a new device with a new ID. Copy the offered id = \"…\" line into its [[client]] entry first. The ID means nothing by itself; never read anything into it.",
+      "docs": "device-ids"
+    },
+    {
       "id": "device-groups",
       "title": "Which rules this device gets",
       "term": "Group membership",
@@ -934,11 +944,609 @@
       "id": "updates",
       "title": "Which version is running?",
       "term": "Version and update status",
-      "summary": "The exact build (version, commit, channel), and whether a newer one exists on your channel, checked once a day against a signed release list.",
+      "summary": "The exact build (version, commit, channel), and whether a newer one exists on your channel, checked once a day against a signed release list. On a native install with the small update helper, an admin updates the whole cluster (or a single node) from here with Update cluster; containers and Helm keep their own step.",
       "when": "Before reporting a problem, or to know when to update.",
-      "example": "0.1.0-edge.60 · commit abc1234 · edge: Update available 0.1.0-edge.64.",
-      "caution": "WrenDNS never updates itself from the UI: follow the step shown for your install (self-update, a new image, or a chart upgrade), replicas first in a cluster. Turn the check off with [updates] check = false.",
+      "example": "0.1.0-edge.60 · commit abc1234 · edge: Update available 0.1.0-edge.64, with Update cluster beside it.",
+      "caution": "A native node updates from the UI only once its update helper is installed: run sudo wrendns self-update --restart (add --channel edge on edge) once on it, or install.sh again. Containers (docker compose pull && docker compose up -d) and Helm (helm upgrade) are never updated from the UI: follow the step shown, replicas first. Root can lock updates from the UI off on a node with [updates] from_ui = false in /etc/wrendns/wrendns.toml or sudo wrendns update-helper disable. Turn the daily check off with [updates] check = false.",
       "docs": "versions-and-updates"
+    },
+    {
+      "id": "update-rollout",
+      "title": "Update the cluster from here",
+      "term": "Update rollout",
+      "summary": "One click updates every native node that can take it, one at a time, in order: canaries, replicas, witnesses, the primary last (it hands over its role first, or updates in place in a two-node cluster). Each node is watched for the bake you choose (5 minutes by default, 1 to 60) and kept only if it stays healthy; a failure puts its previous build back and stops the update.",
+      "when": "A newer build is published on your channel and you want the cluster on it without a root command on each node.",
+      "example": "Version 1.4.0 is available for 3 of 4 nodes. You review the plan, type your password, and start: pi-a and pi-b update and bake in turn, then the primary hands over and updates last. If pi-b fails its check, it is back on 1.3.2 and you choose Retry pi-b, Continue without pi-b, or Cancel update.",
+      "caution": "Admins only, with a proof at the click every time: your password (and authenticator code), or a fresh sign-in at your identity provider for a single sign-on account. A password alone can be kept by a compromised node; an authenticator code or single sign-on is safer. The update never starts when the cluster could not lose a node for its restart (a voter majority and another DNS node must remain). On a single node DNS stops during the restart, about a minute. Agents and API tokens can read the plan, never start it.",
+      "docs": "versions-and-updates"
+    },
+    {
+      "id": "update-codes",
+      "title": "What an update's codes mean",
+      "term": "Update codes and messages",
+      "summary": "Every reason an update from the web UI gives: why the plan leaves a node out, why a start is refused, why a rollout paused or stopped, why a node's step ended as it did, how to update a node by hand, and the messages of the update views.",
+      "when": "A node's step says restored or failed with a code, or the update refused to start, and you want to know what it means.",
+      "example": "pi-b: restored, guard_probe_failing: its listener probes failed during its bake, so its previous build was put back.",
+      "caution": "The codes are the same in the API (a problem's reason, a step's code) and in the audit log; the words here are what the web UI shows for them.",
+      "docs": "versions-and-updates",
+      "items": [
+        {
+          "name": "cluster_pinned",
+          "line": "the cluster is pinned to a configuration version: unpin it first under Cluster → Rollouts"
+        },
+        {
+          "name": "config_bake",
+          "line": "a configuration change is baking: wait until it is promoted or rolled back"
+        },
+        {
+          "name": "drill_running",
+          "line": "a failover drill is running: wait until it ends"
+        },
+        {
+          "name": "protocol_window",
+          "line": "the new build's cluster protocol is more than one step ahead of a node that will not be updated: update that node by hand first"
+        },
+        {
+          "name": "too_few_nodes",
+          "line": "the cluster can't lose a node for its restart now (a voter majority and another DNS node must remain)"
+        },
+        {
+          "name": "emergency_primary",
+          "line": "the primary is an emergency primary: an update waits for a regular primary"
+        },
+        {
+          "name": "dns_gap_unacknowledged",
+          "line": "tick the box that says DNS stops during the restart"
+        },
+        {
+          "name": "record_too_large",
+          "line": "the cluster has more members than one update can carry (64)"
+        },
+        {
+          "name": "node_offline",
+          "line": "the node went offline"
+        },
+        {
+          "name": "node_maintenance",
+          "line": "the node is in maintenance"
+        },
+        {
+          "name": "paused_too_long",
+          "line": "it was paused for more than 60 minutes"
+        },
+        {
+          "name": "index_moved",
+          "line": "a newer build was published meanwhile"
+        },
+        {
+          "name": "stale",
+          "line": "it had not advanced for 60 minutes when a primary took it over"
+        },
+        {
+          "name": "step_failed",
+          "line": "a node failed its update"
+        },
+        {
+          "name": "handover_unsafe",
+          "line": "not every member that could be elected runs the new version, so the primary did not hand over"
+        },
+        {
+          "name": "handover_failed",
+          "line": "the primary could not hand over its role"
+        },
+        {
+          "name": "handover_timed_out",
+          "line": "the old primary's maintenance ran out before its update ended"
+        },
+        {
+          "name": "cancelled",
+          "line": "an admin cancelled the update"
+        },
+        {
+          "name": "up_to_date",
+          "line": "already runs this version"
+        },
+        {
+          "name": "container",
+          "line": "a container: pull the new image"
+        },
+        {
+          "name": "helm",
+          "line": "installed with Helm: upgrade the chart"
+        },
+        {
+          "name": "ephemeral",
+          "line": "a resolver pod: it follows its chart"
+        },
+        {
+          "name": "offline",
+          "line": "offline: the update pauses for it, then goes on without it"
+        },
+        {
+          "name": "maintenance",
+          "line": "in maintenance: the update pauses for it, then goes on without it"
+        },
+        {
+          "name": "no_ui_updates",
+          "line": "its build is older than updates from the web UI"
+        },
+        {
+          "name": "helper_missing",
+          "line": "the update helper isn't installed on it"
+        },
+        {
+          "name": "helper_unreachable",
+          "line": "its update helper does not answer"
+        },
+        {
+          "name": "updates_off",
+          "line": "updates from the web UI are off on it"
+        },
+        {
+          "name": "units_outdated",
+          "line": "its update helper's units are older than this build needs"
+        },
+        {
+          "name": "channel",
+          "line": "it follows another release channel"
+        },
+        {
+          "name": "too_old",
+          "line": "its version is too old to update straight to this one"
+        },
+        {
+          "name": "no_asset",
+          "line": "this release has no build for its architecture"
+        },
+        {
+          "name": "job_open",
+          "line": "an update job is still open on it"
+        },
+        {
+          "name": "not_native",
+          "line": "not a native install"
+        },
+        {
+          "name": "guard_not_serving",
+          "line": "it stopped serving DNS"
+        },
+        {
+          "name": "guard_probe_failing",
+          "line": "its listener probes failed"
+        },
+        {
+          "name": "guard_servfail",
+          "line": "its share of SERVFAIL answers rose"
+        },
+        {
+          "name": "guard_silent",
+          "line": "it stopped sending heartbeats"
+        },
+        {
+          "name": "guard_sync_error",
+          "line": "it couldn't apply the configuration"
+        },
+        {
+          "name": "guard_wrong_version",
+          "line": "it didn't come back on the new version"
+        },
+        {
+          "name": "guard_restarted",
+          "line": "it restarted during its bake"
+        },
+        {
+          "name": "start_failed",
+          "line": "the new build didn't start"
+        },
+        {
+          "name": "service_failed",
+          "line": "the service failed after the restart"
+        },
+        {
+          "name": "restore_failed",
+          "line": "its previous build couldn't be put back"
+        },
+        {
+          "name": "restore_mismatch",
+          "line": "the binaries aren't the ones its journal recorded"
+        },
+        {
+          "name": "fetch_failed",
+          "line": "the download failed"
+        },
+        {
+          "name": "bad_signature",
+          "line": "the release index's signature didn't verify"
+        },
+        {
+          "name": "bad_hash",
+          "line": "the download's hash didn't match the signed one"
+        },
+        {
+          "name": "too_large",
+          "line": "the download was larger than allowed"
+        },
+        {
+          "name": "no_space",
+          "line": "there was not enough disk space"
+        },
+        {
+          "name": "wont_run",
+          "line": "the new build didn't pass its own test run"
+        },
+        {
+          "name": "version_mismatch",
+          "line": "the new build didn't report the expected version"
+        },
+        {
+          "name": "bad_version",
+          "line": "the version asked for is not one the helper accepts"
+        },
+        {
+          "name": "channel_mismatch",
+          "line": "the release is on another channel"
+        },
+        {
+          "name": "not_newer",
+          "line": "the release is not newer than what it runs"
+        },
+        {
+          "name": "busy",
+          "line": "another update job is open on it"
+        },
+        {
+          "name": "rate_limited",
+          "line": "its update helper was asked too often"
+        },
+        {
+          "name": "disabled",
+          "line": "updates from the web UI are locked off on it by root"
+        },
+        {
+          "name": "config_untrusted",
+          "line": "its update helper couldn't trust the configuration files"
+        },
+        {
+          "name": "unit_mismatch",
+          "line": "its service runs another binary than the helper's"
+        },
+        {
+          "name": "unsafe_prefix",
+          "line": "its install directory isn't safe for root to write"
+        },
+        {
+          "name": "unsafe_user",
+          "line": "the helper's system user failed its checks"
+        },
+        {
+          "name": "state_unwritable",
+          "line": "its update helper couldn't write its state"
+        },
+        {
+          "name": "state_unknown",
+          "line": "its update helper couldn't read its state"
+        },
+        {
+          "name": "interrupted",
+          "line": "the swap was interrupted and undone"
+        },
+        {
+          "name": "operator",
+          "line": "an operator rolled it back by hand"
+        },
+        {
+          "name": "closed_by_operator",
+          "line": "an operator closed its probation by hand"
+        },
+        {
+          "name": "helper_absent",
+          "line": "the update helper isn't installed on it"
+        },
+        {
+          "name": "helper_refused",
+          "line": "its update helper refused the install"
+        },
+        {
+          "name": "node_left",
+          "line": "it left the cluster"
+        },
+        {
+          "name": "step_refused",
+          "line": "it refused the order"
+        },
+        {
+          "name": "extend_refused",
+          "line": "it refused to extend its window after a change of primary"
+        },
+        {
+          "name": "window_unwritable",
+          "line": "it couldn't record its maintenance window"
+        },
+        {
+          "name": "restore_missed",
+          "line": "the restore order didn't reach it; its own recovery restored it"
+        },
+        {
+          "name": "timed_out",
+          "line": "it didn't reach its bake within 20 minutes"
+        },
+        {
+          "name": "how_absent",
+          "line": "This node can't install updates from here yet. Run this once on it: {cmd}. It installs the small update helper; after that, Update works from here."
+        },
+        {
+          "name": "how_unreachable",
+          "line": "The update helper on this node does not answer: its sockets are stopped or failed. Restart them on the node: {cmd}. To update by hand meanwhile: {byhand}."
+        },
+        {
+          "name": "how_units_outdated",
+          "line": "The update helper's units on this node are older than this build needs. Run this once on it: {cmd} (or sudo wrendns update-helper install). After that, Update works from here."
+        },
+        {
+          "name": "how_locked",
+          "line": "Updates from the UI are locked off on this node by root ([updates] from_ui = false in /etc/wrendns/wrendns.toml, or sudo wrendns update-helper disable). To update by hand: {cmd}. In a cluster, replicas first."
+        },
+        {
+          "name": "how_off",
+          "line": "Updates from the web UI are turned off for this node (Allow updates from the web UI, on Settings → System). To update by hand: {cmd}. In a cluster, replicas first."
+        },
+        {
+          "name": "how_present",
+          "line": "To update by hand: {cmd}. In a cluster, replicas first."
+        },
+        {
+          "name": "how_older",
+          "line": "This node runs a build from before updates from the web UI. Update it by hand once (a native install: run {cmd} twice, or install.sh again); after that, Update works from here."
+        },
+        {
+          "name": "how_helm",
+          "line": "Upgrade the chart: {cmd} (or bump the chart version in your GitOps values). In a cluster, replicas first."
+        },
+        {
+          "name": "how_container",
+          "line": "Pull the new image and restart: {cmd} (image tag :{tag}). In a cluster, replicas first."
+        },
+        {
+          "name": "problem:reauth_failed:wrong_password",
+          "line": "That password is not right. Nothing was done."
+        },
+        {
+          "name": "problem:reauth_failed:wrong_code",
+          "line": "That authenticator code is not right, is missing or was already used. Wait for the next code and try again."
+        },
+        {
+          "name": "problem:reauth_failed:flow_expired",
+          "line": "The sign-in took too long, was replaced by a newer one, or the primary changed meanwhile. Start again (a sign-in lasts 5 minutes)."
+        },
+        {
+          "name": "problem:reauth_failed:binding_mismatch",
+          "line": "The sign-in came back to another browser than the one that clicked. Start again from this browser."
+        },
+        {
+          "name": "problem:reauth_failed:stale_sign_in",
+          "line": "The identity provider did not report a fresh sign-in (within the last 2 minutes). Sign in again."
+        },
+        {
+          "name": "problem:reauth_failed:wrong_user",
+          "line": "You signed in at the provider as another user than the one signed in here."
+        },
+        {
+          "name": "problem:reauth_failed:not_admin",
+          "line": "The cluster's primary does not count this account as an admin."
+        },
+        {
+          "name": "problem:reauth_failed:provider_unknown",
+          "line": "The cluster's primary does not know this sign-in provider."
+        },
+        {
+          "name": "problem:reauth_failed:invalid_token",
+          "line": "The identity provider's answer was refused. Start again; if it keeps happening, an admin should check the provider's settings."
+        },
+        {
+          "name": "problem:reauth_failed:bad_redirect",
+          "line": "The sign-in's return address is not one of this cluster's callbacks. Start again from the node's own address."
+        },
+        {
+          "name": "problem:reauth_failed",
+          "line": "The proof was refused. Nothing was done."
+        },
+        {
+          "name": "problem:update_blocked",
+          "line": "The update is blocked now. Nothing was done."
+        },
+        {
+          "name": "problem:reauth_required",
+          "line": "Updates need an admin's own session in this browser and the proof at the click; API tokens and Basic sign-in can't start them."
+        },
+        {
+          "name": "problem:local_factor_required",
+          "line": "Your identity provider does not say when you signed in; add an authenticator to your WrenDNS account to update from here. An authenticator counts for this only 24 hours after it is added."
+        },
+        {
+          "name": "problem:too_many_attempts:entry_node_limited",
+          "line": "This node sent too many wrong proofs, so the primary refuses proofs from it for 15 minutes. Use another node, or wait."
+        },
+        {
+          "name": "problem:too_many_attempts",
+          "line": "Too many wrong proofs for this account."
+        },
+        {
+          "name": "problem:rate_limited",
+          "line": "Too many update plans asked for in a minute."
+        },
+        {
+          "name": "problem:remote_not_allowed",
+          "line": "Updates can't be started, retried, continued or cancelled through the cloud's remote access."
+        },
+        {
+          "name": "problem:agent_not_allowed",
+          "line": "Updates are started by an admin in the web UI, never by an agent."
+        },
+        {
+          "name": "problem:forbidden",
+          "line": "Only an admin can do this."
+        },
+        {
+          "name": "problem:forbidden:password_account",
+          "line": "Your account signs in with a password here: give the password at the click instead of signing in again."
+        },
+        {
+          "name": "problem:update_not_available",
+          "line": "Nothing to update: every node that can be updated from here runs the newest build."
+        },
+        {
+          "name": "problem:plan_stale:index_moved",
+          "line": "A newer build was published since then: update to the newer build (a new plan, and your proof again)."
+        },
+        {
+          "name": "problem:plan_stale",
+          "line": "The cluster or the release changed since this plan was made. Review the new plan."
+        },
+        {
+          "name": "problem:update_running",
+          "line": "An update is already under way."
+        },
+        {
+          "name": "problem:update_disabled",
+          "line": "Every node that could be updated has updates from the web UI turned off."
+        },
+        {
+          "name": "problem:update_retry_invalid:job_not_closed",
+          "line": "That node's update job is still open: wait until it ends, then try again."
+        },
+        {
+          "name": "problem:update_retry_invalid",
+          "line": "That node's step can't be retried or skipped now."
+        },
+        {
+          "name": "problem:invalid_parameter:bakeSecs",
+          "line": "The bake time must be between 1 and 60 minutes."
+        },
+        {
+          "name": "problem:invalid_parameter:reason",
+          "line": "The reason is one line of at most 200 characters."
+        },
+        {
+          "name": "problem:node_unknown",
+          "line": "That node is not part of this update."
+        },
+        {
+          "name": "problem:primary_unreachable",
+          "line": "This node can't reach the cluster's primary, which checks your proof and runs the update."
+        },
+        {
+          "name": "problem:provider_unreachable",
+          "line": "The cluster's primary can't reach your identity provider. Try again later."
+        },
+        {
+          "name": "retry_in",
+          "line": "Try again in {wait}."
+        },
+        {
+          "name": "password_only",
+          "line": "A password alone can be kept by a node that is compromised; an authenticator code or single sign-on is safer for this button."
+        },
+        {
+          "name": "proof_password",
+          "line": "Confirm it's you with your password. It goes with this one request to the cluster's primary, which checks it itself; nothing keeps it."
+        },
+        {
+          "name": "proof_password_code",
+          "line": "Confirm it's you with your password and a code from your authenticator. They go with this one request to the cluster's primary, which checks them itself; nothing keeps them."
+        },
+        {
+          "name": "proof_oidc",
+          "line": "Your account signs in through {provider}. To prove it's you, sign in there again: the provider sends you back here, and the cluster's primary checks that sign-in for this one request."
+        },
+        {
+          "name": "plan_newer",
+          "line": "A newer build was published while the last update ran. This is a new plan for it; your proof is asked again."
+        },
+        {
+          "name": "plan_bake",
+          "line": "How long each node is watched after its restart (readiness, configuration, probes, SERVFAIL share) before it is kept. A failure puts its previous build back and stops the update. 1 to 60 minutes."
+        },
+        {
+          "name": "plan_reason",
+          "line": "One line, at most 200 characters, kept with the update and in the audit log."
+        },
+        {
+          "name": "plan_dns_gap",
+          "line": "DNS stops on this node during its restart: about a minute, up to 4 minutes if it has to be restored. Devices that use only this node get no answers meanwhile."
+        },
+        {
+          "name": "plan_admin_only",
+          "line": "An admin starts the update, with their password or a fresh sign-in at the click."
+        },
+        {
+          "name": "progress_paused",
+          "line": "It goes on by itself when that clears, and stops after 60 minutes."
+        },
+        {
+          "name": "progress_mixed",
+          "line": "Mixed versions are allowed while you decide."
+        },
+        {
+          "name": "progress_retry",
+          "line": "Retry {node}: it is updated again as before and watched for the same bake."
+        },
+        {
+          "name": "progress_skip",
+          "line": "Continue without {node}: it keeps {version} and the update goes on with the next node, while a voter majority and another DNS node remain."
+        },
+        {
+          "name": "progress_retrying",
+          "line": "Retrying {node}."
+        },
+        {
+          "name": "progress_skipping",
+          "line": "Going on without {node}; it keeps its version."
+        },
+        {
+          "name": "progress_cancel",
+          "line": "Cancel orders no further node; a step under way is judged to its end (kept or restored)."
+        },
+        {
+          "name": "progress_cancelled",
+          "line": "Cancelled: no further node is updated; a step under way is judged to its end."
+        },
+        {
+          "name": "return_start",
+          "line": "the update"
+        },
+        {
+          "name": "return_retry",
+          "line": "the retry of {node}"
+        },
+        {
+          "name": "return_skip",
+          "line": "going on without {node}"
+        },
+        {
+          "name": "return_done",
+          "line": "The cluster reports an update to {version}, {state}, started by {by}. The progress shows where each node stands."
+        },
+        {
+          "name": "return_none",
+          "line": "The cluster reports no update under way. Check the progress, or start again from the Update button."
+        },
+        {
+          "name": "return_unread",
+          "line": "The update status could not be read, so this page can't say what the cluster did. Try again, or check the Cluster page."
+        },
+        {
+          "name": "return_refused",
+          "line": "The cluster's primary refused it. Start again from the Update button."
+        },
+        {
+          "name": "return_code",
+          "line": "Your identity provider did not say when you signed in, so the cluster's primary asks for a code from the authenticator on your WrenDNS account (one added at least 24 hours ago; recovery codes don't count) before it performs the operation you began. You have 2 minutes."
+        },
+        {
+          "name": "return_again",
+          "line": "Start again from the Update button to sign in again."
+        }
+      ]
     },
     {
       "id": "agent-changes",
