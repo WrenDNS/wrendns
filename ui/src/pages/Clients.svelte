@@ -36,6 +36,22 @@
   // REQ: T8.2, T8.3 (T8.6) — devices found by the routers' DHCP or mDNS.
   let found = $state<S['DhcpLease'][]>([]);
   const sourceText: Record<string, string> = { router: 'router', mdns: 'mDNS' };
+  // REQ: DSC-925 (T44.0) — what last changed a device's name, in words.
+  const originText: Record<string, string> = {
+    admin_session: 'an administrator',
+    operator: 'an operator',
+    agent: 'an agent',
+    api_token: 'an API token',
+    basic: 'Basic credentials',
+    import: 'an import',
+    restore: 'a restore',
+    config_file: 'the config file',
+  };
+  const nameOriginLine = (c: S['ClientInfo']) => {
+    const by = originText[c.nameOrigin ?? ''];
+    if (!by) return 'Name set before WrenDNS recorded who sets names';
+    return c.nameChangedAt ? `Name set ${ago(c.nameChangedAt)} by ${by}` : `Name set by ${by}`;
+  };
   // REQ: T24.14 (API-012) — name the router that named the device ("udm", "home-assistant"),
   // not the bare word "router". Its type (UniFi, Home Assistant) comes from GET /api/v1/routers (T23.7).
   // REQ: API-012 (T24.14) — the router's type, from GET /api/v1/routers (T23.7), when it's known.
@@ -233,7 +249,13 @@
             <tbody>
               {#each shownConfigured as c (c.name)}
                 <tr>
-                  <td><strong>{c.name}</strong><IdentityLine identity={c.identity} /></td>
+                  <td>
+                    <strong>{c.name}</strong><IdentityLine identity={c.identity} />
+                    <!-- REQ: DSC-925 (T44.0) — when the name last changed and what changed it. -->
+                    <div class="muted small" data-testid="name-origin">
+                      {nameOriginLine(c)}<HelpButton id="device-name-origin" />
+                    </div>
+                  </td>
                   <td class="mono small">{c.match.join(', ')}</td>
                   <td class="small">
                     <!-- REQ: FLT-005 — the groups that apply, and where they come from (ADR-050). -->
