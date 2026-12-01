@@ -228,7 +228,7 @@ The owner wants one name for a companion that works at home and away, "in line w
 | BT23 | `pushState` and `replaceState` to another path, query and hash in the opaque frame, then Back | B4 | H, S | **Measured** (M1): WebKit refuses paths. Rerun on Safari |
 | BT24 | `'self'` in a passed-through document's `script-src`, `connect-src` and `base-uri` | B4 | S | **Measured** (M4): WebKit blocks `connect-src 'self'`. Rerun on Safari |
 | BT25 | The node's `script-src` against `/c/`, directly and after a redirect | B4 | S | **Measured** (M5): a redirect defeats a path |
-| BT26 | **Every measured row (M1 to M10) and BT-A1 to BT-A13 on real Safari, macOS and iOS** | A and B4 | H, S, SS, XS | Unmeasured. Required before node code |
+| BT26 | **Every measured row (M1 to M10) and BT-A1 to BT-A13 on real Safari, macOS and iOS** | A and B4 | H, S, SS, XS | Unmeasured. Required before node code. The stubs and the hand checklist are ready (`tools/companion-gate/SAFARI-CHECKLIST.md`, 2026-11-30); not yet run |
 | BT27 | An immutable asset loaded twice under one pass is fetched from the node once | B4 | S | Unmeasured (XDR item 14) |
 | BT28 | SVG `url(#id)` references keep working under a `<base>` in the opaque frame | B4 | S | Unmeasured (XDR item 1) |
 | BT29 | `alert`, `confirm`, `prompt` and `print` do nothing in the frame; `dialog.showModal()` works | A and B4 | S | Expected (sandbox without `allow-modals`); unmeasured (XDR item 9) |
@@ -246,6 +246,63 @@ The owner wants one name for a companion that works at home and away, "in line w
 | BT-A11 | A document load inside the frame carries `Sec-Fetch-Dest: iframe`; `postMessage` with a `targetOrigin` that does not match the parent delivers nothing | A | SS | High |
 | BT-A12 | Expiring a cookie name for each parent domain and path prefix clears one a sibling planted with `Domain` set to the home domain | A | SS | High |
 | BT-A13 | A tab opened by a link or `window.open` from the sandboxed frame keeps the sandbox; a tab the shell opens after `open_tab` does not | A | SS | High (the standard) |
+
+#### T31.19's automated run (2026-11-30)
+
+**The bench.** `tools/companion-gate/` holds a throwaway stub node and stub companion, as T31.19 describes them. The stub node sends the shell's planned headers: today's CSP with `frame-src` set to the companion's origin and `form-action` extended to it, COOP `same-origin`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. It also does the `__Host-wrendns_session` cookie, the request gate of section 7.7, the duplicate-cookie rule with its clearing answer, the 431 page, and Ed25519 tickets. The stub companion serves `embed`, `launch`, `frame-origins`, `session`, `pre-session`, `handoff` and `callback`. Its README describes the bench, and `SAFARI-CHECKLIST.md` is the hand run for BT26.
+
+**The engines.** Chromium 159.0.8154.6 (the Playwright 1.65.1 headless shell), Firefox 159.0, and WebKit 27.2 as **Playwright's WebKit build for Windows, not Safari**, on Windows 11.
+
+**The origins.** SS: the shell at `https://pi-01.home.example.test:18441` and the companion at `https://cmdb.home.example.test:18442`, with a sibling `evil.home.example.test`. XS: the shell at `https://pi-01.local:18441`. The certificates come from a test CA made at run time, and the browsers accept them through Playwright's `ignoreHTTPSErrors`.
+
+**How the names resolve.** Chromium resolves them through `--host-resolver-rules`. Firefox and WebKit go through the bench's own CONNECT proxy. The hosts file was not touched.
+
+**Real Safari on macOS and iOS: not yet run** (BT26). Every Safari cell below says so.
+
+| ID | What was checked | Chromium 159 | Firefox 159 | WebKit 27.2 (Playwright) | Safari, macOS | Safari, iOS |
+|---|---|---|---|---|---|---|
+| BT-A1 (SS) | The companion's `SameSite=Strict` host-only cookie is sent on the frame's navigation and on its `fetch`, and its `localStorage` equals a direct visit's | pass | pass | pass | not yet run | not yet run |
+| BT-A1 (XS) | The same cookie is **not** sent when the shell is cross-site | pass | pass | **differs: sent on the navigation and on the `fetch`** | not yet run | not yet run |
+| BT-A1 (XS), recorded | `localStorage` in the cross-site frame (no design claim) | the same as a direct visit | the same as a direct visit | the same as a direct visit | not yet run | not yet run |
+| BT-A2 | `pushState` and `replaceState` to another path, a query and hash change, Back with `popstate` inside the frame, top page unchanged (frame sandboxed with `allow-same-origin`) | pass | pass | pass | not yet run | not yet run |
+| BT-A3 | The frame cannot navigate the top page; a popup from the frame has `opener === null` under the shell's COOP and cannot navigate the shell | pass | pass | pass | not yet run | not yet run |
+| BT-A4 | With six slow requests held in the companion frame, the node page's own request answers in under 1 s | pass | pass (through the proxy) | pass (through the proxy) | not yet run | not yet run |
+| BT-A5 | The companion's `frame-ancestors`: framed by the listed shell (SS), refused for the unlisted one (XS); the node refuses to be framed | pass | pass | pass | not yet run | not yet run |
+| BT-A6 | S1 end to end (embed, pre-session, `hello`, `init`, ticket, `handoff`, a `wrendns` session for alice); after the frame moves to another origin, a message posted with the companion's `targetOrigin` is not delivered and one with the new origin is; the planned `frame-src` stops the move | pass | pass | pass | not yet run | not yet run |
+| BT-A7 | A same-site `fetch` from the companion to `/api/v1` carries `Sec-Fetch-Site: same-site` and the node's cookie, and the gate answers 403 (GET and POST); a `__Host-` cookie with `Domain` is refused by the browser; a planted `wrendns_session` reaches the node, which answers 400 `duplicate_session_cookie` | pass | pass | pass | not yet run | not yet run |
+| BT-A8 | About 20 KB of cookies planted for `home.example.test` give the node's 431 page with the steps to clear them; clearing restores the node | pass | pass | pass | not yet run | not yet run |
+| BT-A9 | The callback page, reached by a cross-site form `POST`, sends the companion's `SameSite=Strict` pre-session cookie on its same-origin `fetch`; `handoff` succeeds and the route has a `wrendns` session | pass | pass | pass (harness note 1) | not yet run | not yet run |
+| BT-A10 | With the `no-referrer` header policy and a `strict-origin` meta set before the submit, the callback sees `Origin: https://pi-01.local:18441` | pass | pass | pass | not yet run | not yet run |
+| BT-A10, control | The same `POST` without the meta (recorded) | `Origin: null` | `Origin: null` | `Origin: null` | not yet run | not yet run |
+| BT-A11 | The frame's document load carries `Sec-Fetch-Dest: iframe`; `postMessage` to a mismatched `targetOrigin` is not delivered, to the matching one is | pass | pass | pass | not yet run | not yet run |
+| BT-A12 | Three cookies planted by a sibling (`Domain=home.example.test` path `/`, `Domain=example.test` path `/api`, `Domain=home.example.test` path `/api/v1`) give 400, and the clearing answer leaves the next request with no session cookie | pass | pass | pass | not yet run | not yet run |
+| BT-A13 | Tabs opened from the frame by `window.open` and by a link keep the sandbox (`confirm` shows nothing); the tab the shell opens after `open_tab` does not | pass (harness note 3) | pass (harness note 3) | pass (harness note 3) | not yet run | not yet run |
+| BT29 | `alert`, `confirm`, `prompt` and `print` do nothing in the frame (no dialog, no `beforeprint`); `dialog.showModal()` works | pass | pass | pass | not yet run | not yet run |
+
+**Differences from the design.** Each is recorded and is not fixed here. T31.19 says a difference changes the design and ADR-1121 before T31.20 starts, once real Safari has been measured.
+
+1. **BT-A1 on XS, WebKit 27.2 (Playwright's build).** The shell was on `pi-01.local` and the companion frame on `cmdb.home.example.test`. The frame's navigation and its `fetch` both carried the companion's `SameSite=Strict` cookie. The design says the cookie is not sent on XS (sections 4.4 and 5). This is the same behaviour that M3 recorded for this build, which attaches `SameSite=Strict` cookies where Chromium and Firefox do not. Whether Safari does the same is the open question for BT26.
+2. **M8 in this bench's BT26 helper, WebKit 27.2** (stage 2 only, not version 1). An image with `referrerpolicy="unsafe-url"` in the opaque frame sent the full URL, path and query included, to another origin. The frame document's policy was `no-referrer`. Section 4.2's M8 records "the origin only" for WebKit. This helper does not reproduce the earlier harness, so treat it as a second reading to settle on Safari. It touches only B4's pass in the path. The contract's rule that the pass is a secret stays.
+
+**Notes, not differences.**
+
+- **BT-A7's wording and the duplicate-cookie rule.** BT-A7 says a planted `wrendns_session` is "ignored". With the real `__Host-` session also present, section 7.14.6 (Q4) refuses the request with 400 and clears the cookies. The stub followed section 7.14.6. In every engine the planted cookie reached the node and never became a session. The cost is a sign-out, which is section 7.14.6's stated residual.
+- **The M rows on this host** (BT26's helper, recorded and not asserted):
+  - M1: Chromium and Firefox allow a path change in the opaque frame; WebKit refuses it.
+  - M2: storage, cookies and IndexedDB are refused in all three, and `self.origin` is `"null"`.
+  - M3: `Origin: null`; the node's cookie is attached only in WebKit.
+  - M4: `connect-src 'self'` allows the fetch in Chromium and Firefox and blocks it in WebKit.
+  - M5: the direct load of `/c/` is blocked, and the load through a redirect runs, in all three.
+  - M6: with the sandbox header the page cannot read the API; without it, the page reads it as the user.
+  - M7: an escaped popup has `opener === null` under COOP on HTTPS in all three, and the tab stayed.
+  - M8: as difference 2.
+  - M10: the node page's request took 2 ms (Chromium) and 3 ms (Firefox), and 4.7 s in WebKit with 5 s holds, which is one pool per host.
+  - So M1 to M7 and M10 agree with section 4.2, and M8 differs as above. M9 ran on loopback, which browsers treat as potentially trustworthy, so it says nothing about H. It counts only from the hand run on a LAN address.
+- **Harness limits.**
+  1. Playwright's WebKit build stops with "Assertion error" when a page goes cross-site to a document that sends COOP. So the cross-site starts open in a new page. In BT-A9 the launch page's move to the cross-site shell is stopped, and the same shell route opens in a new page. Real Safari runs the flow as written.
+  2. Firefox and WebKit reached the stubs through a proxy, which can change connection pooling (BT-A4).
+  3. Playwright turns off popup blocking. So BT-A13's shell tab shows only that it is not sandboxed. Whether a real browser lets the shell open a tab after a message, with no gesture in the shell, is for the Safari run (checklist step 20).
+  4. Trust came from `ignoreHTTPSErrors`, not from the browsers' own stores. The Safari run trusts the CA for real.
 
 ## 6. Recommendation (accepted by the owner on 2026-11-29: Q1, Q2)
 
