@@ -204,6 +204,16 @@ const CASES = {
   },
   async 'a3-gone'() {
     check('bt-a3.the_shell_tab_was_navigated_away', true, false);
+    // BT-A3 goes on after this: the shell page kept its lines and the step reached in this tab's
+    // sessionStorage, so a link back to the same run (or the Back button) continues the test.
+    const from = q.get('via') || q.get('from');
+    if (['script', 'link', 'form', 'popup'].includes(from) && /^[A-Za-z0-9_-]{1,40}$/.test(run || '')) {
+      const a = document.createElement('a');
+      a.id = 'back-to-a3';
+      a.href = `${OWN.origins.ss}/?case=bt-a3&run=${run}`;
+      a.textContent = 'Back to BT-A3 (it goes on with the remaining steps)';
+      $('#ui').append(a);
+    }
   },
   async 'm7-popup'() {
     const v = { opener_null: window.opener === null };
