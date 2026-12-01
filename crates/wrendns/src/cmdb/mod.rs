@@ -10,6 +10,7 @@
 pub(crate) mod adapters;
 pub(crate) mod apply;
 pub(crate) mod compact;
+pub(crate) mod device_ids;
 pub(crate) mod engine;
 pub(crate) mod inbox;
 pub(crate) mod manual;

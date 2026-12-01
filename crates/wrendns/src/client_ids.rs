@@ -199,37 +199,21 @@ pub(crate) fn mint_in(state: &State, cfg: &Config, data_dir: &Path) -> bool {
     }
     let api = state.managed(crate::managed::CLIENT).unwrap_or_default();
     let map = map_of(state);
+    // REQ: DSC-919 (ADR-1118 point 3) - the CMDB's device CIs are read on the first run only.
     let lookup = if first {
-        match wrendns_store::cmdb::DeviceLookup::open(
-            &data_dir.join(wrendns_store::cmdb::FILE_NAME),
-        ) {
-            Ok(l) => l,
-            Err(e) => {
-                warn!("the CMDB's device ids can't be read for the device IDs: {e}");
-                None
-            }
-        }
+        crate::cmdb::device_ids::lookup(data_dir)
     } else {
         None
     };
-    let look = |mac: &str| -> Option<String> {
-        let l = lookup.as_ref()?;
-        match l.device_of_mac(mac) {
-            Ok(id) => id,
-            Err(e) => {
-                warn!("the CMDB's device ids can't be read for the device IDs: {e}");
-                None
-            }
-        }
+    let rows = match &lookup {
+        Some(look) => plan(
+            cfg,
+            &api,
+            &map,
+            Some(look as &dyn Fn(&str) -> Option<String>),
+        ),
+        None => plan(cfg, &api, &map, None),
     };
-    let rows = plan(
-        cfg,
-        &api,
-        &map,
-        lookup
-            .is_some()
-            .then_some(&look as &dyn Fn(&str) -> Option<String>),
-    );
     let mut wrote = false;
     if !rows.is_empty() {
         let refs: Vec<(&str, &str, &str)> = rows

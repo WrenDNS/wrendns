@@ -10,7 +10,6 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use wrendns_api::auth;
-use wrendns_store::cmdb::{CiRow, CmdbDb};
 
 use super::*;
 use crate::credential_tests::{Harness, harness_with};
@@ -72,29 +71,7 @@ fn ids(cfg: &Config) -> BTreeMap<String, Option<String>> {
 
 /// A `cmdb.db` in `dir` whose device CI owns the interface that holds `MAC_CI`.
 fn cmdb_with_device(dir: &Path) {
-    let db = CmdbDb::open(&dir.join(wrendns_store::cmdb::FILE_NAME)).unwrap();
-    db.write(|ops| {
-        ops.ci_put(&CiRow {
-            id: DEVICE_CI.to_owned(),
-            ty: "device".to_owned(),
-            kind: None,
-            name: Some("tv".to_owned()),
-            parent: None,
-            flags: 0,
-            first_seen: 1,
-        })?;
-        ops.ci_put(&CiRow {
-            id: NIC_CI.to_owned(),
-            ty: "interface".to_owned(),
-            kind: Some("nic".to_owned()),
-            name: Some(MAC_CI.to_owned()),
-            parent: Some(DEVICE_CI.to_owned()),
-            flags: 0,
-            first_seen: 1,
-        })?;
-        ops.key_add("mac", MAC_CI, NIC_CI)
-    })
-    .unwrap();
+    crate::cmdb::device_ids::seed(dir, DEVICE_CI, Some(NIC_CI), MAC_CI);
 }
 
 /// Two devices in the file (a MAC and an address) and one stored by an older build (no `id`).
@@ -186,25 +163,13 @@ async fn dsc_919_id_migration_keeps_the_ci_id() {
     let version = h.auth.state().config_version().unwrap();
     assert_eq!(ids(&crate::replication::effective(&file)), first);
     assert_eq!(h.auth.state().config_version().unwrap(), version);
-    // A device added to the file after the upgrade, whose MAC selects the same kind of CI.
-    let db = CmdbDb::open(&dir.join(wrendns_store::cmdb::FILE_NAME)).unwrap();
-    db.write(|ops| {
-        ops.ci_put(&CiRow {
-            id: "ci_00000000000000000000000000000abc".to_owned(),
-            ty: "device".to_owned(),
-            kind: None,
-            name: None,
-            parent: None,
-            flags: 0,
-            first_seen: 1,
-        })?;
-        ops.key_add(
-            "mac",
-            "aa:bb:cc:00:00:03",
-            "ci_00000000000000000000000000000abc",
-        )
-    })
-    .unwrap();
+    // A device added to the file after the upgrade, whose MAC selects a device CI too.
+    crate::cmdb::device_ids::seed(
+        &dir,
+        "ci_00000000000000000000000000000abc",
+        None,
+        "aa:bb:cc:00:00:03",
+    );
     let mut later = (*file).clone();
     later.client.push(
         toml::from_str::<ClientConfig>("name = \"printer\"\nmatch = [\"aa:bb:cc:00:00:03\"]")
@@ -320,7 +285,7 @@ name = "kids"
     let dir = Path::new(file.node.data_dir.as_str()).to_path_buf();
     cmdb_with_device(&dir);
     let before = ids(&crate::replication::effective(&file));
-    std::fs::remove_file(dir.join(wrendns_store::cmdb::FILE_NAME)).unwrap();
+    std::fs::remove_file(dir.join("cmdb.db")).unwrap();
     let after = ids(&crate::replication::effective(&file));
     assert_eq!(after, before);
     assert_eq!(after["old tablet"].as_deref(), Some(id.as_str()));
