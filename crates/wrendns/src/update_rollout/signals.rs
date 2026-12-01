@@ -263,6 +263,19 @@ pub(crate) fn failed_steps(rec: &UpdateRolloutMsg) -> Vec<&wrendns_cluster::wire
         .collect()
 }
 
+/// REQ: API-910, OPS-903 (design 8.2) — [`health_reasons`] for this node: the stopped rollout is
+/// the primary's note (every member holds its record, so the cluster's health names it once), the
+/// helper's notes each node's own.
+pub(crate) fn health_here(src: &crate::http::Sources) -> Vec<HealthReason> {
+    let rec = src
+        .cluster
+        .as_ref()
+        .is_none_or(|c| c.is_primary())
+        .then(|| super::hub(src).record())
+        .flatten();
+    health_reasons(rec.as_ref(), crate::update_node::current().as_ref())
+}
+
 /// REQ: API-910, OPS-903 (design 8.2) — this node's update health notes: `update_stopped`
 /// (degraded) while the rollout it holds is stopped with a node restored, cleared when it is
 /// retried, continued, cancelled or finished; `update_restore_failed` and `update_restore_mismatch`

@@ -3318,10 +3318,7 @@ impl Backend for ApiBackend {
         // REQ: API-910, OPS-903 (T43.6, design 8.2) — a stopped update, a restore that failed or
         // does not match, an unreachable helper, outdated units.
         #[cfg(unix)]
-        reasons.extend(crate::update_rollout::signals::health_reasons(
-            crate::update_rollout::hub(&self.src).record().as_ref(),
-            crate::update_node::current().as_ref(),
-        ));
+        reasons.extend(crate::update_rollout::signals::health_here(&self.src));
         // REQ: DNS-901 (ADR-1090 point 1) — a listener gated only by the default refuses clients
         // without a key after an upgrade: shown until the file sets the flag (true or false).
         reasons.extend(crate::health::gate_default_reasons(
