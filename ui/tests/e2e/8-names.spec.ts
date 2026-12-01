@@ -265,6 +265,8 @@ test('dsc_925 a name changed by a path that does not say who shows the time alon
   });
   try {
     await page.goto('/#/clients?tab=devices');
+    // The test before this one leaves the page on this same address, so goto alone loads nothing.
+    await page.reload();
     const line = page.getByRole('row').filter({ hasText: name }).getByTestId('name-origin');
     await expect(line).toContainText(/Name set .* ago/);
     await expect(line).not.toContainText('before WrenDNS recorded');
