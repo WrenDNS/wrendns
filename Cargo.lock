@@ -3426,6 +3426,7 @@ dependencies = [
  "tracing",
  "utoipa",
  "wrendns-config",
+ "wrendns-observation",
  "wrendns-store",
  "wrendns-telemetry",
  "zeroize",

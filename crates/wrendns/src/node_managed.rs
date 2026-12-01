@@ -44,6 +44,8 @@ pub(crate) const KINDS: &[&str] = &[
     crate::dns_provider::ledger::KIND,
     // REQ: DSC-919 (T42.1) - the name-to-ID map of the devices a file defines without `id`.
     crate::client_ids::KIND,
+    // REQ: DSC-919 (T31.10a) - the CMDB companion's display hints, one per registry device.
+    crate::cmdb_hint::KIND,
 ];
 /// REQ: CLU-015 (T24.37, ADR-1016) — the kinds of the shared configuration that the API stores:
 /// the blob also carries their rows, whole, so a replica that is promoted adopts exactly what the
@@ -583,6 +585,12 @@ fn overlay_guarded(cfg: &mut Config, entries: &[Entry]) {
 /// REQ: API-902 (ADR-957) — the guarded entries for `node` in the cluster version this node last
 /// applied (what a replica's offline clear has to suppress).
 pub(crate) fn applied_guarded(cfg: &Config, node: &str) -> Vec<crate::guarded::store::Stored> {
+    guarded_of(&applied_entries(cfg), node)
+}
+
+/// The entries of the node-managed blob in the cluster version this node last applied (none on a
+/// node that applied none, or when the blob cannot be read).
+pub(crate) fn applied_entries(cfg: &Config) -> Vec<Entry> {
     let Some(m) = crate::replication::last_applied(cfg) else {
         return Vec::new();
     };
@@ -594,10 +602,11 @@ pub(crate) fn applied_guarded(cfg: &Config, node: &str) -> Vec<crate::guarded::s
     else {
         return Vec::new();
     };
-    match store.read(b).ok().and_then(|bytes| parse(&bytes).ok()) {
-        Some(entries) => guarded_of(&entries, node),
-        None => Vec::new(),
-    }
+    store
+        .read(b)
+        .ok()
+        .and_then(|bytes| parse(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// The rows of this node's own `state.db` for the node-managed kinds, as providers: what a

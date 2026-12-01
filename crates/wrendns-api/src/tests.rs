@@ -2407,7 +2407,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 210 with API-904's POST /guarded/pending/{id}/confirm-relay (T27.14g).
     // 211 with OBS-902's POST /system/notices/{id}/dismiss (T26.7 stage B).
     // 212 with OBS-902's POST /map/geoip/check (T26.9).
-    assert_eq!(paths.len(), 212);
+    // 213 with DSC-919's PUT /clients/{id}/cmdb-hint (T31.10a).
+    assert_eq!(paths.len(), 213);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

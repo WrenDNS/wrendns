@@ -116,6 +116,12 @@ pub const SCOPES: &[(&str, &str)] = &[
         "ops:discovery_test",
         "test a configured SNMP agent of the network inventory (a short read-only probe, once a minute)",
     ),
+    // REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the CMDB companion's display hint: shown only,
+    // never a DNS name, a matcher or a group. In no default or wildcard grant.
+    (
+        "cmdb:writeback",
+        "write the CMDB companion's display hint for a device (its confirmed name and class, shown beside the configured name)",
+    ),
     (
         "cluster:admin",
         "promote a node to primary; change the staged-rollout settings; promote or abort a rollout; pin and unpin the cluster",
@@ -129,7 +135,11 @@ pub const DEFAULT_SCOPES: &[&str] = &["analytics:read", "config:read"];
 fn scope_role(scope: &str) -> Role {
     if scope == "cluster:admin" || scope == "ops:discovery_test" {
         Role::Admin
-    } else if scope.starts_with("config:write:") || scope.starts_with("ops:") {
+    } else if scope.starts_with("config:write:")
+        || scope.starts_with("ops:")
+        // REQ: DSC-919 (T31.10a) - an operator's write, as the design gives it.
+        || scope == "cmdb:writeback"
+    {
         Role::Operator
     } else {
         Role::Viewer
@@ -292,6 +302,14 @@ pub fn required(method: &Method, path: &str) -> Need {
         }
     }
     if write {
+        // REQ: DSC-919 (T31.10a) - the CMDB hint has its own scope, before the devices' writes.
+        if cmdb_hint_path(p) {
+            return if *method == Method::PUT {
+                Need::Scope("cmdb:writeback")
+            } else {
+                Need::Forbidden
+            };
+        }
         if under("/api/v1/clients") {
             return Need::Scope("config:write:clients");
         }
@@ -483,6 +501,13 @@ fn client_path(p: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && !n.contains('/') && n != "identities" && n != "affinity")
 }
 
+/// REQ: DSC-919 (T31.10a) - `/api/v1/clients/{id}/cmdb-hint`.
+fn cmdb_hint_path(p: &str) -> bool {
+    p.strip_prefix("/api/v1/clients/")
+        .and_then(|r| r.strip_suffix("/cmdb-hint"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
 /// Reads under `analytics:read` beyond the plain paths.
 fn analytics_extra(p: &str) -> bool {
     // REQ: OBS-025 — what kind of device each address is.
@@ -604,6 +629,8 @@ pub fn group_aware(method: &Method, path: &str) -> bool {
         _ if read && policy_path(p) => true,
         // REQ: DSC-919 (T42.1) - one device: the handler answers 404 outside the group.
         _ if read && client_path(p) => true,
+        // REQ: DSC-919 (T31.10a) - the CMDB hint is the companion's, never a group's.
+        _ if cmdb_hint_path(p) => false,
         _ => {
             (*method == Method::PUT || *method == Method::DELETE)
                 && p.strip_prefix("/api/v1/clients/")
@@ -1317,5 +1344,41 @@ mod tests {
             rr("/api/v1/analytics/vqlog").is_err(),
             "vqlog has no group view"
         );
+    }
+
+    /// REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the CMDB hint needs `cmdb:writeback`, an
+    /// operator's scope in no default or wildcard grant; `config:write:clients` does not reach it,
+    /// and a token restricted to a group cannot write one.
+    #[test]
+    fn dsc_919_cmdb_hint_needs_its_own_scope() {
+        let path = "/api/v1/clients/dev_0123456789abcdef0123456789abcdef/cmdb-hint";
+        assert_eq!(required(&Method::PUT, path), Need::Scope("cmdb:writeback"));
+        assert_eq!(required(&Method::GET, path), Need::Forbidden);
+        assert_eq!(required(&Method::DELETE, path), Need::Forbidden);
+        assert_eq!(
+            required(&Method::PUT, "/api/v1/clients/tv"),
+            Need::Scope("config:write:clients")
+        );
+        assert!(!DEFAULT_SCOPES.contains(&"cmdb:writeback"));
+        let wild = parse_scopes(&["config:write:*".into()]).unwrap();
+        assert!(!wild.contains("cmdb:writeback"));
+        let own = parse_scopes(&["cmdb:writeback".into()]).unwrap();
+        assert_eq!(implied_role(&own), Role::Operator);
+        let p = Policy::default();
+        let put = |g: &super::super::AgentGrant| {
+            check(
+                &p,
+                g,
+                "t",
+                &Method::PUT,
+                path,
+                Some("CI confirmed"),
+                Some(0),
+            )
+        };
+        assert!(put(&grant(&["cmdb:writeback"], None)).is_ok());
+        assert!(put(&grant(&["config:write:clients"], None)).is_err());
+        assert!(put(&grant(&["cmdb:writeback"], Some("kids"))).is_err());
+        assert!(!group_aware(&Method::PUT, path));
     }
 }

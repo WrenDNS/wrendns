@@ -3705,6 +3705,22 @@ impl Backend for Federated {
             WriteRoute::NoLease => Box::pin(async { Err(no_lease()) }),
         }
     }
+    // REQ: DSC-919 (T31.10a) - a hint is stored where the writes are taken: a replica forwards it
+    // (an older primary refuses the write it does not know, and the replica says so).
+    fn write_cmdb_hint(
+        &self,
+        w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
+    ) -> BoxFuture<Result<wrendns_api::cmdb_hint_api::CmdbHintChange, Problem>> {
+        match self.write_route() {
+            WriteRoute::Primary(primary) => Box::pin(crate::forward::cmdb_hint(
+                Arc::clone(&self.cluster),
+                primary,
+                w,
+            )),
+            WriteRoute::Here => self.local.write_cmdb_hint(w),
+            WriteRoute::NoLease => Box::pin(async { Err(no_lease()) }),
+        }
+    }
     // REQ: API-015, CLU-002 (ADR-903 §4) — a replica lists the primary's secrets (with its own
     // store, credential fields and node-local references); without the primary, or with one too
     // old to answer, its own copy marked stale.

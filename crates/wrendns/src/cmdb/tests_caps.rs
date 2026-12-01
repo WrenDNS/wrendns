@@ -513,8 +513,12 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
             .to_ascii_lowercase();
         let allowed_kind_only = name == "forward.rs";
         let hits = text.matches("cmdb").count();
-        let kind_hits =
-            text.matches("managedkind::cmdb").count() + text.matches("\"cmdb\"").count();
+        // REQ: DSC-919 (T31.10a) - forward.rs also carries the CMDB hint's write to the primary,
+        // whole and unread (its tokens are counted here; nothing in it reads a hint's value).
+        let kind_hits = text.matches("managedkind::cmdb").count()
+            + text.matches("\"cmdb\"").count()
+            + text.matches("cmdb_hint").count()
+            + text.matches("cmdbhint").count();
         if hits > 0 && !(allowed_kind_only && hits == kind_hits) {
             bad.push(f.display().to_string());
         }
@@ -542,6 +546,57 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
         readers.is_empty(),
         "these files read the CMDB store: {readers:?}"
     );
+    // REQ: DSC-919, DSC-901 (T31.10a AC 1) - the CMDB hint has exactly one display-only reader, the
+    // display-name order (`cmdb_hint::display`), called by the device list in `api_backend.rs`
+    // alone. Every other use of the module stores, drops or names the kind; none reads a value.
+    let mut uses: Vec<(String, String)> = Vec::new();
+    let mut all: Vec<PathBuf> = Vec::new();
+    rust_files(&src, &mut all);
+    for f in all {
+        let rel = f
+            .strip_prefix(&src)
+            .unwrap_or(&f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "cmdb_hint.rs" || rel.ends_with("_tests.rs") || rel.contains("/tests") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&f).unwrap_or_default();
+        for (at, _) in text.match_indices("cmdb_hint::") {
+            let item: String = text
+                .get(at + "cmdb_hint::".len()..)
+                .unwrap_or_default()
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            // The API crate's module (`wrendns_api::cmdb_hint_api::…`) is its types, not the store.
+            if text.get(at.saturating_sub(4)..at) == Some("api_") || item.is_empty() {
+                continue;
+            }
+            uses.push((rel.clone(), item));
+        }
+    }
+    let readers: Vec<&(String, String)> = uses.iter().filter(|(_, i)| i == "display").collect();
+    assert_eq!(
+        readers.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(),
+        ["api_backend.rs"],
+        "the one display-only reader of the CMDB hint: {uses:?}"
+    );
+    let allowed = ["display", "write", "WriteError", "prune", "KIND"];
+    let other: Vec<&(String, String)> = uses
+        .iter()
+        .filter(|(_, i)| !allowed.contains(&i.as_str()))
+        .collect();
+    assert!(other.is_empty(), "these read the CMDB hint: {other:?}");
+    // And the DNS path, matching, identification, filtering and groups never name the module.
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap_or_default();
+        assert!(
+            !text.contains("cmdb_hint::display") && !text.contains("cmdb_hint::write"),
+            "{} uses the CMDB hint",
+            f.display()
+        );
+    }
 }
 
 // -- the figures at the caps (run by hand) -----------------------------------------------------

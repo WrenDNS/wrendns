@@ -497,6 +497,36 @@ pub(crate) fn strip_shared(shared: &mut Value) -> Vec<(String, String)> {
     out
 }
 
+/// REQ: DSC-919, CLU-010 (T31.10a) - the shared configuration as published while a member does not
+/// know `[[client]] owner`: every device without it (`client` refuses unknown fields on an older
+/// build). The owner is shown only, so nothing else needs it meanwhile.
+pub(crate) fn strip_owners(shared: &mut Value) {
+    if let Some(list) = shared.get_mut("client").and_then(Value::as_array_mut) {
+        for c in list {
+            if let Some(o) = c.as_object_mut() {
+                o.remove("owner");
+            }
+        }
+    }
+}
+
+/// REQ: DSC-919, CLU-010 (T31.10a) - `blob` as published while a member does not know the owner:
+/// no `client` row carries one (an older build refuses such a row when a promoted replica adopts
+/// the rows). A blob that is not a document is returned as it was.
+pub(crate) fn strip_owners_blob(blob: &[u8]) -> Vec<u8> {
+    let Ok(mut doc) = serde_json::from_slice::<crate::node_managed::Doc>(blob) else {
+        return blob.to_vec();
+    };
+    for e in &mut doc.entries {
+        if e.kind == crate::managed::CLIENT
+            && let Some(o) = e.body.as_object_mut()
+        {
+            o.remove("owner");
+        }
+    }
+    serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
+}
+
 /// The map rows of `entries` as `(name, id)`.
 pub(crate) fn map_of_entries(entries: &[crate::node_managed::Entry]) -> Vec<(String, String)> {
     entries

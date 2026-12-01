@@ -90,6 +90,9 @@ pub(crate) enum Write {
     /// on the primary, which owns the ownership ledger. Gated by `Feature::DnsProviderLedger` before it
     /// is sent (an older primary refuses the unknown write).
     DnsProvider(DnsProviderOp),
+    /// REQ: DSC-919 (T31.10a) - the companion's display hint (`cmdb_hint`), stored on the primary. Carried
+    /// here, never read: an older primary refuses the unknown write (the replica says 503).
+    CmdbHint(wrendns_api::cmdb_hint_api::CmdbHintWrite),
 }
 
 /// REQ: API-014 (ADR-903 §4) — what forward logging shows of a write: everything but a
@@ -145,6 +148,12 @@ impl std::fmt::Debug for Write {
             Self::ListsRefresh(a) => f.debug_tuple("ListsRefresh").field(a).finish(),
             Self::SnmpTest(a) => f.debug_tuple("SnmpTest").field(a).finish(),
             Self::DnsProvider(a) => f.debug_tuple("DnsProvider").field(a).finish(),
+            // The hint's own fields are not logged.
+            Self::CmdbHint(a) => f
+                .debug_struct("CmdbHint")
+                .field("id", &a.id)
+                .field("by", &a.by)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -363,6 +372,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
         Write::ListsRefresh(w) => return apply_lists_refresh(src, local, peer, via, w).await,
         Write::SnmpTest(w) => return apply_snmp_test(src, local, peer, via, w).await,
         Write::DnsProvider(w) => return apply_dns_provider(local, peer, via, w).await,
+        Write::CmdbHint(w) => return apply_cmdb_hint(src, local, peer, via, w).await,
     };
     match result {
         Ok(c) => {
@@ -508,6 +518,39 @@ async fn apply_snmp_test(
     }
     match r {
         Ok(res) => Answer::Ok(serde_json::to_value(res).unwrap_or_default()),
+        Err(p) => Answer::Err(p.into()),
+    }
+}
+
+/// REQ: DSC-919 (T31.10a) - a forwarded display hint (`cmdb_hint`), stored here (the primary) and audited with the
+/// caller and the entry node.
+async fn apply_cmdb_hint(
+    src: &Sources,
+    local: &Shared,
+    peer: &str,
+    via: &str,
+    mut w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
+) -> Answer {
+    let by = w.by.clone();
+    let id = w.id.clone();
+    w.by = format!("{by} via {via}");
+    let r = local.write_cmdb_hint(w).await;
+    if let (Ok(c), Some(auth)) = (&r, src.auth.get()) {
+        let actor = Actor {
+            name: format!("{by} via {via}"),
+            kind: "cluster",
+            remote: Some(format!("node {peer}")),
+            reason: None,
+        };
+        auth.record(
+            &actor,
+            "client.cmdb_hint",
+            &id,
+            &serde_json::json!({ "before": c.before, "after": c.after, "configVersion": c.config_version }),
+        );
+    }
+    match r {
+        Ok(c) => Answer::Ok(serde_json::to_value(c).unwrap_or_default()),
         Err(p) => Answer::Err(p.into()),
     }
 }
@@ -824,7 +867,28 @@ pub(crate) async fn client(
     primary: Option<String>,
     w: ClientWrite,
 ) -> Result<ClientChange, Problem> {
+    // REQ: DSC-919, CLU-010 (T31.10a) - an older primary refuses a device with an `owner`: said
+    // here, before it is sent (the primary checks again).
+    if w.input
+        .as_ref()
+        .is_some_and(|i| i.owner.as_deref().is_some_and(|o| !o.trim().is_empty()))
+    {
+        crate::upgrade_gate::enforce(Some(&cluster), wrendns_cluster::gate::Feature::ClientOwners)
+            .map_err(|why| {
+                Problem::new(Code::UpgradeRequired, why)
+                    .hint("Upgrade the member named, then set the owner again. DNS is unaffected.")
+            })?;
+    }
     send(&cluster, primary, w.into()).await
+}
+
+/// REQ: DSC-919 (T31.10a) - forwards a display hint (`cmdb_hint`) to the primary.
+pub(crate) async fn cmdb_hint(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
+) -> Result<wrendns_api::cmdb_hint_api::CmdbHintChange, Problem> {
+    send(&cluster, primary, Write::CmdbHint(w)).await
 }
 
 #[cfg(test)]

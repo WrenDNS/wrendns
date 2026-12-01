@@ -2933,6 +2933,20 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
                 );
             }
         }
+        // REQ: DSC-919 (T31.10a) - the owner is a person's name set by hand: not blank, and short.
+        if let Some(o) = &c.owner {
+            if o.trim().is_empty() {
+                r.err(
+                    format!("{p}.owner"),
+                    "must not be empty (leave the line out for no owner)",
+                );
+            } else if o.len() > crate::schema::OWNER_MAX {
+                r.err(
+                    format!("{p}.owner"),
+                    format!("at most {} bytes", crate::schema::OWNER_MAX),
+                );
+            }
+        }
         // A name of the ID's form would read as an ID in `/api/v1/clients/{id}`: the ID wins there.
         if crate::schema::is_device_id(&c.name) {
             r.warn(format!(

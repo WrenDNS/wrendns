@@ -174,9 +174,17 @@ pub(crate) fn effective(file: &Config) -> Config {
 /// (`mints` false: a command-line load), which applies the stored IDs and writes nothing.
 pub(crate) fn with_device_ids(file: &Config, mints: bool) -> Config {
     let cfg = unpinned(file);
-    if mints && takes_writes(file) && crate::client_ids::mint(&cfg) {
-        return unpinned(file);
+    if !(mints && takes_writes(file)) {
+        return cfg;
     }
+    let cfg = if crate::client_ids::mint(&cfg) {
+        unpinned(file)
+    } else {
+        cfg
+    };
+    // REQ: DSC-919 (T31.10a) - the CMDB hints of devices that are gone are dropped, so the hints
+    // never outgrow the registry (they are not configuration: nothing is built again).
+    crate::cmdb_hint::prune(&cfg);
     cfg
 }
 
@@ -1356,6 +1364,11 @@ impl Primary {
         crate::upgrade_gate::enforce(Some(self.cluster.as_ref()), Feature::RegistryIds).is_ok()
     }
 
+    /// REQ: DSC-919 (T31.10a, CLU-010) - whether every member knows `[[client]] owner`.
+    fn owners_known(&self) -> bool {
+        crate::upgrade_gate::enforce(Some(self.cluster.as_ref()), Feature::ClientOwners).is_ok()
+    }
+
     /// The pinned manifest the primary serves, when pinned.
     fn pinned_manifest(&self) -> Option<ClusterManifest> {
         self.ro.pinned.as_ref()?;
@@ -1423,6 +1436,11 @@ impl Primary {
             // them, and travel in the node-managed blob meanwhile.
             if !self.ids_known() {
                 shared_ids = crate::client_ids::strip_shared(&mut shared_v);
+            }
+            // REQ: DSC-919 (T31.10a, CLU-010) - nor one with an owner: the owners stay out until
+            // every member knows the field (they are shown only, so a member shows none meanwhile).
+            if !self.owners_known() {
+                crate::client_ids::strip_owners(&mut shared_v);
             }
             let shared = serde_json::to_vec(&shared_v).unwrap_or_default();
             let compiled = self.sources.lists.load_full().and_then(|l| {
@@ -1552,6 +1570,7 @@ impl Primary {
             // REQ: DSC-919 (T42.1, CLU-010) - and the devices' IDs move to their own entries
             // while a member does not know them.
             let ids_known = self.ids_known();
+            let owners_known = self.owners_known();
             // The IDs held out of the shared configuration need a blob to travel in.
             let blob = match blob {
                 None if !ids_known && !shared_ids.is_empty() => {
@@ -1560,13 +1579,18 @@ impl Primary {
                 b => b,
             };
             match blob {
-                Some(b) if crate::upgrade_gate::HOLD.active() || !ids_known => {
+                Some(b) if crate::upgrade_gate::HOLD.active() || !ids_known || !owners_known => {
                     let mut held = b;
                     if crate::upgrade_gate::HOLD.active() {
                         held = crate::node_managed::strip_held(&held);
                     }
                     if !ids_known {
                         held = crate::node_managed::strip_ids(&held, &shared_ids);
+                    }
+                    // REQ: DSC-919 (T31.10a, CLU-010) - an older member refuses a `client` row
+                    // with an owner when it adopts the rows.
+                    if !owners_known {
+                        held = crate::client_ids::strip_owners_blob(&held);
                     }
                     let hh = hash(&held);
                     (Some(held), hh)

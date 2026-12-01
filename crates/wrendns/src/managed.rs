@@ -1046,6 +1046,7 @@ mod tests {
             kind: None,
             location: None,
             id: None,
+            owner: None,
         }
     }
 

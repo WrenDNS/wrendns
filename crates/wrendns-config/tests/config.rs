@@ -610,6 +610,33 @@ id = "ci_0123456789abcdef0123456789abcdef"
     ));
 }
 
+/// REQ: DSC-919 (T31.10a, ADR-1118 point 2) - `[[client]] owner`: a person's name set by hand,
+/// kept as written; a blank or over-long one is refused at its path.
+#[test]
+fn dsc_919_owner_is_read_and_checked() {
+    let ok =
+        load_str("[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\nowner = \"Alex Example\"\n")
+            .unwrap();
+    assert_eq!(ok.config.client[0].owner.as_deref(), Some("Alex Example"));
+    let none = load_str("[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\n").unwrap();
+    assert!(none.config.client[0].owner.is_none());
+    let long = "x".repeat(wrendns_config::OWNER_MAX + 1);
+    for bad in ["", "   ", long.as_str()] {
+        let errs = load_str(&format!(
+            "[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\nowner = \"{bad}\"\n"
+        ))
+        .unwrap_err();
+        assert_eq!(paths(&errs), ["client[0].owner"], "{bad:?}: {errs:?}");
+    }
+    let at_max = "x".repeat(wrendns_config::OWNER_MAX);
+    assert!(
+        load_str(&format!(
+            "[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\nowner = \"{at_max}\"\n"
+        ))
+        .is_ok()
+    );
+}
+
 #[test]
 fn flt_008_block_modes() {
     let loaded = load_str(

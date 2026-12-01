@@ -1785,6 +1785,21 @@ pub struct ClientInfo {
     /// writes; false elsewhere.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub id_from_node_map: bool,
+    /// REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand
+    /// (`[[client]] owner`). Shown only; it never names, matches or groups the device. At privacy
+    /// level 1 and above it is a hashed label (`ownerHidden`), as names are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Alex Example")]
+    pub owner: Option<String>,
+    /// REQ: DSC-919 (T31.10a) - `owner` is hashed (privacy level 1 and above): it cannot be read,
+    /// and a form must not send it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_hidden: bool,
+    /// REQ: DSC-919, DSC-901 (T31.10a, ADR-1118 point 2) - the CMDB companion's display hint for
+    /// this device, when it wrote one: shown beside the configured name, never used for a DNS name,
+    /// a matcher, a group or a policy. The configured name always comes first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cmdb_hint: Option<crate::cmdb_hint_api::CmdbHintInfo>,
 }
 
 /// REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,
@@ -1915,6 +1930,11 @@ pub struct ClientInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "home")]
     pub location: Option<String>,
+    /// REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to (at most 128
+    /// bytes). Absent: the device keeps the owner it has; an empty string removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Alex Example")]
+    pub owner: Option<String>,
 }
 
 /// What a device change did, or would do with `dryRun=true` (AGT-002).
