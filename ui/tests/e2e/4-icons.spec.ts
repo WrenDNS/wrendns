@@ -2,7 +2,10 @@
 // to, the colour and letter of a name that has none, the names that wear no icon, the generated
 // brand data, and how a stored choice is read back. (The page behaviour is `1-ui.spec.ts`.)
 import { expect, test } from '@playwright/test';
-import { BRANDS } from '../../src/lib/icons/brands';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+// The glyph data is the JSON the node serves (ADR-1125 point 25).
+const BRANDS = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../src/lib/icons/brands.json'), 'utf8')) as Record<string, [string, string, number?]>;
 import { BRAND_OF, BRAND_TITLE } from '../../src/lib/icons/map.data';
 import { brandFor, inkFor, isHashed, isInternal, letterOf, registrable } from '../../src/lib/icons/map';
 import { DEFAULT_PREFS, ICON_PX, parsePrefs } from '../../src/lib/icons/prefs';

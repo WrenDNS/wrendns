@@ -946,6 +946,16 @@
           "description": "REQ: API-902 (T27.13, ADR-956 §6) — an admin changed a guarded setting (a listener, the API\naddress, TLS, proxies, secret keys, cluster, restart): once when it is applied or staged and\nagain on its outcome (confirmed, rolled back with the reason, restarting), from the audit\nlog's `settings.guarded*` records, so a second channel sees what an attacker with an admin\nsession does.",
           "type": "string",
           "const": "guarded_setting_changed"
+        },
+        {
+          "description": "REQ: API-910 (T43.6, ADR-1124 point 19) — an update rollout stopped with a node restored or\none that could not be restored (warning; once per rollout). The primary sends it through\nevery alert destination whatever the rules: a rule for it can only add destinations, never\ntake one away.",
+          "type": "string",
+          "const": "update_failed"
+        },
+        {
+          "description": "REQ: API-910 (T43.6, ADR-1124 points 18 and 19, design 5.2) — the primary performed an\nupdate's start, Retry or Continue (the account, the node it was entered on, the kind of\nproof, the operation), or locked a node's forwarded proofs after too many failures (info;\nonce each, from the primary's audit log). The primary sends it through every alert\ndestination whatever the rules (a rule for it can only add destinations): it is how an admin\nlearns of an update they did not make.",
+          "type": "string",
+          "const": "update_action"
         }
       ]
     },

@@ -510,6 +510,9 @@ test('obs_902 admin sets geoip limits', async ({ browser }) => {
 // downloaded to disk and installed after its tree has been read in full, has its own status, size check and
 // delete, and is switched off again.
 test('obs_902 admin turns on the city database', async ({ browser }) => {
+  // Two downloads, each waited for up to 30 s, and a 6 s wait at the end: more than the 30 s default
+  // on a busy runner (CI 2026-12-01).
+  test.setTimeout(120_000);
   const o = await card(browser);
   // The switches, with sizes and the licence line, before anything is downloaded.
   await expect(o.page.getByTestId('geoip-databases')).toBeVisible();

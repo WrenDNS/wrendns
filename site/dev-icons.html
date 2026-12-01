@@ -33,10 +33,10 @@
   <h2>How it works</h2>
   <ol class="steps">
     <li class="step"><b>A curated list</b> in <code>ui/scripts/brand-icons.mjs</code> says which domains belong to which brand, and which pack's glyph to use for it.</li>
-    <li class="step"><b>The generator</b> reads the two packs, minifies the glyph paths, and writes two committed files: <code>brands.ts</code> (a colour, a path, and sometimes a grid size per brand: a lazy chunk) and <code>map.data.ts</code> (the domains and the titles).</li>
+    <li class="step"><b>The generator</b> reads the two packs, minifies the glyph paths, and writes two committed files: <code>brands.json</code> (a colour, a path, and sometimes a grid size per brand: data the node serves at <code>/icons/brands.json</code>, outside the UI bundle, fetched when the first icon is drawn) and <code>map.data.ts</code> (the domains and the titles).</li>
     <li class="step"><b>The page</b> (<code>DomainIcon.svelte</code>) looks a name up by its longest matching suffix on whole labels. A brand it knows gets its colour as a tile with the glyph on it; any other name gets a monogram in a stable colour; a name of the network itself gets a house; a name the privacy level hid gets nothing.</li>
   </ol>
-  <p>Nothing is fetched at any point. The tile is drawn from data already in the page.</p>
+  <p>Nothing is fetched from a third party at any point. The glyphs come from the node's own <code>/icons/brands.json</code>, read once when the first brand icon is drawn; the tile is drawn from that data in the page.</p>
 </section>
 
 <section id="rules">
@@ -70,7 +70,7 @@ npm i --no-save simple-icons@16.38.0 bootstrap-icons@1.13.2 svgo@4.1.0
 node scripts/brand-icons.mjs</code></pre>
     <code>--no-save</code> keeps them out of <code>package.json</code>: they are tools for this script, not dependencies of the UI. Point <code>SIMPLE_ICONS_DIR</code> and <code>BOOTSTRAP_ICONS_DIR</code> at installed copies if you keep them elsewhere (svgo is found beside Simple Icons).</li>
     <li class="step"><b>Read what it reports</b>: how many brands came from each pack, the glyph data's size raw and gzipped, the brands that are in neither pack, and which of our service presets (<code>presets/services</code>) still have no icon. The gzipped size must not go up for a small addition; if it does, say why.</li>
-    <li class="step"><b>Review the diff</b> of <code>brands.ts</code> and <code>map.data.ts</code>. A new domain should be there, and nothing else should have moved.</li>
+    <li class="step"><b>Review the diff</b> of <code>brands.json</code> and <code>map.data.ts</code>. A new domain should be there, and nothing else should have moved.</li>
     <li class="step"><b>Add the names to the test</b> in <code>ui/tests/e2e/4-icons.spec.ts</code> (it runs without a browser): a name you added and the slug it must map to, and a look-alike that must not.</li>
     <li class="step"><b>Look at it</b> in the light and the dark theme at 16 and 20 px. A glyph that is a thin outline can vanish on a tile; a near-black brand flips to a light tile in the dark theme by itself.</li>
     <li class="step"><b>Update the docs</b> if the list of missing brands changed (<code>docs/running.md</code>, ADR-167's note), and the roadmap entry.</li>
@@ -111,8 +111,8 @@ node scripts/brand-icons.mjs</code></pre>
     <thead><tr><th>File</th><th>Role</th></tr></thead>
     <tbody>
       <tr><td><code>ui/scripts/brand-icons.mjs</code></td><td>The generator: the list, the Bootstrap colours, the pins. Edit this.</td></tr>
-      <tr><td><code>ui/src/lib/icons/brands.ts</code>, <code>map.data.ts</code></td><td>Generated and committed. Never edit by hand.</td></tr>
-      <tr><td><code>ui/src/lib/icons/DomainIcon.svelte</code>, <code>map.ts</code>, <code>brands.svelte.ts</code></td><td>The tile, the lookup (longest suffix, monogram colour and letter), and the lazy loader.</td></tr>
+      <tr><td><code>ui/src/lib/icons/brands.json</code>, <code>map.data.ts</code></td><td>Generated and committed. Never edit by hand. The node embeds <code>brands.json</code> and serves it.</td></tr>
+      <tr><td><code>ui/src/lib/icons/DomainIcon.svelte</code>, <code>map.ts</code>, <code>brands.svelte.ts</code></td><td>The tile, the lookup (longest suffix, monogram colour and letter), and the loader that fetches the glyphs once.</td></tr>
       <tr><td><code>ui/src/lib/icons/prefs.ts</code>, <code>prefs.svelte.ts</code></td><td>The per-browser choice of style and size (Settings → Account → Domain icons).</td></tr>
       <tr><td><code>ui/tests/e2e/4-icons.spec.ts</code></td><td>The tests that need no browser: the map, the data, the preferences.</td></tr>
       <tr><td><code>docs/third-party-notices.md</code></td><td>The licence notices. Update it with every pack.</td></tr>

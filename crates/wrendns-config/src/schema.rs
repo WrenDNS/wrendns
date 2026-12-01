@@ -1729,6 +1729,18 @@ pub enum AlertWhen {
     /// log's `settings.guarded*` records, so a second channel sees what an attacker with an admin
     /// session does.
     GuardedSettingChanged,
+    /// REQ: API-910 (T43.6, ADR-1124 point 19) — an update rollout stopped with a node restored or
+    /// one that could not be restored (warning; once per rollout). The primary sends it through
+    /// every alert destination whatever the rules: a rule for it can only add destinations, never
+    /// take one away.
+    UpdateFailed,
+    /// REQ: API-910 (T43.6, ADR-1124 points 18 and 19, design 5.2) — the primary performed an
+    /// update's start, Retry or Continue (the account, the node it was entered on, the kind of
+    /// proof, the operation), or locked a node's forwarded proofs after too many failures (info;
+    /// once each, from the primary's audit log). The primary sends it through every alert
+    /// destination whatever the rules (a rule for it can only add destinations): it is how an admin
+    /// learns of an update they did not make.
+    UpdateAction,
 }
 
 /// REQ: FLT-014 (T7.20) — one rewrite.

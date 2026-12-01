@@ -1575,6 +1575,46 @@ impl Backend for Federated {
     ) -> wrendns_api::BoxFuture<Result<wrendns_api::model::UpdateStatus, Problem>> {
         self.local.check_updates()
     }
+    // REQ: API-910, CLU-902 (T43.6) — the update routes are answered by the node serving the UI:
+    // it holds every member's heartbeat and the primary's rollout record, and forwards the plan
+    // and the operations to the primary itself (`update_api`).
+    fn update_overview(
+        &self,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateOverview, Problem>> {
+        self.local.update_overview()
+    }
+    fn update_plan(
+        &self,
+        by: String,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdatePlan, Problem>> {
+        self.local.update_plan(by)
+    }
+    fn update_operate(
+        &self,
+        call: wrendns_api::updates_api::UpdateCall,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateDone, Problem>> {
+        self.local.update_operate(call)
+    }
+    // REQ: API-910 (T43.6) — an OIDC admin's proof flow: the node's own backend hands it to the
+    // primary, the only member that holds the flow.
+    fn update_proof_begin(
+        &self,
+        begin: wrendns_api::updates_api::UpdateOidcBegin,
+    ) -> wrendns_api::BoxFuture<Result<String, Problem>> {
+        self.local.update_proof_begin(begin)
+    }
+    fn update_proof_callback(
+        &self,
+        callback: wrendns_api::updates_api::UpdateOidcCallback,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateOidcReturn, Problem>> {
+        self.local.update_proof_callback(callback)
+    }
+    fn update_proof_code(
+        &self,
+        call: wrendns_api::updates_api::UpdateCodeCall,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::updates_api::UpdateProofDone, Problem>> {
+        self.local.update_proof_code(call)
+    }
     fn promote_plan(
         &self,
         req: &PromoteRequest,
