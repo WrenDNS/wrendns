@@ -1332,8 +1332,12 @@ fn update_failures(sources: &crate::http::Sources) -> Vec<(String, String)> {
 /// `update_failed` through every alert destination configured on it: a rule of its own for each
 /// condition no configured rule names (no destination, no rule).
 pub(crate) fn with_update_rules(mut rules: Vec<AlertRule>, cfg: &Config) -> Vec<AlertRule> {
-    let to: Vec<wrendns_config::SafeString> =
-        cfg.alerts.destination.iter().map(|d| d.name.clone()).collect();
+    let to: Vec<wrendns_config::SafeString> = cfg
+        .alerts
+        .destination
+        .iter()
+        .map(|d| d.name.clone())
+        .collect();
     if to.is_empty() {
         return rules;
     }

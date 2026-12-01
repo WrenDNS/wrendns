@@ -583,7 +583,11 @@ async fn cheap_refusal(
         now_ms,
         claims: HashMap::new(),
     };
-    Some(sender_record(&s, peer, o.epoch).err().unwrap_or(Reason::NotPrimary))
+    Some(
+        sender_record(&s, peer, o.epoch)
+            .err()
+            .unwrap_or(Reason::NotPrimary),
+    )
 }
 
 /// REQ: CLU-902, OPS-903 (T43.5, design 6.5) — a single node's own order (no cluster): judged by the
@@ -806,6 +810,21 @@ pub(crate) fn marks(s: &Snapshot, peer: &str) -> bool {
             && known_primary(s).is_ok_and(|m| m.node_id == peer))
 }
 
+/// An `update.step`'s checks, then its window. REQ: CLU-902 (ADR-1125 point 23a) — the window's
+/// file write and its sync run off the async workers.
+async fn checked_step(
+    src: &Arc<crate::http::Sources>,
+    snap: &Snapshot,
+    peer: &str,
+    o: &Order,
+) -> Result<(), Reason> {
+    check_step(snap, peer, o)?;
+    let (s, ord) = (Arc::clone(src), o.clone());
+    tokio::task::spawn_blocking(move || start_step_window(&s, &ord))
+        .await
+        .unwrap_or(Err(Reason::WindowUnwritable))
+}
+
 /// The checks, then the helper.
 async fn take(
     src: &Arc<crate::http::Sources>,
@@ -817,18 +836,7 @@ async fn take(
     paths: super::Paths,
 ) -> Value {
     let checked = if kind == KIND_STEP {
-        match check_step(snap, peer, o) {
-            Err(r) => Err(r),
-            Ok(()) => {
-                // REQ: CLU-902 (ADR-1125 point 23a) — the window's file write and its sync run off
-                // the async workers.
-                let (s, ord) = (Arc::clone(src), o.clone());
-                tokio::task::spawn_blocking(move || start_step_window(&s, &ord))
-                    .await
-                    .unwrap_or(Err(Reason::WindowUnwritable))
-                    .map(|()| None)
-            }
-        }
+        checked_step(src, snap, peer, o).await.map(|()| None)
     } else {
         check_job_verb(snap, peer, o).map(Some)
     };

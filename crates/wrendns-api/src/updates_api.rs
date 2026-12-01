@@ -188,6 +188,7 @@ pub struct UpdateTargetInfo {
 
 /// One member as this node sees it.
 #[derive(Debug, Clone, Serialize, ToSchema)]
+#[allow(clippy::struct_excessive_bools)] // independent facts of one moment
 #[serde(rename_all = "camelCase")]
 pub struct UpdateNodeInfo {
     /// The node's ID (`local` on a single node).
@@ -367,7 +368,10 @@ pub(crate) fn admin_routes(backend: Shared, auth: Arc<Auth>) -> Router {
             "/api/v1/updates/rollout/nodes/{node}/retry",
             post(update_retry),
         )
-        .route("/api/v1/updates/rollout/nodes/{node}/skip", post(update_skip))
+        .route(
+            "/api/v1/updates/rollout/nodes/{node}/skip",
+            post(update_skip),
+        )
         .with_state((backend, auth))
 }
 
@@ -442,10 +446,10 @@ pub fn check_bake(secs: Option<u32>) -> Result<u32, Problem> {
 pub fn check_reason(r: Option<&str>) -> Result<String, Problem> {
     let r = r.map(str::trim).unwrap_or_default();
     if r.chars().count() > REASON_MAX || r.chars().any(char::is_control) {
-        return Err(
-            Problem::invalid(format!("`reason`: one line of at most {REASON_MAX} characters"))
-                .field("reason"),
-        );
+        return Err(Problem::invalid(format!(
+            "`reason`: one line of at most {REASON_MAX} characters"
+        ))
+        .field("reason"));
     }
     Ok(r.to_owned())
 }
@@ -535,28 +539,30 @@ async fn operate(
     };
     match backend.update_operate(call).await {
         Ok(done) => {
-            // REQ: API-910 (design 8.2) — audited on the entry node (and on the primary, by the
-            // primary): who, from which entry node, the plan, the reason and the kind of proof;
-            // never the password or the code.
-            if let Some(o) = detail.as_object_mut() {
+            // REQ: API-910 (design 8.2) — audited on the entry node when another node (the primary)
+            // performed it; the primary writes its own row (`role: primary`), so a request made on
+            // the primary itself has that one. Who, from which entry node, the plan, the reason and
+            // the kind of proof; never the password or the code.
+            let forwarded = done.entry != done.primary;
+            if let Some(o) = detail.as_object_mut().filter(|_| forwarded) {
                 o.insert("rollout".into(), done.rollout.id.clone().into());
                 o.insert("state".into(), done.rollout.state.clone().into());
                 o.insert("entryNode".into(), done.entry.clone().into());
                 o.insert("primary".into(), done.primary.clone().into());
-                o.insert("forwarded".into(), (done.entry != done.primary).into());
+                o.insert("forwarded".into(), true.into());
                 o.insert("role".into(), "entry".into());
                 if !done.proof.is_empty() {
                     o.insert("proof".into(), done.proof.clone().into());
                 }
+                let actor = auth.actor(p, remote(auth, ext, headers), reason(headers));
+                let target = done.rollout.id.clone();
+                let (a2, d) = (Arc::clone(auth), o.clone());
+                let _ = crate::blocking(move || {
+                    a2.record(&actor, action, &target, &serde_json::Value::Object(d));
+                    Ok(())
+                })
+                .await;
             }
-            let actor = auth.actor(p, remote(auth, ext, headers), reason(headers));
-            let target = done.rollout.id.clone();
-            let (a2, act) = (Arc::clone(auth), actor);
-            let _ = crate::blocking(move || {
-                a2.record(&act, action, &target, &detail);
-                Ok(())
-            })
-            .await;
             let status = if action == "update.cancel" {
                 StatusCode::OK
             } else {
@@ -606,9 +612,8 @@ pub(crate) async fn update_start(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    let checked = check_bake(req.bake_secs).and_then(|b| {
-        check_reason(req.reason.as_deref()).map(|r| (b, r))
-    });
+    let checked =
+        check_bake(req.bake_secs).and_then(|b| check_reason(req.reason.as_deref()).map(|r| (b, r)));
     let (bake_secs, why) = match checked {
         Ok(v) => v,
         Err(e) => return e.into_response(),

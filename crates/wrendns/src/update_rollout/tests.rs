@@ -2342,6 +2342,7 @@ fn accept(_: &crate::http::Sources, _: &Entry, _: &Request) -> Result<String, Re
 // for start, Retry, Continue and Cancel; and every start, Retry and Continue makes the
 // `update_action` alert name the account, the entry node, the kind of proof and the operation.
 #[test]
+#[allow(clippy::many_single_char_names)] // the world, the plan, the record, a row, a sentence
 fn api_910_the_primary_audits_what_it_performed_and_raises_update_action() {
     let dir = tempfile::tempdir().unwrap();
     let src = sources_with_auth(dir.path());
@@ -2403,11 +2404,19 @@ fn api_910_the_primary_audits_what_it_performed_and_raises_update_action() {
     let cancelled = rows.iter().find(|e| e.action == "update.cancel").unwrap();
     assert!(cancelled.detail.contains("\"forwarded\":false"));
     assert!(!cancelled.detail.contains("\"proof\""));
-    let alerts =
-        crate::alerts::recent_update_actions(auth, crate::maintenance::now_ms() / 1000);
-    assert_eq!(alerts.len(), 1, "start, Retry and Continue only: {alerts:?}");
+    let alerts = crate::alerts::recent_update_actions(auth, crate::maintenance::now_ms() / 1000);
+    assert_eq!(
+        alerts.len(),
+        1,
+        "start, Retry and Continue only: {alerts:?}"
+    );
     let s = &alerts[0].1;
-    for part in ["alice", "pi-b", "password_totp", "started an update to 1.5.0"] {
+    for part in [
+        "alice",
+        "pi-b",
+        "password_totp",
+        "started an update to 1.5.0",
+    ] {
         assert!(s.contains(part), "{part}: {s}");
     }
     for (action, node, words) in [
@@ -2417,7 +2426,10 @@ fn api_910_the_primary_audits_what_it_performed_and_raises_update_action() {
         let d = serde_json::json!({"role": "primary", "node": node, "user": "bob",
             "entryNode": "pi-c", "proof": "oidc"});
         let s = crate::alerts::update_action_summary(action, &d).unwrap();
-        assert!(s.contains(words) && s.contains("bob") && s.contains("oidc"), "{s}");
+        assert!(
+            s.contains(words) && s.contains("bob") && s.contains("oidc"),
+            "{s}"
+        );
         let mut entry_row = d.clone();
         entry_row["role"] = "entry".into();
         assert!(
@@ -2439,7 +2451,10 @@ fn api_910_the_rollouts_events_and_counts() {
     assert_eq!(kinds(&signals::diff(None, &r0)), ["update.started"]);
     let mut r1 = r0.clone();
     r1.steps[0].state = ss::ORDERED.into();
-    assert_eq!(kinds(&signals::diff(Some(&r0), &r1)), ["update.node_started"]);
+    assert_eq!(
+        kinds(&signals::diff(Some(&r0), &r1)),
+        ["update.node_started"]
+    );
     let mut r2 = r1.clone();
     r2.steps[0].state = ss::UPDATED.into();
     r2.steps[0].job_id = "j".into();
@@ -2503,9 +2518,7 @@ fn api_910_the_rollouts_events_and_counts() {
 fn api_910_health_notes_are_raised_and_cleared() {
     use crate::update_node::view::{HelperState, HelperView, JobView, StatusView};
     let codes = |v: Vec<wrendns_api::model::HealthReason>| {
-        v.into_iter()
-            .map(|r| (r.code, r.level))
-            .collect::<Vec<_>>()
+        v.into_iter().map(|r| (r.code, r.level)).collect::<Vec<_>>()
     };
     let mut rec = Sim::start(three(), 300).rec;
     rec.steps[0].state = ss::RESTORED.into();
@@ -2516,7 +2529,10 @@ fn api_910_health_notes_are_raised_and_cleared() {
     );
     for after in [rs::RUNNING, rs::CANCELLED, rs::FINISHED_WITH_SKIPS] {
         rec.state = after.into();
-        assert!(signals::health_reasons(Some(&rec), None).is_empty(), "{after}");
+        assert!(
+            signals::health_reasons(Some(&rec), None).is_empty(),
+            "{after}"
+        );
     }
     let view = |state: HelperState, job: Option<&str>, note: Option<&str>| HelperView {
         state,
@@ -2532,7 +2548,11 @@ fn api_910_health_notes_are_raised_and_cleared() {
         }),
         note: note.map(ToOwned::to_owned),
     };
-    let h = view(HelperState::Present, Some("restore_failed"), Some("restore_mismatch"));
+    let h = view(
+        HelperState::Present,
+        Some("restore_failed"),
+        Some("restore_mismatch"),
+    );
     assert_eq!(
         codes(signals::health_reasons(None, Some(&h))),
         [
@@ -2547,9 +2567,13 @@ fn api_910_health_notes_are_raised_and_cleared() {
             None,
             Some(&view(HelperState::Unreachable, None, None))
         )),
-        [("update_helper_unreachable".to_owned(), "degraded".to_owned())]
+        [(
+            "update_helper_unreachable".to_owned(),
+            "degraded".to_owned()
+        )]
     );
-    let outdated = signals::health_reasons(None, Some(&view(HelperState::UnitsOutdated, None, None)));
+    let outdated =
+        signals::health_reasons(None, Some(&view(HelperState::UnitsOutdated, None, None)));
     assert_eq!(
         codes(outdated.clone()),
         [("update_helper_units_outdated".to_owned(), "info".to_owned())]

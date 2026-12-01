@@ -89,7 +89,11 @@ async fn api_910_update_operations_need_an_admins_session() {
         .unwrap();
     let (cookie, csrf) = app.session_for(&op);
     for uri in OPS {
-        let (s, _, _) = send(&app, with_session(&cookie, &csrf, "POST", uri, start_body())).await;
+        let (s, _, _) = send(
+            &app,
+            with_session(&cookie, &csrf, "POST", uri, start_body()),
+        )
+        .await;
         assert_eq!(s, StatusCode::FORBIDDEN, "operator: {uri}");
     }
     assert!(fake.update_calls.lock().unwrap().is_empty());
@@ -114,7 +118,9 @@ async fn api_910_update_operations_need_an_admins_session() {
     let calls = fake.update_calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 4);
     assert!(calls.iter().all(|c| c.by == "root"));
-    assert!(matches!(&calls[0].op, UpdateOp::Start { plan_id, bake_secs: 300, .. } if plan_id == "p1"));
+    assert!(
+        matches!(&calls[0].op, UpdateOp::Start { plan_id, bake_secs: 300, .. } if plan_id == "p1")
+    );
     let p = calls[0].proof.as_ref().unwrap();
     assert_eq!(p.password.expose(), "correct horse battery");
     assert!(p.totp.is_empty());
@@ -124,7 +130,10 @@ async fn api_910_update_operations_need_an_admins_session() {
         "the code travels with the request"
     );
     assert!(matches!(&calls[1].op, UpdateOp::Retry { node } if node == "pi-b"));
-    assert!(calls[2].proof.is_none(), "no password: no proof (the primary refuses)");
+    assert!(
+        calls[2].proof.is_none(),
+        "no password: no proof (the primary refuses)"
+    );
     assert!(matches!(&calls[2].op, UpdateOp::Skip { node } if node == "pi-b"));
     assert_eq!(calls[3].op, UpdateOp::Cancel);
     // The secrets print nowhere.
@@ -167,7 +176,10 @@ async fn api_910_the_start_is_checked_at_the_entry_node() {
             ),
         )
         .await;
-        assert_eq!((s, v["field"].as_str()), (StatusCode::BAD_REQUEST, Some("reason")));
+        assert_eq!(
+            (s, v["field"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("reason"))
+        );
     }
     let (s, _, v) = send(
         &app,

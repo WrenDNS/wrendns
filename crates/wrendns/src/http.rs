@@ -585,7 +585,13 @@ fn update_metrics(src: &Sources, w: &mut PromWriter) {
         "gauge",
         "1 for this node's update helper state (absent, present, unreachable, disabled, units_outdated); none before the node first looked.",
     );
-    for s in ["absent", "present", "unreachable", "disabled", "units_outdated"] {
+    for s in [
+        "absent",
+        "present",
+        "unreachable",
+        "disabled",
+        "units_outdated",
+    ] {
         w.sample(
             "wrendns_update_helper",
             &[("state", s)],
@@ -769,6 +775,7 @@ fn cluster_metrics(src: &Sources, w: &mut PromWriter) {
     }
 }
 
+#[allow(clippy::too_many_lines)] // one call or family per subsystem
 pub(crate) fn render(src: &Sources) -> String {
     let mut w = PromWriter::new();
     render_process(&mut w, src);

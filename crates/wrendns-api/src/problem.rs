@@ -367,7 +367,7 @@ impl Code {
             Self::ReauthFailed => "The proof was refused",
             Self::LocalFactorRequired => "An authenticator code is needed",
             Self::RemoteNotAllowed => "Not through the remote connection",
-            Self::TooManyAttempts => "Too many attempts",
+            Self::TooManyAttempts => "Too many failed proofs",
             Self::TargetNotEmpty => "The target directory isn't empty",
             Self::AcknowledgementRequired => "A second acknowledgement is needed",
             Self::ClusteredNode => "The node is a cluster member",
@@ -390,9 +390,7 @@ impl Code {
             Self::Unavailable
             | Self::NodeUnreachable
             | Self::SecretsLocked
-            | Self::ProviderUnreachable => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            | Self::ProviderUnreachable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Unauthorized | Self::TotpRequired => StatusCode::UNAUTHORIZED,
             Self::Forbidden
@@ -496,16 +494,26 @@ pub struct Problem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Vec<Object>>)]
     pub diff: Option<Box<serde_json::Value>>,
-    /// REQ: API-910 (ADR-1124 point 19) — the code's own reason, where it has several
-    /// (`update_blocked`, `reauth_failed`, `plan_stale`, `too_many_attempts`, ...).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// REQ: API-910 — with `invalid_parameter`: the field at fault (`bakeSecs`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub field: Option<String>,
+    // REQ: API-910 (ADR-1124 point 19) — `reason` and `field`, where the code has them (boxed:
+    // every handler's error stays small; flattened into the problem's own fields).
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    #[schema(inline, value_type = ProblemExtra)]
+    pub extra: Option<Box<ProblemExtra>>,
     /// Seconds to wait, sent as `Retry-After` (rate limits).
     #[serde(skip)]
     pub retry_after: Option<u64>,
+}
+
+/// REQ: API-910 (ADR-1124 point 19) — what some codes add to a problem.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ProblemExtra {
+    /// The code's own reason, where it has several (`update_blocked`, `reauth_failed`,
+    /// `plan_stale`, `too_many_attempts`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// With `invalid_parameter`: the field at fault (`bakeSecs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
 }
 
 impl Problem {
@@ -518,8 +526,7 @@ impl Problem {
             detail: detail.into(),
             hint: None,
             diff: None,
-            reason: None,
-            field: None,
+            extra: None,
             retry_after: None,
         }
     }
@@ -527,15 +534,25 @@ impl Problem {
     /// REQ: API-910 — attaches the code's reason.
     #[must_use]
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
-        self.reason = Some(reason.into());
+        self.extra.get_or_insert_default().reason = Some(reason.into());
         self
     }
 
     /// REQ: API-910 — names the field at fault.
     #[must_use]
     pub fn field(mut self, field: impl Into<String>) -> Self {
-        self.field = Some(field.into());
+        self.extra.get_or_insert_default().field = Some(field.into());
         self
+    }
+
+    /// The code's reason, if it has one.
+    pub fn reason_of(&self) -> Option<&str> {
+        self.extra.as_ref().and_then(|e| e.reason.as_deref())
+    }
+
+    /// The field at fault, if named.
+    pub fn field_of(&self) -> Option<&str> {
+        self.extra.as_ref().and_then(|e| e.field.as_deref())
     }
 
     /// REQ: API-910 (ADR-1124 point 19) — sends the problem with `status` instead of its code's own

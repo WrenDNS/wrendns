@@ -117,10 +117,7 @@ impl Buckets {
         }
         let key = (entry.to_owned(), user.to_lowercase());
         if self.users.len() < KEEP || self.users.contains_key(&key) {
-            self.users
-                .entry(key)
-                .or_default()
-                .fail(now, USER_FAILURES);
+            self.users.entry(key).or_default().fail(now, USER_FAILURES);
         }
         if self.entries.len() >= KEEP && !self.entries.contains_key(entry) {
             return false;
@@ -172,7 +169,11 @@ pub(crate) fn actor(req: &Request, entry: &Entry) -> Actor {
         } else {
             req.by.clone()
         },
-        kind: if entry.forwarded { "cluster" } else { "session" },
+        kind: if entry.forwarded {
+            "cluster"
+        } else {
+            "session"
+        },
         remote: entry.forwarded.then(|| format!("node {}", entry.node)),
         reason: None,
     }
@@ -190,6 +191,7 @@ pub(crate) fn verify(
 }
 
 /// [`verify`] at `now` (Unix seconds).
+#[allow(clippy::too_many_lines)] // the refusals in the order they are checked, then the audit
 pub(crate) fn verify_at(
     src: &crate::http::Sources,
     entry: &Entry,

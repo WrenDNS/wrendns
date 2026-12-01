@@ -726,6 +726,7 @@ fn check_by(by: &str) -> Result<(), Refused> {
 /// REQ: CLU-902 (ADR-1124 points 11, 12, 15 and 17, design 6.5 to 6.8) — an operation on the
 /// primary (or a single node), with the proof checked by `verify` for that one request. Returns the
 /// record as it stands after it.
+#[cfg(test)]
 pub(crate) fn perform(
     hub: &Hub,
     src: &crate::http::Sources,

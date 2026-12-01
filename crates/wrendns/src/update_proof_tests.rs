@@ -40,8 +40,11 @@ fn fixture() -> Fixture {
     let src = crate::http::tests::sources_in(dir.path());
     let db = Arc::new(wrendns_store::state::State::open(&dir.path().join("state.db")).unwrap());
     let auth = Arc::new(Auth::new(db, Settings::default()));
-    auth.create_user("alice", PW, Role::Admin, false, NOW).unwrap();
-    let bob = auth.create_user("bob", PW, Role::Admin, false, NOW).unwrap();
+    auth.create_user("alice", PW, Role::Admin, false, NOW)
+        .unwrap();
+    let bob = auth
+        .create_user("bob", PW, Role::Admin, false, NOW)
+        .unwrap();
     auth.create_user("olive", PW, Role::Operator, false, NOW)
         .unwrap();
     let secret = wrendns_api::auth::crypto::new_totp_secret();
@@ -119,7 +122,14 @@ fn api_910_the_primary_checks_the_password_and_the_code() {
     );
     // A replica that names another admin with alice's password: bob's password is checked.
     assert_eq!(
-        v(&fwd, &req("bob", "alice's own password", &totp_code(&f.secret, NOW + 30))),
+        v(
+            &fwd,
+            &req(
+                "bob",
+                "alice's own password",
+                &totp_code(&f.secret, NOW + 30)
+            )
+        ),
         (403, "reauth_failed".into(), Some("wrong_password".into()))
     );
     assert_eq!(
@@ -164,9 +174,15 @@ fn api_910_forwarded_failures_count_per_entry_node_and_user() {
         (429, "too_many_attempts".into(), None),
         "that entry node and user are locked"
     );
-    assert_eq!(v(&Entry::direct("pi-a"), &req("alice", PW, ""), NOW).1, "password");
-    assert_eq!(v(&Entry::forwarded("pi-c"), &req("alice", PW, ""), NOW).1, "password");
-    assert!(audit(&f.src, "update.proof_locked").is_empty());
+    assert_eq!(
+        v(&Entry::direct("pi-a"), &req("alice", PW, ""), NOW).1,
+        "password"
+    );
+    assert_eq!(
+        v(&Entry::forwarded("pi-c"), &req("alice", PW, ""), NOW).1,
+        "password"
+    );
+    assert_eq!(audit(&f.src, "update.proof_locked").len(), 0);
     // 20 from one entry node, whatever the users (4 of them, 5 each).
     let d = Entry::forwarded("pi-d");
     for user in ["alice", "bob", "carol", "dave"] {
@@ -192,10 +208,7 @@ fn api_910_forwarded_failures_count_per_entry_node_and_user() {
         "update_action: {alerts:?}"
     );
     // 15 minutes later the entry node is taken again.
-    assert_eq!(
-        v(&d, &req("alice", PW, ""), NOW + LOCK_S + 1).1,
-        "password"
-    );
+    assert_eq!(v(&d, &req("alice", PW, ""), NOW + LOCK_S + 1).1, "password");
     // A proof entered on the primary counts in today's lockout (by user name).
     let direct = Entry::direct("pi-a");
     for _ in 0..6 {
@@ -240,9 +253,16 @@ fn api_910_no_secret_reaches_a_log_an_audit_row_or_an_event() {
     tracing::subscriber::with_default(sub, || {
         // Other tests' threads may have cached a callsite's interest without this subscriber.
         tracing::callsite::rebuild_interest_cache();
-        for (by, pw, totp) in [("alice", wrong, ""), ("bob", PW, code.as_str()), ("alice", PW, "")] {
+        for (by, pw, totp) in [
+            ("alice", wrong, ""),
+            ("bob", PW, code.as_str()),
+            ("alice", PW, ""),
+        ] {
             let body = serde_json::to_vec(&req(by, pw, totp)).unwrap();
-            assert!(String::from_utf8_lossy(&body).contains(pw), "the wire carries it");
+            assert!(
+                String::from_utf8_lossy(&body).contains(pw),
+                "the wire carries it"
+            );
             let r: Request = serde_json::from_slice(&body).unwrap();
             tracing::debug!(request = ?r, "update request (debug form)");
             tracing::trace!(proof = ?r.proof, "update proof (trace form)");
@@ -265,11 +285,16 @@ fn api_910_no_secret_reaches_a_log_an_audit_row_or_an_event() {
     // The check's own lines are captured when no other test's thread raced the callsites' interest
     // (run alone, they always are); the secrets are searched for in whatever was written.
     if !logs.contains("update proof refused") {
-        eprintln!("the check's log lines were not captured in this run (a parallel test's subscriber)");
+        eprintln!(
+            "the check's log lines were not captured in this run (a parallel test's subscriber)"
+        );
     }
     let rows = audit(&f.src, "update.");
     assert!(
-        rows.iter().filter(|r| r.action == "update.proof_failed").count() >= 3,
+        rows.iter()
+            .filter(|r| r.action == "update.proof_failed")
+            .count()
+            >= 3,
         "the check ran: {rows:?}"
     );
     let rows = format!("{rows:?}");
@@ -307,7 +332,10 @@ fn api_910_the_forwarded_buckets() {
     for _ in 0..USER_FAILURES {
         b.fail("pi-c", "alice", NOW + WINDOW_S);
     }
-    assert!(b.refused("pi-c", "ALICE", NOW + WINDOW_S).is_some(), "by name, any case");
+    assert!(
+        b.refused("pi-c", "ALICE", NOW + WINDOW_S).is_some(),
+        "by name, any case"
+    );
     b.succeed("pi-c", "alice");
     assert!(b.refused("pi-c", "alice", NOW + WINDOW_S).is_none());
     // A spray of names keeps the table bounded.
@@ -316,4 +344,88 @@ fn api_910_the_forwarded_buckets() {
         b.fail("pi-e", &format!("n{i}"), NOW);
     }
     assert!(b.users.len() <= 4096);
+}
+
+// REQ: API-910 (T43.6 AC 5, ADR-1124 point 19) — a refusal of the rollout becomes the API's problem
+// with its status, its reason (`update_blocked` with `too_few_nodes`, `plan_stale` with
+// `index_moved`, `update_retry_invalid` with `job_not_closed`, `too_many_attempts` with
+// `entry_node_limited`), `field` for `invalid_parameter` (`bakeSecs`), 503 for
+// `primary_unreachable`, and the primary's answer to a forwarded operation is read back.
+#[test]
+fn api_910_refusals_become_problems_with_their_status_reason_and_field() {
+    use wrendns_api::problem::Code;
+    let p = |status: u16, code: &str, reason: Option<&str>| {
+        crate::update_api::problem(&Refused::new(status, code, reason, "x"))
+    };
+    for (status, code, reason, want) in [
+        (409, "update_not_available", None, Code::UpdateNotAvailable),
+        (409, "plan_stale", Some("index_moved"), Code::PlanStale),
+        (409, "update_running", None, Code::UpdateRunning),
+        (
+            409,
+            "update_blocked",
+            Some("too_few_nodes"),
+            Code::UpdateBlocked,
+        ),
+        (409, "update_disabled", None, Code::UpdateDisabled),
+        (
+            409,
+            "update_retry_invalid",
+            Some("job_not_closed"),
+            Code::UpdateRetryInvalid,
+        ),
+        (404, "node_unknown", None, Code::NodeUnknown),
+        (
+            503,
+            "primary_unreachable",
+            Some("no_primary"),
+            Code::PrimaryUnreachable,
+        ),
+        (
+            403,
+            "reauth_failed",
+            Some("wrong_password"),
+            Code::ReauthFailed,
+        ),
+        (403, "reauth_required", None, Code::ReauthRequired),
+        (
+            429,
+            "too_many_attempts",
+            Some("entry_node_limited"),
+            Code::TooManyAttempts,
+        ),
+    ] {
+        let got = p(status, code, reason);
+        assert_eq!((got.code, got.status), (want, status), "{code}");
+        assert_eq!(got.reason_of(), reason, "{code}");
+        assert!(got.field_of().is_none());
+    }
+    let bake = p(400, "invalid_parameter", Some("bakeSecs"));
+    assert_eq!(
+        (bake.code, bake.status, bake.field_of(), bake.reason_of()),
+        (Code::InvalidParameter, 400, Some("bakeSecs"), None)
+    );
+    // An unknown code keeps its status.
+    assert_eq!(p(409, "something_new", None).code, Code::Conflict);
+    // The primary's answer to a forwarded operation.
+    let refused =
+        serde_json::json!({"ok": false, "refused": Refused::new(409, "plan_stale", None, "x")});
+    assert_eq!(
+        crate::update_api::done_of(&refused, "pi-b".into())
+            .unwrap_err()
+            .code,
+        Code::PlanStale
+    );
+    let ok = serde_json::json!({"ok": true, "primary": "pi-a", "proof": "password",
+        "view": {"id": "r1", "state": "running", "targetVersion": "1.5.0", "targetCommit": "c",
+            "channel": "stable", "by": "alice", "entryNode": "pi-b", "bakeSecs": 300,
+            "startedUnixSeconds": 1, "advancedUnixSeconds": 1, "current": 1, "steps": []}});
+    let d = crate::update_api::done_of(&ok, "pi-b".into()).unwrap();
+    assert_eq!(
+        (d.primary.as_str(), d.entry.as_str(), d.proof.as_str()),
+        ("pi-a", "pi-b", "password")
+    );
+    assert_eq!(d.rollout.id, "r1");
+    let garbled = crate::update_api::done_of(&serde_json::json!({"ok": true}), "pi-b".into());
+    assert_eq!(garbled.unwrap_err().status, 503);
 }

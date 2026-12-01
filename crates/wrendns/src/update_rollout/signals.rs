@@ -32,8 +32,12 @@ impl Seen {
 }
 
 /// The outcomes `wrendns_update_rollouts_total` counts.
-pub(crate) const ROLLOUT_OUTCOMES: [&str; 4] =
-    [rs::FINISHED, rs::FINISHED_WITH_SKIPS, rs::STOPPED, rs::CANCELLED];
+pub(crate) const ROLLOUT_OUTCOMES: [&str; 4] = [
+    rs::FINISHED,
+    rs::FINISHED_WITH_SKIPS,
+    rs::STOPPED,
+    rs::CANCELLED,
+];
 /// The outcomes `wrendns_update_steps_total` counts.
 pub(crate) const STEP_OUTCOMES: [&str; 5] = ["updated", "restored", "failed", "skipped", "refused"];
 
@@ -75,6 +79,7 @@ fn ended(state: &str) -> bool {
 }
 
 /// REQ: API-910, CLU-902 (design 8.2) — what changed from `before` to `after`.
+#[allow(clippy::too_many_lines)] // one sentence per event of design 8.2
 pub(crate) fn diff(before: Option<&UpdateRolloutMsg>, after: &UpdateRolloutMsg) -> Change {
     let mut c = Change::default();
     let same = before.filter(|b| b.id == after.id);
@@ -92,7 +97,11 @@ pub(crate) fn diff(before: Option<&UpdateRolloutMsg>, after: &UpdateRolloutMsg) 
                 after.by,
                 after.target_version,
                 after.entry,
-                after.steps.iter().filter(|s| s.state != ss::SKIPPED).count(),
+                after
+                    .steps
+                    .iter()
+                    .filter(|s| s.state != ss::SKIPPED)
+                    .count(),
                 after.bake_secs,
                 if after.why.is_empty() {
                     String::new()
@@ -114,22 +123,28 @@ pub(crate) fn diff(before: Option<&UpdateRolloutMsg>, after: &UpdateRolloutMsg) 
         if was_state == s.state {
             continue;
         }
-        if was_state == ss::WAITING || (was_state.is_empty() && s.state != ss::WAITING) {
-            if matches!(s.state.as_str(), ss::ORDERED | ss::HANDING_OVER) {
-                c.events.push(ev(
-                    "update.node_started",
-                    &s.node_id,
-                    format!("{} is being updated to {}", s.node_id, after.target_version),
-                ));
-            }
+        if (was_state == ss::WAITING || was_state.is_empty())
+            && matches!(s.state.as_str(), ss::ORDERED | ss::HANDING_OVER)
+        {
+            c.events.push(ev(
+                "update.node_started",
+                &s.node_id,
+                format!("{} is being updated to {}", s.node_id, after.target_version),
+            ));
         }
         if let Some(o) = step_outcome(&s.state, &s.job_id) {
             c.steps.push(o);
             let (kind, words) = match s.state.as_str() {
-                ss::UPDATED => ("update.node_updated", format!("{} runs {}", s.node_id, after.target_version)),
+                ss::UPDATED => (
+                    "update.node_updated",
+                    format!("{} runs {}", s.node_id, after.target_version),
+                ),
                 ss::SKIPPED => (
                     "update.node_skipped",
-                    format!("the rollout goes on without {} (it keeps its version)", s.node_id),
+                    format!(
+                        "the rollout goes on without {} (it keeps its version)",
+                        s.node_id
+                    ),
                 ),
                 ss::RESTORED | ss::RESTORE_FAILED => (
                     "update.node_restored",

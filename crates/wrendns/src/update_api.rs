@@ -22,14 +22,15 @@ use crate::update_rollout::{self as ur, Entry, Op, PlanView, Proof, Refused, Req
 /// its status (`primary_unreachable` is 503 here), its reason and, for `invalid_parameter`, the
 /// field.
 pub(crate) fn problem(r: &Refused) -> Problem {
-    let code: Code = serde_json::from_value(Value::String(r.code.clone())).unwrap_or(match r.status {
-        400 => Code::InvalidParameter,
-        403 => Code::Forbidden,
-        404 => Code::NotFound,
-        409 => Code::Conflict,
-        429 => Code::RateLimited,
-        _ => Code::Unavailable,
-    });
+    let code: Code =
+        serde_json::from_value(Value::String(r.code.clone())).unwrap_or(match r.status {
+            400 => Code::InvalidParameter,
+            403 => Code::Forbidden,
+            404 => Code::NotFound,
+            409 => Code::Conflict,
+            429 => Code::RateLimited,
+            _ => Code::Unavailable,
+        });
     let mut p = Problem::new(code, r.detail.clone()).with_status(r.status);
     if let Some(reason) = &r.reason {
         p = if code == Code::InvalidParameter {
@@ -284,14 +285,22 @@ pub(crate) async fn operate(
             let w = ur::world_now(&s);
             let t = ur::target_now();
             let entry = Entry::direct(&m);
-            ur::perform_kind(&ur::hub(&s), &s, &w, t.as_ref(), &entry, &req, ur::verifier())
-                .map(|(r, proof)| UpdateDone {
-                    rollout: rollout_info(&r),
-                    primary: m.clone(),
-                    entry: m,
-                    proof,
-                })
-                .map_err(|r| problem(&r))
+            ur::perform_kind(
+                &ur::hub(&s),
+                &s,
+                &w,
+                t.as_ref(),
+                &entry,
+                &req,
+                ur::verifier(),
+            )
+            .map(|(r, proof)| UpdateDone {
+                rollout: rollout_info(&r),
+                primary: m.clone(),
+                entry: m,
+                proof,
+            })
+            .map_err(|r| problem(&r))
         })
         .await
         .unwrap_or_else(|e| Err(worker(&e)));
@@ -306,7 +315,11 @@ pub(crate) async fn operate(
 /// The primary's answer to a forwarded operation.
 pub(crate) fn done_of(v: &Value, me: String) -> Result<UpdateDone, Problem> {
     let bad = |e: String| {
-        Problem::new(Code::PrimaryUnreachable, format!("the primary's answer: {e}")).with_status(503)
+        Problem::new(
+            Code::PrimaryUnreachable,
+            format!("the primary's answer: {e}"),
+        )
+        .with_status(503)
     };
     if v.get("ok").and_then(Value::as_bool) != Some(true) {
         let r: Refused = v
@@ -321,7 +334,12 @@ pub(crate) fn done_of(v: &Value, me: String) -> Result<UpdateDone, Problem> {
         .cloned()
         .ok_or_else(|| bad("no rollout in it".into()))
         .and_then(|r| serde_json::from_value(r).map_err(|e| bad(e.to_string())))?;
-    let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let s = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
     Ok(UpdateDone {
         rollout,
         primary: s("primary"),

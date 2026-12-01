@@ -432,7 +432,8 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
         .is_some_and(|r| r.contains('/'));
     // REQ: API-910 (T43.6, ADR-1124 point 18) — an update's start, Retry, Continue, Cancel and the
     // proof routes: an admin's click with a proof, never an agent's, whatever its scopes.
-    let updates = p.starts_with("/api/v1/updates/rollout") || p.starts_with("/api/v1/updates/proof");
+    let updates =
+        p.starts_with("/api/v1/updates/rollout") || p.starts_with("/api/v1/updates/proof");
     ((secret || pihole || providers) && write)
         || updates
         || provider_records

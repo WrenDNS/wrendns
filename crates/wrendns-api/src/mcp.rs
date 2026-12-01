@@ -3245,6 +3245,7 @@ impl Mcp {
     }
 
     /// REQ: AGT-007 — `apply_plan`, `discard_plan`, `list_plans`.
+    #[allow(clippy::too_many_lines)] // each tool's refusals, then the replay
     async fn call_plan_tool(
         &self,
         name: &str,
