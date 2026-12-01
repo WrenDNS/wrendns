@@ -23,4 +23,6 @@ idna = "1.1.0"
 # `SafeString`'s schema, moved here from wrendns-config (ADR-1118 note (a)).
 schemars = "1.2.2"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+# float_roundtrip: a number in `attrs` or `raw` reads back bit-exact, so a record written and read
+# again is the same bytes (ADR-1118 note (k)); the node already builds serde_json with it.
+serde_json = { version = "1.0.151", features = ["float_roundtrip"] }

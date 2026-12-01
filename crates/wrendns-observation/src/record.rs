@@ -53,7 +53,10 @@ pub const MAX_STABLE_KEYS: usize = 8;
 pub const MAX_ATTRS: usize = 24;
 /// A list value in `attrs`, at most this many items (the in-node CMDB's limit).
 pub const MAX_ATTR_LIST: usize = 16;
-/// The `attrs` key set when a serial was refused.
+/// The `attrs` key set when a serial was refused: a placeholder, a serial too short or
+/// repeated, or one over [`crate::normalise::SERIAL_MAX`]. **A hint from the sender, never
+/// evidence:** a source can set it with no refused serial, so nothing may match, rank or decide
+/// on it (ADR-1118 notes (j)(5) and (k)).
 pub const ATTR_SERIAL_REFUSED: &str = "serial_refused";
 /// The `attrs` key a `wren_app` record carries the app's version in.
 pub const ATTR_APP_VERSION: &str = "app_version";
@@ -61,6 +64,9 @@ pub const ATTR_APP_VERSION: &str = "app_version";
 pub const RAW_MAX: usize = 16 * 1024;
 /// The key set to `true` in `raw` when fields were dropped to meet [`RAW_MAX`].
 pub const RAW_TRUNCATED: &str = "raw_truncated";
+/// A reader's error text, at most this many bytes, cleaned (DSC-015): the sender's values reach
+/// it through serde's messages, and it reaches logs and answers.
+pub const ERROR_MAX: usize = 256;
 
 /// Why a record was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -495,8 +501,10 @@ pub struct StableKey {
 }
 
 /// One observation: one record per source, per source record, per observation window.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "Wire")]
+///
+/// Reading one (`Deserialize`, through any serde format) gives errors at most [`ERROR_MAX`]
+/// bytes, with no control or hidden format character, whatever the sender wrote.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Observation {
     pub schema: String,
     pub obs_id: ObsId,
@@ -708,9 +716,12 @@ impl Observation {
         self.location = self.location.take().filter(|l| is_location_slug(l));
         self.ci_class = self.ci_class.take().filter(|c| is_token(c));
         self.name = self.name.take().and_then(|n| clean_opt(&n, RECORD_ID_MAX));
-        if self.name.is_none() {
-            self.name_kind = None;
-        }
+        // A kind a producer built directly is written as it would read back (ADR-1118 note (k)).
+        self.name_kind = self
+            .name
+            .as_ref()
+            .and(self.name_kind.take())
+            .map(|k| NameKind::parse(k.as_str()));
         let serial_refused = self.normalise_serials();
         self.stack_id = opt_clean(self.stack_id.take(), FIELD_MAX);
         let mut seen = std::collections::HashSet::new();
@@ -731,19 +742,19 @@ impl Observation {
         ] {
             *f = opt_clean(f.take(), FIELD_MAX);
         }
-        self.parent = self.parent.take().and_then(|mut p| {
-            p.source_record_id = clean_text(&p.source_record_id, RECORD_ID_MAX);
-            (!p.source_record_id.is_empty()).then_some(p)
+        // A parent's id and a stable key's value are identifiers too: dropped, never cut or
+        // stripped, so two records never share one by cutting (ADR-1118 note (k)).
+        self.parent = self.parent.take().filter(|p| {
+            check_ident(
+                "parent.source_record_id",
+                &p.source_record_id,
+                RECORD_ID_MAX,
+            )
+            .is_ok()
         });
         self.stable_keys = std::mem::take(&mut self.stable_keys)
             .into_iter()
-            .filter_map(|k| {
-                let value = clean_text(&k.value, TEXT_MAX);
-                (is_token(&k.kind) && !value.is_empty()).then_some(StableKey {
-                    kind: k.kind,
-                    value,
-                })
-            })
+            .filter(|k| is_token(&k.kind) && check_ident("stable_keys", &k.value, TEXT_MAX).is_ok())
             .take(MAX_STABLE_KEYS)
             .collect();
         self.port = opt_clean(self.port.take(), TEXT_MAX);
@@ -852,35 +863,87 @@ fn check_ident(field: &'static str, v: &str, max: usize) -> Result<(), Observati
     Ok(())
 }
 
+/// How a text value of a `wren_app` raw record is bounded: cut to the report's limit and cleaned
+/// (DSC-015), as the node treats the report (`docs/design/device-link.md`, "How the node treats
+/// claimed values"); or, for an identifier or an address, dropped when it is over the limit or
+/// the cleaning would change it, never cut (ADR-1118 note (k)).
+#[derive(Clone, Copy)]
+enum RawText {
+    Cut(usize),
+    Refuse(usize),
+}
+
+/// A `since` value: the report gives no limit; 64 bytes holds any RFC 3339 time (note (k)).
+const RAW_SINCE: RawText = RawText::Cut(64);
+
 /// The report fields (DSC-922, `docs/design/device-link.md`) a `wren_app` raw record keeps, each
-/// with the keys kept inside it; every other key, `resolvers`, `encryptedDns` and every `server`
-/// among them, is dropped (design section 3.1).
-const WREN_APP_RAW_OBJECTS: &[(&str, &[&str])] = &[
-    ("hostName", &["value", "since"]),
-    ("os", &["family", "version"]),
-    ("serial", &["value", "since"]),
+/// with the keys kept inside it and their limits; every other key, `resolvers`, `encryptedDns`
+/// and every `server` among them, is dropped (design section 3.1).
+const WREN_APP_RAW_OBJECTS: &[(&str, &[(&str, RawText)])] = &[
+    (
+        "hostName",
+        &[("value", RawText::Refuse(253)), ("since", RAW_SINCE)],
+    ),
+    (
+        "os",
+        &[("family", RawText::Cut(32)), ("version", RawText::Cut(64))],
+    ),
+    (
+        "serial",
+        &[("value", RawText::Refuse(64)), ("since", RAW_SINCE)],
+    ),
 ];
-/// An adapter's MAC keys and an address's keys, in a `wren_app` raw record.
-const WREN_APP_RAW_MAC: &[&str] = &["value", "since", "randomised"];
-const WREN_APP_RAW_ADDRESS: &[&str] = &["address", "prefixLength", "since"];
+/// An adapter's MAC keys and an address's keys, in a `wren_app` raw record (a MAC value at most
+/// as long as its colon form; a `randomised` or `prefixLength` sent as text is cut short).
+const WREN_APP_RAW_MAC: &[(&str, RawText)] = &[
+    ("value", RawText::Refuse(17)),
+    ("since", RAW_SINCE),
+    ("randomised", RawText::Cut(8)),
+];
+const WREN_APP_RAW_ADDRESS: &[(&str, RawText)] = &[
+    ("address", RawText::Refuse(64)),
+    ("prefixLength", RawText::Cut(8)),
+    ("since", RAW_SINCE),
+];
+/// `appVersion`, at most 32 characters (the report's limit).
+const WREN_APP_RAW_APP_VERSION: RawText = RawText::Cut(32);
 /// At most this many adapters, and addresses per adapter, as the report allows.
 const WREN_APP_RAW_LIST_MAX: usize = 16;
 
-/// A JSON object with only the listed keys whose values are scalars (text, number, boolean,
-/// null); `None` when the value is not an object.
-fn keep_scalars(v: &Value, keys: &[&str]) -> Option<Value> {
+/// A scalar of a `wren_app` raw record, bounded: text by its rule, numbers, booleans and null
+/// as they are; `None` for an object, an array or a refused text.
+fn raw_scalar(v: &Value, rule: RawText) -> Option<Value> {
+    match (v, rule) {
+        (Value::Object(_) | Value::Array(_), _) => None,
+        (Value::String(s), RawText::Cut(max)) => Some(Value::String(clean_text(s, max))),
+        (Value::String(s), RawText::Refuse(max)) => {
+            (s.len() <= max && clean_text(s, max) == *s).then(|| v.clone())
+        }
+        _ => Some(v.clone()),
+    }
+}
+
+/// A JSON object with only the listed keys whose values are scalars, bounded by
+/// [`raw_scalar`]; `None` when the value is not an object.
+fn keep_scalars(v: &Value, keys: &[(&str, RawText)]) -> Option<Value> {
     let o = v.as_object()?;
     Some(Value::Object(
-        o.iter()
-            .filter(|(k, x)| keys.contains(&k.as_str()) && !(x.is_object() || x.is_array()))
-            .map(|(k, x)| (k.clone(), x.clone()))
+        keys.iter()
+            .filter_map(|(k, rule)| {
+                let x = raw_scalar(o.get(*k)?, *rule)?;
+                Some(((*k).to_owned(), x))
+            })
             .collect(),
     ))
 }
 
-/// REQ: DSC-918, DSC-922 (design section 3.1; T31.9a review, ADR-1118 note (j)) — a `wren_app`
-/// raw record rebuilt from an allow-list: `hostName`, `os`, `appVersion`, `serial` and each
-/// adapter's `mac` and `addresses`, nothing else.
+/// REQ: DSC-918, DSC-922 (design section 3.1; T31.9a review, ADR-1118 notes (j) and (k)) — a
+/// `wren_app` raw record rebuilt from an allow-list: `hostName`, `os`, `appVersion`, `serial`
+/// and each adapter's `mac` and `addresses`, each text bounded ([`RawText`]), nothing else; and
+/// [`RAW_TRUNCATED`] when it is `true`, so the allow-list keeps what [`cap_raw`] set. The two
+/// commute on a record read back: the allow-list leaves its own output unchanged and keeps the
+/// flag, and the cap leaves a record at or under [`RAW_MAX`] unchanged, so a record written
+/// reads back to itself byte for byte.
 fn wren_app_raw(raw: &Map<String, Value>) -> Map<String, Value> {
     let mut out = Map::new();
     for (key, inner) in WREN_APP_RAW_OBJECTS {
@@ -888,8 +951,13 @@ fn wren_app_raw(raw: &Map<String, Value>) -> Map<String, Value> {
             out.insert((*key).to_owned(), v);
         }
     }
-    if let Some(v @ Value::String(_)) = raw.get("appVersion") {
-        out.insert("appVersion".to_owned(), v.clone());
+    if let Some(v @ Value::String(_)) = raw.get("appVersion")
+        && let Some(v) = raw_scalar(v, WREN_APP_RAW_APP_VERSION)
+    {
+        out.insert("appVersion".to_owned(), v);
+    }
+    if raw.get(RAW_TRUNCATED) == Some(&Value::Bool(true)) {
+        out.insert(RAW_TRUNCATED.to_owned(), Value::Bool(true));
     }
     if let Some(adapters) = raw.get("adapters").and_then(Value::as_array) {
         let kept: Vec<Value> = adapters
@@ -1193,5 +1261,17 @@ impl TryFrom<Wire> for Observation {
             }
         }
         Ok(o)
+    }
+}
+
+impl<'de> Deserialize<'de> for Observation {
+    /// REQ: DSC-918, DSC-015 (T31.9a closure check; ADR-1118 note (k)) — every error is cleaned
+    /// and cut to [`ERROR_MAX`] bytes where it is made: serde's own messages (an unknown `kind`,
+    /// `ci_category` or `relation`, a wrong type) quote the sender's value whole, control
+    /// characters included.
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let bound = |e: &dyn fmt::Display| clean_text(&e.to_string(), ERROR_MAX);
+        let w = Wire::deserialize(d).map_err(|e| serde::de::Error::custom(bound(&e)))?;
+        Self::try_from(w).map_err(|e| serde::de::Error::custom(bound(&e)))
     }
 }

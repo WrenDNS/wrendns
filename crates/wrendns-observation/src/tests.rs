@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::lists::{PLACEHOLDER_SERIALS, REFUSED_MAC_PREFIXES, SOURCE_SYSTEMS};
 use crate::*;
@@ -842,6 +842,45 @@ fn dsc_918_envelope_refused_not_cut() {
     assert!(make("c1/i", "node-a", " rec1").is_err());
     assert!(make("c1\u{0}/i", "node-a", "rec1").is_err());
     assert!(make("c1/i", "node\na", "rec1").is_err());
+    // A parent's id and a stable key's value are identifiers too: dropped, never cut or
+    // stripped (T31.9a closure check, ADR-1118 note (k)).
+    let with = |parent: &str, key: &str| {
+        let mut o = Observation::new(
+            SourceSystem::new("import").unwrap(),
+            "c1/i",
+            "node-a",
+            "rec1",
+            1,
+            0,
+            Kind::Full,
+        );
+        o.parent = Some(Parent {
+            source_record_id: parent.to_owned(),
+            relation: Relation::ContainedIn,
+        });
+        o.stable_keys = vec![StableKey {
+            kind: "uuid".into(),
+            value: key.to_owned(),
+        }];
+        o.finish().unwrap()
+    };
+    let o = with(&"p".repeat(record::RECORD_ID_MAX), &"k".repeat(255));
+    assert!(
+        o.parent.is_some() && o.stable_keys.len() == 1,
+        "at the limits"
+    );
+    for (parent, key) in [
+        (
+            format!("{}A", "p".repeat(255)),
+            format!("{}A", "k".repeat(255)),
+        ),
+        ("re\u{1}c1\u{0}  ".to_owned(), "k\u{200b}ey".to_owned()),
+        (" rec1".to_owned(), "key\n".to_owned()),
+    ] {
+        let o = with(&parent, &key);
+        assert_eq!(o.parent, None, "{parent:?}");
+        assert!(o.stable_keys.is_empty(), "{key:?}");
+    }
     let long = "A1".repeat(33);
     assert_eq!(normalise_serial(&long), Err(SerialRefused::TooLong));
     assert_eq!(
@@ -863,6 +902,42 @@ fn dsc_918_schema_refusal_is_clean() {
         .to_string();
     assert!(!e.contains('\n') && !e.contains('\u{1b}'), "{e:?}");
     assert!(e.len() < 512, "{} bytes", e.len());
+    // serde's own messages quote the value whole: an unknown variant of `kind`, `ci_category` or
+    // `parent.relation`, and a wrong type (T31.9a closure check, ADR-1118 note (k)); through
+    // every way in.
+    let evil = format!("evil\nforged\u{1b}[31m{}", "x".repeat(2_000_000));
+    let cases: [(&str, Value); 4] = [
+        ("kind", json!(evil)),
+        ("ci_category", json!(evil)),
+        (
+            "parent",
+            json!({"source_record_id": "p1", "relation": evil}),
+        ),
+        ("observed_at", json!("1\u{1b}2".repeat(4_000))),
+    ];
+    for (field, bad) in cases {
+        let mut w = every_field();
+        w[field] = bad;
+        let text = serde_json::to_string(&w).unwrap();
+        for e in [
+            serde_json::from_value::<Observation>(w)
+                .unwrap_err()
+                .to_string(),
+            serde_json::from_str::<Observation>(&text)
+                .unwrap_err()
+                .to_string(),
+            serde_json::from_slice::<Observation>(text.as_bytes())
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(
+                !e.contains('\n') && !e.contains('\u{1b}'),
+                "{field}: {}",
+                clean_text(&e, 200)
+            );
+            assert!(e.len() <= 512, "{field}: {} bytes", e.len());
+        }
+    }
 }
 
 /// DSC-918 (T31.9a review; design section 3.1) — `ingested_at` is set by the companion, never
@@ -905,4 +980,447 @@ fn dsc_918_string_cleaning_format_characters() {
         ),
         "adminx"
     );
+    // The rest of the default-ignorable and format characters (T31.9a closure check, ADR-1118
+    // note (k)): the soft hyphen, U+034F, the Hangul fillers, the Mongolian selectors, U+2061 to
+    // U+206F, variation selectors, the interlinear annotation characters, the tags, and the
+    // Arabic, Syriac, Kaithi and Egyptian format characters.
+    let hidden: String = [
+        '\u{ad}',
+        '\u{34f}',
+        '\u{600}',
+        '\u{6dd}',
+        '\u{70f}',
+        '\u{890}',
+        '\u{8e2}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{17b4}',
+        '\u{180b}',
+        '\u{180e}',
+        '\u{2061}',
+        '\u{2064}',
+        '\u{206a}',
+        '\u{206f}',
+        '\u{3164}',
+        '\u{fe0f}',
+        '\u{ffa0}',
+        '\u{fff9}',
+        '\u{fffb}',
+        '\u{110bd}',
+        '\u{13430}',
+        '\u{1bca0}',
+        '\u{1d173}',
+        '\u{e0001}',
+        '\u{e0020}',
+        '\u{e007f}',
+        '\u{e0100}',
+    ]
+    .iter()
+    .flat_map(|c| ['a', *c])
+    .collect();
+    assert_eq!(clean_text(&hidden, 1024), "a".repeat(29));
+    assert!(
+        Observation::new(
+            SourceSystem::new("import").unwrap(),
+            "c1/i",
+            "node-a",
+            "a\u{ad}b",
+            1,
+            0,
+            Kind::Full,
+        )
+        .finish()
+        .is_err(),
+        "an id holding a hidden character is refused"
+    );
+    assert_eq!(clean_text("é漢😀ß-", 64), "é漢😀ß-", "visible text kept");
+}
+
+/// DSC-918, DSC-922 (T31.9a closure check; ADR-1118 note (k)) — a `wren_app` raw record that
+/// meets the cap reads back to itself with its `raw_truncated` flag; the report's texts are cut
+/// to the report's limits and cleaned, its identifiers dropped rather than cut; and a
+/// `raw_truncated: true` the sender set is kept.
+#[test]
+fn dsc_918_wren_app_raw_cap_reads_back() {
+    // The reviewer's probe: long strings in allow-listed fields.
+    let mut app = app_record();
+    app.raw = json!({
+        "hostName": {"value": "h".repeat(10_000), "since": "2026-11-30T10:00:00Z"},
+        "serial": {"value": "s".repeat(3_000)},
+        "os": {"family": "f".repeat(9_000), "version": "v\u{1b}[31m\n11"},
+        "appVersion": format!("1.0.0{}", "a".repeat(100))
+    })
+    .as_object()
+    .cloned();
+    let done = app.finish().unwrap();
+    let raw = done.raw.clone().unwrap();
+    assert_eq!(
+        Value::Object(raw.clone()),
+        json!({
+            "hostName": {"since": "2026-11-30T10:00:00Z"},
+            "serial": {},
+            "os": {"family": "f".repeat(32), "version": "v[31m11"},
+            "appVersion": format!("1.0.0{}", "a".repeat(27))
+        }),
+        "texts cut and cleaned, identifiers over their limits dropped"
+    );
+    let back: Observation = serde_json::from_value(serde_json::to_value(&done).unwrap()).unwrap();
+    assert_eq!(back.raw, done.raw, "reads back to itself");
+    let mut app = app_record();
+    app.raw = json!({"hostName": {"value": "h".repeat(253)}, "serial": {"value": "PF1\nABCDE"}})
+        .as_object()
+        .cloned();
+    let raw = app.finish().unwrap().raw.unwrap();
+    assert_eq!(
+        Value::Object(raw),
+        json!({"hostName": {"value": "h".repeat(253)}, "serial": {}}),
+        "an identifier at its limit kept, an unclean one dropped"
+    );
+
+    // Over the cap after the allow-list: the adapters go, the flag is set and survives.
+    let adapter = json!({
+        "mac": {"value": "001122334455", "since": "2026-11-30T10:00:00Z", "randomised": false},
+        "addresses": (0..16)
+            .map(|i| json!({"address": format!("2001:db8::{i:x}"), "prefixLength": 64,
+                            "since": "2026-11-30T10:00:00Z"}))
+            .collect::<Vec<_>>()
+    });
+    let mut app = app_record();
+    app.raw = json!({
+        "hostName": {"value": "laptop"},
+        "appVersion": "1.0.0",
+        "adapters": vec![adapter; 16]
+    })
+    .as_object()
+    .cloned();
+    let done = app.finish().unwrap();
+    let raw = done.raw.clone().unwrap();
+    assert!(serde_json::to_vec(&raw).unwrap().len() <= record::RAW_MAX);
+    assert_eq!(raw.get(record::RAW_TRUNCATED), Some(&Value::Bool(true)));
+    assert!(!raw.contains_key("adapters"));
+    let back: Observation = serde_json::from_value(serde_json::to_value(&done).unwrap()).unwrap();
+    assert_eq!(back.raw, done.raw, "the flag survives a re-read");
+
+    // A flag the sender set, exactly `true`, is kept; any other value is dropped.
+    let mut app = app_record();
+    app.raw = json!({"appVersion": "1.0.0", "raw_truncated": true})
+        .as_object()
+        .cloned();
+    let raw = app.clone().finish().unwrap().raw.unwrap();
+    assert_eq!(raw.get(record::RAW_TRUNCATED), Some(&Value::Bool(true)));
+    app.raw = json!({"appVersion": "1.0.0", "raw_truncated": "yes"})
+        .as_object()
+        .cloned();
+    assert!(
+        !app.finish()
+            .unwrap()
+            .raw
+            .unwrap()
+            .contains_key(record::RAW_TRUNCATED)
+    );
+}
+
+/// A small deterministic generator (xorshift64*), so the property test needs no new dependency
+/// and fails the same way on every run.
+struct Gen(u64);
+
+impl Gen {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+    fn usize_below(&mut self, n: usize) -> usize {
+        usize::try_from(self.below(n as u64)).unwrap()
+    }
+    fn int(&mut self) -> i64 {
+        i64::from_ne_bytes(self.next().to_ne_bytes())
+    }
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.usize_below(items.len())]
+    }
+    /// A string of hostile and ordinary characters, now and then long.
+    fn text(&mut self) -> String {
+        const CHARS: &[char] = &[
+            'a',
+            'Z',
+            '0',
+            '9',
+            '-',
+            '_',
+            '.',
+            ':',
+            ' ',
+            'é',
+            'ß',
+            '漢',
+            '😀',
+            '\n',
+            '\t',
+            '\0',
+            '\u{1b}',
+            '\u{7f}',
+            '\u{85}',
+            '\u{ad}',
+            '\u{200b}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{feff}',
+            '\u{e0041}',
+            '\u{3164}',
+            '\u{fff9}',
+            '"',
+            '\\',
+        ];
+        let len = match self.below(10) {
+            0 => self.usize_below(20_000),
+            1 => 250 + self.usize_below(10),
+            _ => self.usize_below(40),
+        };
+        (0..len).map(|_| *self.pick(CHARS)).collect()
+    }
+    fn opt_text(&mut self) -> Option<String> {
+        self.chance(60).then(|| self.text())
+    }
+    /// A JSON scalar or a small nested value.
+    fn value(&mut self, depth: u32) -> Value {
+        match self.below(if depth == 0 { 6 } else { 8 }) {
+            0 => Value::Null,
+            1 => json!(self.chance(50)),
+            2 => json!(self.int()),
+            3 => json!(f64::from_bits(self.next() & 0x7fef_ffff_ffff_ffff)),
+            4 => json!(f64::from(u32::try_from(self.below(1 << 20)).unwrap()) / 7.0),
+            5 => Value::String(self.text()),
+            6 => Value::Array(
+                (0..self.usize_below(20))
+                    .map(|_| self.value(depth - 1))
+                    .collect(),
+            ),
+            _ => Value::Object(
+                (0..self.usize_below(10))
+                    .map(|_| (self.text(), self.value(depth - 1)))
+                    .collect(),
+            ),
+        }
+    }
+    /// A raw record: the report's shape now and then (any source may send it), with hostile
+    /// values, extra keys and sizes on both sides of the cap.
+    fn raw(&mut self) -> Map<String, Value> {
+        const KEYS: &[&str] = &[
+            "hostName",
+            "os",
+            "serial",
+            "appVersion",
+            "adapters",
+            "raw_truncated",
+            "resolvers",
+            "mac",
+            "name",
+            "comments",
+        ];
+        let mut m = Map::new();
+        for _ in 0..self.usize_below(12) {
+            let key = if self.chance(70) {
+                (*self.pick(KEYS)).to_owned()
+            } else {
+                self.text()
+            };
+            let v = match key.as_str() {
+                "hostName" | "serial" => json!({"value": self.text(), "since": self.text()}),
+                "os" => json!({"family": self.text(), "version": self.value(1)}),
+                "appVersion" => Value::String(self.text()),
+                "raw_truncated" => self.value(0),
+                "adapters" => Value::Array(
+                    (0..self.usize_below(20))
+                        .map(|_| {
+                            json!({
+                                "mac": {"value": self.text(), "since": self.text(),
+                                        "randomised": self.value(0), "x": self.value(1)},
+                                "addresses": (0..self.usize_below(20))
+                                    .map(|_| json!({"address": self.text(),
+                                                    "prefixLength": self.value(0),
+                                                    "since": self.text()}))
+                                    .collect::<Vec<_>>(),
+                                "name": self.text()
+                            })
+                        })
+                        .collect(),
+                ),
+                _ => self.value(2),
+            };
+            m.insert(key, v);
+        }
+        m
+    }
+}
+
+/// One generated record as a producer would build it, before `finish()`.
+#[allow(clippy::too_many_lines)] // one record, every field
+fn generated(g: &mut Gen) -> Observation {
+    let source = *g.pick(&[
+        "wren_app",
+        "unifi",
+        "snmp",
+        "lease",
+        "import",
+        "external_netbox",
+    ]);
+    let kind = *g.pick(&[Kind::Full, Kind::Full, Kind::Seen, Kind::Gone]);
+    let id = |g: &mut Gen, prefix: &str| {
+        if g.chance(95) {
+            format!("{prefix}-{}", g.below(1000))
+        } else {
+            g.text()
+        }
+    };
+    let instance = id(g, "c1/i");
+    let collector = id(g, "node");
+    let record_id = id(g, "rec");
+    let mut o = Observation::new(
+        SourceSystem::new(source).unwrap(),
+        &instance,
+        &collector,
+        &record_id,
+        g.int(),
+        g.int(),
+        kind,
+    );
+    o.ingested_at = g.chance(20).then(|| g.int());
+    o.location = g
+        .chance(30)
+        .then(|| (*g.pick(&["home", "lab-2", "Bad Slug"])).to_owned());
+    o.ci_category = g
+        .chance(30)
+        .then(|| *g.pick(&[CiCategory::Device, CiCategory::Node]));
+    o.ci_class = g.opt_text();
+    o.name = g.opt_text();
+    o.name_kind = g.chance(50).then(|| {
+        g.pick(&[
+            NameKind::Mdns,
+            NameKind::DeviceReport,
+            NameKind::Unknown("future_kind".into()),
+            NameKind::Unknown("Not A Token".into()),
+        ])
+        .clone()
+    });
+    o.serials = (0..g.usize_below(5))
+        .map(|_| Serial {
+            value: if g.chance(50) {
+                format!("PF{}X", g.below(1_000_000))
+            } else {
+                g.text()
+            },
+            rank: *g.pick(&[SerialRank::Identity, SerialRank::Asset]),
+            role: *g.pick(&[SerialRole::Chassis, SerialRole::Unknown]),
+        })
+        .collect();
+    o.stack_id = g.opt_text();
+    o.macs = (0..g.usize_below(4))
+        .map(|_| {
+            let b = g.next().to_be_bytes();
+            Mac([b[0], b[1], b[2], b[3], b[4], b[5]])
+        })
+        .collect();
+    o.addresses = (0..g.usize_below(4))
+        .map(|_| Address {
+            ip: if g.chance(50) {
+                std::net::IpAddr::from(u32::try_from(g.below(1 << 32)).unwrap().to_be_bytes())
+            } else {
+                std::net::IpAddr::from(u128::from(g.next()).to_be_bytes())
+            },
+            class: u8::try_from(g.below(8)).unwrap(),
+        })
+        .collect();
+    o.fqdn = g.chance(50).then(|| {
+        if g.chance(50) {
+            (*g.pick(&[
+                "Host.Example.NET.",
+                "xn--bcher-kva.example",
+                "bücher.example",
+            ]))
+            .to_owned()
+        } else {
+            g.text()
+        }
+    });
+    for f in [
+        &mut o.manufacturer,
+        &mut o.model,
+        &mut o.device_type,
+        &mut o.os_name,
+        &mut o.os_version,
+        &mut o.firmware,
+        &mut o.assigned_to,
+        &mut o.used_by,
+        &mut o.port,
+    ] {
+        *f = g.opt_text();
+    }
+    o.cpu_count = g.chance(50).then(|| u32::try_from(g.below(256)).unwrap());
+    o.ram_mib = g.chance(50).then(|| g.next());
+    o.disk_gib = g.chance(50).then(|| g.next());
+    o.status = *g.pick(&[Status::Operational, Status::NonOperational, Status::Unknown]);
+    o.last_seen = g.chance(50).then(|| g.int());
+    o.disconnected_at = g.chance(50).then(|| g.int());
+    o.parent = g.chance(40).then(|| Parent {
+        source_record_id: id(g, "parent"),
+        relation: *g.pick(&[Relation::ContainedIn, Relation::ConnectedTo]),
+    });
+    o.stable_keys = (0..g.usize_below(4))
+        .map(|_| StableKey {
+            kind: (*g.pick(&["snmp_agent", "Bad Kind", "uuid"])).to_owned(),
+            value: id(g, "key"),
+        })
+        .collect();
+    o.attrs = (0..g.usize_below(30))
+        .map(|_| {
+            let k = if g.chance(80) {
+                format!("a{}", g.below(40))
+            } else {
+                (*g.pick(&["serial_refused", "app_version", "Bad Key"])).to_owned()
+            };
+            (k, g.value(2))
+        })
+        .collect();
+    o.raw = g.chance(70).then(|| g.raw());
+    o
+}
+
+/// DSC-918, DSC-922, DSC-015 (T31.9a closure check; ADR-1118 note (k)) — property: every record a
+/// producer's `finish()` accepts, written, read and written again, gives the same bytes and the
+/// same record, and its raw record is within the cap. `ingested_at` is the one field a reader
+/// does not take (the companion sets it, note (j)(7)), so it is compared cleared.
+#[test]
+fn dsc_918_write_read_write_is_a_fixed_point() {
+    let mut g = Gen(0x9e37_79b9_7f4a_7c15);
+    let mut accepted = 0;
+    for case in 0..3_000 {
+        let Ok(mut first) = generated(&mut g).finish() else {
+            continue;
+        };
+        first.ingested_at = None;
+        accepted += 1;
+        let w1 = serde_json::to_vec(&first).unwrap();
+        let read: Observation = serde_json::from_slice(&w1)
+            .unwrap_or_else(|e| panic!("case {case}: an accepted record is refused on read: {e}"));
+        let w2 = serde_json::to_vec(&read).unwrap();
+        assert!(
+            w1 == w2,
+            "case {case}: not a fixed point\n{}\n{}",
+            String::from_utf8_lossy(&w1),
+            String::from_utf8_lossy(&w2)
+        );
+        assert_eq!(read, first, "case {case}");
+        if let Some(raw) = &read.raw {
+            assert!(serde_json::to_vec(raw).unwrap().len() <= record::RAW_MAX);
+        }
+    }
+    assert!(accepted > 2_000, "{accepted} records accepted");
 }
