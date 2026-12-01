@@ -340,14 +340,24 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
     // test may change the process-wide key between (held across the awaits on this thread).
     let _key = crate::privacy::test_key_lock();
     let log = global_log();
+    // REQ: DSC-918 (owner decision 2026-12-01; T31.9b tenth round) - this node is the designated
+    // one by its configured name, which holds the marker, so the status's `node` and the 503 hint
+    // name it and are swept.
     let h = harness_with(
-        &config_toml(),
+        &config_toml().replace("[cmdb]\n", "[discovery]\nnode = \"zqmark-node\"\n[cmdb]\n"),
         None,
         vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
         wrendns_api::auth::Settings::default(),
     );
     let cfg = h.src.config.load_full();
     assert_eq!(cfg.telemetry.qlog.privacy_level, 1);
+    assert_eq!(
+        cfg.discovery
+            .node
+            .as_ref()
+            .map(wrendns_config::SafeString::as_str),
+        Some("zqmark-node")
+    );
     // The routes first: every one under `cmdb` or `observation` is swept or listed as holding no
     // CMDB data.
     let doc: Value = serde_json::from_str(wrendns_api::openapi_document()).unwrap();
@@ -405,7 +415,7 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
     let rt = Arc::clone(&h.src.cmdb);
     let own = crate::discovery::runtime::Own {
         node_id: "n1".into(),
-        name: "n1".into(),
+        name: "zqmark-node".into(),
         primary: true,
         ephemeral: false,
         witness: false,
@@ -473,7 +483,22 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
     // The reads.
     let (s, t) = call(&h, &op, "GET", "/api/v1/cmdb/status", None).await;
     assert_eq!(s, StatusCode::OK, "{t}");
+    // The status names the designated node, by its label.
+    let status: Value = serde_json::from_str(&t).unwrap();
+    assert!(status["designated"].as_bool().unwrap(), "{t}");
+    assert_eq!(
+        status["node"].as_str(),
+        Some(super::privacy::node_label("zqmark-node", 1).as_str()),
+        "{t}"
+    );
     keep("status", t);
+    // The 503 hint of a node that does not run the CMDB names the same node by the same label.
+    let hint = serde_json::to_string(&rt.not_here()).unwrap();
+    assert!(
+        hint.contains(&super::privacy::node_label("zqmark-node", 1)),
+        "{hint}"
+    );
+    keep("the 503 hint", hint);
     let mut ids = Vec::new();
     for q in [
         "",

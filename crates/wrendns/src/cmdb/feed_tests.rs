@@ -214,6 +214,46 @@ fn dsc_918_full_seen_and_gone() {
     assert_eq!(p.tracked(), 1);
 }
 
+/// REQ: DSC-918 (owner decision 2026-12-01; ADR-1118 note (m) item (54); T31.9b tenth round) - on
+/// a standalone node at level 1 a `gone` names the node as the `full` before it did: its
+/// `collector` and the prefix of its `source_instance` are the node's label, never its clear name
+/// (the producer is built as the thread builds it on a standalone node, with the node's name as
+/// prefix and collector).
+#[test]
+fn dsc_918_a_gone_names_a_standalone_node_by_its_label() {
+    const NAME: &str = "annas-pi";
+    // The label computed here is compared with output made later.
+    let _key = crate::privacy::test_key_lock();
+    let feed = Arc::new(Feed::default());
+    feed.start(NAME, 2, 1);
+    let mut p = Producer::new(Arc::clone(&feed), NAME, NAME).with_named_prefix();
+    let label = crate::cmdb::privacy::node_label(NAME, 1);
+    assert!(!label.contains("annas"), "{label}");
+    let st = feed.status(true, 1);
+    let start = cursor(u64::from_str_radix(&st.epoch.unwrap(), 16).unwrap(), 0);
+    let w0 = AT - AT.rem_euclid(3600);
+    p.observe(
+        &batch("unifi:home", vec![device("unifi:home", 1, "x")], w0),
+        &ctx(1),
+    );
+    // Two complete batches without it: gone.
+    p.observe(&batch("unifi:home", Vec::new(), w0 + 60), &ctx(1));
+    p.observe(&batch("unifi:home", Vec::new(), w0 + 120), &ctx(1));
+    let (items, _) = read_all_at(&feed, &start, 1);
+    assert_eq!(kinds(&items), ["full", "gone"], "{items:?}");
+    for o in &items {
+        assert!(!o.to_string().contains("annas"), "{o}");
+        assert_eq!(o["collector"], label.as_str(), "{o}");
+        assert!(
+            o["source_instance"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{label}/")),
+            "{o}"
+        );
+    }
+}
+
 /// REQ: DSC-918 (`dsc_918_ring_never_exceeds_ring_mib`; was T31.9 AC 3) - the ring never holds
 /// more than its size, whatever is pushed: the oldest go, the floor moves and the drops are
 /// counted; a push never waits.

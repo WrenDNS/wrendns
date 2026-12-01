@@ -284,9 +284,20 @@ impl Runtime {
     }
 
     /// The problem a request gets when the CMDB does not run on this node (503 with a hint).
+    /// REQ: DSC-918 (owner decision 2026-12-01; T31.9b tenth round) - the hint names the
+    /// designated node by [`Self::designated_node`], hashed at level 1 as everywhere it shows.
     pub(crate) fn not_here(&self) -> Problem {
         let h = (**self.header.load()).clone();
-        wrendns_api::cmdb_api::not_here(h.enabled, h.node.as_deref())
+        let node = self.designated_node(h.node.as_deref());
+        wrendns_api::cmdb_api::not_here(h.enabled, node.as_deref())
+    }
+
+    /// REQ: DSC-918 (owner decision 2026-12-01; ADR-1118 note (m) item (54)) - the node
+    /// `[discovery] node` names, as the status and the 503 hint show it: clear at level 0, at
+    /// level 1 by [`super::privacy::node_label`], the label a listener's `node` and the node's own
+    /// record show (a cluster member's ID stays clear).
+    fn designated_node(&self, node: Option<&str>) -> Option<String> {
+        node.map(|n| super::privacy::node_label(n, self.level()))
     }
 
     /// The database for a request, or the 503 that says where the CMDB is.
@@ -312,7 +323,7 @@ impl Runtime {
         CmdbStatus {
             enabled: h.enabled,
             designated: h.designated,
-            node: h.node,
+            node: self.designated_node(h.node.as_deref()),
             running,
             learning_until: (running && s.learning_until > unix_now()).then_some(s.learning_until),
             cis: s
