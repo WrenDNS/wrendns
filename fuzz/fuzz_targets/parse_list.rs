@@ -2,17 +2,28 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use wrendns_config::{ListKind, ListMatch};
+use wrendns_config::{ListFormat, ListKind, ListMatch};
 use wrendns_filter::parse::{ListOptions, Pattern, normalize, parse_list};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&flags, body)) = data.split_first() else {
         return;
     };
+    // REQ: FLT-906 - bit 2 reads the text as a response policy zone. A passthru record emits
+    // two rules (the exception and the rewrite switch-off), and records span lines, so the
+    // line and rule counts of the line-by-line parser do not hold: only "never panics" does.
+    let format = if flags & 4 == 0 { ListFormat::Auto } else { ListFormat::Rpz };
     let opts = ListOptions {
         kind: if flags & 1 == 0 { ListKind::Block } else { ListKind::Allow },
         match_mode: if flags & 2 == 0 { ListMatch::Subtree } else { ListMatch::Exact },
+        format,
     };
+    if format == ListFormat::Rpz {
+        parse_list(body, opts, |_, rule| {
+            let _ = rule.to_string();
+        });
+        return;
+    }
     let mut rules = 0u64;
     let stats = parse_list(body, opts, |_, rule| {
         rules += 1;
