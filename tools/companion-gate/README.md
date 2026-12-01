@@ -24,7 +24,9 @@ it is not part of the node's build or the UI bundle, and it is not in the requir
   them.
 - `tests/partitioned.spec.mjs`: BT-A1 on the cross-site shell again, on Chromium and Firefox
   with storage and cookie partitioning turned back on (see the harness limits).
-- `SAFARI-CHECKLIST.md`: the hand run on real Safari, macOS and iOS (BT26).
+- `SAFARI-CHECKLIST.md`: the hand run on real Safari, macOS and iOS (BT26). The macOS hand run
+  was done on 2026-12-01 (results in the design's section 5); M9 on a non-loopback H origin,
+  BT-A3's popup rows on the shell side, and the iPhone and iPad run are still to do.
 - `tests/safari-webdriver.mjs`: the same steps on a Mac's Safari through safaridriver
   (see "Safari on macOS, automated" below).
 
@@ -103,7 +105,9 @@ Harness limits (each one is also in the design's section 5):
   which refuses that for any cross-origin frame. The click checks (script, link and form, each
   after a real click in the frame) are the reading.
 - In the automated run, the H origin is loopback, and browsers treat loopback as potentially
-  trustworthy. So M9's plain-HTTP results count only from the hand run on a LAN address.
+  trustworthy. So M9's plain-HTTP results count only from a hand run on an origin that is not
+  loopback: a LAN address, or, when the stubs run on loopback, the shell's **M9 on a name** link
+  (`http://pi-01.home.example.test:<plain port>`, through the proxy).
 
 ## Start the stubs by hand (for Safari)
 
@@ -129,6 +133,8 @@ no LAN listener is needed.
 - H (M9): the shell's M9 link is `http://127.0.0.1`, which browsers treat as potentially
   trustworthy. The runner also opens M9 on `http://pi-01.home.example.test:<plain port>` through
   the proxy, a plain-HTTP origin that is not loopback for the browser; that is the H reading.
+  For a person, the shell shows the same page as a second link, **M9 on a name**, whenever the
+  stubs run on loopback (checklist step 54).
 - Each test runs in its own WebDriver session (Safari starts each one with empty storage). A
   real click is a WebDriver element click, a new tab or popup is a window handle, and a dialog is
   answered with OK, as the checklist says. Results are the pages' own lines; they go to
@@ -140,7 +146,10 @@ no LAN listener is needed.
   `target=_top` link or form from the frame in a new tab, and that tab took the next clicks.
 - A WebDriver session is Safari's isolated automation window: its own private-like storage,
   cookies and tracking prevention. Cookie and storage rows (BT-A1, M3, M9) and popup blocking
-  (BT-A13) are repeated in a normal window by hand.
+  (BT-A13) are repeated in a normal window by hand; the hand run of 2026-12-01 did so, except M9
+  on a non-loopback origin. A WebDriver click was also not the same as a person's: in BT-A3 the
+  runner's click on a `target=_top` link or form opened a new tab, while a real click in a normal
+  window navigated the shell tab away. The hand run's reading counts.
 
 On the Mac, a person does three things first, and undoes them after the run:
 
@@ -198,3 +207,22 @@ it after the run.
 
 Stop safaridriver (Ctrl+C in that Terminal), the tunnel and the stubs afterwards, then undo the
 three changes on the Mac. The results of the run of 2026-12-01 are in the design's section 5.
+
+## Safari on macOS, by hand through the same tunnel
+
+The hand run of 2026-12-01 used the same tunnel and `--lan 127.0.0.1`, with a normal Safari
+window (no safaridriver), the test CA trusted in the login keychain (no `--insecure`), and a
+person clicking every step (`SAFARI-CHECKLIST.md`, section H). Its results are in the design's
+section 5. The page text may be read on the Mac with AppleScript, text only
+(`osascript -e 'tell application "Safari" to get text of document 1'`): no `do JavaScript`, and
+no Safari setting changed. macOS asks once whether Terminal may control Safari.
+
+Two things the stubs now do for such a run:
+
+- **BT-A3 goes on after the tab is taken away.** The shell page keeps its lines and the step
+  reached in the tab's `sessionStorage`, under the run. If a link or form from the frame takes
+  the tab to the companion's `a3-gone` page, that page links **Back to BT-A3** (the Back button
+  works too); the shell then shows the lines so far, records the step that left as DIFFERS, and
+  goes on with the remaining steps (the form, then the popup). The line names are unchanged.
+- **M9 on a name.** With the stubs on loopback, the BT26 page also links
+  `http://pi-01.home.example.test:<plain port>/m9.html`, through the proxy, as the H reading.

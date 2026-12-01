@@ -245,29 +245,103 @@ const CASES = {
     title: 'BT-A3: no top navigation, and no opener into the shell from a popup (SS, COOP same-origin)',
     origin: 'ss',
     async run() {
+      // A click step can take this tab away (Safari's normal window did, for the link and the
+      // form, in the hand run of 2026-12-01). The lines so far and the step reached are kept in
+      // this tab's sessionStorage under the run, so the person can come back (Back, or the link
+      // on the companion's page) and the test goes on with the remaining steps. The lines keep
+      // their names; the step that took the tab away is recorded as DIFFERS on the way back.
+      const key = `gate.bt-a3.${run}`;
+      let st = null;
+      try {
+        st = JSON.parse(sessionStorage.getItem(key) || 'null');
+      } catch {
+        st = null;
+      }
+      if (!st || !Array.isArray(st.lines) || !Array.isArray(st.done)) st = { lines: [], done: [], pending: null };
+      const save = () => {
+        try {
+          sessionStorage.setItem(key, JSON.stringify(st));
+        } catch {
+          /* no storage: the test still runs, it only cannot go on after the tab is taken away */
+        }
+      };
+      const drop = () => {
+        try {
+          sessionStorage.removeItem(key);
+        } catch {
+          /* nothing stored */
+        }
+      };
+      const rec = (id, value, expected, note = '') => {
+        check(id, value, expected, note);
+        st.lines.push([id, value, expected, note]);
+        save();
+      };
+      // A page restored from the back-forward cache would go on with its old timers and read the
+      // old address as "stayed": load it again instead, so the stored state decides.
+      addEventListener('pageshow', (e) => e.persisted && location.reload());
+      let left = false;
+      addEventListener('pagehide', () => (left = true));
+      const STEPS = [
+        ['script', 'Leave by script', 7],
+        ['link', 'Leave by link', 8],
+        ['form', 'Leave by form', 9],
+        ['popup', 'Open a popup', 10],
+      ];
+      const lineOf = (via) => (via === 'popup' ? 'bt-a3.popup_cannot_navigate_shell' : `bt-a3.frame_cannot_navigate_top_on_click_${via}`);
+      const resuming = st.lines.length > 0 || st.pending !== null;
+      if (resuming) {
+        for (const [id, value, expected, note] of st.lines) check(id, value, expected, note);
+        if (st.pending) {
+          rec(lineOf(st.pending), false, true, 'the shell tab was navigated away; the person came back to go on');
+          st.done.push(st.pending);
+          st.pending = null;
+          save();
+        }
+        const next = STEPS.find(([via]) => !st.done.includes(via));
+        if (next) say(`Back on BT-A3 after the tab was taken away. Continuing from checklist step ${next[2]} (`, bold(next[1]), ').');
+        const again = button('a3-restart', 'Start BT-A3 again', () => {
+          drop();
+          location.href = '/?case=bt-a3';
+        });
+        if (!next) {
+          again.remove();
+          drop();
+          return;
+        }
+      }
       const start = location.href;
       const f = frame(probe('a3'));
       const m = await waitMsg(gateMsg(f, C, 'result-set'), 15000);
-      if (!m) return check('bt-a3.frame_answered', false, true);
+      if (!m) return rec('bt-a3.frame_answered', false, true), drop();
       await sleep(1500);
-      check('bt-a3.frame_cannot_navigate_top', location.href === start, true, m.data.results.top_nav || '');
+      if (!resuming) rec('bt-a3.frame_cannot_navigate_top', !left && location.href === start, true, m.data.results.top_nav || '');
       // With user activation (a tap in the frame): what the missing allow-top-navigation stops.
-      for (const [via, label] of [['script', 'Leave by script'], ['link', 'Leave by link'], ['form', 'Leave by form']]) {
+      for (const [via, label] of STEPS.slice(0, 3)) {
+        if (st.done.includes(via)) continue;
         const p = say('Tap ', bold(label), ' inside the frame below.');
         const t = await waitMsg((x) => gateMsg(f, C, 'top-try')(x) && x.data.via === via, 120000);
         p.remove();
-        if (!t) return check(`bt-a3.click_${via}_tried`, false, true, 'the control was not tapped');
+        if (!t) return rec(`bt-a3.click_${via}_tried`, false, true, 'the control was not tapped'), drop();
+        st.pending = via;
+        save();
         await sleep(1500);
         const err = inbox.findIndex((x) => gateMsg(f, C, 'top-try')(x) && x.data.via === `${via}-error`);
         const note = err >= 0 ? `threw ${inbox.splice(err, 1)[0].data.error}` : '';
-        check(`bt-a3.frame_cannot_navigate_top_on_click_${via}`, location.href === start, true, note);
+        st.pending = null;
+        st.done.push(via);
+        rec(lineOf(via), !left && location.href === start, true, note);
       }
       say('Now tap ', bold('Open a popup'), ' inside the frame below.');
       const rep = await waitMsg((x) => gateMsg(f, C, 'report')(x) && x.data.key === 'a3-popup', 120000);
-      if (!rep) return check('bt-a3.popup_reported', false, true, 'no popup opened or it did not report');
-      check('bt-a3.popup_has_no_opener', rep.data.value.opener_null, true, rep.data.value.attempt || '');
+      if (!rep) return rec('bt-a3.popup_reported', false, true, 'no popup opened or it did not report'), drop();
+      st.pending = 'popup';
+      rec('bt-a3.popup_has_no_opener', rep.data.value.opener_null, true, rep.data.value.attempt || '');
       await sleep(2000);
-      check('bt-a3.popup_cannot_navigate_shell', location.href === start, true);
+      st.pending = null;
+      st.done.push('popup');
+      check(lineOf('popup'), !left && location.href === start, true);
+      drop();
     },
   },
   'bt-a4': {
@@ -603,6 +677,16 @@ async function mRows() {
   check('m8.referer_never_carries_the_path', img ? !(img.referer || '').includes('/c/m/') : null, true);
   // M9 (Fetch Metadata and __Host- on plain HTTP): by hand, on the H origin.
   say('M9: ', link({ id: 'm9', target: '_blank', rel: 'noopener' }, `${CFG.origins.plain}/m9.html?run=${run}`, 'open the plain-HTTP page'), '; it shows its own result.');
+  // On loopback (no --lan, or --lan 127.0.0.1 for the tunnel run) the link above is not H, since
+  // browsers treat loopback as potentially trustworthy. The same page on the shell's name over
+  // plain HTTP, through the proxy, is a plain-HTTP origin that is not loopback for the browser.
+  if (new URL(CFG.origins.plain).hostname === '127.0.0.1' && CFG.origins.plainName) {
+    say(
+      'M9 on a name (the H reading when the stubs run on loopback): ',
+      link({ id: 'm9-name', target: '_blank', rel: 'noopener' }, `${CFG.origins.plainName}/m9.html?run=${run}`, `open ${CFG.origins.plainName}`),
+      '; it shows its own result. The link above is loopback and does not count as H.',
+    );
+  }
   // M10 (connections): six slow requests held by the opaque frame, then one of the node page's.
   const f10 = opaqueFrame(`/c/m/m10.html?run=${run}`);
   const ready = await waitMsg(opaqueMsg(f10, 'ready'), 15000);
