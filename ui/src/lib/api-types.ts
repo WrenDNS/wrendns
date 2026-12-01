@@ -7810,7 +7810,10 @@ export interface components {
              * @description The end of the 24 h learning period (Unix seconds), while it runs.
              */
             learningUntil?: number | null;
-            /** @description The designated node's name, when `[discovery] node` names one. */
+            /**
+             * @description The designated node, when `[discovery] node` names one: its name at privacy level 0, its
+             *     label at level 1 (a node ID stays clear), the same label as the node's own records.
+             */
             node?: string | null;
             /**
              * Format: int64

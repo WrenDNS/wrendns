@@ -10,12 +10,12 @@
 //! variant of the read): the answer is 503 saying so, never a wrong page. Nothing here touches DNS
 //! (CLU-004).
 
+use wrendns_api::Backend;
 use wrendns_api::observations_api::{
     FeedReply, FeedRequest, ObservationPage, ObservationSnapshot, ObservationStatus, not_producer,
     privacy_refused,
 };
 use wrendns_api::problem::Problem;
-use wrendns_api::{Backend, Shared};
 
 use super::{DEADLINE, Federated, Read};
 
@@ -49,37 +49,53 @@ pub(super) fn answer(b: &dyn Backend, read: Read) -> FeedReply {
     out.unwrap_or_else(|p| FeedReply::refused(&p))
 }
 
+/// The nodes that may be the producer, in the order to ask: the node `[discovery] node` names
+/// (by its ID, site or pod name), else the primary; when the name matches no member, every
+/// reachable peer. This node (`me`) is never one of them.
+///
+/// REQ: DSC-918 (T31.9b eleventh round) - the name is the clear `[discovery] node`
+/// ([`crate::cmdb::runtime::Runtime::designated_node_clear`]), never the status's `node`: at
+/// privacy level 1 that is the node's label, which matches no member's site or pod.
+pub(super) fn candidates(
+    cmdb: &crate::cmdb::runtime::Runtime,
+    members: &[wrendns_cluster::net::Member],
+    reachable: Vec<String>,
+    primary: Option<String>,
+    me: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = match cmdb.designated_node_clear() {
+        Some(n) => {
+            let hit: Vec<String> = members
+                .iter()
+                .filter(|m| m.node_id == n || m.site == n || m.pod == n)
+                .map(|m| m.node_id.clone())
+                .collect();
+            if hit.is_empty() { reachable } else { hit }
+        }
+        None => primary.into_iter().collect(),
+    };
+    out.retain(|p| p != me);
+    out.dedup();
+    out
+}
+
 impl Federated {
-    /// The nodes that may be the producer, in the order to ask: the node `[discovery] node` names
-    /// (by its ID, site or pod name), else the primary; when the name matches no member, every
-    /// reachable peer.
-    fn feed_candidates(&self, local: &Shared) -> Vec<String> {
-        let me = self.cluster.identity.meta.node_id.clone();
-        let members = self.cluster.members();
-        let reachable = self.cluster.reachable_peers();
-        let named = local.cmdb_status().node;
-        let mut out: Vec<String> = match named {
-            Some(n) => {
-                let hit: Vec<String> = members
-                    .iter()
-                    .filter(|m| m.node_id == n || m.site == n || m.pod == n)
-                    .map(|m| m.node_id.clone())
-                    .collect();
-                if hit.is_empty() { reachable } else { hit }
-            }
-            None => self.cluster.reachable_primary().into_iter().collect(),
-        };
-        out.retain(|p| *p != me);
-        out.dedup();
-        out
+    /// The nodes that may be the producer, in the order to ask ([`candidates`]).
+    fn feed_candidates(&self) -> Vec<String> {
+        candidates(
+            &self.cmdb,
+            &self.cluster.members(),
+            self.cluster.reachable_peers(),
+            self.cluster.reachable_primary(),
+            &self.cluster.identity.meta.node_id,
+        )
     }
 
     /// Asks the producer; `Err` when none answers as the producer.
     fn ask_producer(&self, read: &Read) -> Result<FeedReply, Problem> {
-        let local = std::sync::Arc::clone(&self.local);
         let mut older_seen: Option<String> = None;
         let mut unreachable = false;
-        for peer in self.feed_candidates(&local) {
+        for peer in self.feed_candidates() {
             match self.call_one(&peer, read, DEADLINE) {
                 Some(Ok(body)) => match serde_json::from_slice::<FeedReply>(&body) {
                     Ok(FeedReply::NotProducer) => {}
@@ -217,5 +233,66 @@ mod tests {
             src: std::sync::Arc::new(crate::http::tests::sources()),
         };
         assert_eq!(answer(&b, Read::ObservationsStatus), FeedReply::NotProducer);
+    }
+
+    /// REQ: DSC-918 (T31.9b eleventh round;
+    /// `dsc_918_feed_candidates_find_a_node_named_by_pod_or_site_at_level_1`) - at privacy level 1
+    /// the status shows the designated node by its label, but a forwarded feed read still asks the
+    /// member `[discovery] node` names, by its pod or by its site, and only that member.
+    #[test]
+    fn dsc_918_feed_candidates_find_a_node_named_by_pod_or_site_at_level_1() {
+        let member = |id: &str, site: &str, pod: &str| wrendns_cluster::net::Member {
+            node_id: id.into(),
+            site: site.into(),
+            pod: pod.into(),
+            ..Default::default()
+        };
+        let members = vec![
+            member("0a1b2c3d4e5f6071", "site-a", "pod-a"),
+            member("0a1b2c3d4e5f6072", "site-b", "pod-b"),
+            member("0a1b2c3d4e5f6073", "site-c", "pod-c"),
+        ];
+        let reachable: Vec<String> = members.iter().map(|m| m.node_id.clone()).collect();
+        let own = crate::discovery::runtime::Own {
+            node_id: "0a1b2c3d4e5f6071".into(),
+            name: "site-a".into(),
+            primary: true,
+            ephemeral: false,
+            witness: false,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for (named, want) in [
+            ("pod-b", "0a1b2c3d4e5f6072"),
+            ("site-c", "0a1b2c3d4e5f6073"),
+        ] {
+            let toml = format!(
+                "[cmdb]\nenabled = true\n[discovery]\nnode = \"{named}\"\n[telemetry.qlog]\nprivacy_level = 1\n"
+            );
+            let cfg = wrendns_config::Loader::new()
+                .toml_str("t", &toml)
+                .load()
+                .unwrap()
+                .config;
+            let rt = crate::cmdb::runtime::Runtime::default();
+            let g = rt.next_generation();
+            rt.reconcile(
+                g,
+                &cfg,
+                dir.path(),
+                &own,
+                crate::cmdb::thread::Feeds::default(),
+            );
+            // The status shows the label, not the name (the change of the tenth round).
+            assert_ne!(rt.status().node.as_deref(), Some(named));
+            let got = candidates(
+                &rt,
+                &members,
+                reachable.clone(),
+                Some("0a1b2c3d4e5f6071".into()),
+                &own.node_id,
+            );
+            assert_eq!(got, vec![want.to_owned()], "named {named}");
+            rt.stop();
+        }
     }
 }

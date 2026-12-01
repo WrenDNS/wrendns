@@ -195,7 +195,11 @@ pub(crate) fn api_router(src: Arc<Sources>, auth: Arc<wrendns_api::auth::Auth>) 
     // REQ: CLU-002 — in a cluster, reads cover every node (peers are answered by the
     // handler `serve_peers` installs, API or not).
     let backend: wrendns_api::Shared = match &src.cluster {
-        Some(c) => Arc::new(crate::federated::Federated::new(local, Arc::clone(c))),
+        Some(c) => Arc::new(crate::federated::Federated::new(
+            local,
+            Arc::clone(c),
+            Arc::clone(&src.cmdb),
+        )),
         None => local,
     };
     let metrics = HttpRouter::new()

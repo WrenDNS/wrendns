@@ -1534,6 +1534,7 @@ pub(crate) async fn run(
         Arc::new(crate::federated::Federated::new(
             local.clone(),
             Arc::clone(c),
+            Arc::clone(&sources.cmdb),
         ))
     });
     let backend: wrendns_api::Shared = match &federated {

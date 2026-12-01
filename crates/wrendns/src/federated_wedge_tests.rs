@@ -295,6 +295,7 @@ fn clu_004_a_direct_federated_read_leaves_the_worker_free() {
         let fed = Arc::new(crate::federated::Federated::new(
             local,
             Arc::clone(&replica),
+            Arc::clone(&h.src.cmdb),
         ));
         let started = std::time::Instant::now();
         rt.block_on(async {
@@ -335,6 +336,7 @@ fn clu_003_concurrent_requests_name_only_their_own_missing_nodes() {
         let shared: Shared = Arc::new(crate::federated::Federated::new(
             local,
             Arc::clone(&replica),
+            Arc::clone(&h.src.cmdb),
         ));
         let out = rt.block_on(async {
             let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
@@ -632,6 +634,7 @@ fn api_013_internal_group_reads_never_wait_on_the_primary() {
         let fed = Arc::new(crate::federated::Federated::new(
             local,
             Arc::clone(&replica),
+            Arc::clone(&h.src.cmdb),
         ));
         let started = std::time::Instant::now();
         let f2 = Arc::clone(&fed);
@@ -1216,6 +1219,7 @@ fn cld_919_a_replica_without_its_primary_refuses_an_adopt() {
         let fed = Arc::new(crate::federated::Federated::new(
             local,
             Arc::clone(&replica),
+            Arc::clone(&h.src.cmdb),
         ));
         assert!(replica.reachable_primary().is_none(), "never connected");
         let r = rt.block_on(fed.dns_provider_op(wrendns_api::DnsProviderOp {
@@ -1265,6 +1269,7 @@ fn obs_003_answer_search_skips_peers_that_do_not_announce_the_feature() {
             let shared: Shared = Arc::new(crate::federated::Federated::new(
                 local,
                 Arc::clone(&replica),
+                Arc::clone(&h.src.cmdb),
             ));
             let (rows, missing) = rt.block_on(async {
                 let b = wrendns_api::request_backend(&shared);

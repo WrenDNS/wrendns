@@ -38,7 +38,8 @@ pub struct CmdbStatus {
     pub enabled: bool,
     /// Whether this node is the designated one (the node `[discovery]` designates).
     pub designated: bool,
-    /// The designated node's name, when `[discovery] node` names one.
+    /// The designated node, when `[discovery] node` names one: its name at privacy level 0, its
+    /// label at level 1 (a node ID stays clear), the same label as the node's own records.
     pub node: Option<String>,
     /// Whether the CMDB's thread runs here.
     pub running: bool,
@@ -422,7 +423,8 @@ pub(crate) fn write_routes(backend: Shared, auth: Arc<Auth>) -> Router {
 }
 
 /// This node doesn't run the CMDB: it is off, or another node is the designated one. 503, with a
-/// hint that names the node (DNS is unaffected, CLU-004).
+/// hint that names the node as the status's `node` shows it (its label at privacy level 1; DNS is
+/// unaffected, CLU-004).
 pub fn not_here(enabled: bool, designated_node: Option<&str>) -> Problem {
     let detail = if enabled {
         "this node doesn't run the CMDB".to_owned()

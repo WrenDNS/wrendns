@@ -22675,7 +22675,7 @@
               "string",
               "null"
             ],
-            "description": "The designated node's name, when `[discovery] node` names one."
+            "description": "The designated node, when `[discovery] node` names one: its name at privacy level 0, its\nlabel at level 1 (a node ID stays clear), the same label as the node's own records."
           },
           "proposalsOpen": {
             "type": "integer",

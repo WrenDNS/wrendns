@@ -495,7 +495,7 @@
     <p>
       <strong data-testid="cmdb-state">{stateText}</strong>
       {#if status?.enabled && !status.running && !status.designated}
-        <span class="muted small">This node doesn't run it. The designated node does, and DNS is unaffected.</span>
+        <span class="muted small" data-testid="cmdb-elsewhere">This node doesn't run it. The designated node does, and DNS is unaffected.{#if status.node} At privacy level 1 that node is shown by its label, not its name: its own CMDB page says "Runs on this node", and <code>[discovery] node</code> in the settings names it.{/if}</span>
       {/if}
       {#if learning}<span class="muted small" data-testid="cmdb-learning">Learning until {learning}: no new or missing device is reported yet.</span>{/if}
     </p>

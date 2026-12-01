@@ -300,6 +300,13 @@ impl Runtime {
         node.map(|n| super::privacy::node_label(n, self.level()))
     }
 
+    /// REQ: DSC-918 (T31.9b eleventh round) - the clear `[discovery] node`, for readers inside the
+    /// node that match it against the cluster's members (a forwarded feed read finds its producer
+    /// by it). Never shown: the status and the hint show [`Self::designated_node`].
+    pub(crate) fn designated_node_clear(&self) -> Option<String> {
+        self.header.load().node.clone()
+    }
+
     /// The database for a request, or the 503 that says where the CMDB is.
     pub(crate) fn db_or_503(&self) -> Result<Arc<CmdbDb>, Problem> {
         self.db().ok_or_else(|| self.not_here())

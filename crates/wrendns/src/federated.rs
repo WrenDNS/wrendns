@@ -986,6 +986,9 @@ pub(crate) struct Federated {
     /// is away); shared by every handle.
     router_view: Arc<Mutex<RouterViewCache>>,
     secrets_since: Arc<Mutex<crate::health::SecretsSince>>,
+    /// REQ: DSC-918 (T31.9b eleventh round) - this node's CMDB runtime, for the clear
+    /// `[discovery] node` a forwarded feed read looks for (the status shows a label at level 1).
+    cmdb: Arc<crate::cmdb::runtime::Runtime>,
 }
 
 /// When the primary was last asked for its router view, whom, and what it answered (`None`: it
@@ -1051,7 +1054,11 @@ impl std::fmt::Debug for Federated {
 }
 
 impl Federated {
-    pub(crate) fn new(local: Shared, cluster: Arc<Cluster>) -> Self {
+    pub(crate) fn new(
+        local: Shared,
+        cluster: Arc<Cluster>,
+        cmdb: Arc<crate::cmdb::runtime::Runtime>,
+    ) -> Self {
         Self {
             local,
             cluster,
@@ -1060,6 +1067,7 @@ impl Federated {
             map: Arc::new(MapPeers::new()),
             router_view: Arc::new(Mutex::new(None)),
             secrets_since: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            cmdb,
         }
     }
 
@@ -1082,6 +1090,7 @@ impl Federated {
             map: Arc::clone(&self.map),
             router_view: Arc::clone(&self.router_view),
             secrets_since: Arc::clone(&self.secrets_since),
+            cmdb: Arc::clone(&self.cmdb),
         }
     }
 
@@ -1566,6 +1575,7 @@ impl Backend for Federated {
             map: Arc::clone(&self.map),
             router_view: Arc::clone(&self.router_view),
             secrets_since: Arc::clone(&self.secrets_since),
+            cmdb: Arc::clone(&self.cmdb),
         }))
     }
     fn local(&self) -> Option<Shared> {
@@ -1588,6 +1598,7 @@ impl Backend for Federated {
             map: Arc::clone(&self.map),
             router_view: Arc::clone(&self.router_view),
             secrets_since: Arc::clone(&self.secrets_since),
+            cmdb: Arc::clone(&self.cmdb),
         }))
     }
     fn promote(&self, req: PromoteRequest, by: String) -> Result<ClusterView, Problem> {
