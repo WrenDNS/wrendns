@@ -20,6 +20,9 @@ workspace = true
 sha2 = "0.11"
 # FQDNs as IDNA A-labels (design section 3.1); already in the tree through wrendns-filter.
 idna = "1.1.0"
+# NFC, to count a report's characters as docs/design/device-link.md counts them (ADR-1118 note
+# (l)); already in the tree through idna, with compiled data, so no new crate is built.
+icu_normalizer = { version = "2.3.0", default-features = false, features = ["compiled_data"] }
 # `SafeString`'s schema, moved here from wrendns-config (ADR-1118 note (a)).
 schemars = "1.2.2"
 serde = { version = "1.0.229", features = ["derive"] }

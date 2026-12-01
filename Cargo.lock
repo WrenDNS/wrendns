@@ -3558,6 +3558,7 @@ dependencies = [
 name = "wrendns-observation"
 version = "1.1.0"
 dependencies = [
+ "icu_normalizer",
  "idna",
  "schemars",
  "serde",

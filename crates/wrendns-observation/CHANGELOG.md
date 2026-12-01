@@ -70,3 +70,16 @@ Not here: `outbound` and `echo_of` (T44.4), the producer, the ring and the route
 - `safe_string`: `is_hidden_format` (and so `clean_text`) also covers the default-ignorable code
   points and the rest of the format class (the soft hyphen, the Hangul fillers, U+2061 to
   U+206F, the variation selectors, the tags and others; the list is in its doc comment).
+
+### Changed (T31.9a second closure check, 2026-12-01; ADR-1118 note (l))
+
+- `record`: a `wren_app` record's `raw` limits that the report gives in characters are counted
+  in characters after NFC: `appVersion` (32) and `os.version` (64) are put in NFC and cut to that
+  many characters; `hostName.value` (253) and `serial.value` (64) are dropped when over it in
+  characters, unclean or not in NFC. The other raw limits stay in bytes.
+- `record`: `Observation`'s `Deserialize` returns an error whose text is already clean and within
+  `ERROR_MAX` unchanged, so `serde_json`'s class is kept (`is_syntax()`, `is_eof()`); only a
+  message quoting the sender, or a refused record, is rebuilt as a data error.
+- `safe_string`: `clean_text_chars`, `is_clean_within_chars` and `char_limit_bytes` added (a
+  limit in characters after NFC, with a byte bound a text within it cannot meet).
+- Depends on `icu_normalizer` (compiled data; already in the tree through `idna`).

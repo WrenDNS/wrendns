@@ -27,7 +27,9 @@ use sha2::{Digest, Sha256};
 
 use crate::lists::SOURCE_SYSTEMS;
 use crate::normalise::{Mac, Status, normalise_fqdn, normalise_serial};
-use crate::safe_string::{TEXT_MAX, clean_opt, clean_text};
+use crate::safe_string::{
+    TEXT_MAX, clean_opt, clean_text, clean_text_chars, is_clean_within_chars,
+};
 
 /// The schema this crate reads and writes.
 pub const SCHEMA: &str = "wrendns.observation/1";
@@ -866,11 +868,21 @@ fn check_ident(field: &'static str, v: &str, max: usize) -> Result<(), Observati
 /// How a text value of a `wren_app` raw record is bounded: cut to the report's limit and cleaned
 /// (DSC-015), as the node treats the report (`docs/design/device-link.md`, "How the node treats
 /// claimed values"); or, for an identifier or an address, dropped when it is over the limit or
-/// the cleaning would change it, never cut (ADR-1118 note (k)).
+/// the cleaning would change it, never cut (ADR-1118 note (k)). A limit the report gives in
+/// characters is counted in characters as the design counts them (Unicode scalar values after
+/// NFC, `docs/design/device-link.md` section 0; note (l)); the other limits, of ASCII values and
+/// of values the report gives no limit for, are in bytes.
 #[derive(Clone, Copy)]
 enum RawText {
+    /// Cut to this many bytes.
     Cut(usize),
+    /// Dropped when over this many bytes.
     Refuse(usize),
+    /// Put in NFC and cut to this many characters ([`clean_text_chars`]).
+    CutChars(usize),
+    /// Dropped when over this many characters or not already in NFC
+    /// ([`is_clean_within_chars`]).
+    RefuseChars(usize),
 }
 
 /// A `since` value: the report gives no limit; 64 bytes holds any RFC 3339 time (note (k)).
@@ -882,15 +894,18 @@ const RAW_SINCE: RawText = RawText::Cut(64);
 const WREN_APP_RAW_OBJECTS: &[(&str, &[(&str, RawText)])] = &[
     (
         "hostName",
-        &[("value", RawText::Refuse(253)), ("since", RAW_SINCE)],
+        &[("value", RawText::RefuseChars(253)), ("since", RAW_SINCE)],
     ),
     (
         "os",
-        &[("family", RawText::Cut(32)), ("version", RawText::Cut(64))],
+        &[
+            ("family", RawText::Cut(32)),
+            ("version", RawText::CutChars(64)),
+        ],
     ),
     (
         "serial",
-        &[("value", RawText::Refuse(64)), ("since", RAW_SINCE)],
+        &[("value", RawText::RefuseChars(64)), ("since", RAW_SINCE)],
     ),
 ];
 /// An adapter's MAC keys and an address's keys, in a `wren_app` raw record (a MAC value at most
@@ -905,8 +920,8 @@ const WREN_APP_RAW_ADDRESS: &[(&str, RawText)] = &[
     ("prefixLength", RawText::Cut(8)),
     ("since", RAW_SINCE),
 ];
-/// `appVersion`, at most 32 characters (the report's limit).
-const WREN_APP_RAW_APP_VERSION: RawText = RawText::Cut(32);
+/// `appVersion`, at most 32 characters (the report's limit, counted in characters).
+const WREN_APP_RAW_APP_VERSION: RawText = RawText::CutChars(32);
 /// At most this many adapters, and addresses per adapter, as the report allows.
 const WREN_APP_RAW_LIST_MAX: usize = 16;
 
@@ -918,6 +933,10 @@ fn raw_scalar(v: &Value, rule: RawText) -> Option<Value> {
         (Value::String(s), RawText::Cut(max)) => Some(Value::String(clean_text(s, max))),
         (Value::String(s), RawText::Refuse(max)) => {
             (s.len() <= max && clean_text(s, max) == *s).then(|| v.clone())
+        }
+        (Value::String(s), RawText::CutChars(max)) => Some(Value::String(clean_text_chars(s, max))),
+        (Value::String(s), RawText::RefuseChars(max)) => {
+            is_clean_within_chars(s, max).then(|| v.clone())
         }
         _ => Some(v.clone()),
     }
@@ -1264,14 +1283,25 @@ impl TryFrom<Wire> for Observation {
     }
 }
 
+/// A reader's error, as it is when its text is already clean and at most [`ERROR_MAX`] bytes
+/// (its class kept), else rebuilt with that text cleaned and cut (a data error).
+fn bound_error<E: serde::de::Error>(e: E) -> E {
+    let text = e.to_string();
+    let clean = clean_text(&text, ERROR_MAX);
+    if clean == text { e } else { E::custom(clean) }
+}
+
 impl<'de> Deserialize<'de> for Observation {
-    /// REQ: DSC-918, DSC-015 (T31.9a closure check; ADR-1118 note (k)) — every error is cleaned
-    /// and cut to [`ERROR_MAX`] bytes where it is made: serde's own messages (an unknown `kind`,
+    /// REQ: DSC-918, DSC-015 (T31.9a closure check; ADR-1118 notes (k) and (l)) — every error
+    /// text is clean and at most [`ERROR_MAX`] bytes: serde's own messages (an unknown `kind`,
     /// `ci_category` or `relation`, a wrong type) quote the sender's value whole, control
-    /// characters included.
+    /// characters included, so such a message is cleaned and cut, which makes it a data error.
+    /// An error whose text is already clean and within the bound is returned as it is, so the
+    /// format's own class survives: a `serde_json` syntax or end-of-input error (`is_syntax()`,
+    /// `is_eof()`), whose text is fixed and never quotes the input, stays one.
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let bound = |e: &dyn fmt::Display| clean_text(&e.to_string(), ERROR_MAX);
-        let w = Wire::deserialize(d).map_err(|e| serde::de::Error::custom(bound(&e)))?;
-        Self::try_from(w).map_err(|e| serde::de::Error::custom(bound(&e)))
+        let w = Wire::deserialize(d).map_err(bound_error)?;
+        Self::try_from(w)
+            .map_err(|e| serde::de::Error::custom(clean_text(&e.to_string(), ERROR_MAX)))
     }
 }

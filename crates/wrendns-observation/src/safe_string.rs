@@ -166,6 +166,56 @@ pub fn clean_text(raw: &str, max: usize) -> String {
     out.trim().to_owned()
 }
 
+/// The most bytes a text of `chars` characters can take in UTF-8: a safety bound that a text
+/// within a character limit never meets.
+pub const fn char_limit_bytes(chars: usize) -> usize {
+    chars.saturating_mul(4)
+}
+
+/// Whether `c` is removed by the DSC-015 cleaning ([`clean_text`]).
+fn is_cleaned_out(c: char) -> bool {
+    c.is_control() || is_hidden_format(c)
+}
+
+/// The NFC normaliser (`icu_normalizer`'s compiled data, already in the node through `idna`).
+const NFC: icu_normalizer::ComposingNormalizerBorrowed<'static> =
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+
+/// REQ: DSC-015, DSC-922, DSC-918 (T31.9a closure check; ADR-1118 note (l)) — [`clean_text`] for a
+/// limit given in characters, as `docs/design/device-link.md` (section 0) counts them: Unicode
+/// scalar values after NFC normalisation. Control and hidden format characters are removed, the
+/// rest is put in NFC, cut to `max_chars` characters and trimmed. The result is in NFC, so it
+/// reads back to itself. The work is bounded by the output: the input is read only as far as
+/// `max_chars` normalised characters reach. The byte bound ([`char_limit_bytes`]) is a safety
+/// net that a text within the character limit cannot meet.
+pub fn clean_text_chars(raw: &str, max_chars: usize) -> String {
+    let byte_max = char_limit_bytes(max_chars);
+    let mut out = String::new();
+    for c in NFC
+        .normalize_iter(raw.chars().filter(|&c| !is_cleaned_out(c)))
+        .take(max_chars)
+    {
+        if out.len().saturating_add(c.len_utf8()) > byte_max {
+            break;
+        }
+        out.push(c);
+    }
+    out.trim().to_owned()
+}
+
+/// REQ: DSC-015, DSC-922, DSC-918 (T31.9a closure check; ADR-1118 note (l)) — whether `raw` is
+/// already clean, in NFC and at most `max_chars` characters (counted as [`clean_text_chars`]
+/// counts them): an identifier that is kept only as sent, never cut or changed.
+pub fn is_clean_within_chars(raw: &str, max_chars: usize) -> bool {
+    // A text in NFC of at most `max_chars` characters is at most this many bytes, so a longer
+    // one is refused before any other work.
+    raw.len() <= char_limit_bytes(max_chars)
+        && raw.trim() == raw
+        && !raw.chars().any(is_cleaned_out)
+        && raw.chars().count() <= max_chars
+        && NFC.normalize_iter(raw.chars()).eq(raw.chars())
+}
+
 /// [`clean_text`], with an empty result read as no value.
 pub fn clean_opt(raw: &str, max: usize) -> Option<String> {
     let s = clean_text(raw, max);

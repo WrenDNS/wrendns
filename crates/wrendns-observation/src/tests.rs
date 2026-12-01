@@ -901,7 +901,11 @@ fn dsc_918_schema_refusal_is_clean() {
         .unwrap_err()
         .to_string();
     assert!(!e.contains('\n') && !e.contains('\u{1b}'), "{e:?}");
-    assert!(e.len() < 512, "{} bytes", e.len());
+    assert!(
+        without_position(&e).len() <= record::ERROR_MAX,
+        "{} bytes",
+        e.len()
+    );
     // serde's own messages quote the value whole: an unknown variant of `kind`, `ci_category` or
     // `parent.relation`, and a wrong type (T31.9a closure check, ADR-1118 note (k)); through
     // every way in.
@@ -935,7 +939,83 @@ fn dsc_918_schema_refusal_is_clean() {
                 "{field}: {}",
                 clean_text(&e, 200)
             );
-            assert!(e.len() <= 512, "{field}: {} bytes", e.len());
+            assert!(
+                without_position(&e).len() <= record::ERROR_MAX,
+                "{field}: {} bytes",
+                e.len()
+            );
+        }
+    }
+}
+
+/// An error text without the position `serde_json` adds (" at line N column M"), which is the
+/// reader's, not the sender's.
+fn without_position(e: &str) -> &str {
+    let Some(i) = e.rfind(" at line ") else {
+        return e;
+    };
+    let tail = &e[i + " at line ".len()..];
+    let mut parts = tail.split(" column ");
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(l), Some(c), None) if all_digits(l) && all_digits(c) => &e[..i],
+        _ => e,
+    }
+}
+
+/// DSC-918, DSC-015 (T31.9a closure check; ADR-1118 note (l)) — reading a record keeps
+/// `serde_json`'s error class: a syntax error is still a syntax error and input that ends early
+/// is still end of input (a stream reader waits for more bytes on `is_eof()`), while a refused
+/// record is a data error; every text stays clean and within `ERROR_MAX` plus the position.
+#[test]
+fn dsc_918_reader_error_class_kept() {
+    use serde_json::error::Category;
+    let valid = every_field().to_string();
+    let mut evil = every_field();
+    evil["kind"] = json!(format!("evil\nforged\u{1b}[31m{}", "x".repeat(100_000)));
+    let evil = evil.to_string();
+    let mut mismatch = every_field();
+    mismatch["obs_id"] = json!("0".repeat(32));
+    let mismatch = mismatch.to_string();
+    let cut = &valid[..valid.len() / 2];
+    let cases: [(&str, String, Category); 9] = [
+        ("empty", String::new(), Category::Eof),
+        ("open brace", "{".into(), Category::Eof),
+        ("record cut short", cut.into(), Category::Eof),
+        ("bad token", r#"{"schema": !}"#.into(), Category::Syntax),
+        ("trailing", format!("{valid} x"), Category::Syntax),
+        ("list cut short", format!("[{valid},"), Category::Eof),
+        (
+            "list with a bad token",
+            format!("[{valid}, !]"),
+            Category::Syntax,
+        ),
+        ("unknown kind", evil, Category::Data),
+        ("obs_id mismatch", mismatch, Category::Data),
+    ];
+    for (name, text, want) in cases {
+        let errors = if name.starts_with("list") {
+            [
+                serde_json::from_str::<Vec<Observation>>(&text).unwrap_err(),
+                serde_json::from_slice::<Vec<Observation>>(text.as_bytes()).unwrap_err(),
+                serde_json::from_reader::<_, Vec<Observation>>(text.as_bytes()).unwrap_err(),
+            ]
+        } else {
+            [
+                serde_json::from_str::<Observation>(&text).unwrap_err(),
+                serde_json::from_slice::<Observation>(text.as_bytes()).unwrap_err(),
+                serde_json::from_reader::<_, Observation>(text.as_bytes()).unwrap_err(),
+            ]
+        };
+        for e in errors {
+            assert_eq!(e.classify(), want, "{name}: {e}");
+            let e = e.to_string();
+            assert_eq!(clean_text(&e, usize::MAX), e, "{name}: clean");
+            assert!(
+                without_position(&e).len() <= record::ERROR_MAX,
+                "{name}: {} bytes",
+                e.len()
+            );
         }
     }
 }
@@ -1118,6 +1198,119 @@ fn dsc_918_wren_app_raw_cap_reads_back() {
             .unwrap()
             .contains_key(record::RAW_TRUNCATED)
     );
+
+    // The `since`, MAC and address rules (T31.9a closure check, ADR-1118 note (l)): a `since`
+    // over 64 bytes is cut, a MAC value over 17 bytes and an address over 64 bytes or holding a
+    // control character are dropped.
+    let mut app = app_record();
+    app.raw = json!({"adapters": [{
+        "mac": {"value": "0".repeat(18), "since": format!("2026-11-30T10:00:00Z{}", "9".repeat(60))},
+        "addresses": [
+            {"address": "2001:db8::1", "since": "2026-11-30T10:00:00Z"},
+            {"address": format!("2001:db8::{}", "1".repeat(60))},
+            {"address": "2001:db8::\n2"},
+            {"address": "a".repeat(64), "prefixLength": 64}
+        ]
+    }]})
+    .as_object()
+    .cloned();
+    let raw = app.finish().unwrap().raw.unwrap();
+    assert_eq!(
+        Value::Object(raw),
+        json!({"adapters": [{
+            "mac": {"since": format!("2026-11-30T10:00:00Z{}", "9".repeat(44))},
+            "addresses": [
+                {"address": "2001:db8::1", "since": "2026-11-30T10:00:00Z"},
+                {},
+                {},
+                {"address": "a".repeat(64), "prefixLength": 64}
+            ]
+        }]}),
+        "a long since cut to 64 bytes; a long MAC, a long address and an unclean one dropped"
+    );
+}
+
+/// DSC-922, DSC-015 (T31.9a closure check; ADR-1118 note (l)) — the report's limits that
+/// `docs/design/device-link.md` gives in characters are counted in characters (Unicode scalar
+/// values after NFC), not bytes: multi-byte text at the limit is kept whole, text over it is cut
+/// (`appVersion`, `os.version`) or dropped (`hostName.value`, `serial.value`) at the character
+/// limit, and an identifier that is not in NFC is dropped rather than changed.
+#[test]
+fn dsc_922_wren_app_raw_limits_in_characters() {
+    let raw_of = |raw: Value| {
+        let mut app = app_record();
+        app.raw = raw.as_object().cloned();
+        let done = app.finish().unwrap();
+        let back: Observation =
+            serde_json::from_str(&serde_json::to_string(&done).unwrap()).unwrap();
+        assert_eq!(back.raw, done.raw, "reads back to itself");
+        Value::Object(done.raw.unwrap())
+    };
+    // At the limit, in two-, three- and four-byte characters: kept whole.
+    let host = "é".repeat(200);
+    let host_max = "ß".repeat(253);
+    let serial = "漢".repeat(64);
+    let app_version = "漢".repeat(32);
+    let os_version = "😀".repeat(64);
+    assert_eq!(
+        raw_of(json!({
+            "hostName": {"value": host},
+            "serial": {"value": serial},
+            "appVersion": app_version,
+            "os": {"version": os_version}
+        })),
+        json!({
+            "hostName": {"value": host},
+            "serial": {"value": serial},
+            "appVersion": app_version,
+            "os": {"version": os_version}
+        }),
+        "a host name of 200 two-byte characters, and each field at its limit, kept"
+    );
+    assert_eq!(
+        raw_of(json!({"hostName": {"value": host_max}})),
+        json!({"hostName": {"value": host_max}}),
+        "a host name of 253 two-byte characters kept"
+    );
+    // Over the limit: cut to it in characters, or dropped.
+    assert_eq!(
+        raw_of(json!({
+            "hostName": {"value": "é".repeat(254)},
+            "serial": {"value": "漢".repeat(65)},
+            "appVersion": "漢".repeat(40),
+            "os": {"version": "😀".repeat(70)}
+        })),
+        json!({
+            "hostName": {},
+            "serial": {},
+            "appVersion": "漢".repeat(32),
+            "os": {"version": "😀".repeat(64)}
+        }),
+        "cut to 32 and 64 characters, identifiers over their limits dropped"
+    );
+    // Counted after NFC: 32 decomposed `é` are 32 characters, written in NFC; a host name not in
+    // NFC is dropped, not changed.
+    assert_eq!(
+        raw_of(json!({
+            "appVersion": "e\u{301}".repeat(40),
+            "hostName": {"value": "e\u{301}".repeat(10)}
+        })),
+        json!({"appVersion": "é".repeat(32), "hostName": {}}),
+        "NFC before counting; an identifier not in NFC dropped"
+    );
+    // The byte ceiling is only a safety bound: four-byte characters at the limit do not meet it.
+    assert_eq!(
+        safe_string::clean_text_chars(&"😀".repeat(64), 64),
+        "😀".repeat(64)
+    );
+    assert!(safe_string::is_clean_within_chars(&"😀".repeat(64), 64));
+    assert!(!safe_string::is_clean_within_chars(&"😀".repeat(65), 64));
+    assert!(!safe_string::is_clean_within_chars(" a", 64));
+    assert!(!safe_string::is_clean_within_chars("a\u{200b}", 64));
+    assert_eq!(
+        safe_string::clean_text_chars("a\u{1b}\u{200b}é\n ", 64),
+        "aé"
+    );
 }
 
 /// A small deterministic generator (xorshift64*), so the property test needs no new dependency
@@ -1259,6 +1452,79 @@ impl Gen {
         }
         m
     }
+    /// A clean text of `len` characters drawn from ASCII, two-byte, three-byte, four-byte and
+    /// decomposed characters (each decomposed pair is one character in NFC).
+    fn clean_text_of(&mut self, len: usize) -> String {
+        const PARTS: &[&str] = &["a", "Z", "7", "-", ".", "é", "ß", "漢", "😀", "e\u{301}"];
+        (0..len).map(|_| *self.pick(PARTS)).collect()
+    }
+    /// A `wren_app` report as the app sends it: clean values, long allow-listed strings near and
+    /// over their limits, up to 16 adapters of up to 16 addresses each (over the 16 KiB cap when
+    /// most are there), and `raw_truncated` absent, `true` or another value (T31.9a closure
+    /// check, ADR-1118 note (l)).
+    fn report_raw(&mut self) -> Map<String, Value> {
+        let since = "2026-11-30T10:00:00Z";
+        let host_len = 240 + self.usize_below(30);
+        let os_len = 50 + self.usize_below(30);
+        let app_len = 25 + self.usize_below(15);
+        let serial_len = 50 + self.usize_below(30);
+        let mut m = json!({
+            "hostName": {"value": self.clean_text_of(host_len), "since": since},
+            "os": {"family": "windows", "version": self.clean_text_of(os_len)},
+            "appVersion": format!("1.{}", self.clean_text_of(app_len)),
+            "serial": {"value": self.clean_text_of(serial_len), "since": since},
+            "resolvers": [{"address": "192.0.2.1", "source": "dhcp"}]
+        })
+        .as_object()
+        .cloned()
+        .unwrap();
+        // Most reports near the full 16 by 16 (over the cap), the rest of any size.
+        let full = self.chance(70);
+        let adapters = if full {
+            14 + self.usize_below(3)
+        } else {
+            self.usize_below(17)
+        };
+        let adapters: Vec<Value> = (0..adapters)
+            .map(|a| {
+                let b = self.next().to_be_bytes();
+                let randomised = self.chance(50);
+                let count = if full {
+                    13 + self.usize_below(4)
+                } else {
+                    self.usize_below(17)
+                };
+                let addresses: Vec<Value> = (0..count)
+                    .map(|i| {
+                        json!({"address": format!("2001:db8:{a:x}::{i:x}"),
+                               "prefixLength": 64, "since": since})
+                    })
+                    .collect();
+                json!({
+                    "name": format!("en{a}"),
+                    "kind": "ethernet",
+                    "mac": {"value": format!("{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                                             b[0], b[1], b[2], b[3], b[4], b[5]),
+                            "since": since, "randomised": randomised},
+                    "addresses": addresses
+                })
+            })
+            .collect();
+        m.insert("adapters".into(), Value::Array(adapters));
+        match self.below(4) {
+            0 => {}
+            1 => {
+                m.insert(record::RAW_TRUNCATED.into(), json!(true));
+            }
+            _ => {
+                let v = self
+                    .pick(&[json!(false), json!("true"), json!(1), Value::Null])
+                    .clone();
+                m.insert(record::RAW_TRUNCATED.into(), v);
+            }
+        }
+        m
+    }
 }
 
 /// One generated record as a producer would build it, before `finish()`.
@@ -1389,7 +1655,11 @@ fn generated(g: &mut Gen) -> Observation {
             (k, g.value(2))
         })
         .collect();
-    o.raw = g.chance(70).then(|| g.raw());
+    o.raw = if source == "wren_app" && g.chance(60) {
+        Some(g.report_raw())
+    } else {
+        g.chance(70).then(|| g.raw())
+    };
     o
 }
 
@@ -1401,12 +1671,26 @@ fn generated(g: &mut Gen) -> Observation {
 fn dsc_918_write_read_write_is_a_fixed_point() {
     let mut g = Gen(0x9e37_79b9_7f4a_7c15);
     let mut accepted = 0;
+    // Accepted `wren_app` records the cap marked, whose sender set no `raw_truncated: true`.
+    let mut capped_wren_app = 0;
+    let mut wren_app = 0;
     for case in 0..3_000 {
-        let Ok(mut first) = generated(&mut g).finish() else {
+        let generated = generated(&mut g);
+        let flag = |r: &Option<Map<String, Value>>| {
+            r.as_ref().and_then(|r| r.get(record::RAW_TRUNCATED)) == Some(&Value::Bool(true))
+        };
+        let sender_flag = flag(&generated.raw);
+        let Ok(mut first) = generated.finish() else {
             continue;
         };
         first.ingested_at = None;
         accepted += 1;
+        if first.source_system.is_wren_app() {
+            wren_app += 1;
+            if !sender_flag && flag(&first.raw) {
+                capped_wren_app += 1;
+            }
+        }
         let w1 = serde_json::to_vec(&first).unwrap();
         let read: Observation = serde_json::from_slice(&w1)
             .unwrap_or_else(|e| panic!("case {case}: an accepted record is refused on read: {e}"));
@@ -1423,4 +1707,8 @@ fn dsc_918_write_read_write_is_a_fixed_point() {
         }
     }
     assert!(accepted > 2_000, "{accepted} records accepted");
+    assert!(
+        capped_wren_app >= 50,
+        "{capped_wren_app} accepted wren_app records capped by the cap itself (of {wren_app})"
+    );
 }
