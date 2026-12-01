@@ -45,9 +45,13 @@ for (const id of providers) {
   // A cold Authentik (its first request after start-up, on a busy runner) needs longer than the
   // 30 s default for the provider's own pages; the steps below wait on those pages. Only the
   // provider tests get this; the rest of the suite keeps the default.
-  const providerTest = { tag: '@oidc', timeout: 120_000 };
+  // The limit is set in each test with `test.setTimeout`: a `timeout` in a test's details object
+  // is not an option Playwright reads, so these ran with the 30 s default (CI 2026-12-01).
+  const providerTest = { tag: '@oidc' };
+  const PROVIDER_TIMEOUT = 120_000;
 
   test(`${id}: a mapped admin signs in and lands where they started`, providerTest, async ({ browser }) => {
+    test.setTimeout(PROVIDER_TIMEOUT);
     const page = await browser.newPage();
     await signIn(page, id, name, 'alice');
     await expect(page.getByRole('heading', { name: 'Query log' })).toBeVisible({ timeout: 20_000 });
@@ -76,6 +80,7 @@ for (const id of providers) {
   });
 
   test(`${id}: groups decide the role`, providerTest, async ({ browser }) => {
+    test.setTimeout(PROVIDER_TIMEOUT);
     const page = await browser.newPage();
     await signIn(page, id, name, 'bob');
     await expect(page.locator('header .who .role')).toHaveText('viewer', { timeout: 20_000 });
@@ -83,6 +88,7 @@ for (const id of providers) {
   });
 
   test(`${id}: a user in no mapped group is refused with a reason`, providerTest, async ({ browser }) => {
+    test.setTimeout(PROVIDER_TIMEOUT);
     const page = await browser.newPage();
     await signIn(page, id, name, 'carol');
     await expect(page.locator('.provider-error')).toContainText('group', { timeout: 20_000 });
