@@ -60,6 +60,9 @@
       {:else if status}
         {status.enabled ? 'On, but not producing here: the node the network inventory is designated to produces.' : 'Off.'}
         Privacy level {status.privacy_level}: {levelWords(status.privacy_level)}.
+        {#if status.refused_here}
+          <span data-testid="cmdb-feed-refused-here">This node refuses the observations and the snapshot itself: its own privacy level is 2 or 3, or above the producer's. Read the feed through the producer.</span>
+        {/if}
       {:else if failed}
         <span class="muted">Status unavailable: {failed}</span>
       {/if}

@@ -94,7 +94,7 @@ test('dsc_918 the companion card turns the feed on and shows what it produces', 
     expect(after.status()).toBe(200);
   } finally {
     await asCompanion.close();
-    const tokens = (await (await page.request.get('/api/v1/tokens')).json()) as { id: string; name: string }[];
+    const tokens = (await (await page.request.get('/api/v1/tokens')).json()).items as { id: string; name: string }[];
     for (const t of tokens.filter((x) => x.name === 'cmdb-feed-e2e')) await page.request.delete(`/api/v1/tokens/${t.id}`, { headers: h() });
   }
 });
@@ -113,6 +113,29 @@ test('dsc_918 each companion setting has a help topic', async () => {
     await field.getByRole('button', { name: 'Help: Send what your sources read to a CMDB companion' }).click();
     await expect(page.getByTestId('help-panel')).toContainText('privacy level');
     await page.keyboard.press('Escape');
+  }
+});
+
+// A member above the producer's privacy level refuses the reads itself; its card says so. A
+// standalone node never is such a member, so the status is the one a member would answer.
+test('dsc_918 a member that refuses the reads says so on its card', async () => {
+  await page.route('**/api/v1/observations/status', (route) =>
+    route.fulfill({
+      json: {
+        enabled: true, running: false, producer: 'node-b', epoch: null, floor: 0, head: 0, ring_bytes: 0,
+        ring_capacity_bytes: 0, ring_entries: 0, dropped: 0, records: 0, snapshot_bytes: 0, snapshot_capacity_bytes: 0,
+        refused: 0, untracked: 0, schemas: ['wrendns.observation/1'], window_secs: 3600, started_unix_ms: null,
+        last_pull_unix_ms: null, pulls: 0, pullers: [], privacy_level: 0, refused_here: true,
+      },
+    }),
+  );
+  try {
+    await page.goto('/#/');
+    await page.goto('/#/settings?tab=cmdb-companion');
+    await expect(card().getByTestId('cmdb-feed-status')).toContainText('not producing here', { timeout: 30_000 });
+    await expect(card().getByTestId('cmdb-feed-refused-here')).toContainText('refuses the observations');
+  } finally {
+    await page.unroute('**/api/v1/observations/status');
   }
 });
 
