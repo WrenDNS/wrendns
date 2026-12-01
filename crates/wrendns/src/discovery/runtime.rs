@@ -93,6 +93,9 @@ pub(crate) struct Runtime {
     generation: AtomicU64,
     /// The newest generation applied so far. A reconcile that started earlier than it is skipped.
     applied: Mutex<u64>,
+    /// REQ: DSC-925 (T44.0) - the configured local names, read again at every reload, so the running
+    /// thread sees a changed record without a restart.
+    local_names: Arc<ArcSwap<super::local_names::LocalNames>>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -114,6 +117,9 @@ impl Default for Runtime {
             cmdb: ArcSwap::from_pointee(None),
             generation: AtomicU64::new(0),
             applied: Mutex::new(0),
+            local_names: Arc::new(ArcSwap::from_pointee(
+                super::local_names::LocalNames::default(),
+            )),
         }
     }
 }
@@ -210,6 +216,13 @@ impl Runtime {
             designated,
             cfg.discovery.node.as_ref().map(|n| n.as_str().to_owned()),
         )));
+        // REQ: DSC-925 (T44.0) - the local names follow every reload; read only where the inventory
+        // runs.
+        self.local_names.store(Arc::new(if want {
+            super::local_names::LocalNames::of(cfg)
+        } else {
+            super::local_names::LocalNames::default()
+        }));
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(r) = running.as_ref()
             && want
@@ -252,6 +265,7 @@ impl Runtime {
             workers_stop: Arc::clone(&stop),
             snmp,
             cmdb: (**self.cmdb.load()).clone(),
+            local_names: Some(Arc::clone(&self.local_names)),
             reads: shared.map(|share| super::reads::ReadsInput {
                 cmdb: (**self.cmdb.load()).clone(),
                 share,

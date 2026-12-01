@@ -228,3 +228,51 @@ test('api_007 t35_1 the health panel names a file that holds a name with HTML co
     await page.unroute('**/api/v1/system/health');
   }
 });
+
+// REQ: DSC-925 (T44.0) — a device named from an administrator's session says so on the Devices tab, with
+// the help topic beside it; a later edit of its kind keeps the line.
+test('dsc_925 the devices tab shows when a name changed and who changed it', async () => {
+  const name = 'e2e-name-origin';
+  const r = page.request;
+  expect((await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: ['192.0.2.77'] } })).status()).toBe(200);
+  try {
+    expect((await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: ['192.0.2.77'], kind: 'printer' } })).status()).toBe(200);
+    await page.goto('/#/clients?tab=devices');
+    const row = page.getByRole('row').filter({ hasText: name });
+    const line = row.getByTestId('name-origin');
+    await expect(line).toContainText('by an administrator');
+    await expect(line).toContainText(/Name set .* ago/);
+    await expect(line.getByRole('button', { name: /help/i })).toBeVisible();
+  } finally {
+    await r.delete(`/api/v1/clients/${name}`, { headers: h() });
+  }
+});
+
+// REQ: DSC-925 (T44.0) — a name with a change time but no known origin (the node's own repair of
+// stored names) says when, and does not claim it predates the record. The server's answer is
+// altered for this one device; the rest is the real server's.
+test('dsc_925 a name changed by a path that does not say who shows the time alone', async () => {
+  const name = 'e2e-name-unknown';
+  const r = page.request;
+  expect((await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: ['192.0.2.78'] } })).status()).toBe(200);
+  await page.route(/\/api\/v1\/clients(\?.*)?$/, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    for (const c of body.items ?? []) {
+      if (c.name === name) c.nameOrigin = 'unknown';
+    }
+    await route.fulfill({ response: res, json: body });
+  });
+  try {
+    await page.goto('/#/clients?tab=devices');
+    // The test before this one leaves the page on this same address, so goto alone loads nothing.
+    await page.reload();
+    const line = page.getByRole('row').filter({ hasText: name }).getByTestId('name-origin');
+    await expect(line).toContainText(/Name set .* ago/);
+    await expect(line).not.toContainText('before WrenDNS recorded');
+    await expect(line).not.toContainText(' by ');
+  } finally {
+    await page.unroute(/\/api\/v1\/clients(\?.*)?$/);
+    await r.delete(`/api/v1/clients/${name}`, { headers: h() });
+  }
+});

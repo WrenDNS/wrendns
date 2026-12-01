@@ -70,6 +70,9 @@ pub(crate) struct Providers {
     pub(crate) reads: Option<ReadsInput>,
     /// REQ: DSC-902 (T31.2) — the CMDB sink: each SNMP poll is pushed there as a batch.
     pub(crate) cmdb: Option<Arc<crate::cmdb::inbox::SinkSlot>>,
+    /// REQ: DSC-925 (T44.0) - the configured local names by address, refreshed at each reload
+    /// (`None`: not read).
+    pub(crate) local_names: Option<Arc<ArcSwap<super::local_names::LocalNames>>>,
 }
 
 /// A running inventory thread.
@@ -280,5 +283,11 @@ pub(crate) fn tick(inv: &mut Inventory, providers: &Providers, now: u64) {
         .as_ref()
         .map_or(ROUTER_MAX_AGE_SECS, |s| s.ctx.arp_max_age_secs());
     inv.expire_source(Source::SnmpArp, now, arp_max_age);
+    // REQ: DSC-925 (T44.0) - the node's own DNS name for each device's current address, after the
+    // sources above have settled which address is current.
+    if let Some(view) = &providers.local_names {
+        let names = view.load();
+        inv.set_local_names(&|ip| names.get(ip), now);
+    }
     inv.sweep(now, RETENTION_SECS, IMPORT_RETENTION_SECS);
 }

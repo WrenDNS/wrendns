@@ -1611,6 +1611,10 @@ pub struct ClientWrite {
     pub by: String,
     /// REQ: OBS-024 — with `dry_run`: also replay the query log (`simulation`).
     pub simulate: Option<SimulateOpts>,
+    /// REQ: DSC-925 (T44.0) - what kind of caller wrote it, kept with the device's name when the
+    /// write changes the name: `admin_session`, `operator`, `agent`, `api_token` or `basic`
+    /// ([`config_api::name_origin`]). `None` (an older entry node): `unknown`.
+    pub origin: Option<String>,
 }
 
 /// The `/api/v1` routes (REQ: API-001, API-003). Everything except sign-in, first-run setup,

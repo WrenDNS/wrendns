@@ -941,6 +941,13 @@ pub(crate) fn restore_with(
     let result = restore_staged(archive, &m, &stage, &target, &data_dir, (secrets, key_cfg));
     let _ = fs::remove_dir_all(&stage);
     let (files, restored) = result?;
+    // REQ: DSC-925 (T44.0) - the next start records every device name as set by this restore.
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if let Err(e) = crate::client_names::mark_restored(&data_dir, at) {
+        tracing::warn!(error = %e, "the restore could not mark the device names as restored");
+    }
     let secrets_skipped = match secrets {
         SecretsMode::Skip if m.has_secrets() => m.secrets.as_ref().map_or(0, |x| x.count),
         _ => 0,

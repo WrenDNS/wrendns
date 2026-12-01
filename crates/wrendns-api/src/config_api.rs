@@ -3868,6 +3868,21 @@ fn json_of<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
 
+/// REQ: DSC-925 (T44.0; ADR-1126 point 7) - what kind of caller a write came from, kept with a
+/// device's name: an agent token (MCP `apply_plan` included), Basic credentials, a user's API
+/// token, an administrator's interactive session, or another interactive session (an operator).
+pub fn name_origin(p: &crate::auth::Principal) -> &'static str {
+    if p.agent.is_some() {
+        return "agent";
+    }
+    match p.via {
+        crate::auth::Via::Basic => "basic",
+        crate::auth::Via::Token { .. } => "api_token",
+        crate::auth::Via::Session { .. } if p.role == crate::auth::Role::Admin => "admin_session",
+        crate::auth::Via::Session { .. } => "operator",
+    }
+}
+
 /// Create, rename, or change a device (API-010).
 ///
 /// Names devices across every view: the query log, live tail, charts, and history (names
@@ -4559,6 +4574,7 @@ async fn write_inner(
                 expect,
                 by: actor.name.clone(),
                 simulate: simulate.clone(),
+                origin: Some(name_origin(&p).to_owned()),
             })
             .await
             .map(|c| serde_json::to_value(c).unwrap_or_default()),

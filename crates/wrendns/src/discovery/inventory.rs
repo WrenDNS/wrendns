@@ -65,6 +65,10 @@ pub(crate) enum Source {
     History,
     /// The configured client name. Attaches to entries; never creates one (ADR-923).
     Config,
+    /// REQ: DSC-925 (T44.0) - the node's own DNS: a configured local record (`[[record]]` or a
+    /// hosts-file line) for the device's current address, or a PTR from a forwarded zone. It
+    /// carries names, never an address of its own, and never creates an entry.
+    Dns,
 }
 
 impl Source {
@@ -79,7 +83,7 @@ impl Source {
             Self::SnmpArp => Some(3),
             Self::Import => Some(4),
             Self::History => Some(5),
-            Self::HomeAssistant | Self::Mdns | Self::Snmp | Self::Config => None,
+            Self::HomeAssistant | Self::Mdns | Self::Snmp | Self::Config | Self::Dns => None,
         }
     }
 
@@ -109,6 +113,7 @@ impl Source {
             Self::Import => 0x040,
             Self::History => 0x080,
             Self::Config => 0x100,
+            Self::Dns => 0x200,
         }
     }
 }
@@ -121,6 +126,13 @@ pub(crate) enum NameKind {
     ClientName,
     /// Home Assistant's `name_by_user`.
     HaUser,
+    /// REQ: DSC-925 (T44.0) - a configured local record (`[[record]]` A, AAAA or PTR, or a
+    /// hosts-file line) for the device's current address: the node's own DNS name. It ranks
+    /// above the router's name, so a renamed host with a static address shows its new name.
+    LocalRecord,
+    /// REQ: DSC-925 (T44.0) - a PTR answered from a forwarded zone. Below a local record, above
+    /// the router's name.
+    DnsPtr,
     /// The router alias or host name, in `[[router]]` order.
     RouterAlias,
     /// A Home Assistant integration's name.
@@ -141,12 +153,15 @@ impl NameKind {
         match self {
             Self::ClientName => 1,
             Self::HaUser => 2,
-            Self::RouterAlias => 3,
-            Self::HaIntegration => 4,
-            Self::Mdns => 5,
-            Self::Snmp => 6,
-            Self::Import => 7,
-            Self::History => 8,
+            // REQ: DSC-925 - both DNS kinds above `router_alias`, `local_record` first.
+            Self::LocalRecord => 3,
+            Self::DnsPtr => 4,
+            Self::RouterAlias => 5,
+            Self::HaIntegration => 6,
+            Self::Mdns => 7,
+            Self::Snmp => 8,
+            Self::Import => 9,
+            Self::History => 10,
         }
     }
 
@@ -156,6 +171,7 @@ impl NameKind {
             Self::ClientName => Source::Config,
             Self::HaUser | Self::HaIntegration => Source::HomeAssistant,
             Self::RouterAlias => Source::Router,
+            Self::LocalRecord | Self::DnsPtr => Source::Dns,
             Self::Mdns => Source::Mdns,
             Self::Snmp => Source::Snmp,
             Self::Import => Source::Import,
@@ -193,6 +209,26 @@ pub(crate) struct NameEntry {
     /// The `[[router]]` that named it, for router aliases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) origin: Option<String>,
+    /// REQ: DSC-925 (T44.0) - when this source's value last changed (Unix seconds), apart from
+    /// when it was last seen, so a name that stayed the same while another source moved on can
+    /// be told apart. 0: not known (a name kept by an older build).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) changed: u64,
+    /// REQ: DSC-925 - when this source last reported the name (Unix seconds); 0: not known.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) seen: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference
+const fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+/// REQ: DSC-925 - whether two names name the same device: the first DNS label, compared without
+/// regard to ASCII case, so `nas` and `NAS.home.arpa` agree.
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
+    let first = |s: &str| s.trim().split('.').next().unwrap_or_default().to_owned();
+    first(a).eq_ignore_ascii_case(&first(b))
 }
 
 /// SNMP identity reads for a host (DSC-005, T25.7). Nothing fills it yet.
@@ -317,6 +353,23 @@ impl Entry {
     /// The name shown: the best rank.
     pub(crate) fn display_name(&self) -> Option<&NameEntry> {
         self.names.first()
+    }
+
+    /// REQ: DSC-925 (T44.0) - the name conflict: the name shown and the first name from another
+    /// source that differs from it ([`same_name`]), or `None` when the sources agree. UniFi's
+    /// client history is history, not a current name, so it takes no part. Nothing is stored:
+    /// the mark clears by itself once the sources agree.
+    pub(crate) fn name_conflict(&self) -> Option<(&NameEntry, &NameEntry)> {
+        let shown = self.names.first()?;
+        if shown.kind == NameKind::History {
+            return None;
+        }
+        let other = self.names.iter().skip(1).find(|n| {
+            n.kind != NameKind::History
+                && n.kind.source() != shown.kind.source()
+                && !same_name(&n.label, &shown.label)
+        })?;
+        Some((shown, other))
     }
 
     /// Whether any current (class 1–3) binding exists, so SNMP may poll the entry (ADR-907).
@@ -850,6 +903,60 @@ impl Inventory {
         }
     }
 
+    /// REQ: DSC-925 (T44.0) - the node's own DNS names: each MAC entry whose current address (its
+    /// best class 1–3 binding) has a configured local name gets it as a name of kind
+    /// `local_record`; an entry whose current address has none loses the one it had. `lookup` is
+    /// the configuration's map ([`super::local_names::LocalNames`]). It never creates an entry and
+    /// adds no address.
+    pub(crate) fn set_local_names(&mut self, lookup: &dyn Fn(IpAddr) -> Option<String>, now: u64) {
+        let mut changed = false;
+        for e in self.entries.values_mut() {
+            if !matches!(e.key, Key::Mac(_)) {
+                continue;
+            }
+            let name = e
+                .addrs
+                .iter()
+                .find(|b| b.is_current())
+                .and_then(|b| lookup(b.ip))
+                .map(|n| sanitize(&n, NAME_MAX))
+                .filter(|n| !n.is_empty());
+            let at = e.names.iter().position(|n| n.kind == NameKind::LocalRecord);
+            match (name, at) {
+                (Some(label), Some(i)) => {
+                    if let Some(n) = e.names.get_mut(i) {
+                        if n.label != label {
+                            n.label = label;
+                            n.changed = now;
+                            changed = true;
+                        }
+                        n.seen = n.seen.max(now);
+                    }
+                }
+                (Some(label), None) => {
+                    e.names.push(NameEntry {
+                        kind: NameKind::LocalRecord,
+                        label,
+                        origin: None,
+                        changed: now,
+                        seen: now,
+                    });
+                    e.normalize();
+                    changed = true;
+                }
+                (None, Some(i)) => {
+                    e.names.remove(i);
+                    e.normalize();
+                    changed = true;
+                }
+                (None, None) => {}
+            }
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
     /// Whether a current (class 1–3) binding has `ip`, so SNMP may poll it (ADR-907, DSC-005).
     pub(crate) fn snmp_eligible_address(&self, ip: IpAddr) -> bool {
         self.entries
@@ -1038,25 +1145,7 @@ impl Inventory {
                 }),
             }
         }
-        if let Some((kind, raw)) = &o.name {
-            let label = sanitize(raw, NAME_MAX);
-            if !label.is_empty() {
-                let origin = o.name_origin.as_deref().map(|s| sanitize(s, NAME_MAX));
-                // REQ: DSC-008 — a name from the same kind and origin replaces the old one.
-                match entry
-                    .names
-                    .iter_mut()
-                    .find(|n| n.kind == *kind && n.origin == origin)
-                {
-                    Some(n) => n.label = label,
-                    None => entry.names.push(NameEntry {
-                        kind: *kind,
-                        label,
-                        origin,
-                    }),
-                }
-            }
-        }
+        fold_name(entry, o);
         if o.vlan.is_some() {
             entry.vlan = o.vlan;
         }
@@ -1154,6 +1243,40 @@ impl Inventory {
                 other.normalize();
             }
         }
+    }
+}
+
+/// Folds an observation's name into the entry's names.
+fn fold_name(entry: &mut Entry, o: &Observation) {
+    let Some((kind, raw)) = &o.name else {
+        return;
+    };
+    let label = sanitize(raw, NAME_MAX);
+    if label.is_empty() {
+        return;
+    }
+    let origin = o.name_origin.as_deref().map(|s| sanitize(s, NAME_MAX));
+    // REQ: DSC-008 — a name from the same kind and origin replaces the old one.
+    // REQ: DSC-925 - it keeps when its value last changed, apart from when it was last seen.
+    match entry
+        .names
+        .iter_mut()
+        .find(|n| n.kind == *kind && n.origin == origin)
+    {
+        Some(n) => {
+            if n.label != label {
+                n.label = label;
+                n.changed = o.seen;
+            }
+            n.seen = n.seen.max(o.seen);
+        }
+        None => entry.names.push(NameEntry {
+            kind: *kind,
+            label,
+            origin,
+            changed: o.seen,
+            seen: o.seen,
+        }),
     }
 }
 

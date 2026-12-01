@@ -1,0 +1,4 @@
+bad.example.net.rpz.example. 300 IN CNAME .
+nx.example.net IN CNAME *.
+( multi
+line )
