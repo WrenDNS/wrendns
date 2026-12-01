@@ -82,9 +82,10 @@ pub(crate) fn list(db: &CmdbDb, q: &CmdbQuery, level: u8) -> Result<CmdbCiPage, 
 }
 
 /// The attributes whose text is a name a person gave (or one built from it): a host name, an access
-/// point, a switch name with a port, a neighbour's name, the owner of an attached port. The
-/// observation feed hides the same ones at level 1 (`feed.rs`, DSC-918).
-pub(crate) const NAME_ATTRS: [&str; 8] = [
+/// point, a switch name with a port, a neighbour's name, the owner of an attached port, a
+/// configured client's groups (`member_of`) and client IDs (`client_ids`). The observation feed
+/// hides the same ones at level 1 (`feed.rs`, DSC-918, ADR-1118 note (m)).
+pub(crate) const NAME_ATTRS: [&str; 10] = [
     "name",
     "hostname",
     "ap",
@@ -93,7 +94,16 @@ pub(crate) const NAME_ATTRS: [&str; 8] = [
     "attached_owner",
     "owner",
     "namespace",
+    "member_of",
+    "client_ids",
 ];
+
+/// REQ: DSC-906, DSC-918 (T31.9b third review; ADR-1118 note (m)) - whether a record's `address`
+/// is hashed at level 1: a configured upstream's URL (its host can be a name a person gave, as its
+/// name is). A cluster member's `address` stays, as its `node:<id>` does.
+pub(crate) fn hides_address(record_key: &str) -> bool {
+    record_key.starts_with("upstream:")
+}
 
 /// A record key as shown: the keys built from a name are hashed at privacy level 1 (a configured
 /// client's `client:<name>`, an upstream's `upstream:<name>`, the name part of a network's
@@ -154,6 +164,11 @@ fn record_of(r: &RecordRow, level: u8) -> CmdbRecord {
     {
         if let Some(serde_json::Value::String(k)) = o.get_mut("key") {
             *k = shown_key(&r.source, k, level);
+        }
+        if hides_address(&r.skey)
+            && let Some(serde_json::Value::String(a)) = o.get_mut("address")
+        {
+            *a = shown(a, level);
         }
         for k in NAME_ATTRS {
             match o.get(k).cloned() {
@@ -414,6 +429,9 @@ mod tests {
             1_000_000,
         );
         client.text("name", "secret-laptop");
+        // A configured client's groups and client IDs are names a person gave.
+        client.list("member_of", vec!["secret-group".to_owned()]);
+        client.list("client_ids", vec!["secret-id".to_owned()]);
         e.ingest(
             batch(
                 "unifi:home",
@@ -436,7 +454,8 @@ mod tests {
         );
         upstream
             .text("key", "upstream:secret-resolver")
-            .text("name", "secret-resolver");
+            .text("name", "secret-resolver")
+            .text("address", "https://secret-dns.example/dns-query");
         e.ingest(
             batch("config", vec![client, keyless, upstream], true, 1_000_000),
             1_000_000,
@@ -473,6 +492,9 @@ mod tests {
         };
         let open = everything(0);
         assert!(open.contains("secret-host") && open.contains("client:secret-laptop"));
+        for s in ["secret-group", "secret-id", "secret-dns.example"] {
+            assert!(open.contains(s), "level 0 shows {s}");
+        }
         assert!(
             serde_json::to_string(&proposals(e.db(), 0).unwrap())
                 .unwrap()

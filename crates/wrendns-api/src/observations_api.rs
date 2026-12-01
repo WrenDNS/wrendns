@@ -68,6 +68,12 @@ pub struct FeedRequest {
     pub limit: usize,
     pub max_bytes: usize,
     pub by: String,
+    /// REQ: DSC-918, DSC-922 (T31.9b third review; ADR-1118 note (m)) - the lowest privacy level
+    /// the page may be written at: a member that forwards the read sets its own, and the producer
+    /// refuses (422 `privacy_level`) when its feed's level is below it, checked with the read
+    /// itself. 0 for a read the companion sends the producer.
+    #[serde(default)]
+    pub min_level: u8,
 }
 
 impl FeedRequest {
@@ -77,6 +83,7 @@ impl FeedRequest {
             limit: q.limit.unwrap_or(MAX_ITEMS).clamp(1, MAX_ITEMS),
             max_bytes: MAX_BYTES,
             by,
+            min_level: 0,
         }
     }
 }
@@ -311,16 +318,19 @@ pub(crate) async fn observations(
         Ok(by) => by,
         Err(p) => return p.into_response(),
     };
-    // Held until the page is encoded below.
-    let _permit = match read_permit(&st.reads) {
+    // REQ: DSC-918 (T31.9b third review) - the permit moves into the blocking read, so it lives
+    // as long as the work does (and comes back to be held while the page is encoded): a reader
+    // that drops the connection does not free it early.
+    let permit = match read_permit(&st.reads) {
         Ok(p) => p,
         Err(p) => return p.into_response(),
     };
     let b = st.b;
     let req = FeedRequest::from_query(q, by);
-    match tokio::task::spawn_blocking(move || b.observations(&req)).await {
-        Ok(Ok(p)) => Json(p).into_response(),
-        Ok(Err(p)) => p.into_response(),
+    let read = move || (permit, b.observations(&req));
+    match tokio::task::spawn_blocking(read).await {
+        Ok((_permit, Ok(p))) => Json(p).into_response(),
+        Ok((_permit, Err(p))) => p.into_response(),
         Err(_) => Problem::internal("the observation read failed").into_response(),
     }
 }
@@ -348,16 +358,19 @@ pub(crate) async fn observations_snapshot(
         Ok(by) => by,
         Err(p) => return p.into_response(),
     };
-    // Held until the page is encoded below.
-    let _permit = match read_permit(&st.reads) {
+    // REQ: DSC-918 (T31.9b third review) - the permit moves into the blocking read, so it lives
+    // as long as the work does (and comes back to be held while the page is encoded): a reader
+    // that drops the connection does not free it early.
+    let permit = match read_permit(&st.reads) {
         Ok(p) => p,
         Err(p) => return p.into_response(),
     };
     let b = st.b;
     let req = FeedRequest::from_query(q, by);
-    match tokio::task::spawn_blocking(move || b.observations_snapshot(&req)).await {
-        Ok(Ok(p)) => Json(p).into_response(),
-        Ok(Err(p)) => p.into_response(),
+    let read = move || (permit, b.observations_snapshot(&req));
+    match tokio::task::spawn_blocking(read).await {
+        Ok((_permit, Ok(p))) => Json(p).into_response(),
+        Ok((_permit, Err(p))) => p.into_response(),
         Err(_) => Problem::internal("the snapshot read failed").into_response(),
     }
 }
@@ -414,6 +427,196 @@ mod tests {
         assert_eq!(p.status, 503);
         drop(a);
         assert!(read_permit(&reads).is_ok());
+    }
+
+    /// A backend whose first two data reads block until released; later ones answer at once.
+    #[derive(Default)]
+    struct Held {
+        entered: std::sync::atomic::AtomicUsize,
+        finished: std::sync::atomic::AtomicUsize,
+        open: std::sync::Mutex<bool>,
+        wake: std::sync::Condvar,
+    }
+
+    impl Held {
+        fn read(&self) {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.entered.fetch_add(1, SeqCst) < MAX_CONCURRENT_READS {
+                let mut open = self.open.lock().unwrap();
+                while !*open {
+                    open = self.wake.wait(open).unwrap();
+                }
+                self.finished.fetch_add(1, SeqCst);
+            }
+        }
+    }
+
+    impl crate::Backend for Held {
+        fn system_info(&self) -> crate::model::SystemInfo {
+            unimplemented!()
+        }
+        fn timeseries(
+            &self,
+            _: crate::model::Step,
+            _: u64,
+            _: u64,
+        ) -> Vec<crate::model::TimeBucket> {
+            Vec::new()
+        }
+        fn top(
+            &self,
+            _: crate::model::TopKind,
+            _: crate::model::Hour,
+            _: usize,
+            _: Option<std::net::IpAddr>,
+        ) -> Vec<crate::model::TopItem> {
+            Vec::new()
+        }
+        fn latency(
+            &self,
+            _: crate::model::LatencyBy,
+            _: crate::model::Hour,
+        ) -> Vec<crate::model::LatencyRow> {
+            Vec::new()
+        }
+        fn queries(
+            &self,
+            _: &crate::model::QueryParams,
+            _: u64,
+            _: u64,
+            _: usize,
+        ) -> Result<crate::model::QueryPage, Problem> {
+            unimplemented!()
+        }
+        fn explain(
+            &self,
+            _: &crate::model::ExplainParams,
+        ) -> Result<crate::model::Explanation, Problem> {
+            unimplemented!()
+        }
+        fn lists(&self) -> Vec<crate::model::ListInfo> {
+            Vec::new()
+        }
+        fn groups(&self) -> Vec<crate::model::GroupInfo> {
+            Vec::new()
+        }
+        fn clients(&self) -> Vec<crate::model::ClientInfo> {
+            Vec::new()
+        }
+        fn upstreams(&self) -> Vec<crate::model::UpstreamInfo> {
+            Vec::new()
+        }
+        fn observations(&self, _: &FeedRequest) -> Result<ObservationPage, Problem> {
+            self.read();
+            Ok(ObservationPage::default())
+        }
+        fn observations_snapshot(&self, _: &FeedRequest) -> Result<ObservationSnapshot, Problem> {
+            self.read();
+            Ok(ObservationSnapshot::default())
+        }
+    }
+
+    /// REQ: DSC-918 (T31.9b third review; ADR-1118 note (m)) - the routes serve two data reads at
+    /// once, and a read's permit lives as long as its work: while two reads run, a third is 503,
+    /// also after their readers dropped the connections, and once they end a read is served again.
+    #[tokio::test]
+    async fn dsc_918_the_routes_serve_two_reads_and_a_dropped_reader_keeps_its_permit() {
+        use std::sync::atomic::Ordering::SeqCst;
+        use tower::ServiceExt;
+        // Opens the gate however the test ends, so a failed assertion does not leave the blocked
+        // reads (and the runtime's shutdown) waiting for ever.
+        struct Open(std::sync::Arc<Held>);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                *self
+                    .0
+                    .open
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                self.0.wake.notify_all();
+            }
+        }
+        let held = std::sync::Arc::new(Held::default());
+        let _open = Open(std::sync::Arc::clone(&held));
+        let app = routes(std::sync::Arc::clone(&held) as crate::Shared);
+        let request = |path: &str| {
+            let mut r = axum::http::Request::builder()
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            r.extensions_mut().insert(crate::auth::Principal {
+                user_id: 1,
+                username: "companion".into(),
+                role: crate::auth::Role::Operator,
+                via: crate::auth::Via::Token { id: "t".into() },
+                agent: Some(crate::auth::AgentGrant {
+                    token_name: "companion".into(),
+                    scopes: std::iter::once("cmdb:observe".to_owned()).collect(),
+                    group: None,
+                    rate_per_minute: None,
+                    client: None,
+                }),
+                display: None,
+            });
+            r
+        };
+        let readers = [
+            "/api/v1/observations?after=0000000000000001.0",
+            "/api/v1/observations/snapshot",
+        ]
+        .map(|p| tokio::spawn(app.clone().oneshot(request(p))));
+        for _ in 0..500 {
+            if held.entered.load(SeqCst) >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(held.entered.load(SeqCst), 2, "both reads are running");
+        for p in ["/api/v1/observations", "/api/v1/observations/snapshot"] {
+            let r = app.clone().oneshot(request(p)).await.unwrap();
+            assert_eq!(r.status(), 503, "{p}: a third read while two run");
+        }
+        // The readers hang up; their reads still run, so their permits stay taken.
+        for r in &readers {
+            r.abort();
+        }
+        for r in readers {
+            assert!(r.await.unwrap_err().is_cancelled());
+        }
+        for p in ["/api/v1/observations", "/api/v1/observations/snapshot"] {
+            let r = app.clone().oneshot(request(p)).await.unwrap();
+            assert_eq!(r.status(), 503, "{p}: the dropped reads still run");
+        }
+        assert_eq!(
+            held.entered.load(SeqCst),
+            2,
+            "no third read reached the node"
+        );
+        *held.open.lock().unwrap() = true;
+        held.wake.notify_all();
+        for _ in 0..500 {
+            if held.finished.load(SeqCst) == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(held.finished.load(SeqCst), 2);
+        // The blocking work hands the permit back as it ends; give it the moment it takes.
+        let mut status = 0;
+        for _ in 0..500 {
+            status = app
+                .clone()
+                .oneshot(request("/api/v1/observations/snapshot"))
+                .await
+                .unwrap()
+                .status()
+                .as_u16();
+            if status == 200 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(status, 200, "served again once the reads ended");
     }
 
     /// REQ: DSC-918 - a query's page size is 1 to 500 (default 500) and 1 MiB.

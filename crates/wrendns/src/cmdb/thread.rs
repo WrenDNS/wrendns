@@ -262,7 +262,14 @@ fn run(args: &Args) {
         }
         for c in taken.cmds {
             match c {
-                Cmd::Tick => next_tick = 0,
+                Cmd::Tick => {
+                    next_tick = 0;
+                    // REQ: DSC-918 (ADR-1118 note (m)) - a reconcile: a source that left the
+                    // configuration no longer holds `cmdb_feed_full` up.
+                    if let Some(p) = producer.as_mut() {
+                        p.forget_left_out();
+                    }
+                }
                 Cmd::Manual {
                     op,
                     by,

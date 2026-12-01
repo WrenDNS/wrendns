@@ -229,8 +229,30 @@ struct Live {
     refused: u64,
     untracked: u64,
     /// Records the latest batch of each source feed left out for want of room (ADR-1118 note (m)):
-    /// while it is above 0 the health reason `cmdb_feed_full` says new devices may be hidden.
-    left_out: u64,
+    /// while any is the health reason `cmdb_feed_full` says new devices may be hidden.
+    left_out: LeftOut,
+}
+
+/// REQ: DSC-918 (T31.9b third review; ADR-1118 note (m)) - records left out of the feed, by the
+/// limit that was hit: the snapshot store's cap (`room`, which `ring_mib` above 4 raises) or the
+/// tracked records' cap (`tracked`, [`MAX_TRACKED`], which no setting raises).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LeftOut {
+    pub(crate) room: u64,
+    pub(crate) tracked: u64,
+}
+
+impl LeftOut {
+    fn add(self, o: Self) -> Self {
+        Self {
+            room: self.room.saturating_add(o.room),
+            tracked: self.tracked.saturating_add(o.tracked),
+        }
+    }
+
+    pub(crate) const fn total(self) -> u64 {
+        self.room.saturating_add(self.tracked)
+    }
 }
 
 /// One change the producer hands to the shared state under one lock.
@@ -281,7 +303,7 @@ impl Feed {
             level,
             refused: 0,
             untracked: 0,
-            left_out: 0,
+            left_out: LeftOut::default(),
         });
     }
 
@@ -310,7 +332,7 @@ impl Feed {
         refused: u64,
         untracked: u64,
         snapshot_bytes: usize,
-        left_out: u64,
+        left_out: LeftOut,
     ) {
         let mut g = self.lock();
         let Some(live) = g.as_mut() else {
@@ -343,9 +365,17 @@ impl Feed {
     /// `telemetry` section is its own, so a level raised since the start (before the reconcile has
     /// restarted the producer) or a member at a higher level must not hand out what was written
     /// at the lower one.
-    fn check_level(live: &Live, level: u8) -> Result<(), Problem> {
+    fn check_level(live: &Live, level: u8, min_level: u8) -> Result<(), Problem> {
         if level >= 2 {
             return Err(privacy_refused(level));
+        }
+        // REQ: DSC-918, DSC-922 (T31.9b third review; ADR-1118 note (m)) - a member that forwards
+        // the read is at `min_level`: the ring written at a lower level is refused under the same
+        // lock the read takes, so a level changed between two calls never reaches the member.
+        if live.level < min_level {
+            return Err(wrendns_api::observations_api::privacy_below(
+                min_level, live.level,
+            ));
         }
         if level != live.level {
             return Err(Problem::unavailable(
@@ -382,7 +412,7 @@ impl Feed {
             let Some(live) = g.as_ref() else {
                 return Err(Self::not_producer());
             };
-            Self::check_level(live, level)?;
+            Self::check_level(live, level, req.min_level)?;
             let epoch = live.ring.epoch();
             let gap = || {
                 wrendns_api::observations_api::snapshot_required(&cursor(
@@ -447,7 +477,7 @@ impl Feed {
             let Some(live) = g.as_ref() else {
                 return Err(Self::not_producer());
             };
-            Self::check_level(live, level)?;
+            Self::check_level(live, level, req.min_level)?;
             let limit = req.limit.clamp(1, PAGE_ITEMS);
             let max = req.max_bytes.clamp(1, PAGE_BYTES);
             let range = match &start {
@@ -563,8 +593,18 @@ impl Feed {
     /// left out for want of room (the snapshot store's cap or the tracked records' cap), when any
     /// was: new devices are then not sent to the companion. `None` while the feed does not run
     /// here or nothing is left out.
-    pub(crate) fn left_out(&self) -> Option<u64> {
-        self.lock().as_ref().map(|l| l.left_out).filter(|n| *n > 0)
+    pub(crate) fn left_out(&self) -> Option<LeftOut> {
+        self.lock()
+            .as_ref()
+            .map(|l| l.left_out)
+            .filter(|n| n.total() > 0)
+    }
+
+    /// Sets what the producer's sources left out (the producer forgets them on a reconcile).
+    fn set_left_out(&self, left_out: LeftOut) {
+        if let Some(live) = self.lock().as_mut() {
+            live.left_out = left_out;
+        }
     }
 
     /// REQ: DSC-918 - the Prometheus series (`wrendns_cmdb_feed_*`). Nothing while the producer
@@ -745,7 +785,7 @@ pub(crate) struct Producer {
     /// above the feed's cap.
     snapshot_bytes: usize,
     /// Records the latest batch of each source feed left out for want of room.
-    left_out: HashMap<String, u64>,
+    left_out: HashMap<String, LeftOut>,
 }
 
 /// The key a record is tracked and snapshotted by.
@@ -832,7 +872,8 @@ const NOT_SECRET_KEYS: &[&str] = &["key", "device_key"];
 /// (`wrendns_support::classify::credential_name`) and the feed's own words, which hold every word
 /// of that rule too, so its exemption for a key ending `_file`, `_path`, `_scheme` or `_ref` (a
 /// configuration field naming where a secret is) never lets a device's raw key through. Any key
-/// that ends in `key` (a pre-shared key, a Wi-Fi or encryption key) is secret too, but for the
+/// that ends in `key` or `keys`, or holds `_key` or `key_` (a pre-shared key, a Wi-Fi or
+/// encryption key, `wep_key1`, `wpa_keys`, `key_data`) is secret too, but for the
 /// adapters' own [`NOT_SECRET_KEYS`] at the top of a record (`top`). Never sent, whatever a source
 /// puts in them.
 fn is_secret_key(k: &str, top: bool) -> bool {
@@ -856,10 +897,14 @@ fn is_secret_key(k: &str, top: bool) -> bool {
         "psk",
         "session",
         "authorization",
+        "wpa_key",
+        "wep_key",
+        "auth_key",
     ]
     .iter()
     .any(|s| k.contains(s))
-        || (k.ends_with("key") && !(top && NOT_SECRET_KEYS.contains(&k.as_str())))
+        || ((k.ends_with("key") || k.ends_with("keys") || k.contains("_key") || k.contains("key_"))
+            && !(top && NOT_SECRET_KEYS.contains(&k.as_str())))
         || k == "pin"
         || k.ends_with("_pin")
 }
@@ -890,6 +935,7 @@ pub(crate) fn apply_privacy(o: &mut Observation, level: u8) {
         return;
     }
     let hash = |s: &str| super::view::shown(s, level);
+    let hides_address = super::view::hides_address(&o.source_record_id);
     o.source_record_id =
         super::view::shown_key(o.source_system.as_str(), &o.source_record_id, level);
     o.name = o.name.take().map(|n| hash(&n));
@@ -912,6 +958,9 @@ pub(crate) fn apply_privacy(o: &mut Observation, level: u8) {
     if let Some(raw) = o.raw.as_mut() {
         if let Some(Value::String(k)) = raw.get_mut("key") {
             *k = super::view::shown_key(o.source_system.as_str(), k, level);
+        }
+        if hides_address && let Some(Value::String(a)) = raw.get_mut("address") {
+            *a = hash(a);
         }
         if wren_app {
             raw.remove("serial");
@@ -1123,7 +1172,8 @@ impl Producer {
         let window = batch.at.div_euclid(WINDOW_SECS).saturating_mul(WINDOW_SECS);
         let feed = feed_of(batch);
         let mut ops: Vec<Op> = Vec::new();
-        let (mut refused, mut untracked) = (0u64, 0u64);
+        let mut refused = 0u64;
+        let mut left = LeftOut::default();
         let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
         // REQ: DSC-918 (ADR-1118 note (m)) - the snapshot store never passes its cap: a new record
         // that would pass it is not tracked, and a tracked one whose new body would loses its body
@@ -1167,7 +1217,7 @@ impl Producer {
                         t.cost = slim;
                         t.missed = 0;
                         t.feed.clone_from(&feed);
-                        untracked = untracked.saturating_add(1);
+                        left.room = left.room.saturating_add(1);
                         if t.stored {
                             t.stored = false;
                             ops.push(Op::Untrack(key));
@@ -1185,7 +1235,7 @@ impl Producer {
                 }
                 None => {
                     if self.track.len() >= MAX_TRACKED {
-                        untracked = untracked.saturating_add(1);
+                        left.tracked = left.tracked.saturating_add(1);
                         continue;
                     }
                     let Some(body) = encode(&o) else {
@@ -1193,7 +1243,7 @@ impl Producer {
                     };
                     let cost = cost_of(&key, &body);
                     if self.snapshot_bytes.saturating_add(cost) > cap {
-                        untracked = untracked.saturating_add(1);
+                        left.room = left.room.saturating_add(1);
                         continue;
                     }
                     self.snapshot_bytes = self.snapshot_bytes.saturating_add(cost);
@@ -1237,14 +1287,23 @@ impl Producer {
                 }
             }
         }
-        self.left_out.insert(feed, untracked);
-        self.left_out.retain(|_, n| *n > 0);
+        self.left_out.insert(feed, left);
+        self.left_out.retain(|_, n| n.total() > 0);
         let left_out = self
             .left_out
             .values()
-            .fold(0u64, |a, n| a.saturating_add(*n));
+            .fold(LeftOut::default(), |a, n| a.add(*n));
         self.feed
-            .apply(ops, refused, untracked, self.snapshot_bytes, left_out);
+            .apply(ops, refused, left.total(), self.snapshot_bytes, left_out);
+    }
+
+    /// REQ: DSC-918 (T31.9b third review; ADR-1118 note (m)) - the configuration changed (a
+    /// reconcile): what each source's latest batch left out is forgotten, so a source that left
+    /// the configuration does not hold `cmdb_feed_full` up; the next batch of each source that
+    /// stays counts again.
+    pub(crate) fn forget_left_out(&mut self) {
+        self.left_out.clear();
+        self.feed.set_left_out(LeftOut::default());
     }
 
     fn gone_of(&self, t: &Track, at_ms: i64, window: i64) -> Option<Observation> {

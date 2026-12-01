@@ -35,6 +35,7 @@ fn req(after: Option<String>) -> FeedRequest {
         limit: PAGE_ITEMS,
         max_bytes: PAGE_BYTES,
         by: "companion".into(),
+        min_level: 0,
     }
 }
 
@@ -444,6 +445,9 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
         let mut c = Record::new("config", "client:annas-phone", RecKind::Device, t);
         c.text("name", "annas-phone");
         c.text("mac", "aa:bb:cc:00:00:31");
+        // A configured client's groups and client IDs are names a person gave.
+        c.list("member_of", vec!["annas-devices".into()]);
+        c.list("client_ids", vec!["annas-id".into()]);
         c
     };
     let workload = |t: i64| {
@@ -479,7 +483,8 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
     let upstream = |t: i64| {
         let mut u = Record::new("config", "upstream:annas-resolver", RecKind::Upstream, t);
         u.text("key", "upstream:annas-resolver")
-            .text("name", "annas-resolver");
+            .text("name", "annas-resolver")
+            .text("address", "https://annas-resolver.example/dns-query");
         u
     };
     for t in [w0, w0 + 60, w0 + 3_600] {
@@ -538,6 +543,23 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
     );
     assert_eq!(placed["attrs"]["ap"], placed["raw"]["ap"]);
     assert_eq!(placed["raw"]["lldp"].as_array().unwrap().len(), 1);
+    let client = items
+        .iter()
+        .find(|i| i["source_record_id"] == id.as_str() && i["kind"] == "full")
+        .unwrap();
+    for k in ["member_of", "client_ids"] {
+        assert_eq!(client["attrs"][k], client["raw"][k], "{k}");
+        assert_eq!(client["attrs"][k].as_array().unwrap().len(), 1, "{k}");
+    }
+    let up = format!("upstream:{}", crate::cmdb::view::shown("annas-resolver", 1));
+    let up = items
+        .iter()
+        .find(|i| i["source_record_id"] == up.as_str() && i["kind"] == "full")
+        .unwrap();
+    assert_eq!(
+        up["raw"]["address"],
+        crate::cmdb::view::shown("https://annas-resolver.example/dns-query", 1).as_str()
+    );
 }
 
 /// REQ: DSC-918 (T31.9b review; design section 3.2) - the raw record's redaction and the level-1
@@ -558,8 +580,11 @@ fn dsc_918_raw_redaction_and_names_reach_into_lists() {
                 {"preshared_key": "sk-1", "pre_shared_key": "sk-2", "shared_key": "sk-3",
                  "x_iapp_key": "sk-4", "wlan_key": "sk-5", "encryption_key": "sk-6",
                  "key": "sk-7", "wlankey": "sk-8"},
+                {"wep_key1": "wp-1", "wpa_keys": ["wp-2"], "auth_keys": "wp-3",
+                 "auth_key_hex": "wp-4", "ssh_keys": "wp-5", "key_data": "wp-6"},
             ]),
         );
+        r.text("wep_key4", "wp-7");
         r.text("auth_key", "ak-1");
         r.text("device_key", "unifi:home|dk-1");
         p.observe(&batch("unifi:home", vec![r], AT), &ctx(level));
@@ -568,6 +593,7 @@ fn dsc_918_raw_redaction_and_names_reach_into_lists() {
         for s in [
             "pw-1", "pp-1", "cm-1", "wk-1", "bt-1", "pn-1", "pv-1", "ak-1", "cf-1", "kp-1", "kr-1",
             "bf-1", "pp-2", "ak-2", "sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6", "sk-7", "sk-8",
+            "wp-1", "wp-2", "wp-3", "wp-4", "wp-5", "wp-6", "wp-7",
         ] {
             assert!(!text.contains(s), "{s} left at level {level}: {text}");
         }
@@ -732,6 +758,112 @@ fn dsc_918_a_record_without_room_is_still_sent_gone_when_it_leaves() {
     let (items, _) = read_all_at(&feed, &cursor(epoch, head), 0);
     assert_eq!(of_first(&items, "full"), 1, "{:?}", kinds(&items));
     assert_eq!(feed.left_out(), None);
+}
+
+/// REQ: DSC-918 (T31.9b third review; ADR-1118 note (m)) - a tracked record that lost its body for
+/// want of room comes back `full` once its body fits again; `cmdb_feed_full` names the limit hit
+/// (the snapshot store, which only a `ring_mib` above 4 raises, or the tracked records, which no
+/// setting raises), and a reconcile forgets what each source left out, so a source that left the
+/// configuration does not hold the reason up.
+#[test]
+fn dsc_918_a_record_without_room_comes_back_and_the_reason_names_its_limit() {
+    let (feed, mut p) = running(1, 0);
+    let epoch = u64::from_str_radix(&feed.status(true, 0).epoch.unwrap(), 16).unwrap();
+    let first = "aa:bb:cc:00:00:00";
+    let records = |first_note: usize, count: u32| -> Vec<Record> {
+        (0..count)
+            .map(|n| {
+                let size = if n == 0 { first_note } else { 6 * 1024 };
+                let mut r = device("unifi:home", n, &format!("dev-{n}-{size}"));
+                r.text("note", "z".repeat(size));
+                r
+            })
+            .collect()
+    };
+    p.observe(&batch("unifi:home", records(6 * 1024, 600), AT), &ctx(0));
+    let st = feed.status(true, 0);
+    let tracked = u32::try_from(st.records).unwrap();
+    assert!(tracked > 1 && tracked < 600, "{st:?}");
+    let l = feed.left_out().unwrap();
+    assert_eq!((l.room, l.tracked), (600 - u64::from(tracked), 0), "{l:?}");
+    let words = crate::health::feed_full_reasons(feed.left_out());
+    let text = serde_json::to_string(&words).unwrap();
+    assert!(text.contains("above 4"), "{text}");
+    assert!(!text.contains("16384"), "{text}");
+    // Only the tracked records from here, so no untracked one takes the room the first frees.
+    p.observe(
+        &batch("unifi:home", records(15 * 1024, tracked), AT + 60),
+        &ctx(0),
+    );
+    assert_eq!(feed.left_out().map(|l| l.room), Some(1));
+    let head = feed.status(true, 0).head;
+    p.observe(
+        &batch("unifi:home", records(6 * 1024, tracked), AT + 120),
+        &ctx(0),
+    );
+    let (items, _) = read_all_at(&feed, &cursor(epoch, head), 0);
+    let full = items
+        .iter()
+        .filter(|i| i["kind"] == "full" && i["source_record_id"] == first)
+        .count();
+    assert_eq!(full, 1, "{:?}", kinds(&items));
+    assert_eq!(feed.left_out(), None);
+    // A source fills the store again, then leaves the configuration: another source's batch
+    // keeps the reason, a reconcile forgets it.
+    p.observe(
+        &batch("unifi:home", records(6 * 1024, 600), AT + 180),
+        &ctx(0),
+    );
+    assert!(feed.left_out().is_some());
+    p.observe(&batch("config", Vec::new(), AT + 190), &ctx(0));
+    assert!(feed.left_out().is_some());
+    p.forget_left_out();
+    assert_eq!(feed.left_out(), None);
+    // The router that filled it sends nothing more: another source's batch does not bring it back.
+    p.observe(&batch("config", Vec::new(), AT + 200), &ctx(0));
+    assert_eq!(feed.left_out(), None);
+    // The tracked records' limit is named as such.
+    let text = serde_json::to_string(&crate::health::feed_full_reasons(Some(LeftOut {
+        room: 0,
+        tracked: 3,
+    })))
+    .unwrap();
+    assert!(
+        text.contains("16384") && !text.contains("above 4"),
+        "{text}"
+    );
+}
+
+/// REQ: DSC-918, DSC-922 (T31.9b third review; ADR-1118 note (m)) - a forwarded read carries the
+/// member's level (`min_level`): a ring written at a lower level refuses it (422 `privacy_level`)
+/// with the read itself, and one at that level or above serves it.
+#[test]
+fn dsc_918_a_read_above_the_rings_level_is_refused_by_the_producer() {
+    let (feed, mut p) = running(2, 0);
+    p.observe(
+        &batch("unifi:home", vec![device("unifi:home", 1, "a")], AT),
+        &ctx(0),
+    );
+    let epoch = u64::from_str_radix(&feed.status(true, 0).epoch.unwrap(), 16).unwrap();
+    let above = |after: Option<String>| FeedRequest {
+        min_level: 1,
+        ..req(after)
+    };
+    let e = feed.snapshot(&above(None), 0).unwrap_err();
+    assert_eq!(
+        (e.status, e.code),
+        (422, wrendns_api::problem::Code::PrivacyLevel),
+        "{e:?}"
+    );
+    let e = feed.page(&above(Some(cursor(epoch, 0))), 0).unwrap_err();
+    assert_eq!(
+        (e.status, e.code),
+        (422, wrendns_api::problem::Code::PrivacyLevel),
+        "{e:?}"
+    );
+    assert!(feed.snapshot(&req(None), 0).is_ok());
+    let (feed, _p) = running(2, 1);
+    assert!(feed.snapshot(&above(None), 1).is_ok());
 }
 
 /// REQ: DSC-918, DSC-922 (T31.9b review; ADR-1005 section 12) - a read is answered only at the

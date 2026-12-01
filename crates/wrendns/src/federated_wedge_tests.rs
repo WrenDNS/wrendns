@@ -1312,9 +1312,25 @@ fn feed_handler(old: bool) -> wrendns_cluster::net::RpcHandler {
 
 /// [`feed_handler`] with a producer at privacy level `level`.
 fn feed_handler_at(old: bool, level: u8) -> wrendns_cluster::net::RpcHandler {
+    feed_handler_split(old, level, level)
+}
+
+/// [`feed_handler`] whose status says `status_level` while its ring was written at `data_level`
+/// (a producer that restarted at another level between two calls). Its data reads refuse a
+/// forwarded read whose `min_level` is above `data_level`, as `Feed::check_level` does.
+fn feed_handler_split(
+    old: bool,
+    status_level: u8,
+    data_level: u8,
+) -> wrendns_cluster::net::RpcHandler {
     use wrendns_api::observations_api::{FeedReply, ObservationPage, ObservationStatus};
+    let level = status_level;
     Arc::new(move |_peer, _kind, body| {
         let text = String::from_utf8_lossy(&body).into_owned();
+        let min_level = serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v["req"]["min_level"].as_u64())
+            .unwrap_or(0);
         Box::pin(async move {
             if old {
                 return Err(
@@ -1330,6 +1346,11 @@ fn feed_handler_at(old: bool, level: u8) -> wrendns_cluster::net::RpcHandler {
                     privacy_level: level,
                     ..ObservationStatus::default()
                 }))
+            } else if min_level > u64::from(data_level) {
+                FeedReply::refused(&wrendns_api::observations_api::privacy_below(
+                    u8::try_from(min_level).unwrap_or(u8::MAX),
+                    data_level,
+                ))
             } else if text.contains("\"observations\"") && text.contains("\"after\":null") {
                 FeedReply::Refused {
                     code: wrendns_api::problem::Code::SnapshotRequired,
@@ -1506,6 +1527,21 @@ fn dsc_918_member_above_the_producers_level_does_not_forward() {
     assert_eq!(same[2].1["refused_here"], false, "{:?}", same[2].1);
     let two = feed_reads_at(feed_handler_at(false, 1), Some(2));
     assert_eq!(two[2].1["refused_here"], true, "{:?}", two[2].1);
+}
+
+/// REQ: DSC-918, DSC-922 (T31.9b third review; ADR-1005 section 12, ADR-1118 note (m)) - the level
+/// travels with the forwarded read: a producer whose status says level 1 but whose ring was
+/// written at level 0 (it restarted between two calls) refuses a level-1 member's read itself, so
+/// no clear name passes through the member whatever the status said.
+#[test]
+fn dsc_918_the_members_level_travels_with_the_forwarded_read() {
+    let r = feed_reads_at(feed_handler_split(false, 1, 0), Some(1));
+    for i in [0, 1, 3] {
+        let (status, body) = &r[i];
+        assert_eq!(*status, StatusCode::UNPROCESSABLE_ENTITY, "{i}: {body}");
+        assert_eq!(body["code"], "privacy_level", "{i}: {body}");
+        assert!(body.get("items").is_none(), "{i}: {body}");
+    }
 }
 
 /// REQ: DSC-918 (T31.9b review; design section 3.3; ADR-1118 note (m)) - the observations and the
