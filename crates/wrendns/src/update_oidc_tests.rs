@@ -687,7 +687,8 @@ async fn api_910_oidc_proof_refusals_do_nothing() {
         // The flow is spent: the right binding afterwards is `flow_expired`.
         let r = back(&fx, &via, "corp", b.state(), &code, &b.binding).await;
         assert_eq!(reason(&r).2.as_deref(), Some("flow_expired"));
-        want.extend(["binding_mismatch", "flow_expired"]);
+        // A state no flow has is not audited (anyone can send one, ADR-1125 point 26e).
+        want.push("binding_mismatch");
     }
     // A token for another user, and a non-admin by the provider's groups.
     for (sub, groups, why) in [
@@ -727,7 +728,6 @@ async fn api_910_oidc_proof_refusals_do_nothing() {
     set_world(&fx.src, |_, off| *off = 301);
     let r = back(&fx, &via, "corp", b.state(), &code, &b.binding).await;
     assert_eq!(reason(&r).2.as_deref(), Some("flow_expired"));
-    want.push("flow_expired");
     set_world(&fx.src, |_, off| *off = 0);
     // A provider the primary does not know: another issuer under the same ID at the begin, and a
     // callback for another provider's path.

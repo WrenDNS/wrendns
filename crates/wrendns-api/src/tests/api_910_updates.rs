@@ -901,6 +901,11 @@ async fn api_910_the_callback_hands_an_update_return_to_the_primary() {
     .await;
     assert_eq!(location(&h), "/#/cluster?update=failed&code=reauth_failed");
     assert_eq!(fake.oidc_returns.lock().unwrap().len(), before);
+    // A state or a code no flow could have goes nowhere either.
+    let long = format!("state=upd_{}&code=xyz", "a".repeat(80));
+    let (_, h, _) = send(&app, back(&long)).await;
+    assert_eq!(location(&h), "/#/cluster?update=failed&code=reauth_failed");
+    assert_eq!(fake.oidc_returns.lock().unwrap().len(), before);
 }
 
 // REQ: API-910 (T43.6 AC 4, design 8.1 step 5) - `proof/code` sends the session's user, the handle,

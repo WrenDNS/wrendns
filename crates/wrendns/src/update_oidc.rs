@@ -413,16 +413,13 @@ async fn callback(
     let pending = oidc
         .as_ref()
         .and_then(|o| o.take_update(state.expose(), clock(&src)));
+    // REQ: API-910 (ADR-1125 point 26e) — a state no flow has is refused without an audit row or a
+    // count: the callback needs no sign-in, so anyone can send one (to any node), and counting it
+    // would let them lock an entry node's forwarded proofs or fill the audit log; a state can't be
+    // guessed (128 random bits), so nothing is learned by trying.
     let (Some(oidc), Some(pending)) = (oidc, pending) else {
-        let (s, a, v, op) = (
-            Arc::clone(&src),
-            Arc::clone(&auth),
-            via.clone(),
-            req.op.clone(),
-        );
-        return off_async(move || Err(refuse(&s, &a, &v, "", &op, failed("flow_expired"), true)))
-            .await
-            .map_err(|e| worker(&e))?;
+        tracing::debug!(entry = %via.node, "update proof return with no flow");
+        return Err(failed("flow_expired"));
     };
     let user = pending.binding.user.clone();
     let epoch = pending.binding.epoch;

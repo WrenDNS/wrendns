@@ -1220,8 +1220,11 @@ pub(crate) async fn oidc_return(
     let failed = |code: &str, why: &str| {
         back_to_cluster(&[("update", "failed"), ("code", code), ("reason", why)])
     };
+    // An `upd_` state is 36 characters; a provider's code fits in 4 KiB. Anything else goes nowhere.
     let (location, code_cookie) = match (q.error.as_deref(), q.code, q.state) {
-        (None, Some(code), Some(state)) if !code.is_empty() => {
+        (None, Some(code), Some(state))
+            if !code.is_empty() && code.len() <= 4096 && state.len() <= 64 =>
+        {
             let binding = crate::auth::routes::cookie(headers, UPDATE_BIND_COOKIE)
                 .unwrap_or_default()
                 .to_owned();
