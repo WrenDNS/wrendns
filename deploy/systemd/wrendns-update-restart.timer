@@ -1,0 +1,17 @@
+# REQ: OPS-903 (ADR-1125 point 30; owner decision 2026-12-01, point 26f option 3; design
+# docs/design/ui-updates.md 4.1) — started only by a helper socket's OnFailure= (or by root),
+# never enabled: 60 s later it runs wrendns-update-restart.service once. The service stops this
+# timer before it reads the sockets (point 30i: a timer still active while its service runs would
+# let a failure during the run start nothing), so any failure from then on starts it anew. While
+# it waits, a second failure changes nothing (the timer is already active), so systemd restarts a
+# socket at most once a minute, and nothing runs while both sockets are healthy. Embedded in the
+# binary (units version 3).
+[Unit]
+Description=WrenDNS update helper socket restart timer
+Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
+
+[Timer]
+OnActiveSec=60s
+AccuracySec=1s
+RemainAfterElapse=no
+Unit=wrendns-update-restart.service

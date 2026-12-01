@@ -33,6 +33,7 @@ wrendns run --role=controller   # control plane only (API, UI, compiler, analyti
 | `wrendns-snmp` | SNMP BER codec and the v2c and v3 USM client (read PDUs only), run in the `discovery-worker` process (M25) | `forbid(unsafe)`; off the hot path. Not a crate until T25.4 (DSC-003, ADR-908). |
 | `wrendns-api` | axum REST API, auth, OpenAPI, WebSocket/SSE tail, embedded UI assets | |
 | `wrendns-config` | Config schema (serde), validation, env overrides, GitOps mode, migrations | |
+| `wrendns-observation` | The observation record `wrendns.observation/1` and its normalisers (serials, MACs, FQDN, status, strings), `SafeString` and the DSC-015 cleaning; shared by the node and the CMDB companion (DSC-918, ADR-1118) | `forbid(unsafe)`; off the hot path. Depends on no part of the DNS path or the node's runtime; `wrendns-config` re-exports `SafeString` from it (T31.9a). |
 | `wrendns` (bin) | CLI, role wiring, signal handling, `ctl` subcommands | |
 | `ui/` | SPA (Svelte 5 + Vite + uPlot); built output embedded with `rust-embed` | Target ≤ 512 KiB gzipped (ADR-1020). |
 

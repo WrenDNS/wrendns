@@ -24,6 +24,7 @@ use std::time::Duration;
 use tracing::warn;
 
 use super::install::{EXE, OLD, PREV, hash_of};
+use super::sockets::RESTART_TIMER;
 use super::state::{Job, JobState, Origin, Phase, State};
 use super::systemd::wait_within;
 use super::trust::Dir;
@@ -49,6 +50,12 @@ pub(crate) const EXIT_BUSY: u8 = 4;
 /// that a process which stopped left (no one holds the lock, nothing runs it): `install.sh`
 /// stops with the remedy for it, not with the probation message.
 pub(crate) const EXIT_STALE: u8 = 5;
+/// REQ: OPS-903, OPS-904 (ADR-1125 point 30) — `update-helper status`'s exit status when the units
+/// are installed and a socket is not listening (stopped, or failed, with its state and `Result`
+/// printed), and no job is open: the node's connections do not reach the helper. The lowest of
+/// the codes: a held lock (4), a job a stopped process left (5) and an open job (3) come first.
+/// `install.sh` goes on (its `update-helper install` starts the sockets again).
+pub(crate) const EXIT_SOCKET_DOWN: u8 = 6;
 /// The remedy `status` and `install.sh` name for such a job: a root command that takes the lock
 /// and settles what a stopped process left before anything else (point 11), with none of
 /// `update-helper install`'s checks before the lock.
@@ -186,6 +193,8 @@ pub(crate) enum BinaryOutcome {
 }
 
 /// What `update-helper status` prints, and whether a job is open.
+// Each flag is one of the status's documented exit statuses, read in a fixed order (`run_root`).
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StatusText {
     pub(crate) text: String,
@@ -195,6 +204,8 @@ pub(crate) struct StatusText {
     pub(crate) busy: bool,
     /// The open job was left by a process that stopped: `install.sh` names the remedy.
     pub(crate) stale: bool,
+    /// REQ: OPS-903 (ADR-1125 point 30) — a socket of installed units is stopped or failed.
+    pub(crate) socket_down: bool,
 }
 
 /// What a unit file holds now: `None` when there is none; one that cannot be read reads as
@@ -450,6 +461,33 @@ impl Helper<'_> {
         // Only the units whose files are there are disabled (systemctl refuses a unit it does
         // not know, so a second remove still succeeds); a failure removes nothing, so the
         // sockets never stay active with their unit files gone.
+        // REQ: OPS-903 (ADR-1125 point 30) — the restart timer is stopped first, so a socket that
+        // failed before or during the remove is not started again behind it. It is never enabled:
+        // a timer whose file is there is stopped (a stop of an inactive unit succeeds), one whose
+        // file is gone only when systemd still runs it.
+        let timer_file = units_dir.as_ref().is_some_and(|d| d.exists(RESTART_TIMER));
+        let timer_running = timer_file
+            || {
+                let view = self.systemd.show(RESTART_TIMER, &["ActiveState"]).map_err(|e| {
+                systemd_failed(
+                    &format!(
+                        "systemctl show {RESTART_TIMER} failed, so nothing was removed (it may still run)"
+                    ),
+                    &e,
+                )
+            })?;
+                !view
+                    .iter()
+                    .any(|(k, v)| k == "ActiveState" && matches!(v.as_str(), "inactive" | "failed"))
+            };
+        if timer_running {
+            self.systemd.stop_units(&[RESTART_TIMER]).map_err(|e| {
+                systemd_failed(
+                    &format!("systemctl stop {RESTART_TIMER} failed, so nothing was removed"),
+                    &e,
+                )
+            })?;
+        }
         let present: Vec<&str> = ENABLED
             .iter()
             .copied()
@@ -605,6 +643,7 @@ impl Helper<'_> {
                     job_open: false,
                     busy: false,
                     stale: false,
+                    socket_down: false,
                 });
             }
             Err(e) => {
@@ -655,6 +694,7 @@ impl Helper<'_> {
                 format!("units version {installed} installed")
             }
         );
+        let socket_down = installed != 0 && self.status_sockets(&st, &mut out);
         let _ = writeln!(
             out,
             "binary: wrendns {} ({})",
@@ -690,11 +730,65 @@ impl Helper<'_> {
             job_open: open,
             busy,
             stale,
+            socket_down,
         })
     }
 }
 
 impl Helper<'_> {
+    /// REQ: OPS-903, OPS-904 (design 4.1 "update-helper status says so"; ADR-1125 point 30) — for
+    /// installed units, each socket that is not listening, with its state and `Result` and the way
+    /// it comes back; one whose state cannot be read is said so and not counted as down. Returns
+    /// whether a socket is down.
+    fn status_sockets(&self, st: &State, out: &mut String) -> bool {
+        use super::sockets::Restart;
+        use std::fmt::Write as _;
+        let mut down = false;
+        let mut lines = Vec::new();
+        // REQ: OPS-903 (ADR-1125 point 30j) — a restart is promised only when one is coming:
+        // root's marker not set and the restart timer active (read once, only for a tripped
+        // socket; a timer whose state cannot be read counts as not active).
+        let pending = std::cell::OnceCell::new();
+        let pending = || {
+            *pending.get_or_init(|| {
+                if st.marker_set() {
+                    return Restart::MarkerSet;
+                }
+                let active = self
+                    .systemd
+                    .show(RESTART_TIMER, &["ActiveState"])
+                    .is_ok_and(|p| p.iter().any(|(k, v)| k == "ActiveState" && v == "active"));
+                if active {
+                    Restart::Pending
+                } else {
+                    Restart::NotPending
+                }
+            })
+        };
+        for view in self.socket_views() {
+            match view {
+                Ok(v) if v.up() => {}
+                Ok(v) => {
+                    down = true;
+                    let p = if v.tripped() {
+                        pending()
+                    } else {
+                        Restart::NotPending
+                    };
+                    lines.push(v.status_line(p));
+                }
+                Err(e) => lines.push(format!("a socket's state cannot be read: {e}")),
+            }
+        }
+        if lines.is_empty() {
+            let _ = writeln!(out, "sockets: both listening");
+        }
+        for l in lines {
+            let _ = writeln!(out, "{l}");
+        }
+        down
+    }
+
     /// The off switches and the configuration files, read live from systemd's view and the
     /// files (the last `status.json`'s switches when that cannot be read), for the status.
     fn status_inputs(&self, st: &State, file: Option<&super::state::StatusFile>, out: &mut String) {
@@ -729,10 +823,19 @@ impl Helper<'_> {
     }
 }
 
-/// One line for a job: its ID, state, versions, and code with its sentence.
-fn job_line(j: &Job) -> String {
+/// One line for a job: its ID, state, versions, and code with its sentence. A job whose target
+/// version was not recorded says so: a `self-update` or `install-binary` entry written before the
+/// staged binary's own `--version` was kept (ADR-1125 point 30b), or a `--rollback` with no job,
+/// whose "to" is the kept `wrendns.prev`.
+pub(crate) fn job_line(j: &Job) -> String {
     use std::fmt::Write as _;
-    let to = j.to_version.as_deref().unwrap_or("?");
+    let to = j
+        .to_version
+        .as_deref()
+        .unwrap_or(match (j.origin, j.phase) {
+            (Origin::Cli, Phase::Restore) => "the previous binary",
+            _ => "a version not recorded",
+        });
     let mut s = format!(
         "{} {} ({:?}), {} to {}",
         j.id,
@@ -799,6 +902,35 @@ pub(crate) fn root_main(cmd: &RootCommand) -> u8 {
     run_root(&h, cmd, &SystemAccounts, &mut std::io::stdout().lock())
 }
 
+/// REQ: OPS-903 (ADR-1125 point 30j) — after `update-helper enable`: a socket systemd stopped for
+/// its trigger limit while the marker was set was left failed by the restart service, and nothing
+/// would start the restart timer again, so `enable` starts it ([`Helper::rearm_after_enable`]).
+/// Exit status 0, or 1 when systemd could not be asked or the timer not started (the marker is
+/// removed all the same).
+fn enable_restart(h: &Helper<'_>, out: &mut dyn std::io::Write) -> u8 {
+    match h.rearm_after_enable() {
+        Ok(tripped) => {
+            for unit in tripped {
+                let _ = writeln!(
+                    out,
+                    "{unit}: systemd stopped it after too many connections; {} restarts it within about a minute.",
+                    super::sockets::RESTART_TIMER
+                );
+            }
+            0
+        }
+        Err(r) => {
+            eprintln!(
+                "error: {}: the root marker is removed, but a socket systemd stopped may not come back by itself: {} (restart it: {})",
+                r.code.as_str(),
+                r.sentence,
+                super::sockets::RESTART_BY_HAND
+            );
+            1
+        }
+    }
+}
+
 /// [`root_main`] on a given helper, writing to `out` (the tests' entry).
 pub(crate) fn run_root(
     h: &Helper<'_>,
@@ -837,6 +969,8 @@ pub(crate) fn run_root(
                     EXIT_STALE
                 } else if s.job_open {
                     EXIT_JOB_OPEN
+                } else if s.socket_down {
+                    EXIT_SOCKET_DOWN
                 } else {
                     0
                 }
@@ -862,7 +996,7 @@ pub(crate) fn run_root(
                             "Another update action is running: the helper reads the marker at once, and status.json shows it when that action ends."
                         );
                     }
-                    0
+                    if off { 0 } else { enable_restart(h, out) }
                 }
                 Err(r) => refused(&r),
             }

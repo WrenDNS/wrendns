@@ -255,7 +255,7 @@ pub(crate) fn peer_of(stream: &UnixStream) -> std::io::Result<Peer> {
 }
 
 /// The helper's log goes to standard error (the journal); it reads no environment of its own.
-fn init_log() {
+pub(crate) fn init_log() {
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
@@ -265,7 +265,7 @@ fn init_log() {
 }
 
 /// `$PREFIX/bin`, the directory of the image this process runs.
-fn bin_dir() -> Result<PathBuf, String> {
+pub(crate) fn bin_dir() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| format!("this binary's path: {e}"))?;
     exe.parent()
         .map(PathBuf::from)

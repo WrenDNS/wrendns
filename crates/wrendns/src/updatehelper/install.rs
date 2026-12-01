@@ -669,12 +669,14 @@ impl Helper<'_> {
 
     /// REQ: OPS-903, OPS-004 (design 4.6 step 3) — the test run: `wont_run` when it fails or
     /// exceeds its time, `version_mismatch` when it does not report the index's version and
-    /// commit. The staged file is removed on either.
+    /// commit. The staged file is removed on either. Returns the version and commit the staged
+    /// binary reported, when they are plain ([`super::testrun::recorded`]; root's own installs
+    /// keep them as the journal's "to", ADR-1125 point 30b).
     pub(crate) fn test_staged(
         &self,
         bin: &Dir,
         expect: Option<(&str, &str)>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Option<(String, String)>, Refusal> {
         let staged = bin.path().join(STAGED);
         let out = match self.test_run.version(&staged, self.limits.test_run) {
             Ok(o) => o,
@@ -697,7 +699,7 @@ impl Helper<'_> {
                 "the downloaded binary does not report the index's version and commit",
             ));
         }
-        Ok(())
+        Ok(super::testrun::recorded(&out))
     }
 
     /// REQ: OPS-903 (design 4.6 step 4) — the swap: the running binary linked (or copied) to

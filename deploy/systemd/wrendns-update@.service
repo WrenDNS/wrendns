@@ -2,7 +2,7 @@
 # 4.9) — one connection to the update helper's main socket, served as root by the installed
 # binary. The command line is fixed for every units version. The sandbox narrows mistakes; it is
 # not the defence (root parses only verified bytes, the request is one bounded line, the code is
-# the root-owned binary). Embedded in the binary (units version 2); @PREFIX@ is the prefix.
+# the root-owned binary). Embedded in the binary (units version 3); @PREFIX@ is the prefix.
 [Unit]
 Description=WrenDNS update helper (one request)
 Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
