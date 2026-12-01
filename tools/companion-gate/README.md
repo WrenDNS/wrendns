@@ -168,6 +168,13 @@ timed out while connecting to a Safari instance", because an SSH login is not th
 that Safari runs in. `launchctl asuser` would move it there, but only as root, which this run does
 not use.
 
+**Quit Safari first (Safari, then Quit Safari, or Command-Q) and leave it closed.** safaridriver
+reuses a Safari that is already running, and a Safari that the person opened refuses the session.
+The new-session request then fails after 30 seconds with the same "The session timed out while
+connecting to a Safari instance", and the Mac's log (`/usr/bin/log show --last 5m --predicate
+'process == "Safari"'`) says "Rejecting session (…): Safari was not launched for automation".
+With Safari closed, safaridriver starts its own Safari for automation.
+
 Stop safaridriver (Ctrl+C in that Terminal), the tunnel and the stubs afterwards, then undo the
 three changes on the Mac. The runner has not yet run against Safari (see the design's section 5,
 2026-12-01).
