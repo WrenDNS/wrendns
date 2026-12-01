@@ -403,27 +403,30 @@ instance_pid() { # unit-glob binary
   return 1
 }
 # REQ: OPS-903, NFR-003 (T43.2 AC 9 and 10; design 4.9) — what a running instance started with:
-# root, no new privileges, exactly CAP_KILL CAP_SETGID CAP_SETUID (bits 5 to 7, 0xe0) bounding,
-# permitted and effective, none ambient; the connection on standard input and output and passed
-# by systemd nowhere else (no LISTEN_ variable), and every descriptor from 3 up close-on-exec. A
-# capability set that differs is collected in CAP_PROBLEMS and failed at the end of the script,
-# after every other case ran, so one run shows both services and everything after them.
-CAP_PROBLEMS=""
+# root (uid and gid 0, no supplementary group), no new privileges, exactly CAP_KILL CAP_SETGID
+# CAP_SETUID (bits 5 to 7, 0xe0) bounding, permitted and effective, none ambient; the connection
+# on standard input and output and passed by systemd nowhere else (no LISTEN_ variable), and
+# every descriptor from 3 up close-on-exec. (With User= in units version 1, systemd left
+# CAP_SETUID out of the permitted and effective sets, 0x60; ADR-1125 point 23a.)
 inspect_instance() { # pid what unit-glob
   local s f v conn fd n t fl
   s="$(cat "/proc/$1/status" 2>/dev/null)" || ufail "$3" "$2: the instance ended before it was read"
-  echo "$2: $(grep -E '^(Uid|Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs):' <<<"$s" | tr '\t\n' '  ')"
+  echo "$2: $(grep -E '^(Uid|Gid|Groups|Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs):' <<<"$s" | tr '\t\n' '  ')"
   for f in CapBnd CapPrm CapEff; do
     v="$(awk -v k="$f:" '$1 == k {print $2}' <<<"$s")"
     [ "$v" = 00000000000000e0 ] \
-      || CAP_PROBLEMS="$CAP_PROBLEMS $2: $f is $v, not CAP_KILL CAP_SETGID CAP_SETUID (00000000000000e0);"
+      || ufail "$3" "$2: $f is $v, not CAP_KILL CAP_SETGID CAP_SETUID (00000000000000e0): no child could drop to wrendns-upd"
   done
   v="$(awk '$1 == "CapAmb:" {print $2}' <<<"$s")"
-  [ "$v" = 0000000000000000 ] || CAP_PROBLEMS="$CAP_PROBLEMS $2: ambient capabilities $v;"
+  [ "$v" = 0000000000000000 ] || ufail "$3" "$2: ambient capabilities $v"
   v="$(awk '$1 == "NoNewPrivs:" {print $2}' <<<"$s")"
   [ "$v" = 1 ] || ufail "$3" "$2: NoNewPrivs is $v"
-  v="$(awk '$1 == "Uid:" {print $2}' <<<"$s")"
-  [ "$v" = 0 ] || ufail "$3" "$2: runs as uid $v, not root"
+  v="$(awk '$1 == "Uid:" {print $2 $3 $4 $5}' <<<"$s")"
+  [ "$v" = 0000 ] || ufail "$3" "$2: its uids are $v, not root's"
+  v="$(awk '$1 == "Gid:" {print $2 $3 $4 $5}' <<<"$s")"
+  [ "$v" = 0000 ] || ufail "$3" "$2: its gids are $v, not root's"
+  v="$(awk '$1 == "Groups:" {$1 = ""; print}' <<<"$s" | tr -d ' ')"
+  [ -z "$v" ] || ufail "$3" "$2: it has supplementary groups ($v)"
   conn="$(readlink "/proc/$1/fd/0" 2>/dev/null)" || ufail "$3" "$2: no standard input"
   case "$conn" in
     socket:*) ;;
@@ -471,13 +474,18 @@ sandbox_paths() { # pid what unit-glob
     fi
     grep -q "Read-only file system" <<<"$err" || ufail "$3" "$2: writing in $p failed, but not as a read-only file system: $err"
   done
-  # ProtectSystem=strict leaves /run writable (with /dev, /proc and /sys, and the private /tmp):
-  # recorded, not failed, as T43.2's note says.
-  if nsenter --target "$1" --mount -- /bin/sh -c ': > "$1" && rm -f "$1"' sh /run/.wrendns-e2e-rw 2>/dev/null; then
-    echo "ops_903 finding: $2: /run is writable in its sandbox"
-  else
-    echo "ops_903: $2: /run is not writable in its sandbox"
-  fi
+  # REQ: OPS-903 (T43.2 AC 10; ADR-1125 point 23c) — ProtectSystem=strict leaves /run writable,
+  # and PrivateDevices=yes the host's own /dev/shm and /dev/mqueue: the units make them read-only
+  # (the helper only connects to systemd's sockets there). The private /tmp and /var/tmp and the
+  # kernel's API file systems stay writable.
+  for p in /run /run/lock /dev/shm /dev/mqueue; do
+    nsenter --target "$1" --mount -- /bin/sh -c '[ -d "$1" ]' sh "$p" || continue
+    if err="$(nsenter --target "$1" --mount -- /bin/sh -c ': > "$1"' sh "$p/.wrendns-e2e-rw" 2>&1)"; then
+      rm -f "$p/.wrendns-e2e-rw"
+      ufail "$3" "$2: $p is writable in the unit's sandbox"
+    fi
+    grep -q "Read-only file system" <<<"$err" || ufail "$3" "$2: writing in $p failed, but not as a read-only file system: $err"
+  done
   echo "$2: the writable mounts in its sandbox:"
   nsenter --target "$1" --mount -- findmnt -rn -o TARGET,OPTIONS | awk '$2 ~ /^rw/ {print "  " $1}'
   kill -0 "$1" 2>/dev/null || ufail "$3" "$2: the instance ended before its sandbox was read"
@@ -744,7 +752,20 @@ done
 for u in wrendns-update.socket wrendns-update-job.socket; do
   r="$(systemctl show -p Result --value "$u")"
   systemctl is-active --quiet "$u" \
-    || ufail "$u" "$u stopped listening after 2,000 connections in 10 s (Result=$r): with refusals at MaxConnections counted, TriggerLimitBurst=1000 in 10 s is below the flood; T43.2 sets the final numbers"
+    || ufail "$u" "$u stopped listening after 2,000 connections in 10 s (Result=$r)"
+done
+# REQ: OPS-903 (T43.2 AC 3; ADR-1125 point 23b) — the margin, not the runner's speed, keeps the
+# sockets up: every connection a socket has taken since it started (accepted, or refused at
+# MaxConnections, which count toward the trigger limit too) is at most half its burst, so no
+# trigger-limit interval could have held the limit however fast systemd took them.
+for u in wrendns-update.socket wrendns-update-job.socket; do
+  burst="$(systemctl show -p TriggerLimitBurst --value "$u")"
+  ivl="$(systemctl show -p TriggerLimitIntervalUSec --value "$u")"
+  total="$(socket_taken "$u")"
+  echo "ops_903: $u took $total connections since it started; trigger limit $burst in $ivl"
+  { [ "$burst" = 6000 ] && [ "$ivl" = 1min ]; } || fail "$u runs with the trigger limit $burst in $ivl, not 6000 in 1min"
+  [ $(( total * 2 )) -le "$burst" ] \
+    || fail "$u took $total connections, more than half its trigger limit ($burst in $ivl): the flood case has no margin"
 done
 # Every one of the 2,000 connected (none refused by a full listen queue or a stopped socket).
 for f in pace-main pace-job; do
@@ -867,10 +888,5 @@ out="$(sh "$HERE/install.sh" --no-update-helper --yes 2>&1)" \
 grep -q "the Update button in the web UI" <<<"$out" && fail "the closing message offers the Update button with no helper: $out"
 grep -q "sudo wrendns self-update --restart" <<<"$out" || fail "the closing message gives no update command: $out"
 sh "$HERE/install.sh" --uninstall --purge --yes
-
-# REQ: OPS-903, NFR-003 (T43.2 AC 9) — the capability sets the helper's running instances were
-# read with above, failed here at the end so that a wrong set (T43.2's finding (a), until the
-# units change) does not stop the cases after it.
-[ -z "$CAP_PROBLEMS" ] || fail "the helper's services do not start with exactly CAP_KILL CAP_SETGID CAP_SETUID:$CAP_PROBLEMS"
 
 echo "PASS"

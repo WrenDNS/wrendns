@@ -2,7 +2,7 @@
 # helper's job socket: one root `wrendns-update-job@.service` per connection, run by
 # `wrendns.prev`, for `ready`, `commit`, `restore` and `extend`. With no open job the service's
 # conditions fail and the connection is closed (the node reads `no_job`). Embedded in the binary
-# (units version 1) and written only by root; @PREFIX@ is the install prefix.
+# (units version 2) and written only by root; @PREFIX@ is the install prefix.
 [Unit]
 Description=WrenDNS update helper socket (the open job)
 Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
@@ -15,8 +15,8 @@ SocketMode=0660
 Accept=yes
 MaxConnections=4
 # Not the rate control (see wrendns-update.socket).
-TriggerLimitIntervalSec=10s
-TriggerLimitBurst=1000
+TriggerLimitIntervalSec=60s
+TriggerLimitBurst=6000
 
 [Install]
 WantedBy=sockets.target

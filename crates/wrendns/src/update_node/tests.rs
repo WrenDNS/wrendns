@@ -11,6 +11,7 @@ use wrendns_cluster::wire::{UpdateJobMsg, UpdateRolloutMsg, UpdateStepMsg};
 use super::order::{Order, Reason, Snapshot, check_job_verb, check_step, observe_claims};
 use super::view::{HelperState, Probe, StatusView, derive, read_status};
 use super::*;
+use crate::updatehelper::UNITS_VERSION;
 
 const NOW: u64 = 1_796_040_000_000;
 const JOB_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -573,7 +574,7 @@ fn ops_903_the_helper_state_and_its_switches() {
             false,
             true,
             Probe::Answered,
-            Some(status_with(1, false, false, false)),
+            Some(status_with(UNITS_VERSION, false, false, false)),
             true,
             None
         )
@@ -582,7 +583,7 @@ fn ops_903_the_helper_state_and_its_switches() {
     );
     assert_eq!(
         st(
-            Some(status_with(1, false, false, false)),
+            Some(status_with(UNITS_VERSION, false, false, false)),
             true,
             Probe::Failed,
             true
@@ -591,7 +592,7 @@ fn ops_903_the_helper_state_and_its_switches() {
         HelperState::Unreachable
     );
     let off = st(
-        Some(status_with(1, false, true, false)),
+        Some(status_with(UNITS_VERSION, false, true, false)),
         true,
         Probe::Answered,
         true,
@@ -599,7 +600,7 @@ fn ops_903_the_helper_state_and_its_switches() {
     assert_eq!(off.state, HelperState::Off);
     assert_eq!(off.off_by, vec!["file"]);
     let off = st(
-        Some(status_with(1, true, false, true)),
+        Some(status_with(UNITS_VERSION, true, false, true)),
         true,
         Probe::Answered,
         false,
@@ -615,8 +616,21 @@ fn ops_903_the_helper_state_and_its_switches() {
         .state,
         HelperState::UnitsOutdated
     );
+    // REQ: OPS-903 (ADR-1125 point 23) — units version 1 (its services start without
+    // CAP_SETUID) is outdated for this binary: the node shows the root command that writes
+    // version 2.
+    assert_eq!(
+        st(
+            Some(status_with(1, false, false, false)),
+            true,
+            Probe::Answered,
+            true
+        )
+        .state,
+        HelperState::UnitsOutdated
+    );
     let present = st(
-        Some(status_with(1, false, false, false)),
+        Some(status_with(UNITS_VERSION, false, false, false)),
         true,
         Probe::Answered,
         true,
@@ -625,7 +639,7 @@ fn ops_903_the_helper_state_and_its_switches() {
     let msg = helper_msg(&present);
     assert_eq!(msg.state, "present");
     assert_eq!(msg.helper_version, "1.4.0");
-    assert_eq!(msg.units, 1);
+    assert_eq!(msg.units, UNITS_VERSION);
     let api = api_status(&off);
     assert!(api.switches.marker && api.switches.environment && !api.switches.file);
     assert!(!api.from_ui);
@@ -654,7 +668,7 @@ fn ops_903_how_words_the_step_by_the_helper() {
     );
     assert!(!stable.contains("--channel"), "{stable}");
     let unreachable = v(
-        Some(status_with(1, false, false, false)),
+        Some(status_with(UNITS_VERSION, false, false, false)),
         true,
         Probe::Failed,
         true,
@@ -665,7 +679,7 @@ fn ops_903_how_words_the_step_by_the_helper() {
         "{t}"
     );
     let locked = v(
-        Some(status_with(1, true, false, false)),
+        Some(status_with(UNITS_VERSION, true, false, false)),
         true,
         Probe::Answered,
         true,
@@ -674,7 +688,7 @@ fn ops_903_how_words_the_step_by_the_helper() {
     assert!(t.contains("locked off on this node by root"), "{t}");
     assert!(t.contains("sudo wrendns update-helper disable"), "{t}");
     let ui_off = v(
-        Some(status_with(1, false, false, false)),
+        Some(status_with(UNITS_VERSION, false, false, false)),
         true,
         Probe::Answered,
         false,
@@ -689,7 +703,7 @@ fn ops_903_how_words_the_step_by_the_helper() {
     );
     assert!(how("native", "edge", Some(&outdated)).contains("--channel edge --restart"));
     let present = v(
-        Some(status_with(1, false, false, false)),
+        Some(status_with(UNITS_VERSION, false, false, false)),
         true,
         Probe::Answered,
         true,
@@ -931,7 +945,7 @@ async fn ops_903_the_node_sends_ready_once_it_serves() {
     std::fs::write(
         &p.status,
         format!(
-            r#"{{"version":1,"helper_version":"1.4.0","units":1,"switches":{{"marker":false,"file":false,"environment":false}},
+            r#"{{"version":1,"helper_version":"1.4.0","units":{UNITS_VERSION},"switches":{{"marker":false,"file":false,"environment":false}},
             "job":{{"id":"{job}","origin":"helper","state":"waiting_ready","from_version":"1.3.0","to_version":"1.4.0","started":100}}}}"#
         ),
     )

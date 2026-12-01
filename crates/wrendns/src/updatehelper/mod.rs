@@ -88,8 +88,12 @@ pub(crate) const SPACE_MARGIN: u64 = 64 * 1024 * 1024;
 pub(crate) const STATE_VERSION: u32 = 1;
 /// REQ: OPS-903 (design 4.10, 7.3) — the helper-units version of the units embedded in this
 /// binary ([`units`]); `update-helper install` (T43.3) records the version it writes with
-/// [`state::State::record_units`].
-pub(crate) const UNITS_VERSION: u32 = 1;
+/// [`state::State::record_units`]. Raised with every change to the units' text (design 7.3), so
+/// a release that needs the new text is refused (`units_outdated`) on a node whose units are
+/// older, and `update-helper install` restarts the sockets and the timer it finds running:
+/// version 2 runs the services without `User=` (`CAP_SETUID` kept), `/run` read-only, and the
+/// trigger limits at 6,000 in 60 s (ADR-1125 point 23).
+pub(crate) const UNITS_VERSION: u32 = 2;
 /// REQ: OPS-903 (design 4.6 step 0) — where `systemctl` may be, never found through `PATH`.
 pub(crate) const SYSTEMCTL_PATHS: [&str; 2] = ["/usr/bin/systemctl", "/bin/systemctl"];
 /// The node's unit and the recovery timer the installing instance starts (design 4.1).
