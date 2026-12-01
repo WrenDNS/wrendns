@@ -848,7 +848,12 @@ pub(crate) fn summarize(
     missing_nodes: Vec<String>,
     checked_at: String,
 ) -> Health {
-    let rank = |r: &HealthReason| u8::from(r.level == SEVERE);
+    // REQ: API-910 (T43.6) — severe, then degraded, then `info` notes last.
+    let rank = |r: &HealthReason| match r.level.as_str() {
+        SEVERE => 2u8,
+        INFO => 0,
+        _ => 1,
+    };
     reasons.sort_by(|a, b| {
         rank(b)
             .cmp(&rank(a))
@@ -1142,6 +1147,31 @@ mod tests {
             cert_days_left: cert_days,
             ..wrendns_api::model::ProbeResult::default()
         }
+    }
+
+    // REQ: API-910 (T43.6, design 8.2) — an `info` note leaves the level healthy and is listed after
+    // the degraded and severe reasons, whatever its node or code.
+    #[test]
+    fn api_910_info_notes_rank_below_degraded() {
+        let r = vec![
+            reason(INFO, "a_note", "n".into(), ""),
+            reason(DEGRADED, "z_fault", "d".into(), ""),
+            reason(SEVERE, "zz_down", "s".into(), ""),
+        ];
+        assert_eq!(
+            codes(&summarize(r, vec![], String::new())),
+            vec![
+                ("severe", "zz_down"),
+                ("degraded", "z_fault"),
+                ("info", "a_note")
+            ]
+        );
+        let h = summarize(
+            vec![reason(INFO, "a_note", "n".into(), "")],
+            vec![],
+            String::new(),
+        );
+        assert_eq!(h.level, "healthy");
     }
 
     // REQ: OBS-020 (ADR-107) — a probe failing twice degrades; every listener failing is
