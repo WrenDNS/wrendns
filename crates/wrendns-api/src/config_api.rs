@@ -3254,7 +3254,7 @@ pub(crate) async fn delete_support_settings(
     request_body = Object,
     responses(
         (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
-        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`."),
+        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`."),
         (status = 404, body = Problem, description = "No node of this cluster has that ID."),
         (status = 409, body = Problem, description = "`set_by_file`: the config files set this field."),
         (status = 422, body = Problem, description = "A field is wrong."),
@@ -3302,6 +3302,15 @@ async fn from_ui_on_needs_recent_sign_in(
     ext: &axum::http::Extensions,
     node: &str,
 ) -> Result<(), Problem> {
+    // REQ: API-910 (T43.6, ADR-1124 point 18, ADR-1125 points 19i and 23e) — never through the
+    // cloud's tunnel until the remote UI and its rule are recorded, whatever the value now.
+    if ext.get::<crate::auth::ThroughTunnel>().is_some() {
+        return Err(Problem::new(
+            Code::RemoteNotAllowed,
+            "updates from the web UI can't be turned on through the remote connection",
+        )
+        .hint("Sign in to the node's own web UI on your network."));
+    }
     let p = principal(ext)?;
     if p.agent.is_some() {
         return Ok(());
@@ -3338,7 +3347,7 @@ async fn from_ui_on_needs_recent_sign_in(
     params(("node" = String, Path, description = "The node ID."), DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
-        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`."),
+        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`."),
         (status = 404, body = Problem, description = "The API sets nothing on that node."),
     ))]
 pub(crate) async fn delete_updates_settings(

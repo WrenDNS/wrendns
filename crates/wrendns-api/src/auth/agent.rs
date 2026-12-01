@@ -277,7 +277,10 @@ pub fn required(method: &Method, path: &str) -> Need {
             // value, a preview ID or a token. Every change is refused (`never_for_agents`).
             | "/api/v1/guarded"
             // REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API's status (no token).
-            | "/api/v1/pihole-api" => {
+            | "/api/v1/pihole-api"
+            // REQ: API-910 (T43.6, ADR-1124 point 19) — every member's build, helper and the
+            // rollout (MCP `update_status`).
+            | "/api/v1/updates" => {
                 return Need::Scope("config:read");
             }
             // REQ: OBS-034 — a device's names bin by bin reads like its query log.
@@ -447,7 +450,12 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     let provider_records = p
         .strip_prefix("/api/v1/dns-providers/")
         .is_some_and(|r| r.contains('/'));
+    // REQ: API-910 (T43.6, ADR-1124 point 18) — an update's start, Retry, Continue, Cancel and the
+    // proof routes: an admin's click with a proof, never an agent's, whatever its scopes.
+    let updates =
+        p.starts_with("/api/v1/updates/rollout") || p.starts_with("/api/v1/updates/proof");
     ((secret || pihole || providers) && write)
+        || updates
         || provider_records
         || (guarded && *method != Method::GET && *method != Method::HEAD)
         // The read of one pending change (T27.14b) names the staged addresses and probe errors.
@@ -610,6 +618,9 @@ fn post_need(p: &str) -> Option<Need> {
         // REQ: OBS-024 — a simulation reads the query log (and, for a whole configuration,
         // `config:read`: checked by the route).
         "/api/v1/simulate" => Need::Scope("querylog:read"),
+        // REQ: API-910 (T43.6, ADR-1124 point 19) — the update plan changes nothing (MCP
+        // `plan_update_cluster`); applying it is an admin's click.
+        "/api/v1/updates/plan" => Need::Scope("config:read"),
         _ => return None,
     })
 }
@@ -770,7 +781,10 @@ pub fn check(
     // MCP messages are POSTs, but the tools are read-only (their REST calls are GETs).
     // REQ: OBS-024 — nor does a simulation change anything.
     let changes = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
-        && !matches!(path.trim_end_matches('/'), "/mcp" | "/api/v1/simulate");
+        && !matches!(
+            path.trim_end_matches('/'),
+            "/mcp" | "/api/v1/simulate" | "/api/v1/updates/plan"
+        );
     if changes && reason.is_none_or(|r| r.trim().is_empty()) {
         return Err(
             Problem::invalid("agents must say why they change something").hint(

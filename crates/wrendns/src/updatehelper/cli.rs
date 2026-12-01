@@ -108,8 +108,16 @@ impl Helper<'_> {
         let to = Self::stage(&bin, data, want, data.len() as u64).inspect_err(|_| {
             let _ = bin.unlink(STAGED);
         })?;
-        self.test_staged(&bin, None)?;
+        let reported = self.test_staged(&bin, None)?;
         let mut job = self.cli_job(from, Some(to))?;
+        // REQ: OPS-904, OPS-004 (ADR-1125 point 30b) — `self-update` and `install-binary` pass
+        // only the bytes and their hash, so the entry's "to" stayed unknown and `update-helper
+        // status` printed "to ?": the staged binary's own `--version`, read by the test run that
+        // already happens, is the version installed.
+        if let Some((version, commit)) = reported {
+            job.to_version = Some(version);
+            job.to_commit = Some(commit);
+        }
         let swapped = st
             .write_journal(&Journal {
                 version: STATE_VERSION,

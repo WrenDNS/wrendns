@@ -64,6 +64,7 @@ pub mod support_api;
 pub mod time;
 pub mod timeline;
 pub mod ui;
+pub mod updates_api;
 pub mod vqlog;
 
 use std::net::IpAddr;
@@ -989,6 +990,79 @@ pub trait Backend: Send + Sync + 'static {
             ))
         })
     }
+    /// REQ: API-910 (T43.6) — every member's build and update helper, and the rollout, as this
+    /// node knows them (`GET /api/v1/updates`).
+    fn update_overview(&self) -> BoxFuture<Result<updates_api::UpdateOverview, Problem>> {
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "updates from the web UI aren't available on this node",
+            ))
+        })
+    }
+    /// REQ: API-910, CLU-902 (T43.6, ADR-1125 point 21k) — the primary's plan (`POST
+    /// /api/v1/updates/plan`): made here on the primary or a single node, asked of the primary on a
+    /// replica. `by` is the user asking.
+    fn update_plan(&self, by: String) -> BoxFuture<Result<updates_api::UpdatePlan, Problem>> {
+        let _ = by;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "updates from the web UI aren't available on this node",
+            ))
+        })
+    }
+    /// REQ: API-910, CLU-902 (T43.6, ADR-1124 points 11 and 18) — a start, Retry, Continue or
+    /// Cancel: performed here on the primary or a single node, forwarded to the primary with the
+    /// proof on a replica.
+    fn update_operate(
+        &self,
+        call: updates_api::UpdateCall,
+    ) -> BoxFuture<Result<updates_api::UpdateDone, Problem>> {
+        let _ = call;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "updates from the web UI aren't available on this node",
+            ))
+        })
+    }
+    /// REQ: API-910, CLU-902 (T43.6, ADR-1124 point 18) — an OIDC administrator's proof flow,
+    /// begun on the primary (here, or forwarded to it): the provider's authorization URL.
+    fn update_proof_begin(
+        &self,
+        begin: updates_api::UpdateOidcBegin,
+    ) -> BoxFuture<Result<String, Problem>> {
+        let _ = begin;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "updates from the web UI aren't available on this node",
+            ))
+        })
+    }
+    /// REQ: API-910, CLU-902 (T43.6, ADR-1124 point 18) — the provider's return of an update proof
+    /// flow, handed to the primary (never exchanged on a replica).
+    fn update_proof_callback(
+        &self,
+        callback: updates_api::UpdateOidcCallback,
+    ) -> BoxFuture<Result<updates_api::UpdateOidcReturn, Problem>> {
+        let _ = callback;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "updates from the web UI aren't available on this node",
+            ))
+        })
+    }
+    /// REQ: API-910, CLU-902 (T43.6, ADR-1124 point 18) — the authenticator code of a code wait,
+    /// handed to the primary.
+    fn update_proof_code(
+        &self,
+        call: updates_api::UpdateCodeCall,
+    ) -> BoxFuture<Result<updates_api::UpdateProofDone, Problem>> {
+        let _ = call;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "updates from the web UI aren't available on this node",
+            ))
+        })
+    }
     /// Creates, renames, changes (`input` set), or deletes (`input` None) a device made
     /// through the API (API-010). Validates the resulting configuration and, unless
     /// `dry_run`, stores and applies it.
@@ -1662,6 +1736,7 @@ pub fn router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         auth: Arc::clone(&auth),
         on_behalf_of: None,
         forwarded_https: false,
+        through_tunnel: false,
     };
     // REQ: AGT-008 (T7.4) — RFC 9728 protected-resource metadata (public), for OAuth sign-in
     // from MCP clients.
@@ -1799,6 +1874,8 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         .merge(node_settings_api::read_routes(Arc::clone(&backend)))
         // REQ: API-902 (T27.13) — what is guarded and what is pending (no value, ever).
         .merge(guarded_api::read_routes(Arc::clone(&backend)))
+        // REQ: API-910 (T43.6) — every member's build and update helper, and the rollout.
+        .merge(updates_api::read_routes(Arc::clone(&backend)))
         .route_layer(from_fn(auth::routes::require_viewer));
     let protected = data
         .merge(auth::routes::self_service(Arc::clone(&auth)))
@@ -1946,6 +2023,17 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             guarded_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
                 .route_layer(from_fn(auth::routes::require_admin)),
         )
+        // REQ: API-910 (T43.6, ADR-1124 points 18 and 19) — the update plan: operators (agents:
+        // config:read); start, Retry, Continue and Cancel: admin sessions only, with the proof made
+        // at the click (never agents, never another token); the handlers refuse those again.
+        .merge(
+            updates_api::plan_routes(Arc::clone(&backend), Arc::clone(&auth))
+                .route_layer(from_fn(auth::routes::require_operator)),
+        )
+        .merge(
+            updates_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                .route_layer(from_fn(auth::routes::require_admin)),
+        )
         // REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database's "Update now" and "Delete": admin
         // sessions only, no agent scope (a node downloading from the internet is an admin's call).
         .merge(
@@ -1982,7 +2070,7 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
                 ),
             ),
         )
-        .merge(auth::routes::public(auth))
+        .merge(auth::routes::public(auth, Arc::clone(&backend)))
         .merge(protected)
         .fallback(fallback)
 }
@@ -2012,7 +2100,7 @@ async fn fallback(
         license(name = "AGPL-3.0-or-later", identifier = "AGPL-3.0-or-later")
     ),
     paths(
-        system_info, system_notice_dismiss, system_health, system_probes, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::check_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries,
+        system_info, system_notice_dismiss, system_health, system_probes, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::check_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, updates_api::update_status, updates_api::update_plan, updates_api::update_start, updates_api::update_cancel, updates_api::update_retry, updates_api::update_skip, updates_api::update_proof_oidc, updates_api::update_proof_code, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries,
         queries_stream,
         explain, lists, groups, services, clients, upstreams,
         auth::routes::status, auth::routes::setup, auth::routes::login, auth::routes::logout,
@@ -2036,7 +2124,7 @@ async fn fallback(
         map::MapSnapshot, map::MapNode, map::MapEdge, map::MapHealth, map::MapNodeKind, map::MapReason, map::MapRecent, map::MapCounts, map::MapWorld, model::GeoipStatus, model::GeoipEditionStatus, map::WorldRegion, map::WorldCity, map::WorldOwner, map::WorldMarker, map::WorldUnlocated, map::NetworkHealth, map::HealthProblem, map::HealthFlow,
         model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
         Problem, problem::Code, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow, model::QueryLocation,
-        TailDropped, model::UpdateHelperStatus, model::UpdateHelperSwitches, model::UpdateHelperJob,
+        TailDropped, model::UpdateHelperStatus, model::UpdateHelperSwitches, model::UpdateHelperJob, updates_api::Secret, updates_api::UpdateStartRequest, updates_api::UpdateProofRequest, updates_api::UpdateTargetInfo, updates_api::UpdateNodeInfo, updates_api::UpdateStepInfo, updates_api::UpdateRolloutInfo, updates_api::UpdateOverview, updates_api::UpdatePlanStep, updates_api::UpdatePlanSkip, updates_api::UpdatePlan, updates_api::UpdateOidcBeginRequest, updates_api::UpdateOidcBegun, updates_api::UpdateCodeRequest,
         ScanStats, Explanation, ExplainClient, ExplainBlock, ExplainFilter, ExplainRule,
         ExplainLine, ExplainRoute, ListInfo, GroupInfo, ClientInfo, ClientInput, ClientChange, LocalName, RecordInput, RecordsInput, ForwardInfo, ForwardInput, ZoneInput, ZoneRecordInput, ConfigChange, AnomalyFinding, model::AnomalyAckInfo, model::AnomalyAckRequest, model::AnomalyAckResult, model::Annotation, model::AnnotationPage, model::NoteRequest, model::Health, model::HealthReason, model::NodeMaintenance, model::MaintenanceRequest, model::MaintenanceResult, model::DrillAll, model::DrillTargets, model::DrillRequest, model::DrillMode, model::DrillCheck, model::DrillTargetDevice, model::DrillStart, model::ActiveDrill, model::DrillDevice, model::DrillNodeCount, model::DrillSummary, model::DrillReport, model::DrillPage, model::AffinityNode, model::AffinityRow, model::AffinityPage, model::GuardReadings, model::ClusterPin, model::ClusterRollout, model::RolloutFailure, model::RolloutNode, model::RolloutStatus, model::ClusterVersion, model::ClusterVersions, model::PinRequest, model::RolloutAction, model::NodeRemoval, model::SupportPackageRequest, secrets_api::SecretPut, pihole_api::PiholeApiStatus, pihole_api::PiholeApiSettings, pihole_api::PiholeApiToken, pihole_api::LoginBody, pihole_api::BlockingBody, secrets_api::SecretStamp, secrets_api::SecretsHead, secrets_api::SecretUse, secrets_api::SecretNode, secrets_api::SecretMeta, secrets_api::CredentialField, secrets_api::SecretsStore, secrets_api::SecretsStatus, secrets_api::SecretChange, model::DeviceIdentity, model::IdentityEvidence, model::WorkloadEvidence, model::ExplainWorkload, model::WorkloadInfo, model::WorkloadPod, model::WorkloadPage, model::KubernetesStatus, model::MatchedDomain, model::IdentityRunnerUp, model::Simulation, model::SimulatedClass, model::SimulatedName, model::SimulatedDevice, model::SimulatedGroup, model::SimulateRequest, model::SloStatus, attribution::SloAttribution, attribution::AttributionBudget, attribution::AttributionPoint, attribution::AttributionRow, attribution::AttributionCoverage, heatmap::Heatmap, flow::QueryFlow, flow::FlowNode, flow::FlowLink, compare::NodeCompare, compare::NodeNumbers, compare::NodeSeries, compare::NodeFinding, rhythm_api::ClientRhythm, rhythm_api::RhythmDomain, categories_api::CategoryEnv, categories_api::GroupContentInfo, categories_api::ContentInput, categories_api::TierView, categories_api::CategoryView, categories_api::CategoryGroupView, categories_api::SourceState, categories_api::SourceView, categories_api::PresetView, categories_api::NotOfferedView, categories_api::GroupSelection, categories_api::CategoriesView, categories_api::BudgetView, categories_api::GroupContentView, categories_api::ProfileSource, categories_api::ProfileKey, categories_api::ProfileDevices, model::ListOwner, policy_api::ClientPolicy, policy_api::PolicySection, policy_api::PolicyItem, policy_api::PolicyLink, policy_api::PolicyRung, timeline::DeviceTimeline, timeline::TimelineLane, timeline::TimelineEvent, latency_heatmap::LatencyHeatmap, latency_heatmap::LatencyExemplar, latency_heatmap::LatencyExemplars, model::SloObjective, model::SloBurn, model::ProbeResult, model::UpstreamChecks, model::UpstreamQuality, model::EdeCount, model::UpstreamDisagreement, model::ShadowListStats, model::NameCount, model::OverblockSuspect, NewDomain, VqlogResult, VqlogCost, ZoneInfo, model::RewriteInfo, model::AlertsStatus, cmdb_api::CmdbStatus, cmdb_api::CmdbCount, cmdb_api::CmdbSourceStatus, cmdb_api::CmdbDropped, cmdb_api::CmdbCaps, cmdb_api::CmdbCi, cmdb_api::CmdbCiPage, cmdb_api::CmdbRecord, cmdb_api::CmdbProposal, cmdb_api::CmdbPin, cmdb_api::CmdbAlias, cmdb_api::CmdbCiDetail, cmdb_api::CmdbRecordRef, cmdb_api::CmdbLinkRequest, cmdb_api::CmdbUnlinkRequest, cmdb_api::CmdbMergeRequest, cmdb_api::CmdbSplitRequest, cmdb_api::CmdbMove, cmdb_api::CmdbChange, model::DiscoveryStatus, model::DiscoveryWorker, model::DiscoveryRead, model::DiscoveryAgent, model::DiscoveryAgentTable, model::AgentCapability, model::AgentCapabilityPart, model::DiscoveryAgentCounts, model::SnmpTestRequest, model::SnmpTestOid, model::SnmpTestResult, model::FiringAlert, model::AlertDelivery, model::AlertTest, model::CheckResult, ListShare, DhcpLease, model::NetworkInfo, model::UpstreamPresets, model::UpstreamPreset, model::UpstreamPresetEndpoint, UpstreamInfo, Step, TopKind,
         cmdb_hint_api::CmdbHintInput, cmdb_hint_api::CmdbHintInfo, cmdb_hint_api::CmdbHintChange,
@@ -2167,11 +2255,14 @@ fn time_param(text: Option<&str>, default_s: u64, now_s: u64, name: &str) -> Res
     }
 }
 
-/// Runs a blocking backend call off the async runtime.
+/// Runs a blocking backend call off the async runtime. REQ: API-910 (T43.6, ADR-1125 point 27) —
+/// under the caller's log subscriber: a line written on the blocking thread (an audit row's) goes
+/// where the request's own lines go, so a test that captures them sees it too.
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, Problem> + Send + 'static,
 ) -> Result<T, Problem> {
-    tokio::task::spawn_blocking(f)
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    tokio::task::spawn_blocking(move || tracing::dispatcher::with_default(&dispatch, f))
         .await
         .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
 }

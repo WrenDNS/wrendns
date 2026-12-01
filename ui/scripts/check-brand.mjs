@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 const UI = fileURLToPath(new URL('../', import.meta.url));
 const REPO = join(UI, '..');
 // Generated or third-party data, not UI code: the tokens, the API types, other brands' marks.
-const SKIP = new Set(['src/brand.css', 'src/lib/api-types.ts', 'src/lib/icons/brands.ts']);
+const SKIP = new Set(['src/brand.css', 'src/lib/api-types.ts']);
 
 const allow = readFileSync(join(UI, 'scripts/brand-allowlist.txt'), 'utf8')
   .split('\n')

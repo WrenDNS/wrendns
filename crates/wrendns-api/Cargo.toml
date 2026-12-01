@@ -51,3 +51,5 @@ utoipa = { version = "6.0.0", features = ["macros"] }
 
 [dev-dependencies]
 tokio = { version = "1.53.2", features = ["rt", "macros"] }
+# REQ: API-910 (T43.6 AC 2) — the tests capture the log lines a request writes.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }

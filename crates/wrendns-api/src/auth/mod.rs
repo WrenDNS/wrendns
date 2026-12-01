@@ -94,6 +94,65 @@ impl Scope {
 /// step that hands over every stored secret: 10 minutes.
 pub const RECENT_SIGN_IN_SECS: u64 = 600;
 
+/// REQ: API-910 (ADR-1124 point 18) — why the primary refused an update proof
+/// ([`Auth::check_update_proof`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofRefusal {
+    /// No such user, disabled, or the password is wrong.
+    WrongPassword,
+    /// The account has an authenticator and the code is missing, wrong or already used.
+    WrongCode,
+    /// The password is right but the account is not an admin here.
+    NotAdmin,
+    /// Today's sign-in lockout holds for the user (a direct proof): seconds to wait.
+    Locked(u64),
+    /// Too many password checks at once.
+    Busy,
+    /// The user store can't be read.
+    Unavailable,
+}
+
+impl ProofRefusal {
+    /// The `reauth_failed` reason (`wrong_password`, `wrong_code`, `not_admin`), if it is one.
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::WrongPassword => Some("wrong_password"),
+            Self::WrongCode => Some("wrong_code"),
+            Self::NotAdmin => Some("not_admin"),
+            Self::Locked(_) | Self::Busy | Self::Unavailable => None,
+        }
+    }
+}
+
+/// REQ: API-910 (T43.6, ADR-1124 point 18) — how old an authenticator must be before its code is a
+/// proof for an update (a stolen session could otherwise enrol its own and use it at once).
+pub const TOTP_MIN_AGE_SECS: u64 = 24 * 3600;
+
+/// REQ: API-910 (T43.6, ADR-1124 point 18) — why the primary takes no authenticator code for an
+/// OIDC administrator's update proof ([`Auth::check_update_code`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeRefusal {
+    /// No authenticator, or one stored less than [`TOTP_MIN_AGE_SECS`] ago (403
+    /// `local_factor_required`).
+    LocalFactorRequired,
+    /// The code is missing, wrong or already used (`reauth_failed`, `wrong_code`).
+    WrongCode,
+    /// The account is disabled or not an admin here (`reauth_failed`, `not_admin`).
+    NotAdmin,
+    /// Today's sign-in lockout holds for the user (a code entered on this node): seconds to wait.
+    Locked(u64),
+    /// The user store can't be read.
+    Unavailable,
+}
+
+/// REQ: API-910, OPS-903 (ADR-1124 point 18, ADR-1125 point 23e) — a request extension that marks
+/// a request as arriving through the cloud's tunnel. Until the remote UI and its rule are recorded,
+/// an update's start, Retry, Continue, Cancel and proof, and turning `[updates] from_ui` on, are
+/// refused for it (403 `remote_not_allowed`). The tunnel's listener sets it on every request it
+/// carries; no request reaches the API through the tunnel in this build, so nothing sets it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThroughTunnel;
+
 /// How a request authenticated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Via {
@@ -351,6 +410,12 @@ pub struct Auth {
     password_checks: std::sync::atomic::AtomicU32,
     /// REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API's settings and sessions.
     pihole: crate::pihole_api::PiholeCompat,
+    /// REQ: API-910 (ADR-1125 point 24f) — update plans each caller asked through this node in its
+    /// current minute.
+    update_plans: crate::updates_api::PlanCallers,
+    /// REQ: API-910 (ADR-1125 point 29a) — the browser bindings this node's update proof begins
+    /// issued, by hash, until a return uses them or they are 5 minutes old.
+    update_bindings: crate::updates_api::IssuedBindings,
 }
 
 /// A slot for one password check; given back when dropped.
@@ -439,7 +504,20 @@ impl Auth {
             identity_primary: Mutex::new(None),
             password_checks: std::sync::atomic::AtomicU32::new(0),
             audit_gap: Mutex::new(None),
+            update_plans: crate::updates_api::PlanCallers::default(),
+            update_bindings: crate::updates_api::IssuedBindings::default(),
         }
+    }
+
+    /// REQ: API-910 (ADR-1125 point 29a) — the browser bindings this node's update proof begins
+    /// issued: only a return that carries one of them goes to the primary.
+    pub fn update_bindings(&self) -> &crate::updates_api::IssuedBindings {
+        &self.update_bindings
+    }
+
+    /// REQ: API-910 (ADR-1125 point 24f) — the per-caller count of update plans on this node.
+    pub fn update_plans(&self) -> &crate::updates_api::PlanCallers {
+        &self.update_plans
     }
 
     /// REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API.
@@ -886,6 +964,169 @@ impl Auth {
         }
         self.succeed(&ukey);
         Ok(())
+    }
+
+    /// REQ: API-910, CLU-902 (T43.6, ADR-1124 point 18) — the primary's own check of an update
+    /// proof made at the click: `username`'s password, and its authenticator code where the account
+    /// has one (no recovery code). A code is accepted once: its step must be newer than the last one
+    /// this node accepted (`advance_totp_step`, this node's own record). Returns the kind of proof
+    /// (`password` or `password_totp`). `direct`: the proof was entered on this node itself, so it
+    /// counts in today's sign-in lockout by user name (and is refused while that holds); a forwarded
+    /// proof never touches it (the caller counts it per entry node and user). The secrets are only
+    /// compared (the password through Argon2id, the code through its HMAC), never logged or kept.
+    /// Blocking (Argon2).
+    pub fn check_update_proof(
+        &self,
+        username: &str,
+        password: &str,
+        totp: &str,
+        direct: bool,
+        now: u64,
+    ) -> Result<&'static str, ProofRefusal> {
+        let ukey = format!("u:{}", username.to_lowercase());
+        if direct && let Some(wait) = self.locked(&ukey, now) {
+            return Err(ProofRefusal::Locked(wait));
+        }
+        let user = self
+            .state
+            .user_by_name(username)
+            .map_err(|_| ProofRefusal::Unavailable)?;
+        let ok = {
+            let _slot = self.password_check().map_err(|_| ProofRefusal::Busy)?;
+            match &user {
+                Some(u) if !u.disabled && !password.is_empty() => {
+                    crypto::verify_password(password, &u.password_hash)
+                }
+                _ => {
+                    crypto::dummy_verify(password);
+                    false
+                }
+            }
+        };
+        let fail = |r: ProofRefusal| {
+            if direct {
+                self.fail(&ukey, now);
+            }
+            Err(r)
+        };
+        let Some(user) = user.filter(|_| ok) else {
+            return fail(ProofRefusal::WrongPassword);
+        };
+        if Role::parse(&user.role) != Some(Role::Admin) {
+            return fail(ProofRefusal::NotAdmin);
+        }
+        let kind = if user.totp_enabled {
+            let secret = user.totp_secret.as_deref().unwrap_or_default();
+            let step = (!totp.trim().is_empty())
+                .then(|| crypto::totp_step(secret, totp, now))
+                .flatten();
+            match step {
+                Some(step)
+                    if self
+                        .state
+                        .advance_totp_step(user.id, step)
+                        .map_err(|_| ProofRefusal::Unavailable)? => {}
+                _ => return fail(ProofRefusal::WrongCode),
+            }
+            "password_totp"
+        } else {
+            "password"
+        };
+        if direct {
+            self.succeed(&ukey);
+        }
+        Ok(kind)
+    }
+
+    /// REQ: API-910 (T43.6, ADR-1124 point 18, design 8.1 step 5) — whether `username` can give an
+    /// authenticator code for an OIDC update proof when its provider reported no sign-in time: an
+    /// enabled admin here with an authenticator stored at least [`TOTP_MIN_AGE_SECS`] before `now`
+    /// (`totp_enrolled_at`; a row without it counts as stored when this node first ran the build
+    /// that records it, `State::totp_baseline`). Blocking.
+    pub fn update_code_ready(&self, username: &str, now: u64) -> Result<User, CodeRefusal> {
+        let user = self
+            .state
+            .user_by_name(username)
+            .map_err(|_| CodeRefusal::Unavailable)?
+            .ok_or(CodeRefusal::NotAdmin)?;
+        if user.disabled || Role::parse(&user.role) != Some(Role::Admin) {
+            return Err(CodeRefusal::NotAdmin);
+        }
+        if !user.totp_enabled || user.totp_secret.as_deref().is_none_or(<[u8]>::is_empty) {
+            return Err(CodeRefusal::LocalFactorRequired);
+        }
+        let enrolled = match user.totp_enrolled_at {
+            Some(t) => Some(t),
+            None => self
+                .state
+                .totp_baseline()
+                .map_err(|_| CodeRefusal::Unavailable)?,
+        };
+        match enrolled {
+            Some(t) if t.saturating_add(TOTP_MIN_AGE_SECS) <= now => Ok(user),
+            _ => Err(CodeRefusal::LocalFactorRequired),
+        }
+    }
+
+    /// REQ: API-910 (T43.6, ADR-1124 point 18) — the primary's check of the authenticator code an
+    /// OIDC administrator gives for an update proof: [`Self::update_code_ready`], then the code
+    /// through the sign-in's HMAC and this node's own record of used steps (accepted once). No
+    /// recovery code. Returns the kind of proof (`oidc_totp`). `direct`: the code was entered on
+    /// this node itself, so, as [`Self::check_update_proof`], it is refused while today's sign-in
+    /// lockout holds for the user name and a wrong one (or a non-admin) counts in it (design 8.1);
+    /// a forwarded code never touches it (the caller counts it per entry node and user). Blocking.
+    pub fn check_update_code(
+        &self,
+        username: &str,
+        code: &str,
+        direct: bool,
+        now: u64,
+    ) -> Result<&'static str, CodeRefusal> {
+        let ukey = format!("u:{}", username.to_lowercase());
+        if direct && let Some(wait) = self.locked(&ukey, now) {
+            return Err(CodeRefusal::Locked(wait));
+        }
+        let fail = |r: CodeRefusal| {
+            if direct && matches!(r, CodeRefusal::WrongCode | CodeRefusal::NotAdmin) {
+                self.fail(&ukey, now);
+            }
+            Err(r)
+        };
+        let user = match self.update_code_ready(username, now) {
+            Ok(u) => u,
+            Err(r) => return fail(r),
+        };
+        let secret = user.totp_secret.as_deref().unwrap_or_default();
+        let step = (!code.trim().is_empty())
+            .then(|| crypto::totp_step(secret, code, now))
+            .flatten();
+        match step {
+            Some(step)
+                if self
+                    .state
+                    .advance_totp_step(user.id, step)
+                    .map_err(|_| CodeRefusal::Unavailable)? =>
+            {
+                if direct {
+                    self.succeed(&ukey);
+                }
+                Ok("oidc_totp")
+            }
+            _ => fail(CodeRefusal::WrongCode),
+        }
+    }
+
+    /// REQ: API-910 (T43.6, design 8.1, ADR-1125 point 28a) — today's sign-in lockout for an update
+    /// proof made on this node itself: the seconds `username` must wait, if it is locked.
+    pub fn update_proof_locked(&self, username: &str, now: u64) -> Option<u64> {
+        self.locked(&format!("u:{}", username.to_lowercase()), now)
+    }
+
+    /// REQ: API-910 (T43.6, design 8.1, ADR-1125 point 28a) — a refused update proof made on this
+    /// node itself (an OIDC flow's return or code) counts in today's sign-in lockout for the user
+    /// name, as a wrong password there does.
+    pub fn update_proof_failed(&self, username: &str, now: u64) {
+        self.fail(&format!("u:{}", username.to_lowercase()), now);
     }
 
     /// REQ: API-007 (T23.9, ADR-903 §8) — a step that hands over every stored secret (a backup

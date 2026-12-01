@@ -32,6 +32,10 @@
   import TelemetryOutputs from '../lib/components/TelemetryOutputs.svelte';
   import DomainIcon from '../lib/icons/DomainIcon.svelte';
   import { iconPrefs, setIconPrefs } from '../lib/icons/prefs.svelte';
+  // REQ: API-910, API-901 (T43.7; ADR-1124 point 20) — Update cluster (or this node) and the step by hand
+  // with its command in a copy box; the dialog is a lazy chunk opened by the button.
+  import CopyBox from '../lib/components/CopyBox.svelte';
+  import { activeRollout, behind, canOffer, howFor, openUpdate, refreshUpdates, updates } from '../lib/updates.svelte';
 
   // OBS-039 — what the Domain icons card previews: a brand, an ordinary name, a name of the network.
   const ICON_PREVIEW = ['www.netflix.com', 'cdn.example.org', 'nas.home.arpa'];
@@ -487,6 +491,7 @@
     if (tab === 'users' && can('admin')) void loadUsers();
     if (tab === 'audit' && can('admin')) void loadAudit();
     if (tab === 'system') api.info().then((i) => (info = i)).catch(() => {});
+    if (tab === 'system') void refreshUpdates();
     if (tab === 'cluster') api.cluster().then((v) => (clusterView = v)).catch(() => {});
   });
   $effect(() => {
@@ -519,6 +524,9 @@
       checking = false;
     }
   }
+
+  const thisUpdNode = $derived(updates.overview?.nodes.find((n) => n.thisNode) ?? null);
+  const updRollout = $derived(activeRollout(updates.overview));
 
   // REQ: OPS-903 (T43.4, design 6.2) — the update helper's state in words.
   const helperState = (s: string) =>
@@ -1081,6 +1089,26 @@
               {/if}
             </div>
             <ErrorNote error={checkError} />
+            <!-- REQ: API-910 (T43.7, design 8.4) — beside the status, when an update is available and the admin can act. -->
+            {#if updRollout}
+              <div class="update-act">
+                <button onclick={() => openUpdate('progress')} data-testid="update-progress-open">
+                  {updRollout.state === 'stopped' ? 'Review the stopped update' : 'View the update in progress'}
+                </button>
+                <HelpButton id="update-rollout" />
+              </div>
+            {:else if updates.overview?.available && behind(updates.overview).length}
+              <div class="update-act">
+                {#if can('admin') && canOffer(updates.overview)}
+                  <button class="primary" onclick={() => openUpdate('plan')} data-testid="update-open">
+                    {updates.overview.nodes.length > 1 ? 'Update cluster' : 'Update this node'}
+                  </button>
+                {:else if can('operator')}
+                  <button onclick={() => openUpdate('plan')} data-testid="update-plan-open">See the update plan</button>
+                {/if}
+                <HelpButton id="update-rollout" />
+              </div>
+            {/if}
           </dd>
           {#if info.update.helper}
             <!-- REQ: OPS-903, API-910 (T43.4) — the update helper as this node reads it; root's switches read-only. -->
@@ -1114,7 +1142,10 @@
             </dd>
           {/if}
         </dl>
-        <p class="small">{info.update.how}</p>
+        <p class="small" data-testid="update-how">{info.update.how}</p>
+        {#if thisUpdNode}
+          <CopyBox cmd={howFor(thisUpdNode).cmd} testid="update-how-cmd" />
+        {/if}
       </section>
     {/if}
     {#if can('admin')}
@@ -1304,5 +1335,12 @@
   .sys dd {
     margin: 0;
     word-break: break-all;
+  }
+  .update-act {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    margin-top: var(--space-2);
+    word-break: normal;
   }
 </style>

@@ -3,7 +3,7 @@
 # started the open job, so the release under judgment never judges or restores itself. It runs
 # only while a job is open and the previous binary is there; otherwise the conditions fail and
 # systemd closes the connection. The command line is fixed for every units version. Embedded in
-# the binary (units version 2); @PREFIX@ is the install prefix.
+# the binary (units version 3); @PREFIX@ is the install prefix.
 [Unit]
 Description=WrenDNS update helper (the open job)
 Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
