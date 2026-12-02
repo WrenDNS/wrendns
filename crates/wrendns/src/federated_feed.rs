@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: DSC-918, CLU-002 (T31.9b; ADR-1118 point 4; design `docs/design/cmdb-companion.md`
+//! section 3.3) - the observation feed read through any node.
+//!
+//! The producer is the node `[discovery]` designates (the named node, else the primary). A node
+//! that is not it forwards the companion's read over the cluster channel as one of three federated
+//! reads (`Observations`, `ObservationsSnapshot`, `ObservationsStatus`) and returns the producer's
+//! answer, its refusals (a 410 gap, a bad cursor) included. A forwarded page is bounded below the
+//! channel's 1 MiB frame. An older producer does not know the reads ("unknown call", or an unknown
+//! variant of the read): the answer is 503 saying so, never a wrong page. Nothing here touches DNS
+//! (CLU-004).
+
+use wrendns_api::Backend;
+use wrendns_api::observations_api::{
+    FeedReply, FeedRequest, ObservationPage, ObservationSnapshot, ObservationStatus, not_producer,
+    privacy_refused,
+};
+use wrendns_api::problem::Problem;
+
+use super::{DEADLINE, Federated, Read};
+
+/// Whether a peer's error says it does not know the read (an N-1 build).
+pub(super) fn older(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    e.contains("unknown call") || e.contains("unknown variant") || e.contains("bad read")
+}
+
+/// The producer's answer to a forwarded read: from this node's own feed, or "not the producer".
+pub(super) fn answer(b: &dyn Backend, read: Read) -> FeedReply {
+    let running = b.observations_status().is_ok_and(|s| s.running);
+    if !running {
+        return FeedReply::NotProducer;
+    }
+    let out = match read {
+        Read::Observations { mut req } => {
+            req.max_bytes = req.max_bytes.min(crate::cmdb::feed::FORWARD_PAGE_BYTES);
+            b.observations(&req).map(|p| FeedReply::Page(Box::new(p)))
+        }
+        Read::ObservationsSnapshot { mut req } => {
+            req.max_bytes = req.max_bytes.min(crate::cmdb::feed::FORWARD_PAGE_BYTES);
+            b.observations_snapshot(&req)
+                .map(|p| FeedReply::Snapshot(Box::new(p)))
+        }
+        Read::ObservationsStatus => b
+            .observations_status()
+            .map(|s| FeedReply::Status(Box::new(s))),
+        _ => return FeedReply::NotProducer,
+    };
+    out.unwrap_or_else(|p| FeedReply::refused(&p))
+}
+
+/// The nodes that may be the producer, in the order to ask: the node `[discovery] node` names
+/// (by its ID, site or pod name), else the primary; when the name matches no member, every
+/// reachable peer. This node (`me`) is never one of them.
+///
+/// REQ: DSC-918 (T31.9b eleventh round) - the name is the clear `[discovery] node`
+/// ([`crate::cmdb::runtime::Runtime::designated_node_clear`]), never the status's `node`: at
+/// privacy level 1 that is the node's label, which matches no member's site or pod.
+pub(super) fn candidates(
+    cmdb: &crate::cmdb::runtime::Runtime,
+    members: &[wrendns_cluster::net::Member],
+    reachable: Vec<String>,
+    primary: Option<String>,
+    me: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = match cmdb.designated_node_clear() {
+        Some(n) => {
+            let hit: Vec<String> = members
+                .iter()
+                .filter(|m| m.node_id == n || m.site == n || m.pod == n)
+                .map(|m| m.node_id.clone())
+                .collect();
+            if hit.is_empty() { reachable } else { hit }
+        }
+        None => primary.into_iter().collect(),
+    };
+    out.retain(|p| p != me);
+    out.dedup();
+    out
+}
+
+impl Federated {
+    /// The nodes that may be the producer, in the order to ask ([`candidates`]).
+    fn feed_candidates(&self) -> Vec<String> {
+        candidates(
+            &self.cmdb,
+            &self.cluster.members(),
+            self.cluster.reachable_peers(),
+            self.cluster.reachable_primary(),
+            &self.cluster.identity.meta.node_id,
+        )
+    }
+
+    /// Asks the producer; `Err` when none answers as the producer.
+    fn ask_producer(&self, read: &Read) -> Result<FeedReply, Problem> {
+        let mut older_seen: Option<String> = None;
+        let mut unreachable = false;
+        for peer in self.feed_candidates() {
+            match self.call_one(&peer, read, DEADLINE) {
+                Some(Ok(body)) => match serde_json::from_slice::<FeedReply>(&body) {
+                    Ok(FeedReply::NotProducer) => {}
+                    Ok(r) => return Ok(r),
+                    Err(_) => older_seen = Some(peer),
+                },
+                Some(Err(e)) if older(&e) => older_seen = Some(peer),
+                Some(Err(_)) | None => unreachable = true,
+            }
+        }
+        if let Some(p) = older_seen {
+            let who = self.label_of(&p);
+            return Err(Problem::unavailable(format!(
+                "the producer `{who}` runs an older version that doesn't know the observation feed (unknown call)"
+            ))
+            .hint("Upgrade that node, or name a node that runs this version in `[discovery] node`. DNS is unaffected."));
+        }
+        if unreachable {
+            return Err(Problem::unavailable("the producer of observations can't be reached")
+                .hint("It is the node `[discovery]` designates; when it is back, the companion resumes or takes a snapshot. DNS is unaffected."));
+        }
+        Err(not_producer())
+    }
+
+    /// The producer's status, asked by a member for its Settings card.
+    fn producer_status(&self) -> Result<ObservationStatus, Problem> {
+        match self.ask_producer(&Read::ObservationsStatus)? {
+            FeedReply::Status(s) => Ok(*s),
+            FeedReply::Refused { code, detail, hint } => {
+                Err(FeedReply::problem(code, detail, hint))
+            }
+            _ => Err(not_producer()),
+        }
+    }
+
+    /// REQ: DSC-918, DSC-922 (ADR-1005 section 12; ADR-1118 note (m)) - the read a member forwards
+    /// carries its own privacy level (`min_level`): the producer refuses (422 `privacy_level`)
+    /// when the ring it reads was written at a lower level, checked under the lock the read takes
+    /// (`Feed::check_level`), so a member at level 1 never passes on a level-0 producer's clear
+    /// names, also when the producer's level changes between two reads.
+    fn forwarded(req: &FeedRequest, mine: u8) -> FeedRequest {
+        FeedRequest {
+            min_level: req.min_level.max(mine),
+            ..req.clone()
+        }
+    }
+
+    /// REQ: DSC-918 - a page: this node's own feed when it produces, else the producer's. A node
+    /// at privacy level 2 or 3 refuses before it forwards (its `telemetry` is its own, so the
+    /// producer may run at a lower level; ADR-1005 section 12), and so does one above the
+    /// producer's level ([`Self::forwarded`]).
+    pub(super) fn feed_page(&self, req: &FeedRequest) -> Result<ObservationPage, Problem> {
+        let mine = self.local.observations_status()?;
+        if mine.privacy_level >= 2 {
+            return Err(privacy_refused(mine.privacy_level));
+        }
+        if mine.running || !mine.enabled {
+            return self.local.observations(req);
+        }
+        let req = Self::forwarded(req, mine.privacy_level);
+        match self.ask_producer(&Read::Observations { req })? {
+            FeedReply::Page(p) => Ok(*p),
+            FeedReply::Refused { code, detail, hint } => {
+                Err(FeedReply::problem(code, detail, hint))
+            }
+            _ => Err(not_producer()),
+        }
+    }
+
+    /// REQ: DSC-918 - a snapshot page, likewise (refused at privacy level 2 and above, and above the
+    /// producer's level).
+    pub(super) fn feed_snapshot(&self, req: &FeedRequest) -> Result<ObservationSnapshot, Problem> {
+        let mine = self.local.observations_status()?;
+        if mine.privacy_level >= 2 {
+            return Err(privacy_refused(mine.privacy_level));
+        }
+        if mine.running || !mine.enabled {
+            return self.local.observations_snapshot(req);
+        }
+        let req = Self::forwarded(req, mine.privacy_level);
+        match self.ask_producer(&Read::ObservationsSnapshot { req })? {
+            FeedReply::Snapshot(p) => Ok(*p),
+            FeedReply::Refused { code, detail, hint } => {
+                Err(FeedReply::problem(code, detail, hint))
+            }
+            _ => Err(not_producer()),
+        }
+    }
+
+    /// REQ: DSC-918 - the status: this node's own when it produces or the feed is off, else the
+    /// producer's, with `refused_here` set when this node refuses the reads itself (its level is 2
+    /// or 3, or above the producer's), so its Settings card says so.
+    pub(super) fn feed_status(&self) -> Result<ObservationStatus, Problem> {
+        let mine = self.local.observations_status()?;
+        if mine.running || !mine.enabled {
+            return Ok(mine);
+        }
+        let mut s = self.producer_status()?;
+        s.refused_here = mine.privacy_level >= 2 || mine.privacy_level > s.privacy_level;
+        Ok(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// REQ: DSC-918, CLU-010 (`dsc_918_n1_peer_answers_unknown_call`) - an older producer's answers
+    /// to a read it does not know read as "unknown call", never as a page.
+    #[test]
+    fn dsc_918_n1_peer_answers_unknown_call() {
+        // What an N-1 node's handler answers: the read's tag is a variant it doesn't know.
+        let body = serde_json::to_vec(&Read::ObservationsStatus).unwrap();
+        let n1 = serde_json::from_slice::<OlderRead>(&body)
+            .map_err(|e| format!("bad read: {e}"))
+            .unwrap_err();
+        assert!(older(&n1), "{n1}");
+        assert!(older("unknown call `api.read`"));
+        assert!(!older("timed out"));
+    }
+
+    /// The read enum as an older build has it (no observation reads).
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(tag = "read", rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OlderRead {
+        Health,
+        Probes,
+    }
+
+    /// REQ: DSC-918 - a node that does not produce answers "not the producer" to a forwarded read.
+    #[test]
+    fn dsc_918_non_producer_says_so() {
+        let b = crate::api_backend::ApiBackend {
+            src: std::sync::Arc::new(crate::http::tests::sources()),
+        };
+        assert_eq!(answer(&b, Read::ObservationsStatus), FeedReply::NotProducer);
+    }
+
+    /// REQ: DSC-918 (T31.9b eleventh round;
+    /// `dsc_918_feed_candidates_find_a_node_named_by_pod_or_site_at_level_1`) - at privacy level 1
+    /// the status shows the designated node by its label, but a forwarded feed read still asks the
+    /// member `[discovery] node` names, by its pod or by its site, and only that member.
+    #[test]
+    fn dsc_918_feed_candidates_find_a_node_named_by_pod_or_site_at_level_1() {
+        let member = |id: &str, site: &str, pod: &str| wrendns_cluster::net::Member {
+            node_id: id.into(),
+            site: site.into(),
+            pod: pod.into(),
+            ..Default::default()
+        };
+        let members = vec![
+            member("0a1b2c3d4e5f6071", "site-a", "pod-a"),
+            member("0a1b2c3d4e5f6072", "site-b", "pod-b"),
+            member("0a1b2c3d4e5f6073", "site-c", "pod-c"),
+        ];
+        let reachable: Vec<String> = members.iter().map(|m| m.node_id.clone()).collect();
+        let own = crate::discovery::runtime::Own {
+            node_id: "0a1b2c3d4e5f6071".into(),
+            name: "site-a".into(),
+            primary: true,
+            ephemeral: false,
+            witness: false,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for (named, want) in [
+            ("pod-b", "0a1b2c3d4e5f6072"),
+            ("site-c", "0a1b2c3d4e5f6073"),
+        ] {
+            let toml = format!(
+                "[cmdb]\nenabled = true\n[discovery]\nnode = \"{named}\"\n[telemetry.qlog]\nprivacy_level = 1\n"
+            );
+            let cfg = wrendns_config::Loader::new()
+                .toml_str("t", &toml)
+                .load()
+                .unwrap()
+                .config;
+            let rt = crate::cmdb::runtime::Runtime::default();
+            let g = rt.next_generation();
+            rt.reconcile(
+                g,
+                &cfg,
+                dir.path(),
+                &own,
+                crate::cmdb::thread::Feeds::default(),
+            );
+            // The status shows the label, not the name (the change of the tenth round).
+            assert_ne!(rt.status().node.as_deref(), Some(named));
+            let got = candidates(
+                &rt,
+                &members,
+                reachable.clone(),
+                Some("0a1b2c3d4e5f6071".into()),
+                &own.node_id,
+            );
+            assert_eq!(got, vec![want.to_owned()], "named {named}");
+            rt.stop();
+        }
+    }
+}

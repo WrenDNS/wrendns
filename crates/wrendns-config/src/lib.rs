@@ -15,6 +15,7 @@
 
 pub mod categories;
 pub mod cmdb;
+pub mod cmdb_feed;
 pub mod credentials;
 pub mod discovery;
 pub mod dns_provider;
@@ -38,6 +39,7 @@ use std::path::Path;
 use toml::{Table, Value};
 
 pub use cmdb::CmdbConfig;
+pub use cmdb_feed::CmdbFeedConfig;
 pub use discovery::{
     CredentialRole, DiscoveryConfig, DiscoverySubnet, SnmpAgent, SnmpCredential, SnmpTable,
     SnmpVersion, UnifiReads,
@@ -219,6 +221,7 @@ fn explicit_keys(root: &Table) -> Vec<String> {
         "clients",
         "discovery",
         "cmdb",
+        "cmdb_feed",
         "cache",
         "support",
         "updates",

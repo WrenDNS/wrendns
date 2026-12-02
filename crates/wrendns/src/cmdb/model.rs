@@ -120,6 +120,9 @@ pub(crate) struct Record {
     pub(crate) attrs: BTreeMap<String, Value>,
     /// Unix seconds.
     pub(crate) seen: i64,
+    /// REQ: DSC-918 (T31.9b) - what the `name` attribute is, when an inventory observation said
+    /// (ADR-910's name kinds). Only the observation feed reads it; the CMDB stores no copy.
+    pub(crate) name_kind: Option<crate::discovery::inventory::NameKind>,
 }
 
 impl Record {
@@ -130,6 +133,7 @@ impl Record {
             kind,
             attrs: BTreeMap::new(),
             seen,
+            name_kind: None,
         }
     }
 
@@ -164,16 +168,100 @@ impl Record {
     }
 }
 
+/// REQ: DSC-906, DSC-918 (owner decision 2026-12-01; T31.9b sixth review) - a source as its parts,
+/// from where they are known (the adapter that names the batch): its kind (`unifi`, `snmp`,
+/// `config`), the instance a person named in the configuration (a router's or an SNMP agent's
+/// name), and the router's feed (`devices`, `fields`, `history`, `networks`). The engine keys
+/// records by the composed [`SourceId::key`]; the privacy rule labels the parts and never parses
+/// the composed key to find the name in it (a name may hold `#`, `|`, `:` or any other character).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct SourceId {
+    pub(crate) kind: String,
+    pub(crate) instance: Option<String>,
+    pub(crate) feed: Option<String>,
+}
+
+impl SourceId {
+    /// A source that is not one of several (`config`, `cluster`, `mdns`, `neighbor`): no instance.
+    pub(crate) fn fixed(kind: &str) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            instance: None,
+            feed: None,
+        }
+    }
+
+    /// A source named in the configuration: `kind` and the configured name, whatever it holds.
+    pub(crate) fn named(kind: &str, instance: &str) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            instance: Some(instance.to_owned()),
+            feed: None,
+        }
+    }
+
+    /// The same source's feed (`devices`, `networks`).
+    pub(crate) fn with_feed(mut self, feed: &str) -> Self {
+        self.feed = Some(feed.to_owned());
+        self
+    }
+
+    /// The composed key the engine and the store know the source by:
+    /// `<kind>[:<instance>][#<feed>]`.
+    pub(crate) fn key(&self) -> String {
+        let mut s = self.kind.clone();
+        if let Some(i) = &self.instance {
+            s.push(':');
+            s.push_str(i);
+        }
+        if let Some(f) = &self.feed {
+            s.push('#');
+            s.push_str(f);
+        }
+        s
+    }
+
+    /// Tests only: the parts of a source written as a test's literal (`unifi:home#devices`), whose
+    /// names hold no separator. Production code never parses a composed source.
+    #[cfg(test)]
+    pub(crate) fn test(s: &str) -> Self {
+        let Some((kind, rest)) = s.split_once(':') else {
+            return Self::fixed(s);
+        };
+        for f in crate::cmdb::privacy::FEEDS {
+            if let Some(i) = rest.strip_suffix(&format!("#{f}")) {
+                return Self::named(kind, i).with_feed(f);
+            }
+        }
+        Self::named(kind, rest)
+    }
+}
+
 /// What a source adapter pushes to the sink (ADR-1005 section 4).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SourceBatch {
-    /// The source instance the records are from. A complete batch lists everything the instance
-    /// reports now, so a record it leaves out is missed.
+    /// The source instance the records are from ([`SourceId::key`] of `origin`). A complete batch
+    /// lists everything the instance reports now, so a record it leaves out is missed.
     pub(crate) source: String,
+    /// The same source as its parts, for the privacy rule's label.
+    pub(crate) origin: SourceId,
     pub(crate) complete: bool,
     pub(crate) records: Vec<Record>,
     /// Unix seconds.
     pub(crate) at: i64,
+}
+
+impl SourceBatch {
+    /// A batch of `origin`'s records.
+    pub(crate) fn new(origin: SourceId, records: Vec<Record>, complete: bool, at: i64) -> Self {
+        Self {
+            source: origin.key(),
+            origin,
+            complete,
+            records,
+            at,
+        }
+    }
 }
 
 /// The source's kind: the part of `unifi:<router>` before the colon.

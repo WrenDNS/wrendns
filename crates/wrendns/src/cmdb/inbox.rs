@@ -146,12 +146,12 @@ mod tests {
     use super::*;
 
     fn b(n: i64) -> SourceBatch {
-        SourceBatch {
-            source: "neighbor".into(),
-            complete: true,
-            records: Vec::new(),
-            at: n,
-        }
+        SourceBatch::new(
+            crate::cmdb::model::SourceId::fixed("neighbor"),
+            Vec::new(),
+            true,
+            n,
+        )
     }
 
     /// REQ: DSC-906 - a full sink drops its oldest batch and counts it; nothing blocks.

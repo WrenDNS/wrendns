@@ -78,6 +78,9 @@ wrendns-cache = { version = "1.1.0", path = "../wrendns-cache" }
 wrendns-cluster = { version = "1.1.0", path = "../wrendns-cluster" }
 wrendns-config.workspace = true
 wrendns-support = { path = "../wrendns-support" }
+# REQ: DSC-918 (T31.9b) — the observation record and its normalisers, shared with the CMDB companion;
+# a workspace crate already linked through wrendns-config.
+wrendns-observation = { path = "../wrendns-observation" }
 wrendns-filter = { version = "1.1.0", path = "../wrendns-filter" }
 wrendns-store = { version = "1.1.0", path = "../wrendns-store" }
 # REQ: CLD-902 (T36.5) — the cloud identity reuses the tunnel crate's pin file and key parsing; a

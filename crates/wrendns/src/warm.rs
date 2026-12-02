@@ -64,7 +64,8 @@ pub(crate) async fn run(
     let local: wrendns_api::Shared = Arc::new(crate::api_backend::ApiBackend {
         src: Arc::clone(&sources),
     });
-    let fed = crate::federated::Federated::new(local, Arc::clone(&cluster));
+    let fed =
+        crate::federated::Federated::new(local, Arc::clone(&cluster), Arc::clone(&sources.cmdb));
     let names = tokio::task::spawn_blocking(move || {
         hot_names(|h| fed.top(TopKind::Domains, h, limit, None), limit)
     })

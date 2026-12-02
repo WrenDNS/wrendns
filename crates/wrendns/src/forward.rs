@@ -316,6 +316,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Clients => "clients",
                 ManagedKind::Discovery => "discovery",
                 ManagedKind::Cmdb => "cmdb",
+                ManagedKind::CmdbFeed => "cmdb_feed",
                 ManagedKind::Cache => "cache",
                 ManagedKind::Support => "support",
                 ManagedKind::Updates => "updates",
@@ -660,6 +661,11 @@ pub(crate) const SETTINGS_KINDS_SINCE: (u64, u64, u64) = (0, 8, 0);
 /// refused while any member runs an older version (`members_too_old`). It is the release that
 /// carries the section, the same as `SETTINGS_KINDS_SINCE`; the workspace version is that release.
 pub(crate) const DISCOVERY_SINCE: (u64, u64, u64) = (0, 8, 0);
+/// REQ: DSC-918 (T31.9b, ADR-1118, CLU-010) — the first version that knows the observation feed's
+/// settings kind and section: an older member refuses the section (`deny_unknown_fields`), so the
+/// first write waits until every member runs this version (409 `members_too_old`). The workspace
+/// version is that release.
+pub(crate) const OBSERVATION_FEED_SINCE: (u64, u64, u64) = (1, 1, 0);
 /// REQ: FLT-901, FLT-902 (T24.29, ADR-994 item 7) — the first version that reads a group's `content`
 /// and `safe_search_engines`; the workspace version is that release. A node of the previous version
 /// rejects a group entry with a field it doesn't know, so a group entry that carries one waits until
@@ -752,6 +758,7 @@ fn settings_kinds_understood(
             | ManagedKind::Clients
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
+            | ManagedKind::CmdbFeed
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
@@ -790,6 +797,8 @@ fn settings_kinds_understood(
     }
     let since = if matches!(kind, ManagedKind::Discovery | ManagedKind::Cmdb) {
         DISCOVERY_SINCE
+    } else if kind == ManagedKind::CmdbFeed {
+        OBSERVATION_FEED_SINCE
     } else {
         SETTINGS_KINDS_SINCE
     };

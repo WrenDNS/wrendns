@@ -1904,6 +1904,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cmdb-feed-settings/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the observation feed's settings (DSC-918, T31.9b, ADR-1118): whether the node produces
+         *     observations for a paired CMDB companion, and the memory ring that holds them (1 to 16 MiB).
+         * @description Admin only: an operator's change is 403, and no agent can change it. The feed runs on the node
+         *     `[discovery]` designates, and `enabled` is refused at privacy level 2 and above. The first write
+         *     is refused with 409 `members_too_old` while any member runs a version older than this one. The
+         *     configuration files win field by field (`set_by_file`).
+         */
+        put: operations["put_cmdb_feed_settings"];
+        post?: never;
+        /**
+         * Go back to the config file's `[cmdb_feed]` section (DSC-918).
+         * @description Removes what the API stored, so the file's settings (or the default: off) apply again. Admin
+         *     only; no agent.
+         */
+        delete: operations["delete_cmdb_feed_settings"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cmdb-settings/default": {
         parameters: {
             query?: never;
@@ -3886,6 +3915,74 @@ export interface paths {
          *     role (agents: `ops:maintenance`); audit-logged as `node.maintenance.end`.
          */
         delete: operations["end"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Observations after a cursor.
+         * @description REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),
+         *     oldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one
+         *     below the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.
+         *     Only an API token with the scope `cmdb:observe` (its owner an operator); a session or a user
+         *     token is 403. Any node answers by asking the producer.
+         */
+        get: operations["observations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/observations/snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A snapshot of every present record.
+         * @description REQ: DSC-918. The latest full observation of every source record the producer holds now, in
+         *     pages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first
+         *     page's `cursor` once the last page is read. Only an API token with the scope `cmdb:observe`.
+         */
+        get: operations["observations_snapshot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/observations/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The observation feed's status.
+         * @description REQ: DSC-918 (owner decision 2026-11-30). The producer, its epoch and floor, the ring's size and
+         *     fill, the schema versions served, the last pull and the node's privacy level
+         *     (`privacy_level`). Reading it is not a pull. Operators (agents: `cmdb:observe`).
+         */
+        get: operations["observations_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7539,6 +7636,13 @@ export interface components {
             ci: components["schemas"]["CmdbCi"];
             /** @description The interfaces and ports under a device. */
             interfaces: components["schemas"]["CmdbCi"][];
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - which labels the sources and keys are shown with:
+             *     `0` at privacy level 0, else the level and a keyed check value that changes when the node
+             *     takes a new hash key. Send it back as `labels` with a link, unlink or split.
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels: string;
             pins: components["schemas"]["CmdbPin"][];
             proposals: components["schemas"]["CmdbProposal"][];
             records: components["schemas"]["CmdbRecord"][];
@@ -7645,6 +7749,15 @@ export interface components {
          *     the device in the path.
          */
         CmdbLinkRequest: {
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+             *     from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+             *     changed since (a new hash key, or another privacy level), the change is refused with
+             *     `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+             *     names a record is simply not found (404).
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels?: string | null;
             record: components["schemas"]["CmdbRecordRef"];
         };
         /** @description Body of `POST /api/v1/cmdb/cis/{id}/merge`: fold the device in the path into another. */
@@ -7762,6 +7875,15 @@ export interface components {
          *     new device.
          */
         CmdbSplitRequest: {
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+             *     from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+             *     changed since (a new hash key, or another privacy level), the change is refused with
+             *     `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+             *     names a record is simply not found (404).
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels?: string | null;
             records: components["schemas"]["CmdbRecordRef"][];
         };
         /**
@@ -7803,7 +7925,10 @@ export interface components {
              * @description The end of the 24 h learning period (Unix seconds), while it runs.
              */
             learningUntil?: number | null;
-            /** @description The designated node's name, when `[discovery] node` names one. */
+            /**
+             * @description The designated node, when `[discovery] node` names one: its name at privacy level 0, its
+             *     label at level 1 (a node ID stays clear), the same label as the node's own records.
+             */
             node?: string | null;
             /**
              * Format: int64
@@ -7829,13 +7954,22 @@ export interface components {
         };
         /** @description Body of `POST /api/v1/cmdb/cis/{id}/unlink`: take a record away from the device in the path. */
         CmdbUnlinkRequest: {
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+             *     from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+             *     changed since (a new hash key, or another privacy level), the change is refused with
+             *     `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+             *     names a record is simply not found (404).
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels?: string | null;
             record: components["schemas"]["CmdbRecordRef"];
         };
         /**
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required";
         /** @description What a change to local names or forwarded domains did (or would do, with `dryRun`). */
         ConfigChange: {
             /** @description The entry after (absent after a delete). */
@@ -12478,6 +12612,135 @@ export interface components {
              */
             time?: string | null;
         };
+        /** @description A page of observations. */
+        ObservationPage: {
+            /**
+             * @description The producer's epoch (16 hexadecimal digits): a new one after a restart, a failover or a
+             *     change of the ring's size.
+             */
+            epoch: string;
+            /**
+             * Format: int64
+             * @description The oldest sequence number the ring still holds.
+             */
+            floor: number;
+            /** @description The observations, each a `wrendns.observation/1` record, oldest first. */
+            items: Record<string, never>[];
+            /** @description More observations are waiting: ask again at once. */
+            more: boolean;
+            /**
+             * @description The cursor to ask with next (`after=<next>`).
+             * @example 9f86d081884c7d65.1042
+             */
+            next: string;
+            /** @description The node that produced them (its node ID). */
+            producer: string;
+        };
+        /** @description A page of the snapshot: the latest observation of every present source record. */
+        ObservationSnapshot: {
+            /**
+             * @description Where the ring stood when this page was read: resume `GET /api/v1/observations` from the
+             *     first page's cursor once the last page is read.
+             * @example 9f86d081884c7d65.1042
+             */
+            cursor: string;
+            epoch: string;
+            /** @description Full observations, in a stable order. */
+            items: Record<string, never>[];
+            /** @description The page token of the next page (`after=<next>`); none on the last page. */
+            next?: string | null;
+            producer: string;
+        };
+        /** @description `GET /api/v1/observations/status`: the producer and its ring, and the node's privacy level. */
+        ObservationStatus: {
+            /**
+             * Format: int64
+             * @description Observations the full ring dropped before they were read.
+             */
+            dropped: number;
+            /** @description `[cmdb_feed] enabled`. */
+            enabled: boolean;
+            epoch?: string | null;
+            /**
+             * Format: int64
+             * @description The oldest and newest sequence numbers the ring holds.
+             */
+            floor: number;
+            /** Format: int64 */
+            head: number;
+            /**
+             * Format: int64
+             * @description The last pull of observations or a snapshot (Unix ms); none since the producer's process
+             *     started.
+             */
+            last_pull_unix_ms?: number | null;
+            /**
+             * Format: int32
+             * @description `telemetry.qlog.privacy_level`, 0 to 3: at 1 names are hashed; the feed cannot be on at 2
+             *     or 3 (owner decision 2026-11-30). Through a member that forwards, the producer's level.
+             */
+            privacy_level: number;
+            /** @description The producer's node ID. */
+            producer?: string | null;
+            /** @description Pulls by token or user name. */
+            pullers: components["schemas"]["Puller"][];
+            /** Format: int64 */
+            pulls: number;
+            /**
+             * Format: int64
+             * @description Present source records (what a snapshot carries).
+             */
+            records: number;
+            /**
+             * Format: int64
+             * @description Source records the normaliser refused.
+             */
+            refused: number;
+            /**
+             * @description The node that answered refuses the observations and the snapshot itself (422
+             *     `privacy_level`): its own privacy level is 2 or 3, or above the producer's, so it does not
+             *     pass on names the producer sends less hidden than its own level allows.
+             */
+            refused_here?: boolean;
+            /**
+             * Format: int64
+             * @description The ring's fill and size, in bytes (`[cmdb_feed] ring_mib`).
+             */
+            ring_bytes: number;
+            /** Format: int64 */
+            ring_capacity_bytes: number;
+            /** Format: int64 */
+            ring_entries: number;
+            /** @description Whether the producer runs (on the node that answered). */
+            running: boolean;
+            /** @description The schema versions served (`wrendns.observation/1`). */
+            schemas: string[];
+            /**
+             * Format: int64
+             * @description What the snapshot store holds in memory, in bytes (the latest body of every present record,
+             *     with its key), and its cap: `ring_mib`, at least 4 MiB. Past the cap a new record is not
+             *     sent (`untracked`).
+             */
+            snapshot_bytes?: number;
+            /** Format: int64 */
+            snapshot_capacity_bytes?: number;
+            /**
+             * Format: int64
+             * @description When the producer started (Unix ms).
+             */
+            started_unix_ms?: number | null;
+            /**
+             * Format: int64
+             * @description Source records not sent because the producer tracks the most it keeps (16,384 records, or
+             *     the snapshot store's cap).
+             */
+            untracked: number;
+            /**
+             * Format: int64
+             * @description The node's observation window, in seconds (an unchanged record is sent once per window).
+             */
+            window_secs: number;
+        };
         /** @description A "Sign in with ..." button. */
         OidcButton: {
             id: string;
@@ -12967,6 +13230,12 @@ export interface components {
             password?: string | null;
             /** @description From a signed-in session with two-factor sign-in on: the current code. */
             totp?: string | null;
+        };
+        /** @description Pulls by one token (or user). */
+        Puller: {
+            name: string;
+            /** Format: int64 */
+            pulls: number;
         };
         /** @description REQ: OBS-032 — where queries went. */
         QueryFlow: {
@@ -18939,6 +19208,125 @@ export interface operations {
             };
         };
     };
+    put_cmdb_feed_settings: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin may change the observation feed's settings; agents never. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`, or `members_too_old`: a member runs an older version. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is unknown or out of range, or `enabled` at privacy level 2 or more. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_cmdb_feed_settings: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin may change the observation feed's settings; agents never. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Nothing was changed through the API: the file's settings are in effect already. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     put_cmdb_settings: {
         parameters: {
             query?: {
@@ -23762,6 +24150,172 @@ export interface operations {
                 };
             };
             /** @description The node isn't reachable over the cluster channel (`node_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    observations: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Observations: the cursor `<epoch>.<seq>` (the `next` of the previous page, or a snapshot's
+                 *     `cursor`). Snapshot: the `next` page token of the previous snapshot page; none for the first.
+                 */
+                after?: string;
+                /** @description Items per page, 1 to 500 (default 500). A page also stops at 1 MiB of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationPage"];
+                };
+            };
+            /** @description `after` is not a cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not an API token with the scope `cmdb:observe`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `snapshot_required`: take a snapshot. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    observations_snapshot: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Observations: the cursor `<epoch>.<seq>` (the `next` of the previous page, or a snapshot's
+                 *     `cursor`). Snapshot: the `next` page token of the previous snapshot page; none for the first.
+                 */
+                after?: string;
+                /** @description Items per page, 1 to 500 (default 500). A page also stops at 1 MiB of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationSnapshot"];
+                };
+            };
+            /** @description `after` is not a page token. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not an API token with the scope `cmdb:observe`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    observations_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The status. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationStatus"];
+                };
+            };
+            /** @description The producer can't be reached or is too old. */
             503: {
                 headers: {
                     [name: string]: unknown;

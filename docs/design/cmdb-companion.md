@@ -132,7 +132,7 @@ One record per source, per source record, per observation window. JSON on the wi
 | `obs_id` | 32 hex | the first 128 bits of SHA-256 over `source_system`, `source_instance`, `source_record_id` and `observed_at`, NUL-separated; the same observation sent twice has the same id |
 | `source_system` | `[a-z0-9_]{1,32}` | `unifi`, `opnsense`, `home_assistant`, `snmp`, `neighbor`, `lease`, `mdns`, `queries`, `import`, `config`, `cluster`, `k8s`, `wrendns_registry`, `wren_app` (the Wren desktop app's device report, DSC-922; added 2026-11-30), `manual`, or `external_<name>` for a source that is not a WrenDNS node |
 | `source_instance` | string, at most 128 B | `<cluster id>/<router, agent or import id>`, so two routers of one kind never share a namespace |
-| `collector` | string | the node ID that produced it (or the external collector's name) |
+| `collector` | string | the node ID that produced it (or the external collector's name); a standalone node's ID is its name, hashed at privacy level 1 (ADR-1118 note (m) item (54)) |
 | `source_record_id` | string, at most 255 B | the source's own key: a UniFi infrastructure `_id`, a UniFi client's MAC, a Home Assistant device id, `<agent>|<ifIndex>`, `<import id>|<row>`, a registry device ID |
 | `observed_at`, `ingested_at` | integer, Unix ms, UTC | `ingested_at` is set by the companion |
 | `window` | integer, Unix s | the start of the observation window (section 6.1) |

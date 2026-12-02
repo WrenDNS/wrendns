@@ -34,7 +34,7 @@ pub const PLACEHOLDER_SERIALS: &[&str] = &[
 /// - `000573a00` is HSRP for IPv6, `0005.73a0.0000` to `0005.73a0.0fff`;
 /// - `0007b400` is GLBP, every group: `0007.b400.0000` to `0007.b400.ffff`. Cisco's documented
 ///   virtual MAC format is `0007.b400.XXYY`, where `XX` is the GLBP group number and `YY` the
-///   forwarder number (ADR-1118, note (m)).
+///   forwarder number (ADR-1118, note (o)).
 ///
 /// A range that stops inside a byte uses a prefix of 9 digits, so the entries differ in length.
 pub const REFUSED_MAC_PREFIXES: &[&str] = &[

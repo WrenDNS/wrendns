@@ -614,7 +614,7 @@ impl Reader {
         if let Some(s) = self.input.cmdb.as_ref().filter(|s| s.listening()) {
             s.push(crate::cmdb::adapters::batch_from_observations(
                 &obs,
-                &format!("home_assistant:{}", h.name),
+                crate::cmdb::model::SourceId::named("home_assistant", &h.name),
                 i64::try_from(seen).unwrap_or(i64::MAX),
             ));
         }
@@ -630,12 +630,15 @@ impl Reader {
         };
         let at = i64::try_from(now).unwrap_or(i64::MAX);
         for (feed, obs) in &out.feeds {
-            let source = match out.router.strip_prefix("ha:") {
-                Some(name) => format!("home_assistant:{name}#{feed}"),
-                None => format!("unifi:{}#{feed}", out.router),
-            };
+            // REQ: DSC-906, DSC-918 (T31.9b sixth review) - the router's name and the feed as parts,
+            // so the privacy rule never parses them out of the composed key.
+            let origin = match out.router.strip_prefix("ha:") {
+                Some(name) => crate::cmdb::model::SourceId::named("home_assistant", name),
+                None => crate::cmdb::model::SourceId::named("unifi", &out.router),
+            }
+            .with_feed(feed);
             s.push(crate::cmdb::adapters::batch_from_observations(
-                obs, &source, at,
+                obs, origin, at,
             ));
         }
     }

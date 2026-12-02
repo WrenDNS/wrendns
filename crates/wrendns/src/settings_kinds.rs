@@ -18,7 +18,9 @@ use serde_json::{Map, Value};
 use wrendns_api::ManagedKind;
 use wrendns_api::auth::Role;
 use wrendns_api::problem::{Code, Problem};
-use wrendns_config::{CmdbConfig, Config, DiscoveryConfig, LocalConfig, SpecialConfig};
+use wrendns_config::{
+    CmdbConfig, CmdbFeedConfig, Config, DiscoveryConfig, LocalConfig, SpecialConfig,
+};
 
 use crate::managed::Entries;
 
@@ -29,6 +31,7 @@ pub(crate) fn section(kind: ManagedKind) -> &'static str {
         ManagedKind::Local => "local",
         ManagedKind::Discovery => "discovery",
         ManagedKind::Cmdb => "cmdb",
+        ManagedKind::CmdbFeed => "cmdb_feed",
         ManagedKind::Cache => "cache",
         ManagedKind::Support => "support",
         ManagedKind::Updates => "updates",
@@ -84,6 +87,7 @@ pub(crate) fn is_settings(kind: ManagedKind) -> bool {
             | ManagedKind::Clients
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
+            | ManagedKind::CmdbFeed
             | ManagedKind::Dnssec
             | ManagedKind::Filter
             | ManagedKind::Drill
@@ -138,6 +142,9 @@ const CMDB_KEYS: &[&str] = &[
     "require_second_approver",
 ];
 
+/// REQ: DSC-918 (T31.9b, ADR-1118) — the fields of `[cmdb_feed]`. Every one is an admin's.
+const CMDB_FEED_KEYS: &[&str] = &["enabled", "ring_mib"];
+
 /// The fields a kind's API entry carries (what the UI edits).
 pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
     match kind {
@@ -159,6 +166,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
         ],
         ManagedKind::Discovery => DISCOVERY_KEYS,
         ManagedKind::Cmdb => CMDB_KEYS,
+        ManagedKind::CmdbFeed => CMDB_FEED_KEYS,
         ManagedKind::Cache => CACHE_KEYS,
         ManagedKind::Support => &["persist_logs"],
         // REQ: API-910 (T43.4) - `from_ui`: the node's own switch for updates from the web UI.
@@ -236,6 +244,8 @@ pub(crate) fn admin_keys(kind: ManagedKind) -> &'static [&'static str] {
         ManagedKind::Discovery => DISCOVERY_KEYS,
         // REQ: DSC-901 (T31.2) — every field of the CMDB's settings is admin-only (ADR-1005).
         ManagedKind::Cmdb => CMDB_KEYS,
+        // REQ: DSC-918 (T31.9b) — every field of the observation feed is admin-only.
+        ManagedKind::CmdbFeed => CMDB_FEED_KEYS,
         // REQ: CLU-014 (T27.11, ADR-1006) - the drill schedule starts drills on the cluster's nodes.
         ManagedKind::Drill => &["schedule", "nodes"],
         ManagedKind::Access => &["allowed_networks"],
@@ -277,6 +287,7 @@ fn section_full(kind: ManagedKind, cfg: &Config) -> Value {
         ManagedKind::Local => serde_json::to_value(&cfg.local),
         ManagedKind::Discovery => serde_json::to_value(&cfg.discovery),
         ManagedKind::Cmdb => serde_json::to_value(&cfg.cmdb),
+        ManagedKind::CmdbFeed => serde_json::to_value(&cfg.cmdb_feed),
         ManagedKind::Cache => serde_json::to_value(&cfg.cache),
         ManagedKind::Support => serde_json::to_value(&cfg.support),
         ManagedKind::Updates => serde_json::to_value(&cfg.updates),
@@ -391,6 +402,9 @@ fn normalize(kind: ManagedKind, body: &Value) -> Result<Value, Problem> {
         }
         ManagedKind::Cmdb => {
             cfg.cmdb = serde_json::from_value::<CmdbConfig>(body.clone()).map_err(bad)?;
+        }
+        ManagedKind::CmdbFeed => {
+            cfg.cmdb_feed = serde_json::from_value::<CmdbFeedConfig>(body.clone()).map_err(bad)?;
         }
         ManagedKind::Slo => {
             cfg.slo =
@@ -605,6 +619,7 @@ pub(crate) fn apply_stored(cfg: &mut Config, own: &Config, e: &Entries) -> Vec<S
         (ManagedKind::Clients, &e.clients_settings),
         (ManagedKind::Discovery, &e.discovery),
         (ManagedKind::Cmdb, &e.cmdb),
+        (ManagedKind::CmdbFeed, &e.cmdb_feed),
         (ManagedKind::Dnssec, &e.dnssec),
         (ManagedKind::Filter, &e.filter),
         (ManagedKind::Drill, &e.drill),
@@ -652,6 +667,9 @@ pub(crate) fn overlay(
         }
         ManagedKind::Cmdb => {
             cfg.cmdb = serde_json::from_value(cur).map_err(|e| e.to_string())?;
+        }
+        ManagedKind::CmdbFeed => {
+            cfg.cmdb_feed = serde_json::from_value(cur).map_err(|e| e.to_string())?;
         }
         ManagedKind::Slo => {
             cfg.slo = serde_json::from_value(cur).map_err(|e| e.to_string())?;
@@ -801,6 +819,15 @@ pub(crate) fn check_admin_fields(
         )
         .hint("Ask an admin to make this change in the UI."));
     }
+    // REQ: DSC-918 (T31.9b, ADR-1118) — no agent writes the observation feed's settings: turning
+    // it on sends the network's devices to whoever holds a `cmdb:observe` token.
+    if kind == ManagedKind::CmdbFeed && agent.is_some() {
+        return Err(Problem::new(
+            Code::AgentNotAllowed,
+            "no agent can change `[cmdb_feed]`: the observation feed sends the network's devices to the CMDB companion",
+        )
+        .hint("Ask an admin to make this change in the UI."));
+    }
     let Some(field) = admin_keys(kind)
         .iter()
         .find(|k| before.get(**k) != after.get(**k))
@@ -813,6 +840,9 @@ pub(crate) fn check_admin_fields(
             "the network inventory reads the devices on the LAN, from one node"
         }
         ManagedKind::Cmdb => "the CMDB keeps the network's devices and their changes, on one node",
+        ManagedKind::CmdbFeed => {
+            "the observation feed sends the network's devices to the CMDB companion"
+        }
         ManagedKind::Map => {
             "it makes every node that serves the console download a database from the internet"
         }
@@ -882,6 +912,7 @@ pub(crate) fn none_stored(entries: &Entries, kind: ManagedKind) -> bool {
         ManagedKind::Local => entries.local.is_none(),
         ManagedKind::Discovery => entries.discovery.is_none(),
         ManagedKind::Cmdb => entries.cmdb.is_none(),
+        ManagedKind::CmdbFeed => entries.cmdb_feed.is_none(),
         ManagedKind::Dnssec => entries.dnssec.is_none(),
         ManagedKind::Filter => entries.filter.is_none(),
         ManagedKind::Drill => entries.drill.is_none(),
@@ -903,6 +934,7 @@ pub(crate) fn set_stored(entries: &mut Entries, kind: ManagedKind, v: Option<Val
         ManagedKind::Local => entries.local = v,
         ManagedKind::Discovery => entries.discovery = v,
         ManagedKind::Cmdb => entries.cmdb = v,
+        ManagedKind::CmdbFeed => entries.cmdb_feed = v,
         ManagedKind::Dnssec => entries.dnssec = v,
         ManagedKind::Filter => entries.filter = v,
         ManagedKind::Drill => entries.drill = v,
@@ -924,6 +956,7 @@ pub(crate) fn noun(kind: ManagedKind) -> &'static str {
         ManagedKind::Local => "device-name settings",
         ManagedKind::Discovery => "network inventory settings",
         ManagedKind::Cmdb => "CMDB settings",
+        ManagedKind::CmdbFeed => "observation feed settings",
         ManagedKind::Dnssec => "DNSSEC settings",
         ManagedKind::Filter => "list settings",
         ManagedKind::Drill => "drill schedule",
@@ -971,6 +1004,9 @@ pub(crate) fn impact(kind: ManagedKind, put: bool) -> String {
         (ManagedKind::Discovery, false) => "The config file's network inventory settings (or the defaults: off) apply again on the designated node within a few seconds.".into(),
         // REQ: DSC-901 (T31.2) — the CMDB starts or stops on the designated node at the reload.
         (ManagedKind::Cmdb, true) => "Applies on the designated node within a few seconds, with no restart: the CMDB starts or stops there, and the thresholds are read again. Other nodes change nothing, and no DNS answer changes.".into(),
+        // REQ: DSC-918 (T31.9b) — the producer starts or stops on the designated node at the reload.
+        (ManagedKind::CmdbFeed, true) => "Applies on the designated node within a few seconds, with no restart: the observation producer starts or stops there and its ring is resized (a new ring starts a new epoch, and the companion takes a snapshot). Other nodes change nothing, and no DNS answer changes.".into(),
+        (ManagedKind::CmdbFeed, false) => "The config file's observation feed settings (or the defaults: off) apply again on the designated node within a few seconds. Nothing was written to disk.".into(),
         (ManagedKind::Cmdb, false) => "The config file's CMDB settings (or the defaults: off) apply again on the designated node within a few seconds. What the CMDB stored stays on disk.".into(),
         (ManagedKind::Local, true) => "Device names in DNS change within about 10 seconds on every node, with no restart. A location without a domain of its own composes its names under this domain, so changing it renames those too, and their flat names move to the new domain (the names under the old domain stop answering); clearing it is refused while such a location exists.".into(),
         (ManagedKind::Local, false) => "The config file's device-name settings (or the defaults) apply again within about 10 seconds.".into(),

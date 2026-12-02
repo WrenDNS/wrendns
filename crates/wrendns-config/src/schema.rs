@@ -114,6 +114,14 @@ pub struct Config {
     /// node `[discovery]` designates, admin-only writes. Serialized only when set (CLU-010).
     #[serde(default, skip_serializing_if = "crate::cmdb::CmdbConfig::is_default")]
     pub cmdb: crate::cmdb::CmdbConfig,
+    /// REQ: DSC-918 (T31.9b, ADR-1118 point 4) — the observation feed the CMDB companion pulls
+    /// (`[cmdb_feed]`): off by default, produced on the node `[discovery]` designates, admin-only
+    /// writes. Serialized only when set (CLU-010).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::cmdb_feed::CmdbFeedConfig::is_default"
+    )]
+    pub cmdb_feed: crate::cmdb_feed::CmdbFeedConfig,
     /// Response cache.
     pub cache: CacheConfig,
     /// DNSSEC validation of forwarded answers (DNS-011).
@@ -206,6 +214,7 @@ impl Default for Config {
             special: SpecialConfig::default(),
             discovery: crate::discovery::DiscoveryConfig::default(),
             cmdb: crate::cmdb::CmdbConfig::default(),
+            cmdb_feed: crate::cmdb_feed::CmdbFeedConfig::default(),
             file_set: Vec::new(),
             client_stored: Vec::new(),
             client_id_from_map: Vec::new(),

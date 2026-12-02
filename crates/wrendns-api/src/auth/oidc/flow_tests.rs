@@ -874,6 +874,47 @@ async fn agt_008_mcp_oauth_access_tokens() {
     }
 }
 
+/// REQ: DSC-918 (T31.9b review; design section 3.3) - `cmdb:observe` is held only by a token the
+/// node issued: OAuth for MCP does not offer it, and an access token whose claims ask for it does
+/// not get it, for an operator either (the feed's routes then refuse it).
+#[tokio::test]
+async fn dsc_918_oauth_never_grants_cmdb_observe() {
+    let h = harness(Settings::default());
+    let meta = h.auth.oidc().unwrap().resource_metadata().unwrap();
+    let offered = meta["scopes_supported"].as_array().unwrap();
+    assert!(!offered.contains(&"cmdb:observe".into()), "{meta}");
+    assert!(offered.contains(&"config:read".into()));
+    h.auth
+        .state()
+        .create_oidc_user("olive", "operator", "fake", "sub-olive", 1)
+        .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    for scope in ["cmdb:observe", "cmdb:observe analytics:read"] {
+        let claims = json!({"iss": ISSUER, "aud": "https://dns.test/mcp", "exp": now + 300,
+            "iat": now, "sub": "sub-olive", "azp": "mcp-client", "scope": scope});
+        let p = h
+            .auth
+            .oauth_principal(&h.auth.oidc().unwrap(), &claims)
+            .unwrap();
+        let grant = p.agent.unwrap();
+        assert!(!grant.scopes.contains("cmdb:observe"), "{scope}");
+        let r = h
+            .app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/observations/status")
+                    .header("authorization", format!("Bearer {}", access_token(&claims)))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{scope}");
+    }
+}
+
 /// Harness with four providers: `fake` (RS256, a client secret, the MCP provider), `other`
 /// (ES256 under `e1`), `ed` (`EdDSA` under `d1`) and `pub` (a public client, no secret).
 fn four_providers() -> Harness {
