@@ -1115,27 +1115,44 @@ async fn dsc_918_a_standalone_node_is_one_label() {
         assert_eq!(v["producer"], label.as_str(), "{t}");
         seen.push(t);
 
-        // The CMDB's view: the node CI and the listeners, by the same label.
-        let (s, t) = call(&h, &op, "GET", "/api/v1/cmdb/cis?limit=500", None).await;
-        assert_eq!(s, StatusCode::OK, "{t}");
-        let v: Value = serde_json::from_str(&t).unwrap();
-        seen.push(t);
+        // The CMDB's view: the node CI and the listeners, by the same label. The thread gives each
+        // batch to the feed's producer before the engine stores it, so the feed can show the node's
+        // record while the CMDB has stored only the configuration's batch: the view is read until
+        // both are in, as the feed is above. Every read is kept for the level 1 check below.
         let mut keys = Vec::new();
-        for c in v["items"].as_array().unwrap() {
-            let id = c["id"].as_str().unwrap();
-            let (s, t) = call(&h, &op, "GET", &format!("/api/v1/cmdb/cis/{id}"), None).await;
+        for _ in 0..400 {
+            let (s, t) = call(&h, &op, "GET", "/api/v1/cmdb/cis?limit=500", None).await;
             assert_eq!(s, StatusCode::OK, "{t}");
-            let d: Value = serde_json::from_str(&t).unwrap();
-            for r in d["records"].as_array().cloned().unwrap_or_default() {
-                keys.push(r["key"].as_str().unwrap_or_default().to_owned());
-            }
+            let v: Value = serde_json::from_str(&t).unwrap();
             seen.push(t);
+            keys.clear();
+            for c in v["items"].as_array().unwrap() {
+                let id = c["id"].as_str().unwrap();
+                let (s, t) = call(&h, &op, "GET", &format!("/api/v1/cmdb/cis/{id}"), None).await;
+                assert_eq!(s, StatusCode::OK, "{t}");
+                let d: Value = serde_json::from_str(&t).unwrap();
+                for r in d["records"].as_array().cloned().unwrap_or_default() {
+                    keys.push(r["key"].as_str().unwrap_or_default().to_owned());
+                }
+                seen.push(t);
+            }
+            if keys.contains(&format!("node:{label}"))
+                && keys
+                    .iter()
+                    .any(|k| k.starts_with(&format!("service:{label}|")))
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert!(keys.contains(&format!("node:{label}")), "{keys:?}");
+        assert!(
+            keys.contains(&format!("node:{label}")),
+            "level {level}: {keys:?}"
+        );
         assert!(
             keys.iter()
                 .any(|k| k.starts_with(&format!("service:{label}|"))),
-            "{keys:?}"
+            "level {level}: {keys:?}"
         );
         rt.stop();
         let all = seen.concat();
