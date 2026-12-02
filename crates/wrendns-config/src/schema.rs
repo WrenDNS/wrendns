@@ -1847,7 +1847,16 @@ pub struct ClientConfig {
     /// makes a new device); copy the line the web UI offers into the entry to keep it for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<SafeString>,
+    /// REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand
+    /// (at most 128 bytes). Shown with the device and nothing else: it never names a device in DNS,
+    /// matches a client or chooses a group. At privacy level 1 and above the web UI and the API
+    /// show it hashed, as they show names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<SafeString>,
 }
+
+/// REQ: DSC-919 (T31.10a) - the most bytes a device's `owner` may hold.
+pub const OWNER_MAX: usize = 128;
 
 /// REQ: DSC-919 (T42.1, ADR-1118 point 3) - whether `s` has the form of a registry device ID:
 /// `ci_` or `dev_` and exactly 32 lowercase hexadecimal characters. The form says nothing more:

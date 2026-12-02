@@ -60,6 +60,10 @@
   let kind = $state('');
   // REQ: DSC-910, DSC-914 (T36.10c) — the location the device is pinned to ('' = the one its address gives it).
   let location = $state('');
+  // REQ: DSC-919 (T31.10a) — the person the device belongs to. Sent only when changed ('' removes it);
+  // at privacy level 1 the stored one is hashed, so the field starts empty and only a typed owner replaces it.
+  let owner = $state('');
+  let ownerWas = $state('');
   // REQ: FLT-006 (T24.9, ADR-973) — the name the router gave this address, as a label, and whether
   // the device is also recognized by it (a `hostname:` key beside its address).
   let routerName = $state<string | null>(null);
@@ -168,6 +172,8 @@
       kind = existing?.kind ?? '';
       await loadLocations();
       location = existing?.locationPinned ? (existing.location ?? '') : '';
+      ownerWas = existing?.ownerHidden ? '' : (existing?.owner ?? '');
+      owner = ownerWas;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -189,6 +195,14 @@
   function pin(): string | undefined {
     // Without the list the control is hidden, so an existing pin is kept as it is.
     return (locs.items.length ? location : existing?.locationPinned ? existing.location : '') || undefined;
+  }
+
+  /** The owner to send: absent unless the field changed (absent keeps the stored one; '' removes it). */
+  function ownerChange(): string | undefined {
+    const o = owner.trim();
+    if (o === ownerWas.trim()) return undefined;
+    if (existing?.ownerHidden && !o) return undefined;
+    return o;
   }
 
   async function simulateChange(): Promise<S['Simulation'] | null | undefined> {
@@ -219,6 +233,7 @@
         groups: chosen.length ? chosen : ['default'],
         kind: kind || undefined,
         location: pin(),
+        owner: ownerChange(),
       });
       done =
         r.recentQueries > 0
@@ -344,6 +359,15 @@
             <option value="">Let WrenDNS guess</option>
             {#each kinds as k (k)}<option value={k}>{k === 'unknown' ? 'unknown (stop guessing)' : k}</option>{/each}
           </select>
+        </label>
+        <label>
+          Owner<HelpButton id="device-owner" />
+          <input
+            name="device-owner"
+            bind:value={owner}
+            maxlength="128"
+            placeholder={existing?.ownerHidden ? 'Hidden at this privacy level: type to replace' : 'Who it belongs to (optional)'}
+          />
         </label>
         {#if locs.items.length}
           <label>

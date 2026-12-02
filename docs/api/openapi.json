@@ -3467,7 +3467,7 @@
           "config"
         ],
         "summary": "One configured device, by its registry ID or its name (DSC-919, API-909).",
-        "description": "The same device as in `GET /api/v1/clients`: its registry `id` (opaque, minted once by the\nnode, kept through a rename, a MAC change and a group change), name, matchers, groups and\nwhere it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal\ncharacters) or its configured name; an ID wins over a device named like one. A\ngroup-restricted agent gets 404 for a device outside its group. Needs `config:read` for an\nagent.",
+        "description": "The same device as in `GET /api/v1/clients`: its registry `id` (opaque, minted once by the\nnode, kept through a rename, a MAC change and a group change), name, matchers, groups and\nwhere it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal\ncharacters) or its configured name; an ID wins over a device named like one. A\ngroup-restricted agent gets 404 for a device outside its group. Needs `config:read` for an\nagent. The `ETag` is the configuration version the device was read at: send it back as\n`If-Match` with a write built from this read, and a change made meanwhile is a 412 instead of\nbeing undone.",
         "operationId": "get_client",
         "parameters": [
           {
@@ -3482,7 +3482,15 @@
         ],
         "responses": {
           "200": {
-            "description": "The device.",
+            "description": "The device; `ETag` is the configuration version it was read at.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The configuration version, quoted (`\"7\"`): send it as `If-Match`."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3709,6 +3717,89 @@
           },
           "412": {
             "description": "The configuration changed since the If-Match version: re-read it and retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/clients/{id}/cmdb-hint": {
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Set a device's CMDB hint (DSC-919).",
+        "description": "The CMDB companion's only write to the node: for the registry device `id`, the\nconfiguration item's `uid`, the confirmed `name` and, optionally, the confirmed `class`. The\nnode keeps one hint per device, replacing the last; the web UI shows it beside the configured\nname with \"from the CMDB\", marked stale after 7 days, and a person may copy the name into the\nconfiguration. The hint never names the device in DNS, matches a client, chooses a group or\napplies a policy, and the configured name always comes first. `id` must be a registry ID the\nnode holds (a configured name is not taken here). Needs the operator role; an agent token\nneeds the `cmdb:writeback` scope (in no default or wildcard grant) and cannot be restricted to\na group. Audited as `client.cmdb_hint`.",
+        "operationId": "put_cmdb_hint",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID (`ci_…` or `dev_…`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CmdbHintInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored; every node shows it with the next configuration version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CmdbHintChange"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A uid of the wrong form, an empty or too long name, or a class not on the list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An agent token without `cmdb:writeback`, or one restricted to a group.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No configured device has this registry ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The cluster is pinned to a version, or this node is a read-only replica.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20600,6 +20691,17 @@
           "source"
         ],
         "properties": {
+          "cmdbHint": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CmdbHintInfo",
+                "description": "REQ: DSC-919, DSC-901 (T31.10a, ADR-1118 point 2) - the CMDB companion's display hint for\nthis device, when it wrote one: shown beside the configured name, never used for a DNS name,\na matcher, a group or a policy. The configured name always comes first."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "effectiveGroups": {
             "type": "array",
             "items": {
@@ -20696,6 +20798,18 @@
             "description": "REQ: DSC-925 - what last changed the name: `admin_session`, `operator`, `agent`,\n`api_token`, `basic`, `import`, `restore`, `config_file` (a configuration file read at\nstart or reload) or `unknown` (set before this was recorded).",
             "example": "admin_session"
           },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand\n(`[[client]] owner`). Shown only; it never names, matches or groups the device. At privacy\nlevel 1 and above it is a hashed label (`ownerHidden`), as names are.",
+            "example": "Alex Example"
+          },
+          "ownerHidden": {
+            "type": "boolean",
+            "description": "REQ: DSC-919 (T31.10a) - `owner` is hashed (privacy level 1 and above): it cannot be read,\nand a form must not send it back."
+          },
           "source": {
             "type": "string",
             "description": "`file` (defined in the config files: read-only here) or `api` (named in the UI or\nthrough the API: editable with `PUT /clients/{name}`).",
@@ -20750,6 +20864,14 @@
             ],
             "description": "The new name, to rename the device (default: the name in the path).",
             "example": "Living room TV"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to (at most 128\nbytes). Absent: the device keeps the owner it has; an empty string removes it.",
+            "example": "Alex Example"
           }
         },
         "additionalProperties": false
@@ -22284,6 +22406,116 @@
             "minimum": 0
           }
         }
+      },
+      "CmdbHintChange": {
+        "type": "object",
+        "description": "What a hint write did.",
+        "required": [
+          "id",
+          "configVersion",
+          "after"
+        ],
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/CmdbHintInfo",
+            "description": "The hint now."
+          },
+          "before": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CmdbHintInfo",
+                "description": "The hint it replaced, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "configVersion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The configuration version after the write (the hint travels to every node with it).",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "The device's registry ID.",
+            "example": "dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60"
+          }
+        }
+      },
+      "CmdbHintInfo": {
+        "type": "object",
+        "description": "A device's CMDB hint as the API shows it.",
+        "required": [
+          "uid",
+          "name",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the companion last wrote it (Unix seconds).",
+            "example": 1764547200,
+            "minimum": 0
+          },
+          "class": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The confirmed class, when the companion gave one.",
+            "example": "printer"
+          },
+          "name": {
+            "type": "string",
+            "description": "The confirmed name; a hashed label at privacy level 1 and above (`nameHidden`).",
+            "example": "Office printer"
+          },
+          "nameHidden": {
+            "type": "boolean",
+            "description": "`name` is hashed (privacy level 1 and above): it cannot be read or copied."
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "Older than 7 days: shown marked stale (it is never removed by time)."
+          },
+          "uid": {
+            "type": "string",
+            "description": "The companion's uid of the configuration item.",
+            "example": "ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+          }
+        }
+      },
+      "CmdbHintInput": {
+        "type": "object",
+        "description": "The hint a companion sends (`PUT /api/v1/clients/{id}/cmdb-hint`).",
+        "required": [
+          "uid",
+          "name"
+        ],
+        "properties": {
+          "class": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The confirmed class, one of `computer`, `phone`, `tablet`, `tv`, `iot`, `camera`,\n`printer`, `server`, `hypervisor_host`, `virtual_machine`, `workload`, `network` and\n`unknown`. Absent: none.",
+            "example": "printer"
+          },
+          "name": {
+            "type": "string",
+            "description": "The confirmed name: at most 64 bytes once control and hidden format characters are taken\nout (DSC-015), and not empty.",
+            "example": "Office printer"
+          },
+          "uid": {
+            "type": "string",
+            "description": "The companion's uid of the configuration item: `ci_` and 32 lowercase hexadecimal\ncharacters. It is the companion's key, kept apart from the device's registry ID.",
+            "example": "ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+          }
+        },
+        "additionalProperties": false
       },
       "CmdbLinkRequest": {
         "type": "object",
@@ -28047,6 +28279,17 @@
                 "source"
               ],
               "properties": {
+                "cmdbHint": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/CmdbHintInfo",
+                      "description": "REQ: DSC-919, DSC-901 (T31.10a, ADR-1118 point 2) - the CMDB companion's display hint for\nthis device, when it wrote one: shown beside the configured name, never used for a DNS name,\na matcher, a group or a policy. The configured name always comes first."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "effectiveGroups": {
                   "type": "array",
                   "items": {
@@ -28142,6 +28385,18 @@
                   ],
                   "description": "REQ: DSC-925 - what last changed the name: `admin_session`, `operator`, `agent`,\n`api_token`, `basic`, `import`, `restore`, `config_file` (a configuration file read at\nstart or reload) or `unknown` (set before this was recorded).",
                   "example": "admin_session"
+                },
+                "owner": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand\n(`[[client]] owner`). Shown only; it never names, matches or groups the device. At privacy\nlevel 1 and above it is a hashed label (`ownerHidden`), as names are.",
+                  "example": "Alex Example"
+                },
+                "ownerHidden": {
+                  "type": "boolean",
+                  "description": "REQ: DSC-919 (T31.10a) - `owner` is hashed (privacy level 1 and above): it cannot be read,\nand a form must not send it back."
                 },
                 "source": {
                   "type": "string",

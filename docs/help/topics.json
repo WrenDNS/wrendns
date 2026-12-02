@@ -287,6 +287,26 @@
       "docs": "device-ids"
     },
     {
+      "id": "device-owner",
+      "title": "Who the device belongs to",
+      "term": "Device owner",
+      "summary": "The person a device belongs to, typed by hand. It is shown with the device and nothing else uses it: it never names the device in DNS, recognizes it or puts it in a group.",
+      "when": "You want to know whose laptop or phone a device is when it shows up in a finding or the query log.",
+      "example": "Owner: Alex Example on the device Work laptop.",
+      "caution": "At privacy level 1 and above it is shown as a hashed label; type a new owner to replace it. In a config file it is owner = \"…\" in the device's [[client]] entry.",
+      "docs": "device-owner"
+    },
+    {
+      "id": "cmdb-hint",
+      "title": "The name the CMDB confirmed",
+      "term": "CMDB hint",
+      "summary": "When the CMDB companion is installed, it can tell WrenDNS the name and class it confirmed for a device. WrenDNS shows them beside the name you gave the device, marked from the CMDB; your name always comes first.",
+      "when": "The CMDB knows a device by a better name than the one it has here: Use this name renames the device to it, as your own change.",
+      "example": "Device tv, from the CMDB: Living room TV (tv). Use this name renames it Living room TV.",
+      "caution": "The hint never names a device in DNS, recognizes it or puts it in a group. One older than 7 days is marked stale and stays until the device is removed. At privacy level 1 and above its name is hashed and cannot be used.",
+      "docs": "the-cmdb-hint"
+    },
+    {
       "id": "device-groups",
       "title": "Which rules this device gets",
       "term": "Group membership",

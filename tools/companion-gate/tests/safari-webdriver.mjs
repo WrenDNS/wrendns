@@ -15,7 +15,17 @@
 //                              default pi-01.home.example.test, "" to skip
 //     --insecure               ask for acceptInsecureCerts (when the test CA is not trusted)
 //     --only BT-A1,M           run only the tests whose name starts with one of these
-//     --out results/safari-macos.jsonl
+//     --simulator              Safari in an iOS simulator on the Mac: the session asks for
+//                              platformName iOS and safari:useSimulator true
+//     --device <name>          safari:deviceName (with platformName iOS), e.g. "iPhone 17"
+//     --out results/safari-macos.jsonl  (results/safari-ios-sim.jsonl with --simulator)
+// The simulator mode is UNTESTED: on 2026-12-01 safaridriver refused every such session with
+// "Could not create a session: Could not find any session hosts that match the requested
+// capabilities." ({browserName safari, platformName iOS} alone answered "Some devices were found,
+// but could not be used:" with an empty list), also after RemoteAutomationEnabled,
+// WebInspectorEnabled and WebKitRemoteInspectorEnabled were set to 1 in the simulated device's
+// com.apple.mobilesafari defaults. Xcode was then a private copy selected with DEVELOPER_DIR, and
+// the system developer directory was the Command Line Tools. The cause is unconfirmed.
 // Each test runs in its own WebDriver session (Safari starts each one with empty storage). Start
 // the stubs first (`node stubs/start.mjs --lan 127.0.0.1`); see README.md for the tunnel run.
 
@@ -37,7 +47,15 @@ const xsHost = opt('--xs-host', '127.0.0.1');
 const hName = opt('--h-name', 'pi-01.home.example.test');
 const insecure = args.includes('--insecure');
 const only = (opt('--only', '') || '').split(',').filter(Boolean);
-const out = opt('--out', 'results/safari-macos.jsonl');
+const simulator = args.includes('--simulator');
+const device = opt('--device', null);
+if (args.includes('--device') && (!device || device.startsWith('--'))) {
+  console.error('--device takes a device name, e.g. "iPhone 17"');
+  process.exit(2);
+}
+const ios = simulator || !!device;
+const engine = simulator ? 'safari-ios-sim' : ios ? 'safari-ios' : 'safari-macos';
+const out = opt('--out', `results/${engine}.jsonl`);
 const O = {
   ss: `https://pi-01.home.example.test:${base + 1}`,
   xs: `https://${xsHost}:${base + 1}`,
@@ -52,7 +70,14 @@ const newRun = () => `r${Math.random().toString(36).slice(2, 10)}`;
 // ---- a minimal WebDriver client ------------------------------------------------------------
 class Session {
   async start() {
-    const caps = { browserName: 'safari', unhandledPromptBehavior: 'ignore', ...(insecure ? { acceptInsecureCerts: true } : {}) };
+    const caps = {
+      browserName: 'safari',
+      unhandledPromptBehavior: 'ignore',
+      ...(insecure ? { acceptInsecureCerts: true } : {}),
+      ...(ios ? { platformName: 'iOS' } : {}),
+      ...(simulator ? { 'safari:useSimulator': true } : {}),
+      ...(device ? { 'safari:deviceName': device } : {}),
+    };
     const v = await cmd('POST', '/session', { capabilities: { alwaysMatch: caps } });
     this.id = v.sessionId;
     this.caps = v.capabilities;
@@ -424,7 +449,7 @@ for (const [name, fn] of Object.entries(TESTS)) {
     if (s.id) checks = await readChecks(s).catch(() => []);
   }
   const version = s.caps ? `${s.caps.browserName} ${s.caps.browserVersion} on ${s.caps.platformName} ${s.caps['safari:platformVersion'] || ''} (${s.caps['safari:platformBuildVersion'] || ''})` : 'no session';
-  appendFileSync(out, `${JSON.stringify({ test: name, engine: 'safari-macos', version, insecure, at: new Date().toISOString(), error, checks })}\n`);
+  appendFileSync(out, `${JSON.stringify({ test: name, engine, version, insecure, at: new Date().toISOString(), error, checks })}\n`);
   await s.quit();
   const bad = checks.filter((c) => c.verdict === 'differs');
   summary.push(`${name}: ${error ? `RUNNER STOPPED (${error}); ` : ''}${checks.filter((c) => c.verdict === 'pass').length} pass, ${bad.length} differ, ${checks.filter((c) => c.verdict === 'info').length} recorded`);

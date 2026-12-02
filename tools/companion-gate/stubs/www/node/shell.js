@@ -246,32 +246,36 @@ const CASES = {
     origin: 'ss',
     async run() {
       // A click step can take this tab away (Safari's normal window did, for the link and the
-      // form, in the hand run of 2026-12-01). The lines so far and the step reached are kept in
-      // this tab's sessionStorage under the run, so the person can come back (Back, or the link
-      // on the companion's page) and the test goes on with the remaining steps. The lines keep
-      // their names; the step that took the tab away is recorded as DIFFERS on the way back.
-      const key = `gate.bt-a3.${run}`;
+      // form, on macOS and on the iOS simulator, 2026-12-01). Safari then blocked every way back
+      // into that tab ("Navigation was blocked by Cross-Origin-Opener-Policy"), so the lines so
+      // far and the step reached are kept on the stub server under the run (`/stub/a3-state`,
+      // same-origin), not in this tab. Opening `/?case=bt-a3&run=<run>` in a NEW tab (or coming
+      // back in this one, where the browser allows it) goes on with the remaining steps. The
+      // companion's a3-gone page load also tells the server which step left (`gone`). The lines
+      // keep their names; the step that took the tab away is recorded as DIFFERS on the way back.
+      const stateUrl = `/stub/a3-state?run=${enc(run)}`;
       let st = null;
       try {
-        st = JSON.parse(sessionStorage.getItem(key) || 'null');
+        const r = await fetch(stateUrl, { cache: 'no-store' });
+        st = r.ok ? await r.json() : null;
       } catch {
         st = null;
       }
-      if (!st || !Array.isArray(st.lines) || !Array.isArray(st.done)) st = { lines: [], done: [], pending: null };
-      const save = () => {
-        try {
-          sessionStorage.setItem(key, JSON.stringify(st));
-        } catch {
-          /* no storage: the test still runs, it only cannot go on after the tab is taken away */
-        }
+      if (!st || !Array.isArray(st.lines) || !Array.isArray(st.done)) st = { lines: [], done: [], pending: null, gone: [] };
+      let seq = Number.isInteger(st.seq) ? st.seq : 0;
+      // keepalive: the write that marks a step as pending races the navigation that takes the tab.
+      const post = (data) => {
+        seq += 1;
+        return fetch(stateUrl, {
+          method: 'POST',
+          keepalive: true,
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ seq, ...data }),
+        }).catch(() => null);
       };
-      const drop = () => {
-        try {
-          sessionStorage.removeItem(key);
-        } catch {
-          /* nothing stored */
-        }
-      };
+      const save = () => post({ lines: st.lines, done: st.done, pending: st.pending });
+      const drop = () => post({ clear: true });
       const rec = (id, value, expected, note = '') => {
         check(id, value, expected, note);
         st.lines.push([id, value, expected, note]);
@@ -289,11 +293,14 @@ const CASES = {
         ['popup', 'Open a popup', 10],
       ];
       const lineOf = (via) => (via === 'popup' ? 'bt-a3.popup_cannot_navigate_shell' : `bt-a3.frame_cannot_navigate_top_on_click_${via}`);
+      // The step the stub saw leave (its a3-gone page was loaded for this run), when the shell's
+      // own write of `pending` did not arrive before the tab was taken.
+      if (!st.pending && Array.isArray(st.gone)) st.pending = STEPS.map(([via]) => via).find((via) => st.gone.includes(via) && !st.done.includes(via)) ?? null;
       const resuming = st.lines.length > 0 || st.pending !== null;
       if (resuming) {
         for (const [id, value, expected, note] of st.lines) check(id, value, expected, note);
         if (st.pending) {
-          rec(lineOf(st.pending), false, true, 'the shell tab was navigated away; the person came back to go on');
+          rec(lineOf(st.pending), false, true, 'the shell tab was navigated away; the test went on from the run kept on the stub server');
           st.done.push(st.pending);
           st.pending = null;
           save();
@@ -654,8 +661,12 @@ async function mRows() {
   // M3 (the node cookie on the frame's requests): measured none in Chromium and Firefox, all in WebKit.
   const log = await nodeLog();
   const g = log.find((e) => e.tag === 'm3-fetch');
+  // The node's log has no `cookies` field: it lists the session cookie names a request carried
+  // (`sessionCookieNames`) and the `__Host-wrendns_session` values ("real" for one it issued).
+  // The note names every m3-fetch entry of the run, so a second load of this page shows too.
+  const m3All = log.filter((e) => e.tag === 'm3-fetch').map((e) => `${JSON.stringify(e.sessionCookieNames)} ${JSON.stringify(e.hostSessionValues)}`);
   check('m3.fetch_origin_header', g ? g.origin : null, 'null');
-  check('m3.node_cookie_attached_to_frame_fetch', g ? g.hostSessionValues.includes('real') : null, undefined, 'measured: false in Chromium and Firefox, true in WebKit 27.2');
+  check('m3.node_cookie_attached_to_frame_fetch', g ? g.hostSessionValues.includes('real') : null, undefined, `measured: false in Chromium and Firefox, true in WebKit 27.2. Read from the first of ${m3All.length} m3-fetch log entries (names, __Host- values): ${m3All.join('; ')}`);
   check('m3.cross_origin_read_without_cors', r.m3_readable, false);
   // M4 (connect-src 'self' in the opaque document): measured blocked only in WebKit.
   const m4f = opaqueFrame(`/c/m/m4.html?run=${run}`);

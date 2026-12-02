@@ -1840,6 +1840,36 @@ async fn agt_004_agent_tokens_cannot_change_the_cmdb() {
     }
 }
 
+/// REQ: DSC-919, API-014 (review 3 of T31.10a) - the entry node checks a hint write with the
+/// writer as the caller is named (at most 256 bytes) before the backend sees it: the store takes
+/// up to 325 bytes to leave room for the entry node of a forwarded write, so without this check a
+/// longer writer would be stored directly but refused through a member. A user stored outside
+/// the account routes (which allow 64 bytes) stands in for such a name; the fake backend would
+/// answer 503, so a 400 shows the write never reached it.
+#[tokio::test]
+async fn dsc_919_the_entry_node_checks_the_writers_name() {
+    let (app, _) = app();
+    let path = format!("/api/v1/clients/dev_{:032x}/cmdb-hint", 1);
+    let body = serde_json::json!({"uid": format!("ci_{:032x}", 2), "name": "Office printer"});
+    for (name, want) in [
+        ("o".repeat(256), StatusCode::SERVICE_UNAVAILABLE),
+        ("o".repeat(257), StatusCode::BAD_REQUEST),
+    ] {
+        let user = app
+            .auth
+            .state()
+            .create_user(&name, "unused", "operator", false, NOW)
+            .unwrap();
+        let (cookie, csrf) = app.session_for(&user);
+        let (s, _, v) = send(
+            &app,
+            with_session(&cookie, &csrf, "PUT", &path, body.clone()),
+        )
+        .await;
+        assert_eq!(s, want, "a {}-byte writer: {v}", name.len());
+    }
+}
+
 // REQ: AGT-004 — a token restricted to a group: its group's devices only, other views
 // refused.
 #[tokio::test]
@@ -2508,12 +2538,13 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 210 with API-904's POST /guarded/pending/{id}/confirm-relay (T27.14g).
     // 211 with OBS-902's POST /system/notices/{id}/dismiss (T26.7 stage B).
     // 212 with OBS-902's POST /map/geoip/check (T26.9).
-    // 216 with DSC-918's /cmdb-feed-settings/default, /observations, /observations/snapshot and
-    // /observations/status (T31.9b).
-    // 220 with API-910's /updates, /updates/plan, /updates/rollout, /updates/rollout/cancel and
+    // 218 with API-910's /updates, /updates/plan, /updates/rollout, /updates/rollout/cancel and
     // /updates/rollout/nodes/{node}/retry and /skip (T43.6).
-    // 224 with API-910's /updates/proof/oidc and /updates/proof/code (T43.6 criterion 4).
-    assert_eq!(paths.len(), 224);
+    // 220 with API-910's /updates/proof/oidc and /updates/proof/code (T43.6 criterion 4).
+    // 221 with DSC-919's PUT /clients/{id}/cmdb-hint (T31.10a).
+    // 225 with DSC-918's /cmdb-feed-settings/default, /observations, /observations/snapshot and
+    // /observations/status (T31.9b).
+    assert_eq!(paths.len(), 225);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

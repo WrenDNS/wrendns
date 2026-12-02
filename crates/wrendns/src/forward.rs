@@ -90,6 +90,9 @@ pub(crate) enum Write {
     /// on the primary, which owns the ownership ledger. Gated by `Feature::DnsProviderLedger` before it
     /// is sent (an older primary refuses the unknown write).
     DnsProvider(DnsProviderOp),
+    /// REQ: DSC-919 (T31.10a) - the companion's display hint (`cmdb_hint`), stored on the primary. Carried
+    /// here, never read: an older primary refuses the unknown write (the replica says 503).
+    CmdbHint(wrendns_api::cmdb_hint_api::CmdbHintWrite),
 }
 
 /// REQ: API-014 (ADR-903 §4) — what forward logging shows of a write: everything but a
@@ -133,7 +136,18 @@ impl std::fmt::Debug for Write {
             } => f
                 .debug_struct("Client")
                 .field("name", name)
-                .field("input", input)
+                // REQ: DSC-919 (review of T31.10a) - the owner is a person's name: whether one
+                // was sent is logged, never the name itself.
+                .field(
+                    "input",
+                    &input.as_ref().map(|i| {
+                        let mut i = i.clone();
+                        i.owner = i
+                            .owner
+                            .map(|o| if o.is_empty() { o } else { "<set>".to_owned() });
+                        i
+                    }),
+                )
                 .field("dry_run", dry_run)
                 .field("expect", expect)
                 .field("by", by)
@@ -145,6 +159,12 @@ impl std::fmt::Debug for Write {
             Self::ListsRefresh(a) => f.debug_tuple("ListsRefresh").field(a).finish(),
             Self::SnmpTest(a) => f.debug_tuple("SnmpTest").field(a).finish(),
             Self::DnsProvider(a) => f.debug_tuple("DnsProvider").field(a).finish(),
+            // The hint's own fields are not logged.
+            Self::CmdbHint(a) => f
+                .debug_struct("CmdbHint")
+                .field("id", &a.id)
+                .field("by", &a.by)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -364,6 +384,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
         Write::ListsRefresh(w) => return apply_lists_refresh(src, local, peer, via, w).await,
         Write::SnmpTest(w) => return apply_snmp_test(src, local, peer, via, w).await,
         Write::DnsProvider(w) => return apply_dns_provider(local, peer, via, w).await,
+        Write::CmdbHint(w) => return apply_cmdb_hint(src, local, peer, via, w).await,
     };
     match result {
         Ok(c) => {
@@ -509,6 +530,44 @@ async fn apply_snmp_test(
     }
     match r {
         Ok(res) => Answer::Ok(serde_json::to_value(res).unwrap_or_default()),
+        Err(p) => Answer::Err(p.into()),
+    }
+}
+
+/// REQ: DSC-919 (T31.10a) - a forwarded display hint (`cmdb_hint`), stored here (the primary) and audited with the
+/// caller and the entry node.
+async fn apply_cmdb_hint(
+    src: &Sources,
+    local: &Shared,
+    peer: &str,
+    via: &str,
+    mut w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
+) -> Answer {
+    // REQ: DSC-919, API-014 (review 2 of T31.10a) - checked as it came, before the entry node is
+    // added to the writer, so a writer taken directly is taken through a member too.
+    if let Err(p) = wrendns_api::cmdb_hint_api::recheck(&w) {
+        return Answer::Err(p.into());
+    }
+    let by = w.by.clone();
+    let id = w.id.clone();
+    w.by = wrendns_api::cmdb_hint_api::by_via(&by, via);
+    let r = local.write_cmdb_hint(w).await;
+    if let (Ok(c), Some(auth)) = (&r, src.auth.get()) {
+        let actor = Actor {
+            name: format!("{by} via {via}"),
+            kind: "cluster",
+            remote: Some(format!("node {peer}")),
+            reason: None,
+        };
+        auth.record(
+            &actor,
+            "client.cmdb_hint",
+            &id,
+            &serde_json::json!({ "before": c.before, "after": c.after, "configVersion": c.config_version }),
+        );
+    }
+    match r {
+        Ok(c) => Answer::Ok(serde_json::to_value(c).unwrap_or_default()),
         Err(p) => Answer::Err(p.into()),
     }
 }
@@ -833,7 +892,28 @@ pub(crate) async fn client(
     primary: Option<String>,
     w: ClientWrite,
 ) -> Result<ClientChange, Problem> {
+    // REQ: DSC-919, CLU-010 (T31.10a) - an older primary refuses a device with an `owner`: said
+    // here, before it is sent (the primary checks again).
+    if w.input
+        .as_ref()
+        .is_some_and(|i| i.owner.as_deref().is_some_and(|o| !o.trim().is_empty()))
+    {
+        crate::upgrade_gate::enforce(Some(&cluster), wrendns_cluster::gate::Feature::ClientOwners)
+            .map_err(|why| {
+                Problem::new(Code::UpgradeRequired, why)
+                    .hint("Upgrade the member named, then set the owner again. DNS is unaffected.")
+            })?;
+    }
     send(&cluster, primary, w.into()).await
+}
+
+/// REQ: DSC-919 (T31.10a) - forwards a display hint (`cmdb_hint`) to the primary.
+pub(crate) async fn cmdb_hint(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
+) -> Result<wrendns_api::cmdb_hint_api::CmdbHintChange, Problem> {
+    send(&cluster, primary, Write::CmdbHint(w)).await
 }
 
 #[cfg(test)]
@@ -1327,5 +1407,78 @@ mod tests {
         };
         assert!(simulate.is_none());
         assert!(role.is_none());
+    }
+
+    /// REQ: DSC-919 (review of T31.10a) - forward logging (`Write`'s `Debug`) says whether a device
+    /// write carries an owner, never the owner's name.
+    #[test]
+    fn dsc_919_forward_logging_keeps_the_owner_out() {
+        let input: ClientInput = serde_json::from_value(serde_json::json!({
+            "match": ["192.0.2.60"],
+            "owner": "Alex Example"
+        }))
+        .unwrap();
+        let w = Write::Client {
+            name: "laptop".into(),
+            input: Some(input),
+            dry_run: false,
+            expect: None,
+            by: "alice".into(),
+            simulate: None,
+            origin: None,
+            id: None,
+        };
+        let logged = format!("{w:?}");
+        assert!(!logged.contains("Alex"), "{logged}");
+        assert!(logged.contains("<set>"), "{logged}");
+        assert!(logged.contains("192.0.2.60"), "{logged}");
+    }
+
+    /// REQ: DSC-919, API-014 (review 2 of T31.10a) - the primary checks a forwarded hint as it
+    /// came, before it adds the entry node to the writer: an actor name the primary takes
+    /// directly (up to 256 bytes) is taken through a member too, one longer is refused, and an
+    /// entry node's long name is cut, not a reason to refuse.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dsc_919_a_forwarded_hint_takes_the_writers_full_name() {
+        use wrendns_api::cmdb_hint_api::CmdbHintWrite;
+        let h = crate::credential_tests::harness(
+            "[[client]]\nname = \"printer\"\nmatch = [\"192.0.2.70\"]\nid = \"dev_abababababababababababababababab\"\n",
+        );
+        let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        });
+        let w = |by: String| CmdbHintWrite {
+            id: "dev_abababababababababababababababab".into(),
+            uid: "ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0".into(),
+            name: "Office printer".into(),
+            class: None,
+            by,
+            role: Some(Role::Operator),
+            agent: None,
+        };
+        let long_via = "n".repeat(10_000);
+        for via in ["pi", long_via.as_str()] {
+            let a = apply(
+                &h.src,
+                &local,
+                "node-b",
+                via,
+                Write::CmdbHint(w("a".repeat(256))),
+            )
+            .await;
+            assert!(matches!(a, Answer::Ok(_)), "via {} bytes: {a:?}", via.len());
+        }
+        let a = apply(
+            &h.src,
+            &local,
+            "node-b",
+            "pi",
+            Write::CmdbHint(w("a".repeat(257))),
+        )
+        .await;
+        let Answer::Err(p) = a else {
+            panic!("a 257-byte writer was taken")
+        };
+        assert_eq!(Problem::from(p).code, Code::InvalidParameter);
     }
 }

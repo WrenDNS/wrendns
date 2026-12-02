@@ -3972,20 +3972,26 @@ pub fn name_origin(p: &crate::auth::Principal) -> &'static str {
 /// where it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal
 /// characters) or its configured name; an ID wins over a device named like one. A
 /// group-restricted agent gets 404 for a device outside its group. Needs `config:read` for an
-/// agent.
+/// agent. The `ETag` is the configuration version the device was read at: send it back as
+/// `If-Match` with a write built from this read, and a change made meanwhile is a 412 instead of
+/// being undone.
 #[utoipa::path(get, path = "/api/v1/clients/{id}", tag = "config",
     params(("id" = String, Path, description = "The device's registry ID or its configured name.")),
     responses(
-        (status = 200, body = crate::model::ClientInfo, description = "The device."),
+        (status = 200, body = crate::model::ClientInfo, description = "The device; `ETag` is the configuration version it was read at.",
+            headers(("ETag" = String, description = "The configuration version, quoted (`\"7\"`): send it as `If-Match`."))),
         (status = 404, body = Problem, description = "No configured device has that ID or name."),
     ))]
 pub(crate) async fn get_client(
     State((backend, _)): State<Ctx>,
     ext: axum::http::Extensions,
     Path(id): Path<String>,
-) -> Result<Json<crate::model::ClientInfo>, Problem> {
+) -> Result<Response, Problem> {
     let b = crate::request_backend(&backend);
-    let items = blocking(move || Ok(b.clients())).await?;
+    // REQ: DSC-919 (review of T31.10a) - the version is read before the device, so a change in
+    // between makes the version older than the read, never newer: a write sent with it is refused
+    // (412) rather than undoing that change.
+    let (version, items) = blocking(move || Ok((b.config_version(), b.clients()))).await?;
     let by_id = wrendns_config::is_device_id(&id)
         .then(|| {
             items
@@ -4006,7 +4012,11 @@ pub(crate) async fn get_client(
                 c.groups.iter().any(|x| x == g) || c.effective_groups.iter().any(|x| x == g)
             }) =>
         {
-            Ok(Json(c))
+            let mut r = Json(c).into_response();
+            if let Ok(v) = HeaderValue::from_str(&format!("\"{version}\"")) {
+                r.headers_mut().insert(axum::http::header::ETAG, v);
+            }
+            Ok(r)
         }
         _ => Err(Problem::not_found(format!("no configured device `{id}`"))
             .hint("GET /api/v1/clients lists the configured devices with their IDs.")),

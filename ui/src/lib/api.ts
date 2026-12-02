@@ -138,7 +138,7 @@ function qs(q?: Query): string {
 async function call<T>(
   method: string,
   path: string,
-  opts: { query?: Query; body?: unknown; raw?: Blob; headers?: Record<string, string> } = {},
+  opts: { query?: Query; body?: unknown; raw?: Blob; headers?: Record<string, string>; onHeaders?: (h: Headers) => void } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json', ...opts.headers };
   if (opts.raw) headers['content-type'] = 'application/octet-stream';
@@ -155,6 +155,7 @@ async function call<T>(
   } catch {
     throw new ApiError({ status: 0, code: 'unavailable', detail: 'cannot reach the server' });
   }
+  if (res.ok) opts.onHeaders?.(res.headers);
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   let json: unknown;
@@ -602,12 +603,20 @@ export const api = {
 
   // Configuration changes (API-002, API-010). Each change carries a fresh Idempotency-Key, so a
   // retried request (flaky Wi-Fi) is applied once.
-  putClient: (name: string, body: S['ClientInput'], dryRun = false, simulate?: string) =>
+  // REQ: DSC-919 (review of T31.10a) — `ifMatch` is the configuration version the device was read
+  // at (`client`'s ETag): a change made since is refused (412) instead of being undone.
+  putClient: (name: string, body: S['ClientInput'], dryRun = false, simulate?: string, ifMatch?: string) =>
     call<S['ClientChange']>('PUT', `/clients/${encodeURIComponent(name)}`, {
       body,
       query: { dryRun: dryRun || undefined, simulate: dryRun ? simulate : undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
+      headers: { ...(dryRun ? {} : { 'idempotency-key': newKey() }), ...(ifMatch ? { 'if-match': ifMatch } : {}) },
     }),
+  /** One device as it is now, with the configuration version it was read at (its ETag, quoted). */
+  client: async (id: string): Promise<{ device: S['ClientInfo']; etag: string | null }> => {
+    let etag: string | null = null;
+    const device = await call<S['ClientInfo']>('GET', `/clients/${encodeURIComponent(id)}`, { onHeaders: (h) => (etag = h.get('etag')) });
+    return { device, etag };
+  },
   putRecords: (name: string, body: S['RecordsInput'], dryRun = false, simulate?: string) =>
     call<S['ConfigChange']>('PUT', `/records/${encodeURIComponent(name)}`, {
       body,

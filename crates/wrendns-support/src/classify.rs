@@ -89,6 +89,8 @@ const TABLE: &[(&str, Class)] = &[
     ("client[].location", Scan),
     ("client[].match[]", NameOrAddress(C::Device)),
     ("client[].name", Name(C::Device)),
+    // REQ: DSC-919 (T31.10a) - the device's owner: a person's name, given a pseudonym.
+    ("client[].owner", Name(C::User)),
     ("clients.infrastructure[]", Scan),
     ("clients.trust_edns_mac_from[]", Scan),
     ("cache.max_bytes", Plain),

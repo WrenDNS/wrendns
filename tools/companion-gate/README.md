@@ -25,10 +25,12 @@ it is not part of the node's build or the UI bundle, and it is not in the requir
 - `tests/partitioned.spec.mjs`: BT-A1 on the cross-site shell again, on Chromium and Firefox
   with storage and cookie partitioning turned back on (see the harness limits).
 - `SAFARI-CHECKLIST.md`: the hand run on real Safari, macOS and iOS (BT26). The macOS hand run
-  was done on 2026-12-01 (results in the design's section 5); M9 on a non-loopback H origin,
-  BT-A3's popup rows on the shell side, and the iPhone and iPad run are still to do.
+  and a hand run in an **iOS simulator** (not a real device) were done on 2026-12-01 (results in
+  the design's section 5); M9 on a non-loopback H origin on macOS, BT-A3's popup rows on the
+  shell side, BT-A7's line 8 on iOS, and a real iPhone and iPad are still to do.
 - `tests/safari-webdriver.mjs`: the same steps on a Mac's Safari through safaridriver
-  (see "Safari on macOS, automated" below).
+  (see "Safari on macOS, automated" below), with `--simulator` and `--device` for an iOS
+  simulator (untested: see "An iOS simulator" below).
 
 ## Names and origins
 
@@ -219,10 +221,48 @@ no Safari setting changed. macOS asks once whether Terminal may control Safari.
 
 Two things the stubs now do for such a run:
 
-- **BT-A3 goes on after the tab is taken away.** The shell page keeps its lines and the step
-  reached in the tab's `sessionStorage`, under the run. If a link or form from the frame takes
-  the tab to the companion's `a3-gone` page, that page links **Back to BT-A3** (the Back button
-  works too); the shell then shows the lines so far, records the step that left as DIFFERS, and
-  goes on with the remaining steps (the form, then the popup). The line names are unchanged.
+- **BT-A3 goes on after the tab is taken away, in a new tab.** Safari (macOS and the iOS
+  simulator, 2026-12-01) blocked every way back into a tab that a frame's link or form had taken
+  ("Navigation was blocked by Cross-Origin-Opener-Policy"), so the state cannot live in that tab.
+  The shell page keeps its lines and the step reached on the stub server under the run
+  (`/stub/a3-state?run=…`: same-origin only, at most 64 runs, 16 KiB and 64 lines each, 6 hours),
+  and the companion's `a3-gone` page load marks which step left. That page tells the person to
+  open `https://pi-01.home.example.test:<node port>/?case=bt-a3&run=<run>` in a **new tab**,
+  typed or pasted (a tab opened by a link from that page may carry the same block); the shell
+  there reads the state from the server, shows the lines so far, records the step that left as
+  DIFFERS, and goes on with the remaining steps (the form, then the popup). The line names are
+  unchanged. `gate.spec.mjs` tests this resume with a second page standing in for the new tab.
+  The `a3-gone` page also has an optional button that records whether that tab kept the frame's
+  sandbox (`bt-a3.gone_tab_confirm_returned`).
+- **M9's HTTPS echo.** The M9 page links `https://<same name>:<node port>/m9/echo`. Its
+  `host_cookie_stored_on_http` line reads `document.cookie`, which a plain-HTTP page never sees
+  a `Secure` cookie in; the echo shows whether the browser kept the cookie (cookies ignore
+  ports).
 - **M9 on a name.** With the stubs on loopback, the BT26 page also links
   `http://pi-01.home.example.test:<plain port>/m9.html`, through the proxy, as the H reading.
+
+## An iOS simulator (by hand; the automated mode is untested)
+
+The run of 2026-12-01 used an iPhone 17 simulator on the Mac, by hand (`SAFARI-CHECKLIST.md`,
+section I): the same tunnel and `--lan 127.0.0.1`, the Mac's automatic proxy (the simulator uses
+the Mac's network settings), the test CA added to the simulated device only with `xcrun simctl
+keychain booted add-root-cert`, pages opened with `xcrun simctl openurl`, and the simulator
+erased afterwards. A simulator is not a real iPhone or iPad; its results are recorded as "the iOS
+simulator" in the design's section 5.
+
+`tests/safari-webdriver.mjs` has two options for this:
+
+- `--simulator`: the session asks for `platformName` `iOS` and `safari:useSimulator` true.
+  Results go to `results/safari-ios-sim.jsonl` unless `--out` says otherwise.
+- `--device <name>`: `safari:deviceName` (with `platformName` `iOS`), for example
+  `--device "iPhone 17"`.
+
+**On 2026-12-01 safaridriver refused every such session** with "Could not create a session: Could
+not find any session hosts that match the requested capabilities." (`{browserName safari,
+platformName iOS}` alone answered "Some devices were found, but could not be used:" with an empty
+list), also after `RemoteAutomationEnabled`, `WebInspectorEnabled` and
+`WebKitRemoteInspectorEnabled` were set to 1 in the simulated device's `com.apple.mobilesafari`
+defaults. Xcode was then a private copy selected with `DEVELOPER_DIR`, and the system developer
+directory (`xcode-select`) was the Command Line Tools. **The cause is unconfirmed**; one guess is
+that safaridriver finds simulators through the system developer directory, not `DEVELOPER_DIR`.
+So this mode has never run a test.

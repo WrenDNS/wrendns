@@ -1491,6 +1491,14 @@
           "description": "Device name, shown everywhere and usable in `$client=` rules.",
           "type": "string",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "owner": {
+          "description": "REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand\n(at most 128 bytes). Shown with the device and nothing else: it never names a device in DNS,\nmatches a client or chooses a group. At privacy level 1 and above the web UI and the API\nshow it hashed, as they show names.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         }
       },
       "additionalProperties": false,

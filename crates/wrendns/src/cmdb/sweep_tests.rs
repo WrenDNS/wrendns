@@ -69,7 +69,13 @@ const SWEPT: &[&str] = &[
     "GET /api/v1/observations",
     "GET /api/v1/observations/snapshot",
     "GET /api/v1/observations/status",
+    // REQ: DSC-919 (T31.10a) - the CMDB companion's display hint: its path names the CMDB, so the
+    // sweep writes one whose name holds the marker, on a device whose owner holds it too.
+    "PUT /api/v1/clients/{id}/cmdb-hint",
 ];
+
+/// The registry ID of the configured client the sweep writes a CMDB hint for.
+const HINTED: &str = "dev_abababababababababababababababab";
 
 /// A log written to memory.
 #[derive(Clone, Default)]
@@ -126,7 +132,8 @@ fn toml_str(s: &str) -> String {
 fn config_toml() -> String {
     let mut t = String::from(
         "[node]\nname = \"zqmark-node\"\n[cmdb]\nenabled = true\n[cmdb_feed]\nenabled = true\n[telemetry.qlog]\nprivacy_level = 1\n\
-         [[client]]\nname = \"zqmark-laptop\"\nmatch = [\"aa:bb:cc:00:00:02\"]\n",
+         [[client]]\nname = \"zqmark-laptop\"\nmatch = [\"aa:bb:cc:00:00:02\"]\n\
+         owner = \"zqmark-owner\"\nid = \"dev_abababababababababababababababab\"\n",
     );
     for (i, n) in ROUTERS.iter().enumerate() {
         t.push_str(&format!(
@@ -250,11 +257,13 @@ async fn wait(what: &str, mut ok: impl FnMut() -> bool) {
 
 /// REQ: DSC-918 (T31.9b eighth review; ADR-1118 note (m)) - the routes of the CMDB's and the
 /// feed's handlers, whatever their paths: every `#[utoipa::path(<method>, path = "...")]` and every
-/// `.route("...", <method>(...))` in `cmdb_api.rs` and `observations_api.rs`, as `METHOD /path`.
+/// `.route("...", <method>(...))` in `cmdb_api.rs`, `observations_api.rs` and (DSC-919, T31.10a)
+/// `cmdb_hint_api.rs`, as `METHOD /path`.
 fn handler_routes() -> std::collections::BTreeSet<String> {
-    const SOURCES: [&str; 2] = [
+    const SOURCES: [&str; 3] = [
         include_str!("../../../wrendns-api/src/cmdb_api.rs"),
         include_str!("../../../wrendns-api/src/observations_api.rs"),
+        include_str!("../../../wrendns-api/src/cmdb_hint_api.rs"),
     ];
     const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
     let mut out = std::collections::BTreeSet::new();
@@ -349,7 +358,7 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
         vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
         wrendns_api::auth::Settings::default(),
     );
-    let cfg = h.src.config.load_full();
+    let mut cfg = h.src.config.load_full();
     assert_eq!(cfg.telemetry.qlog.privacy_level, 1);
     assert_eq!(
         cfg.discovery
@@ -409,6 +418,35 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
         .unwrap();
     let op = bearer_for(&h, user.id, "admin", None);
     let companion = bearer_for(&h, h.admin_id, "admin", Some("cmdb:observe"));
+
+    // REQ: DSC-919, DSC-918 (T31.10a merged into T31.9b) - a CMDB hint whose name holds the marker,
+    // on the device whose configured owner holds it too, written before the sources are read: its
+    // answer, its audit entry and every CMDB and feed way out after it are searched.
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let (s, t) = call(
+        &h,
+        &op,
+        "PUT",
+        &format!("/api/v1/clients/{HINTED}/cmdb-hint"),
+        Some(&json!({
+            "uid": "ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "name": "zqmark-hinted",
+            "class": "computer",
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["after"]["nameHidden"], true, "{t}");
+    seen.push(("the CMDB hint's answer".to_owned(), t));
+    cfg = h.src.config.load_full();
+    assert!(
+        cfg.client
+            .iter()
+            .any(|c| c.owner.as_ref().map(wrendns_config::SafeString::as_str)
+                == Some("zqmark-owner")),
+        "the device's owner holds the marker"
+    );
 
     // The node: the CMDB and the feed on this node, the sources through the adapters.
     let dir = tempfile::tempdir().unwrap();
@@ -477,7 +515,6 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
     .await;
     wait("the status", || !rt.status().sources.is_empty()).await;
 
-    let mut seen: Vec<(String, String)> = Vec::new();
     let mut keep = |what: &str, text: String| seen.push((what.to_owned(), text));
 
     // The reads.
