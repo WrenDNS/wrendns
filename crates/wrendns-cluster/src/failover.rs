@@ -105,9 +105,9 @@ pub fn answer(cluster: &Cluster, peer: &str, body: &[u8]) -> Result<Vec<u8>, Str
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (reply, ballot) = if let Some(el) = guard.as_mut() {
-        let (reply, outs) = el.on_ask(&ask, now);
-        let changed = outs.contains(&Out::Persist);
-        (reply, changed.then(|| el.ballot.clone()))
+        // Stored (or refused) before the vote leaves this node.
+        let reply = answer_with_election(el, &ask, now, |b| cluster.identity.save_ballot(b))?;
+        (reply, None)
     } else {
         let mut b = load_ballot(cluster, now);
         let before = b.clone();
@@ -129,6 +129,52 @@ pub fn answer(cluster: &Cluster, peer: &str, body: &[u8]) -> Result<Vec<u8>, Str
         cluster.note_vote(&ask.candidate, ask.epoch);
     }
     serde_json::to_vec(&reply).map_err(|e| e.to_string())
+}
+
+/// REQ: CLU-005 (fork #264) - the running election's answer to `ask`: decides it, and keeps the
+/// decision only when a ballot that changed is stored. When `store` fails the ballot and the phase
+/// are put back as they were and the answer is an error: nothing was granted. Without this the
+/// ballot in memory would run ahead of the disk, and the next ask of the same candidate (a retry)
+/// would be granted with no vote on disk, which a restart could then forget (a second vote for the
+/// epoch: I1 of `docs/design/election-fallback.md`).
+fn answer_with_election(
+    el: &mut Elector,
+    ask: &Ask,
+    now: u64,
+    store: impl FnOnce(&Ballot) -> Result<(), String>,
+) -> Result<Reply, String> {
+    let (ballot, phase) = (el.ballot.clone(), el.phase.clone());
+    let (reply, outs) = el.on_ask(ask, now);
+    if outs.contains(&Out::Persist)
+        && let Err(e) = store(&el.ballot)
+    {
+        el.ballot = ballot;
+        el.phase = phase;
+        return Err(e);
+    }
+    Ok(reply)
+}
+
+/// REQ: CLU-005 (fork #264) - a node whose own ballot could not be stored sends nothing this turn.
+/// `outs` came from a turn that changed the ballot (it holds `Out::Persist`): the node's vote for
+/// itself, or for the epoch it leads. Its asks must not leave before that vote is on disk, or
+/// others could vote for it, and a restart that forgot the vote could give the epoch to another node
+/// (one vote per voter per epoch). So the `Send`s are dropped, the ballot is put back as it was
+/// before the turn (`before`), and a pre-vote or real round that the turn started is given up:
+/// the node tries again after `retry_ms`. A leader keeps its phase: its lease comes only from rounds
+/// that went out, and none did, so it stops being writable when its last lease ends (a leader's
+/// lease rests on a stored ballot). Other outputs (`Elected`, `StepDown`) stay.
+pub fn withhold_unstored(
+    el: &mut Elector,
+    before: &Ballot,
+    mut outs: Vec<Out>,
+    now: u64,
+    retry_ms: u64,
+) -> Vec<Out> {
+    outs.retain(|o| !matches!(o, Out::Send { .. } | Out::Persist));
+    el.ballot = before.clone();
+    el.give_up_round(now, retry_ms);
+    outs
 }
 
 /// REQ: CLU-005 (ADR-960) — a node with no running election (manual mode, or not a voter)
@@ -252,6 +298,28 @@ fn meta_stamp(cluster: &Cluster) -> Option<std::time::SystemTime> {
         .ok()
 }
 
+/// REQ: CLU-005 (fork #264) - durable before any request for votes leaves this node: stores the
+/// ballot when the turn changed it, and when that fails withholds the turn's asks
+/// ([`withhold_unstored`]).
+fn store_or_withhold(
+    cluster: &Cluster,
+    el: &mut Elector,
+    before: &Ballot,
+    outs: Vec<Out>,
+    now: u64,
+    retry_ms: u64,
+) -> Vec<Out> {
+    if outs.contains(&Out::Persist)
+        && let Err(e) = cluster.identity.save_ballot(&el.ballot)
+    {
+        warn!(
+            "cluster: can't store this node's ballot, so no vote request leaves it this turn: {e}"
+        );
+        return withhold_unstored(el, before, outs, now, retry_ms);
+    }
+    outs
+}
+
 /// One turn of the election, under its lock: returns what to send and do.
 fn step(
     cluster: &Cluster,
@@ -325,6 +393,7 @@ fn step(
     let Some(el) = guard.as_mut() else {
         return Vec::new();
     };
+    let stored_ballot = el.ballot.clone();
     let local = cluster.local_state();
     el.applied = (local.epoch, local.applied_seq);
     // REQ: OPS-010 (ADR-118) — in maintenance this node votes but doesn't stand; a primary
@@ -364,6 +433,7 @@ fn step(
     let before = leader_round(el);
     outs.extend(el.tick(now, jitter));
     log_round(el, before, now);
+    let outs = store_or_withhold(cluster, el, &stored_ballot, outs, now, jitter);
     // A primary writes only while its lease holds.
     cluster.set_lease_ok(!cluster.is_primary() || el.writable(now));
     let (fb_name, fb_since, fb_epoch) = fallback_known(el, primary, now);
@@ -383,12 +453,6 @@ fn step(
         fallback_since_ms: fb_since,
         fallback_heard_epoch: fb_epoch,
     });
-    // Durable before any request for votes leaves this node.
-    if outs.contains(&Out::Persist)
-        && let Err(e) = cluster.identity.save_ballot(&el.ballot)
-    {
-        warn!("cluster: can't store this node's ballot: {e}");
-    }
     outs
 }
 
@@ -727,6 +791,7 @@ fn name_fallback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::election::Phase;
 
     // REQ: CLU-005 (ADR-960) — a node in manual mode refuses a real vote but answers a pre-vote.
     #[test]
@@ -770,6 +835,110 @@ mod tests {
         assert!(!resumes_as_primary(Role::Replica, 1, true));
         assert!(!resumes_as_primary(Role::Primary, 0, true));
         assert!(!resumes_as_primary(Role::Primary, 1, false));
+    }
+
+    fn voter(id: &str) -> Elector {
+        let ids: Vec<String> = ["x", "y", "z"].iter().map(|v| (*v).to_owned()).collect();
+        Elector::new(id, ids, true, Ballot::default())
+    }
+
+    fn real_ask(epoch: u64, who: &str) -> Ask {
+        Ask {
+            epoch,
+            candidate: who.into(),
+            round: 1,
+            pre: false,
+            applied: (0, 0),
+            fallback: None,
+        }
+    }
+
+    // REQ: CLU-005 (fork #264) - when the node's own ballot can't be stored, the asks of that turn
+    // don't leave it: the sends are dropped, the ballot is as it was, the round is given up, and
+    // the node can still vote once in the epoch it asked for (one vote per voter per epoch).
+    #[test]
+    fn clu_005_fork_264_a_ballot_that_cannot_be_stored_sends_nothing() {
+        let mut x = voter("x");
+        let before = x.ballot.clone();
+        let _ = x.tick(0, 0);
+        let Phase::PreCandidate { round, .. } = x.phase else {
+            panic!("a pre-vote")
+        };
+        let granted = Reply {
+            round,
+            granted: true,
+            epoch: 0,
+        };
+        // The real round starts: its own vote changes the ballot, and its asks go to y and z.
+        let outs = x.on_reply("y", &granted, 10);
+        assert!(outs.contains(&Out::Persist));
+        assert_eq!(
+            outs.iter()
+                .filter(|o| matches!(o, Out::Send { ask, .. } if !ask.pre))
+                .count(),
+            2
+        );
+        assert_eq!(x.ballot.candidate, "x");
+        // The store fails.
+        let outs = withhold_unstored(&mut x, &before, outs, 10, 1_000);
+        assert!(
+            outs.iter()
+                .all(|o| !matches!(o, Out::Send { .. } | Out::Persist)),
+            "{outs:?}"
+        );
+        assert_eq!(
+            x.ballot, before,
+            "the vote for itself is gone with the asks"
+        );
+        assert_eq!(x.phase, Phase::Follower, "the candidacy is given up");
+        // It doesn't try again before the retry, and can still vote once in epoch 1.
+        assert!(x.tick(500, 0).is_empty(), "waits for its retry");
+        let (r, _) = x.on_ask(&real_ask(1, "z"), 600);
+        assert!(r.granted, "its vote for epoch 1 is still free");
+        let (r, _) = x.on_ask(&real_ask(1, "y"), 601);
+        assert!(!r.granted, "and only once");
+        // After the retry it stands again, for the next epoch.
+        let outs = x.tick(1_200 + LEASE_MS, 0);
+        assert!(
+            outs.iter().any(|o| matches!(o, Out::Send { .. })),
+            "{outs:?}"
+        );
+    }
+
+    // REQ: CLU-005 (fork #264) - an answer whose vote can't be stored grants nothing, and the next
+    // ask of the same candidate is not granted from memory either; once the store works it is.
+    #[test]
+    fn clu_005_fork_264_an_answer_whose_vote_cannot_be_stored_grants_nothing() {
+        let mut y = voter("y");
+        let failing = |_: &Ballot| Err("disk full".to_owned());
+        for t in [1_000, 2_000] {
+            let r = answer_with_election(&mut y, &real_ask(1, "z"), t, failing);
+            assert_eq!(r, Err("disk full".to_owned()));
+            assert_eq!(y.ballot, Ballot::default(), "the vote isn't kept in memory");
+        }
+        // A pre-vote changes nothing and needs no store.
+        let pre = Ask {
+            pre: true,
+            ..real_ask(1, "z")
+        };
+        assert!(
+            answer_with_election(&mut y, &pre, 2_500, failing)
+                .unwrap()
+                .granted
+        );
+        // The store works again: the vote is granted, stored, and kept.
+        let stored = std::cell::RefCell::new(None);
+        let r = answer_with_election(&mut y, &real_ask(1, "z"), 3_000, |b| {
+            *stored.borrow_mut() = Some(b.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert!(r.granted);
+        assert_eq!(
+            stored.borrow().as_ref().map(|b| b.candidate.as_str()),
+            Some("z")
+        );
+        assert_eq!((y.ballot.epoch, y.ballot.candidate.as_str()), (1, "z"));
     }
 
     fn record(id: &str, eligible: bool, witness: bool) -> crate::node::NodeRecord {

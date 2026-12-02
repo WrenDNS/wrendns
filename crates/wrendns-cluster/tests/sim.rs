@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use wrendns_cluster::election::{
     Ask, Ballot, Choice, Contender, Elector, LEASE_MS, Mutation, Out, Reply, choose_fallback,
 };
+use wrendns_cluster::failover;
 
 /// xorshift64*: deterministic per seed.
 struct Rng(u64);
@@ -80,6 +81,8 @@ struct Node {
     granted: HashMap<usize, u64>,
     /// When it went down (real ms): the primary sees a node as up for 15 s after that.
     down_at: Option<u64>,
+    /// The store fails (fork #264): a ballot that changes cannot be written.
+    store_down: bool,
     /// How often this node ticks (the server's is 250 ms) and the phase of its ticks.
     tick_period: u64,
     tick_phase: u64,
@@ -114,6 +117,8 @@ struct Sim {
     lagged: Vec<Version>,
     /// What a liveness schedule changes (all off in the random schedules).
     hooks: Hooks,
+    /// The candidate each voter granted a real vote to, by epoch: one per voter per epoch.
+    votes: HashMap<(usize, u64), String>,
 }
 
 type Version = (u64, u64);
@@ -143,7 +148,10 @@ enum Jitter {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // switches of the schedules
 struct Hooks {
+    /// Stores fail now and then (fork #264).
+    store_faults: bool,
     /// Delays 0 to 50 ms with no loss (a liveness schedule), or this fixed delay.
     light: bool,
     fixed_delay: Option<u64>,
@@ -205,6 +213,7 @@ impl Sim {
                     led_since: None,
                     granted: HashMap::new(),
                     down_at: None,
+                    store_down: false,
                     tick_period: STEP_MS,
                     tick_phase: 0,
                 }
@@ -225,7 +234,18 @@ impl Sim {
             acks: vec![VecDeque::new(); n],
             lagged: vec![(0, 0); n],
             hooks: Hooks::default(),
+            votes: HashMap::new(),
         }
+    }
+
+    /// REQ: CLU-005 (fork #264) - what `failover::step` does when a node ballot cannot be
+    /// stored: the asks of the turn do not leave and the ballot is as it was. `before` is the
+    /// ballot at the start of the turn.
+    fn guard(&mut self, i: usize, before: &Ballot, outs: Vec<Out>, now: u64) -> Vec<Out> {
+        if self.nodes[i].store_down && outs.contains(&Out::Persist) {
+            return failover::withhold_unstored(&mut self.nodes[i].el, before, outs, now, 1_000);
+        }
+        outs
     }
 
     /// Resolves a rule's target for a message from the primary `from`.
@@ -322,6 +342,19 @@ impl Sim {
         for o in outs {
             match o {
                 Out::Send { to, ask } => {
+                    let own = self.nodes[i].el.ballot.epoch == ask.epoch
+                        && self.nodes[i].el.ballot.candidate == self.ids[i];
+                    if !ask.pre && own {
+                        // A real ask leaving with the ballot for itself: that vote is on disk by now.
+                        let prev = self.votes.insert((i, ask.epoch), self.ids[i].clone());
+                        assert!(
+                            prev.as_ref().is_none_or(|p| *p == self.ids[i]),
+                            "{} asked in epoch {} after a vote for {:?}",
+                            self.ids[i],
+                            ask.epoch,
+                            prev
+                        );
+                    }
                     let j = self.idx(&to);
                     self.send(real, i, j, Msg::Ask(ask));
                 }
@@ -375,7 +408,28 @@ impl Sim {
             let now = self.nodes[to].now(real);
             match m {
                 Msg::Ask(ask) => {
+                    let snap = (
+                        self.nodes[to].el.ballot.clone(),
+                        self.nodes[to].el.phase.clone(),
+                    );
                     let (reply, outs) = self.nodes[to].el.on_ask(&ask, now);
+                    if self.nodes[to].store_down && outs.contains(&Out::Persist) {
+                        // The vote cannot be stored: nothing is granted, nothing is kept.
+                        self.nodes[to].el.ballot = snap.0;
+                        self.nodes[to].el.phase = snap.1;
+                        continue;
+                    }
+                    if reply.granted && !ask.pre {
+                        let prev = self.votes.insert((to, ask.epoch), ask.candidate.clone());
+                        assert!(
+                            prev.as_ref().is_none_or(|p| *p == ask.candidate),
+                            "{} voted twice in epoch {}: for {:?} and {}",
+                            self.ids[to],
+                            ask.epoch,
+                            prev,
+                            ask.candidate
+                        );
+                    }
                     if self.hooks.light && reply.granted && !ask.pre && from == self.hooks.primary {
                         #[allow(
                             clippy::cast_precision_loss,
@@ -390,14 +444,18 @@ impl Sim {
                 }
                 Msg::Reply(r) => {
                     let who = self.ids[from].clone();
+                    let before = self.nodes[to].el.ballot.clone();
                     let outs = self.nodes[to].el.on_reply(&who, &r, now);
+                    let outs = self.guard(to, &before, outs, now);
                     if r.granted && self.nodes[to].el.leading().is_some() {
                         self.nodes[to].granted.insert(from, now);
                     }
                     self.handle(real, to, outs);
                 }
                 Msg::Replicate(epoch, h) => {
+                    let before = self.nodes[to].el.ballot.clone();
                     let outs = self.nodes[to].el.observe(epoch, now);
+                    let outs = self.guard(to, &before, outs, now);
                     self.handle(real, to, outs);
                     self.adopt(to, epoch, h);
                     let applied = self.nodes[to].el.applied;
@@ -460,6 +518,19 @@ impl Sim {
                     }
                 }
             }
+            // REQ: CLU-005 (fork #264) - a store fails for a while, then works again.
+            if self.hooks.store_faults {
+                for i in 0..n {
+                    let flip = if self.nodes[i].store_down {
+                        0.02
+                    } else {
+                        0.004
+                    };
+                    if self.rng.chance(flip) {
+                        self.nodes[i].store_down = !self.nodes[i].store_down;
+                    }
+                }
+            }
             // OPS-010 — nodes enter and leave maintenance; a primary entering hands over.
             for i in 0..n {
                 if self.nodes[i].up && self.rng.chance(0.002) {
@@ -488,7 +559,9 @@ impl Sim {
                 };
                 // REQ: CLU-005 (ADR-1130) - the primary names its fallback once per tick.
                 self.name_fallback(real, i);
+                let before = self.nodes[i].el.ballot.clone();
                 let outs = self.nodes[i].el.tick(now, jitter);
+                let outs = self.guard(i, &before, outs, now);
                 self.handle(real, i, outs);
             }
             // OPS-010 — a primary handing over writes for at most one lease from then on.
@@ -628,13 +701,22 @@ struct Outcome {
 }
 
 fn run(seed: u64) -> Outcome {
+    run_with(seed, false)
+}
+
+fn run_with(seed: u64, store_faults: bool) -> Outcome {
     let mut sim = Sim::new(seed);
+    sim.hooks.store_faults = store_faults;
     let length = 30_000 + sim.rng.below(150_000);
     let mut real = 0;
     while real < length {
         sim.step(real, true);
         real += STEP_MS;
     }
+    for node in &mut sim.nodes {
+        node.store_down = false;
+    }
+    sim.hooks.store_faults = false;
     let took = sim.heal(real);
     assert!(
         took.is_some(),
@@ -694,6 +776,25 @@ fn clu_005_sim_randomized_partition_schedules() {
     eprintln!(
         "{n} schedules: {epochs} primaries elected ({failovers} schedules with a failover), {writes} writes, {orphans} orphaned and reported; seconds to a primary after healing (bucket → count): {hist:?}, worst {worst} ms"
     );
+    assert!(
+        failovers * 2 > n,
+        "the schedules should mostly include failovers"
+    );
+}
+
+// REQ: CLU-005 (fork #264) - a node whose ballot cannot be stored now and then, with restarts from
+// what is stored: never two writers, never a second vote in an epoch (checked at every grant),
+// and a primary within a minute of healing.
+#[test]
+fn clu_005_sim_a_failed_store_followed_by_a_restart_gives_no_second_vote() {
+    let n: u64 = std::env::var("WRENDNS_SIM_SCHEDULES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(if cfg!(debug_assertions) { 200 } else { 10_000 });
+    let mut failovers = 0;
+    for seed in 1..=n {
+        failovers += u64::from(run_with(seed, true).epochs > 1);
+    }
     assert!(
         failovers * 2 > n,
         "the schedules should mostly include failovers"
