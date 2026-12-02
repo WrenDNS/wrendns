@@ -996,43 +996,230 @@ async fn git_primary_with_left_out() -> (
     Arc<wrendns_cluster::net::Cluster>,
     tempfile::TempDir,
 ) {
-    let (c, d) = crate::secrets_api_tests::lone_primary("gitops");
-    let h = harness_toml(
+    let (h, c, d) = primary_with_rows(
+        "gitops",
         "[cluster]\nconfig_source = \"gitops\"\n",
-        Some(Arc::clone(&c)),
-        vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
-        wrendns_api::auth::Settings::default(),
-    );
-    let state = h.auth.state();
-    for (kind, name, body) in [
-        (
-            SINK,
-            "old",
-            json!({"type": "webhook", "url": "https://c.example/in?secret=PlantedS1nk"}),
-        ),
-        (
-            SINK,
-            "old2",
-            json!({"type": "syslog", "address": "tcp://u:PlantedSys9@c.example:514"}),
-        ),
-        (
-            OTLP,
-            "default",
-            json!({"endpoint": "http://c.example:4318/?jwt=PlantedOtlp"}),
-        ),
-        (SINK, "fine", webhook()),
-    ] {
-        state
-            .put_managed(kind, name, &body.to_string(), None, None, 1, "test")
-            .unwrap();
-    }
-    reload(&h).await;
+        &[
+            (
+                SINK,
+                "old",
+                json!({"type": "webhook", "url": "https://c.example/in?secret=PlantedS1nk"}),
+            ),
+            (
+                SINK,
+                "old2",
+                json!({"type": "syslog", "address": "tcp://u:PlantedSys9@c.example:514"}),
+            ),
+            (
+                OTLP,
+                "default",
+                json!({"endpoint": "http://c.example:4318/?jwt=PlantedOtlp"}),
+            ),
+            (SINK, "fine", webhook()),
+        ],
+    )
+    .await;
     let t = &h.src.config.load_full().telemetry;
     assert_eq!(t.managed_sink_left_out.len(), 2);
     assert!(t.managed_otlp_left_out.is_some());
     assert!(t.managed_sink.iter().any(|s| s.name.as_str() == "fine"));
     settle(&h);
     (h, c, d)
+}
+
+/// The primary of a lone cluster with configuration authority `authority`, its own file `toml`,
+/// holding `rows` in `state.db`, reloaded once so that the rows are merged (or left out).
+async fn primary_with_rows(
+    authority: &str,
+    toml: &str,
+    rows: &[(&str, &str, Value)],
+) -> (
+    Harness,
+    Arc<wrendns_cluster::net::Cluster>,
+    tempfile::TempDir,
+) {
+    let (c, d) = crate::secrets_api_tests::lone_primary(authority);
+    let h = harness_toml(
+        toml,
+        Some(Arc::clone(&c)),
+        vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
+        wrendns_api::auth::Settings::default(),
+    );
+    let state = h.auth.state();
+    for (kind, name, body) in rows {
+        state
+            .put_managed(kind, name, &body.to_string(), None, None, 1, "test")
+            .unwrap();
+    }
+    reload(&h).await;
+    (h, c, d)
+}
+
+/// `method target` answers 409 `gitops_managed`, as a dry run and as a real call.
+async fn assert_git_refused(h: &Harness, method: &str, target: &str, body: Option<&Value>) {
+    for t in [format!("{target}?dryRun=true"), target.to_owned()] {
+        let (s, _, v) = h.call(method, &t, body).await;
+        assert_eq!(
+            (s, v["code"].clone()),
+            (StatusCode::CONFLICT, json!("gitops_managed")),
+            "{method} {t}: {v}"
+        );
+    }
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (amended 2026-12-02, review of 2026-12-02) - the exception is
+/// for an entry left out because its URL holds a credential, and no other: on the Git primary, a
+/// stored sink left out for another reason (over the limit of sinks; a webhook with no `url`) and
+/// an export left out for another reason (a bad header name) are refused on `DELETE` with 409
+/// `gitops_managed`, real and dry run, and their rows stay.
+#[tokio::test]
+async fn api_014_git_refuses_a_delete_of_an_entry_left_out_for_another_reason() {
+    let mut rows: Vec<(&str, String, Value)> = (0..17)
+        .map(|i| {
+            (
+                SINK,
+                format!("s{i:02}"),
+                json!({"type": "webhook", "url": format!("https://c.example/in{i}")}),
+            )
+        })
+        .collect();
+    rows.push((SINK, "nourl".to_owned(), json!({"type": "webhook"})));
+    rows.push((
+        OTLP,
+        "default".to_owned(),
+        json!({"endpoint": "http://c.example:4318/", "header_refs": {"bad header": "s1"}}),
+    ));
+    let rows: Vec<(&str, &str, Value)> = rows
+        .iter()
+        .map(|(k, n, b)| (*k, n.as_str(), b.clone()))
+        .collect();
+    let (h, _c, _d) =
+        primary_with_rows("gitops", "[cluster]\nconfig_source = \"gitops\"\n", &rows).await;
+    let t = &h.src.config.load_full().telemetry;
+    let mut left: Vec<&str> = t
+        .managed_sink_left_out
+        .iter()
+        .map(|(s, _)| s.name.as_str())
+        .collect();
+    left.sort_unstable();
+    assert_eq!(left, ["nourl", "s16"], "{:?}", t.managed_sink_left_out);
+    assert!(t.managed_otlp.is_none() && t.managed_otlp_left_out.is_some());
+    for name in left {
+        assert_git_refused(&h, "DELETE", &format!("{SINKS}/{name}"), None).await;
+    }
+    assert_git_refused(&h, "DELETE", OTLP_PUT, None).await;
+    assert_eq!(stored(&h, SINK).len(), 18, "no row is removed");
+    assert_eq!(stored(&h, OTLP), ["default"]);
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (amended 2026-12-02, review of 2026-12-02) - a running stored
+/// OTLP export (a clean endpoint) is not left out: on the Git primary its `DELETE` is 409
+/// `gitops_managed`, real and dry run, and its row stays.
+#[tokio::test]
+async fn api_014_git_refuses_a_delete_of_a_running_export() {
+    let (h, _c, _d) = primary_with_rows(
+        "gitops",
+        "[cluster]\nconfig_source = \"gitops\"\n",
+        &[(
+            OTLP,
+            "default",
+            json!({"endpoint": "http://c.example:4318/"}),
+        )],
+    )
+    .await;
+    let t = &h.src.config.load_full().telemetry;
+    assert!(t.managed_otlp.is_some() && t.managed_otlp_left_out.is_none());
+    assert_git_refused(&h, "DELETE", OTLP_PUT, None).await;
+    assert_eq!(stored(&h, OTLP), ["default"]);
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (amended 2026-12-02, review of 2026-12-02) - the exception is
+/// for the primary whose own configuration comes from Git: under the Git authority, a primary
+/// whose file names no Git source refuses the delete of a credential-holding left-out sink or
+/// export (409 `gitops_managed`, real and dry run).
+#[tokio::test]
+async fn api_014_git_left_out_delete_needs_a_git_capable_node() {
+    let (h, _c, _d) = primary_with_rows(
+        "gitops",
+        "",
+        &[
+            (
+                SINK,
+                "old",
+                json!({"type": "webhook", "url": "https://c.example/in?secret=PlantedS1nk"}),
+            ),
+            (
+                OTLP,
+                "default",
+                json!({"endpoint": "http://c.example:4318/?jwt=PlantedOtlp"}),
+            ),
+        ],
+    )
+    .await;
+    let t = &h.src.config.load_full().telemetry;
+    assert_eq!(t.managed_sink_left_out.len(), 1);
+    assert!(t.managed_otlp_left_out.is_some());
+    assert_git_refused(&h, "DELETE", &format!("{SINKS}/old"), None).await;
+    assert_git_refused(&h, "DELETE", OTLP_PUT, None).await;
+    assert_eq!(stored(&h, SINK), ["old"]);
+    assert_eq!(stored(&h, OTLP), ["default"]);
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (amended 2026-12-02, review of 2026-12-02) - the exception is
+/// decided again under the write lock, from the stored rows: a left-out row replaced by a clean
+/// one without a reload (the loaded configuration still lists it as left out) is refused, 409
+/// `gitops_managed`, real and dry run, and the clean rows stay.
+#[tokio::test]
+async fn api_014_git_left_out_delete_is_decided_again_from_the_stored_rows() {
+    let (h, _c, _d) = git_primary_with_left_out().await;
+    let state = h.auth.state();
+    state
+        .put_managed(SINK, "old2", &webhook().to_string(), None, None, 2, "test")
+        .unwrap();
+    state
+        .put_managed(
+            OTLP,
+            "default",
+            &json!({"endpoint": "http://c.example:4318/"}).to_string(),
+            None,
+            None,
+            2,
+            "test",
+        )
+        .unwrap();
+    let t = &h.src.config.load_full().telemetry;
+    assert_eq!(t.managed_sink_left_out.len(), 2, "not reloaded");
+    assert!(t.managed_otlp_left_out.is_some(), "not reloaded");
+    assert_git_refused(&h, "DELETE", &format!("{SINKS}/old2"), None).await;
+    assert_git_refused(&h, "DELETE", OTLP_PUT, None).await;
+    assert_eq!(stored(&h, SINK), ["fine", "old", "old2"]);
+    assert_eq!(stored(&h, OTLP), ["default"]);
+}
+
+/// REQ: API-014 (ADR-1118, review of 2026-12-02) - a checkpoint a reader kept from finishing is
+/// run at the next sink write even when that write replaces nothing (no `before`): the old bytes
+/// are then gone and nothing is owed.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_014_the_next_sink_write_runs_an_owed_checkpoint() {
+    let h = bare();
+    plant_left_out(&h).await;
+    settle(&h);
+    let reader = hold_a_read(&h);
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/old"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(h.auth.state().checkpoint_owed());
+    let held = on_disk(&h, &["PlantedS1nk"]);
+    assert!(!held.is_empty(), "the reader kept the old bytes on disk");
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    let (s, _, out) = h
+        .call("PUT", &format!("{SINKS}/brand-new"), Some(&webhook()))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(out["before"].is_null(), "a new sink: {out}");
+    assert!(!h.auth.state().checkpoint_owed(), "the owed checkpoint ran");
+    let found = on_disk(&h, &["PlantedS1nk"]);
+    assert!(found.is_empty(), "the old bytes stay: {found:?}");
 }
 
 /// The names of the stored rows of `kind`.
@@ -1112,8 +1299,9 @@ async fn api_014_git_primary_refuses_every_other_write() {
     let (h, _c, _d) = git_primary_with_left_out().await;
     let clean_otlp = json!({"endpoint": "http://c.example:4318/"});
     let upstream = json!({"url": "tls://9.9.9.9", "tls_server_name": "dns.quad9.net"});
-    let refused: [(&str, String, Option<&Value>); 5] = [
+    let refused: [(&str, String, Option<&Value>); 6] = [
         ("DELETE", format!("{SINKS}/fine"), None),
+        ("DELETE", format!("{SINKS}/nope"), None),
         ("PUT", format!("{SINKS}/old"), Some(&webhook())),
         ("PUT", OTLP_PUT.to_owned(), Some(&clean_otlp)),
         ("PUT", format!("{SINKS}/new"), Some(&webhook())),

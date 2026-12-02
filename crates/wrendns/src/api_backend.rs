@@ -8756,13 +8756,7 @@ impl ApiBackend {
         if let Some(c) = &self.src.cluster
             && c.identity.reload().meta.config_authority == "gitops"
         {
-            return Some(
-                Problem::new(
-                    wrendns_api::problem::Code::GitopsManaged,
-                    "this cluster's configuration comes from Git",
-                )
-                .hint("change it in the Git repository; every node follows within seconds of the primary applying it"),
-            );
+            return Some(gitops_problem());
         }
         let m = crate::replication::applied(&cfg)?;
         let at = self
@@ -8784,13 +8778,16 @@ impl ApiBackend {
 
     /// REQ: API-014, CLU-003 (ADR-048 amended by the owner 2026-12-02) - the one write the Git
     /// refusal lets through: a `DELETE` of a stored telemetry sink or OTLP export that this node
-    /// itself left out at load (its URL counts as holding a credential), on the primary whose own
-    /// configuration comes from Git. It removes a stored credential and changes nothing Git
-    /// manages. Decided from the node's own left-out list in its configuration, never from the
+    /// itself left out at load because its URL counts as holding a credential, on the primary
+    /// whose own configuration comes from Git. It removes a stored credential and changes nothing
+    /// Git manages. Decided from the node's own left-out list in its configuration, never from the
     /// request (which supplies only the kind, the name and that it deletes): a sink that runs, a
-    /// sink the files define, any `PUT` (a replacing one too) and every other kind stay refused,
-    /// and so does every node that is not that primary (a replica, an emergency primary). The role
-    /// is checked before this, as for any sink write (admin).
+    /// sink the files define, an entry left out for another reason (over the limit of sinks, no
+    /// URL, any other validation reason), any `PUT` (a replacing one too) and every other kind
+    /// stay refused, and so does every node that is not that primary (a replica, an emergency
+    /// primary). The role is checked before this, as for any sink write (admin). This is the quick
+    /// refusal: [`Self::do_write_managed`] decides it again under the write lock from the stored
+    /// rows ([`left_out_for_a_credential`]).
     pub(crate) fn git_allows_left_out_delete(&self, w: &ManagedWrite) -> bool {
         if w.body.is_some() || !matches!(w.kind, ManagedKind::Sink | ManagedKind::Otlp) {
             return false;
@@ -8809,18 +8806,7 @@ impl ApiBackend {
         {
             return false;
         }
-        let t = &cfg.telemetry;
-        match w.kind {
-            ManagedKind::Sink => {
-                t.managed_sink_left_out
-                    .iter()
-                    .any(|(s, _)| s.name.as_str() == w.name)
-                    && !t.managed_sink.iter().any(|s| s.name.as_str() == w.name)
-                    && !t.sink.iter().any(|s| s.name.as_str() == w.name)
-            }
-            ManagedKind::Otlp => t.managed_otlp_left_out.is_some() && t.managed_otlp.is_none(),
-            _ => false,
-        }
+        left_out_for_a_credential(&cfg, w.kind, &w.name)
     }
 
     fn managed_names_of(&self, kind: &str) -> Vec<String> {
@@ -8958,6 +8944,19 @@ impl ApiBackend {
                     let current = state
                         .config_version()
                         .map_err(|e| Problem::internal(e.to_string()))?;
+                    // REQ: API-014, CLU-003 (ADR-048 amended 2026-12-02, review of 2026-12-02) -
+                    // the exception decided again here, under the write lock, from what the
+                    // plan merges (the files and the stored rows), not from the configuration
+                    // loaded earlier: a row stored since (a clean one) is refused as Git's.
+                    if left_out_delete {
+                        let merged = crate::managed::merge(
+                            &src.file_config.load_full(),
+                            &crate::managed::entries(&state),
+                        );
+                        if !merged.is_ok_and(|m| left_out_for_a_credential(&m, w.kind, &w.name)) {
+                            return Err(gitops_problem());
+                        }
+                    }
                     plan_managed(&src, &state, &w).map(|p| (p, current))
                 })
                 .await
@@ -9122,6 +9121,45 @@ impl ApiBackend {
             Ok(change(true, version))
         });
         detach_write(dry_run, work)
+    }
+}
+
+/// REQ: CLU-003, ADR-048 - the refusal of a configuration write under the Git authority.
+fn gitops_problem() -> Problem {
+    Problem::new(
+        wrendns_api::problem::Code::GitopsManaged,
+        "this cluster's configuration comes from Git",
+    )
+    .hint("change it in the Git repository; every node follows within seconds of the primary applying it")
+}
+
+/// REQ: API-014, CLU-003 (ADR-048 amended by the owner 2026-12-02) - in `cfg`, the stored sink
+/// `name` (or the stored OTLP export) is left out and its URL counts as holding a credential by
+/// the existing rule (`credentials::redact_url` finds one: for a sink in its `url` or `address`,
+/// for the export in its `endpoint`); a sink that runs or that the files define is not.
+pub(crate) fn left_out_for_a_credential(
+    cfg: &wrendns_config::Config,
+    kind: ManagedKind,
+    name: &str,
+) -> bool {
+    let holds = |u: Option<&wrendns_config::SafeString>| {
+        u.is_some_and(|u| wrendns_config::credentials::redact_url(u.as_str()).is_some())
+    };
+    let t = &cfg.telemetry;
+    match kind {
+        ManagedKind::Sink => {
+            t.managed_sink_left_out.iter().any(|(s, _)| {
+                s.name.as_str() == name && (holds(s.url.as_ref()) || holds(s.address.as_ref()))
+            }) && !t.managed_sink.iter().any(|s| s.name.as_str() == name)
+                && !t.sink.iter().any(|s| s.name.as_str() == name)
+        }
+        ManagedKind::Otlp => {
+            t.managed_otlp.is_none()
+                && t.managed_otlp_left_out
+                    .as_ref()
+                    .is_some_and(|(o, _)| holds(o.endpoint.as_ref()))
+        }
+        _ => false,
     }
 }
 
