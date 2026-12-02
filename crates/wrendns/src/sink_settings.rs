@@ -291,6 +291,16 @@ pub(crate) fn parse_otlp(body: &serde_json::Value) -> Result<OtlpConfig, Problem
     Ok(o)
 }
 
+/// `v` with each URL field of `fields` shown as the list shows it (its credential redacted).
+fn urls_shown(mut v: serde_json::Value, fields: &[&str]) -> serde_json::Value {
+    for f in fields {
+        if let Some(u) = v.get(*f).and_then(serde_json::Value::as_str) {
+            v[*f] = serde_json::Value::String(wrendns_config::credentials::url_shown(u));
+        }
+    }
+    v
+}
+
 /// REQ: API-016 - plans a `PUT` or `DELETE` of a sink or of the OTLP export.
 pub(crate) fn plan(
     src: &Sources,
@@ -334,7 +344,18 @@ fn plan_sink(
             .find(|s| s.name.as_str() == name)
             .and_then(|s| serde_json::to_value(s).ok())
     };
-    let before = find(&before_cfg);
+    // REQ: API-014, CLU-004 (ADR-1118) - a stored sink left out at load (at upgrade, one whose URL
+    // holds a credential this version counts) exists: a DELETE removes its row, and a PUT is seen
+    // to replace it. Its URL and address are shown redacted.
+    let before = find(&before_cfg).or_else(|| {
+        before_cfg
+            .telemetry
+            .managed_sink_left_out
+            .iter()
+            .find(|(s, _)| s.name.as_str() == name)
+            .and_then(|(s, _)| serde_json::to_value(s).ok())
+            .map(|v| urls_shown(v, &["url", "address"]))
+    });
     let (body, stored_body) = if let Some(v) = &w.body {
         let s = parse_sink(&name, v)?;
         if before.is_none() && entries.sinks.len() >= MAX_SINKS {
@@ -422,7 +443,16 @@ fn plan_otlp(
             .as_ref()
             .and_then(|o| serde_json::to_value(o).ok())
     };
-    let before = find(&before_cfg);
+    // REQ: API-014, CLU-004 (ADR-1118) - a stored export left out at load exists, as a left-out
+    // sink does: a DELETE removes its row, a PUT is seen to replace it, its endpoint redacted.
+    let before = find(&before_cfg).or_else(|| {
+        before_cfg
+            .telemetry
+            .managed_otlp_left_out
+            .as_ref()
+            .and_then(|(o, _)| serde_json::to_value(o).ok())
+            .map(|v| urls_shown(v, &["endpoint"]))
+    });
     let (stored_body, redirect) = if let Some(v) = &w.body {
         let o = parse_otlp(v)?;
         let redirect = otlp_references(src, &before_cfg, &o)?;
@@ -585,10 +615,10 @@ pub(crate) fn config_entry(
     s: &SinkConfig,
     from_file: bool,
 ) -> wrendns_api::model::ConfigEntry {
-    let mut definition = serde_json::to_value(s).unwrap_or_default();
-    if let Some(u) = definition.get("url").and_then(serde_json::Value::as_str) {
-        definition["url"] = serde_json::Value::String(wrendns_config::credentials::url_shown(u));
-    }
+    let mut definition = urls_shown(
+        serde_json::to_value(s).unwrap_or_default(),
+        &["url", "address"],
+    );
     if !from_file && s.kind == SinkKind::File {
         let dir = std::path::Path::new(cfg.node.data_dir.as_str()).join("sinks");
         if let Some(n) = s

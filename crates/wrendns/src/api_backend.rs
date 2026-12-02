@@ -4432,7 +4432,9 @@ impl Backend for ApiBackend {
             rows("router", &cfg.router, &file.router, &e.routers, &mut out);
         }
         // REQ: API-016 (T23.11, ADR-984) — the event sinks in effect: the files' (read-only here)
-        // and the ones made in the UI. A file sink made in the UI shows its file name.
+        // and the ones made in the UI. A file sink made in the UI shows its file name. REQ:
+        // API-014, CLU-004 (ADR-1118) - one left out at load is listed too, so the editor offers
+        // Remove for it (its URL and address redacted).
         if want("sink") {
             for (s, from_file) in cfg
                 .telemetry
@@ -4440,6 +4442,12 @@ impl Backend for ApiBackend {
                 .iter()
                 .map(|s| (s, true))
                 .chain(cfg.telemetry.managed_sink.iter().map(|s| (s, false)))
+                .chain(
+                    cfg.telemetry
+                        .managed_sink_left_out
+                        .iter()
+                        .map(|(s, _)| (s, false)),
+                )
             {
                 out.push(crate::sink_settings::config_entry(&cfg, s, from_file));
             }

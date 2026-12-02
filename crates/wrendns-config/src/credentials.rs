@@ -1217,6 +1217,13 @@ mod tests {
             redact_url("https://me:a/b@h.example/").as_deref(),
             Some("https://me:<redacted>@h.example/")
         );
+        // REQ: API-014 (ADR-1118, review of 2026-12-01) - a known gap, documented in
+        // docs/running.md ("Not covered"): a user-name token with no password holding a raw `/`
+        // and later a raw `?` or `#` before its `@` reads as a host, a path and a query, so it is
+        // shown as written (as `main` showed it). Covering it would hide every plain address with
+        // an `@` in its query (`https://h/p?m=a@b`). A change here updates that list.
+        assert_eq!(redact_url("https://tok/e?n@h.example/"), None, "known gap");
+        assert_eq!(redact_url("https://tok/e#n@h.example/"), None, "known gap");
         assert_eq!(redact_url("udp://9.9.9.9:53"), None);
         // REQ: API-014 (review of 2026-12-01) - the common secret names, in any case.
         for n in [

@@ -771,6 +771,254 @@ async fn api_014_upgrade_leaves_out_a_stored_sink_with_a_newly_secret_url() {
     );
 }
 
+/// Plants, as an older version stored them, a webhook sink `old` (`?secret=`), a syslog sink
+/// `old2` (a password in its address) and an OTLP export (`?jwt=`), then reloads the node through
+/// one API write so that all three are left out at load.
+async fn plant_left_out(h: &Harness) {
+    let state = h.auth.state();
+    for (kind, name, body) in [
+        (
+            SINK,
+            "old",
+            json!({"type": "webhook", "url": "https://c.example/in?secret=PlantedS1nk"}),
+        ),
+        (
+            SINK,
+            "old2",
+            json!({"type": "syslog", "address": "tcp://u:PlantedSys9@c.example:514"}),
+        ),
+        (
+            OTLP,
+            "default",
+            json!({"endpoint": "http://c.example:4318/?jwt=PlantedOtlp"}),
+        ),
+    ] {
+        state
+            .put_managed(kind, name, &body.to_string(), None, None, 1, "test")
+            .unwrap();
+    }
+    let (s, _, out) = h
+        .call("PUT", &format!("{SINKS}/other"), Some(&webhook()))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let t = &h.src.config.load_full().telemetry;
+    assert_eq!(t.managed_sink_left_out.len(), 2);
+    assert!(t.managed_otlp_left_out.is_some());
+}
+
+/// No planted secret in `text`.
+fn no_planted(text: &str) {
+    for p in ["PlantedS1nk", "PlantedSys9", "PlantedOtlp"] {
+        assert!(!text.contains(p), "{p} in {text}");
+    }
+}
+
+/// REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) - a sink or OTLP export left out at
+/// upgrade is listed, and so it can be removed: `DELETE` answers 200 with the entry before (its
+/// URL redacted), the stored row (which holds the credential) is gone, and the list no longer
+/// shows it. The answer and the audit hold no secret.
+#[tokio::test]
+async fn api_014_a_left_out_sink_or_export_can_be_deleted() {
+    let h = bare();
+    plant_left_out(&h).await;
+    let state = h.auth.state();
+    // The UI's sink editor lists it as made in the UI, so it offers Remove.
+    let entries_of = |v: &Value| -> Vec<String> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["source"] == "added")
+            .filter_map(|e| e["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let (s, _, ed) = h
+        .call("GET", "/api/v1/config/entries?kind=sink", None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{ed}");
+    no_planted(&ed.to_string());
+    assert_eq!(entries_of(&ed), ["other", "old", "old2"], "{ed}");
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/old"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    no_planted(&out.to_string());
+    assert_eq!(
+        out["before"]["url"], "https://c.example/in?secret=<redacted>",
+        "{out}"
+    );
+    assert!(out["after"].is_null(), "{out}");
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/old2"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    no_planted(&out.to_string());
+    assert_eq!(
+        out["before"]["address"], "tcp://u:<redacted>@c.example:514",
+        "{out}"
+    );
+    let rows: Vec<String> = state
+        .managed(SINK)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(rows, ["other"], "the stored rows are gone");
+    let (s, _, list) = h.call("GET", SINKS, None).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let names: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["name"].as_str())
+        .collect();
+    assert_eq!(names, ["other"], "{list}");
+    let (_, _, ed) = h
+        .call("GET", "/api/v1/config/entries?kind=sink", None)
+        .await;
+    assert_eq!(entries_of(&ed), ["other"], "{ed}");
+    let (s, _, out) = h.call("DELETE", OTLP_PUT, None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    no_planted(&out.to_string());
+    assert_eq!(
+        out["before"]["endpoint"], "http://c.example:4318/?jwt=<redacted>",
+        "{out}"
+    );
+    assert!(
+        state.managed(OTLP).unwrap().is_empty(),
+        "the stored row is gone"
+    );
+    let (s, _, otlp) = h.call("GET", OTLP_URL, None).await;
+    assert_eq!(s, StatusCode::OK, "{otlp}");
+    assert_eq!(otlp["source"], "none", "{otlp}");
+    assert!(otlp["reason"].is_null(), "{otlp}");
+    let audit = h.audit_text();
+    no_planted(&audit);
+    assert!(audit.contains("?secret=<redacted>"), "{audit}");
+    assert!(audit.contains("?jwt=<redacted>"), "{audit}");
+}
+
+/// REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) - a `PUT` with a clean URL replaces a
+/// sink or OTLP export left out at upgrade, and is seen to: the answer's `before` is the stored
+/// entry (its URL redacted), and the entry then runs.
+#[tokio::test]
+async fn api_014_a_put_replaces_a_left_out_sink_or_export() {
+    let h = bare();
+    plant_left_out(&h).await;
+    let (s, _, out) = h
+        .call("PUT", &format!("{SINKS}/old"), Some(&webhook()))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    no_planted(&out.to_string());
+    assert_eq!(
+        out["before"]["url"], "https://c.example/in?secret=<redacted>",
+        "{out}"
+    );
+    assert_eq!(out["after"]["url"], "https://collector.example/in", "{out}");
+    let (s, _, out) = h
+        .call(
+            "PUT",
+            OTLP_PUT,
+            Some(&json!({"endpoint": "http://c.example:4318/"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    no_planted(&out.to_string());
+    assert_eq!(
+        out["before"]["endpoint"], "http://c.example:4318/?jwt=<redacted>",
+        "{out}"
+    );
+    let t = &h.src.config.load_full().telemetry;
+    assert!(t.managed_sink.iter().any(|s| s.name.as_str() == "old"));
+    assert_eq!(
+        t.managed_sink_left_out.len(),
+        1,
+        "only old2 is still left out"
+    );
+    assert!(t.managed_otlp.is_some() && t.managed_otlp_left_out.is_none());
+    let (_, _, otlp) = h.call("GET", OTLP_URL, None).await;
+    assert_eq!(otlp["active"], true, "{otlp}");
+    let state = h.auth.state();
+    let stored = state.managed(SINK).unwrap();
+    let old = stored.iter().find(|m| m.name == "old").unwrap();
+    assert!(
+        !old.body.contains("PlantedS1nk"),
+        "the stored row was replaced"
+    );
+    no_planted(&h.audit_text());
+}
+
+/// The entries an older primary stored: a sink with `?secret=`, a clean sink, and an OTLP
+/// export with `?jwt=`.
+fn newly_secret_rows() -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        (
+            SINK,
+            "old",
+            json!({"type": "webhook", "url": "https://c.example/in?secret=PlantedS1nk"}),
+        ),
+        (
+            SINK,
+            "fine",
+            json!({"type": "webhook", "url": "https://c.example/in"}),
+        ),
+        (
+            OTLP,
+            "default",
+            json!({"endpoint": "http://c.example:4318/?jwt=PlantedOtlp"}),
+        ),
+    ]
+}
+
+/// What a replica or a Git-sourced primary built from [`newly_secret_rows`]: the sink and the
+/// export are left out (not run, not exported to), and noted with the redacted reason.
+fn assert_left_out(cfg: &Config) {
+    let t = &cfg.telemetry;
+    let names: Vec<&str> = t.managed_sink.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["fine"]);
+    assert!(t.managed_otlp.is_none(), "no export to a stored `?jwt=`");
+    assert_eq!(t.managed_sink_left_out.len(), 1);
+    let (s, why) = &t.managed_sink_left_out[0];
+    assert_eq!(s.name.as_str(), "old");
+    assert!(
+        why.contains("https://c.example/in?secret=<redacted>") && !why.contains("PlantedS1nk"),
+        "{why}"
+    );
+    let (_, why) = t
+        .managed_otlp_left_out
+        .as_ref()
+        .expect("the export is noted");
+    assert!(
+        why.contains("http://c.example:4318/?jwt=<redacted>") && !why.contains("PlantedOtlp"),
+        "{why}"
+    );
+}
+
+/// REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) - on a replica, a replicated blob from
+/// an older primary with a `?secret=` sink and a `?jwt=` export: both are left out and noted.
+#[test]
+fn api_014_replica_leaves_out_a_newly_secret_sink_and_export() {
+    let rows_in = newly_secret_rows();
+    let blob = node_managed::encode(&rows(&rows_in));
+    let mut cfg = Config::default();
+    node_managed::overlay_blob(&mut cfg, &blob);
+    assert_left_out(&cfg);
+}
+
+/// REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) - on a Git-sourced primary, the same
+/// rows in its own `state.db` are left out and noted the same way.
+#[test]
+fn api_014_git_primary_leaves_out_a_newly_secret_sink_and_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let state = wrendns_store::state::State::open(&path).unwrap();
+    for (kind, name, body) in newly_secret_rows() {
+        state
+            .put_managed(kind, name, &body.to_string(), None, None, 1, "test")
+            .unwrap();
+    }
+    drop(state);
+    let mut cfg = Config::default();
+    node_managed::overlay_own(&mut cfg, &path);
+    assert_left_out(&cfg);
+}
+
 /// A cluster member with no planted settings (the OTLP export is not set by file).
 fn member_of(cluster: Arc<wrendns_cluster::net::Cluster>) -> Harness {
     harness_toml(
