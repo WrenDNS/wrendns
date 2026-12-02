@@ -14,6 +14,12 @@ allocation. Own shares move to a later option. New sections on privacy (9.1) and
 only the active node answers anything, with no mark-down, no early free and no shortened wait; the
 manual-mode fence, the long wait for a lost or older store, the merge rule and the honest cost are
 stated, and the duplicate table is re-derived. The richer parts move to section 4.6.
+**Revision 4 (2026-12-02):** after a third review. Section 4.5 now starts from one safety property
+and five invariants, each resting on one durable fact. The set of nodes the active needs, the
+failover mode, MCLT and the lease-time bound live in a stored, replicated serving record that
+loosens only with every member's acknowledgement. The DHCP thread reads the election lease's end
+itself. No decision uses a wall clock, which removes the clock verification and its override. A
+table of failure and change cases says where the property is shown and where it is not.
 
 This note reopens the question for design. It is not a decision to build. ADR-091 stands until the
 owner amends it, and nothing here is built before that. *Recommendation* means what this note
@@ -232,158 +238,250 @@ So the DHCP rule must hold even when the cluster's view is wrong: when two nodes
 are active, when a node's clock is wrong, when a node has lost its leases, when nodes run different
 versions, and when the VIP is elsewhere.
 
-### 4.5 Recommendation: one allocator, and nothing else answers
+### 4.5 Recommendation: one allocator, derived from one safety property
 
-Two review rounds of revision 2 found new ways to give one address to two devices, every time in a
-part that let a node other than the active one answer, or that shortened a wait: non-active nodes
-answering REBINDING and INIT-REBOOT, the admin's mark-down, freeing on acknowledgement, recovery
-from a peer. This revision removes all of them from the first design. It keeps the draft's bounded
-leases, because they are what lets a new active start after minutes instead of a full lease time.
-The richer parts move to a later, optional stage (section 4.6).
+Three review rounds found a new way to give one address to two devices each time. In each, a
+mechanism rested on one node's local view: a mode flag, a set rebuilt from configuration or
+heartbeats, a flag set by another runtime, a wall clock compared with another node's. This
+revision states the property first, then the few durable facts that give it, and derives every
+mechanism from them. Mechanisms that rested on a local view are removed.
 
-**Quantities.** All waits are timed on the election clock (`clock.rs`), never the wall clock.
+**The safety property (P).** No address is held by two clients at overlapping times, each client
+holding it from its ACK to the end it was given, counted on its own clock.
+
+**The invariants that give P.** Each rests on one durable fact. Only the named step changes it.
+
+| | Invariant | Rests on | Who changes it, and how |
+|---|---|---|---|
+| I1 | **One granting node.** A node gives an address to a client that does not hold it (a *first grant* or a *reuse*) only while it holds the *right to grant* (rule 3). Two nodes never hold the right at the same moment, except a new active during its wait W. | The *serving record* (rule 2), fsynced on every serving node; in automatic mode also the election lease. | The active, by a record version that every node in the old set acknowledged. Two exceptions: a manual promotion drops the predecessor; a forced removal rests on the operator (rule 2). |
+| I2 | **Bounded leases.** Every lease ends by the later of *P*ack + MCLT and the last moment its granting node held the right, plus MCLT. | *P*ack, which every node in the set stored before it acknowledged; the MCLT stored with each lease update and in the record. | The active, by a lease update. |
+| I3 | **Bounds are held where they are used.** A node gives an address to another client only after each I2 bound that could apply has passed on its own clock: the reuse wait for leases in its store, W for leases it never received. | The node's own store. | Nobody else: each node computes its waits from what it stored. |
+| I4 | **A checked store.** A node acts on its store under I1 to I3 only after it compared (*G*, *n*) with every node in its set since its last start, and again on every connection; otherwise it waits Wl. | (*G*, *n*) on the node and on its peers. | The store's own writes; a new *G* after an older store is found. |
+| I5 | **No wall clock in any decision.** Deadlines run on the boot clock. Values that cross a node boundary are durations counted from receipt. After a restart the downtime counts as zero for upper bounds and as unknown for lower bounds. | The boot clock (`crates/wrendns-cluster/src/clock.rs`) and ρ. | Nothing. |
+
+**Assumptions.** The argument uses these and nothing else. A1: a node does not pause for more than
+1 s between its last check of the right and the moment the reply leaves the host. A2: every clock
+(node and client) runs within ρ/3 of the true rate. A3: storage keeps what fsync confirmed. A4: a
+client stops using an address at the end it was given (RFC 2131). A5: the election of ADR-056
+never gives two nodes a live lease at once for one voter set (`tests/sim.rs`). A6: an operator's
+typed statement (a forced removal, an early end of Wl) is true. Where a case needs more, the case
+table says so.
+
+**Why I1 to I5 give P.** Let clients X and Y hold address *a* at overlapping times, and let node N
+give Y the later grant. That was a first grant or a reuse, so N held the right (I1). If X's lease
+was in N's store, N waited until X's bound passed (I3), and N's store held every value N itself
+had acknowledged (I4). If not, another node M gave it. M's right ended before N's began, or overlapped
+it only inside N's W (I1). X's lease ends by M's last right plus MCLT, or by a *P*ack that N
+stored (I2). W, counted from N's last message from M, covers the first; the reuse wait covers the
+second (I3). The margins cover clock rates and the 1 s pause (I5, A1, A2). So X's lease ended
+before Y's began.
+
+**Quantities.** All waits run on the boot clock (I5).
 
 | Name | Meaning | Value |
 |---|---|---|
-| MCLT | How far a lease may run past what the other serving nodes have acknowledged | Default 15 minutes, a setting from 5 minutes to 24 hours |
-| I | Isolation delay; also covers the election fence of automatic mode | 15 s, the cluster's "up" window (ADR-954) |
-| S | Clock bound: the largest wall-clock difference allowed between serving nodes | 30 s (Kea warns at 30 s) |
-| ρ | Rate margin for node and client clocks | 1 %, well above the 500 ppm a kernel's NTP slew applies |
-| L | Lease time; Lmax the longest of the pools | Default 24 hours (the removed code's 86,400 s) |
-| W | Takeover wait | (MCLT + I) × (1 + ρ) + S: about 16 minutes at the default MCLT |
-| Wl | Long wait | (Lmax + I) × (1 + ρ) + S: about 24 h 15 min at the default lease |
+| MCLT | How far a lease may run past what the other serving nodes acknowledged | Default 15 minutes, a setting from 5 minutes to 24 hours; stored in the record and with each lease update |
+| I | Isolation delay | 15 s, the cluster's "up" window (ADR-954) |
+| ρ | Rate margin for one chain of three clocks (client, sender, receiver) | 1 %: each clock within 0.33 %, about seven times the 500 ppm limit of a kernel's NTP slew |
+| D | Delay margin: A1's 1 s pause plus rounding | 2 s |
+| L, Lhw | Lease time; Lhw is the largest lease time in use now or within the last Lhw (rule 2) | Default 24 hours (the removed code's 86,400 s) |
+| W | Takeover wait: (MCLT*w* + I) × (1 + ρ) + D, MCLT*w* from rule 2 | About 15½ minutes at the default MCLT |
+| Wl | Long wait: (Lhw + I) × (1 + ρ) + D | About 24 h 15 min at the default lease |
+
+Revision 3's clock bound S is gone with the wall clock (rule 7).
 
 **Rules.**
 
-1. **One answering node.** Only the active node answers any DHCP message (DISCOVER, REQUEST in
-   every state, DECLINE, RELEASE, INFORM). Every other node is silent for every message type, with
-   no exception: it stores and acknowledges lease updates and records what it hears, as in
-   listen-only. There is no mark-down. Serving nodes are eligible nodes named in the pool's
-   configuration whose heartbeat says they support DHCP (never witnesses or resolver pods; an older
-   node is a validation error, CLU-010).
-2. **Who is active, and what fences an old active.** The active is the cluster primary while it
-   may publish, but the rule does not rest on the role alone.
-   - *Automatic mode (witness or quorum).* `may_publish()` is checked immediately before each reply
-     is sent, after its fsync; a reply decided more than 1 s earlier is dropped (a paused process
-     must not send an old decision). The election lease fences the old active: it stops publishing
-     13 s after it sent the last renewal a majority granted, and a voter grants no other candidate
-     for 15 s after its grant, on its own clock (ADR-056, `spec/12` §5). So the old active's last
-     reply comes before the new primary's election; the 2 s difference covers clock rates, and W,
-     counted from the election, includes I = 15 s on top.
-   - *Manual mode (the owner's pair).* **Nothing fences a cut-off primary.** In manual mode
-     `may_publish()` is always true (`crates/wrendns-cluster/src/failover.rs`, `step`), and the
-     implicit lease is lost only when the node hears a higher epoch (`spec/12` §5, fencing rule 1).
-     So two nodes can both believe they are active, the old one still serving the clients that reach
-     it. A promotion is an operator act. DHCP is kept safe by two rules that hold whether or not the
-     old active knows it was replaced: an isolated active gives nothing new and extends nothing past
-     what the other node acknowledged plus MCLT (rule 3), and the new active serves nothing new for
-     W, which covers exactly that (rule 6). A full lease time is not the safer wait here: it adds
-     nothing against an old active that obeys rule 3, and no wait at all would help against one
-     that kept giving addresses. Wl is needed only where the new active does not hold what the old
-     one had acknowledged (rule 5).
-3. **Bounded leases** (the draft's MCLT, strictly). For each lease the active stores the end *E*
-   it gave and the potential end *P* = now + T1 + the desired lease, both replicated. Its
-   *acknowledgement set* is the other serving nodes, minus a predecessor dropped at a promotion
-   (rule 6) and a node removed as switched off (rule 6). *P*ack is the latest *P* every node in the
-   set has acknowledged, each after its own fsync. An address is FREE, OFFERED (memory only, 60 s,
-   as the removed code held offers), ACTIVE, EXPIRED, RELEASED, RESET (an admin's release) or
-   ABANDONED (a DECLINE or a conflict seen; it keeps no client), the draft's states without BACKUP.
-   - A first grant (a new address, or the client's own address again after it left ACTIVE) ends at
-     most MCLT from now.
-   - An extension ends at most *P*ack + MCLT; with an empty set, the full lease. No "MCLT from now"
-     in manual mode, so a lease nobody acknowledged is never extended.
-   - **Isolation, manual mode.** The active gives a first grant, or an address to another client,
-     only while every node in its set has acknowledged a message it sent within the last I (a lease
-     update, or a keep-alive every 5 s). Measured from the send time, so a slow acknowledgement
-     never stretches it. An isolated active only renews, within the bound above.
-   - **Automatic mode.** The election fences the active, so it gives first grants without
-     acknowledgements, and an extension may end at max(*P*ack + MCLT, now + MCLT) (the draft's
-     §9.9). With the replica down, leases shrink to MCLT and are renewed at MCLT/2 with no break.
-4. **Reuse.** An address goes to a different client only when it is ACTIVE for nobody, the node is
-   in no wait (rule 5), in manual mode the active is not isolated, and *T* = max(*E*, every *P* this
-   node sent, received or acknowledged for it) + MCLT has passed, with margins: from the boot-clock
-   moment *t*0 when the latest of these values was granted or received, a wait of
-   (*T* − *t*0) × (1 + ρ) + S. There is no early free on acknowledgement. A client whose clock runs
-   slow by ρ counts its lease from the ACK and ends by *t*0 + (*E* − *t*0) × (1 + ρ), inside the
-   wait. The same client may get its own address back at any time, as a first grant. ABANDONED (a
-   DECLINE, or a conflict seen) waits 10 minutes or this wait, whichever is longer. An admin's
-   **Release** (RESET) stops renewals (a NAK at the next one) and the address then follows this
-   rule. The cost: a device that left gives its address back about 1.5 L + MCLT after its last
-   renewal, which a home /24 absorbs; the preview shows the pool's headroom.
-5. **Start-up and waits.** At every start, on a single node too, a node answers nothing (listen-only)
-   until its clock is verified (rule 7) and it has tried for up to I to reach the other serving
-   nodes and pulled what it missed. Then, while in a wait, the active answers only clients it holds
-   an ACTIVE lease for (renewal, rebind, INIT-REBOOT for that address), within rule 3, and gives
-   nothing new. The DHCP and Cluster pages show each wait with its reason and the time left.
-   - **W** for a node that becomes active (rule 6) and for an active that restarts with a current
-     store, on a single node too. The restart case is conservative (the draft's STARTUP after a
-     stop); it costs new clients about 16 minutes after a reboot.
-   - **Wl** for a node whose store is empty, unreadable, older than what a peer holds, or reported
-     restored, in every role. Pulling every lease from a peer is still done, so known clients can
-     renew, but it does not shorten Wl. Only an admin may end Wl early, in a guarded preview that
-     lists the addresses listen-only saw (decision 12); nothing ends W early except a clean
-     hand-over (rule 6).
-   - **Detecting an older store.** Each store has a generation *G*, random at creation, and every
-     update carries (*G*, *n*), *n* a sequence that only grows. Every node keeps the last (*G*, *n*)
-     it holds from each peer. At start a node asks every peer it reaches; a peer holding a higher
-     *n* for its *G*, or another *G* for its ID, means the store is older: Wl. **A single node, or one
-     that reaches no peer, cannot detect a store restored from a backup.** It serves after the
-     ordinary start-up. The restore runbook, and the DHCP page, have a typed "lease store restored"
-     action that starts Wl, and a detector backs it: a REQUEST for an address the store shows FREE,
-     or held by another client, pauses new addresses and raises an alert. The lease store is not in
-     configuration backups (section 9.1), so a restore through WrenDNS gives an empty store and Wl.
-6. **Promotion, election, removal.** These are the only things that change who is active or what is
-   in an acknowledgement set.
-   - A node is *current* when it has completed a pull from the active (the active adds a node to
-     its set before it serves that pull) and has acknowledged every update up to the latest *n* the
-     active announced in the last message it received.
-   - Every node that becomes active waits W from the later of becoming active and the last message
-     it had from its predecessor, then serves.
-   - **Manual mode.** A current node that is promoted drops its predecessor from its set. The
-     predecessor counted it in its set, so if it still runs it is isolated and has given nothing
-     this node cannot bound. A node that is not current drops nobody: it stays isolated, renewing
-     only, until contact returns.
-   - **Automatic mode.** A node that becomes active drops nobody; the election fences its
-     predecessor, and leases shrink to MCLT while that node is away (rule 3). So every lease any
-     automatic active gave ends by *P*ack + MCLT or by its fence + MCLT, and W is enough for the next
-     winner, current or not.
-   - The old active, on hearing the higher epoch, stops answering, pulls, and rejoins the set.
-   - A **clean hand-over** (a promotion while both are connected, or ADR-118's maintenance) ends W at
-     once: the old active stops, sends "stopped" with its last *n*, and the new one has
-     acknowledged everything up to it.
-   - **Removing** a serving node (ADR-155) that is out of contact takes it out of the DHCP set only
-     with a typed statement, in the removal preview, that the node is switched off, and then the
-     active waits Wl. This is the one place the design rests on the operator, as the draft's
-     PARTNER-DOWN does: in manual mode a removed node that is in fact running, and was promoted on
-     its side of a partition, is not fenced.
-7. **Clocks.** While a node runs, a lease's remaining time is a deadline on the boot clock, so a
-   step of the wall clock changes no lease; the store keeps wall-clock ends, so they survive a
-   restart. The active's wall clock is *verified* when the kernel reports it synchronised and it is
-   not earlier than the newest time in its store, or when an admin overrides. Another node's is
-   verified when it is within S of a verified active's (heartbeat `ts_ms` and round trip), or, with
-   no active reachable, by the active's test. Two nodes that boot on the same wrong time therefore
-   do not verify each other. Every first grant, reuse and expiry needs a verified clock; a step of
-   more than S pauses them until the clock is verified again, while renewals go on.
+1. **One answering node.** Only the active node answers any DHCP message. Every other node is
+   silent for every message type, with no exception. It stores and acknowledges lease updates and
+   records what it hears, as in listen-only. The *active* is the node that holds the cluster
+   primary role and is named as active in its own serving record; when that record says
+   automatic, it must also hold a live election lease (rule 3). A primary that is not in its
+   record, or whose serving is switched off, answers nothing, and then nobody answers. A node
+   without a cluster is its own active with an empty set. Witnesses and resolver pods are never
+   serving nodes; an older node is a validation error (CLU-010).
+
+2. **The serving record.** Each serving node stores one record, fsynced: its version (*e*, *v*),
+   the writer's epoch and a counter; the active; the *set*, the other serving nodes whose
+   acknowledgements the active needs; the mode, manual or automatic; the voter set the mode was
+   agreed with; MCLT; Lhw. The record travels on the lease stream, not in the configuration log.
+   Each node acknowledges a version after its fsync. At start a node reads the record from its
+   store. It never rebuilds it from configuration, heartbeats or pulls. Configuration says what the
+   record should become (the serving nodes, MCLT, lease times, the cluster's failover mode). The
+   active turns a configuration change into a record version:
+   - A **tightening** version takes effect at the active when it writes it: a node added to the set,
+     a lower MCLT or lease time, automatic to manual. Each only makes the active need more, give
+     less or answer less.
+   - A **loosening** version takes effect at the active only after every node in the old set
+     acknowledged it: a node removed (that node's own acknowledgement included), a higher MCLT or
+     lease time, manual to automatic, another voter set. A node that has not stored a version
+     still acts on the old one, so the old one must stay true for it.
+   - A node that acknowledges a version that removes it stops serving.
+   - A switch-off of a node's serving, a pool edit that no longer names a node, and a missing
+     heartbeat change the set only through these steps. Until the node acknowledges, it stays in
+     the set, and in manual mode the active stays isolated.
+   - **A manual promotion** is a loosening step with no acknowledgement. The promoted node writes a
+     version at its new epoch that drops the node its own record names as active, if that is
+     another node. It drops nobody else. It does this only when its record says manual.
+   - **An election winner** (automatic) writes a version at its new epoch that names itself
+     active and drops nobody.
+   - **A forced removal** (ADR-155, decision 14) of a node out of contact needs a typed statement in
+     the removal preview that the node is switched off. The active then waits Wl. This rests on A6.
+   - A node adopts a record with a higher (*e*, *v*) on contact. An old active that adopts its
+     successor's record is not in the set; the successor adds it back (a tightening step) before it
+     serves that node's pull.
+   - The waits use the widest recent values. MCLT*w* is the largest MCLT of the current version and
+     of each version superseded less than that version's MCLT × (1 + ρ) ago, counted from when this
+     node stored the superseding version. Lhw follows the same rule. So a lowered value shortens no
+     wait that an older grant needs. A copy of Lhw is also kept in the node's cluster identity,
+     outside the lease store, so that a lost store still knows it.
+
+3. **The right to grant** (I1). A node holds the right when it is the active (rule 1), its store is
+   checked (rule 6), it is in no wait (rule 5), and one of these holds:
+   - **(a) The base rule, in every mode.** Every node in its set acknowledged, as a non-active node
+     at this node's epoch, a message this node sent within the last I: a lease update, or a
+     keep-alive every 5 s. The time is the send time on this node's boot clock, carried in the
+     message and returned in the acknowledgement, so a slow path or a stalled runtime only shortens
+     the right. With an empty set (a single node) the rule holds at once.
+   - **(b) The automatic allowance.** Its record says automatic, every node in its set acknowledged
+     that version, the voter set of its running election equals the record's, and its election
+     lease has not ended. The DHCP thread reads the lease's end itself: a boot-clock time exported
+     from the elector (`crates/wrendns-cluster/src/election.rs`, `Phase::Leader`, `lease_until_ms`,
+     set to `LEASE_MS − MARGIN_MS` after the sending of the round a majority granted). It compares
+     that with `clock::now_ms()` just before each send. It does not read `may_publish()`: only the
+     failover task sets that flag, on a 250 ms tick on another runtime, and in manual mode `step`
+     sets it true unconditionally (`crates/wrendns-cluster/src/failover.rs`, `TICK`, `step`). If
+     the cluster runtime stalls, the end is not renewed and passes, and the DHCP thread stops.
+
+   **Acknowledgements.** A node acknowledges lease updates, record versions and keep-alives only
+   while it is not the active. Each acknowledgement carries the sender's epoch, role and (*G*, *n*).
+   An acknowledgement from another epoch, or from a node that says it is active, does not count.
+   Every lease message carries the sender's epoch, and a receiver applies the cluster's fencing
+   rule first (a higher epoch from a voter wins: `crates/wrendns-cluster/src/net.rs`,
+   `observe_epoch`). The right is checked again immediately before each send, after the fsync; a
+   reply that fails the check is dropped.
+
+   **Why two nodes never hold the right at once.**
+   - *Base and base.* If A and B are each in the other's set, each needs the other's acknowledgement
+     as a non-active node, and an active never acknowledges. So both hold it only for up to I after
+     the newer active's last acknowledgement, and that is inside the newer active's W. For one to be
+     out of the other's set there must have been a manual promotion (the predecessor's record still
+     names the promoted node, so the predecessor needs an acknowledgement it never gets), an
+     acknowledged removal (the removed node stopped serving), or a forced removal (A6). A promotion
+     drops only the node the promoted node's record names as active. So two nodes cannot drop each
+     other by promotion.
+   - *Base and automatic.* Every node in the automatic node's set acknowledged its automatic
+     version. A base-rule node in that set needs the automatic node's acknowledgement and does not
+     get it while that node is active. The automatic node waits W after its election.
+   - *Automatic and automatic.* Both use the record's voter set, so A5 gives at most one live lease.
+   - *Two primaries at one epoch.* This is possible in manual mode with three or more eligible
+     nodes: an online promotion takes `max_seen + 1`, an offline one the node's own epoch + 1
+     (`crates/wrendns/src/cluster.rs`, `promote_plan`, `promote_offline`), and the fencing rule
+     acts only on a strictly higher epoch. Each such primary still has the other in its set and
+     neither acknowledges the other, so neither holds the right. Both renew only, until an operator
+     promotes one of them again.
+   - *A manual promotion while the record says automatic* (`promote_offline` has no check of the
+     failover mode) drops nobody, and the node has no right without a live lease.
+
+4. **Bounded leases** (I2; the draft's MCLT). For each lease the active stores the end *E*, the
+   potential end *P* = now + T1 + the desired lease, and the MCLT and lease time used. All are
+   replicated. *P*ack is the latest *P* that every node in the set acknowledged. An address is
+   FREE, OFFERED (memory only, 60 s, as the removed code held offers), ACTIVE, EXPIRED, RELEASED,
+   RESET (an admin's release) or ABANDONED (a DECLINE or a conflict seen; it keeps no client): the
+   draft's states without BACKUP.
+   - A first grant (a new address, a reused one, or the client's own address again after it left
+     ACTIVE) needs the right and ends at most MCLT from now.
+   - An extension of an ACTIVE lease ends at most *P*ack + MCLT, with or without the right; with an
+     empty set, the full lease. A lease with no *P*ack (nobody acknowledged it, or a restart dropped
+     it, rule 7) is extended only under the right, and then at most MCLT from now.
+   - Under the automatic allowance only, an extension may end at max(*P*ack + MCLT, now + MCLT)
+     (the draft's §9.9). With the replica down, leases shrink to MCLT and renew at MCLT/2.
+   - An address in conflict (rule 8) gets a NAK for either client's renewal, so both start again
+     with different addresses.
+
+5. **Waits** (I3). During any wait the active renews ACTIVE leases within rule 4 and gives nothing
+   new. The DHCP and Cluster pages show each wait with its reason and the time left.
+   - **Reuse.** An address goes to another client only when it is ACTIVE for nobody and not in
+     conflict, the node holds the right, and *T* = max(*E*, every *P* this node sent, received or
+     acknowledged for it) + the MCLT stored with it has passed, with margins: from the boot-clock
+     moment *t*0 at which the latest of these values was set or received, a wait of
+     (*T* − *t*0) × (1 + ρ) + D. There is no early free on acknowledgement. ABANDONED waits 10
+     minutes or this wait, whichever is longer. An admin's **Release** (RESET) stops renewals (a
+     NAK at the next one), and the address then follows this rule. The same client gets its own
+     address back under the same conditions without the wait. The cost: a device that left gives
+     its address back about 1.5 L + MCLT after its last renewal; the preview shows the pool's
+     headroom.
+   - **W.** A node that becomes active in a cluster (a promotion, an election, or a restart as the
+     primary) gives no first grant and no reuse for W, counted from the later of that moment and
+     the last message it had from the node its record names as the previous active. W covers that
+     node's first grants and automatic extensions, whose updates may never have arrived, and its
+     right for up to I after its last acknowledged message. A **clean hand-over** (a promotion
+     while both are connected, or ADR-118's maintenance) ends W at once: the old active stops,
+     sends "stopped" with its last *n*, and the new one has acknowledged everything up to it. A
+     single node has no other writer and does not wait W after a restart.
+   - **Wl** for a store that is lost, unreadable, older than a peer's, reported restored, or not
+     checked when it must act (rule 6, decision 13), and after a forced removal.
+
+6. **Start-up and the checked store** (I4). At every start a node answers nothing (listen-only)
+   until it has read its record and store and, in a cluster, tried for up to I to reach every node
+   in its set.
+   - Each store has a generation *G*, random at creation. Every write carries (*G*, *n*), *n* a
+     counter that only grows. Each node keeps the last (*G*, *n*) it holds from each peer, from
+     updates and acknowledgements.
+   - The comparison runs on every connection to a peer, before any acknowledgement from it counts.
+     A peer that holds a higher *n* for this node's *G*, or another *G* for this node's ID, means
+     this store is older. The node then stops first grants and reuse at once, takes a new *G* (so
+     its new writes do not reuse numbers the peers hold), pulls, and waits Wl.
+   - The store is **checked** when the comparison passed with every node in the set since the last
+     start and the node pulled what it missed. A pull never shortens Wl.
+   - A store that is empty, unreadable or reported restored (the typed "lease store restored"
+     action) waits Wl. The lease store is not in configuration backups (section 9.1), so a restore
+     through WrenDNS gives an empty store and Wl.
+   - **A single node cannot detect a store restored from an old disk image.** It relies on the typed
+     action and a detector: a REQUEST for an address the store shows FREE, or held by another
+     client, pauses first grants and reuse and raises an alert. A cluster node that restarted and
+     cannot reach every node in its set is not checked: decision 13 chooses between Wl
+     (recommended) and trusting the store after W.
+   - Only an admin may end Wl early, in a guarded preview that lists the addresses listen-only saw
+     (decision 12). This rests on A6.
+
+7. **Clocks** (I5). No decision compares a wall clock with another node's or with the store's.
+   - While a node runs, every deadline is a boot-clock time (`CLOCK_BOOTTIME`), so a wall-clock
+     step changes nothing.
+   - A lease update carries *E* and *P* as durations from its send time. The receiver adds them to
+     its own boot clock at receipt, which can only make them later: safe for its waits.
+   - The store keeps ends as boot-clock times, plus a mark of the boot clock written with each
+     write and at least every 60 s. At a restart (a new boot clock) the node rewrites every stored
+     end in one transaction as now + (end − last mark). The downtime counts as zero, so every end
+     is at least as late as the truth. The election does the same for a ballot from another process
+     (`election.rs`, `Ballot::adopt`).
+   - A bound that must not be too late cannot use that rewrite, because the downtime is unknown. So
+     a restart drops every *P*ack and every acknowledgement time. The first renewal after a restart
+     gets at most MCLT, under the right; the next gets the full lease after a new acknowledgement.
+   - The wall clock is used only for display. A Pi without a real-time clock no longer waits for
+     NTP before it answers, and revision 3's clock verification, its admin clock override and S are
+     removed.
+
 8. **Replication and merge.** A lease change is fsynced before the answer, then pushed to every
-   serving node (`dhcp.lease`, a working name), each acknowledging after its own fsync; a node that
-   reconnects pulls by (*G*, *n*). **Concurrent updates cannot happen:** only the active writes
-   lease changes, the other nodes only store them, and the active's own writes are serialised. Two
-   actives can exist only in manual mode during a partition, and then the old one is isolated (rule
-   3). If two ever wrote, the merge on contact keeps both: per address, the same client gets the
-   latest *E* and *P*; two clients are both kept, the address is marked in conflict and given to
-   nobody until both reuse waits have passed (listed under Conflicts, with an alert); EXPIRED,
-   RELEASED or RESET never replaces a later ACTIVE grant. Lease updates from a stale epoch are
-   applied, unlike configuration changes (`spec/12` §5 orphans those), because they record what a
-   client was told.
-9. **DECLINE, RELEASE and reservations.** A DECLINE or RELEASE is accepted only from the client that
-   holds the lease or the offer (its client identifier or MAC, and the address in option 50 or
-   `ciaddr`). DHCP has no authentication, so a forged one is possible on the LAN; rule 4 makes it
-   harmless for duplicates, because the address still waits. A reserved address is a lease of its
-   MAC under rules 3 and 4: moving a reservation to another MAC, or reserving an address another
-   client holds, gives it to the new client only after rule 4's wait. A range edit that drops a
-   leased address renews it no more (a NAK at the next renewal) and never returns it to the pool.
-   With one allocator, a node running an older configuration version never answers, so version lag
-   cannot split an address.
+   node in the set (`dhcp.lease`, a working name). Each acknowledges after its own fsync. A node
+   that reconnects pulls by (*G*, *n*). Only the active writes lease changes, and its writes are
+   serialised. Two writers exist only where I1 allows it, and then the older one has no right and
+   renews within its bound. If two ever wrote, the merge on contact keeps both: per address, the
+   same client gets the latest *E* and *P*; two clients are both kept, the address is marked in
+   conflict (rule 4 NAKs both) and goes to nobody until both reuse waits have passed (listed under
+   Conflicts, with an alert); EXPIRED, RELEASED or RESET never replaces a later ACTIVE grant. Lease
+   updates from a stale epoch are applied, unlike configuration changes (`spec/12` §5 orphans
+   those), because they record what a client was told.
+
+9. **DECLINE, RELEASE, reservations and ranges.** A DECLINE or RELEASE is accepted only from the
+   client that holds the lease or the offer (its client identifier or MAC, and the address in
+   option 50 or `ciaddr`). DHCP has no authentication, so a forged one is possible on the LAN; rule
+   5 makes it harmless for duplicates, because the address still waits. A reserved address is a
+   lease of its MAC under rules 4 and 5: moving a reservation to another MAC, or reserving an
+   address another client holds, gives it to the new client only after rule 5's wait. An address
+   outside the active's current ranges (a range edit dropped it, or only a newer version has it)
+   is renewed no more (a NAK at the next renewal) and never reused. So a node on an older
+   configuration version that becomes active cannot split an address.
 
 **Server identifier and reply source.** Each node uses its own address as option 54, never the
 VIP: a renewal then goes to the node that knows the lease, and if that node is gone the client
@@ -395,96 +493,139 @@ to the interface the request came in on), as the DNS path already does in
 `crates/wrendns-net/src/sys.rs`, so the source address and option 54 always agree. A test checks it
 with the VIP on the same host.
 
-**What this costs.** While the active is down nobody answers: no client gets a new address and none
-can renew. A client renews at T1 = 0.5 L, so at any moment its lease has between 0.5 L and L left,
-and clients begin to lose their addresses 0.5 L after the failure, all of them by L, unless a
-promotion (or an election) completes first. A client that got its first, MCLT-long, lease just
-before the failure loses it within MCLT.
+**The failure and change cases.** For each case: why P holds, and whether that is shown.
+
+| Case | Why P holds | Shown? |
+|---|---|---|
+| Partition, the active's side (manual) | The active misses its set's acknowledgements and loses the right after I (rule 3a). It renews within *P*ack + MCLT, which the other side stored (rule 4). | Yes |
+| Partition, the other side (manual) | A replica answers nothing (rule 1). If promoted, it drops only its predecessor and waits W from its last message from it (rules 2, 5). The predecessor still needs its acknowledgement. | Yes |
+| Partition with a witness (automatic) | Only the node with a live lease for the record's voter set has the allowance (rule 3b). The other side's old active stops at its own lease end. The winner waits W. | Yes, given A1 and A5 |
+| Primary cut off in manual mode, clients on both sides | The two manual rows above: the old active renews within its bound and never regains the right, because the new active never acknowledges. | Yes |
+| Primary cut off in automatic mode | It stops at its lease end, 2 s before any voter may grant another candidate (ADR-056); W counts from the election. | Yes, given A1 and A5 |
+| Two primaries at one epoch | Acknowledgements count only from a non-active node at the same epoch; each has the other in its set; neither holds the right (rule 3). | Yes for P. Service needs an operator to promote one again |
+| A configuration edit removes a node or stops its serving; a switch-off; a missing heartbeat; a restart of the active | The set changes only by a version the removed node acknowledged, or by a forced removal. A restart reads the stored record (rule 2). | Yes, except a false forced-removal statement (A6) |
+| A node is added | Tightening: the active needs its acknowledgements at once. The new node serves nothing until it holds a record that names it. | Yes |
+| Failover switched to automatic, or a witness added, on one side of a partition | The allowance needs every node in the set to have acknowledged that version, with the same voter set (rules 2, 3b). The other side cannot acknowledge, so nothing loosens. | Yes |
+| Rollout with mixed versions; MCLT or a lease time changed | Only the active answers. A raise takes effect only after every node in the set stored it; a lowered value stays in every wait for one old period; each lease carries its own values (rules 2, 4). Addresses outside the active's ranges are never reused (rule 9). | Yes, except the next row |
+| A lease time lowered, then a single node's disk lost within one old lease time | Wl uses Lhw from the cluster identity, which a whole-disk loss also loses. | No. Cost to close: one more configuration field per pool (the old lease time and its end), set by the primary |
+| Store lost while running (a write fails) | The answer follows the fsync, so a failed write means no answer. At restart the store is lost or unreadable: Wl (rule 6). | Yes |
+| Store restored from a backup, at start or while running | (*G*, *n*) is compared on every connection; a peer with a higher *n* means Wl and a new *G*. A restarted node is not checked until it reached every node in its set (rule 6). | Yes in a cluster with decision 13 (a). No on a single node (typed action and detector only), and no under decision 13 (b) when the set is unreachable |
+| A wall clock ahead or behind by any amount, stepped, or wrong at boot | No decision reads a wall clock (rule 7). | Yes |
+| Clock rates | Every wait has (1 + ρ) for a chain of three clocks within ρ/3 each (A2). | Yes within A2 |
+| Restart of the active | Listen-only, then a checked store; every *P*ack dropped (rule 7); in a cluster W (rule 5). | Yes |
+| Restart of a replica | Listen-only until checked. Its acknowledgements carry (*G*, *n*), so the active detects an older replica store at once (rule 6). | Yes |
+| Restart of a witness | The witness's ballot takes a full lease from its restart (`Ballot::adopt`), so the fence holds. A witness holds no DHCP state. | Yes, given A5 |
+| Restart of every node, and one never returns | The survivor is not checked (rule 6): Wl, unless an admin ends it, or decision 13 (b). | Yes; the cost is in the cost table |
+| A slow tick, or a stalled cluster runtime | The DHCP thread reads the lease end and the send times of acknowledged messages itself. A stall renews neither, so the right ends (rule 3). | Yes |
+| A stalled DHCP thread | A pause before the last check only delays the reply. A pause of more than 1 s between the last check and the packet leaving breaks D. | No beyond A1. No user-space check closes it; a send deadline in the kernel (`SO_TXTIME`) could narrow it (not checked) |
+| A false "switched off" statement, or a wrong early end of Wl | The design rests on the operator here, as the draft's PARTNER-DOWN does. These are the only two operator statements that can cause a duplicate; the "lease store restored" action only adds a wait. | No |
+| A device with a hand-set address in the pool; another DHCP server on the LAN | Outside the cluster's reach: the passive check, DECLINE, the preview's warning, and detection (section 6). | No |
+
+**What this costs: service.** While the active is down nobody answers: no client gets a new
+address and none can renew. A client renews at T1 = 0.5 L, so at any moment its lease has between
+0.5 L and L left. Clients begin to lose their addresses 0.5 L after the failure, all of them by L,
+unless a promotion or an election completes first. A client that got its first, MCLT-long, lease
+just before the failure loses it within MCLT.
 
 | Case (owner's pair; default MCLT 15 min) | L = 24 h (recommended default) | L = 12 h | L = 1 h |
 |---|---|---|---|
 | Primary down, no promotion (or a single node down) | losses from 12 h, all by 24 h | 6 h to 12 h | 30 to 60 min |
-| Primary down, promoted (manual) or elected (witness, about 30 s) | renewals at once; new clients after W, about 16 min | the same | the same |
+| Primary down, promoted (manual) or elected (witness, about 30 s) | renewals at once; new clients after W, about 15½ min | the same | the same |
+| Active restarts (cluster) | new clients after W; each client's first renewal gets MCLT | the same | the same |
 | Replica down, manual mode | no new clients after 15 s; known leases end between L + MCLT and 1.5 L + MCLT: 24 h 15 min to 36 h 15 min | 12 h 15 min to 18 h 15 min | 1 h 15 min to 1 h 45 min |
-| Replica down, witness | nothing visible: leases shrink to MCLT and renew at MCLT/2 | the same | the same |
-| Store lost on the only node, or the replica removed as switched off | no new clients for Wl, about 24 h 15 min, unless an admin ends it | about 12 h 10 min | about 1 h 1 min |
+| Replica down, witness | new clients go on, but leases shrink to MCLT; if the active then stops too, every client loses its address within about 15 minutes, not 12 hours. The Cluster page and an alert say "replica down" | the same | the same |
+| Store lost on the only node; a forced removal; every node restarts and one never returns | no new clients for Wl, about 24 h 15 min, unless an admin ends it | about 12 h 7 min | about 1 h 1 min |
 
 What a home sees with the pair in manual mode and 24-hour leases: when the primary dies at night,
 every device already on the network keeps working; a guest's phone, or a laptop that was asleep past
 its lease, gets no address; after about 12 hours devices start dropping off one by one ("no
 internet", a 169.254 address) until someone promotes the other node, after which renewals work at
-once and new devices join about 16 minutes later. When the replica dies, nothing changes for a day,
-but new devices cannot join until it returns. With a witness both cases heal by themselves within
-about 17 minutes. 24 hours is the recommended default: it gives a person half a day to notice and
-promote, while Wl, the wait after a lost store, stays a day.
+once and new devices join about 15½ minutes later. When the replica dies, nothing changes for a day,
+but new devices cannot join until it returns or is removed. With a witness both cases heal by
+themselves within about 16 minutes, but leases stay 15 minutes long while the replica is away.
 
-**Every way a duplicate address was found, and what stops it.** One row per sequence the two review
-rounds of revision 2 found, plus the earlier rows. The simulator (section 11) checks **P1: no
-address is held by two clients at overlapping times**, a client holding an address from its ACK
-until the end it was given, counted on its own clock. Specific properties sharpen the search: **P2**
-(no grant ends later than rule 3 allows), **P3** (no address goes to another client before rule 4's
-wait), **P4** (only the active answers; nothing during start-up; nothing new during W or Wl; no
-first grant, reuse or expiry without a verified clock), **P5** (a merge never shortens an end, and an
-address with two clients stays in conflict until both waits pass). Each rule is mutation-checked:
-removing it must make the named property fail in some schedule.
+**What this costs: building and testing** (estimates, not measured; each task measures them).
+- *Code:* about 3,000 to 4,000 lines of Rust: the recovered wire code (about 800), the store and its
+  states (about 600), replication with the record, acknowledgements and (*G*, *n*) (about 1,000),
+  the right, the waits and the restart rewrite (about 700). The simulator adds about 1,500 to 2,000
+  lines, the UI about 1,500. One named node with no failover (decision 2 b) needs about half of the
+  Rust and no simulator.
+- *New replicated state:* the serving record (one row per node), the lease rows with *E*, *P*, MCLT,
+  lease time and state, the (*G*, *n*) stamps and a per-peer table of them. Not replicated: the
+  boot-clock mark, OFFERED.
+- *Changes to the cluster crate:* the elector exports its lease end; the cluster stream carries the
+  lease messages with epoch, role and (*G*, *n*). Both touch the election code that ADR-056's
+  simulator covers, so that simulator runs again.
+- *Test burden:* the DHCP simulator with properties P1 to P6, one schedule per case above and per
+  sequence below, and a mutation for each rule (section 11); the CI end-to-end test with real
+  clients; one more slow test on the path filters.
 
-| # | Sequence | Stopped by | Checked by |
+**Every sequence the reviews found, and what closes it.** The simulator (section 11) checks
+**P1 = P**, and sharper properties that find faults sooner: **P2** (no grant ends later than rule 4
+allows), **P3** (no address goes to another client before rule 5's wait), **P4** (only the active
+answers; nothing during start-up; nothing new without the right, during W or Wl, or from an
+unchecked store), **P5** (a merge never shortens an end; an address with two clients stays in
+conflict until both waits pass), **P6** (I1: outside a new active's W, at most one node holds the
+right). Each rule is mutation-checked: removing it must make a named property fail in some
+schedule.
+
+| # | Sequence (round found) | Closed by | Checked by |
 |---|---|---|---|
-| 1 | Two nodes give the same free address at once | Rule 1; rule 3's isolation (manual); `may_publish()` before each send (automatic) | P1, P4; mutations: drop isolation, drop the check |
-| 2 | A lease given, not yet acknowledged, just before the active dies or is cut off | Rule 3 (a first grant ends within MCLT) and W (rule 6) | P1, P2; crash-before-push schedules |
-| 3 | The old active gives unacknowledged leases for up to I after the new one last heard it | W includes I; isolation counts from the send time | P1; mutation: W without I |
-| 4 | With a witness, the old primary runs on, out of touch with the replica, then loses its lease | The election fence precedes the election; W counts from it (rule 2) | P1; automatic-mode partition schedules |
-| 5 | A paused process sends an old decision after it was fenced | `may_publish()` checked just before the send; decisions older than 1 s dropped | P1 with process pauses |
-| 6 | Two failovers inside one wait | Each activation starts its own W (rule 6) | P1 |
-| 7 | An address freed early (RELEASE, DECLINE, expiry, admin release) is given to another client while another node still answers the old lease | Rule 1 (no other node answers) and rule 4 (no early free) | P1, P3; mutation: free on acknowledgement |
-| 8 | A non-active node answers INIT-REBOOT or REBINDING from a stale view | Rule 1 | P4; mutation: let a standby answer REBINDING |
-| 9 | An active loses its role and, now non-active, extends by REBINDING a grant nobody acknowledged | Rule 1; rule 2's check before the send | P1, P4; "role lost while clients rebind" schedules |
-| 10 | Promotion after a renewal the replica never received: the new active frees at the old *E* while the client holds 1.5 L | Rule 3 (that renewal ends by *P*ack + MCLT) and rule 4 (*P* received counts, plus MCLT) | P1, P3; mutation: count only *P* sent |
-| 11 | A promotion (or mark-down) while the old active is alive and keeps renewing, the lease creeping by "MCLT from now" | No mark-down; no creep in manual mode; the old active is isolated (rule 3) | P1, P2; "promote while alive" schedules; mutation: creep in manual mode |
-| 12 | A partition where each side drops the other (mark-down on one side, promotion on the other): two allocators | No mark-down; only a current node drops, only its predecessor, which counts it and so stays isolated; in automatic mode nobody is dropped (rule 6) | P1; "promote on both sides" and "elect, return, fail again" schedules; mutations: drop without being current, drop in automatic mode |
-| 13 | Removing an out-of-contact node that is in fact running and promoted | Typed "switched off" and Wl (rule 6); if the statement is false, not prevented (stated) | P1 with true statements; documented case |
-| 14 | Crossing updates: an extension and an EXPIRED from two nodes, or a relay delivering one request to both | One writer (rules 1 and 8); the merge keeps the latest grant and marks conflicts | P1, P5; crossing-update and double-delivery schedules |
-| 15 | A wall clock jumps forward, or is wrong at boot, and stored leases look expired | Rule 7 (boot-clock deadlines; verified clock for every first grant, reuse and expiry) | P1, P4; clock-step schedules; mutation: wall-clock deadlines |
-| 16 | Two nodes boot on the same wrong time and verify each other | The active verifies by kernel sync and its store's newest time (rule 7) | P4; mutation: peer-only verification |
-| 17 | Node clocks disagree, so a replicated end is read early | S in every wait (rules 4 and 6) | P1 with skew up to S; beyond S a node stops |
-| 18 | A client's clock runs slow and the address is freed at *E* with no margin | Rule 4's (1 + ρ) from the grant | P1 with client rates within ρ; mutation: drop ρ |
-| 19 | A lease store empty or unreadable (SD card, reinstall), on a single node or in a cluster | Wl (rule 5), or an admin's override | P1, P4; store-loss schedules |
-| 20 | A store restored from an old backup opens non-empty and looks current | (*G*, *n*) checked with peers, then Wl; a single node: the typed action and the detector (rule 5) | P1, P4 with restore schedules; the single-node case documented |
-| 21 | A primary restarts with an empty store and recovers from a peer that missed updates, skipping the wait | Wl in every role; a pull does not shorten it (rule 5) | P4; mutation: W instead of Wl after a pull |
-| 22 | A forged or buggy DECLINE or RELEASE frees an address its holder still uses | Rule 9 (holder only) and rule 4 (the address still waits) | P1 with forged messages |
-| 23 | A reservation moved, or added, on an address another client holds | Rule 9 (rule 4's wait first) | P1 with configuration changes |
-| 24 | A range edit, or nodes running different configuration versions | Rule 9 (dropped addresses NAKed, never reused; lagging nodes never answer) | P1 with configuration changes and lag |
-| 25 | Own shares overlap while nodes, ranges or versions change | No shares in this design (section 4.6) | none needed |
-| 26 | A pool taken over from another DHCP server whose clients still hold leases | Wl, an import of its leases, or a disjoint range (decision 12) | e2e with a foreign server's clients |
-| 27 | A device with a hand-set address in the pool | Not preventable by the cluster: the passive check (section 6), the client's DECLINE, the preview's warning | Unit and e2e |
-| 28 | Another DHCP server on the LAN | Detection in listen-only and while serving, and the switch-on refusal (section 6) | e2e |
+| 1 | Two nodes give the same free address at once (1) | Rules 1 and 3 | P1, P6; mutation: drop the base rule |
+| 2 | A lease given, not yet acknowledged, before the active dies or is cut off (1) | Rule 4 (a first grant ends within MCLT) and W | P1, P2; crash-before-push |
+| 3 | The old active grants for up to I after the new one last heard it (1) | W includes I; the right counts from the send time | P1; mutation: W without I |
+| 4 | With a witness, the old primary runs on, then loses its lease (1) | The lease end read before each send; W from the election | P1; automatic partitions |
+| 5 | A paused process sends an old decision (2) | The check just before the send; A1 | P1 with pauses |
+| 6 | Two failovers inside one wait (2) | Each activation starts its own W | P1 |
+| 7 | An address freed early while another node still answers the old lease (1) | Rule 1; no early free (rule 5) | P1, P3; mutation: free on acknowledgement |
+| 8 | A non-active node answers INIT-REBOOT or REBINDING from a stale view (2) | Rule 1 | P4 |
+| 9 | An active loses its role and extends a grant nobody acknowledged (2) | Rule 1; no *P*ack, no extension without the right (rule 4) | P1, P4 |
+| 10 | Promotion after a renewal the replica never received (2) | Rule 4 (*P*ack + MCLT) and rule 5 (*P* received counts) | P1, P3; mutation: count only *P* sent |
+| 11 | Promotion while the old active runs and creeps by "MCLT from now" (2) | No creep under the base rule (rule 4) | P1, P2; mutation: creep under the base rule |
+| 12 | Each side of a partition drops the other (2) | Only a promotion drops, and only the record's active (rule 2) | P6; promotions on both sides |
+| 13 | Forced removal of a node that is in fact running (2) | Typed statement and Wl; rests on A6 | Documented |
+| 14 | Crossing updates, or a relay delivering one request to both nodes (2) | One writer (rule 1); the merge (rule 8) | P1, P5 |
+| 15 | A wall clock jumps, is wrong at boot, is ahead, or two nodes boot on one wrong time (1, 2, 3) | No wall clock (rule 7) | P1; mutation: wall-clock deadlines |
+| 16 | A slow client clock, and an address freed at *E* with no margin (2) | Rule 5's (1 + ρ) from the grant | P1 with client rates within ρ/3; mutation: drop ρ |
+| 17 | A store empty or unreadable (1) | Wl (rules 5, 6) | P4 |
+| 18 | A store restored from an old backup (2, 3) | (*G*, *n*) on every connection, a new *G*, Wl (rule 6); a single node: the action and the detector | P1, P4; restores while the peer is away |
+| 19 | A primary restarts empty and recovers from a peer that missed updates (2) | Wl in every role; a pull does not shorten it | P4; mutation: W instead of Wl |
+| 20 | A forged or buggy DECLINE or RELEASE (2) | Rule 9 (holder only) and rule 5 (the address still waits) | P1 |
+| 21 | A reservation moved or added on a held address (2) | Rule 9 | P1 |
+| 22 | A range edit, or nodes on different configuration versions (1) | Rule 9 | P1 with version lag |
+| 23 | Own shares overlap (1) | No shares (section 4.6) | None needed |
+| 24 | A pool taken over from another server whose clients hold leases (1) | Wl, an import, or a disjoint range (decision 12) | e2e |
+| 25 | A configuration edit, a switch-off, a missing heartbeat or a restart drops a node from the set (3) | The stored record; removal needs the node's acknowledgement (rule 2) | P6; mutations: drop on edit, on missing heartbeat, rebuild at restart |
+| 26 | Failover switched to automatic on one side, a promotion on the other (3) | The allowance needs every acknowledgement and the record's voters (rule 3b) | P6; mode switch on one side |
+| 27 | MCLT or a lease time changed during a rollout (3) | Raise after every acknowledgement; old values kept in waits; per-lease values (rule 2) | P1; changes of MCLT and L during lag |
+| 28 | A stale `may_publish()` flag while the cluster runtime stalls (3) | The lease end read by the DHCP thread (rule 3b) | P1; cluster runtime stalled |
+| 29 | Two primaries at one epoch acknowledge each other (3) | Acknowledgements only from a non-active node at the same epoch (rule 3) | P6; equal epochs |
+| 30 | A restored store found only at start (3) | The comparison on every connection (rule 6) | P4; peer returns after the restore |
+| 31 | Both clients of a conflict keep renewing (3) | NAK for both (rule 4) | P5 |
+| 32 | A *P*ack made too late by the restart rewrite (found in this revision) | A restart drops *P*ack (rule 7) | P2; mutation: keep *P*ack |
 
-So a working client can lose its address, though never to another device: when no node answers
-it (the active down without a promotion, rows above), when it got a first lease the new active never
-saw (it ends within MCLT and the client starts again), and when an isolated manual active reaches
-*P*ack + MCLT.
+A working client can still lose its address, though never to another device: when no node answers
+it (the active down without a promotion), when it got a first lease the new active never saw (it
+ends within MCLT and the client starts again), when an isolated manual active reaches *P*ack + MCLT,
+and when an address in conflict is NAKed.
 
 ### 4.6 Later, optional: the richer design
 
 Revision 2's richer parts may come back as a later stage with its own decision, design note and
-simulator properties, only after each closes the rows it re-opens:
+simulator properties, only after each closes the sequences it re-opens:
 
 - **A standby answering renewals and rebinds** (the draft's COMMUNICATIONS-INTERRUPTED), so clients
-  keep their addresses while the active is down: rows 7, 8, 9, 10 and 14. It needs the draft's
+  keep their addresses while the active is down: sequences 7 to 10 and 14. It needs the draft's
   "received or acknowledged, never own sent" bound on a non-active node's extension, and the merge.
-- **Own shares** (revision 2's S1 to S4: a layout derived from the configuration version, used only
-  where every layout in use agrees, a leaving share waiting W), so a node serves new clients alone:
-  row 25, and the capacity shown in the preview.
+- **Own shares** (revision 2's S1 to S4), so a node serves new clients alone: sequence 23, and the
+  capacity shown in the preview. Each share would become a field of the serving record.
 - **An admin mark-down** (the draft's PARTNER-DOWN), so a manual active serves new clients while the
-  replica is down: rows 11, 12 and 13. It needs a witness or majority to confirm it, or a rule that
-  at most one side of a partition can apply it.
-- **Freeing on acknowledgement**, so addresses return sooner: rows 7 and 18.
-- **Recovery from a peer shortening Wl to W**: rows 20 and 21. It needs a definition of a complete
-  view, through (*G*, *n*).
+  replica is down: sequences 11 to 13 and 25. It needs a witness or majority to confirm it.
+- **Freeing on acknowledgement**, so addresses return sooner: sequences 7 and 16.
+- **Recovery from a peer shortening Wl to W**: sequences 18 and 19.
 
-Each is simpler to add to a design whose base already holds P1 to P5 than to get right together.
-A witness gives the owner's pair most of the benefit (the replica-down and primary-down rows of the
-cost table heal by themselves) with none of these.
+Each is simpler to add to a base that already holds P1 to P6 than to get right together. A witness
+gives the owner's pair most of the benefit with none of these.
 
 ## 5. Scope
 
@@ -560,14 +701,15 @@ cost table heal by themselves) with none of these.
   one lease time (Wl, rule 5), import the old server's leases where the importer can
   read them (Pi-hole's lease file is dnsmasq's format; not yet checked), or give WrenDNS a range
   disjoint from the old server's. The preview names which one applies.
-- **Switch-off** is ordinary and immediate (it can only make things safer); leases are kept.
+- **Switch-off** is ordinary and immediate: the node stops answering, and leases are kept. It
+  never takes the node out of the serving record's set; only a removal does (section 4.5, rule 2).
 - **A single node.** When the node is down, clients begin to lose their addresses half a lease time
-  later (section 4.5, the cost table). The node obeys rules 5 and 7 like any other: at every start it
-  answers nothing until its wall clock is verified (a Pi without a real-time clock waits for NTP),
-  then waits W; with an empty or unreadable store it gives no new address for Wl unless an admin
-  ends it. It cannot detect a store restored from an old image; the restore runbook's typed "lease
-  store restored" action starts Wl (rule 5). The switch-on preview says all of this. With a cluster,
-  section 4.5 applies.
+  later (section 4.5, the cost table). The node obeys rules 5 to 7 like any other: at every start it
+  reads its store, rewrites the stored ends with the downtime counted as zero, and serves; it does
+  not wait for NTP or W. With an empty or unreadable store it gives no new address for Wl unless an
+  admin ends it. It cannot detect a store restored from an old image; the restore runbook's typed
+  "lease store restored" action starts Wl (rule 6). The switch-on preview says all of this. With a
+  cluster, section 4.5 applies.
 - **No agent switch-on.** Agents get no write path to the guarded entry (as every guarded entry), nor
   to the "switched off" statement of a removal, the "lease store restored" action or ending Wl.
 
@@ -585,7 +727,8 @@ cost table heal by themselves) with none of these.
 No raw socket is needed: the removed server sent no raw unicast to a client without an address; it
 broadcast, which RFC 2131 allows. That keeps `AF_PACKET` out of the systemd unit and `NET_RAW` out
 of the image. Replies set their source address with `IP_PKTINFO` (section 4.5). The DHCP task runs on
-its own OS thread with a current-thread runtime, like `wrendns-inventory`, so a slow fsync never
+its own OS thread with a current-thread runtime, like `wrendns-inventory`, and reads the election
+lease's end and its acknowledgement times itself (section 4.5, rule 3), so a slow fsync never
 touches the query runtime (CLU-004).
 
 ### 7.1 Budgets and gates
@@ -609,7 +752,9 @@ Every DHCP task reports these, as every task does (AGENTS rules 4 and 8):
   renewals keep priority. A home with 50 devices on 24-hour leases makes about 100 writes a day, so
   SD-card wear is negligible; with a witness and the replica down, leases shrink to MCLT and the
   same home makes about 400 writes an hour (renewals at MCLT/2), still small. A flood is bounded by
-  the rate limit. fsync latency on an SD card is not measured here (the task measures it).
+  the rate limit. The boot-clock mark (rule 7) adds one small write a minute, and a restart one
+  transaction that rewrites every lease row (at most 16,384). fsync latency on an SD card is not
+  measured here (the task measures it).
 - **DNS under a DHCP flood.** `make bench-smoke` runs for every task that touches a hot-path crate
   (AGENTS rule 4), and a DHCP flood bench (DISCOVER and REQUEST at line rate from many MACs) shows DNS
   latency unchanged. That is an acceptance criterion of D2 and D4 (section 12).
@@ -629,13 +774,14 @@ own code, so there is no licence question.
   held 60 s, DECLINE avoided 10 minutes, the selecting-state check that forgets an offer when the
   client chose another server). Its `pick` gives a reservation, then the client's lease, then the
   address it asks for, then the first free address in the range; the new version picks only FREE
-  addresses past rule 4's wait (and the client's own address from any state, rule 4).
+  addresses past rule 5's wait (and the client's own address under rule 5).
 - **Change:** the authoritative NAK (ADR-078) becomes silence for unknown clients in INIT-REBOOT
   (RFC 2131 §4.3.2), with a NAK only where the active's record says the address left that client,
   and only the active answers at all (rule 1). The lease file (`dhcp-leases.json`, rewritten whole
   after every change, without fsync) becomes a table in the node's state store with an fsync before
-  the answer and the states of rule 3.
-  One pool becomes a list of pools. Replication, the start-up, the waits and the clock rule are new.
+  the answer and the states of rule 4.
+  One pool becomes a list of pools. Replication, the serving record, the start-up, the waits and the
+  clock rule are new.
 - **Recover the e2e idea:** the script ran a real node on loopback ports without root
   (`reply_to_source`, tests only). Section 11 replaces it with a test that uses real clients.
 
@@ -700,37 +846,44 @@ Every item has a control in the same task (the fork's rule), a help topic and a 
   editor; the switch-on button opens the guarded preview (`GuardedConfirm.svelte` already exists);
   the guarded "lease store restored" action and the guarded end of Wl.
 - **Leases tab:** MAC, address, name (hashed at level 1), client, node, state, ends, reserved;
-  actions "Reserve", "Release" (rule 4: renewals stop, the address waits; an admin write forwarded
+  actions "Reserve", "Release" (rule 5: renewals stop, the address waits; an admin write forwarded
   to the active node).
 - **Reservations tab:** add, edit, remove; link to a client.
 - **Conflicts and other servers:** what listen-only saw, servers seen with their identifiers and
   last time, neighbour-table and DNS-client conflicts, declined addresses.
-- **Cluster page:** DHCP role per node (active, silent standby, current or not, isolated, in W or Wl
-  with the time left, start-up), replication lag, clock skew, and what the cost table means now (for
-  example "replica down: no new clients; known leases end from 24 h 15 min"). The promotion and
-  removal previews say what DHCP will do (W, or Wl and the "switched off" statement).
+- **Cluster page:** DHCP role per node (active with or without the right, silent standby, store
+  checked or not, in W or Wl with the time left, start-up), the serving record (version, set, mode,
+  MCLT, a removal waiting for its node's acknowledgement), replication lag, and what the cost table
+  means now (for example "replica down: no new clients; known leases end from 24 h 15 min", or
+  "replica down, witness: leases are 15 minutes long"). The promotion and removal previews say what
+  DHCP will do (W, or Wl and the "switched off" statement).
 - **Networks page:** a pool beside the network it serves; a router network with DHCP on is marked.
 - **Clients page:** a client's lease and reservation.
 
 ## 11. Tests
 
 - **Unit:** the recovered three, plus each rule of section 4.5: the lease states and their
-  transitions, MCLT on grants and renewals (no creep in manual mode), isolation measured from the
-  send time, the check before the send, W and Wl and their starts, the reuse wait with its four
-  terms and margins, the silence of every non-active node for every message type, "current" and
-  what a promotion drops, the (*G*, *n*) check, the merge, the holder check on DECLINE and RELEASE,
-  the clock rule (boot-clock deadlines, a step, the active's verification), the reply source
-  address.
+  transitions, MCLT on grants and renewals (no creep under the base rule), the right (base rule
+  from send times, the automatic allowance from the exported lease end), which acknowledgements
+  count, the serving record's tightening and loosening steps, what a promotion drops, W and Wl and
+  their starts, MCLT*w* and Lhw after a lowered value, the reuse wait with its four terms and
+  margins, the silence of every non-active node for every message type, the (*G*, *n*) check on
+  every connection, the merge and the NAK in conflict, the holder check on DECLINE and RELEASE, the
+  clock rule (boot-clock deadlines, the restart rewrite, *P*ack dropped at a restart), the reply
+  source address.
 - **Simulator** (as `tests/sim.rs` does for elections): random partitions (one-way ones included),
-  crashes with and without loss of the store, restores of an old store, manual promotions (also
-  while the old primary is alive, and on both sides of one partition), removals, automatic
-  elections with a witness, an active that loses its role while clients rebind, process pauses,
-  lost, delayed, reordered and crossing updates, a relay delivering one request to both nodes,
-  wall-clock steps and wrong boot clocks (also the same wrong time on both), skew up to and beyond
-  S, node and client clock rates within ρ, RELEASE, DECLINE (also forged), expiry and admin release,
-  reservation and range changes, and configuration lag: at least one schedule per row of the table
-  in section 4.5. Properties P1 to P5 over at least 10k schedules; each rule is mutation-checked
-  (removing any one makes a named property fail).
+  crashes with and without loss of the store, restores of an old store (also while the peer is
+  away), manual promotions (also while the old primary is alive, on both sides of one partition,
+  and to one epoch on two nodes), removals (acknowledged and forced), configuration edits and
+  switch-offs during a partition, a switch to automatic or a new witness on one side, automatic
+  elections with a witness, an active that loses its role while clients rebind, process pauses, a
+  stalled cluster runtime with the DHCP thread running, lost, delayed, reordered and crossing
+  updates, a relay delivering one request to both nodes, wall-clock steps and wrong boot clocks,
+  node and client clock rates within ρ/3, restarts of every role, RELEASE, DECLINE (also forged),
+  expiry and admin release, reservation and range changes, MCLT and lease-time changes, and
+  configuration lag: at least one schedule per case and per sequence in section 4.5. Properties P1
+  to P6 over at least 10k schedules; each rule is mutation-checked (removing any one makes a named
+  property fail).
 - **End-to-end with real clients in CI** (a new workflow on an isolated Docker bridge, as the
   keepalived job does): two serving nodes and a witness, client containers running real DHCP
   clients (BusyBox `udhcpc`, and a second client implementation), each getting a lease, the options
@@ -760,14 +913,15 @@ IDs where needed. Every task reports its image and memory deltas against ADR-916
    is not; this note's decisions recorded.
 2. **D2 Single node, listen-only and serving.** The recovered wire code, pools, options, reservations,
    the lease store with its states and fsync, its own thread, passive detection of other servers, the
-   passive conflict check (section 6), listen-only, the start-up, W after a restart, Wl with the
-   store generation and the "lease store restored" action, the clock rule (rules 4, 5, 7 and 9), the
+   passive conflict check (section 6), listen-only, the start-up, Wl with the store generation and
+   the "lease store restored" action, the clock rule with the restart rewrite (rules 4 to 7 and 9), the
    guarded switch-on, the privacy rules (section 9.1), the reply source address,
    `GET /api/v1/dhcp/leases` with `source = dhcp`. **Single node only:** on a cluster with more than
    one eligible node, serving is a validation error until D5, because without replication nothing
-   bounds a cut-off manual primary (section 4.5, rule 2). AC: the unit tests; the e2e with one node
-   and real clients; a foreign server seen in listen-only blocks the switch-on; a wrong boot clock,
-   an emptied store and the restored-store action each keep the node from giving new addresses;
+   bounds a cut-off manual primary (section 4.5, rule 3). AC: the unit tests; the e2e with one node
+   and real clients; a foreign server seen in listen-only blocks the switch-on; a wall-clock step
+   and a wrong boot clock change no lease end; an emptied store and the restored-store action each
+   keep the node from giving new addresses;
    DNS answers unaffected under a DHCP flood (the flood bench and `make bench-smoke`);
    RSS under the ADR-1031 gates with the new case; the DHCP page, leases, reservations and conflicts in
    the UI.
@@ -775,19 +929,22 @@ IDs where needed. Every task reports its image and memory deltas against ADR-916
    answers, the class 1 inventory source, the `dhcp:<node>` feed source, the Clients page link, each
    at its privacy level. AC: a leased device answers A and PTR within a second of its ACK; the feed
    shows the source with names hashed at level 1; nothing at level 2.
-4. **D4 Lease replication.** The RPC, acknowledgements after fsync, (*G*, *n*) stamps, the pull on
-   reconnect, "current", the Cluster page column. Other nodes store leases and never answer; serving
-   on a cluster is still refused. AC: every lease is on every serving node within 2 s in the cluster
-   e2e; a node that was down catches up and becomes current; an older store is detected; a node too
-   old to support it is a validation error; the flood bench with replication on.
-5. **D5 One allocator in a cluster** (section 4.5, rules 1 to 9) and the simulator. AC: P1 to P5 hold
-   over 10k schedules, with one schedule per row of the duplicate table, and each rule's mutation
-   fails; the e2e kill test passes in manual mode (promotion, then W) and with a witness (election,
-   then W); the promotion and removal previews show W, Wl and the "switched off" statement; the cost
-   table's states show on the Cluster and DHCP pages.
+4. **D4 Lease replication.** The RPC, acknowledgements after fsync with epoch, role and (*G*, *n*),
+   the serving record and its steps, the comparison on every connection, the pull on reconnect, the
+   Cluster page column. Other nodes store leases and never answer; serving on a cluster is still
+   refused. AC: every lease is on every serving node within 2 s in the cluster e2e; a node that was
+   down catches up and its store is checked; an older store is detected at start and on a later
+   connection; a removal waits for the removed node's acknowledgement; a node too old to support it
+   is a validation error; the flood bench with replication on.
+5. **D5 One allocator in a cluster** (section 4.5, rules 1 to 9) and the simulator, with the
+   elector's lease end exported to the DHCP thread (and ADR-056's simulator run again). AC: P1 to
+   P6 hold over 10k schedules, with one schedule per case and per sequence of section 4.5, and each
+   rule's mutation fails; the e2e kill test passes in manual mode (promotion, then W) and with a
+   witness (election, then W); the promotion and removal previews show W, Wl and the "switched off"
+   statement; the cost table's states show on the Cluster and DHCP pages.
 6. **Later stage, its own decision** (section 4.6): a standby answering renewals, own shares, a
-   mark-down, early free, recovery shortening Wl. Each only after a design note that closes the rows
-   it re-opens, with its own simulator properties.
+   mark-down, early free, recovery shortening Wl. Each only after a design note that closes the
+   sequences it re-opens, with its own simulator properties.
 7. **D6 Relayed pools** (several VLANs through a relay). AC: a relayed client gets a lease from the
    pool chosen by `giaddr`; replies go to `giaddr:67`.
 8. **D7 MCP and docs.** Read tools (`list_dhcp_leases`, `get_dhcp_status`), plan-only tools for
@@ -799,16 +956,13 @@ IDs where needed. Every task reports its image and memory deltas against ADR-916
 
 ## 13. Decisions for the owner
 
-One batch, asked together (the owner's preference), with an **"accept all recommendations"** option:
-serve DHCPv4 opt-in, the one-allocator design of section 4.5 with a witness for the pair, MCLT 15
-minutes and 24-hour leases, own LAN plus relays, passive checks with the admin's "Check now" button,
-reservations linked to clients, a guarded switch-on after 10 minutes of listen-only, no PXE options
-yet, native and Compose first, section 9.1's privacy rules, and Wl with an admin override after a
-lost store or another server's pool. Some answers depend on others:
+One batch, asked together (the owner's preference). Each decision gives options (a), (b) and so on,
+one recommendation and one reason. **"Accept all recommendations"** takes every recommendation
+below. Some answers depend on others:
 
 - Decision 1 comes first: if DHCP stays descoped, the rest fall away.
-- Decision 2 (HA) sets what decisions 10 and 12 must cover, whether D4 and D5 are built, and whether
-  the later stage of section 4.6 is planned.
+- Decision 2 (HA) sets whether D4 and D5 are built, whether decisions 12 and 13 matter for a
+  cluster, and whether the later stage of section 4.6 is planned.
 - Decisions 5 and 6 both touch ADR-907: "passive only" for both leaves ADR-907 as it is; any active
   answer is an exception to it, and the amendment text of section 14 changes accordingly.
 - Decision 8's 10-minute minimum assumes decision 6's passive detection: listen-only is where
@@ -816,64 +970,69 @@ lost store or another server's pool. Some answers depend on others:
 - Decision 10 depends on decision 4: relay-only Kubernetes needs relayed pools.
 - Decision 11 limits decision 7 and D3 (names at level 1 and above) and decides whether D2 serves at
   level 2 and above.
-- Decision 12 uses decision 8's preview for its override.
+- Decisions 12 and 13 use decision 8's guarded preview for the early end of Wl.
 
-1. **Does ADR-091 change?** Options: leave DHCP descoped; manage the router's DHCP instead (a new
-   ADR on top of ADR-999 and ADR-1126); serve DHCP opt-in. Recommendation: serve DHCP, opt-in and off
-   by default, in the order of section 12.
-2. **The HA model.** Options:
-   - **one allocator** (section 4.5): only the active node answers anything; leases replicate and
-     are bounded by MCLT, so a promoted or elected node serves new clients after W (about 16
-     minutes). Its cost (the cost table): while the active is down nobody answers, and with 24-hour
-     leases clients begin to lose their addresses 12 hours after the failure unless a promotion
-     completes; in manual mode a replica that is down stops new clients until it returns;
-   - **the richer design later** (section 4.6, on top of the first): a standby answering renewals,
-     own shares, a mark-down, early free. It closes those gaps but re-opens the rows of the
-     duplicate table that two review rounds found, so each part needs its own design and decision;
-   - **one node only**: the pool is served by one named node, with no replication; when it dies,
-     clients lose their addresses from half a lease time on, and another node can take over only by
-     a configuration change and Wl.
-
-   Recommendation: one allocator, built in stages (D2 one node, D4 replication, D5 the rules), MCLT
-   15 minutes, 24-hour leases, and a witness for the pair, which makes both the replica-down and the
-   primary-down cases heal by themselves within about 17 minutes. The later stage only if those
-   gaps prove a problem in use.
-3. **IPv6.** Options: DHCPv4 only; DHCPv6 later; RAs too. Recommendation: DHCPv4 now, DHCPv6 as its
-   own later decision, router advertisements never.
-4. **VLANs.** Options: the node's own LAN only; plus relayed pools; plus host interfaces per VLAN.
-   Recommendation: own LAN and relayed pools first, host interfaces later.
-5. **Conflict check before an offer.** Options: passive only (neighbour table and DNS clients on
-   every serving node, DECLINE); an ICMP echo before each offer (amends ADR-907's no-probing rule for
-   this case). The echo would catch a powered-on device that answers pings, which the passive check
-   misses when the device never talks to the node; many hosts drop echo requests (a Windows host on
-   a public network profile does by default), so it would not catch them either. Recommendation:
-   passive only, with the preview's warning to keep static devices out of the pool.
-6. **Finding another DHCP server.** Options: passive only (seen REQUESTs, the router's settings); also
-   one DISCOVER when an admin presses "Check now"; also a DISCOVER on a schedule. Recommendation:
-   passive plus the button, which needs the owner's leave under ADR-907.
-7. **Where reservations live.** Options: in the DHCP configuration, linked to a `[[client]]` by id; as
-   an address field on `[[client]]`. Recommendation: in the DHCP configuration, linked, so policy
-   matching and addresses stay apart.
-8. **Switch-on.** Options: guarded with a minimum listen-only time (default 10 minutes), guarded with
-   no minimum, ordinary setting. Recommendation: guarded with the 10-minute minimum and a refusal
-   when another server was seen.
-9. **PXE and vendor options.** Options: none; a typed list of known options; raw options by code.
-   Recommendation: none in the first version, then a typed list, admin-only.
-10. **Platforms for the first version.** Options: native and Compose on the host network; also Helm
-    with host networking; also relay-only Kubernetes. Recommendation: native and Compose, with
-    Kubernetes documented as relay-only and untested until checked.
-11. **Privacy levels.** Options: section 9.1 (level 1 hashes names wherever they are shown; level 2
-    and above serve with the protocol minimum and show leases to admins only); refuse `serving` at
-    level 2 and above; keep host names unhashed at level 1. Recommendation: section 9.1. It keeps
-    DHCP usable at every level while showing no more than the inventory does at the same level.
-12. **Starting from a lost, older or restored store, or another server's pool.** Options: wait Wl
-    (one lease time); an admin override in the guarded preview; import the old server's leases where
-    readable; a range disjoint from the old server's. For a single node, whose restored store cannot
-    be detected: the typed "lease store restored" action, or Wl after every start (a day without new
-    clients after each reboot). Recommendation: Wl by default, the override with a typed phrase and
-    the list of addresses listen-only saw, the typed restore action plus the detector on a single
-    node, and the import for Pi-hole if its lease file proves readable. A disjoint range is the
-    advice in the docs.
+1. **Does ADR-091 change?** (a) Leave DHCP descoped. (b) Manage the router's DHCP instead (a new
+   ADR on top of ADR-999 and ADR-1126). (c) Serve DHCPv4, opt-in and off by default, in the order
+   of section 12. **Recommendation: (c).** It answers Pi-hole users and routers that cannot do the
+   job, and adds no risk for anyone who leaves it off.
+2. **The HA model.** (a) One allocator with failover (section 4.5), with MCLT 15 minutes, 24-hour
+   leases and a witness for the pair. (b) One named node, no failover: no replication, no serving
+   record, no simulator, about half the code; when the node is down, clients lose their addresses
+   from half a lease time on, and another node takes over only by a configuration change and Wl.
+   (c) Option (a) now, and the richer design of section 4.6 planned as a later stage.
+   **Recommendation: (a).** The case table shows the property for every case except those that
+   rest on an operator's statement or on the 1 s pause bound, and failover cuts an outage from up
+   to a lease time to about 16 minutes.
+3. **IPv6.** (a) DHCPv4 only, for good. (b) DHCPv4 now, DHCPv6 as its own later decision. (c) Also
+   router advertisements. **Recommendation: (b).** Many networks run IPv6 on SLAAC alone, and
+   router advertisements make WrenDNS a router.
+4. **VLANs.** (a) The node's own LAN only. (b) The own LAN plus pools through a relay on the router.
+   (c) Also host interfaces per VLAN. **Recommendation: (b), with (c) later.** A relay needs no
+   change to the node's network setup.
+5. **Conflict check before an offer.** (a) Passive only: the neighbour table and DNS clients on
+   every serving node, and DECLINE. (b) An ICMP echo before each offer, an exception to ADR-907.
+   **Recommendation: (a), with the preview's warning to keep static devices out of the pool.** Many
+   hosts drop echo requests (a Windows host on a public network profile does by default), so the
+   echo adds little for a new exception.
+6. **Finding another DHCP server.** (a) Passive only: seen REQUESTs and the router's settings.
+   (b) Also one DISCOVER when an admin presses "Check now". (c) Also a DISCOVER on a schedule.
+   **Recommendation: (b).** One packet on an admin's request finds a quiet server at once; it needs
+   the owner's leave as an exception to ADR-907.
+7. **Where reservations live.** (a) In the DHCP configuration, linked to a `[[client]]` by id.
+   (b) As an address field on `[[client]]`. **Recommendation: (a).** Policy matching and addresses
+   stay apart.
+8. **Switch-on.** (a) Guarded, with a minimum listen-only time (default 10 minutes) and a refusal
+   when another server was seen. (b) Guarded, with no minimum. (c) An ordinary setting.
+   **Recommendation: (a).** A second DHCP server breaks a LAN, and listen-only is where it shows.
+9. **PXE and vendor options.** (a) None. (b) A typed list of known options, admin-only. (c) Raw
+   options by code. **Recommendation: (a) in the first version, (b) later.** Few homes need them,
+   and raw options can break clients.
+10. **Platforms for the first version.** (a) Native and Compose on the host network. (b) Also Helm
+    with host networking. (c) Also relay-only Kubernetes. **Recommendation: (a), with Kubernetes
+    documented as relay-only and untested.** Only these two give the broadcast path without checks
+    nobody has run.
+11. **Privacy levels.** (a) Section 9.1: names hashed wherever they are shown at level 1; the
+    protocol minimum and admin-only lease rows at level 2 and above. (b) Refuse serving at level 2
+    and above. (c) Keep host names unhashed at level 1. **Recommendation: (a).** It keeps DHCP usable
+    at every level and never shows more than the inventory does at the same level.
+12. **A lost, older or restored store, or another server's pool.** (a) Wait Wl, with no override.
+    (b) Wait Wl, with an admin override in the guarded preview (a typed phrase and the list of
+    addresses listen-only saw). (c) Import the old server's leases where readable. (d) Give WrenDNS
+    a range disjoint from the old server's. **Recommendation: (b), with (c) for Pi-hole if its lease
+    file proves readable and (d) as the advice in the docs.** A day without new clients is often too
+    long, and the override is a statement the admin can check against the list.
+13. **A cluster node that restarted and cannot reach every node in its set** (new). (a) Its store is
+    not checked: it renews known leases but gives no first grant and no reuse for Wl, unless an
+    admin ends Wl as in decision 12. (b) Trust its store after W and rely on the typed "lease store
+    restored" action, as a single node does. **Recommendation: (a).** It is the only option under
+    which the property holds for a node restored from an old disk image, and it needs two faults
+    together: a restart, and a peer that does not return.
+14. **A serving node out of contact that the admin wants to remove** (new). (a) A forced removal
+    with the typed "switched off" statement, then Wl. (b) No forced removal: the node leaves the set
+    only when it acknowledges, so the active stays isolated until it returns. **Recommendation:
+    (a).** Without it a dead replica in manual mode stops new clients for good; the statement is the
+    draft's PARTNER-DOWN and the preview says what a false one costs.
 
 ## 14. Proposed amendment to ADR-091 (draft, to be filled after the answers; not applied)
 
@@ -887,16 +1046,21 @@ change as noted after it.
 > Pi-hole users who relied on its DHCP server, and for one place for addresses and names.
 > - A pool is shared configuration; that a node answers is a guarded, node-scoped change (ADR-956)
 >   that starts in listen-only mode [decision 8: for at least 10 minutes] and is refused while
->   another DHCP server was seen. At every start a node answers nothing until its clock is verified,
->   and with an empty or unreadable lease store it gives no new address for one lease time unless an
->   admin overrides [decision 12].
-> - In a cluster [decision 2], only the active node (the primary, with a valid lease in automatic
->   mode) answers DHCP at all; every other serving node stores the leases and stays silent. No lease
->   runs more than the MCLT past what the others have acknowledged; in manual mode an active that
->   loses its acknowledgements gives no new address; an address goes to another client only after
->   its latest end and potential end plus the MCLT; a node that becomes active gives new addresses
->   only after the MCLT plus the isolation delay and the clock bounds, and a node whose lease store
->   is lost, older than a peer's or restored waits a full lease time.
+>   another DHCP server was seen. No DHCP decision uses a wall clock. With an empty or unreadable
+>   lease store a node gives no new address for one lease time unless an admin overrides
+>   [decision 12].
+> - In a cluster [decision 2], the design keeps one property: no address is held by two clients at
+>   overlapping times. Only the active node (the primary, with a live election lease in automatic
+>   mode) answers DHCP at all; every other serving node stores the leases and stays silent. The
+>   nodes whose acknowledgements the active needs, the failover mode, the MCLT and the longest lease
+>   time are a stored, replicated record that loosens only when every node in it has acknowledged,
+>   except at a manual promotion and at a forced removal [decision 14]. The active gives a new
+>   address only while every node in that record has acknowledged within the isolation delay, or,
+>   in automatic mode, while its election lease runs. No lease runs more than the MCLT past what the
+>   others have acknowledged; an address goes to another client only after its latest end and
+>   potential end plus the MCLT; a node that becomes active gives new addresses only after the MCLT
+>   plus the isolation delay and margins; a node whose lease store is lost, older than a peer's,
+>   restored, or not yet compared with every peer [decision 13] waits a full lease time.
 > - DHCPv4 only [decision 3]. No router advertisements. [decisions 5 and 6] No probing of the
 >   network: ADR-907 stands.
 > - Privacy levels apply as `docs/design/dhcp.md` §9.1 sets out [decision 11].
@@ -914,6 +1078,8 @@ Variants:
 - **Decision 5 with the echo:** add "and one ICMP echo to an address before it is offered".
 - **Decision 11 refuse:** the privacy bullet becomes "serving is a validation error at privacy level
   2 and above".
+- **Decision 13 (b):** "or not yet compared with every peer" is dropped from the cluster bullet.
+- **Decision 14 (b):** "and at a forced removal" is dropped from the cluster bullet.
 
 ## 15. What this note could not verify
 
@@ -923,9 +1089,19 @@ Variants:
 - Whether a DHCP relay can reach a Kubernetes UDP Service, and whether common routers (UniFi in
   particular) can relay to two servers. A check on the owner's gateway is a supervised step.
 - Whether `SO_BINDTODEVICE` needs `CAP_NET_RAW` on the kernels the fork supports.
-- How each platform reports a synchronised wall clock (rule 7). The kernel's `adjtimex` status
-  flag `STA_UNSYNC` is the likely signal on Linux, cleared by NTP daemons that discipline the kernel;
-  that was not tested on the fork's platforms.
+- Section 4.5's argument is a design argument, not a proof checked by a tool. No simulator exists
+  yet, and P1 to P6 have not been run.
+- The cluster facts were read in the code on `main` (`failover.rs` `step` and `active`,
+  `election.rs` `writable` and `lease_until_ms`, `net.rs` `may_publish` and `observe_epoch`,
+  `cluster.rs` `promote_plan` and `promote_offline`, `clock.rs`). Not checked: that exporting the
+  lease end to another thread is as simple as an atomic, that ADR-056's simulator covers a voter
+  set changed on one side of a partition (A5 assumes one voter set; the serving record pins it), and
+  that an offline promotion is the usual way to settle two primaries at one epoch.
+- That `CLOCK_BOOTTIME` on the fork's platforms runs within ρ/3 (A2), and that a stalled process
+  cannot hold a packet past the 1 s of A1. `SO_TXTIME` as a send deadline was not checked.
+- That the restart rewrite of up to 16,384 rows fits the fsync budget on an SD card.
+- The code-size figures in section 4.5 are estimates from the removed module and the CMDB's
+  replication, not counts.
 - That Pi-hole's lease file can be imported (decision 12), and in what format current Pi-hole
   versions write it.
 - The image, memory and fsync figures of section 7.1 are estimates; the tasks measure them.
