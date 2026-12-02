@@ -1225,7 +1225,16 @@ pub(crate) async fn older_primary_and_replica_features(
     }));
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
     tokio::spawn(serve(Arc::clone(&primary), addr, stop.clone()));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Until the listener accepts, not a fixed wait: on a busy runner the task binds late.
+    let mut listening = false;
+    for _ in 0..2000 {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            listening = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(listening, "the primary starts listening");
     let key = wrendns_cluster::pki::new_node_key().unwrap();
     let req = JoinRequest {
         witness: false,

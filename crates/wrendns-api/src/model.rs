@@ -5375,6 +5375,12 @@ pub struct SinkEntry {
     pub reason: Option<String>,
     /// Events dropped since this node started (the buffer was full, or a batch was refused).
     pub dropped: u64,
+    /// REQ: API-016, API-014 (ADR-1129) - set on a sink stored through the API that the sink of
+    /// the same name in the configuration file hides (it is not running, and `source` is `api`).
+    /// The list has two items of that name: the file's and this one. `DELETE /api/v1/sinks/{name}`
+    /// removes this stored copy and leaves the file's sink as it is. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden_by_file: bool,
 }
 
 /// REQ: API-016 (T23.11) — `GET /api/v1/sinks`.
