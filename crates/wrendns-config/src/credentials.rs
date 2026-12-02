@@ -1731,16 +1731,19 @@ client_secret = "cl13nt"
     fn api_014_every_redacted_url_round_trips() {
         let set = generated();
         assert!(set.len() > 1000, "{}", set.len());
-        for p in &set {
+        for (case, p) in set.iter().enumerate() {
             let u = &p.url;
             let r = redact_url(u).unwrap_or_else(|| panic!("not redacted: {u}"));
-            for s in &p.secrets {
+            // The message names the case and the place, never the secret's own text: the set is
+            // generated the same way each run, so the case number finds it again.
+            for (which, s) in p.secrets.iter().enumerate() {
                 let b = s.as_bytes();
-                for w in b.windows(3) {
+                for (at, w) in b.windows(3).enumerate() {
                     let w = std::str::from_utf8(w).unwrap_or_default();
                     assert!(
                         !w.is_empty() && !r.contains(w),
-                        "{u}: `{w}` of `{s}` in {r}"
+                        "case {case}: bytes {at}..{} of secret {which} are left in {r}",
+                        at + 3
                     );
                 }
             }
