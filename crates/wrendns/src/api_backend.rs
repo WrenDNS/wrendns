@@ -6470,6 +6470,9 @@ pub(crate) struct ManagedPlan {
     /// REQ: OBS-007, API-905 (T40.13) - the node a per-node change was judged and stored for (the
     /// dnstap settings): the answer and both audit records name it.
     pub(crate) node: Option<String>,
+    /// REQ: API-016, API-014 (ADR-1129) - the plan's own decision: the delete removes only the
+    /// stored copy that a sink of the same name in the files hides (no Git advice for it).
+    pub(crate) hidden_by_file: bool,
 }
 
 /// Parses a records body into stored form.
@@ -7147,6 +7150,7 @@ fn plan_managed(
         candidate: merged,
         redirect: None,
         node: None,
+        hidden_by_file: false,
     })
 }
 
@@ -7388,6 +7392,7 @@ fn plan_settings(
         candidate: merged,
         redirect: None,
         node: None,
+        hidden_by_file: false,
     })
 }
 
@@ -7619,6 +7624,7 @@ fn plan_singleton(
         candidate: change.merged,
         redirect: None,
         node: None,
+        hidden_by_file: false,
     })
 }
 
@@ -8311,6 +8317,7 @@ pub(crate) fn plan_override(
         candidate: merged,
         redirect,
         node: None,
+        hidden_by_file: false,
     })
 }
 
@@ -8969,8 +8976,12 @@ impl ApiBackend {
             };
             // T7.5 — on a Git-managed node, what to add to Git to keep the change.
             // REQ: API-014 — from the redacted body and entry: never a credential's value.
+            // REQ: API-014 (ADR-1129) - the delete of a stored sink that a file sink hides changes
+            // nothing Git holds either: the file's sink stays.
+            let hidden_delete = plan.hidden_by_file;
             let keep_in_git = (src.config.load().cluster.config_source.as_str() == "gitops"
-                && !left_out_delete)
+                && !left_out_delete
+                && !hidden_delete)
                 .then(|| {
                     let body = crate::redact::body(w.kind, w.body.as_ref());
                     let after = crate::redact::body(w.kind, plan.after.as_ref());

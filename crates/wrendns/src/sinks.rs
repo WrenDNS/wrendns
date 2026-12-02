@@ -149,7 +149,7 @@ pub(crate) fn drops() -> Vec<(String, u64)> {
 
 /// The part of a destination that decides which kept batches belong to a sink: its name and a
 /// hash of its URL, so a name re-used for another collector never replays the old one's events.
-fn spill_key(c: &SinkConfig) -> Option<String> {
+pub(crate) fn spill_key(c: &SinkConfig) -> Option<String> {
     c.spill_max_bytes?;
     let url = c.url.as_ref().map_or("", |u| u.as_str());
     let hash = blake3::hash(url.as_bytes()).to_hex();

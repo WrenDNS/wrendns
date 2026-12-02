@@ -4,7 +4,9 @@
   // read-only; only an admin adds, changes or removes one (the server enforces it). A sink or the
   // export changed here applies on every node within seconds, with no restart; one the
   // configuration files define is read-only ("set by file"); a token or header value is entered
-  // through SecretField (write-only, stored by name).
+  // through SecretField (write-only, stored by name). A copy of a sink stored through the API that a
+  // sink of the same name in the files hides (ADR-1129) is listed as hidden, not running; an admin
+  // can remove that copy (the file's sink stays and keeps running).
   import { api, type S } from '../api';
   import { can } from '../session.svelte';
   import { poll } from '../poll';
@@ -22,6 +24,7 @@
     try {
       list = await api.sinks();
       error = null;
+      if (!removing) removeError = null;
     } catch (e) {
       error = e;
     }
@@ -31,6 +34,52 @@
   const reloadSoon = () => {
     setTimeout(() => void load(), 1_500);
   };
+
+  // REQ: API-016, API-014 (ADR-1129) - the stored copy a file's sink hides: asked about first, then deleted.
+  // The confirmation shows what the server's dry run says (a delete forwarded from a replica is judged
+  // by the primary, whose files can differ from this node's), not a fixed text.
+  let confirming = $state<string | null>(null);
+  let removing = $state(false);
+  let removeError = $state<unknown>(null);
+  let removeImpact = $state<{ impact?: string; warnings: string[] } | null>(null);
+  async function askRemove(name: string) {
+    removing = true;
+    removeError = null;
+    removeImpact = null;
+    try {
+      const d = await api.deleteEntry('sinks', name, true);
+      removeImpact = { impact: d.impact, warnings: d.warnings ?? [] };
+      confirming = name;
+    } catch (e) {
+      removeError = e;
+      await load();
+    } finally {
+      removing = false;
+    }
+  }
+  function cancelRemove() {
+    confirming = null;
+    removeImpact = null;
+    removeError = null;
+  }
+  async function removeHidden(name: string) {
+    removing = true;
+    removeError = null;
+    try {
+      await api.deleteEntry('sinks', name);
+      confirming = null;
+      removeImpact = null;
+      await load();
+      reloadSoon();
+    } catch (e) {
+      removeError = e;
+      confirming = null;
+      removeImpact = null;
+      await load();
+    } finally {
+      removing = false;
+    }
+  }
 
   const type = (v: Record<string, unknown>) => v.type as string | undefined;
   const STATUSES = ['cached', 'forwarded', 'stale', 'refreshed', 'local', 'special', 'blocked', 'refused', 'rate_limited', 'malformed', 'servfail', 'dropped'];
@@ -82,13 +131,28 @@
     <p class="notice" role="status" data-testid="telemetry-readonly">Only an admin changes these. You can see what each node sends.</p>
   {/if}
   <ErrorNote {error} />
+  <ErrorNote error={removeError} />
   {#if list && list.items.length}
     <ul class="status small" data-testid="sink-status">
-      {#each list.items as s (s.name)}
-        <li data-testid="sink-state" data-sink={s.name}>
+      {#each list.items as s (s.hiddenByFile ? `${s.name}#hidden` : s.name)}
+        <li data-testid="sink-state" data-sink={s.name} data-hidden={s.hiddenByFile ? 'true' : undefined}>
           <strong>{s.name}</strong>
+          {#if s.hiddenByFile}<span class="badge warn" data-testid="sink-hidden-badge">hidden by the configuration file</span>{/if}
           {#if s.running}<span class="badge ok">running on this node</span>{:else}<span class="badge bad">not running on this node</span>{/if}
           {#if s.reason}<span class="bad-text">{s.reason}</span>{/if}
+          {#if s.hiddenByFile && isAdmin}
+            {#if confirming === s.name}
+              <span class="small" role="status" data-testid="sink-hidden-confirm-text">
+                Remove the copy stored through the API?
+                {removeImpact?.impact ?? 'The sink defined in the configuration file stays and keeps running.'}
+                {#each removeImpact?.warnings ?? [] as w (w)}<span class="warn-text" data-testid="sink-hidden-warning"> {w}</span>{/each}
+              </span>
+              <button class="link small danger" disabled={removing} data-testid="sink-hidden-confirm" onclick={() => removeHidden(s.name)}>Remove the stored copy</button>
+              <button class="link small" disabled={removing} data-testid="sink-hidden-cancel" onclick={cancelRemove}>Cancel</button>
+            {:else}
+              <button class="link small danger" disabled={removing} data-testid="sink-hidden-remove" aria-label={`Remove the stored copy of ${s.name}`} onclick={() => askRemove(s.name)}>Remove</button>
+            {/if}
+          {/if}
           {#if s.tokenSource === 'stored'}
             <span class="muted">token <span class="mono">{s.token}</span></span>
             {#if s.tokenReadable === false}<span class="badge bad" data-testid="sink-token-issue">can't be read on this node</span>{/if}
@@ -136,5 +200,8 @@
   }
   .bad-text {
     color: var(--bad);
+  }
+  .warn-text {
+    color: var(--warn-strong, var(--warn));
   }
 </style>

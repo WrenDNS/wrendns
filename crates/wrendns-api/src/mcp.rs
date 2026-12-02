@@ -367,7 +367,7 @@ pub fn tools() -> Vec<Tool> {
         // tool sets one (admin-only, no agent scope).
         Tool {
             name: "list_event_sinks",
-            description: "Read-only. Where this node sends query events and metrics: each event sink (file, syslog or webhook) with its settings (a webhook token named, never valued), whether the configuration files define it, whether this node runs it and why not, and how many events it dropped since start; and the OTLP export (collector address, interval, header names, encoding, compression, resource attributes, where its private CA comes from, whether it runs). Use it to answer why events are not reaching a collector.",
+            description: "Read-only. Where this node sends query events and metrics: each event sink (file, syslog or webhook) with its settings (a webhook token named, never valued), whether the configuration files define it (a copy stored through the API that a file's sink of the same name hides is its own item, `hiddenByFile`, not running), whether this node runs it and why not, and how many events it dropped since start; and the OTLP export (collector address, interval, header names, encoding, compression, resource attributes, where its private CA comes from, whether it runs). Use it to answer why events are not reaching a collector.",
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| {
                 Ok(vec![

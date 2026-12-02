@@ -9,7 +9,10 @@
 //!   refused (409 `upgrade_required`), as credential writes are.
 //! - **The files win.** A sink the configuration files define is read-only here (409
 //!   `set_by_file`), and so is the OTLP export when the files set an `endpoint`, `headers` or
-//!   `header_refs`: ADR-040's rule.
+//!   `header_refs`: ADR-040's rule. One exception (ADR-1129): a `DELETE` of a sink the files
+//!   define removes the stored row of that name that the file's sink hides, when there is one;
+//!   the file's sink is untouched and keeps running. A `PUT` is still refused, and with no stored
+//!   row so is the `DELETE`.
 //! - **Credentials are names.** A sink's `token_ref` and OTLP's `header_refs` name stored secrets
 //!   (422 `secret_missing` when none has the name). The API takes no file path for a credential
 //!   (`token_file`, `tls_ca`), no inline header value and no password in a URL: those are set in
@@ -315,6 +318,56 @@ pub(crate) fn plan(
     }
 }
 
+/// REQ: API-016, API-014 (ADR-1129, narrowing ADR-040 for this one delete) - a sink the files
+/// define is read-only here, a `PUT` always. A `DELETE` removes the stored row of that name, the
+/// one the file's sink hides, when there is one: then this returns that row as the answer shows it
+/// (URL and address redacted), and the file's sink stays and keeps running. With no stored row the
+/// `DELETE` is refused as before. `Ok(None)`: the files do not define `name` (a normal write).
+fn file_sink_gate(
+    file: &Config,
+    entries: &Entries,
+    w: &ManagedWrite,
+    name: &str,
+) -> Result<Option<serde_json::Value>, Problem> {
+    if !file.telemetry.sink.iter().any(|s| s.name.as_str() == name) {
+        return Ok(None);
+    }
+    let hidden = entries.sinks.iter().find(|(n, _)| n == name);
+    if w.body.is_some() || hidden.is_none() {
+        let p = Problem::new(
+            Code::SetByFile,
+            format!(
+                "sink `{name}` is defined in the configuration files, which win: it's read-only here"
+            ),
+        );
+        return Err(if hidden.is_some() {
+            p.hint("Change it in the configuration file. The UI shows it as set by file. A copy stored through the API is hidden by it and not running: DELETE removes that copy and leaves the file's sink as it is.")
+        } else {
+            p.hint("Change it in the configuration file. The UI shows it as set by file.")
+        });
+    }
+    let shown = hidden
+        .and_then(|(_, s)| serde_json::to_value(s).ok())
+        .map(|mut v| {
+            v["name"] = serde_json::Value::String(name.to_owned());
+            urls_shown(v, &["url", "address"])
+        });
+    Ok(shown)
+}
+
+/// The impact of deleting the stored copy a file's sink hides. A standalone node has no member, so
+/// the sentence about members that run the copy is said on a cluster only.
+fn hidden_copy_impact(cluster: bool) -> String {
+    let members = if cluster {
+        " A member whose files do not define the name runs the stored copy: there it stops."
+    } else {
+        ""
+    };
+    format!(
+        "Removes the copy of this sink stored through the API, which the sink of the same name in this node's configuration file hides and which is not running here. The sink defined in the file stays and keeps running, and the batches it kept on disk stay.{members}"
+    )
+}
+
 fn plan_sink(
     src: &Sources,
     state: &wrendns_store::state::State,
@@ -327,16 +380,11 @@ fn plan_sink(
         ));
     }
     let file = src.file_config.load_full();
-    if file.telemetry.sink.iter().any(|s| s.name.as_str() == name) {
-        return Err(Problem::new(
-            Code::SetByFile,
-            format!("sink `{name}` is defined in the configuration files, which win: it's read-only here"),
-        )
-        .hint("Change it in the configuration file. The UI shows it as set by file."));
-    }
     let mut entries: Entries = crate::managed::entries(state);
     let before_cfg: Config =
         crate::managed::merge(&file, &entries).unwrap_or_else(|_| (*file).clone());
+    let hidden_before = file_sink_gate(&file, &entries, w, &name)?;
+    let by_file = hidden_before.is_some();
     let find = |c: &Config| {
         c.telemetry
             .managed_sink
@@ -347,7 +395,7 @@ fn plan_sink(
     // REQ: API-014, CLU-004 (ADR-1118) - a stored sink left out at load (at upgrade, one whose URL
     // holds a credential this version counts) exists: a DELETE removes its row, and a PUT is seen
     // to replace it. Its URL and address are shown redacted.
-    let before = find(&before_cfg).or_else(|| {
+    let before = find(&before_cfg).or(hidden_before).or_else(|| {
         before_cfg
             .telemetry
             .managed_sink_left_out
@@ -401,6 +449,13 @@ fn plan_sink(
             );
         }
     }
+    if by_file && src.cluster.is_some() {
+        // REQ: API-016, CLU-003 (ADR-1129) - the telemetry settings are node-local: the stored row
+        // is hidden only on the nodes whose files define the name.
+        warnings.push(format!(
+            "On this node the file's sink stays. Members whose configuration files do not define `{name}` run this stored sink: there it stops and its kept batches are deleted."
+        ));
+    }
     if redirect.is_some() {
         warnings.push(format!(
             "This points `{name}`'s token at a secret another entry uses: the change is audited as credential.redirect and raises the credential_redirected alert."
@@ -412,12 +467,18 @@ fn plan_sink(
         after,
         body: stored_body,
         recent_queries: 0,
-        impact: "Started, changed or stopped on every node within seconds, without a restart. A removed sink sends what it holds and ends, and the batches it kept on disk are deleted.".to_owned(),
+        impact: if by_file {
+            // REQ: API-016, API-014 (ADR-1129) - only the stored copy goes; nothing runs differently.
+            hidden_copy_impact(src.cluster.is_some())
+        } else {
+            "Started, changed or stopped on every node within seconds, without a restart. A removed sink sends what it holds and ends, and the batches it kept on disk are deleted.".to_owned()
+        },
         warnings,
         also: Vec::new(),
         candidate: merged,
         redirect,
         node: None,
+        hidden_by_file: by_file,
     })
 }
 
@@ -518,6 +579,7 @@ fn plan_otlp(
         candidate: merged,
         redirect,
         node: None,
+        hidden_by_file: false,
     })
 }
 
@@ -721,6 +783,7 @@ pub(crate) fn list(src: &Sources) -> SinkList {
                 .iter()
                 .find(|(n, _)| n == s.name.as_str())
                 .map_or(0, |(_, d)| *d),
+            hidden_by_file: false,
         }
     };
     let mut items: Vec<SinkEntry> = t.sink.iter().map(|s| entry(s, true)).collect();
@@ -730,6 +793,17 @@ pub(crate) fn list(src: &Sources) -> SinkList {
     items.extend(t.managed_sink_left_out.iter().map(|(s, why)| SinkEntry {
         running: false,
         reason: Some(format!("left out at load, not running: {why}")),
+        ..entry(s, false)
+    }));
+    // REQ: API-016, API-014 (ADR-1129) - a stored sink the files' sink of the same name hides is
+    // listed as its own item (`hiddenByFile`), not running, so that an admin can find and delete it.
+    items.extend(t.managed_sink_hidden.iter().map(|s| SinkEntry {
+        running: false,
+        reason: Some(
+            "hidden by the sink of the same name in the configuration file, not running".to_owned(),
+        ),
+        dropped: 0,
+        hidden_by_file: true,
         ..entry(s, false)
     }));
     SinkList {

@@ -2906,6 +2906,13 @@ pub struct TelemetryConfig {
     #[serde(skip)]
     #[schemars(skip)]
     pub managed_otlp_left_out: Option<(OtlpConfig, String)>,
+    /// REQ: API-016, API-014 (ADR-1129) — the sinks made in the UI that a sink of the same name in
+    /// the files hides: not in [`Self::all_sinks`], never started, never touching the file sink's
+    /// kept batches. Listed (marked hidden) so that an admin can delete the stored row. Never
+    /// serialized.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub managed_sink_hidden: Vec<SinkConfig>,
 }
 
 impl TelemetryConfig {
@@ -3249,6 +3256,7 @@ impl Default for TelemetryConfig {
             managed_otlp: None,
             managed_sink_left_out: Vec::new(),
             managed_otlp_left_out: None,
+            managed_sink_hidden: Vec::new(),
         }
     }
 }
