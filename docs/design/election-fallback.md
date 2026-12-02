@@ -25,9 +25,10 @@ that work with the code as it is:
    a node that is not Git-managed does not stand while a Git-managed one is up (section 3b).
 6. *Renamed when behind, after one lease.* A replica that falls behind keeps the name for up to
    `LEASE_MS` (15 s), so that a normal publish does not move it (section 3b).
-7. *The fallback asks again at once.* While its window runs, the fallback re-sends its ask each tick
-   and retries without jitter (section 3d). Without this a voter that still held the old lease for a
-   few milliseconds made the clean case slower than today.
+7. *No wait counts from a node's own lapse alone.* One lost renewal moves one replica's lease end by a
+   full `RENEW_MS` (5 s). So the fallback asks again each tick until the other replica's lease must have
+   ended, and the other replica's wait counts from the moment it could first grant the fallback
+   (section 3d).
 8. *The backstop has three exits:* a failed round, maintenance during the round, and a newer epoch seen
    (section 4).
 
@@ -178,54 +179,89 @@ never reads the name from the heartbeat.
 
 ### 3d. When the primary's lease runs out
 
-A new constant in `election.rs`: `FALLBACK_WAIT_MS = 5_000` (**D**).
+Two new constants in `election.rs`: `FALLBACK_WAIT_MS = 2_500` (**D**) and
+`FALLBACK_ASK_MS = LEASE_MS + RENEW_MS` (20 s, the fallback's window).
+
+**What a replica cannot know.** Each replica's lease to the old primary ends `LEASE_MS` after it
+*processed* the last renewal it granted. The RPC carries no send time (`net.rs:1883-1916`), and a late
+renewal is still granted. The two lease ends therefore differ by the delivery delays, plus one
+`RENEW_MS` (5 to 5.25 s) for each renewal that one replica lost. A lost renewal is the usual cause: a
+call past `ASK_DEADLINE` on a slow host, a reset stream, a primary that dies while it sends. So the
+skew is about 0, 5 or 10 s, in either direction, and no replica knows the other's lease end. No rule
+below counts a fixed time from a node's own lapse to guess the other's lapse. Each rule counts from a
+bound or from an event that the node sees.
 
 - **The fallback** (its valid naming names this node) stands at once, by today's rules: lease lapsed,
   `has_seen_a_lease`, `may_stand`, pre-vote first (`election.rs:402-426`). When it stands it opens a
-  **window** that ends at `W = ballot.lease_until_ms + D − ROUND_MS`, its own lapse plus 3 s, kept in
-  `Elector::fallback_until_ms`. Until W, in `PreCandidate` or `Candidate`:
-  - at each tick it sends its current ask again, same round, to each voter that has not granted it;
-  - a round that ends without a majority (`election.rs:396-401`) sets `next_try_ms = now`, not
-    `now + jitter`, so the next tick stands again.
-  A voter refuses an ask while the old primary's lease runs at that voter (`election.rs:134`), and a
-  refusal does not end a round (`election.rs:477-479`). Without the window, a voter whose lease ends a
-  few milliseconds after the fallback's sent the fallback into a 2 s round and a 0 to 7.5 s retry,
-  while today the other replica would have stood at its own lapse. With it, the re-ask that follows
-  that voter's lapse is granted. A re-sent pre-vote changes nothing; a re-sent real ask is the same ask,
-  decided as a late copy would be (section 4, step 3). After W, today's rules. Cost: at most four asks
-  a second to each voter, for at most 3 s.
-- **A replica that is not the fallback** (its valid naming names another node) adds one gate to the
-  `Phase::Follower` arm (`election.rs:402-406`): `now_ms >= ballot.lease_until_ms + FALLBACK_WAIT_MS + j`,
-  with `j` drawn from 0 to 1,000 ms when the naming is taken. `j` keeps two non-fallbacks apart (case 2b,
-  case 5b). After the gate it follows today's rules; the gate is then in the past.
+  **window**, kept in `Elector::fallback_until_ms`. The window ends at
+  `W = ballot.lease_until_ms + FALLBACK_ASK_MS` (its own lapse plus 20 s), or when the node leaves a real
+  round. While the window runs:
+  - in `PreCandidate` or `Candidate`, at each tick it sends its current ask again, same round, to each
+    voter that has not granted it;
+  - a pre-vote round that ends without a majority (`election.rs:396-401`) sets `next_try_ms = now`, not
+    `now + jitter`, so the next tick stands again;
+  - a real round that fails ends the window. The node retries with today's jitter, after the release of
+    section 4. A real round needs a majority of pre-votes, so the old leases had lapsed at those voters.
+    A failed real round means that two candidates crossed, and the jitter keeps them apart.
+
+  **Why W.** A voter refuses the fallback F while the old primary's lease runs at that voter
+  (`election.rs:134`), and a refusal does not end a round (`election.rs:477-479`). So F must ask until
+  the latest end of a lease at another replica N that still names F. F knows its own lapse `L_F`. F
+  processed its last renewal at `L_F − LEASE_MS`. The primary handled F's grant at most `ASK_DEADLINE`
+  (2 s, `failover.rs:35`) after it sent that renewal, and it renames a holder that granted nothing for
+  `LEASE_MS` at its next tick (3b). Thus every renewal that names F left the primary before
+  `L_F + ASK_DEADLINE + TICK`. N processed it within `ASK_DEADLINE` of its send, so N's lease ends before
+  `L_F + LEASE_MS + 2 × ASK_DEADLINE + TICK` = `L_F` + 19.25 s, plus 0.3 s for clock rates (±1 % over
+  30 s). `FALLBACK_ASK_MS` (20 s) covers that. A replica that a later renewal named instead believes that
+  it is the fallback itself and stands at once (row 5). After W, today's rules. Cost: at most four asks a
+  second to each voter that refuses, for at most 20 s.
+- **A replica that is not the fallback** (its valid naming names another node) votes as before: it
+  decides every ask with `decide`, so it grants the fallback's pre-vote and vote as soon as its own lease
+  has lapsed. Only its own first try waits. The `Phase::Follower` arm (`election.rs:402-406`) gains one
+  gate: `now_ms >= max(ballot.lease_until_ms, naming.granted_ms) + FALLBACK_WAIT_MS + j`.
+  `naming.granted_ms` is the time this node first granted a pre-vote or a vote to the fallback (0 before
+  that). `j` is drawn from 0 to 1,000 ms when the naming is taken; it keeps two non-fallbacks apart
+  (case 2b). Thus the wait counts from the moment this node could first grant the fallback, and again
+  from the moment it first did. When the fallback's ask comes while the node waits, the node votes (by
+  `decide`) and does not stand. One exception opens the gate: an ask of the fallback that is behind this
+  node (`ask.applied < applied`, the test of `decide`, `election.rs:135`) sets `naming.fallback_behind`.
+  That fallback cannot get this node's vote, so a wait only costs time. After the gate, today's rules.
 - **A replica that knows no fallback** (no naming, a naming with `None`, or a naming that does not match
   the ballot) behaves as today. Section 4 bounds the cost of a split.
 
-**How D is derived.** D must let the fallback store its self-vote before the other replica stands.
-Until the fallback's own lapse, the fallback refuses the other's pre-vote (the lease, `election.rs:134`);
-after its self-vote, too (I1: same epoch, other candidate). Only a gate that opens between the two can
-cross. The parts:
+**Every ask still goes through `decide`.** Checked against the code: an ask to another voter leaves as
+`Out::Send` (`election.rs:341-348`) and that voter answers it in `on_ask`, which calls `Ballot::decide`
+(`failover.rs:105`, `election.rs:436`). The node's own vote is `decide` in `ask_all`
+(`election.rs:334`). A re-ask of the window is a copy of an ask the node already sent (same `Ask`, same
+round). The window and the gate change only *when* the `Follower` arm starts a try
+(`election.rs:402-406`), the `next_try_ms` after a failed pre-vote round (`election.rs:400`), and when
+an ask is sent again. They read the ballot and the naming; they write no ballot. `naming.granted_ms`
+and `naming.fallback_behind` are set in `on_ask` after `decide`, from its result and the ask.
+
+**How D is derived.** D must let a fallback that is alive finish one round with this node before this
+node stands.
 
 | Part | Value | Source |
 |---|---|---|
-| The other replica's lease ends before the fallback's (each voter sets its lease when it *processes* the renewal; the RPC carries no send time, `net.rs:1883-1916`, and a late renewal is still granted; clock rates add up to 150 ms) | allowance 2,000 ms; **not a bound** | assumed |
-| The fallback sees its lapse at its next tick | ≤ 250 ms | `failover.rs:33` |
-| The fallback's pre-vote and self-vote with its store; asked again each tick | ≤ 2,000 ms | `election.rs:36`, `failover.rs:366-370` |
-| The other replica sees its gate at its next tick | ≤ 250 ms | `failover.rs:33` |
-| Scheduling on a slow host (a Pi under load) | 500 ms | allowance |
-| **D** | **5,000 ms** (+ `j`) | sum |
+| The fallback's first ask reaches this node after this node can grant it: the fallback asks each tick from its own lapse; with the fallback's lapse later, the gate counts from the first grant | ≤ `TICK` + delay; covered by the anchor | `failover.rs:33` |
+| From the first grant to the fallback's real ask at this node: the reply, the fallback's self-vote with its store, the real ask; a slower round is abandoned | < `ROUND_MS` (2,000 ms) | `election.rs:36`, `failover.rs:366-370` |
+| Scheduling on a slow host (a Pi under load) | 2 × `TICK` = 500 ms | allowance |
+| **D** | **2,500 ms** (+ `j`) | sum |
 
-D is a tuned allowance, not a derived bound. A skew in the other direction (the fallback's lease ends
-first) costs nothing up to about 2.5 s: the window's re-asks reach the other replica as soon as its
-lease lapses. A skew beyond either allowance can put the gate inside the fallback's exchange. Then a
-crossing is possible and section 4 bounds it. Safety does not depend on D.
+**Where D + j falls against the skews.** D + `j` (2.5 to 3.5 s) lies between the skew of no lost
+renewal (under 2 s) and that of one lost renewal (5 s or more). With the lapses within 2 s, the
+fallback's first ask comes before the gate and moves it. With this node's lapse first by one or two
+renewals, it stands while the fallback's lease still runs: the fallback refuses that pre-vote, which
+changes nothing, and wins at its own lapse (rows 1e, 1f). Only a skew of about 2.2 to 3.75 s with this
+node first (a renewal the fallback processed 2 s or more late) puts the gate inside the fallback's
+exchange; section 4 bounds that crossing. Safety does not depend on D.
 
-**What D costs.** In a cluster of three voters, D costs nothing in the case "the fallback is dead": A and
-the fallback down leave one of three, and no node can be elected (table, row 2). D + `j` costs 5 to
-6 s when the fallback is up but cannot win in its window: it is behind the other replica (the vote check
-refuses it), it went into maintenance a moment before, or it lacks the cluster key (`failover.rs:268`).
-A lost reply no longer costs D: the next tick asks again. With five voters (4 eligible + witness, as in
-the simulator), D + `j` costs 5 to 6 s when the fallback dies with the primary.
+**What D costs.** D + `j` (2.5 to 3.5 s) is paid only when the fallback is up but sends no ask: it went
+into maintenance less than one renewal before the failure, or it lacks the cluster key
+(`failover.rs:268`). A fallback that is behind costs at most one tick plus one exchange: its first ask
+opens the gate. A lost reply costs one tick: the next tick asks again. In a cluster of three voters a
+dead fallback leaves no majority (table, row 2). With five voters (4 eligible + witness, as in the
+simulator), D + `j` is paid when the fallback dies with the primary.
 
 ### 3e. A pair with a witness, and two nodes
 
@@ -356,29 +392,35 @@ No case in the table stays slow without it, so the note does not include it.
 L_F and L_N are the moments the fallback's and the other replica's leases lapse, each on that node's
 clock: 10 to 15 s after the primary dies, because the last renewal came 0 to 5 s before. L is the later
 of the two. "Exchange" means one pre-vote and one vote, with one store: estimated under 1 s on a LAN.
-Times are estimates, not measurements.
+"Today" is the same case with no naming. Times and chances are estimates, not measurements. Rows 1a to
+1f are the lease-end skews; in each, F is alive and can win.
 
 | Case | What happens | Time to a writable primary |
 |---|---|---|
-| 1. Clean failure of the primary, leases lapse together | F stands at its next tick; N waits D; N grants F's pre-vote and vote | L + 0.25 s + exchange |
-| 1b. F's lease lapses first (N processed the last renewal later: load, a retransmit) | N refuses F while its lease runs; F's window asks again each tick and N grants the first re-ask after L_N. Today N stands at L_N and F grants: the same time. Beyond about 2.5 s of skew F's window ends; N stands at L_N + D + j; a crossing with F's jittered retry is possible | L_N + 0.25 s + exchange; beyond 2.5 s, L_N + D + j + exchange, + 2 to 9.5 s per split |
-| 1c. N's lease lapses first | N waits D + j; F refuses N until F's own lapse anyway. Only a skew near D can put N's gate inside F's exchange | L_F + 0.25 s + exchange; near D, + 2 to 9.5 s per split |
+| 1a. Clean failure, leases lapse together (skew under 0.5 s) | F stands at its next tick; N grants F's pre-vote and vote as soon as its own lease lapses; N's gate is D after that grant | L + 0.25 s + exchange. Today: the same, + 15 to 18 s for each split, and nothing bounds the count (issue 260) |
+| 1b. F's lease lapses first by a delay (under 2 s) | N refuses F while its lease runs; F's window asks each tick; N grants the first re-ask after L_N | L_N + 0.25 s + exchange. Today: N stands at L_N and F grants: the same, unless a retry of F crosses N (15 to 18 s) |
+| 1c. F lost the last renewal (L_N = L_F + 5 s) | As 1b: F's window runs to L_F + 20 s | L_N + 0.25 s + exchange. Today: the same; a retry of F that lands inside N's exchange (about 3 %) adds 15 to 18 s |
+| 1d. F lost the last two renewals (L_N = L_F + 10 s) | As 1c | as 1c, and as today |
+| 1e. N lost the last renewal (L_F = L_N + 5 s) | N stands at L_N + D + j, while F's lease runs; F refuses the pre-vote; N's round fails and N retries with jitter. F stands at L_F and N grants. A retry of N between L_F and F's first ask (one tick) can cross: about 3 % | L_F + 0.25 s + exchange, + 2 to 9.5 s for a split. Today: the same time, with about the same chance of a split of 15 to 18 s |
+| 1f. N lost the last two renewals (L_F = L_N + 10 s) | As 1e; N may retry more than once before L_F | as 1e, and as today |
+| 1g. N's lease lapses first by a delay | F's first ask comes before N's gate and moves it. Only a skew of about 2.2 to 3.75 s (a renewal F processed 2 s or more late) puts N's gate inside F's exchange | L_F + 0.25 s + exchange; in that band, + 2 to 9.5 s for each split |
+| 1h. F is behind N (a publish just before the failure) | N refuses F's ask (vote check), which opens N's gate. N stands at its next tick after F's first ask, and F grants it | max(L_N, L_F + 0.25 s) + 0.25 s + exchange: at most one tick and one exchange slower than today. When N lost a renewal (1e, 1f), N's jittered retry decides, as today |
 | 2. The fallback dies with the primary (3 voters) | One of three voters is left: no majority. As today | none until a node returns |
-| 2b. The same with 4 eligible + witness | The non-fallbacks stand at L + D + j, apart by their `j`; they can cross; section 4 bounds a split | L + D + 0..1 s + exchange, + ~4.5 s per split |
+| 2b. The same with 4 eligible + witness | The non-fallbacks stand at their lapse + D + j, apart by their `j`; they can cross; section 4 bounds a split | L + 2.5 to 3.5 s + exchange, + ~4.5 s per split. Today: L + exchange, + 15 to 18 s per split |
 | 3. F and N cannot reach each other; clients reach both | No majority (A is down). DNS answers. As today. After the link heals, both retry with jitter | none while split; ≤ ~10 s after healing |
 | 4a. N did not get the naming (new, restarted, old naming) | N stands at L like today; a crossing with F is possible; section 4 bounds it | L + exchange, + ~4.5 s per split |
-| 4b. F did not get the naming (also: F restarted and granted no renewal since) | F stands at its own lapse by today's rules; N waits D. A restarted F's stored ballot has a full lease from its restart (`election.rs:113-121`), so today too it refuses N until then. A restarted F that granted a renewal since has `L_F` after its deferred first try (`failover.rs:284-286`): case 1 | L_F + exchange (as today) |
+| 4b. F did not get the naming (also: F restarted and granted no renewal since) | F stands at its own lapse by today's rules; N waits D. A restarted F's stored ballot has a full lease from its restart (`election.rs:113-121`), so today too it refuses N until then. A restarted F that granted a renewal since has `L_F` after its deferred first try (`failover.rs:284-286`): case 1a | L_F + exchange (as today) |
 | 4c. F's elector rebuilt alone (its key or eligibility changed) less than one renewal before the failure | F loses its naming and defers its first try one lease from the rebuild; N, named, waits D. A change of voters rebuilds every elector and defers all alike, as today | up to `RENEW_MS` later than today |
-| 5. Two replicas each believe they are the fallback | The name moved from B to C in a renewal that B never received. B's lease, from the older round, ends about `RENEW_MS` before C's. B stands first and C refuses it (A's lease); B's window ends; C stands at L_C. A crossing needs B's retry inside C's exchange; section 4 bounds it | L_C + exchange |
-| 5b. Each replica's naming names the other | The renaming renewal reached B but not C. C's lease ends about `RENEW_MS` before B's, so C's gate opens near L_B; B's opens at L_B + D. Either may win; a crossing is possible, kept apart by `j` and bounded by section 4 | L_B + 0 to 6 s + exchange, + 2 to 9.5 s per split |
+| 5. Two replicas each believe they are the fallback | The name moved from B to C in a renewal that B never received. If B was renamed for being behind, C refuses B's asks, stands at L_C at once, and B grants it. If B was renamed for granting nothing for a lease, B's window may still run at L_C: B's re-ask and C's first try both come within one tick after L_C, and they cross only within one exchange of each other; section 4 bounds it | L_C + 0.25 s + exchange, + 2 to 9.5 s per split |
+| 5b. Each replica's naming names the other | The renaming renewal reached B but not C. C's lease ends about `RENEW_MS` before B's. C stands at L_C + D + j, before L_B, is refused, and retries with jitter. B grants a retry of C after L_B (which moves B's gate), or stands at L_B + D + j and C grants it. A crossing needs the two within one exchange; section 4 bounds it | L_B + 0 to 3.5 s + exchange, + 2 to 9.5 s per split. Up to 3.5 s slower than today; it needs a lost renaming renewal and a failure within one renewal of it |
 | 6a. N's pre-vote reply to F is lost | F asks again at its next tick (window) | L + 0.5 s + exchange |
 | 6b. N's reply to F's real vote is lost | N is bound to F; F re-sends the real ask at its next tick and N grants it again (`same`, `election.rs:130-132`) | L + 0.5 s + exchange |
 | 7. A primary that is slow, not dead | Each renewal extends the leases; F does not stand while the lease it granted runs (`election.rs:406`, `election.rs:134`). If renewals stop for a full lease, A stopped writing `MARGIN_MS` before (I3). As today | no change while renewals arrive |
 | 8. Asymmetric links | F→N works and N→F does not: no exchange between them, as today. A loses F only: A keeps its majority with N; F's tries fail at N's lease (pre-vote); after 15 s without F's grant, A names N | no disruption of a primary that has a majority |
 | 9. Rolling upgrade, old primary | No naming is sent; new replicas act as today plus section 4 | L + exchange, + ~4.5 s per split |
-| 9. Old replica named fallback | It ignores the field and stands at once, which is what a fallback does; the new replica waits D. It has no window, so in case 1b it retries after 2 s plus jitter | L + exchange; in case 1b up to L_N + D + j + exchange |
+| 9. Old replica named fallback | It ignores the field and stands at once, which is what a fallback does; the new replica waits D. It has no window, so in cases 1b to 1d it retries after 2 s plus jitter; N grants a retry after L_N, or stands at its gate | L + exchange; in cases 1b to 1d up to L_N + 3.5 s + exchange, during an upgrade only |
 | 9. Old replica not named | It stands at once; a crossing with the new fallback is possible; only F releases, the old node wins its retry | L + exchange, + 2 to 9.5 s per split |
-| 9. Old witness | It ignores the field and votes as today | as case 1 |
+| 9. Old witness | It ignores the field and votes as today | as case 1a |
 | 10. Restart of every node | No naming in memory. The replicas wait `LEASE_MS` and need a lease seen (ADR-947, ADR-960). The primary resumes, renews at once (`failover.rs:301-310`), and names a fallback once heartbeats have filled `members` (≤ 5 s). If the primary does not return: as today plus section 4 | as today |
 | 11. Failover manual | No election. The name is shown; nobody stands; promotion is a person's (ADR-051) | not applicable |
 | 12. Pair with a witness | B is the fallback; the witness never stands, so nothing can cross | L + exchange (as today) |
@@ -386,10 +428,12 @@ Times are estimates, not measurements.
 ## 7. Safety of the whole, and the simulator
 
 **Section 3 does not touch I1, I2 or I3.** The naming changes no ballot, no vote and no lease. It adds
-one gate that makes a non-fallback stand *later*, and a window in which the fallback asks again and
-retries sooner. Safety does not depend on when a node stands (the simulator already draws the retry
-jitter from 0 to 7.5 s, `tests/sim.rs:300-304`), and a re-sent ask is decided by the same `decide` as a
-delayed copy, which the simulator's delays already produce. The fallback still sends a pre-vote and
+one gate that makes a non-fallback stand *later*, and a window in which the fallback re-sends an ask
+that it already sent and retries a failed pre-vote round sooner. These change only *when* a node stands
+or re-sends an ask; every ask still goes through `decide` (3d, checked against the code). Safety does
+not depend on when a node stands (the simulator already draws the retry jitter from 0 to 7.5 s,
+`tests/sim.rs:300-304`), and a re-sent ask is decided by the same `decide` as a delayed copy, which the
+simulator's delays already produce. The fallback still sends a pre-vote and
 needs a majority. A node still refuses to stand while the lease it granted runs.
 
 **Section 4 touches one lease,** under the guard. Section 4 shows that no leader ever counts it (steps
@@ -410,8 +454,12 @@ the candidate stay. Together the two parts keep the property of section 2.
   - clean failure (3 eligible, and 2 + witness): a primary within L + 1 s in every seed, and it is the
     fallback (the simulator's rate spread, ±1 % over 15 s, gives at most about 0.35 s of skew, inside the
     window);
-  - skew both ways (row 1b, 1c): N's lease set 0.3 s and 2 s after F's, and the reverse: within
+  - skew by a delay (rows 1b, 1g): N's lease set 0.3 s and 1.5 s after F's, and the reverse: within
     L + 1 s in every seed;
+  - lost renewals to F (rows 1c, 1d): the renewal ask to F dropped in the last round, and in the last
+    two rounds, before the kill: within L + 1 s in every seed, and the winner is F;
+  - lost renewals to N (rows 1e, 1f): the same drops for N, with the server's uniform 0 to 7,500 ms
+    jitter: within L + 1 s in at least 90 % of seeds, within L + 12 s in 99.9 %, within 60 s in all;
   - the naming dropped for one replica (row 4a), and one old node (asks without the field): a primary
     within L + 10 s in at least 99 % of seeds and within L + 30 s in all;
   - one lost reply to the fallback (rows 6a, 6b): within L + 1.5 s in every seed;
@@ -431,7 +479,12 @@ the candidate stay. Together the two parts keep the property of section 2.
 - **Liveness mutations that must break a bound above:**
   3. no release (the issue-260 schedule exceeds L + 12 s);
   4. no gate (the clean failure shows crossings beyond L + 1 s);
-  5. no window (the skew schedule, F's lease first by 0.3 s, exceeds L + 1 s).
+  5. no window (the skew schedule, F's lease first by 0.3 s, exceeds L + 1 s);
+  6. the window anchored to the fallback's own lapse (it ends at L_F + `ROUND_MS`): the schedule "last
+     renewal lost to F" exceeds L + 1 s, because the window ends 3 s before L_N;
+  7. the gate anchored to the non-fallback's own lapse with D = `RENEW_MS` (no first-grant anchor):
+     the schedule "last renewal lost to N" crosses in far more than 10 % of seeds, because the gate opens
+     within about 1 s of L_F.
   A replica standing while its granted lease runs is not a mutation here: its own `decide` refuses its
   pre-vote (`election.rs:133-135`, `election.rs:329-336`), so it changes only time.
 
@@ -439,8 +492,9 @@ the candidate stay. Together the two parts keep the property of section 2.
 
 **Files:**
 - `crates/wrendns-cluster/src/election.rs`: `Ask::fallback`; `Naming`; `Elector::fallback`,
-  `Elector::naming` and `Elector::fallback_until_ms`; `FALLBACK_WAIT_MS`; the gate with `j` in the
-  `Follower` arm; the window's re-asks and its retry without jitter; `leave_candidacy` at the three
+  `Elector::naming` (with `granted_ms` and `fallback_behind`) and `Elector::fallback_until_ms`;
+  `FALLBACK_WAIT_MS` and `FALLBACK_ASK_MS`; the gate with `j` in the `Follower` arm; the window's
+  re-asks and its retry without jitter after a failed pre-vote round; `leave_candidacy` at the three
   exits; `Contender`, `Choice` and `choose_fallback`.
 - `crates/wrendns-cluster/src/failover.rs`: contenders from the registry and `members()`; grant times
   per voter on the election clock; the choice state; `FailoverView` fields; the `fallback_named` event.
@@ -466,7 +520,10 @@ the candidate stay. Together the two parts keep the property of section 2.
 - `clu_005_fallback_a_naming_counts_only_from_a_granted_real_ask`
 - `clu_005_fallback_the_fallback_stands_at_once_and_the_other_waits_d`
 - `clu_005_fallback_crossing_pre_votes_elect_the_fallback`
-- `clu_005_fallback_a_refused_fallback_asks_again_each_tick_in_its_window` (row 1b)
+- `clu_005_fallback_a_refused_fallback_asks_again_each_tick_in_its_window` (rows 1b to 1d)
+- `clu_005_fallback_the_window_ends_at_a_failed_real_round`
+- `clu_005_fallback_the_other_replica_waits_d_after_its_first_grant_to_the_fallback` (rows 1e to 1g)
+- `clu_005_fallback_a_fallback_behind_this_node_opens_the_gate` (row 1h)
 - `clu_005_fallback_a_rebuilt_elector_forgets_the_naming_until_the_next_renewal`
 - `clu_005_fallback_the_rank_uses_the_data_epoch`
 - `clu_005_fallback_an_ask_decodes_with_and_without_the_field` (an old `Ask` shape in the test, both ways)
@@ -483,10 +540,10 @@ the candidate stay. Together the two parts keep the property of section 2.
 allows `LEASE_MS + 20 s` = 35 s (`net_tests.rs:3002-3005`). After the fix:
 - the kill to the lapse: at most `LEASE_MS` (15 s);
 - the fallback sees it: `TICK` (0.25 s); its pre-vote and vote on loopback: at most `2 × ROUND_MS` (4 s);
-- a fallback that cannot win (a slow runner) adds D + `j` before the other replica stands (6 s); the
+- a fallback that cannot win (a slow runner) adds D + `j` before the other replica stands (3.5 s); the
   test polls every 0.1 s.
 
-The new bound is `LEASE_MS + FALLBACK_WAIT_MS + 1 s + 2 × ROUND_MS + 1 s` = 26 s. It catches a return
+The new bound is `LEASE_MS + FALLBACK_WAIT_MS + 1 s + 2 × ROUND_MS + 1 s` = 23.5 s. It catches a return
 of the split, which the old 35 s bound hid. The test asserts the time only. It reads the fallback's name
 before the kill and logs whether the winner was that node, without failing on it: on a slow runner the
 other replica can win in its own right.
@@ -494,7 +551,8 @@ other replica can win in its own right.
 **Image size and hot path.** No new dependency; some hundred lines of code: no measurable change to the
 image (gate 25 MiB per architecture, ADR-916). Nothing is on the DNS path: the choice runs on the
 cluster task once per tick on the primary, over at most the voters. A renewal grows by about 30 bytes,
-a heartbeat by about 30. The window adds at most 12 small asks per voter per failover.
+a heartbeat by about 30. The window adds at most 80 small asks to each voter that refuses, per
+failover; none to a voter that granted.
 
 ## 9. Draft ADR (for `spec/11-decisions.md`)
 
@@ -515,10 +573,14 @@ a heartbeat by about 30. The window adds at most 12 small asks per voter per fai
 >    voter takes a naming only from a real ask it granted, and uses it only while it matches its
 >    ballot's epoch and candidate. In memory only; a restart or a rebuilt elector forgets it.
 > 3. When the lease lapses, the fallback stands at once, through the pre-vote. Until its own lapse
->    plus 3 s it re-sends its ask each tick to voters that have not granted it, and retries a failed
->    round at the next tick without jitter. Another replica that knows the fallback waits
->    `FALLBACK_WAIT_MS` (5 s) plus a draw of 0 to 1 s after its own lease ends, then follows the usual
->    rules. A replica with no valid naming acts as before.
+>    plus `FALLBACK_ASK_MS` (20 s, the latest end of another replica's lease that still names it), or
+>    until a real round of its own fails, it re-sends its ask each tick to voters that have not granted
+>    it and retries a failed pre-vote round at the next tick without jitter. Another replica that knows
+>    the fallback votes as before. Only its own first try waits: until `FALLBACK_WAIT_MS` (2.5 s) plus a
+>    draw of 0 to 1 s after the later of its own lease end and its first grant to the fallback. An ask of
+>    a fallback that is behind it ends the wait. Then the usual rules. A replica with no valid naming
+>    acts as before. These rules change only when a node stands or re-sends an ask; every ask still goes
+>    through `decide`.
 > 4. *Backstop.* A node that leaves `Candidate` for epoch E without winning (round abandoned,
 >    maintenance, a newer epoch seen), while its ballot is for E and for itself, sets that ballot's
 >    lease end to `min(lease, now)`. Epoch and candidate stay. In memory only.
@@ -529,12 +591,12 @@ a heartbeat by about 30. The window adds at most 12 small asks per voter per fai
 >    API-006).
 >
 > **Amends ADR-056:** *Pre-vote* ("a node first asks whether it *would* win") now has an order: the
-> named fallback asks first, and asks again each tick for a short window; other replicas wait 5 s plus
-> up to 1 s. *Transport:* the `elect.ask` body gains the optional field `fallback`, set only in
-> renewals. *Lease rule:* a candidate that fails no longer keeps the lease it granted itself; a lease
+> named fallback asks first, and asks again each tick until the other replicas' leases must have ended;
+> other replicas wait 2.5 s plus up to 1 s after they could first grant it. *Transport:* the
+> `elect.ask` body gains the optional field `fallback`, set only in renewals. *Lease rule:* a candidate that fails no longer keeps the lease it granted itself; a lease
 > granted to another node is unchanged.
 > **Notes for ADR-947:** the addendum's first-try wait after a start (`defer_first_try`, one lease) is
-> unchanged. The 5 s wait of a non-fallback applies after a lease lapses, not after a start.
+> unchanged. The wait of a non-fallback applies after a lease lapses, not after a start.
 > **Notes for ADR-990:** the release, like a renewal, changes only the lease and is not stored. A restart
 > gives the stored self-vote a full lease from now, which refuses more, never less.
 > **Alternatives rejected:** a first-try jitter for all replicas (adds up to its size to every failover;
@@ -542,25 +604,30 @@ a heartbeat by about 30. The window adds at most 12 small asks per voter per fai
 > the vote check); an admin setting (the owner chose an automatic choice); releasing on a lost pre-vote
 > (nothing to release) or on a leader's step-down (its grant is part of its lease's majority).
 > **Consequences** (estimated, not measured): a clean failover takes the later of the replicas' lease
-> lapses plus up to one tick and one exchange, also when their leases end a little apart. A split that
-> still happens (no naming, a mixed cluster, a lease skew near 5 s) costs about 4.5 s on average instead
-> of 15 to 18 s. A non-fallback stands 5 to 6 s later when the fallback cannot win. Mixed versions keep
+> lapses plus up to one tick and one exchange, also when one replica lost the last one or two renewals
+> (lease ends 5 or 10 s apart). A split that still happens (no naming, a mixed cluster, a renewal that
+> the fallback processed 2 to 4 s late, a retry of a replica that lost a renewal, two replicas that each
+> believe they are the fallback) costs about 4.5 s on average instead of 15 to 18 s. A non-fallback
+> stands 2.5 to 3.5 s later when the fallback is up but sends no ask (maintenance just begun, no key). Mixed versions keep
 > electing (CLU-010); `PROTOCOL` stays 1. Nothing on the DNS path.
 > **Test plan:** the tests of section 8 of the design; the simulator's existing properties at 10,000
-> schedules and its new liveness cases; the two safety mutations must fail the simulator and the three
-> liveness mutations must break their bounds (to be run and recorded here); `clu_005_t24_38_*` bound
-> 26 s.
+> schedules and its new liveness cases, with one and two lost renewals each way; the two safety
+> mutations must fail the simulator and the five liveness mutations must break their bounds (to be run
+> and recorded here); `clu_005_t24_38_*` bound 23.5 s.
 
 ## 10. Not verified
 
-- No build and no test ran. No figure in this note is measured. The split probability (about 1 % for
-  each retry) and the exchange time (under 1 s on a LAN) are estimates.
+- No build and no test ran. No figure in this note is measured. The split probabilities (about 1 % for
+  each retry, about 3 % in rows 1e and 1f) and the exchange time (under 1 s on a LAN) are estimates.
 - That serde ignores the unknown `fallback` field in a real mixed cluster: it rests on serde's default and
   on `Ask` having no `deny_unknown_fields`; no old binary was run against a new one.
-- The size of the lease-end skew between two replicas under load: assumed small; the D table's 2 s is
-  an allowance (section 3d).
+- The bound behind W (section 3d) assumes that a node processes a renewal within `ASK_DEADLINE` of its
+  send. A node that processes one later (a stalled process) can hold a lease past W; then the fallback
+  falls back to today's rules. Liveness only.
+- The skew band of row 1g (a renewal processed 2 s or more late at the fallback only) was not measured
+  on a loaded Pi.
 - That the window's re-asks add no load that matters on a slow host (at most four asks a second to each
-  voter for 3 s).
+  voter that refuses, for 20 s).
 - Whether the primary can see that a replica holds the cluster key. If it cannot, it may name a replica
   that cannot stand (`failover.rs:268`), and the cost is D.
 - The fence path after `Out::StepDown` (`failover.rs:461-479`) was not traced to the stored role. Step 4
