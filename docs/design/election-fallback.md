@@ -186,8 +186,10 @@ Two new constants in `election.rs`: `FALLBACK_WAIT_MS = 2_500` (**D**) and
 *processed* the last renewal it granted. The RPC carries no send time (`net.rs:1883-1916`), and a late
 renewal is still granted. The two lease ends therefore differ by the delivery delays, plus one
 `RENEW_MS` (5 to 5.25 s) for each renewal that one replica lost. A lost renewal is the usual cause: a
-call past `ASK_DEADLINE` on a slow host, a reset stream, a primary that dies while it sends. So the
-skew is about 0, 5 or 10 s, in either direction, and no replica knows the other's lease end. No rule
+reset stream, or a primary that dies while it sends. A slow host is a delay, not a loss: `ASK_DEADLINE`
+applies only at the caller (`failover.rs:435`), and the receiver still runs `on_ask` for a late call
+and extends its lease, so a call past it is a delay skew (row 1g). So the skew is about 0, 5 or 10 s
+from lost renewals, plus any delay, in either direction, and no replica knows the other's lease end. No rule
 below counts a fixed time from a node's own lapse to guess the other's lapse. Each rule counts from a
 bound or from an event that the node sees.
 
@@ -217,8 +219,8 @@ bound or from an event that the node sees.
   second to each voter that refuses, for at most 20 s.
 - **A replica that is not the fallback** (its valid naming names another node) votes as before: it
   decides every ask with `decide`, so it grants the fallback's pre-vote and vote as soon as its own lease
-  has lapsed. Only its own first try waits. The `Phase::Follower` arm (`election.rs:402-406`) gains one
-  gate: `now_ms >= max(ballot.lease_until_ms, naming.granted_ms) + FALLBACK_WAIT_MS + j`.
+  has lapsed. Its own tries wait. The `Phase::Follower` arm (`election.rs:402-406`) gains one
+  gate, a condition on every try it makes while the naming is valid (not on the first only): `now_ms >= max(ballot.lease_until_ms, naming.granted_ms) + FALLBACK_WAIT_MS + j`.
   `naming.granted_ms` is the time this node first granted a pre-vote or a vote to the fallback (0 before
   that). `j` is drawn from 0 to 1,000 ms when the naming is taken; it keeps two non-fallbacks apart
   (case 2b). Thus the wait counts from the moment this node could first grant the fallback, and again
@@ -458,6 +460,9 @@ the candidate stay. Together the two parts keep the property of section 2.
     L + 1 s in every seed;
   - lost renewals to F (rows 1c, 1d): the renewal ask to F dropped in the last round, and in the last
     two rounds, before the kill: within L + 1 s in every seed, and the winner is F;
+  - late renewal at the fallback (row 1g): the fallback processes its last renewal 2.5 s late, and again
+    3 s late, so that N's lease ends first by those skews: the same bound as rows 1e and 1f: within L + 1 s
+    in at least 90 % of seeds, within L + 12 s in 99.9 %, within 60 s in all;
   - lost renewals to N (rows 1e, 1f): the same drops for N, with the server's uniform 0 to 7,500 ms
     jitter: within L + 1 s in at least 90 % of seeds, within L + 12 s in 99.9 %, within 60 s in all;
   - the naming dropped for one replica (row 4a), and one old node (asks without the field): a primary
@@ -576,7 +581,7 @@ failover; none to a voter that granted.
 >    plus `FALLBACK_ASK_MS` (20 s, the latest end of another replica's lease that still names it), or
 >    until a real round of its own fails, it re-sends its ask each tick to voters that have not granted
 >    it and retries a failed pre-vote round at the next tick without jitter. Another replica that knows
->    the fallback votes as before. Only its own first try waits: until `FALLBACK_WAIT_MS` (2.5 s) plus a
+>    the fallback votes as before. Its own tries wait: until `FALLBACK_WAIT_MS` (2.5 s) plus a
 >    draw of 0 to 1 s after the later of its own lease end and its first grant to the fallback. An ask of
 >    a fallback that is behind it ends the wait. Then the usual rules. A replica with no valid naming
 >    acts as before. These rules change only when a node stands or re-sends an ask; every ask still goes
@@ -606,7 +611,7 @@ failover; none to a voter that granted.
 > **Consequences** (estimated, not measured): a clean failover takes the later of the replicas' lease
 > lapses plus up to one tick and one exchange, also when one replica lost the last one or two renewals
 > (lease ends 5 or 10 s apart). A split that still happens (no naming, a mixed cluster, a renewal that
-> the fallback processed 2 to 4 s late, a retry of a replica that lost a renewal, two replicas that each
+> the fallback processed about 2.2 to 3.75 s late, a retry of a replica that lost a renewal, two replicas that each
 > believe they are the fallback) costs about 4.5 s on average instead of 15 to 18 s. A non-fallback
 > stands 2.5 to 3.5 s later when the fallback is up but sends no ask (maintenance just begun, no key). Mixed versions keep
 > electing (CLU-010); `PROTOCOL` stays 1. Nothing on the DNS path.
