@@ -4473,7 +4473,9 @@ impl Backend for ApiBackend {
             rows("router", &cfg.router, &file.router, &e.routers, &mut out);
         }
         // REQ: API-016 (T23.11, ADR-984) — the event sinks in effect: the files' (read-only here)
-        // and the ones made in the UI. A file sink made in the UI shows its file name.
+        // and the ones made in the UI. A file sink made in the UI shows its file name. REQ:
+        // API-014, CLU-004 (ADR-1118) - one left out at load is listed too, so the editor offers
+        // Remove for it (its URL and address redacted).
         if want("sink") {
             for (s, from_file) in cfg
                 .telemetry
@@ -4481,6 +4483,12 @@ impl Backend for ApiBackend {
                 .iter()
                 .map(|s| (s, true))
                 .chain(cfg.telemetry.managed_sink.iter().map(|s| (s, false)))
+                .chain(
+                    cfg.telemetry
+                        .managed_sink_left_out
+                        .iter()
+                        .map(|(s, _)| (s, false)),
+                )
             {
                 out.push(crate::sink_settings::config_entry(&cfg, s, from_file));
             }
@@ -5306,7 +5314,11 @@ impl Backend for ApiBackend {
     }
 
     fn write_managed(&self, w: ManagedWrite) -> BoxFuture<Result<ConfigChange, Problem>> {
-        if let Some(p) = self.replica_read_only() {
+        // REQ: API-014, CLU-003 (ADR-048 amended 2026-12-02) - one exception to the Git refusal:
+        // removing a stored sink or OTLP export this node left out at load.
+        if let Some(p) = self.replica_read_only()
+            && !self.git_allows_left_out_delete(&w)
+        {
             return Box::pin(async move { Err(p) });
         }
         // REQ: CLU-013 — a pinned cluster publishes nothing new: changes wait for the unpin (a
@@ -8744,13 +8756,7 @@ impl ApiBackend {
         if let Some(c) = &self.src.cluster
             && c.identity.reload().meta.config_authority == "gitops"
         {
-            return Some(
-                Problem::new(
-                    wrendns_api::problem::Code::GitopsManaged,
-                    "this cluster's configuration comes from Git",
-                )
-                .hint("change it in the Git repository; every node follows within seconds of the primary applying it"),
-            );
+            return Some(gitops_problem());
         }
         let m = crate::replication::applied(&cfg)?;
         let at = self
@@ -8768,6 +8774,39 @@ impl ApiBackend {
                 "make this change on the primary ({at}); it reaches every node within seconds"
             )),
         )
+    }
+
+    /// REQ: API-014, CLU-003 (ADR-048 amended by the owner 2026-12-02) - the one write the Git
+    /// refusal lets through: a `DELETE` of a stored telemetry sink or OTLP export that this node
+    /// itself left out at load because its URL counts as holding a credential, on the primary
+    /// whose own configuration comes from Git. It removes a stored credential and changes nothing
+    /// Git manages. Decided from the node's own left-out list in its configuration, never from the
+    /// request (which supplies only the kind, the name and that it deletes): a sink that runs, a
+    /// sink the files define, an entry left out for another reason (over the limit of sinks, no
+    /// URL, any other validation reason), any `PUT` (a replacing one too) and every other kind
+    /// stay refused, and so does every node that is not that primary (a replica, an emergency
+    /// primary). The role is checked before this, as for any sink write (admin). This is the quick
+    /// refusal: [`Self::do_write_managed`] decides it again under the write lock from the stored
+    /// rows ([`left_out_for_a_credential`]).
+    pub(crate) fn git_allows_left_out_delete(&self, w: &ManagedWrite) -> bool {
+        if w.body.is_some() || !matches!(w.kind, ManagedKind::Sink | ManagedKind::Otlp) {
+            return false;
+        }
+        let Some(c) = &self.src.cluster else {
+            return false;
+        };
+        if c.identity.reload().meta.config_authority != "gitops"
+            || c.role().0 != wrendns_cluster::node::Role::Primary
+        {
+            return false;
+        }
+        let file = self.src.file_config.load();
+        let cfg = self.src.config.load();
+        if crate::replication::applied(&cfg).is_some() || !crate::replication::gitops_capable(&file)
+        {
+            return false;
+        }
+        left_out_for_a_credential(&cfg, w.kind, &w.name)
     }
 
     fn managed_names_of(&self, kind: &str) -> Vec<String> {
@@ -8885,6 +8924,9 @@ impl ApiBackend {
     ) -> BoxFuture<Result<ConfigChange, Problem>> {
         let src = Arc::clone(&self.src);
         let dry_run = w.dry_run;
+        // REQ: API-014 (ADR-048 amended 2026-12-02) - a left-out sink or export the Git primary
+        // removes was never in Git: nothing to keep there.
+        let left_out_delete = self.git_allows_left_out_delete(&w);
         let work: BoxFuture<Result<ConfigChange, Problem>> = Box::pin(async move {
             // REQ: API-002, API-010 (ADR-040) — one change at a time: the plan below is
             // checked against what the store then changes, and the result is applied before
@@ -8902,6 +8944,19 @@ impl ApiBackend {
                     let current = state
                         .config_version()
                         .map_err(|e| Problem::internal(e.to_string()))?;
+                    // REQ: API-014, CLU-003 (ADR-048 amended 2026-12-02, review of 2026-12-02) -
+                    // the exception decided again here, under the write lock, from what the
+                    // plan merges (the files and the stored rows), not from the configuration
+                    // loaded earlier: a row stored since (a clean one) is refused as Git's.
+                    if left_out_delete {
+                        let merged = crate::managed::merge(
+                            &src.file_config.load_full(),
+                            &crate::managed::entries(&state),
+                        );
+                        if !merged.is_ok_and(|m| left_out_for_a_credential(&m, w.kind, &w.name)) {
+                            return Err(gitops_problem());
+                        }
+                    }
                     plan_managed(&src, &state, &w).map(|p| (p, current))
                 })
                 .await
@@ -8909,8 +8964,9 @@ impl ApiBackend {
             };
             // T7.5 — on a Git-managed node, what to add to Git to keep the change.
             // REQ: API-014 — from the redacted body and entry: never a credential's value.
-            let keep_in_git =
-                (src.config.load().cluster.config_source.as_str() == "gitops").then(|| {
+            let keep_in_git = (src.config.load().cluster.config_source.as_str() == "gitops"
+                && !left_out_delete)
+                .then(|| {
                     let body = crate::redact::body(w.kind, w.body.as_ref());
                     let after = crate::redact::body(w.kind, plan.after.as_ref());
                     let text = keep_in_git(w.kind, &plan.name, body.as_ref(), after.as_ref());
@@ -9030,6 +9086,19 @@ impl ApiBackend {
                 ManagedError::State(e) => Problem::internal(e.to_string()),
             })?;
             provenance(&w.by, version);
+            // REQ: API-014 (ADR-1118, reviews of 2026-12-01 and 2026-12-02) - a stored sink or OTLP
+            // export that was removed or replaced may have held a credential: its old bytes leave
+            // state.db and its WAL now, not at the next checkpoint. The checkpoint waits at most
+            // 100 ms for another connection (`checkpoint_brief`), so a reader elsewhere does not
+            // hold this answer or other API calls; one it kept from finishing is owed and run
+            // again by the periodic tick ([`retry_owed_checkpoint`]) and at the next such write.
+            if matches!(w.kind, ManagedKind::Sink | ManagedKind::Otlp)
+                && (plan.before.is_some() || state.checkpoint_owed())
+            {
+                let state = Arc::clone(&state);
+                let done = tokio::task::spawn_blocking(move || state.checkpoint_brief()).await;
+                note_checkpoint(done.map_err(|e| e.to_string()));
+            }
             let (tx, rx) = tokio::sync::oneshot::channel();
             let applied = src.reload.send(tx).await.is_ok() && rx.await.unwrap_or(false);
             if !applied {
@@ -9052,6 +9121,77 @@ impl ApiBackend {
             Ok(change(true, version))
         });
         detach_write(dry_run, work)
+    }
+}
+
+/// REQ: CLU-003, ADR-048 - the refusal of a configuration write under the Git authority.
+fn gitops_problem() -> Problem {
+    Problem::new(
+        wrendns_api::problem::Code::GitopsManaged,
+        "this cluster's configuration comes from Git",
+    )
+    .hint("change it in the Git repository; every node follows within seconds of the primary applying it")
+}
+
+/// REQ: API-014, CLU-003 (ADR-048 amended by the owner 2026-12-02) - in `cfg`, the stored sink
+/// `name` (or the stored OTLP export) is left out and its URL counts as holding a credential by
+/// the existing rule (`credentials::redact_url` finds one: for a sink in its `url` or `address`,
+/// for the export in its `endpoint`); a sink that runs or that the files define is not.
+pub(crate) fn left_out_for_a_credential(
+    cfg: &wrendns_config::Config,
+    kind: ManagedKind,
+    name: &str,
+) -> bool {
+    let holds = |u: Option<&wrendns_config::SafeString>| {
+        u.is_some_and(|u| wrendns_config::credentials::redact_url(u.as_str()).is_some())
+    };
+    let t = &cfg.telemetry;
+    match kind {
+        ManagedKind::Sink => {
+            t.managed_sink_left_out.iter().any(|(s, _)| {
+                s.name.as_str() == name && (holds(s.url.as_ref()) || holds(s.address.as_ref()))
+            }) && !t.managed_sink.iter().any(|s| s.name.as_str() == name)
+                && !t.sink.iter().any(|s| s.name.as_str() == name)
+        }
+        ManagedKind::Otlp => {
+            t.managed_otlp.is_none()
+                && t.managed_otlp_left_out
+                    .as_ref()
+                    .is_some_and(|(o, _)| holds(o.endpoint.as_ref()))
+        }
+        _ => false,
+    }
+}
+
+/// REQ: API-014 (ADR-1118, review of 2026-12-02) - what a checkpoint after a sink or OTLP
+/// change answered: one that did not finish is said once (it stays owed in the state database and
+/// is run again), an error each time.
+fn note_checkpoint(done: Result<wrendns_store::state::Result<bool>, String>) {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    match done {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(
+                    "sinks: the state database could not be checkpointed yet (another connection was reading it): the old sink or export may stay in state.db and state.db-wal until the database is free; it is tried again every few seconds"
+                );
+            }
+        }
+        Ok(Err(e)) => tracing::warn!("sinks: the state WAL could not be checkpointed: {e}"),
+        Err(e) => tracing::warn!("sinks: the state WAL checkpoint failed: {e}"),
+    }
+}
+
+/// REQ: API-014 (ADR-1118, review of 2026-12-02) - runs the checkpoint a sink or OTLP change still
+/// owes (another connection kept it from finishing), from the node's periodic tick
+/// (`annotations::spawn`). Blocking: call it off the runtime's workers.
+pub(crate) fn retry_owed_checkpoint(src: &crate::http::Sources) {
+    let Some(auth) = src.auth.get() else {
+        return;
+    };
+    let state = auth.state();
+    if state.checkpoint_owed() {
+        note_checkpoint(Ok(state.checkpoint_brief()));
     }
 }
 

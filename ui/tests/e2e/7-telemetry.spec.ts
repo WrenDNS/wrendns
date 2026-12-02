@@ -98,6 +98,53 @@ test.describe('api_016 telemetry in the UI', () => {
     }
   });
 
+  // REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) — a sink made in the UI by an older
+  // version and left out at upgrade (a `?secret=` in its URL): the list shows why it isn't running,
+  // and the editor offers Remove, which sends the DELETE. Mocked like the set-by-file test above.
+  test('api_014 a left-out sink shows why and can be removed', async ({ browser }) => {
+    const page = await signIn(browser, ADMIN);
+    const reason = 'left out at load, not running: `url` carries a credential (https://c.example/in?secret=<redacted>)';
+    const definition = { type: 'webhook', url: 'https://c.example/in?secret=<redacted>' };
+    let removed = false;
+    const deletes: string[] = [];
+    try {
+      await page.route('**/api/v1/config/entries?kind=sink', (route) =>
+        route.fulfill({
+          json: { items: removed ? [] : [{ kind: 'sink', name: 'old', source: 'added', definition, redacted: ['url'], setByFile: [] }] },
+        }),
+      );
+      await page.route('**/api/v1/sinks', (route) =>
+        route.fulfill({
+          json: {
+            filesDir: '/var/lib/wrendns/sinks',
+            items: removed
+              ? []
+              : [{ name: 'old', type: 'webhook', source: 'api', location: 'https://c.example/in?secret=<redacted>', definition, running: false, reason, dropped: 0, tokenSource: 'none' }],
+          },
+        }),
+      );
+      await page.route('**/api/v1/sinks/old', (route) => {
+        if (route.request().method() !== 'DELETE') return route.continue();
+        deletes.push(route.request().url());
+        removed = true;
+        return route.fulfill({ json: { applied: true, configVersion: 2, before: definition, after: null, warnings: [] } });
+      });
+      await page.reload();
+      await expect(page.getByTestId('telemetry-tab')).toBeVisible({ timeout: 30_000 });
+      const state = page.getByTestId('sink-state').filter({ hasText: 'old' });
+      await expect(state).toContainText('not running on this node');
+      await expect(state).toContainText('left out at load');
+      const row = page.getByTestId('entry-row').filter({ hasText: 'old' });
+      await expect(row).toContainText('?secret=<redacted>');
+      await row.getByRole('button', { name: 'Remove' }).click();
+      await expect.poll(() => deletes.length, { timeout: 10_000 }).toBe(1);
+      expect(new URL(deletes[0]).pathname).toBe('/api/v1/sinks/old');
+      await expect(page.getByTestId('entry-row').filter({ hasText: 'old' })).toHaveCount(0, { timeout: 10_000 });
+    } finally {
+      await page.close();
+    }
+  });
+
   test('obs_006 otlp header from a stored secret', async ({ browser }) => {
     const page = await signIn(browser, ADMIN);
     try {

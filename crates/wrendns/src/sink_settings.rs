@@ -117,10 +117,32 @@ pub(crate) fn stored_limits(s: &SinkConfig) -> Result<(), String> {
     if s.spill_max_bytes.is_some_and(|b| b.bytes() > MAX_SPILL) {
         return Err("`spill_max_bytes`: at most 1 GiB".into());
     }
+    // REQ: API-014 (review of 2026-12-01) - a sink an older version stored with a secret query
+    // value it did not yet count as one (`?secret=`) is left out at start like any other bad entry:
+    // the reason says what was found (redacted) and what to do.
     for (f, v) in [("url", s.url.as_deref()), ("address", s.address.as_deref())] {
-        if v.is_some_and(|v| wrendns_config::credentials::redact_url(v).is_some()) {
-            return Err(format!("`{f}`: a password in an address"));
+        if let Some(shown) = v.and_then(wrendns_config::credentials::redact_url) {
+            return Err(format!(
+                "`{f}` carries a credential (shown as `{shown}`): a sink made in the UI holds none, so it is left out and not running; save it again without the credential (name a stored secret in `token_ref`) or define it in the configuration file"
+            ));
         }
+    }
+    Ok(())
+}
+
+/// REQ: API-014, CLU-004 (ADR-1118) — the API's rule for the OTLP export's `endpoint`, applied
+/// again to a stored export (a stored row, a replicated blob), as [`stored_limits`] does for a
+/// sink: an export an older version stored with a credential this version counts (`?jwt=`) is
+/// left out at start with this reason.
+pub(crate) fn stored_otlp_limits(o: &OtlpConfig) -> Result<(), String> {
+    if let Some(shown) = o
+        .endpoint
+        .as_deref()
+        .and_then(wrendns_config::credentials::redact_url)
+    {
+        return Err(format!(
+            "`endpoint` carries a credential (shown as `{shown}`): an export made in the UI holds none, so it is left out and not exporting; save it again without the credential (send it as a header from a stored secret in `header_refs`) or define it in the configuration file"
+        ));
     }
     Ok(())
 }
@@ -269,6 +291,16 @@ pub(crate) fn parse_otlp(body: &serde_json::Value) -> Result<OtlpConfig, Problem
     Ok(o)
 }
 
+/// `v` with each URL field of `fields` shown as the list shows it (its credential redacted).
+fn urls_shown(mut v: serde_json::Value, fields: &[&str]) -> serde_json::Value {
+    for f in fields {
+        if let Some(u) = v.get(*f).and_then(serde_json::Value::as_str) {
+            v[*f] = serde_json::Value::String(wrendns_config::credentials::url_shown(u));
+        }
+    }
+    v
+}
+
 /// REQ: API-016 - plans a `PUT` or `DELETE` of a sink or of the OTLP export.
 pub(crate) fn plan(
     src: &Sources,
@@ -312,7 +344,18 @@ fn plan_sink(
             .find(|s| s.name.as_str() == name)
             .and_then(|s| serde_json::to_value(s).ok())
     };
-    let before = find(&before_cfg);
+    // REQ: API-014, CLU-004 (ADR-1118) - a stored sink left out at load (at upgrade, one whose URL
+    // holds a credential this version counts) exists: a DELETE removes its row, and a PUT is seen
+    // to replace it. Its URL and address are shown redacted.
+    let before = find(&before_cfg).or_else(|| {
+        before_cfg
+            .telemetry
+            .managed_sink_left_out
+            .iter()
+            .find(|(s, _)| s.name.as_str() == name)
+            .and_then(|(s, _)| serde_json::to_value(s).ok())
+            .map(|v| urls_shown(v, &["url", "address"]))
+    });
     let (body, stored_body) = if let Some(v) = &w.body {
         let s = parse_sink(&name, v)?;
         if before.is_none() && entries.sinks.len() >= MAX_SINKS {
@@ -400,7 +443,16 @@ fn plan_otlp(
             .as_ref()
             .and_then(|o| serde_json::to_value(o).ok())
     };
-    let before = find(&before_cfg);
+    // REQ: API-014, CLU-004 (ADR-1118) - a stored export left out at load exists, as a left-out
+    // sink does: a DELETE removes its row, a PUT is seen to replace it, its endpoint redacted.
+    let before = find(&before_cfg).or_else(|| {
+        before_cfg
+            .telemetry
+            .managed_otlp_left_out
+            .as_ref()
+            .and_then(|(o, _)| serde_json::to_value(o).ok())
+            .map(|v| urls_shown(v, &["endpoint"]))
+    });
     let (stored_body, redirect) = if let Some(v) = &w.body {
         let o = parse_otlp(v)?;
         let redirect = otlp_references(src, &before_cfg, &o)?;
@@ -563,10 +615,10 @@ pub(crate) fn config_entry(
     s: &SinkConfig,
     from_file: bool,
 ) -> wrendns_api::model::ConfigEntry {
-    let mut definition = serde_json::to_value(s).unwrap_or_default();
-    if let Some(u) = definition.get("url").and_then(serde_json::Value::as_str) {
-        definition["url"] = serde_json::Value::String(wrendns_config::credentials::url_shown(u));
-    }
+    let mut definition = urls_shown(
+        serde_json::to_value(s).unwrap_or_default(),
+        &["url", "address"],
+    );
     if !from_file && s.kind == SinkKind::File {
         let dir = std::path::Path::new(cfg.node.data_dir.as_str()).join("sinks");
         if let Some(n) = s
@@ -673,6 +725,13 @@ pub(crate) fn list(src: &Sources) -> SinkList {
     };
     let mut items: Vec<SinkEntry> = t.sink.iter().map(|s| entry(s, true)).collect();
     items.extend(t.managed_sink.iter().map(|s| entry(s, false)));
+    // REQ: API-014, CLU-004 (ADR-1118) - a stored sink left out at load (at upgrade, one whose
+    // URL holds a credential this version counts) stays in the list, not running, with why.
+    items.extend(t.managed_sink_left_out.iter().map(|(s, why)| SinkEntry {
+        running: false,
+        reason: Some(format!("left out at load, not running: {why}")),
+        ..entry(s, false)
+    }));
     SinkList {
         items,
         files_dir: dir.to_string_lossy().into_owned(),
@@ -683,10 +742,20 @@ pub(crate) fn list(src: &Sources) -> SinkList {
 pub(crate) fn otlp_entry(src: &Sources) -> OtlpEntry {
     let cfg = src.config.load_full();
     let t = &cfg.telemetry;
-    let o = t.otlp_effective();
+    // REQ: API-014, CLU-004 (ADR-1118) - an export made in the UI that was left out at load
+    // (at upgrade, an endpoint holding a credential this version counts) is shown, not
+    // exporting, with why; the files win over it.
+    let left_out = t
+        .managed_otlp_left_out
+        .as_ref()
+        .filter(|_| !t.otlp_set_by_file() && t.managed_otlp.is_none());
+    let o = match left_out {
+        Some((stored, _)) => std::borrow::Cow::Owned(stored.clone()),
+        None => t.otlp_effective(),
+    };
     let source = if t.otlp_set_by_file() {
         "file"
-    } else if t.managed_otlp.is_some() {
+    } else if t.managed_otlp.is_some() || left_out.is_some() {
         "api"
     } else {
         "none"
@@ -726,6 +795,10 @@ pub(crate) fn otlp_entry(src: &Sources) -> OtlpEntry {
         })
     };
     let (active, reason) = match (&o.endpoint, pod_skips) {
+        _ if left_out.is_some() => (
+            false,
+            left_out.map(|(_, why)| format!("left out at load, not exporting: {why}")),
+        ),
         (None, _) => (false, None),
         (Some(_), true) => (
             false,

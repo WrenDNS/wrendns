@@ -512,7 +512,8 @@ pub(crate) fn changed_sections(
 }
 
 /// REQ: OBS-033 — the background work: daily compaction and the upstreams' breakers (read
-/// every 5 s from their health state, off the query path), until `stop`.
+/// every 5 s from their health state, off the query path), until `stop`. REQ: API-014 - and the
+/// state database's owed checkpoint after a sink or OTLP change, on the same tick.
 pub(crate) fn spawn(
     src: Arc<crate::http::Sources>,
     ann: Arc<Annotations>,
@@ -536,6 +537,16 @@ pub(crate) fn spawn(
                     Breaker::HalfOpen | Breaker::Open => "open",
                 };
                 ann.breaker(&u.name, state, now);
+            }
+            // REQ: API-014 (ADR-1118, review of 2026-12-02) - the checkpoint a sink or OTLP
+            // change still owes (a reader kept it from finishing) is tried again on this tick,
+            // without waiting for the next such change.
+            if src.auth.get().is_some_and(|a| a.state().checkpoint_owed()) {
+                let s = Arc::clone(&src);
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::api_backend::retry_owed_checkpoint(&s);
+                })
+                .await;
             }
             if last_compact.elapsed() >= Duration::from_hours(24) {
                 last_compact = Instant::now();

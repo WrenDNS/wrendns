@@ -1849,6 +1849,17 @@ pub fn provider_errors(p: &crate::OidcProvider) -> Vec<String> {
         warnings: Vec::new(),
     };
     provider(p, "provider", &mut report);
+    // REQ: API-014 - the list shows the issuer redacted, and an editor sends it back: the marker
+    // is never stored as part of the URL (a file's provider is held to this by `marker_paths`).
+    if crate::credentials::url_has_marker(p.issuer.as_str()) {
+        report.err(
+            "provider.issuer",
+            format!(
+                "`{}` is what a redacted copy shows, not a value: set the credential itself",
+                crate::credentials::MARKER
+            ),
+        );
+    }
     errors.iter().map(ToString::to_string).collect()
 }
 
@@ -3550,5 +3561,34 @@ mod tests {
             "-----BEGIN CERTIFICATE-----\nMAMCAQU=\n"
         ));
         assert!(!valid_pem_certificate(""));
+    }
+
+    // REQ: API-014 - a provider made in the UI never stores the marker in its issuer: the list
+    // shows the issuer redacted, and the editor sends back what it shows.
+    #[test]
+    fn api_014_a_ui_provider_refuses_a_redacted_issuer() {
+        let p = |issuer: &str| -> crate::OidcProvider {
+            serde_json::from_value(serde_json::json!({
+                "id": "idp",
+                "issuer": issuer,
+                "client_id": "c",
+                "default_role": "viewer"
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            super::provider_errors(&p("https://id.example/realms/home")),
+            Vec::<String>::new()
+        );
+        for shown in [
+            "https://me:<redacted>@id.example/realms/home",
+            "https://id.example/realms/home?client_secret=<redacted>",
+        ] {
+            let e = super::provider_errors(&p(shown));
+            assert!(
+                e.iter().any(|m| m.contains("provider.issuer")),
+                "{shown}: {e:?}"
+            );
+        }
     }
 }

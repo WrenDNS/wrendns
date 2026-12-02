@@ -422,6 +422,10 @@ fn tune(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "cache_size", -CACHE_KIB)?;
+    // REQ: API-014 (ADR-1118, note of 2026-12-01) - a rewritten or deleted record's old bytes are
+    // overwritten, as in the state database: an address an older version stored with its
+    // password leaves no copy in unused space once the start rewrites it.
+    conn.pragma_update(None, "secure_delete", "ON")?;
     Ok(())
 }
 
@@ -2021,6 +2025,30 @@ impl Ops<'_> {
             params![rid, missed],
         )?;
         Ok(())
+    }
+
+    /// REQ: API-014 (ADR-1118) - passes the attributes of every record, whatever its source and
+    /// state (`present`, missed, `absent`), through `f`, and writes back those it changes (`Some`).
+    /// A rewritten record's hash is cleared, so its source's next report writes it again. Returns
+    /// how many were rewritten.
+    pub fn records_rewrite(&self, mut f: impl FnMut(&str) -> Option<String>) -> Result<usize> {
+        self.need_write()?;
+        let rows: Vec<(i64, String)> = {
+            let mut st = self.c.prepare("SELECT rid, attrs FROM record")?;
+            st.query_map([], |r| Ok((r.get(0)?, decode_attrs(r.get_ref(1)?))))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut n = 0;
+        for (rid, attrs) in rows {
+            if let Some(new) = f(&attrs).filter(|new| *new != attrs) {
+                self.c.execute(
+                    "UPDATE record SET attrs = ?2, hash = 0 WHERE rid = ?1",
+                    params![rid, encode_attrs(&new)],
+                )?;
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     /// Calls `f` with every `(rid, last_seen)` of the `seen` table (the start-up read: two

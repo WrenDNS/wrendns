@@ -4089,7 +4089,9 @@ export interface paths {
         /**
          * Turn off the OTLP export the API set.
          * @description API-016 (T23.11). Metrics stop going out on every node (unless the configuration files set a
-         *     destination).
+         *     destination). Under a Git source the delete is refused (409 `gitops_managed`) unless the node
+         *     left the stored export out at load (its `endpoint` holds a credential): the primary then
+         *     deletes it (ADR-048, amended 2026-12-02).
          */
         delete: operations["delete_otlp"];
         options?: never;
@@ -4806,7 +4808,9 @@ export interface paths {
         /**
          * Remove an event sink that the API added.
          * @description API-016 (T23.11). The sink sends what it holds (one try, within 2 seconds) and stops on every
-         *     node; the batches it kept on disk are deleted.
+         *     node; the batches it kept on disk are deleted. Under a Git source the delete is refused (409
+         *     `gitops_managed`) unless the node left this stored sink out at load (its URL holds a
+         *     credential): the primary then deletes it (ADR-048, amended 2026-12-02).
          */
         delete: operations["delete_sink"];
         options?: never;
@@ -24653,7 +24657,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `set_by_file`: the config files set the OTLP destination. */
+            /** @description `set_by_file`: the config files set the OTLP destination; `gitops_managed`: the configuration comes from Git and the export is not one this node left out at load. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -26594,7 +26598,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `set_by_file`: the config files define it. */
+            /** @description `set_by_file`: the config files define it; `gitops_managed`: the configuration comes from Git and the sink is not one this node left out at load. */
             409: {
                 headers: {
                     [name: string]: unknown;
