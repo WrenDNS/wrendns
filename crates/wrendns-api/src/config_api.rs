@@ -1388,14 +1388,16 @@ pub(crate) async fn put_sink(
 /// Remove an event sink that the API added.
 ///
 /// API-016 (T23.11). The sink sends what it holds (one try, within 2 seconds) and stops on every
-/// node; the batches it kept on disk are deleted.
+/// node; the batches it kept on disk are deleted. Under a Git source the delete is refused (409
+/// `gitops_managed`) unless the node left this stored sink out at load (its URL holds a
+/// credential): the primary then deletes it (ADR-048, amended 2026-12-02).
 #[utoipa::path(delete, path = "/api/v1/sinks/{name}", tag = "config",
     params(("name" = String, Path, description = "The sink's name."), DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
         (status = 403, body = Problem, description = "Only an admin can remove an event sink."),
         (status = 404, body = Problem, description = "No sink by that name."),
-        (status = 409, body = Problem, description = "`set_by_file`: the config files define it."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define it; `gitops_managed`: the configuration comes from Git and the sink is not one this node left out at load."),
     ))]
 pub(crate) async fn delete_sink(
     State((backend, auth)): State<Ctx>,
@@ -1464,14 +1466,16 @@ pub(crate) async fn put_otlp(
 /// Turn off the OTLP export the API set.
 ///
 /// API-016 (T23.11). Metrics stop going out on every node (unless the configuration files set a
-/// destination).
+/// destination). Under a Git source the delete is refused (409 `gitops_managed`) unless the node
+/// left the stored export out at load (its `endpoint` holds a credential): the primary then
+/// deletes it (ADR-048, amended 2026-12-02).
 #[utoipa::path(delete, path = "/api/v1/otlp/default", tag = "config",
     params(DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
         (status = 403, body = Problem, description = "Only an admin can change the OTLP export."),
         (status = 404, body = Problem, description = "The API sets no OTLP export."),
-        (status = 409, body = Problem, description = "`set_by_file`: the config files set the OTLP destination."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files set the OTLP destination; `gitops_managed`: the configuration comes from Git and the export is not one this node left out at load."),
     ))]
 pub(crate) async fn delete_otlp(
     State((backend, auth)): State<Ctx>,

@@ -995,7 +995,7 @@ async fn cld_920_pem_value_in_no_log_answer_or_support_package() {
 }
 
 /// A primary of its own cluster (no peers), its identity's authority `authority`.
-fn lone_primary(authority: &str) -> (Arc<Cluster>, tempfile::TempDir) {
+pub(crate) fn lone_primary(authority: &str) -> (Arc<Cluster>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let id = wrendns_cluster::node::Identity::init_with(
         dir.path(),

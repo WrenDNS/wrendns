@@ -119,7 +119,7 @@ test.describe('api_016 telemetry in the UI', () => {
             filesDir: '/var/lib/wrendns/sinks',
             items: removed
               ? []
-              : [{ name: 'old', type: 'webhook', source: 'added', location: 'https://c.example/in?secret=<redacted>', definition, running: false, reason, dropped: 0, tokenSource: 'none' }],
+              : [{ name: 'old', type: 'webhook', source: 'api', location: 'https://c.example/in?secret=<redacted>', definition, running: false, reason, dropped: 0, tokenSource: 'none' }],
           },
         }),
       );

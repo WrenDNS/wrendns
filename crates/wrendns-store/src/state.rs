@@ -6,6 +6,7 @@
 //! a short statement, made from a blocking thread.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -377,7 +378,18 @@ pub type Result<T> = std::result::Result<T, StateError>;
 #[derive(Debug)]
 pub struct State {
     conn: Mutex<Connection>,
+    /// REQ: API-014 (ADR-1118) - a [`State::checkpoint_brief`] that another connection kept from
+    /// finishing: it is owed until one finishes.
+    owed: AtomicBool,
 }
+
+/// How long a statement waits for another connection's lock (`busy_timeout`).
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// REQ: API-014 (ADR-1118, review of 2026-12-02) - how long [`State::checkpoint_brief`] waits for
+/// another connection: short, so a reader elsewhere never holds an API answer for the full
+/// [`BUSY_TIMEOUT`] while this connection's mutex is held.
+const BRIEF_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 
 fn u(v: i64) -> u64 {
     u64::try_from(v).unwrap_or(0)
@@ -404,7 +416,7 @@ impl State {
         // database open the same file from different threads at start). The busy timeout is set
         // before any statement: a journal-mode change can return SQLITE_BUSY without the handler.
         let _first_open = FIRST_OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         enable_wal(&conn)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -446,6 +458,7 @@ impl State {
         }
         Ok(Self {
             conn: Mutex::new(conn),
+            owed: AtomicBool::new(false),
         })
     }
 
@@ -455,6 +468,36 @@ impl State {
     /// finishing.
     pub fn checkpoint(&self) -> Result<bool> {
         self.with(checkpoint_truncate)
+    }
+
+    /// REQ: API-014 (ADR-1118, review of 2026-12-02) - [`State::checkpoint`] that waits at most
+    /// [`BRIEF_BUSY_TIMEOUT`] for another connection (the busy timeout is restored afterwards), so
+    /// the caller and every other user of this connection are held for no longer. `false` (or an
+    /// error): it did not finish, and it is owed ([`State::checkpoint_owed`]) until one of these
+    /// finishes.
+    pub fn checkpoint_brief(&self) -> Result<bool> {
+        let done = self.with(|c| {
+            c.busy_timeout(BRIEF_BUSY_TIMEOUT)?;
+            let done = match checkpoint_truncate(c) {
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == rusqlite::ErrorCode::DatabaseBusy =>
+                {
+                    Ok(false)
+                }
+                other => other,
+            };
+            c.busy_timeout(BUSY_TIMEOUT)?;
+            done
+        });
+        self.owed
+            .store(!matches!(done, Ok(true)), Ordering::Relaxed);
+        done
+    }
+
+    /// REQ: API-014 (ADR-1118) - whether the last [`State::checkpoint_brief`] did not finish, so
+    /// one is to be run again (from a periodic task, or at the next change that needs one).
+    pub fn checkpoint_owed(&self) -> bool {
+        self.owed.load(Ordering::Relaxed)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -1099,6 +1142,43 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REQ: API-014 (ADR-1118, review of 2026-12-02) - with another connection holding a read,
+    /// `checkpoint_brief` gives up within a second (not the 5 s busy timeout), says it did not
+    /// finish and leaves it owed; the busy timeout is restored for the next statement; once the
+    /// reader is gone, the next one finishes and nothing is owed.
+    #[test]
+    fn api_014_checkpoint_brief_gives_up_quickly_and_stays_owed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.db");
+        let s = State::open(&path).unwrap();
+        s.put_managed("sink", "a", "{\"v\":1}", None, None, 1, "t")
+            .unwrap();
+        assert!(!s.checkpoint_owed());
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM managed;")
+            .unwrap();
+        s.put_managed("sink", "b", "{\"v\":2}", None, None, 1, "t")
+            .unwrap();
+        let started = std::time::Instant::now();
+        let done = s.checkpoint_brief().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(!done, "a reader kept it from finishing");
+        assert!(s.checkpoint_owed());
+        let timeout: i64 = s
+            .with(|c| c.query_row("PRAGMA busy_timeout", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(timeout, 5000, "the busy timeout is restored");
+        reader.execute_batch("COMMIT").unwrap();
+        drop(reader);
+        assert!(s.checkpoint_brief().unwrap());
+        assert!(!s.checkpoint_owed());
+    }
 
     /// REQ: CLU-015 (T24.40, ADR-1019) - `insert_missing_managed_noted` adds only the rows a node
     /// does not hold, leaves its own rows and every other kind alone, records the note in the same
