@@ -14633,7 +14633,7 @@
           "config"
         ],
         "summary": "Add or change an event sink.",
-        "description": "API-016, OBS-010 (T23.11, ADR-903 section 7, ADR-984). The body has the fields of\n`[[telemetry.sink]]` (the name comes from the path): `type` (`file`, `syslog` or `webhook`),\n`address`, `url`, `format`, `batch`, `flush_secs`, `max_buffer`, `statuses`, `spill_max_bytes`.\nA file sink's `path` is a file name, written under the node's data directory (`sinks/`).\nA webhook's token is a name, never a value: `token_ref` names a stored secret (422\n`secret_missing` when none has that name); `token_file`, `tls_ca` and a password in a URL are\nset in the configuration file, not through the API. Admins only: an operator or an agent is\nrefused (403). A sink the config files define is read-only here (409 `set_by_file`). The sink\nstarts, changes or stops on every node within seconds, without a restart. Under a Git source\nthe write is refused (409 `gitops_managed`).",
+        "description": "API-016, OBS-010 (T23.11, ADR-903 section 7, ADR-984). The body has the fields of\n`[[telemetry.sink]]` (the name comes from the path): `type` (`file`, `syslog` or `webhook`),\n`address`, `url`, `format`, `batch`, `flush_secs`, `max_buffer`, `statuses`, `spill_max_bytes`.\nA file sink's `path` is a file name, written under the node's data directory (`sinks/`).\nA webhook's token is a name, never a value: `token_ref` names a stored secret (422\n`secret_missing` when none has that name); `token_file`, `tls_ca` and a password in a URL are\nset in the configuration file, not through the API. Admins only: an operator or an agent is\nrefused (403). A sink the config files define is read-only here (409 `set_by_file`), a `PUT`\nalways; a copy stored through the API under that name can be removed with a `DELETE`. The sink\nstarts, changes or stops on every node within seconds, without a restart. Under a Git source\nthe write is refused (409 `gitops_managed`).",
         "operationId": "put_sink",
         "parameters": [
           {
@@ -14740,8 +14740,8 @@
         "tags": [
           "config"
         ],
-        "summary": "Remove an event sink that the API added.",
-        "description": "API-016 (T23.11). The sink sends what it holds (one try, within 2 seconds) and stops on every\nnode; the batches it kept on disk are deleted. Under a Git source the delete is refused (409\n`gitops_managed`) unless the node left this stored sink out at load (its URL holds a\ncredential): the primary then deletes it (ADR-048, amended 2026-12-02).",
+        "summary": "Remove an event sink that the API added, or the stored copy that a file's sink hides.",
+        "description": "API-016 (T23.11). The sink sends what it holds (one try, within 2 seconds) and stops on every\nnode; the batches it kept on disk are deleted. When the node's configuration files define the\nname and a copy of it is stored through the API, only that copy is deleted: the file's sink\nstays and keeps running, and the batches it kept on disk stay (ADR-1129). A member whose files\ndo not define the name runs the stored copy, and it stops there. The dry run says which case\napplies. Under a Git source the delete is refused (409\n`gitops_managed`) unless the node left this stored sink out at load (its URL holds a\ncredential): the primary then deletes it (ADR-048, amended 2026-12-02).",
         "operationId": "delete_sink",
         "parameters": [
           {
@@ -14813,7 +14813,7 @@
             }
           },
           "409": {
-            "description": "`set_by_file`: the config files define it; `gitops_managed`: the configuration comes from Git and the sink is not one this node left out at load.",
+            "description": "`set_by_file`: the config files define it and no copy is stored through the API; `gitops_managed`: the configuration comes from Git and the sink is not one this node left out at load.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37165,6 +37165,10 @@
             "format": "int64",
             "description": "Events dropped since this node started (the buffer was full, or a batch was refused).",
             "minimum": 0
+          },
+          "hiddenByFile": {
+            "type": "boolean",
+            "description": "REQ: API-016, API-014 (ADR-1129) - set on a sink stored through the API that the sink of\nthe same name in the configuration file hides (it is not running, and `source` is `api`).\nThe list has two items of that name: the file's and this one. `DELETE /api/v1/sinks/{name}`\nremoves this stored copy and leaves the file's sink as it is. Absent otherwise."
           },
           "location": {
             "type": "string",
