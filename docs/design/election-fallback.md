@@ -1,6 +1,6 @@
 # The election's fallback role and the release of a failed candidate's own lease: design notes
 
-**Requirement:** CLU-005 (automatic failover). **ADR:** ADR-1130 (draft in section 9). **Issue:** fork
+**Requirement:** CLU-005 (automatic failover). **ADR:** ADR-1130 (section 9). **Issue:** fork
 GitHub issue 260. **Owner decisions:** 2026-12-02 (the fallback role, the automatic choice, the
 backstop, votes and leases unchanged). **Builds on:** ADR-056, ADR-947 (addendum), ADR-960, ADR-990.
 
@@ -559,66 +559,11 @@ cluster task once per tick on the primary, over at most the voters. A renewal gr
 a heartbeat by about 30. The window adds at most 80 small asks to each voter that refuses, per
 failover; none to a voter that granted.
 
-## 9. Draft ADR (for `spec/11-decisions.md`)
+## 9. The ADR
 
-> ## ADR-1130 — The election's fallback role, and a failed candidate releases its own lease (Accepted 2026-12-02, by the owner's four decisions; CLU-005, CLU-010; issue 260; design `docs/design/election-fallback.md`; amends ADR-056 on Pre-vote, Transport and the lease rule on acceptance)
-> **Context:** fork issue 260. With three voters, when the primary dies both replicas stand at their
-> first tick after the lease lapses: a follower's `next_try_ms` is in the past, so the first try has no
-> jitter. Their pre-votes can cross (a pre-vote changes no ballot), each then votes for itself, and that
-> self-vote's 15 s lease makes each refuse the other. Each split costs 15 to 18 s without a writable
-> primary, and nothing bounds the count (30 s and 52 s seen under load). DNS is not affected; at most
-> one primary per epoch still holds. Design: `docs/design/election-fallback.md`.
-> **Decision:**
-> 1. *Fallback role.* The primary names one replica as its fallback: the eligible, non-witness voter
->    that is up, not in maintenance and granting renewals, ranked by Git-managed first (under `gitops`),
->    then the highest reported `(applied_epoch, applied_seq)`, then the lower node ID. The name holds until the
->    node stops being a contender, or stays behind another for more than one lease. No admin setting.
-> 2. The name travels in the renewal ask (`Ask::fallback`, optional JSON field, absent when none) and,
->    for display, in the heartbeat (optional tag 49; tag 50 carries the data epoch for the rank). A
->    voter takes a naming only from a real ask it granted, and uses it only while it matches its
->    ballot's epoch and candidate. In memory only; a restart or a rebuilt elector forgets it.
-> 3. When the lease lapses, the fallback stands at once, through the pre-vote. Until its own lapse
->    plus `FALLBACK_ASK_MS` (20 s, the latest end of another replica's lease that still names it), or
->    until a real round of its own fails, it re-sends its ask each tick to voters that have not granted
->    it and retries a failed pre-vote round at the next tick without jitter. Another replica that knows
->    the fallback votes as before. Its own tries wait: until `FALLBACK_WAIT_MS` (2.5 s) plus a
->    draw of 0 to 1 s after the later of its own lease end and its first grant to the fallback. An ask of
->    a fallback that is behind it ends the wait. Then the usual rules. A replica with no valid naming
->    acts as before. These rules change only when a node stands or re-sends an ask; every ask still goes
->    through `decide`.
-> 4. *Backstop.* A node that leaves `Candidate` for epoch E without winning (round abandoned,
->    maintenance, a newer epoch seen), while its ballot is for E and for itself, sets that ballot's
->    lease end to `min(lease, now)`. Epoch and candidate stay. In memory only.
-> 5. Votes, leases, majorities and the pre-vote are unchanged. The role orders who stands first; it never
->    makes a node primary.
-> 6. The Cluster page, the API (`failover.fallback`, `failover.fallbackSince`), MCP `cluster_status`
->    and the event log (`fallback_named`) show the role. No alert; no audit entry (not configuration,
->    API-006).
->
-> **Amends ADR-056:** *Pre-vote* ("a node first asks whether it *would* win") now has an order: the
-> named fallback asks first, and asks again each tick until the other replicas' leases must have ended;
-> other replicas wait 2.5 s plus up to 1 s after they could first grant it. *Transport:* the
-> `elect.ask` body gains the optional field `fallback`, set only in renewals. *Lease rule:* a candidate that fails no longer keeps the lease it granted itself; a lease
-> granted to another node is unchanged.
-> **Notes for ADR-947:** the addendum's first-try wait after a start (`defer_first_try`, one lease) is
-> unchanged. The wait of a non-fallback applies after a lease lapses, not after a start.
-> **Notes for ADR-990:** the release, like a renewal, changes only the lease and is not stored. A restart
-> gives the stored self-vote a full lease from now, which refuses more, never less.
-> **Alternatives rejected:** a first-try jitter for all replicas (adds up to its size to every failover;
-> section 5 of the design); a fixed order by node ID (picks a replica that may be behind and refused by
-> the vote check); an admin setting (the owner chose an automatic choice); releasing on a lost pre-vote
-> (nothing to release) or on a leader's step-down (its grant is part of its lease's majority).
-> **Consequences** (estimated, not measured): a clean failover takes the later of the replicas' lease
-> lapses plus up to one tick and one exchange, also when one replica lost the last one or two renewals
-> (lease ends 5 or 10 s apart). A split that still happens (no naming, a mixed cluster, a renewal that
-> the fallback processed about 2.2 to 3.75 s late, a retry of a replica that lost a renewal, two replicas that each
-> believe they are the fallback) costs about 4.5 s on average instead of 15 to 18 s. A non-fallback
-> stands 2.5 to 3.5 s later when the fallback is up but sends no ask (maintenance just begun, no key). Mixed versions keep
-> electing (CLU-010); `PROTOCOL` stays 1. Nothing on the DNS path.
-> **Test plan:** the tests of section 8 of the design; the simulator's existing properties at 10,000
-> schedules and its new liveness cases, with one and two lost renewals each way; the two safety
-> mutations must fail the simulator and the five liveness mutations must break their bounds (to be run
-> and recorded here); `clu_005_t24_38_*` bound 23.5 s.
+The decision is recorded as ADR-1130 in `spec/11-decisions.md` (Accepted 2026-12-02, owner decision). It
+states the deviations from the owner's wording that the top of this note lists, and the rules of ADR-056
+that it amends.
 
 ## 10. Not verified
 
