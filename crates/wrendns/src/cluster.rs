@@ -1823,8 +1823,8 @@ mod tests {
         assert!(flaky.fix.is_some_and(|x| x.contains("the main link ended")));
     }
 
-    /// REQ: CLU-005 (T24.46, ADR-1130) — the fallback's site is looked up in the node list; a node
-    /// that is not listed has no site to show.
+    /// REQ: CLU-005 (T24.46) — the cluster view carries the named fallback with its site, the time
+    /// it was named and the epoch it was heard in; with no fallback named, nothing is shown.
     #[test]
     fn clu_005_fallback_is_in_the_cluster_view() {
         let nodes = vec![pod("pi-a", "a", 1), pod("pi-b", "b", 2)];
@@ -1869,6 +1869,8 @@ mod tests {
         );
     }
 
+    /// REQ: CLU-005 (T24.46) — the fallback's site is looked up in the node list; a node that is
+    /// not listed has no site to show.
     #[test]
     fn clu_005_t24_46_fallback_site_comes_from_the_node_list() {
         let nodes = vec![pod("pi-a", "a", 1), pod("pi-b", "b", 2)];
