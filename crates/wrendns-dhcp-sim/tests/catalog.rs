@@ -138,6 +138,7 @@ fn catalog() {
         HeadsWithoutOwnG,
         IgnoreRival,
         NoSupersession,
+        ContactBNoStoredVersion,
     ];
     let sch = schedules();
     let mut base_hits = vec![];

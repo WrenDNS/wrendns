@@ -22,6 +22,7 @@ pub fn s09(mu: &Mutations) -> (Sc, i64) {
             crash_a: false,
             pause: None,
             heal_at: Some(20_000),
+            edge: false,
             run: min(40.0),
         },
     )
@@ -142,7 +143,7 @@ pub fn s51(mu: &Mutations) -> Sc {
     sc.at(hrs(1.0) + 1_000, Ev::PromoteOffline(B));
     sc.at(hrs(1.0) + 10_000, Ev::Start(B));
     sc.at(hrs(2.0), Ev::Want(Y));
-    sc.run(hrs(14.0));
+    sc.run(hrs(26.0));
     sc
 }
 
@@ -317,7 +318,7 @@ pub fn s42(mu: &Mutations) -> Sc {
         Ev::SlowLink {
             from: B,
             to: A,
-            extra: 20_000,
+            extra: 14_000,
         },
     );
     sc.at(hrs(1.0), Ev::Crash(A));

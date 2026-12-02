@@ -63,6 +63,21 @@ impl Sc {
         );
     }
 
+    /// How many trace lines contain `needle` (the trace is on in every fixed schedule).
+    pub fn trace_count(&self, needle: &str) -> usize {
+        self.w
+            .tr
+            .lines
+            .iter()
+            .filter(|l| l.contains(needle))
+            .count()
+    }
+
+    /// Whether the trace has a line with `needle`.
+    pub fn trace_has(&self, needle: &str) -> bool {
+        self.trace_count(needle) > 0
+    }
+
     /// Whether any client held any address at all (a schedule that never grants proves nothing).
     pub fn grants(&self) -> usize {
         self.w.holds.len()

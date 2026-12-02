@@ -262,6 +262,11 @@ pub enum CState {
         /// The address.
         addr: Addr,
     },
+    /// INIT-REBOOT sent for a remembered address (the client may no longer hold it).
+    Reboot {
+        /// The address.
+        addr: Addr,
+    },
     /// Holding an address.
     Bound {
         /// The address.
@@ -290,6 +295,9 @@ pub struct Client {
     pub hold: Option<usize>,
     /// Retries in the current state.
     pub tries: u32,
+    /// The address of its last lease that ended by the clock (kept for an INIT-REBOOT: A4 binds
+    /// RENEWING and REBINDING only; a device that was off may still ask for it).
+    pub last_addr: Option<Addr>,
 }
 
 /// An address held by a client, from its ACK to the end it was given, counted on its own clock.
@@ -439,6 +447,7 @@ impl World {
                 persist: false,
                 hold: None,
                 tries: 0,
+                last_addr: None,
             })
             .collect();
         let mut w = World {
@@ -801,8 +810,22 @@ impl World {
             Ev::ClientRelease(c) => self.client_end(c, true, false),
             Ev::ClientDecline(c) => self.client_end(c, false, true),
             Ev::ClientReboot(c) => {
-                if let CState::Bound { addr, .. } = self.clients[c as usize].st.clone() {
+                let st = self.clients[c as usize].st.clone();
+                let last = self.clients[c as usize].last_addr;
+                let addr = match (&st, last) {
+                    (CState::Bound { addr, .. }, _) => Some(*addr),
+                    (CState::Idle | CState::Init, Some(a)) => Some(a),
+                    _ => None,
+                };
+                if let Some(addr) = addr {
                     self.note(format!("client {c} reboots, asks for {addr} (INIT-REBOOT)"));
+                    if !matches!(st, CState::Bound { .. }) {
+                        let cl = &mut self.clients[c as usize];
+                        cl.st = CState::Reboot { addr };
+                        cl.rev += 1;
+                        cl.tries = 0;
+                        self.timer(c, 6 * SEC, CTimerKind::Retry);
+                    }
                     self.client_send(
                         c,
                         Req::Request {
@@ -1089,6 +1112,7 @@ impl World {
         self.client_send(c, req, Some(server));
         self.end_hold(c);
         let cl = &mut self.clients[c as usize];
+        cl.last_addr = None;
         cl.st = CState::Idle;
         cl.rev += 1;
         cl.persist = decline;
@@ -1117,9 +1141,14 @@ impl World {
                 );
                 self.timer(c, 6 * SEC, CTimerKind::Retry);
             }
-            (Reply::Ack { addr, dur }, st @ (CState::Selecting { .. } | CState::Bound { .. })) => {
+            (
+                Reply::Ack { addr, dur },
+                st @ (CState::Selecting { .. } | CState::Bound { .. } | CState::Reboot { .. }),
+            ) => {
                 let expected = match st {
-                    CState::Selecting { addr: a, .. } | CState::Bound { addr: a, .. } => a == addr,
+                    CState::Selecting { addr: a, .. }
+                    | CState::Bound { addr: a, .. }
+                    | CState::Reboot { addr: a } => a == addr,
                     _ => false,
                 };
                 if !expected {
@@ -1149,6 +1178,7 @@ impl World {
                 self.clients[c as usize].hold = Some(idx);
                 check::on_hold(self, idx);
                 let cl = &mut self.clients[c as usize];
+                cl.last_addr = Some(addr);
                 cl.st = CState::Bound { addr, server: from };
                 cl.rev += 1;
                 self.tr.log(now, &format!("c{c}"), || {
@@ -1163,13 +1193,16 @@ impl World {
             }
             (
                 Reply::Nak { addr },
-                CState::Bound { addr: a, .. } | CState::Selecting { addr: a, .. },
+                CState::Bound { addr: a, .. }
+                | CState::Selecting { addr: a, .. }
+                | CState::Reboot { addr: a },
             ) if a == addr => {
                 self.tr.log(now, &format!("c{c}"), || {
                     format!("NAK for {addr} from n{from}")
                 });
                 self.end_hold(c);
                 let cl = &mut self.clients[c as usize];
+                cl.last_addr = None;
                 cl.st = CState::Idle;
                 cl.rev += 1;
                 if cl.persist {
@@ -1256,7 +1289,13 @@ impl World {
                 );
                 self.timer(c, 6 * SEC, CTimerKind::Retry);
             }
-            (CTimerKind::Retry, CState::Init | CState::Selecting { .. } | CState::Idle) => {
+            (
+                CTimerKind::Retry,
+                CState::Init | CState::Selecting { .. } | CState::Idle | CState::Reboot { .. },
+            ) => {
+                if matches!(self.clients[c as usize].st, CState::Reboot { .. }) {
+                    self.clients[c as usize].st = CState::Idle;
+                }
                 self.clients[c as usize].tries = 0;
                 if self.clients[c as usize].persist {
                     let cl = &mut self.clients[c as usize];

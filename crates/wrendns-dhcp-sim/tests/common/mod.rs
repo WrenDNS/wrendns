@@ -69,12 +69,19 @@ pub struct U {
     pub crash_a: bool,
     pub pause: Option<i64>,
     pub heal_at: Option<i64>,
+    /// Clocks at the limits of A2: A slow (-3000 ppm), B fast (+3000), client Z slow (-3000).
+    pub edge: bool,
     pub run: i64,
 }
 
 /// Manual pair; the schedule above; B is promoted online.
 pub fn unrep_pair(mu: &Mutations, u: &U) -> (Sc, i64) {
-    let mut sc = Sc::new(&base(2, false, false, mu));
+    let mut cfg = base(2, false, false, mu);
+    if u.edge {
+        cfg.node_ppm = vec![-3000, 3000, 0];
+        cfg.client_ppm = vec![0, 0, -3000, 0];
+    }
+    let mut sc = Sc::new(&cfg);
     let s = tk(A, hrs(1.0));
     sc.at(s + 300, Ev::Partition(vec![vec![A], vec![B]]));
     sc.at(s + u.z_at - 1000, Ev::ClientReach(Z, vec![A]));
@@ -105,6 +112,7 @@ pub fn s02(mu: &Mutations) -> (Sc, i64) {
             crash_a: true,
             pause: None,
             heal_at: None,
+            edge: false,
             run: min(25.0),
         },
     )
@@ -121,6 +129,7 @@ pub fn s03(mu: &Mutations) -> (Sc, i64) {
             crash_a: false,
             pause: None,
             heal_at: None,
+            edge: false,
             run: min(30.0),
         },
     )
@@ -138,6 +147,7 @@ pub fn s05(mu: &Mutations, pause: i64, y_at: i64) -> (Sc, i64) {
             crash_a: false,
             pause: Some(pause),
             heal_at: None,
+            edge: false,
             run: min(30.0),
         },
     )
@@ -154,6 +164,7 @@ pub fn s11(mu: &Mutations) -> (Sc, i64) {
             crash_a: false,
             pause: None,
             heal_at: None,
+            edge: false,
             run: min(40.0),
         },
     )
@@ -170,6 +181,7 @@ pub fn s47(mu: &Mutations) -> (Sc, i64) {
             crash_a: false,
             pause: None,
             heal_at: Some(min(5.0)),
+            edge: false,
             run: min(45.0),
         },
     )
@@ -177,7 +189,17 @@ pub fn s47(mu: &Mutations) -> (Sc, i64) {
 
 /// Automatic pair with a witness; A is cut off from B and the witness.
 pub fn unrep_auto(mu: &Mutations, z_at: i64, y_at: i64, run: i64) -> (Sc, i64) {
-    let mut sc = Sc::new(&base(2, true, true, mu));
+    unrep_auto_edge(mu, z_at, y_at, run, false)
+}
+
+/// The same with the clocks at the limits of A2 when `edge`: A slow, the others fast, Z slow.
+pub fn unrep_auto_edge(mu: &Mutations, z_at: i64, y_at: i64, run: i64, edge: bool) -> (Sc, i64) {
+    let mut cfg = base(2, true, true, mu);
+    if edge {
+        cfg.node_ppm = vec![-3000, 3000, 0];
+        cfg.client_ppm = vec![0, 0, -3000, 0];
+    }
+    let mut sc = Sc::new(&cfg);
     let s = tk(A, hrs(1.0));
     sc.at(s + 300, Ev::Partition(vec![vec![A], vec![B, WITNESS]]));
     sc.at(s + 300, Ev::ClientReach(Z, vec![A]));

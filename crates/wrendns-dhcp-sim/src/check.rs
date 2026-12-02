@@ -7,7 +7,8 @@
 //! - **P3 / I3** no address goes to another client before rule 5's wait ([`audit_first_grant`]).
 //! - **P4 / I4** only the active answers, nothing new without the right, and renewals from a store
 //!   that is not checked and current only under rule 4 ([`audit_first_grant`], [`audit_extension`]).
-//! - **P5** a merge never shortens an end (in `model::Node::apply_write`).
+//! - **P5** a merge never shortens an end, and an older write that is not an ACTIVE grant never
+//!   replaces a later ACTIVE grant ([`audit_merge`], called by `model::Node::merge`).
 //! - **P6 / I1** outside a new active's W at most one node holds the right ([`after_event`]).
 //! - **I5** no wall clock in any decision holds by construction: the model has no wall clock, and
 //!   every stored time is rewritten by one offset at start (rule 7).
@@ -35,7 +36,13 @@ fn clean<'a, 'b>(cx: &'b mut Cx<'a>, mu: &'b Mutations) -> Cx<'b> {
 fn push(cx: &mut Cx, code: &'static str, text: String) {
     let real = cx.real;
     if cx.viol.len() < 40 {
-        cx.viol.push(Violation { code, real, text });
+        cx.viol.push(Violation {
+            code,
+            real,
+            text,
+            by: None,
+            why: String::new(),
+        });
     }
 }
 
@@ -191,6 +198,8 @@ pub fn on_hold(w: &mut World, idx: usize) {
                     code: "P1",
                     real: now,
                     text,
+                    by: Some(h.by),
+                    why: h.why.clone(),
                 });
             }
         }
@@ -212,6 +221,8 @@ pub fn after_event(w: &mut World) {
                 code: "P6/I1",
                 real,
                 text,
+                by: None,
+                why: String::new(),
             });
         }
     }
@@ -219,3 +230,44 @@ pub fn after_event(w: &mut World) {
 
 /// Constants the audits share with the model (kept in one place for the reader).
 pub const MARGINS: (f64, f64, Ms) = (RHO, RELAY, D_MS);
+
+/// P5 (rule 8): "the same client gets the latest *E* and *P*"; "EXPIRED, RELEASED or RESET never
+/// replaces a later ACTIVE grant". `r` is the row held, `w` the incoming write, `out` the result.
+pub fn audit_merge(
+    n: &Node,
+    cx: &mut Cx,
+    r: &crate::model::Row,
+    w: &crate::model::Row,
+    out: &crate::model::Row,
+) {
+    use crate::model::State;
+    use std::cmp::Ordering;
+    let active = |x: &crate::model::Row| x.state == State::Active;
+    if active(r) && active(w) && r.client == w.client && out.e < r.e.max(w.e) {
+        push(
+            cx,
+            "P5",
+            format!(
+                "n{}: the merge of two grants of client {:?} shortens the end ({} < {})",
+                n.id,
+                r.client,
+                out.e,
+                r.e.max(w.e)
+            ),
+        );
+    }
+    if active(r)
+        && !active(w)
+        && w.ord.cmp_to(&r.ord) == Some(Ordering::Less)
+        && !(active(out) && out.client == r.client && out.e >= r.e)
+    {
+        push(
+            cx,
+            "P5",
+            format!(
+                "n{}: an older {:?} replaced a later ACTIVE grant of client {:?}",
+                n.id, w.state, r.client
+            ),
+        );
+    }
+}

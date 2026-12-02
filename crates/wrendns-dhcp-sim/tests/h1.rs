@@ -1,6 +1,7 @@
 //! The open finding H1 of the latest review (see the report): a lost store on the replica confirms a
 //! restored store on the active, which then gives an address that is still held.
 
+use wrendns_dhcp_sim::model::{Mutation, Mutations};
 use wrendns_dhcp_sim::script::*;
 use wrendns_dhcp_sim::world::{Ev, WITNESS, WorldCfg};
 
@@ -10,7 +11,17 @@ use wrendns_dhcp_sim::world::{Ev, WITNESS, WorldCfg};
 /// "lease store restored" action. B starts first, takes a new G, C confirms it, B waits only W and
 /// gives a to Y while X still holds it.
 pub fn h1_schedule(c_store_lost: bool, typed: bool) -> Sc {
+    h1_schedule_with(c_store_lost, typed, &[])
+}
+
+/// The same with the fixes of FINDINGS.md switched on.
+pub fn h1_schedule_with(c_store_lost: bool, typed: bool, fixes: &[Mutation]) -> Sc {
+    let mut mu = Mutations::none();
+    for f in fixes {
+        mu = mu.with(*f);
+    }
     let cfg = WorldCfg {
+        mu,
         clients: 2,
         prm: wrendns_dhcp_sim::Params {
             npool: 1,
@@ -50,6 +61,48 @@ fn dhcp_sim_h1_lost_store_confirms_restored_store_duplicate() {
     eprintln!("{}", sc.w.report());
     assert!(sc.grants() >= 2, "X and Y must both have been granted");
     sc.assert_violation("P1");
+    // The reason, as the note's rules give it: B is checked and current, started no Wl, and gave a
+    // first grant after W only; C holds no entry for the generation of B's chain.
+    let v = sc.w.viol.first().expect("a violation");
+    assert_eq!(v.by, Some(0), "B gave the second grant");
+    assert!(v.why.contains("checked true"), "{}", v.why);
+    assert!(
+        v.why.contains("Wl started by this node: []"),
+        "B started no Wl: {}",
+        v.why
+    );
+    assert!(
+        v.why.contains("confirmed by {1}"),
+        "C confirmed B: {}",
+        v.why
+    );
+    // C's only entry for the generation of B's chain (the restored image) comes from B's own
+    // process in this run.
+    let g_image = sc.w.disk(0).store.chain.last().expect("B's chain").g;
+    let learned = sc.w.disk(1).store.learned.get(&g_image).copied();
+    assert_eq!(
+        learned.map(|(src, _)| src),
+        Some(0),
+        "C learned the image's generation from B"
+    );
+}
+
+/// The suggested fix for H1 (`Mutation::H1Fix`): a member confirms a node only when it holds an
+/// entry for the node's previous generation, so a member that lost its store confirms nobody.
+#[test]
+fn dhcp_sim_h1_fix_stops_it() {
+    let sc = h1_schedule_with(true, false, &[Mutation::H1Fix]);
+    eprintln!("{}", sc.w.report());
+    sc.assert_p_holds();
+    assert_eq!(sc.grants(), 1, "Y must not have been given a");
+}
+
+/// With the fix on, the control with C's store intact still stops H1 as before.
+#[test]
+fn dhcp_sim_h1_fix_keeps_normal_confirmation() {
+    let sc = h1_schedule_with(false, false, &[Mutation::H1Fix]);
+    sc.assert_p_holds();
+    assert_eq!(sc.grants(), 1);
 }
 
 /// The control: the same schedule with C's store intact is stopped by rule 6 (the comparison finds

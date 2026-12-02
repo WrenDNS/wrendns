@@ -377,6 +377,10 @@ fn dhcp_sim_seq_09_fenced_active_does_not_extend() {
         served(&sc, Z, Some(A), 0),
         "A gave Z the unreplicated first grant"
     );
+    assert!(
+        sc.trace_has("n0   fenced by epoch 2 from n1: steps down"),
+        "the dangerous step: A met the higher epoch and was fenced"
+    );
 }
 
 /// Sequence 15 (C19). No decision reads a wall clock; clocks at the two limits of A2 through a power cut.
@@ -453,8 +457,18 @@ fn dhcp_sim_seq_20_forged_release() {
 /// Sequence 26 (C12): failover switched to automatic on one side only.
 #[test]
 fn dhcp_sim_seq_26_mode_switch_during_partition() {
-    let (sc, _s) = s26(&none());
+    let (sc, s) = s26(&none());
     sc.assert_p_holds();
+    // The dangerous step: A's loosening to automatic waits for B's acknowledgement for ever (B is
+    // cut off), so A's record stays manual and rule 3 (b) cannot give it the right. SetElection is
+    // global in the model: the switch is on for both sides; per-side configuration is not modelled.
+    assert!(sc.trace_has("n0   writes record e1 v2 (loosening, waits for acks)"));
+    assert!(!sc.trace_has("n0   record e1 v2 takes effect"));
+    assert!(
+        !served(&sc, Y, Some(A), s + min(16.0)),
+        "A has no contact after I and its record stays manual"
+    );
+    assert!(served(&sc, Z, Some(B), s), "B serves after its W");
 }
 
 /// Sequence 27 (C13): MCLT and lease time changed, then a takeover.
@@ -478,6 +492,11 @@ fn dhcp_sim_seq_30_restored_store_found_at_connection() {
 fn dhcp_sim_seq_34_election_winner_takes_over() {
     let sc = s34(&none());
     sc.assert_p_holds();
+    // Liveness: the winner drops the dead active, waits W (about 926 s) and then serves Y.
+    let y = sc.w.holds.iter().find(|h| h.client == Y && h.by == B);
+    let y = y.expect("B serves Y");
+    assert!(y.from >= hrs(1.0) + sec(11.0) + sec(900.0), "after W");
+    assert!(y.from <= hrs(1.0) + min(20.0), "soon after W");
 }
 
 /// Sequence 35 (C6): a node its record does not name writes nothing.
@@ -512,6 +531,10 @@ fn dhcp_sim_seq_37_mclt_lowered_during_w() {
 fn dhcp_sim_seq_42_slow_path_and_old_acks() {
     let sc = s42(&none());
     sc.assert_p_holds();
+    assert!(
+        sc.trace_has("ignores an acknowledgement from n1 of a previous process"),
+        "the dangerous step: an old process's acknowledgement arrived and was refused"
+    );
 }
 
 /// Sequence 43 (C9): a loosening version and a tightening one during a partition.
@@ -548,6 +571,17 @@ fn dhcp_sim_seq_46_commit_before_ack() {
 fn dhcp_sim_seq_49_repeated_reconnects() {
     let (sc, _t) = s49(&none());
     sc.assert_p_holds();
+    // Supersession: the two generations found older start their Wl once (at the first connection)
+    // and the many reconnects after that start none again.
+    assert_eq!(sc.trace_count("starts Wl (older"), 2, "{}", sc.w.report());
+    assert_eq!(sc.trace_count("starts Wl (store lost)"), 1);
+    assert!(
+        sc.w.holds
+            .iter()
+            .filter(|h| h.client == Y)
+            .all(|h| h.from > hrs(1.0) + hrs(24.0)),
+        "no new client before the one Wl ends"
+    );
 }
 
 /// Sequence 50 (C20): four clocks on one row.
@@ -562,6 +596,14 @@ fn dhcp_sim_seq_50_four_clocks() {
 fn dhcp_sim_seq_51_offline_promotion_survivor_restarts() {
     let sc = s51(&none());
     sc.assert_p_holds();
+    // Rule 4: B (listen-only over, not checked, Wl running) still renews the client that rebinds,
+    // at most MCLT; it gives Y nothing new.
+    assert!(
+        sc.trace_has("restricted renewal"),
+        "B renewed X at the rebind: {}",
+        sc.w.report()
+    );
+    assert!(!served(&sc, Y, None, hrs(1.0)), "no new client during Wl");
 }
 
 /// Sequence 52 (C22): a replica that never was active restarts; a DNS-only member is down.
@@ -569,6 +611,39 @@ fn dhcp_sim_seq_51_offline_promotion_survivor_restarts() {
 fn dhcp_sim_seq_52_replica_restart_with_dns_only_member_down() {
     let sc = s52(&none());
     sc.assert_p_holds();
+    let y = sc.w.holds.iter().find(|h| h.client == Y && h.by == B);
+    let y = y.expect("B serves Y once W has passed");
+    assert!(y.from >= hrs(1.0) + min(6.0) + sec(900.0), "after W");
+}
+
+/// Sequence 39, the variant "whose only peer lost its store" (finding H1 in a manual pair): B's store
+/// is restored from an image taken before X's grant, A's store is lost, A confirms B's new G, B is
+/// promoted and waits W only. The note's table says rule 6 stops it; the simulator finds the
+/// duplicate (see FINDINGS.md, H1).
+#[test]
+fn dhcp_sim_seq_39_variant_peer_lost_store_is_h1() {
+    let mut sc = Sc::new(&base(2, false, false, &none()));
+    sc.at(60_000, Ev::Backup(B, 1));
+    sc.at(120_000, Ev::Want(X));
+    sc.at(hrs(1.0), Ev::Crash(A));
+    sc.at(hrs(1.0), Ev::Crash(B));
+    sc.at(
+        hrs(1.0) + 1_000,
+        Ev::Restore {
+            node: B,
+            img: 1,
+            typed: false,
+        },
+    );
+    sc.at(hrs(1.0) + 1_000, Ev::StoreGone(A));
+    sc.at(hrs(1.0) + min(5.0), Ev::Start(B));
+    sc.at(hrs(1.0) + min(5.0), Ev::Start(A));
+    sc.at(hrs(1.0) + min(6.0), Ev::Crash(A));
+    sc.at(hrs(1.0) + min(7.0), Ev::PromoteOnline(B));
+    sc.at(hrs(2.0), Ev::Want(Y));
+    sc.run(hrs(4.0));
+    eprintln!("{}", sc.w.report());
+    sc.assert_violation("P1");
 }
 
 // ---- rows the note marks NOT covered: the simulator must find the duplicate ----------------------
@@ -621,4 +696,65 @@ fn dhcp_sim_c14_lease_time_lowered_then_whole_disk_lost_is_found() {
     sc.run(hrs(4.0));
     assert!(served(&sc, X, Some(A), 0));
     sc.assert_violation("P1");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Edge sweeps: the first grant of the cut-off active is moved through the whole window in steps of
+// 100 ms with the clocks at the limits of A2 (A slow, B fast, client Z slow), with and without a
+// paused reply (A1), so that some run puts the grant at the latest moment the rules allow.
+
+/// Sequences 3 and 5 (manual pair) over every grant moment from 0.5 s to 16 s after the partition.
+#[test]
+fn dhcp_sim_edge_sweep_manual_pair_grant_at_every_moment() {
+    let (mut late, mut total) = (0, 0);
+    for z in (500..16_000).step_by(100) {
+        for pause in [None, Some(1_000)] {
+            for crash_a in [false, true] {
+                let (sc, s) = unrep_pair(
+                    &none(),
+                    &U {
+                        z_at: z,
+                        promote_at: 50,
+                        y_at: 16_500,
+                        crash_a,
+                        pause,
+                        heal_at: None,
+                        edge: true,
+                        run: min(35.0),
+                    },
+                );
+                total += 1;
+                if served(&sc, Z, Some(A), s + 14_000) {
+                    late += 1;
+                }
+                assert!(
+                    !sc.w.violated(),
+                    "grant at +{z} ms, pause {pause:?}, A crashed {crash_a}:\n{}",
+                    sc.w.report()
+                );
+            }
+        }
+    }
+    assert!(
+        late > 0,
+        "no run put A's grant in the last second of its window ({total} runs)"
+    );
+}
+
+/// Sequences 4 and 28 (automatic pair with a witness) over every grant moment.
+#[test]
+fn dhcp_sim_edge_sweep_automatic_pair_grant_at_every_moment() {
+    let (mut late, mut total) = (0, 0);
+    for z in (500..20_000).step_by(100) {
+        let (sc, s) = unrep_auto_edge(&none(), z, 25_000, min(35.0), true);
+        total += 1;
+        if served(&sc, Z, Some(A), s + 12_000) {
+            late += 1;
+        }
+        assert!(!sc.w.violated(), "grant at +{z} ms:\n{}", sc.w.report());
+    }
+    assert!(
+        late > 0,
+        "no run put A's grant near its election lease end ({total} runs)"
+    );
 }

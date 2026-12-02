@@ -30,138 +30,205 @@ caught!(
     "Rule 1 and rule 3 broken together (a replica answers without a contact check): seq 1.",
     [ReplicaAnswers, NoContactCheck],
     s01,
-    "P"
+    "P1"
 );
 caught!(
     dhcp_sim_mut_rule3_no_contact_check,
     "Rule 3: no contact check at all: seq 3.",
     [NoContactCheck],
     |m| s03(m).0,
-    "P"
+    "P1"
 );
 caught!(
     dhcp_sim_mut_rule3_ack_of_any_age,
     "Rule 3: an acknowledgement of any age counts: seq 3.",
     [AckAnyAge],
     |m| s03(m).0,
-    "P"
+    "P1"
 );
 caught!(
     dhcp_sim_mut_rule3_without_i,
     "Rule 3: the window I dropped from W (exact timing of seq 3).",
     [WithoutI],
     |m| s03(m).0,
-    "P"
+    "P1"
 );
 caught!(
     dhcp_sim_mut_rule3_acks_kept_across_restart,
-    "Rule 3: acknowledgements of the previous process count: seq 44.",
+    "Rule 3: acknowledgements of the previous process count: seq 44. Reaches only the audit P2/I2 (the schedule shows the wrong right, no second holder).",
     [KeepAcksAcrossRestart],
     s44,
-    "P"
+    "P2/I2"
 );
 caught!(
     dhcp_sim_mut_rule3_ack_from_active_and_rival_ignored,
     "Rule 3 and the rival rule: an acknowledgement from the active counts and a rival record costs nothing: seq 29.",
     [AckFromActive, IgnoreRival],
     s29,
-    "P"
+    "P1"
 );
 caught!(
     dhcp_sim_mut_rule4_extension_without_contact,
     "Rule 4: an extension without contact: seq 11.",
     [ExtendWithoutContact],
     |m| s11(m).0,
-    "P"
+    "P1"
 );
 caught!(
-    dhcp_sim_mut_rule4_unchecked_extension_is_not_restricted,
-    "Rule 4 restricted renewals: an unchecked node extends fully: seq 39.",
+    dhcp_sim_mut_rule6_no_checked_requirement,
+    "Rule 6 (and rule 4 restricted renewals): an unchecked node grants and extends fully: seq 39.",
     [NoCheckedRequirement],
     s39,
-    "P"
+    "P1"
 );
 caught!(
-    dhcp_sim_mut_rule4_current_not_required,
-    "Rule 4: a node that is not current answers: seq 33.",
+    dhcp_sim_mut_rule6_no_current_requirement,
+    "Rule 6: a node that is not current answers: seq 33.",
     [NoCurrentRequirement],
     s33,
-    "P"
+    "P1"
 );
 caught!(
     dhcp_sim_mut_rule5_no_w,
     "Rule 5: no W after a takeover: seq 2.",
     [NoW],
     |m| s02(m).0,
-    "P"
+    "P1"
 );
 caught!(
     dhcp_sim_mut_rule5_no_wl,
     "Rule 5: no Wl after a lost store or a pool taken over: seq 24.",
     [NoWl],
     s24,
-    "P"
+    "P1"
 );
 caught!(
     dhcp_sim_mut_rule5_waits_not_kept_across_restart,
     "Rule 5: a wait is not stored: seq 36.",
     [WaitsNotKeptAcrossRestart],
     s36,
-    "P"
+    "P1"
 );
 caught!(
-    dhcp_sim_mut_rule6_no_reuse_wait,
-    "Rule 6: an address reused at once: seq 16.",
+    dhcp_sim_mut_rule5_no_reuse_wait,
+    "Rule 5: an address reused at once: seq 16.",
     [NoReuseWait],
     s16,
-    "P"
+    "P1"
 );
 caught!(
-    dhcp_sim_mut_rule6_reuse_ignores_p,
-    "Rule 6: the reuse deadline ignores P (the unacknowledged lease end): seq 10.",
+    dhcp_sim_mut_rule5_reuse_ignores_p,
+    "Rule 5: the reuse deadline ignores P (the unacknowledged lease end): seq 10.",
     [ReuseIgnoresP],
     s10,
-    "P"
+    "P1"
 );
 caught!(
-    dhcp_sim_mut_rule6_release_from_anyone,
-    "Rule 6: a RELEASE from any identifier frees the address at once: seq 20.",
+    dhcp_sim_mut_rule5_release_from_anyone,
+    "Rule 5: a RELEASE from any identifier frees the address at once: seq 20.",
     [ReleaseFromAnyone, ReleaseFreesNow],
     s20,
-    "P"
+    "P1"
 );
 caught!(
-    dhcp_sim_mut_rule8_loosening_immediate,
-    "Rule 8: a loosening version takes effect at once: seq 25.",
+    dhcp_sim_mut_rule2_loosening_immediate,
+    "Rule 2: a loosening version takes effect at once: seq 25.",
     [LooseningImmediate],
     |m| s25(m).0,
-    "P"
+    "P1"
 );
 caught!(
-    dhcp_sim_mut_rule8_removal_needs_no_ack,
-    "Rule 8: a removal without the removed node's acknowledgement: seq 25.",
+    dhcp_sim_mut_rule2_removal_needs_no_ack,
+    "Rule 2: a removal without the removed node's acknowledgement: seq 25.",
     [RemovalNeedsNoAck],
     |m| s25(m).0,
-    "P"
+    "P1"
 );
 caught!(
-    dhcp_sim_mut_rule9_drop_everyone,
-    "Rule 9: a takeover drops every node and not only the active: seq 12.",
+    dhcp_sim_mut_rule2_takeover_drops_everyone,
+    "Rule 2/9: a takeover drops every node and not only the active: seq 12.",
     [DropEveryone],
     s12,
-    "P"
+    "P1"
 );
 caught!(
     dhcp_sim_mut_election_lease_ignored,
     "A5: the node-side election lease end is ignored: seq 28.",
     [IgnoreElectionLease],
     |m| s28(m).0,
-    "P"
+    "P1"
 );
 caught!(
     dhcp_sim_mut_commit_before_ack_dropped,
     "Rule 2: a commit is not forced to disk before the ACK: seq 46.",
     [NoFsync],
     s46,
-    "P"
+    "P1"
 );
+
+// ---- mutations added with the second review -----------------------------------------------------
+
+caught!(
+    dhcp_sim_mut_rule8_merge_keeps_last_writer,
+    "Rule 8: the merge lets the last writer win, so a merge can shorten an end or an older RELEASE replace a later grant: P5 (the audit), seq 13 (a removal by statement that is true here: the rows meet again).",
+    [MergeKeepsLastWriter],
+    |m| s13(m, true),
+    "P5"
+);
+
+/// Rule 6, supersession: without it the superseded generation does not confirm, so the node never
+/// leaves "not checked" (a liveness break, not a duplicate): sequence 49.
+#[test]
+fn dhcp_sim_mut_rule6_no_supersession_blocks_checked() {
+    let (base_sc, _) = s49(&Mutations::none());
+    let (sc, _) = s49(&with(&[NoSupersession]));
+    let nc = |s: &Sc| s.trace_count("n0   starts Wl (not checked)");
+    assert!(
+        nc(&sc) > nc(&base_sc),
+        "without supersession A stays unchecked: {} vs {}",
+        nc(&sc),
+        nc(&base_sc)
+    );
+}
+
+/// The edge sweep of `sequences.rs` (clocks at the limits of A2, the grant at every moment of the
+/// window) with a rule broken; true when some run shows a duplicate (P1).
+fn sweep_finds(mu: &Mutations) -> bool {
+    for z in (500..16_000).step_by(100) {
+        for crash_a in [false, true] {
+            let (sc, _) = unrep_pair(
+                mu,
+                &U {
+                    z_at: z,
+                    promote_at: 50,
+                    y_at: 16_500,
+                    crash_a,
+                    pause: Some(1_000),
+                    heal_at: None,
+                    edge: true,
+                    run: min(35.0),
+                },
+            );
+            if sc.w.has_code("P1") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn dhcp_sim_mut_edge_sweep_baseline_and_wi() {
+    assert!(
+        !sweep_finds(&Mutations::none()),
+        "the rules hold in the sweep"
+    );
+    assert!(sweep_finds(&with(&[WithoutI])), "W without I is caught");
+}
+
+/// Rule 5/7: no rate margin rho in W (and in the reuse wait): the sweep with clocks at the limits of
+/// A2 finds the duplicate.
+#[test]
+fn dhcp_sim_mut_rule5_no_rho_edge_sweep() {
+    assert!(sweep_finds(&with(&[NoRho])), "NoRho is caught by the sweep");
+}
