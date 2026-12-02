@@ -2163,8 +2163,13 @@ pub struct DiscoveryStatus {
     pub enabled: bool,
     /// Whether this node is the designated one (it runs the inventory and its workers).
     pub designated: bool,
-    /// The designated node's name, when `[discovery] node` is set.
+    /// The designated node, when `[discovery] node` names one: its name at privacy level 0, its
+    /// label at level 1 and above (a node ID stays clear), the same label as the CMDB's status and
+    /// the node's own records (owner decision 2026-12-02).
     pub node: Option<String>,
+    /// Whether `node` is shown as a label rather than as the name (privacy level 1 and above, and
+    /// not a node ID): the page then says how to tell which node it is.
+    pub node_is_label: bool,
     /// The worker processes this node runs (none unless enabled and designated).
     pub workers: Vec<DiscoveryWorker>,
     /// REQ: DSC-004, DSC-014 (T25.6) — each `[[discovery.snmp_agent]]` the poller runs on this
@@ -2336,7 +2341,9 @@ pub struct SnmpTestResult {
     pub error: Option<String>,
     /// How long the test took, in milliseconds.
     pub duration_ms: Option<u64>,
-    /// The node that ran the test (the designated node, which may not be the one asked).
+    /// The node that ran the test (the designated node, which may not be the one asked), when
+    /// `[discovery] node` names it: its name at privacy level 0, its label at level 1 and above (a
+    /// node ID stays clear), as in the status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     /// What happens next, in a sentence.

@@ -528,6 +528,8 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
         Some(super::privacy::node_label("zqmark-node", 1).as_str()),
         "{t}"
     );
+    // REQ: DSC-918 (owner decision 2026-12-02) - and says it is a label, so the page explains it.
+    assert_eq!(status["nodeIsLabel"].as_bool(), Some(true), "{t}");
     keep("status", t);
     // The 503 hint of a node that does not run the CMDB names the same node by the same label.
     let hint = serde_json::to_string(&rt.not_here()).unwrap();

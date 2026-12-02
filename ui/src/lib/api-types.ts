@@ -7931,6 +7931,11 @@ export interface components {
              */
             node?: string | null;
             /**
+             * @description Whether `node` is shown as a label rather than as the name (privacy level 1, and not a node
+             *     ID): the page then says how to tell which node it is.
+             */
+            nodeIsLabel: boolean;
+            /**
              * Format: int64
              * @description Merge proposals waiting for a person.
              */
@@ -8444,8 +8449,17 @@ export interface components {
             designated: boolean;
             /** @description `[discovery] enabled`. */
             enabled: boolean;
-            /** @description The designated node's name, when `[discovery] node` is set. */
+            /**
+             * @description The designated node, when `[discovery] node` names one: its name at privacy level 0, its
+             *     label at level 1 and above (a node ID stays clear), the same label as the CMDB's status and
+             *     the node's own records (owner decision 2026-12-02).
+             */
             node?: string | null;
+            /**
+             * @description Whether `node` is shown as a label rather than as the name (privacy level 1 and above, and
+             *     not a node ID): the page then says how to tell which node it is.
+             */
+            nodeIsLabel: boolean;
             /**
              * @description REQ: DSC-009 (T25.10, ADR-912) - the last result of each extra UniFi and Home Assistant
              *     read: which ones work, and which the console refused. Empty unless one is on.
@@ -14283,7 +14297,11 @@ export interface components {
             durationMs?: number | null;
             /** @description Why the test failed, in words. */
             error?: string | null;
-            /** @description The node that ran the test (the designated node, which may not be the one asked). */
+            /**
+             * @description The node that ran the test (the designated node, which may not be the one asked), when
+             *     `[discovery] node` names it: its name at privacy level 0, its label at level 1 and above (a
+             *     node ID stays clear), as in the status.
+             */
             node?: string | null;
             /** @description What happens next, in a sentence. */
             note: string;
