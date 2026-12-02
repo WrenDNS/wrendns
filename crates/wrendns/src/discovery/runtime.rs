@@ -63,6 +63,37 @@ impl Own {
     }
 }
 
+/// What the last reconcile decided: whether discovery is on, whether this node is the designated
+/// one, the clear `[discovery] node`, and the privacy level it is shown at.
+#[derive(Debug, Clone, Default)]
+struct Header {
+    enabled: bool,
+    designated: bool,
+    node: Option<String>,
+    level: u8,
+}
+
+impl Header {
+    /// REQ: DSC-001, DSC-918 (owner decision 2026-12-02, "Hash both"; ADR-1118 note (m) item
+    /// (59)) - the node `[discovery] node` names, as the status, the 503 hint and an SNMP test's
+    /// result show it: clear at level 0; at level 1 and above by the CMDB's
+    /// [`crate::cmdb::privacy::node_label`], the same label as `GET /api/v1/cmdb/status` and the
+    /// node's own records (a cluster member's ID stays clear). Nothing inside the node decides by
+    /// it: the gate compares the clear name, and the one reader of the status's `node`, the SNMP
+    /// test's forwarding rule ([`crate::federated::snmp_test_here`]), asks only whether a node is
+    /// named, which the label keeps.
+    fn shown_node(&self) -> Option<String> {
+        self.node
+            .as_deref()
+            .map(|n| crate::cmdb::privacy::node_label(n, self.level))
+    }
+
+    /// Whether [`Self::shown_node`] is a label rather than the name.
+    fn node_is_label(&self) -> bool {
+        self.shown_node().as_deref() != self.node.as_deref()
+    }
+}
+
 /// A running inventory: its thread, the section it was started with, and the flag that stops its
 /// workers.
 struct Running {
@@ -73,8 +104,9 @@ struct Running {
 
 /// The network inventory's runtime on this node.
 pub(crate) struct Runtime {
-    /// Whether discovery is on here, and whether this node is the designated one.
-    header: ArcSwap<(bool, bool, Option<String>)>,
+    /// Whether discovery is on here, whether this node is the designated one, the clear
+    /// `[discovery] node` and the privacy level.
+    header: ArcSwap<Header>,
     /// The workers' state, written by their supervisors and read by the API and metrics.
     board: Board,
     /// REQ: DSC-009 - the last result of each extra read, written by the inventory thread.
@@ -107,7 +139,7 @@ impl std::fmt::Debug for Runtime {
 impl Default for Runtime {
     fn default() -> Self {
         Self {
-            header: ArcSwap::from_pointee((false, false, None)),
+            header: ArcSwap::from_pointee(Header::default()),
             board: Arc::new(ArcSwap::from_pointee(Vec::new())),
             reads: Arc::new(ArcSwap::from_pointee(Vec::new())),
             requests: Arc::new(Mutex::new(std::collections::VecDeque::new())),
@@ -132,11 +164,12 @@ impl Runtime {
 
     /// The status the API shows: enabled, designated, and each worker.
     pub(crate) fn status(&self) -> DiscoveryStatus {
-        let (enabled, designated, node) = (**self.header.load()).clone();
+        let h = self.header.load();
         DiscoveryStatus {
-            enabled,
-            designated,
-            node,
+            enabled: h.enabled,
+            designated: h.designated,
+            node: h.shown_node(),
+            node_is_label: h.node_is_label(),
             workers: (**self.board.load()).clone(),
             agents: self.agents.snapshot(),
             reads: (**self.reads.load()).clone(),
@@ -156,10 +189,17 @@ impl Runtime {
     }
 
     /// Sets the runtime up as a designated node that runs the poller's side, without starting the
-    /// thread or a worker: a test stands in for the worker and answers the queue (T25.6).
+    /// thread or a worker: a test stands in for the worker and answers the queue (T25.6). The
+    /// header keeps the configured `[discovery] node` and privacy level, so an SNMP test's result
+    /// shows the node as the status does (DSC-918).
     #[cfg(test)]
     pub(crate) fn designate_for_tests(&self, cfg: &Config) {
-        self.header.store(Arc::new((true, true, None)));
+        self.header.store(Arc::new(Header {
+            enabled: true,
+            designated: true,
+            node: cfg.discovery.node.as_ref().map(|n| n.as_str().to_owned()),
+            level: cfg.telemetry.qlog.privacy_level,
+        }));
         let ctx = Arc::new(PollerCtx::of(cfg));
         self.agents.configure(&ctx.agents);
         self.test_ctx.store(Arc::new(Some(ctx)));
@@ -211,11 +251,12 @@ impl Runtime {
         let me = own.me();
         let want = gate::should_run(&cfg.discovery, me);
         let designated = gate::designated(&cfg.discovery, me);
-        self.header.store(Arc::new((
-            cfg.discovery.enabled,
+        self.header.store(Arc::new(Header {
+            enabled: cfg.discovery.enabled,
             designated,
-            cfg.discovery.node.as_ref().map(|n| n.as_str().to_owned()),
-        )));
+            node: cfg.discovery.node.as_ref().map(|n| n.as_str().to_owned()),
+            level: cfg.telemetry.qlog.privacy_level,
+        }));
         // REQ: DSC-925 (T44.0) - the local names follow every reload; read only where the inventory
         // runs.
         self.local_names.store(Arc::new(if want {
@@ -457,11 +498,12 @@ impl Runtime {
     ) -> Result<wrendns_api::model::SnmpTestResult, wrendns_api::problem::Problem> {
         use wrendns_api::model::SnmpTestResult;
         use wrendns_api::problem::{Code, Problem};
-        let (enabled, designated, node) = (**self.header.load()).clone();
+        let h = (**self.header.load()).clone();
+        let node = h.shown_node();
         let ctx = self.test_ctx.load_full();
-        let (true, Some(ctx)) = (enabled && designated, ctx.as_ref().as_ref()) else {
+        let (true, Some(ctx)) = (h.enabled && h.designated, ctx.as_ref().as_ref()) else {
             return Err(wrendns_api::discovery_api::not_here(
-                enabled,
+                h.enabled,
                 node.as_deref(),
             ));
         };
@@ -650,6 +692,189 @@ mod tests {
         let s = rt.status();
         assert!(!s.enabled, "the older reconcile was skipped");
         assert!(s.workers.is_empty(), "nothing was started");
+    }
+
+    /// A configuration with the inventory on or off, `node` designated, at privacy `level`.
+    fn cfg_of(enabled: bool, node: &str, level: u8) -> Config {
+        wrendns_config::Loader::new()
+            .toml_str(
+                "t",
+                format!(
+                    "[discovery]\nenabled = {enabled}\nnode = \"{node}\"\n[telemetry.qlog]\nprivacy_level = {level}\n"
+                ),
+            )
+            .load()
+            .unwrap()
+            .config
+    }
+
+    fn own_named(id: &str, name: &str) -> Own {
+        Own {
+            node_id: id.into(),
+            name: name.into(),
+            primary: false,
+            ephemeral: false,
+            witness: false,
+        }
+    }
+
+    /// The marker a configured node name holds in these tests: it must never show at level 1.
+    const MARK: &str = "zqmark-inventory-node";
+
+    /// REQ: DSC-001, DSC-918 (owner decision 2026-12-02, "Hash both"; ADR-1118 note (m) item (59);
+    /// `dsc_918_inventory_status_names_the_node_by_its_label_at_level_1`) - the inventory's status
+    /// (`node`) and its 503 hint show the node `[discovery] node` names through the CMDB's
+    /// `node_label`: clear at level 0, the label at level 1 (`node_is_label` says which), for a
+    /// standalone node's name and for a member named by its pod or its site; a node ID stays clear.
+    #[tokio::test]
+    async fn dsc_918_inventory_status_names_the_node_by_its_label_at_level_1() {
+        // Labels computed here are compared with output made later.
+        let _key = crate::privacy::test_key_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let test = || wrendns_api::SnmpTestWrite {
+            agent: "gateway".into(),
+            dry_run: true,
+            by: "admin".into(),
+            reason: None,
+        };
+        // A node that is not the designated one: no thread starts, the routes answer 503.
+        let me = own_named("0a1b2c3d4e5f6071", "site-a");
+        for named in [MARK, "zqmark-pod-b", "zqmark-site-c"] {
+            for level in [0_u8, 1] {
+                let rt = Runtime::default();
+                rt.reconcile(
+                    rt.next_generation(),
+                    &cfg_of(true, named, level),
+                    dir.path(),
+                    &me,
+                    None,
+                    None,
+                    None,
+                );
+                let s = rt.status();
+                assert!(!s.designated, "{named} is another node");
+                let shown = crate::cmdb::privacy::node_label(named, level);
+                assert_eq!(
+                    s.node.as_deref(),
+                    Some(shown.as_str()),
+                    "{named} at {level}"
+                );
+                assert_eq!(s.node_is_label, level == 1, "{named} at {level}");
+                let e = rt.snmp_test(test()).await.unwrap_err();
+                let hint = e.hint.clone().unwrap_or_default();
+                assert!(hint.contains(&shown), "{hint}");
+                if level == 1 {
+                    assert_ne!(shown, named);
+                    let all = format!("{}{:?}", serde_json::to_string(&s).unwrap(), e);
+                    assert!(!all.contains("zqmark"), "{all}");
+                } else {
+                    assert!(hint.contains(named), "level 0 names it: {hint}");
+                }
+            }
+        }
+        // A member's ID, exactly as the cluster makes it, stays clear at level 1.
+        let rt = Runtime::default();
+        rt.reconcile(
+            rt.next_generation(),
+            &cfg_of(true, "0a1b2c3d4e5f6072", 1),
+            dir.path(),
+            &me,
+            None,
+            None,
+            None,
+        );
+        let s = rt.status();
+        assert_eq!(s.node.as_deref(), Some("0a1b2c3d4e5f6072"));
+        assert!(!s.node_is_label, "a node ID is not a label");
+        let e = rt.snmp_test(test()).await.unwrap_err();
+        assert!(e.hint.unwrap_or_default().contains("0a1b2c3d4e5f6072"));
+    }
+
+    /// REQ: DSC-001, DSC-004, DSC-918 (owner decision 2026-12-02; the lesson of the tenth round:
+    /// `dsc_918_inventory_still_knows_its_own_node_at_level_1`) - the decisions inside the node never
+    /// read the name the status shows: at level 1 a standalone node and a member named by its
+    /// marker name are still the designated one (the gate compares the clear name), so the page
+    /// says "Runs on this node" and the SNMP test runs here; on another node the SNMP test's
+    /// forwarding rule still sees a named node and answers itself (it does not forward to the
+    /// primary), as at level 0, while the status shows only the label.
+    #[test]
+    fn dsc_918_inventory_still_knows_its_own_node_at_level_1() {
+        let dir = tempfile::tempdir().unwrap();
+        for level in [0_u8, 1] {
+            // Off, so no thread starts; the gate's answer is the same.
+            for own in [own_named(MARK, MARK), own_named("0a1b2c3d4e5f6071", MARK)] {
+                let rt = Runtime::default();
+                rt.reconcile(
+                    rt.next_generation(),
+                    &cfg_of(false, MARK, level),
+                    dir.path(),
+                    &own,
+                    None,
+                    None,
+                    None,
+                );
+                let s = rt.status();
+                assert!(
+                    s.designated,
+                    "this node is the one {MARK} names ({}, {level})",
+                    own.node_id
+                );
+                assert!(
+                    crate::federated::snmp_test_here(&s, false),
+                    "it runs the test itself"
+                );
+                assert_eq!(
+                    s.node.as_deref().unwrap_or_default().contains("zqmark"),
+                    level == 0
+                );
+            }
+            // Another node: on, not designated, a replica. The named node answers; nothing is
+            // forwarded to the primary.
+            let other = own_named("0a1b2c3d4e5f6071", "site-a");
+            let rt = Runtime::default();
+            rt.reconcile(
+                rt.next_generation(),
+                &cfg_of(true, MARK, level),
+                dir.path(),
+                &other,
+                None,
+                None,
+                None,
+            );
+            let s = rt.status();
+            assert!(!s.designated);
+            assert!(
+                crate::federated::snmp_test_here(&s, false),
+                "a named node is not the primary's"
+            );
+            // With no node named, a replica forwards to the primary, at either level.
+            let rt = Runtime::default();
+            let cfg = wrendns_config::Loader::new()
+                .toml_str(
+                    "t",
+                    format!(
+                        "[discovery]\nenabled = true\n[telemetry.qlog]\nprivacy_level = {level}\n"
+                    ),
+                )
+                .load()
+                .unwrap()
+                .config;
+            rt.reconcile(
+                rt.next_generation(),
+                &cfg,
+                dir.path(),
+                &other,
+                None,
+                None,
+                None,
+            );
+            let s = rt.status();
+            assert!(!s.designated && s.node.is_none() && !s.node_is_label);
+            assert!(
+                !crate::federated::snmp_test_here(&s, false),
+                "a replica forwards"
+            );
+        }
     }
 
     /// REQ: DSC-002 (DSC-014) — the metrics name each worker's up and restart series.

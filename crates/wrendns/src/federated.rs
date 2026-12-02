@@ -1053,6 +1053,23 @@ impl std::fmt::Debug for Federated {
     }
 }
 
+/// REQ: DSC-004 (ADR-1002), DSC-918 (owner decision 2026-12-02) - whether this node answers an SNMP
+/// test itself (it runs the inventory, the inventory is off, it is the primary, or a node is named
+/// in `[discovery] node`) rather than forward it to the primary. It reads only whether a node is
+/// named, never the name: at privacy level 1 the status shows the label.
+pub(crate) fn snmp_test_here(st: &wrendns_api::model::DiscoveryStatus, primary: bool) -> bool {
+    st.designated || !st.enabled || primary || st.node.is_some()
+}
+
+/// The node `node` as the cluster's answers name it ([`member_label`] of its member; the ID itself
+/// for a node that is not a member).
+pub(crate) fn label_in(members: &[wrendns_cluster::net::Member], node: &str) -> String {
+    members
+        .iter()
+        .find(|m| m.node_id == node)
+        .map_or_else(|| node.to_owned(), member_label)
+}
+
 impl Federated {
     pub(crate) fn new(
         local: Shared,
@@ -1150,13 +1167,7 @@ impl Federated {
     }
 
     fn label_of(&self, node: &str) -> String {
-        self.cluster
-            .members()
-            .into_iter()
-            .find(|m| m.node_id == node)
-            .map(|m| if m.pod.is_empty() { m.site } else { m.pod })
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| node.to_owned())
+        label_in(&self.cluster.members(), node)
     }
 
     /// Where this node's configuration writes go.
@@ -2663,7 +2674,7 @@ impl Backend for Federated {
         w: wrendns_api::SnmpTestWrite,
     ) -> BoxFuture<Result<wrendns_api::model::SnmpTestResult, Problem>> {
         let st = self.local.discovery_status();
-        if st.designated || !st.enabled || self.cluster.is_primary() || st.node.is_some() {
+        if snmp_test_here(&st, self.cluster.is_primary()) {
             return self.local.snmp_test(w);
         }
         match self.cluster.reachable_primary() {

@@ -33,6 +33,7 @@ use crate::problem::{Code, Problem};
 /// dropped. Health reasons never mark DNS unhealthy.
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // independent facts the page shows
 pub struct CmdbStatus {
     /// `[cmdb] enabled`.
     pub enabled: bool,
@@ -41,6 +42,9 @@ pub struct CmdbStatus {
     /// The designated node, when `[discovery] node` names one: its name at privacy level 0, its
     /// label at level 1 (a node ID stays clear), the same label as the node's own records.
     pub node: Option<String>,
+    /// Whether `node` is shown as a label rather than as the name (privacy level 1, and not a node
+    /// ID): the page then says how to tell which node it is.
+    pub node_is_label: bool,
     /// Whether the CMDB's thread runs here.
     pub running: bool,
     /// The end of the 24 h learning period (Unix seconds), while it runs.
