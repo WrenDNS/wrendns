@@ -1678,7 +1678,7 @@ impl Node {
             .store
             .waits
             .iter()
-            .filter(|w| w.long)
+            .filter(|w| w.long && w.until > self.started_local)
             .map(|w| {
                 format!(
                     "{} ended {:.0}s ago",
@@ -1688,7 +1688,7 @@ impl Node {
             })
             .collect();
         let why = format!(
-            "first grant: the right (active, contact, checked {}, current, no wait), reuse deadline passed; ends in {:.0}s; Wl started by this node: {longs:?}; confirmed by {:?}",
+            "first grant: the right (active, contact, checked {}, current, no wait), reuse deadline passed; ends in {:.0}s; Wl of this process: {longs:?}; confirmed by {:?}",
             self.is_checked(cx),
             (e - now) as f64 / 1000.0,
             self.confirmed
@@ -2488,6 +2488,9 @@ impl Node {
                 let old = rec.active;
                 new.set.insert(old);
                 new.set.remove(&self.id);
+                // The version names this node active and serving: it is no longer a removed node.
+                new.removed.remove(&self.id);
+                new.nonserving.remove(&self.id);
                 new.active = self.id;
                 let heads: BTreeMap<Gen, u64> =
                     self.disk.store.head.iter().map(|(g, h)| (*g, *h)).collect();

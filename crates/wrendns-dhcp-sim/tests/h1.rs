@@ -67,7 +67,7 @@ fn dhcp_sim_h1_lost_store_confirms_restored_store_duplicate() {
     assert_eq!(v.by, Some(0), "B gave the second grant");
     assert!(v.why.contains("checked true"), "{}", v.why);
     assert!(
-        v.why.contains("Wl started by this node: []"),
+        v.why.contains("Wl of this process: []"),
         "B started no Wl: {}",
         v.why
     );

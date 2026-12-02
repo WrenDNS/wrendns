@@ -18,7 +18,7 @@ separates the two).
    message that still claims the role (an older epoch or the active flag). Taken: (b), otherwise a
    fenced node's harmless keep-alive would restart W for ever. With (a) W never ends while the old
    node is alive and in contact (a liveness change, not a safety one).
-5. **P, the unacknowledged lease end.** The note gives "now + L/2 + L" in words only. Taken:
+5. **P, the unacknowledged lease end (literal text, not an ambiguity).** The note gives "now + L/2 + L" in words only. Taken:
    `P = now + L/2 + L`. A shorter P (now + L) makes the reuse wait about L/2 shorter; `ReuseIgnoresP`
    shows the effect (a duplicate in seq 10, 47, 16).
 6. **Start moment of W.** (a) At activation. (b) At the first moment the node holds the record. Taken:
@@ -44,13 +44,10 @@ separates the two).
     after Wl" (section 1.1). The simulator starts a Wl "not checked" at every start of a clustered
     node and lets such a node grant first leases once it has ended. The note does not say whether
     this Wl restarts at each start; taken: it does (it is derived from the process start).
-15. **Restored image and the reuse deadline.** A restored image with an old EXPIRED row carries that
+15. **Restored image and the reuse deadline (literal text, not an ambiguity: rule 7 rewrites the stored deadline).** A restored image with an old EXPIRED row carries that
     row's reuse deadline forward through the rule 7 rewrite (the row's deadline is stored in the old
     boot time). The H1 schedule therefore uses an image with a FREE row.
 
-16. **Rule 4, Back over an empty set.** (a) The minimum over no nodes is unbounded, so an extension
-    may run to L. (b) An active with an empty set may extend at most MCLT. Taken: (a). Reading (b)
-    would stop the random finding NEW 1 (seed 2571); not tried as a mutation.
 17. **Rule 2, a node with no record.** The note: it answers nothing and "never rebuilds it from
     configuration". Taken literally, also for a single node; the operator's typed new record (an
     `Ev::NewRecord`) starts Wl with the configured lease time (`cfg_lease`, the lowered value of C14).
@@ -78,23 +75,34 @@ separates the two).
   Lhw windows of the record file; the operator installs again with the lowered lease time).
 - C35 beyond Wl: `dhcp_sim_c35_foreign_lease_in_the_pool_is_found` (a lease from outside the cluster).
 
-## Finding from the random run (not in the note)
+## Note defects found (not ambiguities; see FINDINGS.md)
 
-See the report: automatic pair with a witness; the node cut off at the partition is elected again at
-epoch 3 while the node that took over (epoch 2, set empty, 24 h extensions with nobody to
-acknowledge) is down. The returning node waits only W and gives the address again. The model may be
-stricter than the note about an empty set (rule 4 limits an extension by Back, the minimum over the
-set; with an empty set the model uses L). That reading is ambiguity 16 above.
+- Rule 4, Back over an empty set. The note gives Back as the minimum over the set, and a minimum over
+  no nodes has no limit; the literal reading lets an active with an empty set extend to L. The random
+  run turns this into a duplicate address (finding B2571). The simulator follows the literal text; the
+  fix is the model option `EmptySetLimit` (off by default).
+
+## Choices taken during the independent-review fix stage
+
+- The "not checked" Wl (ambiguity 14) is a condition, not a clock: it ends when the node is checked
+  (all members confirm), as the note's "never completes checking" implies. It does not outlive a
+  completed check. The earlier model held it for the full Wl, which was stronger than the note.
+- A removal of a node is always a loosening: it waits for the acknowledgement of the old set plus the
+  removed target (a removal of a node that is not in the set needed none in the earlier model).
+- A node that writes the tightening version "naming itself active" is no longer a removed or
+  non-serving node in that version.
+- P3/I3 does not flag the same client getting its own address back (rule 5, "without the wait").
 
 
 ## Mutations that no schedule in this crate catches
 
 `AckIgnoresHeads`, `AdoptRecordAtSameEpoch`, `BackUsesCurrentMclt`, `HeadsWithoutOwnG`,
-`MergeKeepsLastWriter`, `NoAbandonWait`, `NoFencing`, `NoOlderDetection`, `NoRelayFactor`, `NoRho`,
-`NoSupersession`, `NoWindows`, `RecordRebuiltAtStart`, `RestartKeepsBack`,
+`MergeKeepsLastWriter`, `NoAbandonWait`, `NoFencing`, `NoOlderDetection`, `NoRelayFactor`, `NoWindows`, `RecordRebuiltAtStart`, `RestartKeepsBack`,
 `UncheckedExtendsAnyKind`, `WFromActivation` (alone, and in the pairs tried in `catalog.rs`).
 Reasons that the model shows: the reuse wait counts P (a whole L/2 + L), which dominates the margins
 rho, the relay factor and D; the heads and "current" mechanism, with a replica that holds the rows,
 makes the older-store detection, the fencing and the same-epoch adoption redundant in a pair.
+(`NoRho`, `NoSupersession`, `RestartKeepsBack` and `MergeKeepsLastWriter` are now caught; the 3(b)
+stored-version mutation `ContactBNoStoredVersion` and the rule 8 merge-conflict path are not.)
 Those defences may matter with schedules the generator does not make (more than three nodes,
 asymmetric loss); this is a finding about the note's redundancy, not proof they are unneeded.

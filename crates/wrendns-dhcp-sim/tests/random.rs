@@ -10,8 +10,10 @@
 //!
 //! - `H1`: the second grant came from a node whose store was restored from an image without the
 //!   typed action, in one outage with another node's lost store, with no Wl started by the node;
-//! - `KNOWN-C18`: an untyped restore on a single node (the note's row C18, not covered);
-//! - `KNOWN-C14`: a lowered lease time and a lost record on a single node (row C14, not covered);
+//! - `KNOWN-C18`: an untyped restore on a single node, or on the one node left after every other was
+//!   removed (the note's row C18, not covered);
+//! - `KNOWN-C14`: a lowered lease time, then the record file (with Lhw) lost on the node that gave the
+//!   second grant (row C14, not covered);
 //! - `KNOWN-C18-ALL`: every serving node was restored without the typed action (the note: a cluster
 //!   cannot detect every node restored to one consistent point);
 //! - `B2571`: not H1 and gone when `EmptySetLimit` is on (an active with an empty set extends to L);
@@ -607,12 +609,12 @@ fn downtimes(s: &Spec) -> Vec<Vec<(i64, i64)>> {
 
 /// The H1 shape: the node that gave the second grant was restored from an image without the typed
 /// action, another node's store was lost in the same outage, and the grantor started no Wl.
-fn is_h1(s: &Spec, v: &Violation) -> bool {
+fn is_h1(s: &Spec, v: &Violation, strict: bool) -> bool {
     if s.nodes < 2 {
         return false;
     }
     let Some(by) = v.by else { return false };
-    if !v.why.contains("Wl started by this node: []") {
+    if strict && !v.why.contains("Wl of this process: []") {
         return false;
     }
     let dt = downtimes(s);
@@ -636,12 +638,24 @@ fn is_h1(s: &Spec, v: &Violation) -> bool {
         let Some((ra, rb)) = iv(*node, *tr) else {
             continue;
         };
+        // the grantor's own store or record was not lost again after the restore
+        if evs.iter().any(|(t, e)| {
+            *t > *tr
+                && matches!(e, Ev::StoreGone(n) | Ev::RecordLost(n) | Ev::StoreBroken(n) if *n == *node)
+        }) {
+            continue;
+        }
         for (tg, g) in &evs {
-            let Ev::StoreGone(o) = g else { continue };
+            let (Ev::StoreGone(o) | Ev::StoreBroken(o)) = g else {
+                continue;
+            };
             if *o == *node {
                 continue;
             }
-            if iv(*o, *tg).is_some_and(|(oa, ob)| oa < rb && ra < ob) {
+            // the outage the lost store belongs to: the first one that ends at or after the event
+            let next = dt[*o as usize].iter().find(|(_, b)| *b >= *tg).copied();
+            let _ = iv;
+            if next.is_some_and(|(oa, ob)| oa < rb && ra < ob) {
                 return true;
             }
         }
@@ -653,9 +667,6 @@ fn classify(s: &Spec, v: &Violation) -> &'static str {
     if v.code != "P1" {
         return "UNCLASSIFIED (audit)";
     }
-    if is_h1(s, v) {
-        return "H1 (restore without the typed action, another store lost in the same outage)";
-    }
     let evs = flat(s);
     let untyped_restore = evs
         .iter()
@@ -663,19 +674,50 @@ fn classify(s: &Spec, v: &Violation) -> &'static str {
     if s.nodes == 1 && untyped_restore {
         return "KNOWN-C18 (a single node restored without the typed action)";
     }
-    if s.nodes == 1
-        && evs.iter().any(|(_, e)| {
-            matches!(
-                e,
-                Ev::Config {
-                    change: Change::Lease(_),
-                    ..
-                }
-            )
-        })
-        && evs.iter().any(|(_, e)| matches!(e, Ev::RecordLost(_)))
+    // every other node was removed (by a true statement or an acknowledged removal): the survivor
+    // is a single node again, and a single node cannot see a restore (row C18)
+    if untyped_restore && s.nodes >= 2 {
+        let sc = run(s, false);
+        let alone = v.by.is_some_and(|by| {
+            sc.w.disk(by).record.as_ref().is_some_and(|r| {
+                (0..s.nodes as u8)
+                    .filter(|o| *o != by)
+                    .all(|o| r.removed.contains(&o))
+            })
+        });
+        let by_statement = evs
+            .iter()
+            .filter_map(|(_, e)| match e {
+                Ev::RemoveByStatement { target, .. } => Some(*target),
+                _ => None,
+            })
+            .collect::<Vec<u8>>();
+        let all_stated = (0..s.nodes as u8)
+            .filter(|o| Some(*o) != v.by)
+            .all(|o| by_statement.contains(&o));
+        if alone || all_stated {
+            return "KNOWN-C18 (every other node was removed: a single node restored without the typed action)";
+        }
+    }
+    if evs.iter().any(|(_, e)| {
+        matches!(
+            e,
+            Ev::Config {
+                change: Change::Lease(_),
+                ..
+            }
+        )
+    }) && evs
+        .iter()
+        .any(|(_, e)| matches!(e, Ev::RecordLost(n) if Some(*n) == v.by))
     {
-        return "KNOWN-C14 (a lowered lease time, then the record and the store lost on a single node)";
+        return "KNOWN-C14 (a lowered lease time, then the record file lost with Lhw on the node that gave the second grant)";
+    }
+    if is_h1(s, v, true) {
+        return "H1 (restore without the typed action, another store lost in the same outage)";
+    }
+    if is_h1(s, v, false) {
+        return "H1-OLDWL (the H1 shape, but a Wl the grantor began before the other node's grant is still running; H1Fix does not cover it)";
     }
     if untyped_restore
         && (0..s.nodes as u8).all(|n| {

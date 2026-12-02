@@ -83,8 +83,16 @@ pub fn audit_first_grant(n: &Node, cx: &mut Cx, c: ClientId, a: Addr, e: Ms) {
             }
         }
     }
+    // Rule 5: "The same client gets its own address back without the wait", so a row that names
+    // this client (a later write than the other clients' writes) is not a reuse.
+    let own_back = n
+        .disk
+        .store
+        .rows
+        .get(&a)
+        .is_some_and(|r| r.client == Some(c));
     if let Some((t, other)) = worst {
-        if now < t {
+        if now < t && !own_back {
             push(
                 cx,
                 "P3/I3",
