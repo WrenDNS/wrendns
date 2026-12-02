@@ -489,7 +489,7 @@ the candidate stay. Together the two parts keep the property of section 2.
      renewal lost to F" exceeds L + 1 s, because the window ends 3 s before L_N;
   7. the gate anchored to the non-fallback's own lapse with D = `RENEW_MS` (no first-grant anchor):
      the schedule "last renewal lost to N" (with N's `j` fixed at 0) crosses in 8.4 % of seeds against
-     0.6 % without the mutation; the test asserts at least 5 % and ten times the baseline, because the gate
+     0.6 % without the mutation; the test asserts at least 5 % and four times the baseline, because the gate
      opens within about 1 s of L_F and only N's ticks inside F's exchange cross.
   A replica standing while its granted lease runs is not a mutation here: its own `decide` refuses its
   pre-vote (`election.rs:133-135`, `election.rs:329-336`), so it changes only time.
@@ -631,7 +631,7 @@ What the build changed against the text above, and what it measured:
 - **Mutation 7 is noticed, but not by the note's "far more than 10 %".** With the server's jitter the
   schedule "last renewal lost to the other replica" breaks L + 1 s in 3.7 % of the seeds with the mutation
   and in 0.25 % without it. With the other replica's `j` fixed at 0 it breaks it in 8.4 % of seeds against
-  0.6 % without the mutation. The decided assertion is at least 5 % and ten times the baseline, with the
+  0.6 % without the mutation. The decided assertion is at least 5 % and four times the baseline, with the
   other replica's jitter fixed at 0; the other replica's gate falls inside the fallback's exchange only when
   its tick falls inside that exchange.
 - **Mutations 1 to 6** fail as the note says: 1 and 2 give two writers (the fixed schedule of 1;
