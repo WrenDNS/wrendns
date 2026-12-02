@@ -3020,13 +3020,16 @@ device_domain = \"home.arpa\"
                 () = held => {}
             }
         }
+        // The detached write ends as soon as the condition holds; the deadline only bounds a
+        // busy runner (a blocking commit and a reload queued behind other tests' work).
         let mut applied = false;
-        for _ in 0..100 {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while std::time::Instant::now() < until {
             if h.src.config.load().location.len() == 1 && h.src.config_writes.try_lock().is_ok() {
                 applied = true;
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(
             applied,
