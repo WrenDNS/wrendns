@@ -2727,7 +2727,24 @@ wrendns cluster set-failover auto
 - **How it decides:** every eligible node and witness is a voter. The primary renews a 15 s
   *lease* with a majority every 5 s, and publishes only while the lease holds. If it disappears,
   the eligible nodes wait for the lease to run out, and one is elected by a majority vote in a
-  new epoch, typically within 15–25 s.
+  new epoch, typically within 15–25 s. The fallback below makes the usual case quicker.
+- **The fallback (REQ: CLU-005, T24.46, ADR-1130):** the primary names one replica as its
+  *fallback* in each lease renewal. The fallback is the node that stands first if the primary
+  fails. The Cluster page marks it with a **Fallback** badge on its row, and the Failover line
+  shows the site and the time it was named. The primary chooses the fallback by itself. It takes
+  a replica that is up, not in maintenance, still granting its vote and most caught up with the
+  configuration. A Git-managed replica comes first when the configuration comes from Git. The name
+  moves when the fallback falls behind for longer than 15 s, or stops granting its vote. Each move
+  is logged as a **Fallback named** event. It is not an alert. Nothing is stored: a restarted
+  primary names a fallback again at its next renewal. You do not set the fallback. Under manual
+  failover nobody stands automatically, and the line says so.
+- **What a failover does now:** when the primary's lease runs out, the fallback stands at once.
+  The other replicas wait a further 2.5 to 3.5 s before they try, so they do not race it. If the
+  fallback's first try fails, it tries again every quarter second for up to 20 s. A replica whose
+  try fails gives up its own claim at once, so a split vote does not hold the cluster for another
+  full lease. The votes and the leases work as before: a voter grants one vote per epoch, and at
+  most one node can write at a time. In the simulator's tests, a new primary was writable about
+  one second after the lease ran out.
 - **A witness on the Cluster page:** a witness only votes (REQ: CLU-009), so its row says
   "witness, votes only" and shows *not applicable* for configuration, secrets and DNS. It shows
   whether it is up and linked, its version and uptime, and its vote: when it last answered the
@@ -2747,8 +2764,8 @@ wrendns cluster set-failover auto
   counted, and a rolling upgrade raises no warning. A voter that is down and not back yet counts
   one drop until it returns. A node on a version older than this check sends no id; its drops
   count as before (a restart is one drop), and its upgrade is seen as a restart. The log's
-  `cluster: the main link ended` lines say how long a replica's link to its primary or fallback
-  lasted and why it ended. Before this fix a rolling restart (replicas, then the primary)
+  `cluster: the main link ended` lines say how long a replica's link to its primary, or to the
+  replica it moved to, lasted and why it ended. Before this fix a rolling restart (replicas, then the primary)
   could leave two replicas with no usable link to each other for good: the Failover line then read
   "2 of 3 voters reachable" and the replicas kept moving between the primary and each other; a
   restart of the replica that shows it (or of the other) cleared it.

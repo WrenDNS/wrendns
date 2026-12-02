@@ -4483,6 +4483,21 @@ pub struct ClusterFailover {
     /// a restart or an upgrade of either node is not counted). Empty when all are steady.
     #[serde(default)]
     pub unstable_voters: Vec<UnstableVoter>,
+    /// REQ: CLU-005 (T24.46, ADR-1130) — the node ID of the fallback: the node that stands first if
+    /// the primary fails. The primary chooses it automatically and names it in each renewal. Null
+    /// when no replica can hold the role (none up, eligible, out of maintenance and granting).
+    pub fallback: Option<String>,
+    /// REQ: CLU-005 (T24.46, ADR-1130) — the fallback's site, the name the Cluster page shows for it.
+    /// Null when `fallback` is null.
+    pub fallback_site: Option<String>,
+    /// REQ: CLU-005 (T24.46, ADR-1130) — since when the fallback has been named, in Unix ms. On the
+    /// primary, when it named the node; on a replica, when this node first heard the name. Null
+    /// when `fallback` is null.
+    pub fallback_since: Option<u64>,
+    /// REQ: CLU-005 (T24.46, ADR-1130) — on a replica: the epoch of the primary's renewal in which
+    /// this node last heard the name, while that naming matches its vote. Null on the primary, and
+    /// when no name is held.
+    pub fallback_heard_epoch: Option<u64>,
 }
 
 /// REQ: CLU-005 (T24.38, ADR-1018) — a voter this node reaches only some of the time.
@@ -4702,7 +4717,8 @@ pub struct ClusterEvent {
     /// RFC 3339.
     pub at: String,
     /// `joined`, `connected`, `disconnected`, `restarted`, `published`, `applied`,
-    /// `sync_failed`, `rejected`.
+    /// `sync_failed`, `rejected`, and `fallback_named` (T24.46, ADR-1130: the primary's choice of
+    /// the fallback changed; a routine change, so no alert and no audit entry).
     pub kind: String,
     pub node_id: String,
     pub detail: String,

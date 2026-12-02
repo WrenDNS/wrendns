@@ -830,6 +830,15 @@ fn voter_links_check(f: &wrendns_api::model::ClusterFailover) -> wrendns_api::mo
     }
 }
 
+/// REQ: CLU-005 (T24.46, ADR-1130) — the site of the node named as the fallback, from the node
+/// list; `None` when the node is not in it.
+fn fallback_site(fallback: &str, nodes: &[wrendns_api::model::ClusterNode]) -> Option<String> {
+    nodes
+        .iter()
+        .find(|n| n.node_id == fallback)
+        .map(|n| n.site.clone())
+}
+
 /// The election as the API reports it (ADR-056).
 fn failover_view(
     c: &Cluster,
@@ -842,7 +851,13 @@ fn failover_view(
         .filter(|v| **v == id.meta.node_id || nodes.iter().any(|n| n.node_id == **v && n.connected))
         .count();
     let v = c.failover_view();
+    // REQ: CLU-005 (T24.46, ADR-1130) — the fallback's site is the name the Cluster page shows.
+    let fallback_site = v.fallback.as_deref().and_then(|f| fallback_site(f, nodes));
     wrendns_api::model::ClusterFailover {
+        fallback: v.fallback.clone(),
+        fallback_site,
+        fallback_since: v.fallback_since_ms,
+        fallback_heard_epoch: v.fallback_heard_epoch,
         mode: id.meta.failover.clone(),
         active: wrendns_cluster::failover::active(&id),
         voters: u32::try_from(voters.len()).unwrap_or(u32::MAX),
@@ -1756,6 +1771,10 @@ mod tests {
             voted_epoch: 1,
             voted_for: None,
             unstable_voters: Vec::new(),
+            fallback: None,
+            fallback_site: None,
+            fallback_since: None,
+            fallback_heard_epoch: None,
         };
         let steady = voter_links_check(&f);
         assert!(steady.ok && steady.id == "voter_links" && steady.fix.is_none());
@@ -1769,6 +1788,15 @@ mod tests {
         assert!(!flaky.ok);
         assert!(flaky.summary.contains("node-b") && flaky.summary.contains("5 times in 10 min"));
         assert!(flaky.fix.is_some_and(|x| x.contains("the main link ended")));
+    }
+
+    /// REQ: CLU-005 (T24.46, ADR-1130) — the fallback's site is looked up in the node list; a node
+    /// that is not listed has no site to show.
+    #[test]
+    fn clu_005_t24_46_fallback_site_comes_from_the_node_list() {
+        let nodes = vec![pod("pi-a", "a", 1), pod("pi-b", "b", 2)];
+        assert_eq!(fallback_site("id-b", &nodes).as_deref(), Some("pi-b"));
+        assert_eq!(fallback_site("id-z", &nodes), None);
     }
 
     fn pod(site: &str, name: &str, qps: u32) -> wrendns_api::model::ClusterNode {

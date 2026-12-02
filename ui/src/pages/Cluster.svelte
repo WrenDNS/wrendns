@@ -5,7 +5,7 @@
   import { api, type S } from '../lib/api';
   import { can, session } from '../lib/session.svelte';
   import { poll } from '../lib/poll';
-  import { duration, ms, num, pct, rate, logTime, logDate } from '../lib/format';
+  import { duration, ms, num, pct, rate, logTime, logDate, clock } from '../lib/format';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
   import HostCard from '../lib/components/HostCard.svelte';
@@ -156,6 +156,7 @@
     sync_failed: 'Sync failed',
     rejected: 'Rejected',
     restarted: 'Restarted',
+    fallback_named: 'Fallback named',
     expired: 'Pod gone',
     left: 'Left',
     voted: 'Voted',
@@ -400,6 +401,13 @@ wrendns cluster join tt_join_…</pre>
             {:else}
               manual (promote a node when the primary is gone)
             {/if}
+            <!-- REQ: CLU-005 (T24.46, ADR-1130) — the fallback: the replica that stands first if the primary fails. -->
+            {#if view.failover.fallback}
+              <div class="muted small" data-testid="cluster-fallback">
+                fallback: {siteOf(view.failover.fallback)}{#if view.failover.fallbackSince}{' '}since {clock(view.failover.fallbackSince / 1000)}{/if}{#if !view.failover.active} (manual: nobody stands automatically){/if}
+                <HelpButton id="cluster-fallback" />
+              </div>
+            {/if}
           </dd>
         {/if}
       </dl>
@@ -492,6 +500,8 @@ wrendns cluster join tt_join_…</pre>
                   <td>
                     <strong>{n.site}</strong>
                     <span class="badge {n.role === 'primary' ? 'ok' : n.role.includes('emergency') ? 'warn' : ''}">{n.witness ? 'witness' : n.role}</span>
+                    <!-- REQ: CLU-005 (T24.46, ADR-1130) — the node that holds the fallback role. -->
+                    {#if view?.failover?.fallback === n.nodeId}<span class="badge" data-testid="cluster-node-fallback" title="The fallback: this node stands first if the primary fails. The primary chooses it automatically, and the choice can change.">Fallback</span>{/if}
                     {#if n.witness}<span class="muted small" data-testid="cluster-node-witness">witness, votes only</span>{/if}
                     {#if n.ephemeral}<span class="muted small">pod</span>{/if}
                     {#if n.thisNode}<span class="muted small">this node</span>{/if}

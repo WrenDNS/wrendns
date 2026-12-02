@@ -3022,6 +3022,71 @@ test('clu_005 a voter whose link comes and goes is a warning on the Cluster page
   }
 });
 
+// REQ: CLU-005 (T24.46, ADR-1130) — the Cluster page marks the node that holds the fallback role with a
+// Fallback badge on its row, names it in the Failover line with the time it was named, says so under
+// manual failover, and moves the badge when the primary names another node.
+test('clu_005 the Cluster page marks the fallback node and moves the mark', async () => {
+  const node = (o: Record<string, unknown>) => ({
+    ephemeral: false, witness: false, protocol: 1, role: 'replica', thisNode: false, eligible: true, version: '0.8.0',
+    up: true, connected: true, link: 'inbound', lastSeenSecondsAgo: 1, rttMs: 3, configSeq: 9, configLag: 0, ready: true,
+    qps: 1, servfailPercent: 0, upstreamP90Ms: 12, uptimeSeconds: 3600, restarts: 0, cacheEntries: 5,
+    cacheHitPercent: 80, querySharePercent: 10, ...o,
+  });
+  const view = (fallback: string | null, active = true) => ({
+    enabled: true, clusterId: 'c1', name: 'home', thisNode: 'id-a', newestConfigSeq: 9, healthy: true,
+    checks: [{ id: 'peers_up', ok: true, summary: 'All 3 nodes are up' }],
+    events: [], conflicts: [], authority: 'primary',
+    failover: {
+      mode: active ? 'auto' : 'manual', active, voters: 3, reachableVoters: 3, leaseHeld: true, leaseSecondsLeft: 11,
+      votedEpoch: 1, votedFor: 'id-p', unstableVoters: [],
+      fallback,
+      fallbackSite: fallback === 'id-b' ? 'replica-b' : fallback === 'id-a' ? 'replica-a' : null,
+      fallbackSince: fallback ? Date.now() - 600_000 : null,
+      fallbackHeardEpoch: null,
+    },
+    nodes: [
+      node({ nodeId: 'id-a', site: 'replica-a', thisNode: true, link: 'self', rttMs: null }),
+      node({ nodeId: 'id-p', site: 'primary', role: 'primary', link: 'outbound' }),
+      node({ nodeId: 'id-b', site: 'replica-b' }),
+    ],
+  });
+  let current = view('id-b');
+  await page.route('**/api/v1/cluster', (route) => route.fulfill({ json: current }));
+  await page.route('**/api/v1/cluster/rollout', (route) => route.fulfill({ json: { fromPrimary: true, canaries: [], bakeSecs: 300, stable: '1.9', stage: 'none', nodes: [] } }));
+  await page.route('**/api/v1/cluster/versions', (route) => route.fulfill({ json: { items: [], history: 20 } }));
+  try {
+    await page.goto('/#/cluster');
+    // The badge is on the fallback's row only.
+    const badge = page.getByTestId('cluster-node-fallback');
+    await expect(badge).toHaveCount(1);
+    await expect(page.locator('#node-id-b').getByTestId('cluster-node-fallback')).toHaveText('Fallback');
+    await expect(page.locator('#node-id-b').getByTestId('cluster-node-fallback')).toHaveAttribute('title', /stands first if the primary fails/);
+    await expect(page.locator('#node-id-p').getByTestId('cluster-node-fallback')).toHaveCount(0);
+    await expect(page.locator('#node-id-a').getByTestId('cluster-node-fallback')).toHaveCount(0);
+    // The Failover line names it, with the time it was named, and links to its help.
+    const line = page.getByTestId('cluster-fallback');
+    await expect(line).toContainText('fallback: replica-b since');
+    await expect(line).not.toContainText('manual: nobody stands');
+    await expect(page.getByRole('button', { name: 'Help: The fallback stands first' })).toBeVisible();
+    // Under manual failover nobody stands automatically, and the line says so.
+    current = view('id-b', false);
+    await expect(line).toContainText('(manual: nobody stands automatically)', { timeout: 10_000 });
+    // The primary names another replica: the badge moves.
+    current = view('id-a');
+    await expect(page.locator('#node-id-a').getByTestId('cluster-node-fallback')).toHaveText('Fallback', { timeout: 10_000 });
+    await expect(page.locator('#node-id-b').getByTestId('cluster-node-fallback')).toHaveCount(0);
+    await expect(line).toContainText('fallback: replica-a');
+    // No replica can hold the role: no badge, no line.
+    current = view(null);
+    await expect(badge).toHaveCount(0, { timeout: 10_000 });
+    await expect(line).toHaveCount(0);
+  } finally {
+    for (const r of ['**/api/v1/cluster', '**/api/v1/cluster/rollout', '**/api/v1/cluster/versions']) await page.unroute(r);
+    // The page is shared with the next test: leave the Cluster page, so that the next visit fetches afresh.
+    await page.goto('/#/dashboard');
+  }
+});
+
 // REQ: CLU-005 (ADR-960, T21.7) — turning automatic failover on under a running cluster needs no
 // restart: the Cluster page, which polls every 5 s, goes from "manual" to "automatic" with the
 // lease the primary now holds, and the other replica (no stream to this node in manual mode) is

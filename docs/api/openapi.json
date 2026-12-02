@@ -21152,7 +21152,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`joined`, `connected`, `disconnected`, `restarted`, `published`, `applied`,\n`sync_failed`, `rejected`."
+            "description": "`joined`, `connected`, `disconnected`, `restarted`, `published`, `applied`,\n`sync_failed`, `rejected`, and `fallback_named` (T24.46, ADR-1130: the primary's choice of\nthe fallback changed; a routine change, so no alert and no audit entry)."
           },
           "nodeId": {
             "type": "string"
@@ -21174,6 +21174,38 @@
           "active": {
             "type": "boolean",
             "description": "Whether elections run: `auto`, with three or more voters, this node one of them."
+          },
+          "fallback": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: CLU-005 (T24.46, ADR-1130) — the node ID of the fallback: the node that stands first if\nthe primary fails. The primary chooses it automatically and names it in each renewal. Null\nwhen no replica can hold the role (none up, eligible, out of maintenance and granting)."
+          },
+          "fallbackHeardEpoch": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "REQ: CLU-005 (T24.46, ADR-1130) — on a replica: the epoch of the primary's renewal in which\nthis node last heard the name, while that naming matches its vote. Null on the primary, and\nwhen no name is held.",
+            "minimum": 0
+          },
+          "fallbackSince": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "REQ: CLU-005 (T24.46, ADR-1130) — since when the fallback has been named, in Unix ms. On the\nprimary, when it named the node; on a replica, when this node first heard the name. Null\nwhen `fallback` is null.",
+            "minimum": 0
+          },
+          "fallbackSite": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: CLU-005 (T24.46, ADR-1130) — the fallback's site, the name the Cluster page shows for it.\nNull when `fallback` is null."
           },
           "leaseHeld": {
             "type": "boolean",
