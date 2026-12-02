@@ -37166,6 +37166,10 @@
             "description": "Events dropped since this node started (the buffer was full, or a batch was refused).",
             "minimum": 0
           },
+          "hiddenByFile": {
+            "type": "boolean",
+            "description": "REQ: API-016, API-014 (ADR-1129) - set on a sink stored through the API that the sink of\nthe same name in the configuration file hides (it is not running, and `source` is `api`).\nThe list has two items of that name: the file's and this one. `DELETE /api/v1/sinks/{name}`\nremoves this stored copy and leaves the file's sink as it is. Absent otherwise."
+          },
           "location": {
             "type": "string",
             "description": "Where events go: the file, the syslog address or the webhook URL (a password in it\nremoved, API-014)."

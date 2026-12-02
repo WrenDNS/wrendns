@@ -489,9 +489,12 @@ pub(crate) fn note_left_out(
 ) {
     for (s, why) in sinks {
         let t = &mut cfg.telemetry;
-        if t.sink.iter().any(|f| f.name == s.name)
-            || t.managed_sink.iter().any(|m| m.name == s.name)
-        {
+        if t.sink.iter().any(|f| f.name == s.name) {
+            // REQ: API-014 (ADR-1129) - hidden by the files' sink, as an overlaid one is.
+            hide(t, s);
+            continue;
+        }
+        if t.managed_sink.iter().any(|m| m.name == s.name) {
             continue;
         }
         t.managed_sink_left_out.retain(|(q, _)| q.name != s.name);
@@ -502,6 +505,13 @@ pub(crate) fn note_left_out(
     }
 }
 
+/// REQ: API-016, API-014 (ADR-1129) - notes a stored sink that a file sink of the same name hides.
+fn hide(t: &mut wrendns_config::TelemetryConfig, s: SinkConfig) {
+    if !t.managed_sink_hidden.iter().any(|h| h.name == s.name) {
+        t.managed_sink_hidden.push(s);
+    }
+}
+
 /// REQ: API-016 (T23.11) — merges `sinks` into `cfg` as the node-managed ones: a sink the files
 /// define (by name) is left out, a node-managed one of the same name is replaced. A file sink
 /// made in the UI is a bare file name; it is written under `<data_dir>/sinks/`.
@@ -509,6 +519,7 @@ pub(crate) fn overlay_sinks(cfg: &mut Config, sinks: Vec<SinkConfig>) {
     let dir = Path::new(cfg.node.data_dir.as_str()).join("sinks");
     for mut s in sinks {
         if cfg.telemetry.sink.iter().any(|f| f.name == s.name) {
+            hide(&mut cfg.telemetry, s);
             continue;
         }
         if s.kind == wrendns_config::SinkKind::File

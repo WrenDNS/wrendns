@@ -14115,6 +14115,13 @@ export interface components {
              */
             dropped: number;
             /**
+             * @description REQ: API-016, API-014 (ADR-1129) - set on a sink stored through the API that the sink of
+             *     the same name in the configuration file hides (it is not running, and `source` is `api`).
+             *     The list has two items of that name: the file's and this one. `DELETE /api/v1/sinks/{name}`
+             *     removes this stored copy and leaves the file's sink as it is. Absent otherwise.
+             */
+            hiddenByFile?: boolean;
+            /**
              * @description Where events go: the file, the syslog address or the webhook URL (a password in it
              *     removed, API-014).
              */

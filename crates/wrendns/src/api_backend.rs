@@ -8964,8 +8964,20 @@ impl ApiBackend {
             };
             // T7.5 — on a Git-managed node, what to add to Git to keep the change.
             // REQ: API-014 — from the redacted body and entry: never a credential's value.
+            // REQ: API-014 (ADR-1129) - the delete of a stored sink that a file sink hides changes
+            // nothing Git holds either: the file's sink stays.
+            let hidden_delete = w.kind == ManagedKind::Sink
+                && w.body.is_none()
+                && src
+                    .file_config
+                    .load()
+                    .telemetry
+                    .sink
+                    .iter()
+                    .any(|s| s.name.as_str() == plan.name);
             let keep_in_git = (src.config.load().cluster.config_source.as_str() == "gitops"
-                && !left_out_delete)
+                && !left_out_delete
+                && !hidden_delete)
                 .then(|| {
                     let body = crate::redact::body(w.kind, w.body.as_ref());
                     let after = crate::redact::body(w.kind, plan.after.as_ref());

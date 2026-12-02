@@ -1818,3 +1818,268 @@ fn store_pem(h: &Harness, name: &str, pem: &str) {
 fn ca_pem_text() -> String {
     crate::otlp::receiver_tests::private_ca().0
 }
+
+/// A loopback address nothing listens on (a closed port), so that a webhook to it keeps its batches.
+fn dead_url() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    drop(l);
+    format!("http://{a}/in")
+}
+
+/// A node whose files define the webhook sink `fromfile` (with kept batches on disk) and one
+/// more, `other`, plus a stored row named `fromfile` (so that the file's sink hides it). The node
+/// runs its sinks, and a kept batch of the file's sink is on disk. Returns the harness and the
+/// kept batches' file.
+async fn hidden_stored(stored: &Value) -> (Harness, std::path::PathBuf) {
+    let url = dead_url();
+    let h = with_toml(&format!(
+        "[[telemetry.sink]]\nname = \"fromfile\"\ntype = \"webhook\"\nurl = \"{url}\"\nspill_max_bytes = \"1MiB\"\nflush_secs = 1\n\n[[telemetry.sink]]\nname = \"other\"\ntype = \"webhook\"\nurl = \"{url}\"\n"
+    ));
+    h.auth
+        .state()
+        .put_managed(SINK, "fromfile", &stored.to_string(), None, None, 1, "test")
+        .unwrap();
+    reload(&h).await;
+    let cfg = h.src.config.load_full();
+    let key = crate::sinks::spill_key(&cfg.telemetry.sink[0]).unwrap();
+    let dir = h.dir_path().join("sinks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let spill = dir.join(format!("{key}.spill"));
+    std::fs::write(&spill, "{\"kept\":1}\n").unwrap();
+    apply_sinks(&h).await;
+    (h, spill)
+}
+
+/// What the node's applier does after a change: makes the running sinks match the configuration.
+async fn apply_sinks(h: &Harness) {
+    let cfg = h.src.config.load_full();
+    let (m, store, rt) = (
+        Arc::clone(&h.src.sinks),
+        Arc::clone(&h.src.secrets),
+        tokio::runtime::Handle::current(),
+    );
+    tokio::task::spawn_blocking(move || m.apply(&cfg, &rt, Some(&store)))
+        .await
+        .unwrap();
+}
+
+fn running(h: &Harness, name: &str) -> bool {
+    h.src
+        .sinks
+        .states()
+        .iter()
+        .any(|s| s.name == name && s.running)
+}
+
+/// REQ: API-016, API-014 (ADR-1129) - a stored sink that a file sink of the same name hides is
+/// listed as its own item: source `api`, not running, with why, `hiddenByFile`, its URL redacted.
+/// It is listed whether it is clean or was left out at load (a credential in its URL).
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_a_hidden_stored_sink_is_listed_with_the_reason() {
+    for (stored, shown) in [
+        (
+            json!({"type": "webhook", "url": "https://stored.example/in"}),
+            "https://stored.example/in",
+        ),
+        (
+            json!({"type": "webhook", "url": "https://stored.example/in?secret=PlantedHidden1"}),
+            "https://stored.example/in?secret=<redacted>",
+        ),
+    ] {
+        let (h, _) = hidden_stored(&stored).await;
+        let (s, _, list) = h.call("GET", SINKS, None).await;
+        assert_eq!(s, StatusCode::OK, "{list}");
+        assert!(!list.to_string().contains("PlantedHidden1"), "{list}");
+        let items = list["items"].as_array().unwrap();
+        let named: Vec<&Value> = items.iter().filter(|i| i["name"] == "fromfile").collect();
+        assert_eq!(named.len(), 2, "the file's and the hidden one: {list}");
+        assert_eq!(named[0]["source"], "file", "{list}");
+        assert_eq!(named[0]["running"], true, "{list}");
+        assert!(named[0]["hiddenByFile"].is_null(), "{list}");
+        let hid = named[1];
+        assert_eq!(hid["source"], "api", "{list}");
+        assert_eq!(hid["hiddenByFile"], true, "{list}");
+        assert_eq!(hid["running"], false, "{list}");
+        assert_eq!(
+            hid["reason"],
+            "hidden by the sink of the same name in the configuration file, not running",
+            "{list}"
+        );
+        assert_eq!(hid["location"], shown, "{list}");
+        assert_eq!(hid["definition"]["url"], shown, "{list}");
+        // The sink that has no stored row of its name has no such item.
+        assert_eq!(items.iter().filter(|i| i["name"] == "other").count(), 1);
+    }
+}
+
+/// REQ: API-016, API-014 (ADR-1129) - `DELETE` of a sink the files define removes the stored row
+/// of that name and nothing else: a dry run changes nothing; the real call answers with the stored
+/// entry before (its URL redacted) and none after, and an impact that says the file's sink stays;
+/// the row and its bytes in `state.db` are gone; the file's sink still runs (listed, started) and
+/// its kept batches are still on disk; and the audit holds no secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_delete_removes_a_hidden_stored_sink_and_keeps_the_file_sink() {
+    let (h, spill) = hidden_stored(
+        &json!({"type": "webhook", "url": "https://stored.example/in?secret=PlantedHidden1"}),
+    )
+    .await;
+    assert!(running(&h, "fromfile") && running(&h, "other"));
+    assert!(h.auth.state().checkpoint().unwrap(), "checkpointed");
+    assert!(
+        !on_disk(&h, &["PlantedHidden1"]).is_empty(),
+        "the row is on disk"
+    );
+    let kept = std::fs::read_to_string(&spill).unwrap();
+    let before_cfg = h.src.config.load_full();
+    let target = format!("{SINKS}/fromfile");
+    // A dry run: the plan, and no change.
+    let (s, _, out) = h
+        .call("DELETE", &format!("{target}?dryRun=true"), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert_eq!(out["applied"], false, "{out}");
+    assert_eq!(
+        out["before"]["url"], "https://stored.example/in?secret=<redacted>",
+        "{out}"
+    );
+    assert!(out["after"].is_null(), "{out}");
+    assert_eq!(stored(&h, SINK), ["fromfile"], "a dry run stores nothing");
+    // The real delete.
+    let (s, _, out) = h.call("DELETE", &target, None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert_eq!(out["applied"], true, "{out}");
+    assert!(!out.to_string().contains("PlantedHidden1"), "{out}");
+    assert_eq!(
+        out["before"]["url"], "https://stored.example/in?secret=<redacted>",
+        "{out}"
+    );
+    assert!(out["after"].is_null(), "{out}");
+    let impact = out["impact"].as_str().unwrap();
+    assert!(
+        impact.contains("sink defined in the file stays and keeps running"),
+        "{impact}"
+    );
+    assert!(!impact.contains("sends what it holds and ends"), "{impact}");
+    assert!(stored(&h, SINK).is_empty(), "the stored row is gone");
+    assert!(
+        on_disk(&h, &["PlantedHidden1"]).is_empty(),
+        "its bytes are gone from state.db and its WAL: {:?}",
+        on_disk(&h, &["PlantedHidden1"])
+    );
+    assert!(!h.audit_text().contains("PlantedHidden1"));
+    assert!(h.audit_text().contains("sink.delete"), "{}", h.audit_text());
+    // Nothing of the file's sink changed: the configuration it runs is the same one, it still
+    // runs after the applier has looked again, and its kept batches are still on disk.
+    let after_cfg = h.src.config.load_full();
+    assert_eq!(before_cfg.telemetry.sink, after_cfg.telemetry.sink);
+    apply_sinks(&h).await;
+    assert!(running(&h, "fromfile") && running(&h, "other"));
+    assert_eq!(
+        std::fs::read_to_string(&spill).unwrap(),
+        kept,
+        "the file sink's kept batches stay"
+    );
+    let (_, _, list) = h.call("GET", SINKS, None).await;
+    let names: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["name"].as_str())
+        .collect();
+    assert_eq!(names, ["fromfile", "other"], "{list}");
+    // A second DELETE finds no stored row: set by file, as before.
+    let (s, _, out) = h.call("DELETE", &target, None).await;
+    assert_eq!(
+        (s, out["code"].clone()),
+        (StatusCode::CONFLICT, json!("set_by_file")),
+        "{out}"
+    );
+}
+
+/// REQ: API-016, API-014 (ADR-1129, ADR-040) - what stays refused: a `DELETE` of a file's sink
+/// with no stored row (409 `set_by_file`, nothing stored, no hint about a stored copy), and a
+/// `PUT` to a file's sink, whether or not a stored row hides (409 `set_by_file`; with a row, the
+/// hint says the stored copy can be deleted). A dry run is refused the same way.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_a_file_sink_stays_read_only_for_put_and_for_delete_without_a_row() {
+    let (h, _) =
+        hidden_stored(&json!({"type": "webhook", "url": "https://stored.example/in"})).await;
+    let refused = |s: StatusCode, out: &Value, t: &str| {
+        assert_eq!(
+            (s, out["code"].clone()),
+            (StatusCode::CONFLICT, json!("set_by_file")),
+            "{t}: {out}"
+        );
+    };
+    // `other` has no stored row.
+    for t in [
+        format!("{SINKS}/other?dryRun=true"),
+        format!("{SINKS}/other"),
+    ] {
+        let (s, _, out) = h.call("DELETE", &t, None).await;
+        refused(s, &out, &t);
+        assert!(
+            !out["hint"].as_str().unwrap().contains("DELETE removes"),
+            "{out}"
+        );
+    }
+    let (s, _, out) = h
+        .call("PUT", &format!("{SINKS}/other"), Some(&webhook()))
+        .await;
+    refused(s, &out, "PUT other");
+    assert!(
+        !out["hint"].as_str().unwrap().contains("DELETE removes"),
+        "{out}"
+    );
+    // `fromfile` has a hidden row: still refused for a PUT, with the longer hint.
+    for t in [
+        format!("{SINKS}/fromfile?dryRun=true"),
+        format!("{SINKS}/fromfile"),
+    ] {
+        let (s, _, out) = h.call("PUT", &t, Some(&webhook())).await;
+        refused(s, &out, &t);
+        let hint = out["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("DELETE removes that copy and leaves the file's sink as it is"),
+            "{hint}"
+        );
+    }
+    assert_eq!(
+        stored(&h, SINK),
+        ["fromfile"],
+        "nothing was stored or removed"
+    );
+    assert!(running(&h, "fromfile") && running(&h, "other"));
+}
+
+/// REQ: API-016, API-014 (ADR-1129) - only an admin deletes a hidden stored sink (an operator is
+/// 403, and the row stays).
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_an_operator_cannot_delete_a_hidden_stored_sink() {
+    let (h, _) =
+        hidden_stored(&json!({"type": "webhook", "url": "https://stored.example/in"})).await;
+    let op = token(&h, "ops", Role::Operator, None);
+    let (s, _, out) = call_as(&h, &op, "DELETE", &format!("{SINKS}/fromfile"), None, &[]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{out}");
+    assert_eq!(stored(&h, SINK), ["fromfile"]);
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (ADR-1129) - under the Git authority a hidden stored sink is not
+/// deletable: the left-out exception (a credential in the URL, for a sink that is left out and
+/// that no file defines) does not reach it, even when its URL holds a credential. 409
+/// `gitops_managed`, real and dry run, and the row stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_014_git_refuses_a_delete_of_a_hidden_stored_sink() {
+    let toml = "[cluster]\nconfig_source = \"gitops\"\n\n[[telemetry.sink]]\nname = \"fromfile\"\ntype = \"webhook\"\nurl = \"https://f.example/in\"\n";
+    for row in [
+        json!({"type": "webhook", "url": "https://stored.example/in"}),
+        json!({"type": "webhook", "url": "https://stored.example/in?secret=PlantedHidden1"}),
+    ] {
+        let (h, _c, _d) = primary_with_rows("gitops", toml, &[(SINK, "fromfile", row)]).await;
+        let t = &h.src.config.load_full().telemetry;
+        assert_eq!(t.managed_sink_hidden.len(), 1, "the row is hidden");
+        assert_git_refused(&h, "DELETE", &format!("{SINKS}/fromfile"), None).await;
+        assert_eq!(stored(&h, SINK), ["fromfile"], "the row stays");
+    }
+}

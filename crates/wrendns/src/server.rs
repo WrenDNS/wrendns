@@ -900,6 +900,7 @@ fn telemetry_at_start(t: &wrendns_config::TelemetryConfig) -> wrendns_config::Te
     t.managed_otlp = None;
     t.managed_sink_left_out.clear();
     t.managed_otlp_left_out = None;
+    t.managed_sink_hidden.clear();
     t.otlp.endpoint = None;
     t.otlp.headers.clear();
     t.otlp.header_refs.clear();
