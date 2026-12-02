@@ -22828,6 +22828,7 @@
         "required": [
           "enabled",
           "designated",
+          "nodeIsLabel",
           "running",
           "cis",
           "records",
@@ -22908,6 +22909,10 @@
               "null"
             ],
             "description": "The designated node, when `[discovery] node` names one: its name at privacy level 0, its\nlabel at level 1 (a node ID stays clear), the same label as the node's own records."
+          },
+          "nodeIsLabel": {
+            "type": "boolean",
+            "description": "Whether `node` is shown as a label rather than as the name (privacy level 1, and not a node\nID): the page then says how to tell which node it is."
           },
           "proposalsOpen": {
             "type": "integer",
@@ -24031,6 +24036,7 @@
         "required": [
           "enabled",
           "designated",
+          "nodeIsLabel",
           "workers",
           "reads"
         ],
@@ -24055,7 +24061,11 @@
               "string",
               "null"
             ],
-            "description": "The designated node's name, when `[discovery] node` is set."
+            "description": "The designated node, when `[discovery] node` names one: its name at privacy level 0, its\nlabel at level 1 and above (a node ID stays clear), the same label as the CMDB's status and\nthe node's own records (owner decision 2026-12-02)."
+          },
+          "nodeIsLabel": {
+            "type": "boolean",
+            "description": "Whether `node` is shown as a label rather than as the name (privacy level 1 and above, and\nnot a node ID): the page then says how to tell which node it is."
           },
           "reads": {
             "type": "array",
@@ -37576,7 +37586,7 @@
               "string",
               "null"
             ],
-            "description": "The node that ran the test (the designated node, which may not be the one asked)."
+            "description": "The node that ran the test (the designated node, which may not be the one asked), when\n`[discovery] node` names it: its name at privacy level 0, its label at level 1 and above (a\nnode ID stays clear), as in the status."
           },
           "note": {
             "type": "string",

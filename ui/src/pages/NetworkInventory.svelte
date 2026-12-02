@@ -196,7 +196,7 @@
     <p>
       <strong data-testid="inventory-state">{stateText}</strong>
       {#if status?.enabled && !status.designated}
-        <span class="muted small">This node doesn't run it; the designated node does.</span>
+        <span class="muted small" data-testid="inventory-elsewhere">This node doesn't run it; the designated node does.{#if status.node && status.nodeIsLabel} At privacy level 1 that node is shown by its label, not its name: its own Network inventory page says "Runs on this node", and the Designated node field below names it.{/if}</span>
       {/if}
     </p>
     {#if status && status.workers.length > 0}

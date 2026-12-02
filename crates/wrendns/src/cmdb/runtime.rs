@@ -330,6 +330,7 @@ impl Runtime {
         CmdbStatus {
             enabled: h.enabled,
             designated: h.designated,
+            node_is_label: self.designated_node(h.node.as_deref()) != h.node,
             node: self.designated_node(h.node.as_deref()),
             running,
             learning_until: (running && s.learning_until > unix_now()).then_some(s.learning_until),

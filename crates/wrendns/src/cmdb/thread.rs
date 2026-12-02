@@ -724,8 +724,11 @@ mod tests {
             collector: "n1".into(),
         });
         let h = spawn(a).unwrap();
+        // The feed offers no event for these states, so they are polled. The bound is for a slow,
+        // loaded runner: encoding the 800 records below took 0.2 s alone and 20 s with the whole
+        // test binary on one core; a pass returns as soon as the state holds.
         let wait = |what: &str, ok: &dyn Fn() -> bool| {
-            for _ in 0..200 {
+            for _ in 0..4_800 {
                 if ok() {
                     return;
                 }

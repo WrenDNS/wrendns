@@ -1381,6 +1381,26 @@ fn dsc_918_a_read_above_the_rings_level_is_refused_by_the_producer() {
     assert!(feed.snapshot(&above(None), 1).is_ok());
 }
 
+/// REQ: DSC-918 (ADR-1118 note (m) item (60)) - while the level changes from 0 to 1 the old
+/// epoch is still the running one: the status, which is not refused as the reads are, names a
+/// standalone node by its label and never by its clear name.
+#[test]
+fn dsc_918_the_status_hides_the_producer_while_the_level_rises() {
+    const NAME: &str = "annas-pi";
+    let _key = crate::privacy::test_key_lock();
+    let feed = Arc::new(Feed::default());
+    feed.start(NAME, 2, 0);
+    assert_eq!(feed.status(true, 0).producer.as_deref(), Some(NAME));
+    let st = feed.status(true, 1);
+    assert_eq!(st.privacy_level, 1);
+    assert_eq!(
+        st.producer.as_deref(),
+        Some(crate::cmdb::privacy::node_label(NAME, 1).as_str())
+    );
+    let json = serde_json::to_string(&st).unwrap();
+    assert!(!json.contains("annas"), "{json}");
+}
+
 /// REQ: DSC-918, DSC-922 (T31.9b review; ADR-1005 section 12) - a read is answered only at the
 /// level the producer started at, and never at level 2 or 3: a level raised or lowered since the
 /// start is refused until the producer restarts at it.

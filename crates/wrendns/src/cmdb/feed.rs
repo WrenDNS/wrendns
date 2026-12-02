@@ -619,7 +619,13 @@ impl Feed {
         };
         if let Some(live) = self.lock().as_ref() {
             s.running = true;
-            s.producer = Some(live.producer_shown());
+            // REQ: DSC-918 (ADR-1118 note (m) item (60)) - while a change of level is under way
+            // the epoch still runs at the old level: the name is shown at the higher of the two,
+            // as `privacy_level` below is, so a level raised to 1 never shows a clear name here.
+            s.producer = Some(super::privacy::node_label(
+                &live.producer,
+                live.level.max(privacy_level),
+            ));
             s.epoch = Some(format!("{:016x}", live.ring.epoch()));
             s.floor = live.ring.floor();
             s.head = live.ring.head();
