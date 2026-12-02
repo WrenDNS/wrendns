@@ -614,15 +614,19 @@ What the build changed against the text above, and what it measured:
 - **The simulator measured** (10,000 seeds in release, `crates/wrendns-cluster/tests/sim.rs`): the
   clean failure, the skews by a delay, the lost renewals to the fallback and the lost replies all end
   within L + 1 s in every seed (worst 0.71 s), and the fallback wins every one. Where the note asks
-  for 99.9 % within L + 12 s the simulator measures 99.73 % to 100 %: the issue-260 schedule 99.82 %
-  (its retries cross again when both draw the same 50 ms tick of the simulator, a chance of 0.67 %
-  that a LAN exchange makes smaller), and a renewal 3 s late at the fallback 99.89 %, one seed short
-  (the band of 3d in which the other replica's gate falls inside the fallback's exchange). The tests
-  assert 99.5 % and 99.8 % for those two; every seed ends within 30 s.
-- **Mutation 7 is noticed, but not by "far more than 10 %".** The schedule "last renewal lost to the
-  other replica" breaks L + 1 s in 3.7 % of the seeds with the mutation and in 0.25 % without it
-  (a factor of 15): the other replica's gate falls inside the fallback's exchange only when its `j`
-  is under about 0.4 s and its tick falls inside that exchange. The test asserts the factor.
+  for 99.9 % within L + 12 s the simulator measures 99.82 % to 100 %: lost renewals to the other
+  replica 100 % and 99.99 %, a renewal 2.5 s late at the fallback 99.96 %, a renewal 3 s late 99.89 %
+  (one seed short; the band of 3d in which the other replica's gate falls inside the fallback's
+  exchange), and the issue-260 schedule 99.82 % (its retries cross again when both draw the same 50 ms
+  tick of the simulator, a chance of 0.67 % that a LAN exchange makes smaller). The tests assert the
+  note's 99.9 % for all of them, so the last two fail and report their figures; every seed ends within
+  30 s. `fallbackSite` is the node list's site, so it has the privacy of the rest of the cluster
+  status; no new label is exposed.
+- **Mutation 7 is noticed, but not by "far more than 10 %".** With the server's jitter the schedule
+  "last renewal lost to the other replica" breaks L + 1 s in 3.7 % of the seeds with the mutation and
+  in 0.25 % without it. With the other replica's `j` fixed at 0 it breaks it in 8.4 % and 0.6 %: the
+  other replica's gate falls inside the fallback's exchange only when its tick falls inside that
+  exchange. The test asserts at least 5 % and ten times the baseline.
 - **Mutations 1 to 6** fail as the note says: 1 and 2 give two writers (the fixed schedule of 1;
   the primary cut off from the fallback alone for 2); 3 leaves L + 12 s in every seed of the
   issue-260 schedule; 4 breaks L + 1 s in 15 % of the clean failures; 5 and 6 in 80 %.
