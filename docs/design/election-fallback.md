@@ -589,4 +589,40 @@ that it amends.
 - `crates/wrendns/src/replication.rs`, named in the brief, was not read; the cluster crate has no
   `replication.rs`.
 - The 30 s and 52 s figures of issue 260 are from the brief; they were not measured again.
-- No mutation was run. The fixed schedule for mutation 1 was traced by hand against `election.rs`.
+- No mutation was run when this note was written. The fixed schedule for mutation 1 was traced by hand
+  against `election.rs`.
+
+### Built (T24.46, the core stage)
+
+What the build changed against the text above, and what it measured:
+
+- **`j` has no random source.** `election.rs` takes no random number (its jitter is an argument of
+  `tick`), and `on_ask` has none. `j` is drawn from a hash of the node ID, the epoch and the time the
+  naming is taken (`Elector::draw_gate_jitter`), 0 to `FALLBACK_JITTER_MS`. Two replicas with different
+  IDs get different draws; the same node renamed at another time gets another.
+- **A holder that is not Git-managed gives way at once** to a Git-managed contender (rank 1 of 3b),
+  without the lease of lag that the hysteresis gives a replica that is only behind: it must not hold
+  the role while a Git-managed replica is up (`choose_fallback`).
+- **`Elector::observe` takes the time** (`observe(epoch, now_ms)`): the backstop needs it at exit 3.
+- **The heartbeat carries the name from `FailoverView::fallback`** on the primary (also in manual
+  mode, where `failover::step` fills the view with the name only).
+- **The test-only switches** (section 7) are `election::Mutation`, a field of `Elector` and a macro
+  that exist only with the cargo feature `sim-mutations`. The crate turns it on for its own tests
+  with a dev-dependency on itself; no build of the server has it. `Mutation::LegacyNode` is not a
+  mutation: it is a node of the version before (it ignores the naming and has no backstop), for the
+  mixed-version schedules.
+- **The simulator measured** (10,000 seeds in release, `crates/wrendns-cluster/tests/sim.rs`): the
+  clean failure, the skews by a delay, the lost renewals to the fallback and the lost replies all end
+  within L + 1 s in every seed (worst 0.71 s), and the fallback wins every one. Where the note asks
+  for 99.9 % within L + 12 s the simulator measures 99.73 % to 100 %: the issue-260 schedule 99.82 %
+  (its retries cross again when both draw the same 50 ms tick of the simulator, a chance of 0.67 %
+  that a LAN exchange makes smaller), and a renewal 3 s late at the fallback 99.89 %, one seed short
+  (the band of 3d in which the other replica's gate falls inside the fallback's exchange). The tests
+  assert 99.5 % and 99.8 % for those two; every seed ends within 30 s.
+- **Mutation 7 is noticed, but not by "far more than 10 %".** The schedule "last renewal lost to the
+  other replica" breaks L + 1 s in 3.7 % of the seeds with the mutation and in 0.25 % without it
+  (a factor of 15): the other replica's gate falls inside the fallback's exchange only when its `j`
+  is under about 0.4 s and its tick falls inside that exchange. The test asserts the factor.
+- **Mutations 1 to 6** fail as the note says: 1 and 2 give two writers (the fixed schedule of 1;
+  the primary cut off from the fallback alone for 2); 3 leaves L + 12 s in every seed of the
+  issue-260 schedule; 4 breaks L + 1 s in 15 % of the clean failures; 5 and 6 in 80 %.
