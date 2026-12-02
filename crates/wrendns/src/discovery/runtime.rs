@@ -189,13 +189,16 @@ impl Runtime {
     }
 
     /// Sets the runtime up as a designated node that runs the poller's side, without starting the
-    /// thread or a worker: a test stands in for the worker and answers the queue (T25.6).
+    /// thread or a worker: a test stands in for the worker and answers the queue (T25.6). The
+    /// header keeps the configured `[discovery] node` and privacy level, so an SNMP test's result
+    /// shows the node as the status does (DSC-918).
     #[cfg(test)]
     pub(crate) fn designate_for_tests(&self, cfg: &Config) {
         self.header.store(Arc::new(Header {
             enabled: true,
             designated: true,
-            ..Header::default()
+            node: cfg.discovery.node.as_ref().map(|n| n.as_str().to_owned()),
+            level: cfg.telemetry.qlog.privacy_level,
         }));
         let ctx = Arc::new(PollerCtx::of(cfg));
         self.agents.configure(&ctx.agents);

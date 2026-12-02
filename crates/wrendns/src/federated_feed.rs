@@ -85,12 +85,14 @@ pub(super) fn candidates(
 /// REQ: DSC-918 (owner decision 2026-12-02, "Hash both"; ADR-1118 note (m) item (59)) - a pod or a
 /// site is a name a person gave: at this node's privacy `level` 1 and above it is shown by
 /// [`crate::cmdb::privacy::node_label`], the label the CMDB's status uses (a node ID stays clear).
+/// The level is read here from the CMDB runtime `cmdb`, the one the status reads, so no caller can
+/// pass a wrong one.
 pub(super) fn older_producer(
+    cmdb: &crate::cmdb::runtime::Runtime,
     members: &[wrendns_cluster::net::Member],
     peer: &str,
-    level: u8,
 ) -> Problem {
-    let who = crate::cmdb::privacy::node_label(&super::label_in(members, peer), level);
+    let who = crate::cmdb::privacy::node_label(&super::label_in(members, peer), cmdb.level());
     Problem::unavailable(format!(
         "the producer `{who}` runs an older version that doesn't know the observation feed (unknown call)"
     ))
@@ -125,11 +127,7 @@ impl Federated {
             }
         }
         if let Some(p) = older_seen {
-            return Err(older_producer(
-                &self.cluster.members(),
-                &p,
-                self.cmdb.level(),
-            ));
+            return Err(older_producer(&self.cmdb, &self.cluster.members(), &p));
         }
         if unreachable {
             return Err(Problem::unavailable("the producer of observations can't be reached")
@@ -321,6 +319,15 @@ mod tests {
                     let shown = crate::cmdb::privacy::node_label(n, 1);
                     assert_eq!(rt.status().node.as_deref(), Some(shown.as_str()));
                 }
+                // `nodeIsLabel` is true only at level 1 for a name that is not a node ID: false at
+                // level 0, for a node ID, and when no node is named.
+                let label =
+                    level == 1 && named.is_some_and(|n| !crate::cmdb::privacy::is_node_id(n));
+                assert_eq!(
+                    rt.status().node_is_label,
+                    label,
+                    "named {named:?} at level {level}"
+                );
                 let got = candidates(
                     &rt,
                     &members,
@@ -338,7 +345,8 @@ mod tests {
     /// REQ: DSC-918 (owner decision 2026-12-02, "Hash both"; ADR-1118 note (m) item (59);
     /// `dsc_918_an_older_producer_is_named_by_its_label_at_level_1`) - the 503 of a forwarded read
     /// whose producer runs an older version names it as the cluster does (its pod, else its site,
-    /// else its ID), through `node_label` at this node's level: clear at level 0, the label at
+    /// else its ID), through `node_label` at the level of this node's CMDB runtime, built here by
+    /// reconcile from a configuration at privacy level 0 and 1: clear at level 0, the label at
     /// level 1 for a pod or a site, and a node ID stays clear.
     #[test]
     fn dsc_918_an_older_producer_is_named_by_its_label_at_level_1() {
@@ -349,23 +357,60 @@ mod tests {
             member("0a1b2c3d4e5f6073", "zqmark-site-c", ""),
             member("0a1b2c3d4e5f6074", "", ""),
         ];
-        for (peer, name) in [
-            ("0a1b2c3d4e5f6072", "zqmark-pod-b"),
-            ("0a1b2c3d4e5f6073", "zqmark-site-c"),
-            ("0a1b2c3d4e5f6074", "0a1b2c3d4e5f6074"),
-        ] {
-            let p = older_producer(&members, peer, 0);
-            assert_eq!(p.status, 503);
-            assert!(p.detail.contains(&format!("`{name}`")), "{}", p.detail);
-            let p = older_producer(&members, peer, 1);
-            let shown = crate::cmdb::privacy::node_label(name, 1);
-            assert!(p.detail.contains(&format!("`{shown}`")), "{}", p.detail);
-            assert!(!format!("{p:?}").contains("zqmark"), "{p:?}");
-            if name.starts_with("zqmark") {
-                assert_ne!(shown, name);
-            } else {
-                assert_eq!(shown, name, "a node ID stays clear");
+        let own = crate::discovery::runtime::Own {
+            node_id: "0a1b2c3d4e5f6071".into(),
+            name: "site-a".into(),
+            primary: false,
+            ephemeral: false,
+            witness: false,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for level in [0_u8, 1] {
+            let toml = format!(
+                "[cmdb]
+enabled = true
+[discovery]
+node = \"0a1b2c3d4e5f6072\"
+[telemetry.qlog]
+privacy_level = {level}
+"
+            );
+            let cfg = wrendns_config::Loader::new()
+                .toml_str("t", &toml)
+                .load()
+                .unwrap()
+                .config;
+            let rt = crate::cmdb::runtime::Runtime::default();
+            let g = rt.next_generation();
+            rt.reconcile(
+                g,
+                &cfg,
+                dir.path(),
+                &own,
+                crate::cmdb::thread::Feeds::default(),
+            );
+            assert_eq!(rt.level(), level);
+            for (peer, name) in [
+                ("0a1b2c3d4e5f6072", "zqmark-pod-b"),
+                ("0a1b2c3d4e5f6073", "zqmark-site-c"),
+                ("0a1b2c3d4e5f6074", "0a1b2c3d4e5f6074"),
+            ] {
+                let p = older_producer(&rt, &members, peer);
+                assert_eq!(p.status, 503);
+                let shown = crate::cmdb::privacy::node_label(name, level);
+                assert!(p.detail.contains(&format!("`{shown}`")), "{}", p.detail);
+                if level == 0 {
+                    assert_eq!(shown, name);
+                } else {
+                    assert!(!format!("{p:?}").contains("zqmark"), "{p:?}");
+                    if name.starts_with("zqmark") {
+                        assert_ne!(shown, name);
+                    } else {
+                        assert_eq!(shown, name, "a node ID stays clear");
+                    }
+                }
             }
+            rt.stop();
         }
     }
 }
