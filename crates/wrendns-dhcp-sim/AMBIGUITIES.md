@@ -1,0 +1,100 @@
+# Where the design note is ambiguous or silent
+
+Each entry: the rule, the two readings, the one the simulator takes, and whether the other reading
+changes a result in this crate (as far as the schedules here show; "not tried" means no schedule here
+separates the two).
+
+1. **Rule 8, merge of rows from different writers.** (a) Order by epoch, then by owner, sequence and
+   n; a conflict only when both rows are live and not ordered. (b) Last writer wins. Taken: (a).
+   The mutation `MergeKeepsLastWriter` is (b); no schedule here is caught by it, so the result does
+   not change here.
+2. **Rule 4, "ACTIVE for no other client" in restricted renewals.** (a) Literal: an address with no
+   row at all counts as not active for another client. (b) Only a row that names this client.
+   Taken: (a). Not tried.
+3. **Rule 4, an unsupported restricted request.** (a) Silence. (b) NAK. Taken: silence (the client
+   retries, then rebinds). A NAK would send the client to DISCOVER, which rule 6 then governs;
+   not tried.
+4. **Rule 5, "the last message from the replaced node".** (a) Any message of that node. (b) Only a
+   message that still claims the role (an older epoch or the active flag). Taken: (b), otherwise a
+   fenced node's harmless keep-alive would restart W for ever. With (a) W never ends while the old
+   node is alive and in contact (a liveness change, not a safety one).
+5. **P, the unacknowledged lease end.** The note gives "now + L/2 + L" in words only. Taken:
+   `P = now + L/2 + L`. A shorter P (now + L) makes the reuse wait about L/2 shorter; `ReuseIgnoresP`
+   shows the effect (a duplicate in seq 10, 47, 16).
+6. **Start moment of W.** (a) At activation. (b) At the first moment the node holds the record. Taken:
+   (a) for a takeover and (b) for a restart. `WFromActivation` (always (a)) is not caught here.
+7. **`counted` hints.** The note says a node counts as "heard at the active's epoch" for reconcile;
+   it does not say whether a node that restarted keeps that. Taken: not kept.
+8. **Removed nodes in "checked".** The note: all eligible members confirm. Taken: removed nodes and
+   non-serving members are not asked. Reading them in would make a removal block checking for ever.
+9. **Client network delay.** The note's D (2 s) covers "network and processing"; the simulator bounds
+   the delay between a client and a node by 5 ms plus a paused process of at most 1 s (A1). A longer
+   delay is a C30 case (see `dhcp_sim_c30_pause_beyond_a1_is_found`).
+10. **Initial state.** The cluster starts "pristine": no wait running, a record and a generation for
+    every node. Real first start (a record created, a W for a first start) is not modelled.
+11. **Reuse deadline.** Taken as an accumulated maximum over every row write of the address, in the
+    local clock of the node holding it, rewritten at each start (rule 7). The note says "never moves
+    earlier"; it does not say how it combines with a later, shorter grant.
+12. **Election (A5).** Modelled as voters that grant one candidate a 15 s lease; a leader's node-side
+    lease ends send + 15 s - 2 s; a restarted voter takes a full lease; majority needed. The note
+    states the properties, not the protocol.
+13. **Rule 9, "drops only the record's active".** Taken: only the named active is dropped from the
+    new record's set; `DropEveryone` (drop all) is caught by seq 12.
+14. **Not-checked wait.** The note says a node that never completes checking "may grant new devices
+    after Wl" (section 1.1). The simulator starts a Wl "not checked" at every start of a clustered
+    node and lets such a node grant first leases once it has ended. The note does not say whether
+    this Wl restarts at each start; taken: it does (it is derived from the process start).
+15. **Restored image and the reuse deadline.** A restored image with an old EXPIRED row carries that
+    row's reuse deadline forward through the rule 7 rewrite (the row's deadline is stored in the old
+    boot time). The H1 schedule therefore uses an image with a FREE row.
+
+16. **Rule 4, Back over an empty set.** (a) The minimum over no nodes is unbounded, so an extension
+    may run to L. (b) An active with an empty set may extend at most MCLT. Taken: (a). Reading (b)
+    would stop the random finding NEW 1 (seed 2571); not tried as a mutation.
+17. **Rule 2, a node with no record.** The note: it answers nothing and "never rebuilds it from
+    configuration". Taken literally, also for a single node; the operator's typed new record (an
+    `Ev::NewRecord`) starts Wl with the configured lease time (`cfg_lease`, the lowered value of C14).
+
+## Sequences that are not encoded, and why
+
+- 15 (C19, no wall clock): the model has no wall clock at all (I5 holds by construction). The test
+  `dhcp_sim_seq_15_*` runs the two nodes at the limits of A2 through a power cut with new boot clocks
+  but cannot show a wrong wall clock because there is none.
+- 21 (reservations), 22 (range edits), 23 (shares): not modelled; the pool is one or two addresses.
+- 31 (the conflict path of rule 8): the simulator has no second owner of a row that is both live and
+  unordered, so the conflict path is unreachable.
+- 32 (rewrite of stored times at a restart): exercised in every restart schedule but there is no
+  schedule that fails without it that is not already caught by seq 36 or 44.
+
+## Rows the note marks not covered, and what the simulator does with them
+
+- C34 (a statement of removal that is false): `dhcp_sim_seq_13_false_removal_statement_is_found_c34` finds the duplicate.
+- C10 (a removed node switched on again while cut off): NOT reproduced. In the model the node has no
+  contact with its set (they are unreachable), so it answers nothing: P holds. The note says "No
+  beyond A6"; the simulator cannot show a duplicate, so no test asserts one.
+- C30 (a paused process beyond A1): `dhcp_sim_c30_pause_beyond_a1_is_found` finds it.
+- C18 (a single node restored without the typed action): `dhcp_sim_c18_single_node_untyped_restore_is_found`; the random run finds the same.
+- C14: `dhcp_sim_c14_lease_time_lowered_then_whole_disk_lost_is_found` (the whole-disk loss also clears the
+  Lhw windows of the record file; the operator installs again with the lowered lease time).
+- C35 beyond Wl: `dhcp_sim_c35_foreign_lease_in_the_pool_is_found` (a lease from outside the cluster).
+
+## Finding from the random run (not in the note)
+
+See the report: automatic pair with a witness; the node cut off at the partition is elected again at
+epoch 3 while the node that took over (epoch 2, set empty, 24 h extensions with nobody to
+acknowledge) is down. The returning node waits only W and gives the address again. The model may be
+stricter than the note about an empty set (rule 4 limits an extension by Back, the minimum over the
+set; with an empty set the model uses L). That reading is ambiguity 16 above.
+
+
+## Mutations that no schedule in this crate catches
+
+`AckIgnoresHeads`, `AdoptRecordAtSameEpoch`, `BackUsesCurrentMclt`, `HeadsWithoutOwnG`,
+`MergeKeepsLastWriter`, `NoAbandonWait`, `NoFencing`, `NoOlderDetection`, `NoRelayFactor`, `NoRho`,
+`NoSupersession`, `NoWindows`, `RecordRebuiltAtStart`, `RestartKeepsBack`,
+`UncheckedExtendsAnyKind`, `WFromActivation` (alone, and in the pairs tried in `catalog.rs`).
+Reasons that the model shows: the reuse wait counts P (a whole L/2 + L), which dominates the margins
+rho, the relay factor and D; the heads and "current" mechanism, with a replica that holds the rows,
+makes the older-store detection, the fencing and the same-epoch adoption redundant in a pair.
+Those defences may matter with schedules the generator does not make (more than three nodes,
+asymmetric loss); this is a finding about the note's redundancy, not proof they are unneeded.
