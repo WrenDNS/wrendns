@@ -355,6 +355,19 @@ fn file_sink_gate(
     Ok(shown)
 }
 
+/// The impact of deleting the stored copy a file's sink hides. A standalone node has no member, so
+/// the sentence about members that run the copy is said on a cluster only.
+fn hidden_copy_impact(cluster: bool) -> String {
+    let members = if cluster {
+        " A member whose files do not define the name runs the stored copy: there it stops."
+    } else {
+        ""
+    };
+    format!(
+        "Removes the copy of this sink stored through the API, which the sink of the same name in this node's configuration file hides and which is not running here. The sink defined in the file stays and keeps running, and the batches it kept on disk stay.{members}"
+    )
+}
+
 fn plan_sink(
     src: &Sources,
     state: &wrendns_store::state::State,
@@ -456,7 +469,7 @@ fn plan_sink(
         recent_queries: 0,
         impact: if by_file {
             // REQ: API-016, API-014 (ADR-1129) - only the stored copy goes; nothing runs differently.
-            "Removes the copy of this sink stored through the API, which the sink of the same name in this node's configuration file hides and which is not running here. The sink defined in the file stays and keeps running, and the batches it kept on disk stay. A member whose files do not define the name runs the stored copy: there it stops.".to_owned()
+            hidden_copy_impact(src.cluster.is_some())
         } else {
             "Started, changed or stopped on every node within seconds, without a restart. A removed sink sends what it holds and ends, and the batches it kept on disk are deleted.".to_owned()
         },

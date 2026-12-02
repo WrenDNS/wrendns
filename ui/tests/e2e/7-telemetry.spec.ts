@@ -239,6 +239,9 @@ test.describe('api_016 telemetry in the UI', () => {
       const fileDef = { type: 'webhook', url: 'https://f.example/in' };
       const hiddenItem = { name: 'from-file', type: 'webhook', source: 'api', location: 'https://stored.example/in', definition: { type: 'webhook' }, running: false, reason: 'hidden', dropped: 0, tokenSource: 'none', hiddenByFile: true };
       let lists = 0;
+      // gitops_managed is refused by the dry run too, before anything is planned; set_by_file lets the
+      // dry run succeed and is refused by the confirmed DELETE.
+      const refusedAtDryRun = code === 'gitops_managed';
       try {
         await page.route('**/api/v1/config/entries?kind=sink', (route) =>
           route.fulfill({ json: { items: [{ kind: 'sink', name: 'from-file', source: 'file', definition: fileDef, redacted: [], setByFile: [] }] } }),
@@ -254,7 +257,8 @@ test.describe('api_016 telemetry in the UI', () => {
         });
         await page.route('**/api/v1/sinks/from-file**', (route) => {
           if (route.request().method() !== 'DELETE') return route.continue();
-          if (new URL(route.request().url()).searchParams.get('dryRun') === 'true') {
+          const dryRun = new URL(route.request().url()).searchParams.get('dryRun') === 'true';
+          if (dryRun && !refusedAtDryRun) {
             return route.fulfill({ json: { applied: false, configVersion: 1, before: {}, after: null, impact: 'Removes the stored copy.', warnings: [] } });
           }
           return route.fulfill({ status: 409, contentType: 'application/problem+json', json: { type: 'about:blank', title: code, status: 409, code, detail } });
@@ -262,16 +266,28 @@ test.describe('api_016 telemetry in the UI', () => {
         await page.reload();
         const hidden = page.locator('[data-testid="sink-state"][data-hidden="true"]');
         await expect(hidden).toBeVisible({ timeout: 30_000 });
-        await hidden.getByTestId('sink-hidden-remove').click();
-        await hidden.getByTestId('sink-hidden-confirm').click();
-        await expect(page.getByText(shown, { exact: false })).toBeVisible({ timeout: 10_000 });
-        await expect(hidden.getByTestId('sink-hidden-confirm-text')).toHaveCount(0);
-        const before = lists;
-        await expect.poll(() => lists, { timeout: 10_000 }).toBeGreaterThanOrEqual(before);
-        // Cancel after a fresh ask clears the error.
-        await hidden.getByTestId('sink-hidden-remove').click();
-        await hidden.getByTestId('sink-hidden-cancel').click();
-        await expect(page.getByText(shown, { exact: false })).toHaveCount(0);
+        if (refusedAtDryRun) {
+          // The refusal comes from the first click (the ask): the error is shown, nothing is offered to confirm.
+          const before = lists;
+          await hidden.getByTestId('sink-hidden-remove').click();
+          await expect(page.getByText(shown, { exact: false })).toBeVisible({ timeout: 10_000 });
+          await expect(hidden.getByTestId('sink-hidden-confirm-text')).toHaveCount(0);
+          await expect(hidden.getByTestId('sink-hidden-confirm')).toHaveCount(0);
+          await expect(hidden.getByTestId('sink-hidden-remove')).toBeVisible();
+          await expect.poll(() => lists, { timeout: 10_000 }).toBeGreaterThan(before);
+        } else {
+          await hidden.getByTestId('sink-hidden-remove').click();
+          await expect(hidden.getByTestId('sink-hidden-confirm-text')).toBeVisible({ timeout: 10_000 });
+          const before = lists;
+          await hidden.getByTestId('sink-hidden-confirm').click();
+          await expect(page.getByText(shown, { exact: false })).toBeVisible({ timeout: 10_000 });
+          await expect(hidden.getByTestId('sink-hidden-confirm-text')).toHaveCount(0);
+          await expect.poll(() => lists, { timeout: 10_000 }).toBeGreaterThan(before);
+          // A fresh Remove (askRemove) clears the old error when it starts; the dry run succeeds, so the ask is shown.
+          await hidden.getByTestId('sink-hidden-remove').click();
+          await expect(page.getByText(shown, { exact: false })).toHaveCount(0);
+          await expect(hidden.getByTestId('sink-hidden-confirm-text')).toBeVisible();
+        }
       } finally {
         await page.close();
       }

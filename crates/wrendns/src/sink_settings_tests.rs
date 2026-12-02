@@ -2102,15 +2102,17 @@ async fn api_016_a_cluster_delete_warns_that_members_without_the_file_sink_run_t
             w.contains("Members whose configuration files do not define `fromfile` run this stored sink: there it stops and its kept batches are deleted"),
             "{out}"
         );
+        let impact = out["impact"].as_str().unwrap();
         assert!(
-            out["impact"]
-                .as_str()
-                .unwrap()
-                .contains("sink defined in the file stays and keeps running"),
+            impact.contains("sink defined in the file stays and keeps running"),
+            "{out}"
+        );
+        assert!(
+            impact.contains("A member whose files do not define the name runs the stored copy"),
             "{out}"
         );
     }
-    // A standalone node: no other member, no warning.
+    // A standalone node: no other member, so neither the impact nor the warning names one.
     let (h, _) =
         hidden_stored(&json!({"type": "webhook", "url": "https://stored.example/in"})).await;
     let (_, _, out) = h
@@ -2118,6 +2120,12 @@ async fn api_016_a_cluster_delete_warns_that_members_without_the_file_sink_run_t
         .await;
     assert!(
         !out["warnings"].to_string().contains("Members whose"),
+        "{out}"
+    );
+    let impact = out["impact"].as_str().unwrap();
+    assert!(!impact.contains("member"), "{out}");
+    assert!(
+        impact.contains("sink defined in the file stays and keeps running"),
         "{out}"
     );
 }
