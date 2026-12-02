@@ -2462,11 +2462,22 @@ impl Backend for ApiBackend {
             .map(|a| crate::client_ids::map_of(a.state()).into_iter().collect())
             .unwrap_or_default();
         let from_map = crate::client_ids::from_map(&self.src.file_config.load(), &cfg, &id_map);
+        let level = self.src.config.load().telemetry.qlog.privacy_level;
+        // REQ: DSC-919, DSC-901 (T31.10a) - the hints, through the one display-only reader.
+        let hints = crate::cmdb_hint::display(
+            self.src.auth.get().map(|a| a.state().as_ref()),
+            &cfg,
+            takes_writes(&self.src),
+            level,
+            crate::pipeline::unix_now(),
+        );
         cfg.client
             .iter()
             .map(|c| {
-                let mut info = client_info(c, &managed);
+                let mut info = client_info(c, &managed, level);
                 info.id_from_node_map = from_map.contains(c.name.as_str());
+                // REQ: DSC-919, DSC-901 (T31.10a) - the CMDB hint, shown beside the configured name.
+                info.cmdb_hint = hints.get(c.name.as_str()).cloned();
                 let meta = name_meta.get(c.name.as_str());
                 info.name_changed_at =
                     meta.and_then(|m| m.changed_at.and_then(|t| i64::try_from(t).ok()));
@@ -5360,7 +5371,7 @@ impl Backend for ApiBackend {
                 after: plan
                     .after
                     .as_ref()
-                    .map(|c| client_info(c, &[c.name.to_string()])),
+                    .map(|c| client_info(c, &[c.name.to_string()], plan.level)),
                 recent_queries: plan.recent_queries,
                 impact: plan.impact.clone(),
                 warnings: plan.warnings.clone(),
@@ -5461,6 +5472,78 @@ impl Backend for ApiBackend {
         detach_write(dry_run, work)
     }
 
+    // REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the CMDB companion's display hint, stored here (a
+    // standalone node or the primary) as node-managed state and carried to the members with the
+    // next version. Refused where a device write is (a replica, a GitOps authority, a pinned
+    // cluster), and 404 for an ID no configured device holds.
+    fn write_cmdb_hint(
+        &self,
+        w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
+    ) -> BoxFuture<Result<wrendns_api::cmdb_hint_api::CmdbHintChange, Problem>> {
+        // REQ: DSC-919, API-014 (review of T31.10a) - checked again here, where it is stored: a
+        // write forwarded by a member passes the entry node's checks or is refused. (The writer
+        // may carry the ` via <entry node>` the primary added; the API and the forward check it
+        // without that first.)
+        if let Err(p) = wrendns_api::cmdb_hint_api::recheck_stored(&w) {
+            return Box::pin(async move { Err(p) });
+        }
+        if let Some(p) = self.replica_read_only() {
+            return Box::pin(async move { Err(p) });
+        }
+        if let Some(p) = crate::rollout::surface::pinned_problem(&self.src) {
+            return Box::pin(async move { Err(p) });
+        }
+        let src = Arc::clone(&self.src);
+        let work: BoxFuture<Result<wrendns_api::cmdb_hint_api::CmdbHintChange, Problem>> = Box::pin(
+            async move {
+                // One write at a time, as for the devices: the registry the hint is judged against
+                // is the one in force when it is stored.
+                let one_at_a_time = src.config_writes.lock().await;
+                let state = src
+                    .auth
+                    .get()
+                    .map(|a| Arc::clone(a.state()))
+                    .ok_or_else(|| Problem::unavailable("the state database isn't open yet"))?;
+                let cfg = unheld_config(&src);
+                let level = src.config.load().telemetry.qlog.privacy_level;
+                let id = w.id.clone();
+                let written = tokio::task::spawn_blocking(move || {
+                    crate::cmdb_hint::write(&state, &cfg, &w, level, crate::pipeline::unix_now())
+                })
+                .await
+                .map_err(|e| Problem::internal(format!("request worker failed: {e}")))?
+                .map_err(|e| match e {
+                    crate::cmdb_hint::WriteError::NotFound => Problem::not_found(format!(
+                        "no device has the registry ID `{id}`"
+                    ))
+                    .hint("GET /api/v1/clients lists the configured devices with their IDs."),
+                    crate::cmdb_hint::WriteError::Store(e) => Problem::internal(e.to_string()),
+                })?;
+                // The members take the hint with the next published version. A hint confirmed
+                // again unchanged within a day stored nothing: no reload, no new version.
+                let applied = if written.changed {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    src.reload.send(tx).await.is_ok() && rx.await.unwrap_or(false)
+                } else {
+                    true
+                };
+                drop(one_at_a_time);
+                if !applied {
+                    return Err(Problem::internal(
+                        "the hint was saved but the configuration couldn't be applied; the server log says why",
+                    ));
+                }
+                Ok(wrendns_api::cmdb_hint_api::CmdbHintChange {
+                    id,
+                    config_version: written.version,
+                    before: written.before,
+                    after: written.after,
+                })
+            },
+        );
+        detach_write(false, work)
+    }
+
     fn upstreams(&self) -> Vec<UpstreamInfo> {
         let cfg = self.src.config.load();
         let router = Arc::clone(&self.src.pipeline.current().router);
@@ -5556,7 +5639,23 @@ fn managed_names(src: &Sources) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn client_info(c: &wrendns_config::ClientConfig, managed: &[String]) -> ClientInfo {
+/// REQ: DSC-919 (T31.10a), ADR-1005 section 12 - a name as shown at privacy level 1 and above: one
+/// hashed label, keyed like the query log's names, so the same name still groups but cannot be read.
+/// The label is of `field` and the name together (review of T31.10a): a value written in one field
+/// (a hint's name, say) cannot be used to test a guess at another (an owner), since the same text
+/// hashes differently in each. A cleaned name holds no NUL, so the two parts cannot run together.
+pub(crate) fn hashed_label(field: &str, name: &str) -> String {
+    let w = wrendns_telemetry::event::hidden_name(format!("{field}\0{name}").as_bytes());
+    let inner = w.get(1..w.len().saturating_sub(1)).unwrap_or(&[]);
+    String::from_utf8_lossy(inner).into_owned()
+}
+
+/// The field a device's owner is hashed under at privacy level 1 and above ([`hashed_label`]).
+pub(crate) const OWNER_FIELD: &str = "owner";
+
+/// A configured device as the API shows it; `level` is the privacy level (`owner` is hashed at 1 and
+/// above, DSC-919).
+fn client_info(c: &wrendns_config::ClientConfig, managed: &[String], level: u8) -> ClientInfo {
     ClientInfo {
         name_changed_at: None,
         name_origin: None,
@@ -5577,6 +5676,16 @@ fn client_info(c: &wrendns_config::ClientConfig, managed: &[String]) -> ClientIn
         identity: None,
         id: c.id.as_ref().map(ToString::to_string),
         id_from_node_map: false,
+        // REQ: DSC-919 (T31.10a) - hashed like names at privacy level 1 and above.
+        owner: c.owner.as_ref().map(|o| {
+            if level == 0 {
+                o.to_string()
+            } else {
+                hashed_label(OWNER_FIELD, o)
+            }
+        }),
+        owner_hidden: level > 0 && c.owner.is_some(),
+        cmdb_hint: None,
     }
 }
 
@@ -5660,6 +5769,8 @@ fn version_conflict(current: u64) -> Problem {
 
 /// A validated device change.
 struct ClientPlan {
+    /// The privacy level the change is shown at (`owner` hashed at 1 and above).
+    level: u8,
     before: Option<ClientInfo>,
     /// `None` deletes.
     after: Option<wrendns_config::ClientConfig>,
@@ -5734,6 +5845,12 @@ fn unheld_config(src: &Sources) -> Arc<wrendns_config::Config> {
     }
 }
 
+/// REQ: DSC-919 (T31.10a) - whether this node takes the writes (a standalone node or the primary):
+/// it holds the node-managed rows; a member reads them from the blob it last applied.
+fn takes_writes(src: &Sources) -> bool {
+    src.cluster.as_ref().is_none_or(|c| c.is_primary())
+}
+
 /// REQ: DSC-919 (T42.1) - the name of the device that holds registry ID `id` in the configuration
 /// a device write is judged against.
 fn device_of_id(src: &Sources, id: &str) -> Option<String> {
@@ -5770,6 +5887,7 @@ fn plan_client(
     // keeps out of service: the stored pins and the location table are still the owner's, and a
     // write must not lose them (nor refuse a pin to a location the files define).
     let cfg = unheld_config(src);
+    let level = src.config.load().telemetry.qlog.privacy_level;
     let is_managed = |n: &str| managed.iter().any(|m| m == n);
     let in_files = |n: &str| cfg.client.iter().any(|c| c.name.as_str() == n) && !is_managed(n);
     if in_files(&w.name) {
@@ -5783,7 +5901,7 @@ fn plan_client(
         .client
         .iter()
         .find(|c| c.name.as_str() == w.name)
-        .map(|c| client_info(c, &managed));
+        .map(|c| client_info(c, &managed, level));
     let after = match &w.input {
         None => {
             if before.is_none() {
@@ -5818,14 +5936,17 @@ fn plan_client(
             };
             // REQ: DSC-919 (T42.1, ADR-1118 point 3) - the device keeps its registry ID through a
             // rename and every edit; a new device gets one now, minted by this node.
-            let id = cfg
-                .client
-                .iter()
-                .find(|c| c.name.as_str() == w.name)
+            let current = cfg.client.iter().find(|c| c.name.as_str() == w.name);
+            let id = current
                 .and_then(|c| c.id.as_ref())
                 .map_or_else(crate::client_ids::new_id, ToString::to_string);
+            let owner = owner_of_write(
+                src,
+                current.and_then(|c| c.owner.as_deref()),
+                input.owner.as_deref(),
+            )?;
             // REQ: OBS-025 — `kind` overrides identification (a class name, or `unknown`).
-            let json = serde_json::json!({ "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()), "id": id });
+            let json = serde_json::json!({ "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()), "id": id, "owner": owner });
             let c: wrendns_config::ClientConfig = serde_json::from_value(json)
                 .map_err(|e| Problem::new(Code::InvalidConfig, format!("device: {e}")))?;
             Some(c)
@@ -5854,6 +5975,7 @@ fn plan_client(
     // that with the same change made to it.
     crate::upgrade_gate::HOLD.apply(&mut candidate);
     Ok(ClientPlan {
+        level,
         before,
         after,
         recent_queries,
@@ -5862,6 +5984,39 @@ fn plan_client(
         candidate: Arc::new(candidate),
         baseline: src.config.load_full(),
     })
+}
+
+/// REQ: DSC-919 (T31.10a) - the owner a device write stores: absent (`sent` is `None`) keeps the
+/// one the device `had`, so a caller that does not know the field, or a form at privacy level 1 that
+/// cannot show it, never takes it away; an empty string removes it. At privacy level 1 and above
+/// the hashed label the API shows for the stored owner, sent back as it was read (a script that
+/// reads a device and writes it back whole), also keeps it (review of T31.10a). A new owner waits
+/// until every member knows the field (CLU-010): a member that does not refuses a device that
+/// carries one.
+fn owner_of_write(
+    src: &Sources,
+    had: Option<&str>,
+    sent: Option<&str>,
+) -> Result<Option<String>, Problem> {
+    let level = src.config.load().telemetry.qlog.privacy_level;
+    let echoed = |o: &str| level > 0 && had.is_some_and(|h| hashed_label(OWNER_FIELD, h) == o);
+    let owner = match sent.map(str::trim) {
+        None => had.map(str::to_owned),
+        Some("") => None,
+        Some(o) if echoed(o) => had.map(str::to_owned),
+        Some(o) => Some(o.to_owned()),
+    };
+    if owner.is_some()
+        && owner.as_deref() != had
+        && let Err(why) = crate::upgrade_gate::enforce(
+            src.cluster.as_deref(),
+            wrendns_cluster::gate::Feature::ClientOwners,
+        )
+    {
+        return Err(Problem::new(Code::UpgradeRequired, why)
+            .hint("Upgrade the member named, then set the owner again. DNS is unaffected."));
+    }
+    Ok(owner)
 }
 
 /// The `state.db` kind for an API kind.

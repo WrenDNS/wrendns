@@ -1448,7 +1448,9 @@ export interface paths {
          *     where it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal
          *     characters) or its configured name; an ID wins over a device named like one. A
          *     group-restricted agent gets 404 for a device outside its group. Needs `config:read` for an
-         *     agent.
+         *     agent. The `ETag` is the configuration version the device was read at: send it back as
+         *     `If-Match` with a write built from this read, and a change made meanwhile is a 412 instead of
+         *     being undone.
          */
         get: operations["get_client"];
         /**
@@ -1470,6 +1472,34 @@ export interface paths {
          *     `config:write:locations` when the device has a location pin (deleting it removes the pin).
          */
         delete: operations["delete_client"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/cmdb-hint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a device's CMDB hint (DSC-919).
+         * @description The CMDB companion's only write to the node: for the registry device `id`, the
+         *     configuration item's `uid`, the confirmed `name` and, optionally, the confirmed `class`. The
+         *     node keeps one hint per device, replacing the last; the web UI shows it beside the configured
+         *     name with "from the CMDB", marked stale after 7 days, and a person may copy the name into the
+         *     configuration. The hint never names the device in DNS, matches a client, chooses a group or
+         *     applies a policy, and the configured name always comes first. `id` must be a registry ID the
+         *     node holds (a configured name is not taken here). Needs the operator role; an agent token
+         *     needs the `cmdb:writeback` scope (in no default or wildcard grant) and cannot be restricted to
+         *     a group. Audited as `client.cmdb_hint`.
+         */
+        put: operations["put_cmdb_hint"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -6796,6 +6826,7 @@ export interface components {
         };
         /** @description A configured client (device). */
         ClientInfo: {
+            cmdbHint?: components["schemas"]["CmdbHintInfo"] | null;
             /**
              * @description The groups that actually apply, highest priority first: `groups` when set, else the
              *     group of the network its addresses are in (ADR-050), else the default group. Empty
@@ -6861,6 +6892,18 @@ export interface components {
              */
             nameOrigin?: string | null;
             /**
+             * @description REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand
+             *     (`[[client]] owner`). Shown only; it never names, matches or groups the device. At privacy
+             *     level 1 and above it is a hashed label (`ownerHidden`), as names are.
+             * @example Alex Example
+             */
+            owner?: string | null;
+            /**
+             * @description REQ: DSC-919 (T31.10a) - `owner` is hashed (privacy level 1 and above): it cannot be read,
+             *     and a form must not send it back.
+             */
+            ownerHidden?: boolean;
+            /**
              * @description `file` (defined in the config files: read-only here) or `api` (named in the UI or
              *     through the API: editable with `PUT /clients/{name}`).
              * @example api
@@ -6895,6 +6938,12 @@ export interface components {
              * @example Living room TV
              */
             name?: string | null;
+            /**
+             * @description REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to (at most 128
+             *     bytes). Absent: the device keeps the owner it has; an empty string removes it.
+             * @example Alex Example
+             */
+            owner?: string | null;
         };
         /** @description REQ: FLT-006, API-010 (T24.30) — a device's effective policy. */
         ClientPolicy: {
@@ -7524,6 +7573,72 @@ export interface components {
              * @description New records dropped at the record caps.
              */
             record: number;
+        };
+        /** @description What a hint write did. */
+        CmdbHintChange: {
+            /** @description The hint now. */
+            after: components["schemas"]["CmdbHintInfo"];
+            before?: components["schemas"]["CmdbHintInfo"] | null;
+            /**
+             * Format: int64
+             * @description The configuration version after the write (the hint travels to every node with it).
+             */
+            configVersion: number;
+            /**
+             * @description The device's registry ID.
+             * @example dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60
+             */
+            id: string;
+        };
+        /** @description A device's CMDB hint as the API shows it. */
+        CmdbHintInfo: {
+            /**
+             * Format: int64
+             * @description When the companion last wrote it (Unix seconds).
+             * @example 1764547200
+             */
+            at: number;
+            /**
+             * @description The confirmed class, when the companion gave one.
+             * @example printer
+             */
+            class?: string | null;
+            /**
+             * @description The confirmed name; a hashed label at privacy level 1 and above (`nameHidden`).
+             * @example Office printer
+             */
+            name: string;
+            /** @description `name` is hashed (privacy level 1 and above): it cannot be read or copied. */
+            nameHidden?: boolean;
+            /** @description Older than 7 days: shown marked stale (it is never removed by time). */
+            stale?: boolean;
+            /**
+             * @description The companion's uid of the configuration item.
+             * @example ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0
+             */
+            uid: string;
+        };
+        /** @description The hint a companion sends (`PUT /api/v1/clients/{id}/cmdb-hint`). */
+        CmdbHintInput: {
+            /**
+             * @description The confirmed class, one of `computer`, `phone`, `tablet`, `tv`, `iot`, `camera`,
+             *     `printer`, `server`, `hypervisor_host`, `virtual_machine`, `workload`, `network` and
+             *     `unknown`. Absent: none.
+             * @example printer
+             */
+            class?: string | null;
+            /**
+             * @description The confirmed name: at most 64 bytes once control and hidden format characters are taken
+             *     out (DSC-015), and not empty.
+             * @example Office printer
+             */
+            name: string;
+            /**
+             * @description The companion's uid of the configuration item: `ci_` and 32 lowercase hexadecimal
+             *     characters. It is the companion's key, kept apart from the device's registry ID.
+             * @example ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0
+             */
+            uid: string;
         };
         /**
          * @description Body of `POST /api/v1/cmdb/cis/{id}/link`: put a record (its interface, when it has a MAC) under
@@ -9978,6 +10093,7 @@ export interface components {
         /** @description A list wrapper used by every collection endpoint. */
         Items_ClientInfo: {
             items: {
+                cmdbHint?: components["schemas"]["CmdbHintInfo"] | null;
                 /**
                  * @description The groups that actually apply, highest priority first: `groups` when set, else the
                  *     group of the network its addresses are in (ADR-050), else the default group. Empty
@@ -10042,6 +10158,18 @@ export interface components {
                  * @example admin_session
                  */
                 nameOrigin?: string | null;
+                /**
+                 * @description REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand
+                 *     (`[[client]] owner`). Shown only; it never names, matches or groups the device. At privacy
+                 *     level 1 and above it is a hashed label (`ownerHidden`), as names are.
+                 * @example Alex Example
+                 */
+                owner?: string | null;
+                /**
+                 * @description REQ: DSC-919 (T31.10a) - `owner` is hashed (privacy level 1 and above): it cannot be read,
+                 *     and a form must not send it back.
+                 */
+                ownerHidden?: boolean;
                 /**
                  * @description `file` (defined in the config files: read-only here) or `api` (named in the UI or
                  *     through the API: editable with `PUT /clients/{name}`).
@@ -17831,9 +17959,11 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The device. */
+            /** @description The device; `ETag` is the configuration version it was read at. */
             200: {
                 headers: {
+                    /** @description The configuration version, quoted (`"7"`): send it as `If-Match`. */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -18003,6 +18133,69 @@ export interface operations {
             };
             /** @description The configuration changed since the If-Match version: re-read it and retry. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_cmdb_hint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID (`ci_…` or `dev_…`). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CmdbHintInput"];
+            };
+        };
+        responses: {
+            /** @description Stored; every node shows it with the next configuration version. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CmdbHintChange"];
+                };
+            };
+            /** @description A uid of the wrong form, an empty or too long name, or a class not on the list. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An agent token without `cmdb:writeback`, or one restricted to a group. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No configured device has this registry ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The cluster is pinned to a version, or this node is a read-only replica. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

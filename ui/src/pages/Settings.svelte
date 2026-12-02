@@ -260,6 +260,8 @@
     ['ops:pause', 'Pause and resume blocking'],
     ['ops:anomalies', 'Acknowledge device anomalies (and take it back)'],
     ['ops:discovery_test', 'Test an SNMP agent of the network inventory (admin only)'],
+    // REQ: DSC-919 (review of T31.10a) — the CMDB companion's token.
+    ['cmdb:writeback', 'Write the CMDB companion’s display hint for a device (shown beside the name, never used for DNS or groups)'],
     ['cluster:admin', 'Promote a node; staged rollouts and pins'],
   ];
   // REQ: API-005 (T22.4, AGT-004) — scope presets: the scopes an integration's README asks for.

@@ -44,6 +44,8 @@ pub(crate) const KINDS: &[&str] = &[
     crate::dns_provider::ledger::KIND,
     // REQ: DSC-919 (T42.1) - the name-to-ID map of the devices a file defines without `id`.
     crate::client_ids::KIND,
+    // REQ: DSC-919 (T31.10a) - the CMDB companion's display hints, one per registry device.
+    crate::cmdb_hint::KIND,
 ];
 /// REQ: CLU-015 (T24.37, ADR-1016) — the kinds of the shared configuration that the API stores:
 /// the blob also carries their rows, whole, so a replica that is promoted adopts exactly what the
@@ -245,6 +247,33 @@ pub(crate) fn fold_pins(entries: Vec<Entry>) -> Vec<Entry> {
     rest
 }
 
+/// REQ: DSC-919, CLU-010 (T31.10a) - the kind that carries a device's `owner` while a member does
+/// not know the field, keyed by the device's name: the body is `{"owner": …}`. An older build skips
+/// it as any unknown kind, and a replica promoted meanwhile puts it back on the device's row
+/// ([`fold_owners`]), so the owner is not lost.
+pub(crate) const OWNER_HELD: &str = "client_owner";
+
+/// REQ: DSC-919 (T31.10a) - puts each `client_owner` entry back on its device's `client` entry and
+/// drops the owner entries, as [`fold_pins`] does for pins. An owner whose device is not among the
+/// entries is dropped.
+pub(crate) fn fold_owners(entries: Vec<Entry>) -> Vec<Entry> {
+    let (owners, mut rest): (Vec<Entry>, Vec<Entry>) =
+        entries.into_iter().partition(|e| e.kind == OWNER_HELD);
+    for h in owners {
+        let Some(owner) = h.body.get("owner").filter(|o| o.is_string()).cloned() else {
+            continue;
+        };
+        if let Some(o) = rest
+            .iter_mut()
+            .find(|e| e.kind == crate::managed::CLIENT && e.name == h.name)
+            .and_then(|e| e.body.as_object_mut())
+        {
+            o.insert("owner".to_owned(), owner);
+        }
+    }
+    rest
+}
+
 /// REQ: DSC-919 (T42.1, CLU-010) - `blob` as published while a member does not know the registry
 /// IDs: each `client` row's `id` moves into a `client_id` entry of the same device (an older build
 /// refuses a `client` row with a field it does not know when it adopts the rows, and skips the
@@ -338,7 +367,11 @@ pub(crate) fn parse_shared(bytes: &[u8]) -> Result<Option<Vec<Entry>>, String> {
     Ok(Some(
         doc.entries
             .into_iter()
-            .filter(|e| SHARED_KINDS.contains(&e.kind.as_str()) || e.kind == LOCATION_PIN)
+            .filter(|e| {
+                SHARED_KINDS.contains(&e.kind.as_str())
+                    || e.kind == LOCATION_PIN
+                    || e.kind == OWNER_HELD
+            })
             .collect(),
     ))
 }
@@ -628,6 +661,12 @@ fn overlay_guarded(cfg: &mut Config, entries: &[Entry]) {
 /// REQ: API-902 (ADR-957) — the guarded entries for `node` in the cluster version this node last
 /// applied (what a replica's offline clear has to suppress).
 pub(crate) fn applied_guarded(cfg: &Config, node: &str) -> Vec<crate::guarded::store::Stored> {
+    guarded_of(&applied_entries(cfg), node)
+}
+
+/// The entries of the node-managed blob in the cluster version this node last applied (none on a
+/// node that applied none, or when the blob cannot be read).
+pub(crate) fn applied_entries(cfg: &Config) -> Vec<Entry> {
     let Some(m) = crate::replication::last_applied(cfg) else {
         return Vec::new();
     };
@@ -639,10 +678,11 @@ pub(crate) fn applied_guarded(cfg: &Config, node: &str) -> Vec<crate::guarded::s
     else {
         return Vec::new();
     };
-    match store.read(b).ok().and_then(|bytes| parse(&bytes).ok()) {
-        Some(entries) => guarded_of(&entries, node),
-        None => Vec::new(),
-    }
+    store
+        .read(b)
+        .ok()
+        .and_then(|bytes| parse(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// The rows of this node's own `state.db` for the node-managed kinds, as providers: what a

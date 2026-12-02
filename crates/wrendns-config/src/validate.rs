@@ -2944,6 +2944,30 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
                 );
             }
         }
+        // REQ: DSC-919 (T31.10a) - the owner is a person's name set by hand: not blank, and short.
+        if let Some(o) = &c.owner {
+            if o.trim().is_empty() {
+                r.err(
+                    format!("{p}.owner"),
+                    "must not be empty (leave the line out for no owner)",
+                );
+            } else if o.len() > crate::schema::OWNER_MAX {
+                r.err(
+                    format!("{p}.owner"),
+                    format!("at most {} bytes", crate::schema::OWNER_MAX),
+                );
+            } else if o
+                .chars()
+                .any(wrendns_observation::safe_string::is_hidden_format)
+            {
+                // REQ: DSC-015 (review of T31.10a) - the hint's name is cleaned of these; an owner
+                // set by hand is refused instead, so what is shown is what was typed.
+                r.err(
+                    format!("{p}.owner"),
+                    "must not hold hidden or text-direction characters (zero-width, soft hyphen, bidirectional controls, tags)",
+                );
+            }
+        }
         // A name of the ID's form would read as an ID in `/api/v1/clients/{id}`: the ID wins there.
         if crate::schema::is_device_id(&c.name) {
             r.warn(format!(
