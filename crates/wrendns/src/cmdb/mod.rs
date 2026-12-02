@@ -12,12 +12,16 @@ pub(crate) mod apply;
 pub(crate) mod compact;
 pub(crate) mod device_ids;
 pub(crate) mod engine;
+pub(crate) mod feed;
 pub(crate) mod inbox;
 pub(crate) mod manual;
 pub(crate) mod model;
+pub(crate) mod privacy;
 pub(crate) mod replication;
 pub(crate) mod resolve;
 pub(crate) mod runtime;
+#[cfg(test)]
+mod sweep_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

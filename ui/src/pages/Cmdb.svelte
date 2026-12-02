@@ -396,13 +396,14 @@
 
   function startUnlink(r: Rec) {
     if (!detail) return;
-    change = { op: 'unlink', id: detail.ci.id, body: { record: { source: r.source, key: r.key } }, title: `Unlink ${r.source} ${r.key}` };
+    change = { op: 'unlink', id: detail.ci.id, body: { record: { source: r.source, key: r.key }, labels: detail.labels }, title: `Unlink ${r.source} ${r.key}` };
   }
   function startMove(r: Rec) {
+    const labels = detail?.labels;
     picking = {
       label: `Move ${r.source} ${r.key} to which device?`,
       then: (c) => {
-        change = { op: 'link', id: c.id, body: { record: { source: r.source, key: r.key } }, title: `Move ${r.source} ${r.key} to ${c.name ?? c.id}` };
+        change = { op: 'link', id: c.id, body: { record: { source: r.source, key: r.key }, labels }, title: `Move ${r.source} ${r.key} to ${c.name ?? c.id}` };
         picking = null;
       },
     };
@@ -423,7 +424,7 @@
     change = {
       op: 'split',
       id: detail.ci.id,
-      body: { records: tickedRecords.map((r) => ({ source: r.source, key: r.key })) },
+      body: { records: tickedRecords.map((r) => ({ source: r.source, key: r.key })), labels: detail.labels },
       title: `Split ${tickedRecords.length} record${tickedRecords.length === 1 ? '' : 's'} out of ${detail.ci.name ?? detail.ci.id}`,
     };
   }
@@ -432,9 +433,19 @@
     change = {
       op: 'link',
       id: detail.ci.id,
-      body: { record: { source: linkSource.trim(), key: linkKey.trim() } },
+      body: { record: { source: linkSource.trim(), key: linkKey.trim() }, labels: detail.labels },
       title: `Link ${linkSource.trim()} ${linkKey.trim()} to ${detail.ci.name ?? detail.ci.id}`,
     };
+  }
+  // REQ: DSC-918 (T31.9b eighth review) — the node's labels changed since the page was loaded (a new
+  // hash key or privacy level, 409 labels_changed): the records shown name nothing now, so the list
+  // and the open device are loaded again and the change is chosen anew.
+  async function stale() {
+    change = null;
+    changeNotice = "The inventory's labels changed since the page was loaded (a new hash key or privacy level). It was reloaded: choose the record again.";
+    await loadList();
+    await loadProposals();
+    if (selected) go(selected);
   }
   async function changed(r: S['CmdbChange']) {
     const was = change;
@@ -484,7 +495,7 @@
     <p>
       <strong data-testid="cmdb-state">{stateText}</strong>
       {#if status?.enabled && !status.running && !status.designated}
-        <span class="muted small">This node doesn't run it. The designated node does, and DNS is unaffected.</span>
+        <span class="muted small" data-testid="cmdb-elsewhere">This node doesn't run it. The designated node does, and DNS is unaffected.{#if status.node} At privacy level 1 that node is shown by its label, not its name: its own CMDB page says "Runs on this node", and <code>[discovery] node</code> in the settings names it.{/if}</span>
       {/if}
       {#if learning}<span class="muted small" data-testid="cmdb-learning">Learning until {learning}: no new or missing device is reported yet.</span>{/if}
     </p>
@@ -689,7 +700,7 @@
       <CmdbPicker label={picking.label} exclude={detail?.ci.id ?? ''} onpick={(c) => picking?.then(c)} oncancel={() => (picking = null)} />
     {/if}
     {#if change}
-      <CmdbChange op={change.op} id={change.id} body={change.body} title={change.title} ondone={changed} oncancel={() => (change = null)} />
+      <CmdbChange op={change.op} id={change.id} body={change.body} title={change.title} ondone={changed} onstale={stale} oncancel={() => (change = null)} />
     {/if}
     {#if changeNotice}<p class="small" role="status" data-testid="cmdb-change-notice">{changeNotice}</p>{/if}
 

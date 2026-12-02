@@ -43,6 +43,8 @@
   import PiholeApi from '../lib/components/PiholeApi.svelte';
   // REQ: OBS-902 (T26.4, ADR-959) — the GeoIP database for the world view: status for all, controls for admins.
   import GeoipCard from '../lib/components/GeoipCard.svelte';
+  // REQ: DSC-918 (T31.9b) — the CMDB companion card: the observation feed's settings and status.
+  import CmdbFeedCard from '../lib/components/CmdbFeedCard.svelte';
 
   const tabs = $derived<TabItem[]>(
     [
@@ -60,6 +62,8 @@
       // REQ: API-007 (T24.18) — importing a Pi-hole export is an admin's (never an agent's); REQ: API-005
       // (T24.10) — so is the Pi-hole compatible API (statistics and blocking on/off for Pi-hole clients).
       ...(can('admin') ? [{ id: 'pihole', label: 'Pi-hole' }] : []),
+      // REQ: DSC-918 (T31.9b) — the CMDB companion: operators see the feed's status, an admin changes it.
+      ...(can('operator') ? [{ id: 'cmdb-companion', label: 'CMDB companion' }] : []),
       { id: 'system', label: 'System' },
       // REQ: API-005 (ADR-121) — how queries are handled (cache, rate limit, what's kept out of
       // the log, simulation), apart from the node's own housekeeping.
@@ -897,6 +901,8 @@
         baking, the guard's readings, and the versions you can pin back to.
       </p>
     {/if}
+  {:else if tab === 'cmdb-companion' && can('operator')}
+    <CmdbFeedCard />
   {:else if tab === 'system'}
     <NodeSwitches />
     <section class="card">

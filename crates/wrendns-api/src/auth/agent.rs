@@ -116,6 +116,12 @@ pub const SCOPES: &[(&str, &str)] = &[
         "ops:discovery_test",
         "test a configured SNMP agent of the network inventory (a short read-only probe, once a minute)",
     ),
+    // REQ: DSC-918 (T31.9b, ADR-1118 point 4) - the CMDB companion's pull of the observation feed: the
+    // network's devices, names and addresses. Operators; in no default or wildcard grant.
+    (
+        "cmdb:observe",
+        "read the observation feed the CMDB companion pulls (the network's devices, their names and addresses)",
+    ),
     // REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the CMDB companion's display hint: shown only,
     // never a DNS name, a matcher or a group. In no default or wildcard grant.
     (
@@ -131,12 +137,19 @@ pub const SCOPES: &[(&str, &str)] = &[
 /// What an agent token gets when none are named: read-only, without the query log.
 pub const DEFAULT_SCOPES: &[&str] = &["analytics:read", "config:read"];
 
+/// REQ: DSC-918 (design section 3.3, ADR-1118 note (m)) - scopes only a token this node issued can
+/// hold: OAuth for MCP neither offers them (`scopes_supported`) nor takes them from an access
+/// token's claims.
+pub const NODE_TOKEN_ONLY: &[&str] = &["cmdb:observe"];
+
 /// The role a scope needs from the token's owner (a token never exceeds its owner).
 fn scope_role(scope: &str) -> Role {
     if scope == "cluster:admin" || scope == "ops:discovery_test" {
         Role::Admin
     } else if scope.starts_with("config:write:")
         || scope.starts_with("ops:")
+        // REQ: DSC-918 (design section 3.3) - a token whose owner is at least Operator.
+        || scope == "cmdb:observe"
         // REQ: DSC-919 (T31.10a) - an operator's write, as the design gives it.
         || scope == "cmdb:writeback"
     {
@@ -282,6 +295,12 @@ pub fn required(method: &Method, path: &str) -> Need {
             // rollout (MCP `update_status`).
             | "/api/v1/updates" => {
                 return Need::Scope("config:read");
+            }
+            // REQ: DSC-918 (T31.9b, ADR-1118) - the observation feed (no default or wildcard grant).
+            "/api/v1/observations"
+            | "/api/v1/observations/snapshot"
+            | "/api/v1/observations/status" => {
+                return Need::Scope("cmdb:observe");
             }
             // REQ: OBS-034 — a device's names bin by bin reads like its query log.
             _ if timeline_path(p) => return Need::Scope("querylog:read"),
@@ -1263,6 +1282,37 @@ mod tests {
             assert_eq!(
                 implied_role(&parse_scopes(&[scope.into()]).unwrap()),
                 Role::Operator
+            );
+        }
+    }
+
+    /// REQ: DSC-918 (T31.9b; `dsc_918_cmdb_observe_in_no_default_or_wildcard_grant`) - the
+    /// observation routes need `cmdb:observe`; no default grant and no wildcard holds it; it needs an
+    /// operator; a write to the feed's settings is no agent's.
+    #[test]
+    fn dsc_918_cmdb_observe_in_no_default_or_wildcard_grant() {
+        for p in [
+            "/api/v1/observations",
+            "/api/v1/observations/snapshot",
+            "/api/v1/observations/status",
+        ] {
+            assert_eq!(
+                required(&Method::GET, p),
+                Need::Scope("cmdb:observe"),
+                "{p}"
+            );
+            assert_eq!(required(&Method::PUT, p), Need::Forbidden, "{p}");
+            assert_eq!(required(&Method::POST, p), Need::Forbidden, "{p}");
+        }
+        assert!(!DEFAULT_SCOPES.contains(&"cmdb:observe"));
+        let wild = parse_scopes(&["config:write:*".into()]).unwrap();
+        assert!(!wild.contains("cmdb:observe"));
+        let s = parse_scopes(&["cmdb:observe".into()]).unwrap();
+        assert_eq!(implied_role(&s), Role::Operator);
+        for m in [Method::PUT, Method::DELETE] {
+            assert_eq!(
+                required(&m, "/api/v1/cmdb-feed-settings/default"),
+                Need::Forbidden
             );
         }
     }

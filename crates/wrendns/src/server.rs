@@ -2386,6 +2386,8 @@ fn reconcile_cmdb(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
     let telemetry = Arc::clone(&pipeline.telemetry);
     let workloads = Arc::clone(&pipeline.workloads);
     let cluster = sources.cluster.clone();
+    // REQ: DSC-918 (T31.9b) - the observations' `source_instance` starts with the cluster's ID.
+    let prefix = cluster.as_ref().map(|c| c.identity.meta.cluster_id.clone());
     let feeds = crate::cmdb::thread::Feeds {
         routers: Some(Arc::clone(&pipeline.router_leases)),
         mdns: Some(Arc::clone(&pipeline.mdns_names)),
@@ -2441,6 +2443,7 @@ fn reconcile_cmdb(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
         neighbours: true,
         own_networks: true,
         ifindex_root: None,
+        prefix,
     };
     // REQ: DSC-901 — the generation is taken here, in reload order; the blocking task applies it.
     let generation = rt.next_generation();

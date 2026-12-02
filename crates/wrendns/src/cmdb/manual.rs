@@ -86,6 +86,8 @@ pub(crate) struct Preview {
 pub(crate) enum ManualError {
     NotFound(String),
     Invalid(String),
+    /// A split names a record that is on another device: the text names the record (as stored).
+    NotOnDevice(String),
     Db(String),
 }
 
@@ -346,7 +348,11 @@ fn plan(ops: &Ops<'_>, op: &ManualOp, by: &str, reason: &str, now: i64) -> Resul
             for r in records {
                 let rec = record(ops, r)?;
                 if rec.dci.as_deref() != Some(dev.id.as_str()) {
-                    return Err(ManualError::Invalid(format!(
+                    // REQ: DSC-918 (T31.9b eighth review) - named as at level 0 before the seventh
+                    // review; at level 1 the runtime answers with a generic text instead
+                    // (`runtime::manual_problem`), since the stored source and key are names
+                    // there.
+                    return Err(ManualError::NotOnDevice(format!(
                         "the record `{}` from `{}` is not on this device",
                         r.key, r.source
                     )));

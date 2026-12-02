@@ -195,7 +195,11 @@ pub(crate) fn api_router(src: Arc<Sources>, auth: Arc<wrendns_api::auth::Auth>) 
     // REQ: CLU-002 — in a cluster, reads cover every node (peers are answered by the
     // handler `serve_peers` installs, API or not).
     let backend: wrendns_api::Shared = match &src.cluster {
-        Some(c) => Arc::new(crate::federated::Federated::new(local, Arc::clone(c))),
+        Some(c) => Arc::new(crate::federated::Federated::new(
+            local,
+            Arc::clone(c),
+            Arc::clone(&src.cmdb),
+        )),
         None => local,
     };
     let metrics = HttpRouter::new()
@@ -870,6 +874,8 @@ pub(crate) fn render(src: &Sources) -> String {
     src.discovery.render_metrics(&mut w);
     // REQ: DSC-906 (T31.2) — the CMDB's series, when this node runs it.
     src.cmdb.render_metrics(&mut w);
+    // REQ: DSC-918 (T31.9b) — the observation feed's ring and pulls, while it runs here.
+    src.cmdb.feed().render_metrics(&mut w);
     crate::simulate::render(&mut w);
     src.identify.render(&mut w);
     // REQ: FLT-017 — the workload table's size, age, and the watcher's errors.

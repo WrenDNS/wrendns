@@ -277,6 +277,37 @@ test('dsc_903 split a record out, then unlink and move one; the decisions stay',
   expect(detail.pins.some((p) => p.kind === 'rec_never')).toBe(true);
 });
 
+test('dsc_918 a change made with labels the node no longer uses reloads the inventory', async () => {
+  // REQ: DSC-918 (T31.9b eighth review) — the node took a new hash key between the page load and the
+  // action (409 labels_changed, played here by a route): the page sends the labels it was shown,
+  // closes the preview, says why and loads the list and the device again.
+  await page.goto('/#/cmdb');
+  await page.reload();
+  await page.getByLabel('Find a CI').fill(idB);
+  await page.locator(`[data-testid="cmdb-row"][data-ci="${idB}"]`).getByRole('button').click();
+  const ci = page.getByTestId('cmdb-ci');
+  await expect(ci.locator('[data-testid="cmdb-record"]').first()).toBeVisible();
+  let sent: { labels?: string } | null = null;
+  await page.route(/\/api\/v1\/cmdb\/cis\/[^/]+\/unlink/, async (route) => {
+    sent = route.request().postDataJSON() as { labels?: string };
+    await route.fulfill({
+      status: 409,
+      contentType: 'application/problem+json',
+      body: JSON.stringify({ type: 'https://wrendns.com/problems/labels_changed', title: "The inventory's labels changed", status: 409, code: 'labels_changed', detail: "the inventory's labels changed since the page was loaded" }),
+    });
+  });
+  try {
+    const reloaded = page.waitForRequest((r) => r.method() === 'GET' && /\/api\/v1\/cmdb\/cis\?/.test(r.url()));
+    await ci.locator('[data-testid="cmdb-record"]').first().getByTestId('cmdb-unlink').click();
+    await expect(page.getByTestId('cmdb-change-notice')).toContainText('labels changed');
+    await reloaded;
+    await expect(page.getByTestId('cmdb-preview')).toHaveCount(0);
+    expect(sent!.labels).toBe('0');
+  } finally {
+    await page.unroute(/\/api\/v1\/cmdb\/cis\/[^/]+\/unlink/);
+  }
+});
+
 test('dsc_903 a viewer sees the page but has no controls and cannot change a link', async () => {
   await page.request.post('/api/v1/users', { headers: h(), data: { username: VIEWER.user, password: VIEWER.pass, role: 'viewer' } });
   const v = await signInAs(VIEWER);

@@ -92,6 +92,10 @@ pub enum Code {
     /// REQ: DSC-004 (T25.6, ADR-1002) - this node doesn't run the network inventory's SNMP poller:
     /// the inventory is off, or another node is the designated one.
     DiscoveryNotHere,
+    /// REQ: DSC-918 (T31.9b, ADR-1118 point 4) - the observation cursor can't continue: it is
+    /// missing, of another epoch (a restart, a failover, a new producer), or below the ring's
+    /// floor. Take a snapshot and resume from its cursor.
+    SnapshotRequired,
     /// REQ: API-014 (ADR-903 §4) — a write sent `<redacted>` back for a credential whose entry
     /// now points somewhere else (or that has no stored value): enter the credential again.
     CredentialReentryRequired,
@@ -136,6 +140,8 @@ pub enum Code {
     GuardedChangePending,
     /// REQ: API-902 (T27.13, ADR-956) — the value, the configuration or the node changed since the preview, or the preview is older than 5 minutes, or it was made by someone else: preview again.
     PreviewStale,
+    /// REQ: DSC-918 (T31.9b eighth review) — the inventory's labels changed since the page was loaded (the node took a new hash key, or another privacy level): reload the inventory and choose the record again.
+    LabelsChanged,
     /// REQ: API-902 (T27.13, ADR-956) — the node can't reach the primary to record the change, so it was not kept (it rolls back when the window ends).
     PrimaryUnreachable,
     /// REQ: API-904 (T27.14g, ADR-1098 point 3, ADR-1116) — the confirm the primary relayed was refused, by the primary or by the node itself; the detail says why and the window runs on.
@@ -248,6 +254,7 @@ impl Code {
             Self::NodeIsUp => "https://wrendns.com/problems/node_is_up",
             Self::ListsNotHere => "https://wrendns.com/problems/lists_not_here",
             Self::DiscoveryNotHere => "https://wrendns.com/problems/discovery_not_here",
+            Self::SnapshotRequired => "https://wrendns.com/problems/snapshot_required",
             Self::CredentialReentryRequired => {
                 "https://wrendns.com/problems/credential_reentry_required"
             }
@@ -266,6 +273,7 @@ impl Code {
             Self::GuardedOnly => "https://wrendns.com/problems/guarded_only",
             Self::GuardedChangePending => "https://wrendns.com/problems/guarded_change_pending",
             Self::PreviewStale => "https://wrendns.com/problems/preview_stale",
+            Self::LabelsChanged => "https://wrendns.com/problems/labels_changed",
             Self::PrimaryUnreachable => "https://wrendns.com/problems/primary_unreachable",
             Self::RelayRefused => "https://wrendns.com/problems/relay_refused",
             Self::WouldDisconnectYou => "https://wrendns.com/problems/would_disconnect_you",
@@ -336,6 +344,7 @@ impl Code {
             Self::NodeIsUp => "The node is up",
             Self::ListsNotHere => "Lists aren't downloaded here",
             Self::DiscoveryNotHere => "The network inventory doesn't run here",
+            Self::SnapshotRequired => "Take a snapshot",
             Self::CredentialReentryRequired => "Enter the credential again",
             Self::SecretsLocked => "Secrets key unavailable",
             Self::UpgradeRequired => "Upgrade needed",
@@ -352,6 +361,7 @@ impl Code {
             Self::GuardedOnly => "The setting is changed from the guarded form",
             Self::GuardedChangePending => "A guarded change is already pending",
             Self::PreviewStale => "The preview is out of date",
+            Self::LabelsChanged => "The inventory's labels changed",
             Self::PrimaryUnreachable => "The primary can't be reached",
             Self::RelayRefused => "The relayed confirm was refused",
             Self::WouldDisconnectYou => "The change would cut you off",
@@ -421,6 +431,7 @@ impl Code {
             | Self::GuardedOnly
             | Self::GuardedChangePending
             | Self::PreviewStale
+            | Self::LabelsChanged
             | Self::PrimaryUnreachable
             | Self::WouldDisconnectYou
             | Self::WouldLockOutAdmins
@@ -459,6 +470,7 @@ impl Code {
             | Self::BudgetRefused
             | Self::SecretMissing => StatusCode::UNPROCESSABLE_ENTITY,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+            Self::SnapshotRequired => StatusCode::GONE,
         }
     }
 }

@@ -380,12 +380,7 @@ fn dsc_906_write_volume_of_a_stable_network() {
                 .collect();
             let rep = e
                 .ingest(
-                    SourceBatch {
-                        source: s.clone(),
-                        complete: true,
-                        records: recs,
-                        at,
-                    },
+                    SourceBatch::new(crate::cmdb::model::SourceId::test(s), recs, true, at),
                     at,
                 )
                 .unwrap();
@@ -507,7 +502,8 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
     for f in &files {
         let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
         // A test file may name it (this one does not live there); forward.rs only forwards settings
-        // writes of the `cmdb` kind, which is not CMDB data.
+        // writes of the `cmdb` kind, which is not CMDB data, and of the observation feed's
+        // `cmdb_feed` kind (T31.9b), which is not either.
         let text = std::fs::read_to_string(f)
             .unwrap_or_default()
             .to_ascii_lowercase();
@@ -517,6 +513,7 @@ fn dsc_901_no_policy_code_reads_the_cmdb() {
         // whole and unread (its tokens are counted here; nothing in it reads a hint's value).
         let kind_hits = text.matches("managedkind::cmdb").count()
             + text.matches("\"cmdb\"").count()
+            + text.matches("\"cmdb_feed\"").count()
             + text.matches("cmdb_hint").count()
             + text.matches("cmdbhint").count();
         if hits > 0 && !(allowed_kind_only && hits == kind_hits) {
@@ -1037,12 +1034,7 @@ fn dsc_906_figures_at_the_caps() {
                     })
                     .collect();
                 e.ingest(
-                    SourceBatch {
-                        source: (*s).to_owned(),
-                        complete: false,
-                        records: recs,
-                        at,
-                    },
+                    SourceBatch::new(crate::cmdb::model::SourceId::test(s), recs, false, at),
                     at,
                 )
                 .unwrap();
@@ -1080,12 +1072,12 @@ fn dsc_906_figures_at_the_caps() {
                         .collect();
                     let rep = e
                         .ingest(
-                            SourceBatch {
-                                source: (*s).to_owned(),
-                                complete: false,
-                                records: recs,
+                            SourceBatch::new(
+                                crate::cmdb::model::SourceId::test(s),
+                                recs,
+                                false,
                                 at,
-                            },
+                            ),
                             at,
                         )
                         .unwrap();
