@@ -13,6 +13,7 @@
 //!   that can't renew stops publishing before anyone else can be elected. DNS keeps answering
 //!   throughout (CLU-004): none of this is on the query path.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -20,8 +21,10 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
-use crate::election::{Ask, Ballot, Elector, LEASE_MS, Out, Reply};
-use crate::net::Cluster;
+use crate::election::{
+    Ask, Ballot, Choice, Contender, Elector, LEASE_MS, Out, Reply, choose_fallback,
+};
+use crate::net::{Cluster, Member};
 use crate::node::{Identity, Role};
 
 /// The vote RPC.
@@ -221,6 +224,7 @@ pub async fn run(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>) {
     let mut id = cluster.identity.reload();
     let mut reloaded = tokio::time::Instant::now();
     let mut stamp = meta_stamp(&cluster);
+    let mut primary = PrimaryState::default();
     loop {
         let reply = tokio::select! {
             _ = stop.changed() => return,
@@ -236,7 +240,7 @@ pub async fn run(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>) {
             reloaded = tokio::time::Instant::now();
             stamp = now_stamp;
         }
-        let outs = step(&cluster, &id, reply, now_ms());
+        let outs = step(&cluster, &id, reply, now_ms(), &mut primary);
         dispatch(&cluster, &id, outs, &tx);
     }
 }
@@ -249,7 +253,13 @@ fn meta_stamp(cluster: &Cluster) -> Option<std::time::SystemTime> {
 }
 
 /// One turn of the election, under its lock: returns what to send and do.
-fn step(cluster: &Cluster, id: &Identity, reply: Option<(String, Reply)>, now: u64) -> Vec<Out> {
+fn step(
+    cluster: &Cluster,
+    id: &Identity,
+    reply: Option<(String, Reply)>,
+    now: u64,
+    primary: &mut PrimaryState,
+) -> Vec<Out> {
     let mut guard = cluster
         .election
         .lock()
@@ -261,6 +271,7 @@ fn step(cluster: &Cluster, id: &Identity, reply: Option<(String, Reply)>, now: u
         // REQ: CLU-005 (T24.26): leaving automatic mode ends a lapse without a "renewed" claim.
         cluster.end_lease_lapse_for_manual_mode();
         cluster.set_lease_ok(true);
+        manual_view(cluster, id, primary, now);
         return Vec::new();
     }
     let voters = voters(id);
@@ -337,11 +348,17 @@ fn step(cluster: &Cluster, id: &Identity, reply: Option<(String, Reply)>, now: u
         .filter(|m| cluster.may_announce_epoch(&m.node_id))
         .map(|m| m.epoch)
         .fold(cluster.role().1, u64::max);
-    let mut outs = el.observe(seen);
+    let mut outs = el.observe(seen, now);
     if let Some((from, r)) = reply {
         cluster.note_voter_reply(&from, r.granted, r.epoch);
         outs.extend(el.on_reply(&from, &r, now));
+        // REQ: CLU-005 (ADR-1130, 3b) - the grant times on the election clock, which the choice of
+        // the fallback needs (the wall-clock `last_grant_ms` jumps when NTP sets the time).
+        if r.granted && el.leading().is_some() {
+            primary.granted_ms.insert(from, now);
+        }
     }
+    name_for_tick(cluster, id, el, primary, now);
     let jitter = rand::random::<u64>() % (LEASE_MS / 2);
     // REQ: CLU-005 (T24.26) — the round a leader is about to leave, for the debug line below.
     let before = leader_round(el);
@@ -349,6 +366,7 @@ fn step(cluster: &Cluster, id: &Identity, reply: Option<(String, Reply)>, now: u
     log_round(el, before, now);
     // A primary writes only while its lease holds.
     cluster.set_lease_ok(!cluster.is_primary() || el.writable(now));
+    let (fb_name, fb_since, fb_epoch) = fallback_known(el, primary, now);
     cluster.set_failover_view(FailoverView {
         active: true,
         voters: el.voters.clone(),
@@ -361,6 +379,9 @@ fn step(cluster: &Cluster, id: &Identity, reply: Option<(String, Reply)>, now: u
         },
         ballot_epoch: el.ballot.epoch,
         ballot_for: el.ballot.candidate.clone(),
+        fallback: fb_name,
+        fallback_since_ms: fb_since,
+        fallback_heard_epoch: fb_epoch,
     });
     // Durable before any request for votes leaves this node.
     if outs.contains(&Out::Persist)
@@ -534,6 +555,173 @@ pub struct FailoverView {
     pub lease_ms_left: u64,
     pub ballot_epoch: u64,
     pub ballot_for: String,
+    /// REQ: CLU-005 (ADR-1130, 3g) - the replica named as the election's fallback: the one this
+    /// node names (when it is the primary, also in manual failover), or the one it last heard in a
+    /// renewal it granted (a replica, only while that naming matches its ballot). `None`: none.
+    pub fallback: Option<String>,
+    /// When the name was given (on the primary) or first heard (on a replica), in Unix ms.
+    pub fallback_since_ms: Option<u64>,
+    /// On a replica: the epoch of the primary whose renewal named the fallback.
+    pub fallback_heard_epoch: Option<u64>,
+}
+
+/// REQ: CLU-005 (ADR-1130, 3b) - what the primary keeps between ticks to name its fallback.
+#[derive(Debug, Default)]
+struct PrimaryState {
+    choice: Choice,
+    /// When this node was first seen leading (election clock).
+    led_since_ms: Option<u64>,
+    /// When each voter last granted this node a reply (election clock).
+    granted_ms: BTreeMap<String, u64>,
+}
+
+/// REQ: CLU-005 (ADR-1130, 3b) - the primary names its fallback once per tick, before `tick` builds
+/// the renewal that carries the name; a node that does not lead names nobody.
+fn name_for_tick(
+    cluster: &Cluster,
+    id: &Identity,
+    el: &mut Elector,
+    primary: &mut PrimaryState,
+    now: u64,
+) {
+    if el.leading().is_some() {
+        el.fallback = name_fallback(cluster, id, primary, true, now);
+    } else {
+        *primary = PrimaryState::default();
+        el.fallback = None;
+    }
+}
+
+/// REQ: CLU-005 (ADR-1130, 3f) - manual mode: nobody stands, but a primary still names the replica
+/// that would be the fallback, for the Cluster page (heartbeats carry it).
+fn manual_view(cluster: &Cluster, id: &Identity, primary: &mut PrimaryState, now: u64) {
+    let name = if cluster.is_primary() {
+        name_fallback(cluster, id, primary, false, now)
+    } else {
+        *primary = PrimaryState::default();
+        None
+    };
+    let since = name
+        .as_ref()
+        .map(|_| wall_since(now, primary.choice.since_ms));
+    cluster.set_failover_view(FailoverView {
+        fallback: name,
+        fallback_since_ms: since,
+        ..FailoverView::default()
+    });
+}
+
+/// REQ: CLU-005 (ADR-1130, 3g) - the fallback as this node knows it, with since when (Unix ms) and
+/// the epoch heard: the one it names (a primary), or the one it last heard in a renewal it granted
+/// (a replica, while that naming matches its ballot).
+fn fallback_known(
+    el: &Elector,
+    primary: &PrimaryState,
+    now: u64,
+) -> (Option<String>, Option<u64>, Option<u64>) {
+    if el.leading().is_some() {
+        let name = primary.choice.fallback.clone();
+        let since = name
+            .as_ref()
+            .map(|_| wall_since(now, primary.choice.since_ms));
+        (name, since, None)
+    } else if let Some(n) = el.valid_naming()
+        && n.fallback.is_some()
+    {
+        (
+            n.fallback.clone(),
+            Some(wall_since(now, n.heard_ms)),
+            Some(n.epoch),
+        )
+    } else {
+        (None, None, None)
+    }
+}
+
+/// The wall-clock time (Unix ms) of a moment on the election clock.
+fn wall_since(now: u64, then: u64) -> u64 {
+    crate::net::wall_ms().saturating_sub(now.saturating_sub(then))
+}
+
+/// REQ: CLU-005 (ADR-1130, 3b) - the replicas the primary may name: eligible and not a witness in
+/// the registry (the test of `answer`), not this node, up, not in maintenance, and `present` in
+/// the election. Pure but for `present`, so the rules are tested without a network.
+pub fn contenders(
+    registry: &[crate::node::NodeRecord],
+    members: &[Member],
+    self_id: &str,
+    gitops: bool,
+    wall_now: u64,
+    present: impl Fn(&str) -> bool,
+) -> Vec<Contender> {
+    members
+        .iter()
+        .filter(|m| m.node_id != self_id)
+        .filter(|m| {
+            registry
+                .iter()
+                .any(|n| n.node_id == m.node_id && n.eligible && !n.witness)
+        })
+        .filter(|m| m.up(wall_now) && m.in_maintenance(wall_now).is_none())
+        .filter(|m| present(&m.node_id))
+        .map(|m| Contender {
+            id: m.node_id.clone(),
+            applied: (m.applied_epoch.unwrap_or(m.epoch), m.applied_seq),
+            git_first: gitops && m.config_source == "gitops",
+        })
+        .collect()
+}
+
+/// REQ: CLU-005 (ADR-1130, 3b) - chooses the fallback for this tick and records the event when the
+/// name changes. `require_grants` is false in manual mode, which has no renewals: a replica is
+/// then present when it is up.
+fn name_fallback(
+    cluster: &Cluster,
+    id: &Identity,
+    st: &mut PrimaryState,
+    require_grants: bool,
+    now: u64,
+) -> Option<String> {
+    let led_since = *st.led_since_ms.get_or_insert(now);
+    // "Present in the election": it granted a renewal within a lease, or this primary has led for
+    // less than one lease (nobody had a chance to grant yet).
+    let recent_lead = now.saturating_sub(led_since) < LEASE_MS;
+    let granted = &st.granted_ms;
+    let gitops = id.meta.config_authority == "gitops";
+    let list = contenders(
+        &id.registry(),
+        &cluster.members(),
+        &id.meta.node_id,
+        gitops,
+        crate::net::wall_ms(),
+        |n| {
+            !require_grants
+                || recent_lead
+                || granted
+                    .get(n)
+                    .is_some_and(|t| now.saturating_sub(*t) <= LEASE_MS)
+        },
+    );
+    let next = choose_fallback(&st.choice, &list, now);
+    if next.fallback != st.choice.fallback {
+        match &next.fallback {
+            Some(n) => {
+                let why = if list.iter().any(|c| c.id == *n && c.git_first) {
+                    "Git-managed"
+                } else {
+                    "most caught up"
+                };
+                cluster.event("fallback_named", &id.meta.node_id, format!("{n} is the fallback: {why}"));
+            }
+            None => cluster.event(
+                "fallback_named",
+                &id.meta.node_id,
+                "no replica can be the fallback: none is up, eligible, out of maintenance and granting",
+            ),
+        }
+    }
+    st.choice = next;
+    st.choice.fallback.clone()
 }
 
 #[cfg(test)]
@@ -549,6 +737,7 @@ mod tests {
             round: 1,
             pre,
             applied: (0, 0),
+            fallback: None,
         };
         let mut b = Ballot::default();
         let r = decide_without_election(&mut b, &ask(false), 1_000, false);
@@ -564,6 +753,7 @@ mod tests {
             round: 1,
             pre: false,
             applied: (0, 0),
+            fallback: None,
         };
         let mut b = Ballot::default();
         assert!(decide_without_election(&mut b, &mk(1, "a"), 1_000, true).granted);
@@ -580,6 +770,135 @@ mod tests {
         assert!(!resumes_as_primary(Role::Replica, 1, true));
         assert!(!resumes_as_primary(Role::Primary, 0, true));
         assert!(!resumes_as_primary(Role::Primary, 1, false));
+    }
+
+    fn record(id: &str, eligible: bool, witness: bool) -> crate::node::NodeRecord {
+        crate::node::NodeRecord {
+            node_id: id.into(),
+            site: String::new(),
+            eligible,
+            advertise: Vec::new(),
+            joined: 0,
+            witness,
+            ephemeral: false,
+        }
+    }
+
+    fn member(id: &str, epoch: u64, applied_epoch: Option<u64>, seq: u64) -> Member {
+        Member {
+            node_id: id.into(),
+            last_seen_ms: 1_000_000,
+            epoch,
+            applied_epoch,
+            applied_seq: seq,
+            ..Member::default()
+        }
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3b) - a witness, a node that is down, one in maintenance, the primary
+    // itself and a replica that granted nothing for a lease are never contenders.
+    #[test]
+    fn clu_005_fallback_a_witness_is_never_named() {
+        let registry = [
+            record("a", true, false),
+            record("b", true, false),
+            record("c", true, false),
+            record("d", true, false),
+            record("e", true, false),
+            record("w", false, true),
+        ];
+        let mut members = vec![
+            member("b", 1, Some(1), 5),
+            member("c", 1, Some(1), 5),
+            member("d", 1, Some(1), 5),
+            member("e", 1, Some(1), 5),
+            member("w", 1, Some(1), 9),
+        ];
+        members[1].last_seen_ms = 0; // c: not heard for a long time
+        members[2].maintenance = Some(crate::net::MaintenanceWindow {
+            since_ms: 0,
+            until_ms: u64::MAX,
+            ..Default::default()
+        });
+        // (`members[2]` is d)
+        let wall = 1_001_000;
+        let list = contenders(&registry, &members, "a", false, wall, |_| true);
+        let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["b", "e"],
+            "no witness, no down node, none in maintenance"
+        );
+        // A replica that granted nothing for a lease is not present: it is renamed.
+        let present = |n: &str| n != "b";
+        let list = contenders(&registry, &members, "a", false, wall, present);
+        assert_eq!(
+            list.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["e"]
+        );
+        let held = Choice {
+            fallback: Some("b".into()),
+            since_ms: 0,
+            behind_since_ms: None,
+        };
+        assert_eq!(
+            choose_fallback(&held, &list, 5).fallback.as_deref(),
+            Some("e")
+        );
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3b) - the rank is the data epoch and the applied seq the vote check
+    // compares, not `Member::epoch` (the larger of the role epoch and the data epoch).
+    #[test]
+    fn clu_005_fallback_the_rank_uses_the_data_epoch() {
+        let registry = [
+            record("a", true, false),
+            record("b", true, false),
+            record("c", true, false),
+        ];
+        // Both report epoch 5 (a role epoch). b's data is from epoch 2 with seq 90; c's from epoch
+        // 3 with seq 1: c is the more caught up, as the vote check sees it.
+        let members = [member("b", 5, Some(2), 90), member("c", 5, Some(3), 1)];
+        let list = contenders(&registry, &members, "a", false, 1_000_500, |_| true);
+        assert_eq!(list[0].applied, (2, 90));
+        assert_eq!(list[1].applied, (3, 1));
+        assert_eq!(
+            choose_fallback(&Choice::default(), &list, 0)
+                .fallback
+                .as_deref(),
+            Some("c")
+        );
+        // A node that does not send the field is ranked by `Member::epoch`.
+        let members = [member("b", 5, None, 90), member("c", 5, Some(3), 1)];
+        let list = contenders(&registry, &members, "a", false, 1_000_500, |_| true);
+        assert_eq!(list[0].applied, (5, 90));
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3b) - under a `gitops` authority a Git-managed replica is flagged to
+    // rank first; under a `file` authority nobody is.
+    #[test]
+    fn clu_005_fallback_gitops_flags_the_git_managed_contender() {
+        let registry = [
+            record("a", true, false),
+            record("b", true, false),
+            record("c", true, false),
+        ];
+        let mut c = member("c", 1, Some(1), 1);
+        c.config_source = "gitops".into();
+        let members = [member("b", 1, Some(1), 9), c];
+        let git = contenders(&registry, &members, "a", true, 1_000_500, |_| true);
+        assert_eq!(
+            git.iter().map(|c| c.git_first).collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert_eq!(
+            choose_fallback(&Choice::default(), &git, 0)
+                .fallback
+                .as_deref(),
+            Some("c")
+        );
+        let file = contenders(&registry, &members, "a", false, 1_000_500, |_| true);
+        assert!(file.iter().all(|c| !c.git_first));
     }
 
     /// REQ: CLU-005 (ADR-154, GitHub issue #3) — an emergency primary hands over only under
