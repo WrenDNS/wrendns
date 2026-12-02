@@ -436,6 +436,13 @@ fn plan_sink(
             );
         }
     }
+    if by_file && src.cluster.is_some() {
+        // REQ: API-016, CLU-003 (ADR-1129) - the telemetry settings are node-local: the stored row
+        // is hidden only on the nodes whose files define the name.
+        warnings.push(format!(
+            "On this node the file's sink stays. Members whose configuration files do not define `{name}` run this stored sink: there it stops and its kept batches are deleted."
+        ));
+    }
     if redirect.is_some() {
         warnings.push(format!(
             "This points `{name}`'s token at a secret another entry uses: the change is audited as credential.redirect and raises the credential_redirected alert."
@@ -449,7 +456,7 @@ fn plan_sink(
         recent_queries: 0,
         impact: if by_file {
             // REQ: API-016, API-014 (ADR-1129) - only the stored copy goes; nothing runs differently.
-            "Removes the copy of this sink stored through the API, which the sink of the same name in the configuration file hides and which is not running. The sink defined in the file stays and keeps running, and the batches it kept on disk stay.".to_owned()
+            "Removes the copy of this sink stored through the API, which the sink of the same name in this node's configuration file hides and which is not running here. The sink defined in the file stays and keeps running, and the batches it kept on disk stay. A member whose files do not define the name runs the stored copy: there it stops.".to_owned()
         } else {
             "Started, changed or stopped on every node within seconds, without a restart. A removed sink sends what it holds and ends, and the batches it kept on disk are deleted.".to_owned()
         },
@@ -458,6 +465,7 @@ fn plan_sink(
         candidate: merged,
         redirect,
         node: None,
+        hidden_by_file: by_file,
     })
 }
 
@@ -558,6 +566,7 @@ fn plan_otlp(
         candidate: merged,
         redirect,
         node: None,
+        hidden_by_file: false,
     })
 }
 

@@ -24,6 +24,7 @@
     try {
       list = await api.sinks();
       error = null;
+      if (!removing) removeError = null;
     } catch (e) {
       error = e;
     }
@@ -35,19 +36,46 @@
   };
 
   // REQ: API-016, API-014 (ADR-1129) - the stored copy a file's sink hides: asked about first, then deleted.
+  // The confirmation shows what the server's dry run says (a delete forwarded from a replica is judged
+  // by the primary, whose files can differ from this node's), not a fixed text.
   let confirming = $state<string | null>(null);
   let removing = $state(false);
   let removeError = $state<unknown>(null);
+  let removeImpact = $state<{ impact?: string; warnings: string[] } | null>(null);
+  async function askRemove(name: string) {
+    removing = true;
+    removeError = null;
+    removeImpact = null;
+    try {
+      const d = await api.deleteEntry('sinks', name, true);
+      removeImpact = { impact: d.impact, warnings: d.warnings ?? [] };
+      confirming = name;
+    } catch (e) {
+      removeError = e;
+      await load();
+    } finally {
+      removing = false;
+    }
+  }
+  function cancelRemove() {
+    confirming = null;
+    removeImpact = null;
+    removeError = null;
+  }
   async function removeHidden(name: string) {
     removing = true;
     removeError = null;
     try {
       await api.deleteEntry('sinks', name);
       confirming = null;
+      removeImpact = null;
       await load();
       reloadSoon();
     } catch (e) {
       removeError = e;
+      confirming = null;
+      removeImpact = null;
+      await load();
     } finally {
       removing = false;
     }
@@ -114,13 +142,15 @@
           {#if s.reason}<span class="bad-text">{s.reason}</span>{/if}
           {#if s.hiddenByFile && isAdmin}
             {#if confirming === s.name}
-              <span class="small" data-testid="sink-hidden-confirm-text">
-                Remove the copy stored through the API? The sink defined in the configuration file stays and keeps running.
+              <span class="small" role="status" data-testid="sink-hidden-confirm-text">
+                Remove the copy stored through the API?
+                {removeImpact?.impact ?? 'The sink defined in the configuration file stays and keeps running.'}
+                {#each removeImpact?.warnings ?? [] as w (w)}<span class="warn-text" data-testid="sink-hidden-warning"> {w}</span>{/each}
               </span>
               <button class="link small danger" disabled={removing} data-testid="sink-hidden-confirm" onclick={() => removeHidden(s.name)}>Remove the stored copy</button>
-              <button class="link small" disabled={removing} data-testid="sink-hidden-cancel" onclick={() => (confirming = null)}>Cancel</button>
+              <button class="link small" disabled={removing} data-testid="sink-hidden-cancel" onclick={cancelRemove}>Cancel</button>
             {:else}
-              <button class="link small danger" disabled={removing} data-testid="sink-hidden-remove" onclick={() => (confirming = s.name)}>Remove</button>
+              <button class="link small danger" disabled={removing} data-testid="sink-hidden-remove" aria-label={`Remove the stored copy of ${s.name}`} onclick={() => askRemove(s.name)}>Remove</button>
             {/if}
           {/if}
           {#if s.tokenSource === 'stored'}
@@ -170,5 +200,8 @@
   }
   .bad-text {
     color: var(--bad);
+  }
+  .warn-text {
+    color: var(--warn-strong, var(--warn));
   }
 </style>

@@ -4799,16 +4799,21 @@ export interface paths {
          *     A webhook's token is a name, never a value: `token_ref` names a stored secret (422
          *     `secret_missing` when none has that name); `token_file`, `tls_ca` and a password in a URL are
          *     set in the configuration file, not through the API. Admins only: an operator or an agent is
-         *     refused (403). A sink the config files define is read-only here (409 `set_by_file`). The sink
+         *     refused (403). A sink the config files define is read-only here (409 `set_by_file`), a `PUT`
+         *     always; a copy stored through the API under that name can be removed with a `DELETE`. The sink
          *     starts, changes or stops on every node within seconds, without a restart. Under a Git source
          *     the write is refused (409 `gitops_managed`).
          */
         put: operations["put_sink"];
         post?: never;
         /**
-         * Remove an event sink that the API added.
+         * Remove an event sink that the API added, or the stored copy that a file's sink hides.
          * @description API-016 (T23.11). The sink sends what it holds (one try, within 2 seconds) and stops on every
-         *     node; the batches it kept on disk are deleted. Under a Git source the delete is refused (409
+         *     node; the batches it kept on disk are deleted. When the node's configuration files define the
+         *     name and a copy of it is stored through the API, only that copy is deleted: the file's sink
+         *     stays and keeps running, and the batches it kept on disk stay (ADR-1129). A member whose files
+         *     do not define the name runs the stored copy, and it stops there. The dry run says which case
+         *     applies. Under a Git source the delete is refused (409
          *     `gitops_managed`) unless the node left this stored sink out at load (its URL holds a
          *     credential): the primary then deletes it (ADR-048, amended 2026-12-02).
          */
@@ -26605,7 +26610,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `set_by_file`: the config files define it; `gitops_managed`: the configuration comes from Git and the sink is not one this node left out at load. */
+            /** @description `set_by_file`: the config files define it and no copy is stored through the API; `gitops_managed`: the configuration comes from Git and the sink is not one this node left out at load. */
             409: {
                 headers: {
                     [name: string]: unknown;

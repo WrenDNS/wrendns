@@ -2083,3 +2083,91 @@ async fn api_014_git_refuses_a_delete_of_a_hidden_stored_sink() {
         assert_eq!(stored(&h, SINK), ["fromfile"], "the row stays");
     }
 }
+
+/// REQ: API-016, CLU-003 (ADR-1129) - the telemetry settings are node-local, so on a cluster the
+/// hidden row is hidden only on the nodes whose files define the name. The plan of the delete (a
+/// dry run too) says that a member whose files do not define it runs the stored sink and stops it;
+/// a standalone node has no such member and no such warning. The file sink's text is unchanged.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_a_cluster_delete_warns_that_members_without_the_file_sink_run_the_copy() {
+    let toml = "[[telemetry.sink]]\nname = \"fromfile\"\ntype = \"webhook\"\nurl = \"https://f.example/in\"\n";
+    let row = json!({"type": "webhook", "url": "https://stored.example/in"});
+    let (h, _c, _d) = primary_with_rows("api", toml, &[(SINK, "fromfile", row)]).await;
+    let target = format!("{SINKS}/fromfile");
+    for t in [format!("{target}?dryRun=true"), target.clone()] {
+        let (s, _, out) = h.call("DELETE", &t, None).await;
+        assert_eq!(s, StatusCode::OK, "{t}: {out}");
+        let w = out["warnings"].to_string();
+        assert!(
+            w.contains("Members whose configuration files do not define `fromfile` run this stored sink: there it stops and its kept batches are deleted"),
+            "{out}"
+        );
+        assert!(
+            out["impact"]
+                .as_str()
+                .unwrap()
+                .contains("sink defined in the file stays and keeps running"),
+            "{out}"
+        );
+    }
+    // A standalone node: no other member, no warning.
+    let (h, _) =
+        hidden_stored(&json!({"type": "webhook", "url": "https://stored.example/in"})).await;
+    let (_, _, out) = h
+        .call("DELETE", &format!("{SINKS}/fromfile?dryRun=true"), None)
+        .await;
+    assert!(
+        !out["warnings"].to_string().contains("Members whose"),
+        "{out}"
+    );
+}
+
+/// REQ: API-016, API-014 (ADR-1129) - after the delete, a reload (the files and the stored rows read
+/// again, the sinks applied) leaves the file's sink running and its kept batches on disk, and the
+/// list has the one item of that name.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_reload_after_the_delete_keeps_the_file_sink_and_its_spill() {
+    let (h, spill) =
+        hidden_stored(&json!({"type": "webhook", "url": "https://stored.example/in"})).await;
+    let kept = std::fs::read_to_string(&spill).unwrap();
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/fromfile"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    reload(&h).await;
+    apply_sinks(&h).await;
+    assert!(running(&h, "fromfile") && running(&h, "other"));
+    assert_eq!(std::fs::read_to_string(&spill).unwrap(), kept);
+    let hidden = h.src.config.load_full().telemetry.managed_sink_hidden.len();
+    assert_eq!(hidden, 0, "no hidden row is left");
+    let (_, _, list) = h.call("GET", SINKS, None).await;
+    let n = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["name"] == "fromfile")
+        .count();
+    assert_eq!(n, 1, "{list}");
+}
+
+/// REQ: API-014 (ADR-1129) - the Git advice (`keepInGit`) is left out of the answer to a delete of a
+/// hidden stored sink, as the plan decided (the file's sink stays, Git holds nothing new), on a node
+/// whose own `config_source` is `gitops` and that has no cluster (so the delete is not refused). A
+/// delete of a stored sink no file defines still carries the advice.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_014_a_hidden_delete_on_a_git_source_node_carries_no_git_advice() {
+    let h = with_toml(
+        "[cluster]\nconfig_source = \"gitops\"\n\n[[telemetry.sink]]\nname = \"fromfile\"\ntype = \"webhook\"\nurl = \"https://f.example/in\"\n",
+    );
+    let state = h.auth.state();
+    for n in ["fromfile", "plain"] {
+        state
+            .put_managed(SINK, n, &webhook().to_string(), None, None, 1, "test")
+            .unwrap();
+    }
+    reload(&h).await;
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/fromfile"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(out["keepInGit"].is_null(), "{out}");
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/plain"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(out["keepInGit"].is_string(), "{out}");
+}

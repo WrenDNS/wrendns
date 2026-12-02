@@ -2569,6 +2569,21 @@ mod tests {
     use super::*;
     use crate::pipeline::{Handler, Policy};
 
+    // REQ: API-016, API-014 (ADR-1129) - a stored sink hidden by a file's sink is not a setting read at
+    // start: its appearing or going is no change that needs a restart.
+    #[test]
+    fn api_016_a_hidden_stored_sink_is_not_a_change_read_at_start() {
+        let a = wrendns_config::TelemetryConfig::default();
+        let mut b = a.clone();
+        b.managed_sink_hidden.push(
+            serde_json::from_value(serde_json::json!({
+                "name": "x", "type": "webhook", "url": "https://a.example/in"
+            }))
+            .unwrap(),
+        );
+        assert_eq!(telemetry_at_start(&a), telemetry_at_start(&b));
+    }
+
     // REQ: DNS-901 (ADR-1090 point 2) — a reload that leaves the file alone but changes what the
     // wildcard default resolves to must rebind the listener: the bound form carries the effective
     // gate, so it differs between a host with and without a public IPv4 address, and never for a
