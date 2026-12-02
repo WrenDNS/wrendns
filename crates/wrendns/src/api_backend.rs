@@ -8981,6 +8981,26 @@ impl ApiBackend {
                 ManagedError::State(e) => Problem::internal(e.to_string()),
             })?;
             provenance(&w.by, version);
+            // REQ: API-014 (ADR-1118, review of 2026-12-01) - a stored sink or OTLP export that
+            // was removed or replaced may have held a credential: its old bytes leave state.db
+            // and its WAL now, not at the next checkpoint.
+            if matches!(w.kind, ManagedKind::Sink | ManagedKind::Otlp)
+                && (plan.before.is_some() || SINK_WAL.due())
+            {
+                let state = Arc::clone(&state);
+                let done = tokio::task::spawn_blocking(move || state.checkpoint()).await;
+                match done {
+                    Ok(Ok(done)) => SINK_WAL.answer(done),
+                    Ok(Err(e)) => {
+                        SINK_WAL.answer(false);
+                        tracing::warn!("sinks: the state WAL could not be checkpointed: {e}");
+                    }
+                    Err(e) => {
+                        SINK_WAL.answer(false);
+                        tracing::warn!("sinks: the state WAL checkpoint failed: {e}");
+                    }
+                }
+            }
             let (tx, rx) = tokio::sync::oneshot::channel();
             let applied = src.reload.send(tx).await.is_ok() && rx.await.unwrap_or(false);
             if !applied {
@@ -9003,6 +9023,36 @@ impl ApiBackend {
             Ok(change(true, version))
         });
         detach_write(dry_run, work)
+    }
+}
+
+/// REQ: API-014 (ADR-1118, review of 2026-12-01) - whether the state WAL still owes a truncating
+/// checkpoint after a sink or OTLP delete or replace. One another connection kept from finishing
+/// (`false`) is tried again at the next sink or OTLP write, and said once (as the CMDB thread does).
+struct SinkWal {
+    due: std::sync::atomic::AtomicBool,
+    warned: std::sync::atomic::AtomicBool,
+}
+
+static SINK_WAL: SinkWal = SinkWal {
+    due: std::sync::atomic::AtomicBool::new(false),
+    warned: std::sync::atomic::AtomicBool::new(false),
+};
+
+impl SinkWal {
+    fn due(&self) -> bool {
+        self.due.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Takes the checkpoint's answer; the first `false` is logged.
+    fn answer(&self, done: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.due.store(!done, Relaxed);
+        if !done && !self.warned.swap(true, Relaxed) {
+            tracing::warn!(
+                "sinks: the state WAL could not be emptied yet (another connection was busy): the old sink or export may stay in state.db-wal until the next sink or OTLP write or checkpoint"
+            );
+        }
     }
 }
 

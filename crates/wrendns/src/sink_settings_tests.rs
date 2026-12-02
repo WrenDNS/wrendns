@@ -806,9 +806,34 @@ async fn plant_left_out(h: &Harness) {
     assert!(t.managed_otlp_left_out.is_some());
 }
 
+/// Which of `planted` are in `state.db` or `state.db-wal` of the node's data directory.
+fn on_disk(h: &Harness, planted: &[&'static str]) -> Vec<String> {
+    let mut found = Vec::new();
+    for file in ["state.db", "state.db-wal"] {
+        let bytes = std::fs::read(h.dir_path().join(file)).unwrap_or_default();
+        for p in planted {
+            if bytes.windows(p.len()).any(|w| w == p.as_bytes()) {
+                found.push(format!("{p} in {file}"));
+            }
+        }
+    }
+    found
+}
+
+/// The stored rows [`plant_left_out`] wrote, copied into the main file as on a node that has
+/// restarted since (so a WAL the delete did not empty leaves them there).
+fn settle(h: &Harness) {
+    assert!(h.auth.state().checkpoint().unwrap(), "checkpointed");
+    let found = on_disk(h, &PLANTED);
+    let in_main = found.iter().filter(|f| f.ends_with("state.db")).count();
+    assert_eq!(in_main, 3, "{found:?}");
+}
+
+const PLANTED: [&str; 3] = ["PlantedS1nk", "PlantedSys9", "PlantedOtlp"];
+
 /// No planted secret in `text`.
 fn no_planted(text: &str) {
-    for p in ["PlantedS1nk", "PlantedSys9", "PlantedOtlp"] {
+    for p in PLANTED {
         assert!(!text.contains(p), "{p} in {text}");
     }
 }
@@ -816,11 +841,13 @@ fn no_planted(text: &str) {
 /// REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) - a sink or OTLP export left out at
 /// upgrade is listed, and so it can be removed: `DELETE` answers 200 with the entry before (its
 /// URL redacted), the stored row (which holds the credential) is gone, and the list no longer
-/// shows it. The answer and the audit hold no secret.
+/// shows it. The answer and the audit hold no secret, and neither do `state.db` and its WAL
+/// afterwards (a truncating checkpoint after the delete; review of 2026-12-01).
 #[tokio::test]
 async fn api_014_a_left_out_sink_or_export_can_be_deleted() {
     let h = bare();
     plant_left_out(&h).await;
+    settle(&h);
     let state = h.auth.state();
     // The UI's sink editor lists it as made in the UI, so it offers Remove.
     let entries_of = |v: &Value| -> Vec<String> {
@@ -892,15 +919,19 @@ async fn api_014_a_left_out_sink_or_export_can_be_deleted() {
     no_planted(&audit);
     assert!(audit.contains("?secret=<redacted>"), "{audit}");
     assert!(audit.contains("?jwt=<redacted>"), "{audit}");
+    let found = on_disk(&h, &PLANTED);
+    assert!(found.is_empty(), "the deleted rows' bytes stay: {found:?}");
 }
 
 /// REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) - a `PUT` with a clean URL replaces a
 /// sink or OTLP export left out at upgrade, and is seen to: the answer's `before` is the stored
-/// entry (its URL redacted), and the entry then runs.
+/// entry (its URL redacted), and the entry then runs. The replaced rows' bytes are gone from
+/// `state.db` and its WAL (review of 2026-12-01).
 #[tokio::test]
 async fn api_014_a_put_replaces_a_left_out_sink_or_export() {
     let h = bare();
     plant_left_out(&h).await;
+    settle(&h);
     let (s, _, out) = h
         .call("PUT", &format!("{SINKS}/old"), Some(&webhook()))
         .await;
@@ -942,6 +973,12 @@ async fn api_014_a_put_replaces_a_left_out_sink_or_export() {
         "the stored row was replaced"
     );
     no_planted(&h.audit_text());
+    // `old2` was neither removed nor replaced: only it is still there.
+    let found = on_disk(&h, &PLANTED);
+    assert!(
+        found.iter().all(|f| f.starts_with("PlantedSys9")),
+        "the replaced rows' bytes stay: {found:?}"
+    );
 }
 
 /// The entries an older primary stored: a sink with `?secret=`, a clean sink, and an OTLP
