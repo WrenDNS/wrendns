@@ -3032,7 +3032,7 @@ test('clu_005 the Cluster page marks the fallback node and moves the mark', asyn
     qps: 1, servfailPercent: 0, upstreamP90Ms: 12, uptimeSeconds: 3600, restarts: 0, cacheEntries: 5,
     cacheHitPercent: 80, querySharePercent: 10, ...o,
   });
-  const view = (fallback: string | null, active = true) => ({
+  const view = (fallback: string | null, active = true, heardEpoch: number | null = null) => ({
     enabled: true, clusterId: 'c1', name: 'home', thisNode: 'id-a', newestConfigSeq: 9, healthy: true,
     checks: [{ id: 'peers_up', ok: true, summary: 'All 3 nodes are up' }],
     events: [], conflicts: [], authority: 'primary',
@@ -3042,7 +3042,7 @@ test('clu_005 the Cluster page marks the fallback node and moves the mark', asyn
       fallback,
       fallbackSite: fallback === 'id-b' ? 'replica-b' : fallback === 'id-a' ? 'replica-a' : null,
       fallbackSince: fallback ? Date.now() - 600_000 : null,
-      fallbackHeardEpoch: null,
+      fallbackHeardEpoch: heardEpoch,
     },
     nodes: [
       node({ nodeId: 'id-a', site: 'replica-a', thisNode: true, link: 'self', rttMs: null }),
@@ -3066,11 +3066,16 @@ test('clu_005 the Cluster page marks the fallback node and moves the mark', asyn
     // The Failover line names it, with the time it was named, and links to its help.
     const line = page.getByTestId('cluster-fallback');
     await expect(line).toContainText('fallback: replica-b since');
+    await expect(line).toHaveText(/fallback: replica-b since \d{1,2}:\d{2}/);
     await expect(line).not.toContainText('manual: nobody stands');
     await expect(page.getByRole('button', { name: 'Help: The fallback stands first' })).toBeVisible();
     // Under manual failover nobody stands automatically, and the line says so.
     current = view('id-b', false);
     await expect(line).toContainText('(manual: nobody stands automatically)', { timeout: 10_000 });
+    // A replica's view carries the epoch of the renewal that named the fallback: the same line and badge.
+    current = view('id-b', true, 4);
+    await expect(line).toHaveText(/fallback: replica-b since \d{1,2}:\d{2}/, { timeout: 10_000 });
+    await expect(page.locator('#node-id-b').getByTestId('cluster-node-fallback')).toHaveText('Fallback');
     // The primary names another replica: the badge moves.
     current = view('id-a');
     await expect(page.locator('#node-id-a').getByTestId('cluster-node-fallback')).toHaveText('Fallback', { timeout: 10_000 });

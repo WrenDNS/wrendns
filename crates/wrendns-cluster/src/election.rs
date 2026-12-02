@@ -507,9 +507,15 @@ impl Elector {
             self.phase,
             Phase::PreCandidate { .. } | Phase::Candidate { .. }
         ) {
-            self.fallback_until_ms = 0;
+            // REQ: CLU-005 (ADR-1130, 3d) - a fallback inside its ask window keeps it and tries again
+            // at the next tick: a store that failed is no failed round, and the window is spent
+            // once per lapse (it would not open again).
+            let in_window = self.may_stand() && now_ms < self.fallback_until_ms;
+            if !in_window {
+                self.fallback_until_ms = 0;
+            }
             self.phase = Phase::Follower;
-            self.next_try_ms = now_ms + retry_ms;
+            self.next_try_ms = if in_window { now_ms } else { now_ms + retry_ms };
         }
     }
 
@@ -823,6 +829,11 @@ impl Elector {
             self.fallback_until_ms = 0;
             // REQ: CLU-005 (ADR-1130, 3a) - a naming only from a real ask this voter granted.
             self.take_naming(ask, now_ms);
+            // The flags below describe the current lapse only: a renewal granted ends it.
+            if let Some(n) = self.naming.as_mut() {
+                n.fallback_behind = false;
+                n.granted_ms = 0;
+            }
         } else {
             self.note_fallback_ask(ask, reply.granted, now_ms);
         }
@@ -851,6 +862,8 @@ impl Elector {
         {
             if matches!(self.phase, Phase::Leader { .. }) {
                 out.push(Out::StepDown { epoch: e });
+                // A deposed leader is no fallback with a window running.
+                self.fallback_until_ms = 0;
             }
             // REQ: CLU-005 (ADR-1130, 4) - a newer epoch seen by a candidate: it releases its own lease.
             self.leave_candidacy(now_ms);
@@ -934,6 +947,8 @@ impl Elector {
                 grants,
             } if grants.len() >= majority => {
                 self.max_epoch = self.max_epoch.max(epoch);
+                // The window of the fallback ends with its win.
+                self.fallback_until_ms = 0;
                 self.phase = Phase::Leader {
                     epoch,
                     round,
@@ -1709,6 +1724,96 @@ mod tests {
         // A naming that no longer matches the ballot is void.
         v.ballot.epoch = 9;
         assert!(v.valid_naming().is_none());
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3d) - the "fallback is behind" flag describes the lapse it was set in:
+    // a renewal granted afterwards (the primary lives) clears it, so the gate is not open for good.
+    #[test]
+    fn clu_005_fallback_a_granted_renewal_clears_the_behind_flag_and_the_grant_time() {
+        let mut c = follower("c", Some("b"), 25_000);
+        c.applied = (1, 10);
+        let behind = Ask {
+            epoch: 2,
+            candidate: "b".into(),
+            round: 7,
+            pre: true,
+            applied: (1, 5),
+            fallback: None,
+        };
+        let _ = c.on_ask(&behind, 40_100);
+        assert!(c.valid_naming().is_some_and(|n| n.fallback_behind));
+        // The link heals: the primary's next renewal is granted, naming the same fallback.
+        let (r, _) = c.on_ask(&renewal(1, "a", Some("b")), 40_200);
+        assert!(r.granted);
+        let n = c.valid_naming().expect("the same naming");
+        assert!(!n.fallback_behind && n.granted_ms == 0, "{n:?}");
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3d) - the window belongs to the fallback that is standing: a win ends
+    // it, and so does the step-down of that leader.
+    #[test]
+    fn clu_005_fallback_a_win_and_a_step_down_end_the_window() {
+        let win = |b: &mut Elector| {
+            let _ = b.tick(40_000, 4_000);
+            let Phase::PreCandidate { round, .. } = b.phase else {
+                panic!("a pre-vote")
+            };
+            let _ = b.on_reply(
+                "c",
+                &Reply {
+                    round,
+                    granted: true,
+                    epoch: 1,
+                },
+                40_100,
+            );
+            let Phase::Candidate { round, .. } = b.phase else {
+                panic!("a real round")
+            };
+            assert!(b.fallback_window_until_ms() > 0);
+            let _ = b.on_reply(
+                "c",
+                &Reply {
+                    round,
+                    granted: true,
+                    epoch: 2,
+                },
+                40_200,
+            );
+        };
+        let mut b = follower("b", Some("b"), 25_000);
+        win(&mut b);
+        assert!(matches!(b.phase, Phase::Leader { .. }));
+        assert_eq!(b.fallback_window_until_ms(), 0, "ended by the win");
+        // A window that a leader still held (a step-down before any win cleared it) is gone too.
+        let mut b = follower("b", Some("b"), 25_000);
+        win(&mut b);
+        b.fallback_until_ms = 60_000;
+        let outs = b.observe(9, 41_000);
+        assert!(outs.contains(&Out::StepDown { epoch: 2 }));
+        assert_eq!(b.fallback_window_until_ms(), 0, "ended by the step-down");
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3d) - a pre-vote round given up because the ballot could not be stored
+    // is no failed round: the fallback keeps its window, tries again at the next tick, and the
+    // window does not open a second time.
+    #[test]
+    fn clu_005_fallback_an_unstored_round_keeps_the_window() {
+        let mut b = follower("b", Some("b"), 25_000);
+        let _ = b.tick(40_000, 4_000);
+        let until = b.fallback_window_until_ms();
+        assert_eq!(until, 40_000 + FALLBACK_ASK_MS);
+        b.give_up_round(40_000, 4_000);
+        assert_eq!(b.phase, Phase::Follower);
+        assert_eq!(b.fallback_window_until_ms(), until, "the window stays");
+        let outs = b.tick(40_250, 4_000);
+        assert!(matches!(b.phase, Phase::PreCandidate { .. }), "{outs:?}");
+        assert_eq!(b.fallback_window_until_ms(), until, "not opened again");
+        // A replica that is not the fallback has no window to keep: today's retry after `retry_ms`.
+        let mut c = follower("c", Some("b"), 25_000);
+        let _ = c.tick(40_000 + FALLBACK_WAIT_MS + 1_000, 4_000);
+        c.give_up_round(44_000, 4_000);
+        assert!(c.tick(44_250, 4_000).is_empty(), "waits its retry");
     }
 
     fn renewal_pre(who: &str, named: &str) -> Ask {

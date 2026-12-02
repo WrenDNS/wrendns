@@ -1519,6 +1519,16 @@ impl Cluster {
             .clone()
     }
 
+    /// REQ: CLU-005 (ADR-1130, 3c) - the fallback this node names as the primary, for its heartbeat:
+    /// only its own choice, never a naming it heard from another primary.
+    fn own_fallback(&self) -> Option<String> {
+        if !self.is_primary() {
+            return None;
+        }
+        let v = self.failover_view();
+        if v.own_choice { v.fallback } else { None }
+    }
+
     pub(crate) fn set_failover_view(&self, v: crate::failover::FailoverView) {
         *self
             .failover_view
@@ -2769,11 +2779,7 @@ impl Cluster {
                     .filter(|u| !u.is_empty()),
                 // REQ: CLU-005 (ADR-1130, 3c) - the primary names its fallback; the data epoch is
                 // what the primary ranks replicas by.
-                fallback: if self.is_primary() {
-                    self.failover_view().fallback
-                } else {
-                    None
-                },
+                fallback: self.own_fallback(),
                 applied_epoch: Some(l.epoch),
             })),
         }

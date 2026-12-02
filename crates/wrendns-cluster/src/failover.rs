@@ -41,11 +41,15 @@ const RELOAD: Duration = Duration::from_secs(5);
 
 /// The cluster's voters (eligible nodes and witnesses), sorted.
 pub fn voters(id: &Identity) -> Vec<String> {
-    let mut v: Vec<String> = id
-        .registry()
-        .into_iter()
-        .filter(crate::node::NodeRecord::voter)
-        .map(|n| n.node_id)
+    voters_of(&id.registry())
+}
+
+/// The voters of a registry already read (one read of `nodes.json` per tick, not one per use).
+fn voters_of(registry: &[crate::node::NodeRecord]) -> Vec<String> {
+    let mut v: Vec<String> = registry
+        .iter()
+        .filter(|n| n.voter())
+        .map(|n| n.node_id.clone())
         .collect();
     v.sort();
     v.dedup();
@@ -143,13 +147,14 @@ fn answer_with_election(
     now: u64,
     store: impl FnOnce(&Ballot) -> Result<(), String>,
 ) -> Result<Reply, String> {
-    let (ballot, phase) = (el.ballot.clone(), el.phase.clone());
+    // The whole elector: `on_ask` also moves the naming, the window and the epoch seen, and a
+    // refused answer must leave none of them changed.
+    let saved = el.clone();
     let (reply, outs) = el.on_ask(ask, now);
     if outs.contains(&Out::Persist)
         && let Err(e) = store(&el.ballot)
     {
-        el.ballot = ballot;
-        el.phase = phase;
+        *el = saved;
         return Err(e);
     }
     Ok(reply)
@@ -342,7 +347,8 @@ fn step(
         manual_view(cluster, id, primary, now);
         return Vec::new();
     }
-    let voters = voters(id);
+    let registry = id.registry();
+    let voters = voters_of(&registry);
     // Only a node holding the cluster key may stand: a winner must be able to sign.
     let can_lead = id.meta.eligible && !id.meta.witness && id.holds_ca();
     if guard
@@ -427,7 +433,7 @@ fn step(
             primary.granted_ms.insert(from, now);
         }
     }
-    name_for_tick(cluster, id, el, primary, now);
+    name_for_tick(cluster, id, &registry, el, primary, now);
     let jitter = rand::random::<u64>() % (LEASE_MS / 2);
     // REQ: CLU-005 (T24.26) — the round a leader is about to leave, for the debug line below.
     let before = leader_round(el);
@@ -449,6 +455,7 @@ fn step(
         },
         ballot_epoch: el.ballot.epoch,
         ballot_for: el.ballot.candidate.clone(),
+        own_choice: el.leading().is_some(),
         fallback: fb_name,
         fallback_since_ms: fb_since,
         fallback_heard_epoch: fb_epoch,
@@ -623,6 +630,9 @@ pub struct FailoverView {
     /// node names (when it is the primary, also in manual failover), or the one it last heard in a
     /// renewal it granted (a replica, only while that naming matches its ballot). `None`: none.
     pub fallback: Option<String>,
+    /// Whether `fallback` is this node's own choice as the leading primary (or the manual-mode
+    /// primary), not a naming heard from another primary: only that goes into a heartbeat.
+    pub own_choice: bool,
     /// When the name was given (on the primary) or first heard (on a replica), in Unix ms.
     pub fallback_since_ms: Option<u64>,
     /// On a replica: the epoch of the primary whose renewal named the fallback.
@@ -644,12 +654,13 @@ struct PrimaryState {
 fn name_for_tick(
     cluster: &Cluster,
     id: &Identity,
+    registry: &[crate::node::NodeRecord],
     el: &mut Elector,
     primary: &mut PrimaryState,
     now: u64,
 ) {
     if el.leading().is_some() {
-        el.fallback = name_fallback(cluster, id, primary, true, now);
+        el.fallback = name_fallback(cluster, id, registry, primary, true, now);
     } else {
         *primary = PrimaryState::default();
         el.fallback = None;
@@ -660,7 +671,7 @@ fn name_for_tick(
 /// that would be the fallback, for the Cluster page (heartbeats carry it).
 fn manual_view(cluster: &Cluster, id: &Identity, primary: &mut PrimaryState, now: u64) {
     let name = if cluster.is_primary() {
-        name_fallback(cluster, id, primary, false, now)
+        name_fallback(cluster, id, &id.registry(), primary, false, now)
     } else {
         *primary = PrimaryState::default();
         None
@@ -669,6 +680,7 @@ fn manual_view(cluster: &Cluster, id: &Identity, primary: &mut PrimaryState, now
         .as_ref()
         .map(|_| wall_since(now, primary.choice.since_ms));
     cluster.set_failover_view(FailoverView {
+        own_choice: true,
         fallback: name,
         fallback_since_ms: since,
         ..FailoverView::default()
@@ -742,6 +754,7 @@ pub fn contenders(
 fn name_fallback(
     cluster: &Cluster,
     id: &Identity,
+    registry: &[crate::node::NodeRecord],
     st: &mut PrimaryState,
     require_grants: bool,
     now: u64,
@@ -753,7 +766,7 @@ fn name_fallback(
     let granted = &st.granted_ms;
     let gitops = id.meta.config_authority == "gitops";
     let list = contenders(
-        &id.registry(),
+        registry,
         &cluster.members(),
         &id.meta.node_id,
         gitops,
@@ -939,6 +952,22 @@ mod tests {
             Some("z")
         );
         assert_eq!((y.ballot.epoch, y.ballot.candidate.as_str()), (1, "z"));
+    }
+
+    // REQ: CLU-005 (fork #264, ADR-1130) - an answer that is refused because its vote could not be
+    // stored leaves the whole elector as it was: the naming, the window and the epoch seen too.
+    #[test]
+    fn clu_005_fork_264_a_refused_answer_leaves_the_naming_and_the_window_alone() {
+        let mut y = voter("y");
+        let named = Ask {
+            fallback: Some("q".into()),
+            ..real_ask(5, "z")
+        };
+        let r = answer_with_election(&mut y, &named, 1_000, |_| Err("disk full".to_owned()));
+        assert_eq!(r, Err("disk full".to_owned()));
+        assert!(y.naming.is_none(), "no naming from a refused ask");
+        assert_eq!(y.max_epoch, 0, "no epoch seen from a refused ask");
+        assert_eq!(y.ballot, Ballot::default());
     }
 
     fn record(id: &str, eligible: bool, witness: bool) -> crate::node::NodeRecord {

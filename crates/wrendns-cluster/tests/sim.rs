@@ -166,6 +166,8 @@ struct Hooks {
     delay_renewal: Option<(Who, u64, u64)>,
     /// Asks to `Who` lose their `fallback` field.
     strip_to: Option<Who>,
+    /// Every voter's gate jitter `j` is this many ms, when set.
+    gate_j: Option<u64>,
     /// The first reply of this kind (`pre`) from the fallback's peer to the fallback, after the
     /// kill, is lost.
     lose_reply: Option<bool>,
@@ -408,16 +410,20 @@ impl Sim {
             let now = self.nodes[to].now(real);
             match m {
                 Msg::Ask(ask) => {
-                    let snap = (
-                        self.nodes[to].el.ballot.clone(),
-                        self.nodes[to].el.phase.clone(),
-                    );
+                    // The whole elector, as the server keeps it (`answer_with_election`): the naming and
+                    // the window move with the ballot.
+                    let snap = self.nodes[to].el.clone();
                     let (reply, outs) = self.nodes[to].el.on_ask(&ask, now);
                     if self.nodes[to].store_down && outs.contains(&Out::Persist) {
                         // The vote cannot be stored: nothing is granted, nothing is kept.
-                        self.nodes[to].el.ballot = snap.0;
-                        self.nodes[to].el.phase = snap.1;
+                        self.nodes[to].el = snap;
                         continue;
+                    }
+                    // A schedule may fix the other replica's gate jitter `j`.
+                    if let Some(j) = self.hooks.gate_j
+                        && let Some(n) = self.nodes[to].el.naming.as_mut()
+                    {
+                        n.gate_jitter_ms = j;
                     }
                     if reply.granted && !ask.pre {
                         let prev = self.votes.insert((to, ask.epoch), ask.candidate.clone());
@@ -831,6 +837,8 @@ struct Spec {
     /// The first granted reply to the fallback's pre-vote (true) or real vote (false) is lost.
     lose_reply: Option<bool>,
     jitter: Jitter,
+    /// Every voter's gate jitter `j` is this many ms (the naming's own draw is 0 to 1,000 ms).
+    gate_j: Option<u64>,
     /// The issue-260 schedule: equal clock rates, one fixed delay and ticks in step, so that both
     /// replicas stand within a few ms of each other.
     sync: bool,
@@ -848,6 +856,7 @@ impl Spec {
             legacy: None,
             lose_reply: None,
             jitter: Jitter::Sim,
+            gate_j: None,
             sync: false,
             mutation: None,
         }
@@ -889,6 +898,7 @@ fn scenario_full(seed: u64, spec: &Spec) -> (Run, Sim) {
         sim.hooks.delay_renewal = Some((who, kill_round, ms));
     }
     sim.hooks.strip_to = spec.strip;
+    sim.hooks.gate_j = spec.gate_j;
     sim.hooks.lose_reply = spec.lose_reply;
     for i in 0..sim.nodes.len() {
         let phase = if spec.sync { 0 } else { rng.below(5) };
@@ -988,12 +998,20 @@ fn report(name: &str, rs: &[Run]) {
 
 /// `share`: at least this fraction of runs (a part per 10,000) took at most `bound` ms.
 fn assert_share(name: &str, rs: &[Run], bound: u64, per_10k: usize) {
+    let miss = share_miss(name, rs, bound, per_10k);
+    assert!(miss.is_none(), "{}", miss.unwrap_or_default());
+}
+
+/// The message of a share that was missed, or `None`: for a test that checks every schedule before
+/// it fails, so that one run shows all the figures.
+fn share_miss(name: &str, rs: &[Run], bound: u64, per_10k: usize) -> Option<String> {
     let ok = within(rs, bound);
-    assert!(
-        ok * 10_000 >= rs.len() * per_10k,
-        "{name}: only {ok} of {} runs took at most {bound} ms (need {per_10k} per 10,000)",
-        rs.len()
-    );
+    (ok * 10_000 < rs.len() * per_10k).then(|| {
+        format!(
+            "{name}: only {ok} of {} runs took at most {bound} ms (need {per_10k} per 10,000)",
+            rs.len()
+        )
+    })
 }
 
 /// Every run was won by the replica that the last renewal named.
@@ -1057,14 +1075,15 @@ fn clu_005_sim_fallback_liveness_cases() {
         s.jitter = Jitter::Server;
         late.push((format!("last {k} renewals lost to the other replica"), s));
     }
+    let mut misses: Vec<String> = Vec::new();
     for (name, spec) in &late {
         let rs = runs(n, spec);
         report(name, &rs);
         assert_share(name, &rs, 1_000, 9_000);
-        // The note asks for 99.9 % within L + 12 s. In the band where the other replica's gate falls
-        // inside the fallback's exchange (a renewal 3 s late) the simulator measures 99.89 % over
-        // 10,000 seeds, one seed short; the bound here is 99.8 %.
-        assert_share(name, &rs, 12_000, 9_980);
+        // The note's bound, 99.9 %, whatever the simulator measures. A renewal 3 s late at the
+        // fallback measures 99.89 % over 10,000 seeds (one seed short, in the band where the other
+        // replica's gate falls inside the fallback's exchange): the test then fails and says so.
+        misses.extend(share_miss(name, &rs, 12_000, 9_990));
         assert_share(name, &rs, 60_000, 10_000);
     }
     // The naming dropped for one replica (row 4a), and one old node (asks without the field):
@@ -1102,16 +1121,23 @@ fn clu_005_sim_fallback_liveness_cases() {
     // 99.9 % within L + 12 s, all within 60 s.
     let rs = runs(n, &issue_260());
     report("issue 260 (no naming)", &rs);
-    assert_share("issue 260", &rs, 12_000, ISSUE_260_SHARE);
+    misses.extend(share_miss("issue 260", &rs, 12_000, ISSUE_260_SHARE));
     assert_share("issue 260", &rs, 60_000, 10_000);
+    assert!(
+        misses.is_empty(),
+        "the note's 99.9 % within L + 12 s is missed:
+{}",
+        misses.join(
+            "
+"
+        )
+    );
 }
 
-/// The share (per 10,000) of issue-260 runs that must be within L + 12 s. The note asks for 99.9 %;
-/// this simulator ticks every 50 ms, so two retries that draw the same 50 ms tick cross again with
-/// chance 0.67 % (a LAN exchange is shorter than a tick: the real figure is lower), and it measures
-/// 99.73 % over 10,000 seeds. The bound here is 99.5 %: it is far from the 100 % of the mutation
-/// without the release, and every seed ends within 60 s.
-const ISSUE_260_SHARE: usize = 9_950;
+/// The share (per 10,000) of issue-260 runs that must be within L + 12 s: the note's 99.9 %.
+/// Measured over 10,000 seeds: 99.82 % (the simulator ticks every 50 ms, and two retries that draw
+/// the same tick cross again with chance 0.67 %).
+const ISSUE_260_SHARE: usize = 9_990;
 
 /// The issue-260 schedule.
 fn issue_260() -> Spec {
@@ -1318,8 +1344,8 @@ fn clu_005_sim_liveness_mutations_break_their_bounds() {
     let b3 = broken(n, &s, 12_000);
     eprintln!("mutation 3 (no release): {b3} of {n} seeds exceed L + 12 s");
     assert!(
-        b3 as u64 * 100 > n,
-        "mutation 3 was not noticed: {b3} of {n}"
+        b3 as u64 * 2 > n,
+        "mutation 3 was not noticed: {b3} of {n} (the measurement is all of them)"
     );
     // 4: no gate - the clean failure shows crossings beyond L + 1 s.
     let mut s = Spec::new(3, 0);
@@ -1342,18 +1368,23 @@ fn clu_005_sim_liveness_mutations_break_their_bounds() {
     eprintln!("mutation 6 (window from own lapse): {b6} of {n} seeds exceed L + 1 s");
     assert!(b6 > 0, "mutation 6 was not noticed");
     // 7: the gate anchored to the node's own lapse, D = RENEW_MS - "last renewal lost to the
-    // other replica". The note expects far more than 10 % of seeds to cross; see the report.
+    // other replica". With the server's jitter the other replica's gate falls inside the
+    // fallback's exchange only when its `j` is small (3.7 % of seeds), so the schedule fixes `j` at
+    // 0. Measured over 10,000 seeds: 8.4 % break L + 1 s with the mutation and 0.6 % without. The
+    // note's estimate of "far more than 10 %" is not reached (the other replica's tick must fall
+    // inside the fallback's exchange); the test asserts at least 5 % and ten times the baseline.
     let mut s = Spec::new(3, 0);
     s.drop_last = Some((Who::Other, 1));
     s.jitter = Jitter::Server;
+    s.gate_j = Some(0);
     let base7 = broken(n, &s, 1_000);
     s.mutation = Some(Mutation::GateFromOwnLapse);
     let b7 = broken(n, &s, 1_000);
     eprintln!(
-        "mutation 7 (gate from own lapse): {b7} of {n} seeds exceed L + 1 s (without it: {base7})"
+        "mutation 7 (gate from own lapse, j = 0): {b7} of {n} seeds exceed L + 1 s (without it: {base7})"
     );
     assert!(
-        b7 > base7 * 2,
-        "mutation 7 was not noticed: {b7} against {base7}"
+        b7 as u64 * 20 > n && b7 > base7 * 10,
+        "mutation 7 was not noticed: {b7} of {n} against {base7}"
     );
 }
