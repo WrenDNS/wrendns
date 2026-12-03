@@ -88,8 +88,23 @@ pub enum Ev {
     RecordLost(NodeId),
     /// The whole disk of a node is lost or replaced by an image: the store, the record file and
     /// the settle-deadline and first-start files are gone together (rule 6, "lost": a missing
-    /// marker means lost). The node starts as a new process with an empty store.
+    /// marker means lost). The node starts as a new process with an empty store. On a single node
+    /// the configuration file is on that disk too, so the lease time and the previous values are
+    /// gone with it (they come back only with `ConfigRestore`; with none, the node has the
+    /// configuration a fresh install has). A node of a cluster gets its configuration from the
+    /// other members' log (not modelled: it keeps it).
     DiskLost(NodeId),
+    /// A backup of the configuration file (the lease time and the previous lease time and MCLT as
+    /// they are now), kept as image `u8` of the node's configuration.
+    ConfigBackup(NodeId, u8),
+    /// The configuration file restored from configuration image `u8` (the node is down): the lease
+    /// time and the previous values of the time the backup was taken.
+    ConfigRestore {
+        /// The node.
+        node: NodeId,
+        /// The image.
+        img: u8,
+    },
     /// Copies the store to image `u8`.
     Backup(NodeId, u8),
     /// Puts image `img` back as the store (the node is down), with or without the typed action.
@@ -365,6 +380,8 @@ pub struct World {
     loss: f64,
     block_pulls: bool,
     images: BTreeMap<(NodeId, u8), Store>,
+    /// Configuration backups: (lease time, previous lease time, previous MCLT) and the time.
+    cfg_images: BTreeMap<(NodeId, u8), (Ms, Option<Ms>, Option<Ms>, Ms)>,
     reply_delay: BTreeMap<NodeId, Ms>,
     has_witness: bool,
     /// Every grant (first grants) with the node, for the checker.
@@ -480,6 +497,7 @@ impl World {
             loss: 0.0,
             block_pulls: false,
             images: BTreeMap::new(),
+            cfg_images: BTreeMap::new(),
             reply_delay: BTreeMap::new(),
             has_witness: wc.witness,
             grants: Vec::new(),
@@ -701,6 +719,35 @@ impl World {
                 // means the empty store at the next start is lost.
                 nd.disk.settle_until = 0;
                 nd.disk.first_start_marker = false;
+                if self.cfg.single {
+                    // The configuration file is on the same disk and no other member holds it.
+                    nd.disk.cfg_lease = None;
+                    nd.disk.prev_lease = None;
+                    nd.disk.prev_mclt = None;
+                }
+            }
+            Ev::ConfigBackup(n, i) => {
+                self.note(format!("backup of the configuration of n{n} as image {i}"));
+                let nd = &self.nodes[n as usize];
+                let l = nd
+                    .disk
+                    .cfg_lease
+                    .or(nd.disk.record.as_ref().map(|r| r.lease))
+                    .unwrap_or(self.prm.lease);
+                let img = (l, nd.disk.prev_lease, nd.disk.prev_mclt, self.now);
+                self.cfg_images.insert((n, i), img);
+            }
+            Ev::ConfigRestore { node, img } => {
+                if let Some((l, pl, pm, t)) = self.cfg_images.get(&(node, img)).copied() {
+                    self.note(format!(
+                        "configuration of n{node} restored from image {img} taken at {:.0} s",
+                        t as f64 / 1000.0
+                    ));
+                    let nd = &mut self.nodes[node as usize];
+                    nd.disk.cfg_lease = Some(l);
+                    nd.disk.prev_lease = pl;
+                    nd.disk.prev_mclt = pm;
+                }
             }
             Ev::Backup(n, i) => {
                 self.note(format!("backup of the store of n{n} as image {i}"));
@@ -961,13 +1008,21 @@ impl World {
                     let (cl, cm) = self.nodes[n as usize].prev_ready(&cx);
                     let out = std::mem::take(&mut cx.out);
                     self.flush(out);
-                    for nd in self.nodes.iter_mut().filter(|x| x.up) {
+                    // A node that does not hold the lowered value yet (or is down) gets the
+                    // clearing from the configuration log when it adopts the configuration.
+                    let (tl, tm) = self.nodes[n as usize]
+                        .disk
+                        .record
+                        .as_ref()
+                        .map_or((0, 0), |r| (r.lease, r.mclt));
+                    for nd in self.nodes.iter_mut() {
                         if cl {
-                            nd.disk.prev_lease = None;
+                            nd.disk.clear_prev.0 = Some(tl);
                         }
                         if cm {
-                            nd.disk.prev_mclt = None;
+                            nd.disk.clear_prev.1 = Some(tm);
                         }
+                        nd.apply_clear();
                     }
                 }
                 let t = self.now + KA_MS;

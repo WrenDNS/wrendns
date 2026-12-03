@@ -13,6 +13,43 @@ DHCP_SIM_SEED=<seed> DHCP_SIM_SCHEDULES=1 cargo test --release -p wrendns-dhcp-s
 `DHCP_SIM_MUT=<names>` switches mutations on for a whole random run (for example `UnsettledConfirms`
 to see the old H1 break again).
 
+## State after the fix rounds
+
+Four rounds of fixes (the fourth answers the independent check of round 3). 20,000 random schedules
+(seeds 1 to 20,000) end in 28 duplicate addresses, all inside the note's listed exceptions.
+
+Breaks found and closed (each is a default rule of the model with a mutation that brings it back):
+
+| Break | Closed by | Mutation |
+|---|---|---|
+| H1: a member with a lost store confirms a restored store | rule 6: only a settled member confirms; checked is a flag a start clears | `UnsettledConfirms`, `CheckedSurvivesStart` |
+| B2571: an active with an empty set has no limit | rule 6: re-check after an unseen active | `NoRecheckAfterUnseenActive`, `CheckedSurvivesRecheck` |
+| RECLOSS: a node that lost its store and its record is not lost | rule 6: a store created empty at any start but the first | `LostOnlyWithRecord` |
+| F5: the removal of an unsettled member ends the not-checked Wl | rule 2: a removal carries a confirm-by time that every node keeps | `RemovedConfirmsAtOnce`, `ConfirmByActiveOnly` |
+| F6 and C14 (also in clusters): a lowered lease time, then a lost record or disk | rule 2: the previous lease time and MCLT in configuration | `NoPreviousLease` |
+| Seed 12423 (a restore after a version): rows shown by the record | rule 2: every version carries its writer's heads | `NoHeadsInRecord` |
+
+What remains (the note's listed exceptions, 28 of 20,000 schedules):
+
+- KNOWN-C18: 27. A single node restored without the typed action from an image older than the first
+  grant, with no version of its record after the rows.
+- KNOWN-C18-REMOVED: 1 (seed 12423). The same on the node left after the other was removed, where the
+  rows were written after the record's last version, while the set was empty.
+- Not drawn by the random search, shown by a fixed schedule: a single node whose configuration is
+  restored from a backup older than a raise of its lease time (finding 1 of the check of round 3,
+  below). The note lists it (rows C13 and C14, "Where P is not shown", A6).
+- Not drawn: C18's restores of every holder to one point (KNOWN-C18-ALL, 0 in these seeds), a hand-edited
+  lowering of a lease time, C10, C30, C34, a whole-disk image restore of a member.
+
+Open item for the owner: none left from finding 1; see "The fourth round" for the option that was
+not taken.
+
+What the simulator does not cover: see the last section. In short: the wall clock, reservations and
+ranges, packet formats, more than three nodes, a first-ever start, an admin's early end of a wait, a
+restore while the node runs, the merge-conflict path of rule 8, the configuration log itself (the
+model keeps a cluster node's configuration through a disk loss, and a configuration backup is drawn
+only by fixed schedules), and the single-node restore detector.
+
 ## The first run (before the changes)
 
 20,000 random schedules (seeds 1 to 20,000), release build, about 19 minutes. About 308 schedules end
@@ -261,7 +298,7 @@ the changes (each is the default behaviour in the model, with a mutation that tu
 |---|---|---|---|
 | C14 and F6 (also in clusters: seeds 319, 11551) | Rule 2, last bullet: a change that lowers a pool's lease time or MCLT sets, in the same change, the previous value in configuration; MCLT*w* and Lhw count it while it is set, at every start, with or without a record file; the active clears it when its own window has ended. Rule 5: a wait lost with a store or record is covered by the later Wl, because Lhw cannot drop. C14 and C13 rows, A6, "Where P is not shown" | `Disk::prev_lease`, `Disk::prev_mclt`, `lhw`, `mclt_w`, `store_record`, `Node::prev_ready`, `world.rs` (`Ev::Config`, `NodeTick`) | `NoPreviousLease` (seeds 319, 923, 3513, 7208, 8713, 10645, 10779, 11551, 12203, 17710; the single-node schedule in `sequences.rs`) |
 | The model worked "checked" out at each use | Rule 6: checked is a flag that a start or a re-check clears; a later removal, an added member or a member that loses its store clears nothing | `Node::checked`, `latch_checked`, `checked_predicate`, `start`, `take_over` | `CheckedSurvivesStart` (the H1 seeds; `dhcp_sim_h1_checked_flag_survives_a_start_duplicate`), `CheckedSurvivesRecheck` (sequence 54; seed 6549 with `UnsettledConfirms`); the cost test `dhcp_sim_round3_removal_of_an_unsettled_member_costs_a_checked_active_no_wait` fails on a model that works the predicate out at each use |
-| Seed 12423 (a restore after a removal) | Rule 2: every version carries the heads of the node that stored it; rule 6 comparison at every start against them | `Record::heads`, `store_record`, `record_heads`, `start` | `NoHeadsInRecord` (`tests/round3.rs`) |
+| Seed 12423 (a restore after a removal) | Rule 2: every version carries the heads of the node that wrote it (fourth round: the writer's, kept by an adopting node); rule 6 comparison at every start against them | `Record::heads`, `store_record`, `record_heads`, `start` | `NoHeadsInRecord` (`tests/round3.rs`) |
 | The windows in the record had no mutation | Rule 2 (unchanged) | `make_msg` | `NoWindowsInRecord` (mechanism test only) |
 | A node that is unreadable or unheard counts as Wl in a removal | Rule 2, removal bullet (the model already did it; the note now says so) | `settle_left`, `propose` | none (text only) |
 | A new record without the removal by statement of every unreached member (the model gap of seed 11551) | Rule 2 (unchanged: "each one it cannot reach needs a removal by statement") | `new_record` lists every serving member outside the set as removed | none |
@@ -299,6 +336,77 @@ needs it too.
 Per part: seeds 1 to 5,000: 10 (all KNOWN-C18); 5,001 to 10,000: 8; 10,001 to 15,000: 5 (4 and the
 one KNOWN-C18-REMOVED); 15,001 to 20,000: 5. No model bug, no assumption break and no new or remaining
 break of the design was found. The 11 schedules of C14 and F6 hold P; 7208 and 12203 are among them.
+
+## The fourth round (2026-12-02)
+
+The independent check of round 3 left six findings. Each is closed in the note and in the model.
+
+1. **MEDIUM, a duplicate the note claimed to cover (a raise, a whole-disk loss and an old backup).**
+   A single node raises its lease time (1 h to 24 h) and gives 24 h leases; its whole disk is lost; it is
+   rebuilt from the latest configuration backup, taken before the raise. That configuration holds 1 h and
+   no previous value, the store and the first-start marker are gone, so Wl is about 1 h 1 min while a 24 h
+   lease is held. Model: `Ev::DiskLost` on a single node now loses the configuration too (the lease time
+   and the previous values), and the new events `Ev::ConfigBackup` and `Ev::ConfigRestore` put back the
+   values of the time the backup was taken. Test
+   `dhcp_sim_round3_old_configuration_backup_after_a_raise_gives_a_duplicate` asserts the P1 duplicate;
+   the same schedule with a backup taken after the raise, or with only the store and record lost, holds.
+   Note: **listed as an exception**, in the C13 and C14 rows, in "Where P is not shown" and in A6 ("a
+   configuration restored from a backup older than the last raise of a lease time, on a node with no other
+   member"). No rule was added. A cheap rule that does not slow a common case was not found: a wait of
+   the product's maximum lease time after every whole-disk loss of a single node would cost a node at
+   L = 1 h a day for a loss that the backup usually covers. If the owner wants it closed, the choices are
+   that wait, or a configuration backup that the node itself writes beside the record file on every
+   change (it is lost with the disk, so only a copy elsewhere helps). Not put in the rules.
+   The random generator does not draw a configuration loss (it draws a disk loss as a store loss plus a
+   record loss, with the configuration kept; changing it would renumber every seed), so the run counts
+   below do not cover it; the fixed schedule does.
+2. **MEDIUM, the heads in a version.** The note said both "the node that stored it" and, in a
+   parenthesis, the node that wrote it. The defences need the writer's heads: a node that lost its store
+   after it adopted a record can be shown only by what the writer held of the node's own *G*; its own
+   heads at the adoption would hold nothing. Note, rule 2 (one sentence): every version carries the heads
+   of the node that wrote it, as they were when the version took effect on that node, and a node that
+   adopts a version keeps them. This is what the model does (`store_record` stamps them only when
+   `!adopted`); `dhcp_sim_round3_an_adopted_version_keeps_the_writers_heads` checks it, `NoHeadsInRecord`
+   removes the heads, and sequence 63 says "which A wrote".
+3. **LOW, rule 5.** The Wl of a lost store "is no shorter" is false once the active has cleared the
+   previous lease time. The reason is now: while the previous value is set it counts in Lhw, and once
+   cleared every lease given at the old lease time ended before the clear and every later lease is at
+   most the new lease time.
+4. **LOW, how long the previous value lives.** Section 1.1 (d) and the cost list now say "while the
+   previous value is set": one old lease time after the lowering for an active that stored it, nearly
+   two for an active with no window (it first runs one), longer while no active runs. Model: an active
+   starts the missing window at its activation (`seed_prev_windows`, called at a takeover, a new record
+   and a start as the active), not at its first tick; the active's clearing reaches a node that is down
+   or has not stored the lowering yet when the node adopts the configuration (`Disk::clear_prev`,
+   `apply_clear`; before, a node that was down kept the previous value for ever). Tests
+   `dhcp_sim_round3_a_node_that_was_down_gets_the_clearing_with_the_lowering` and
+   `dhcp_sim_round3_a_window_with_no_record_starts_at_the_activation`.
+5. **LOW, the classifier of KNOWN-C18-REMOVED.** It now also needs that the node stored no record
+   version between the first grant (the rows) and the restore (`Node::ver_log`, audit only): a later
+   version carries heads that show the loss. Seed 12423 still passes it.
+6. **LOW, `NoWindowsInRecord`.** No schedule gives a duplicate with it on: 5,000 random schedules
+   (seeds 1 to 5,000) show the same 10 KNOWN-C18 as without it, and the fixed schedules hold. The
+   windows in the record are a redundant defence: the previous lease time and MCLT in configuration
+   cover the same period (a node that adopts a record without windows has no window of its own only if its
+   record was lost, and then the previous value is set until the active's window, the one the record would
+   carry, has run out). Said in section 11 of the note. Recommendation: remove the windows from the
+   record (one rule fewer to build and test) unless the owner wants a second defence for a
+   configuration that lost its previous value. The note and the model keep it until the owner decides.
+
+### The run after the fourth round
+
+20,000 random schedules (seeds 1 to 20,000, four parts of 5,000 on 8 threads, release build, about 13
+minutes in all). 28 schedules end in a duplicate address, as after the third round. Classes:
+
+| Class | Schedules | What it is |
+|---|---|---|
+| KNOWN-C18 | 27 | a single node restored without the typed action from an image older than the first grant |
+| KNOWN-C18-REMOVED | 1 | seed 12423, with the tightened classifier (no version after the rows) |
+| UNCLASSIFIED, H1, RECLOSS, B2571, F5, F6, KNOWN-C18-ALL | 0 | fixed or none |
+
+Per part: seeds 1 to 5,000: 10 (all KNOWN-C18); 5,001 to 10,000: 8; 10,001 to 15,000: 5 (4 and seed
+12423); 15,001 to 20,000: 5. No model bug, no assumption break and no new break of the design was found.
+All tests of the crate pass in release; clippy with warnings denied and fmt are clean.
 
 ## Mutations
 
@@ -346,7 +454,11 @@ removed class) and `ConfirmByActiveOnly` (sequence 58). The third round adds `No
 - The heads in the record are taken when a version is stored, not between versions: rows written
   after the last version are not shown by the record (the C18 exception "wrote the lost rows while its
   set was empty" stays). Refreshing them with the 60 s boot-clock mark would close more; not done.
-- The mutation `NoWindowsInRecord` is shown by a mechanism test (`tests/round3.rs`), not by a duplicate.
+- The mutation `NoWindowsInRecord` is shown by a mechanism test (`tests/round3.rs`), not by a duplicate;
+  it is a redundant defence (the fourth round, finding 6).
+- A configuration lost with a disk is modelled for a single node only, with a configuration backup drawn
+  by fixed schedules only; a cluster node keeps its configuration (the other members' log is not modelled),
+  and a raised MCLT cannot matter (Wl is longer than any MCLT).
 - The epoch-gap options (above): neither is built.
 - An admin's early end of Wl and the settle deadline: the model's `end_waits` leaves the deadline, but
   the random search does not use the early end.

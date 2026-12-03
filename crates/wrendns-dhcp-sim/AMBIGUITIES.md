@@ -82,8 +82,9 @@ separates the two).
     it, because the previous lease time and MCLT (rule 2) are in configuration and count at the start,
     before any record is adopted (seeds 319 and 11551). `NoWindowsInRecord` is shown by a mechanism
     test only (`tests/round3.rs`).
-23. **Rule 2, the heads in a record.** The note (third round): every version carries the heads of the
-    node that stored it, taken when it stored it. The model takes them at `store_record` when the node
+23. **Rule 2, the heads in a record.** The note (fourth round, settled): every version carries the heads
+    of the node that wrote it, as they were when it took effect on that node, and an adopting node keeps
+    them (the third round's text said "stored it" and "wrote it" in turn). The model takes them at `store_record` when the node
     writes or lets a version take effect (the highest *n* with no gap per *G*, its current *G*
     included) and keeps a received version's heads as sent. A version still pending, as it travels to
     the other nodes, carries none. At a start, a *G* of the node's own with a higher *n* in its own

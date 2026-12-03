@@ -185,3 +185,188 @@ fn dhcp_sim_round3_a_node_that_adopts_the_record_gets_the_windows() {
         "with NoWindowsInRecord C still has the window"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The check of round 3 (finding 1): a single node RAISES its lease time and its whole disk, the
+// configuration file included, is lost; it is rebuilt from a configuration backup taken before
+// the raise.
+
+/// A single node with the lease time 1 h. A backup of the configuration is taken at 10 min (it
+/// holds L = 1 h and no previous value). At 1 h the lease time is raised to 24 h; X gets an address
+/// and, a renewal later, a 24 h lease. At 3 h the process dies and the disk goes: `how` says how.
+/// The node starts again, the operator switches on a new record, and after its Wl Y asks.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    /// The whole disk lost, the configuration restored from the backup taken before the raise.
+    OldBackup,
+    /// The whole disk lost, the configuration restored from a backup taken after the raise.
+    NewBackup,
+    /// Only the store and the record file lost (the configuration file survives).
+    StoreAndRecordOnly,
+}
+
+fn raise_then_disk_lost(how: How, mu: &Mutations) -> Sc {
+    let mut cfg = base(1, false, false, mu);
+    cfg.prm.lease = HOUR;
+    let mut sc = Sc::new(&cfg);
+    sc.at(min(10.0), Ev::ConfigBackup(A, 1));
+    sc.at(
+        hrs(1.0),
+        Ev::Config {
+            node: A,
+            change: Change::Lease(24 * HOUR),
+        },
+    );
+    sc.at(hrs(1.0) + min(1.0), Ev::Want(X));
+    sc.at(hrs(2.0), Ev::ConfigBackup(A, 2));
+    sc.at(hrs(3.0), Ev::Crash(A));
+    match how {
+        How::StoreAndRecordOnly => {
+            sc.at(hrs(3.0) + sec(1.0), Ev::StoreGone(A));
+            sc.at(hrs(3.0) + sec(2.0), Ev::RecordLost(A));
+        }
+        _ => {
+            sc.at(hrs(3.0) + sec(1.0), Ev::DiskLost(A));
+            let img = if how == How::OldBackup { 1 } else { 2 };
+            sc.at(hrs(3.0) + sec(2.0), Ev::ConfigRestore { node: A, img });
+        }
+    }
+    sc.at(hrs(3.0) + min(5.0), Ev::Start(A));
+    sc.at(
+        hrs(3.0) + min(6.0),
+        Ev::NewRecord {
+            node: A,
+            set: vec![],
+            removed: vec![],
+        },
+    );
+    // Wl is 1 h 1 min for L = 1 h (24 h 15 min for 24 h)
+    sc.at(hrs(3.0) + min(6.0) + hrs(1.0) + min(10.0), Ev::Want(Y));
+    sc.run(hrs(6.0));
+    sc
+}
+
+/// The configuration restored from a backup older than the raise holds L = 1 h and no previous
+/// value, so Wl is 1 h 1 min while X holds a 24 h lease: a duplicate that the note lists (rows C13
+/// and C14, A6: a configuration restored from a backup older than the last raise of a lease time, on
+/// a node with no other member). The model must show it, not hide it.
+#[test]
+fn dhcp_sim_round3_old_configuration_backup_after_a_raise_gives_a_duplicate() {
+    let sc = raise_then_disk_lost(How::OldBackup, &none());
+    assert!(served(&sc, X, Some(A), 0), "X was served");
+    sc.assert_violation("P1");
+}
+
+#[test]
+fn dhcp_sim_round3_a_newer_configuration_backup_or_a_kept_configuration_holds() {
+    for how in [How::NewBackup, How::StoreAndRecordOnly] {
+        let sc = raise_then_disk_lost(how, &none());
+        assert!(served(&sc, X, Some(A), 0), "X was served");
+        sc.assert_p_holds();
+        assert!(!served(&sc, Y, None, 0), "Y waits for the 24 h Wl");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Finding 4: the previous value stays until an active clears it.
+
+/// A manual pair; B is down when the lease time is lowered from 24 h to 1 h at 1 h and until after
+/// A has cleared the previous value (A's window ends 24 h 4 min after the lowering). B starts at
+/// 30 h with its old record, adopts the lowered version and must not keep a previous value for
+/// ever: the configuration log that brings the lowering brings the clearing too.
+#[test]
+fn dhcp_sim_round3_a_node_that_was_down_gets_the_clearing_with_the_lowering() {
+    let mut sc = Sc::new(&base(2, false, false, &none()));
+    sc.at(hrs(0.5), Ev::Crash(B));
+    sc.at(
+        hrs(1.0),
+        Ev::Config {
+            node: A,
+            change: Change::Lease(HOUR),
+        },
+    );
+    sc.at(hrs(30.0), Ev::Start(B));
+    sc.run(hrs(31.0));
+    let a = sc.w.disk(A);
+    assert_eq!(a.prev_lease, None, "A cleared its own previous lease time");
+    let b = sc.w.disk(B);
+    assert_eq!(b.record.as_ref().map(|r| r.lease), Some(HOUR));
+    assert_eq!(
+        b.prev_lease,
+        None,
+        "B kept the previous lease time that the log had cleared:\n{}",
+        sc.w.report()
+    );
+}
+
+/// Finding 4: an active with no window of the previous value (its record file was lost) starts one
+/// at its activation, not at its first tick: right after the new record is switched on the window
+/// ends the previous value x (1 + rho) after the record's own stamp.
+#[test]
+fn dhcp_sim_round3_a_window_with_no_record_starts_at_the_activation() {
+    let mut sc = Sc::new(&base(1, false, false, &none()));
+    sc.at(
+        hrs(1.0),
+        Ev::Config {
+            node: A,
+            change: Change::Lease(HOUR),
+        },
+    );
+    sc.at(hrs(1.0) + min(1.0), Ev::Crash(A));
+    sc.at(hrs(1.0) + min(1.0) + 1_000, Ev::StoreGone(A));
+    sc.at(hrs(1.0) + min(1.0) + 2_000, Ev::RecordLost(A));
+    sc.at(hrs(1.0) + min(5.0), Ev::Start(A));
+    let nr = hrs(1.0) + min(6.0);
+    sc.at(
+        nr,
+        Ev::NewRecord {
+            node: A,
+            set: vec![],
+            removed: vec![],
+        },
+    );
+    // stop 1 ms after the new record, before any tick
+    sc.run(nr + 1);
+    let d = sc.w.disk(A);
+    let win = d
+        .l_hist
+        .iter()
+        .find(|(v, _)| *v == 24 * HOUR)
+        .copied()
+        .expect("a window of the previous lease time");
+    assert_eq!(
+        win.1 - d.rec_mark,
+        ((24 * HOUR) as f64 * 1.01) as i64,
+        "the window must start at the activation (the new record)"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Finding 2: the heads in a version are the writer's, and a node that adopts it keeps them.
+
+/// A manual pair. A writes a version (a changed MCLT) after it gave X an address; B adopts it. B's
+/// copy carries A's heads (which hold A's *G* at the row's *n*), not B's own: that is what shows a
+/// node a lost store after it adopted a record that another node wrote (rule 2).
+#[test]
+fn dhcp_sim_round3_an_adopted_version_keeps_the_writers_heads() {
+    let mut sc = Sc::new(&base(2, false, false, &none()));
+    sc.at(min(2.0), Ev::Want(X));
+    sc.at(
+        hrs(1.0),
+        Ev::Config {
+            node: A,
+            change: Change::Mclt(10 * MIN),
+        },
+    );
+    sc.run(hrs(1.0) + min(5.0));
+    let a = sc.w.disk(A).record.clone().expect("A's record");
+    let b = sc.w.disk(B).record.clone().expect("B's record");
+    assert_eq!((a.e, a.v), (b.e, b.v), "B adopted A's version");
+    assert_eq!(a.writer, A);
+    let a_g = sc.w.disk(A).store.cur_g;
+    assert!(
+        a.heads.get(&a_g).copied().unwrap_or(0) > 0,
+        "A's heads hold its own G with the rows"
+    );
+    assert_eq!(a.heads, b.heads, "B keeps the heads of the writer");
+}

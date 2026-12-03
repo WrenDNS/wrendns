@@ -15,7 +15,10 @@
 //! - `KNOWN-C18`: an untyped restore on a single node (the note's row C18, not covered);
 //! - `KNOWN-C18-REMOVED`: the same on the node left after every other node was removed before the
 //!   restore, each by a true statement or by an acknowledgement of a node that was settled when it
-//!   acknowledged (a removed node that was not settled is F5, closed by rule 2's confirm-by time);
+//!   acknowledged (a removed node that was not settled is F5, closed by rule 2's confirm-by time),
+//!   and the rows written after the record's last version, while the set was empty: the node stored
+//!   no version between the first grant and the restore (a later version carries heads that show
+//!   the loss, rule 2);
 //! - `KNOWN-C14`: a lease time lowered, then the whole disk (store and record file with Lhw) of the
 //!   node that gave the second grant lost within one old lease time of the lowering (row C14);
 //! - `OPEN-C14-MIRROR`: the record file lost, then the lease time lowered, then a start with an empty
@@ -745,7 +748,14 @@ fn classify(s: &Spec, v: &Violation) -> &'static str {
             log.iter()
                 .any(|l| l.node == o && l.real < tr && l.real < first && (l.statement || l.settled))
         });
-        if alone {
+        // The note's exception is narrower: the rows were written after the record's last version
+        // while the set was empty, so no version stored by the node between the first grant (the
+        // rows) and the restore carries heads that show the loss (rule 2).
+        let no_version_after_the_rows = sc.w.nodes[by as usize]
+            .ver_log
+            .iter()
+            .all(|t| *t >= tr || *t <= first);
+        if alone && no_version_after_the_rows {
             return "KNOWN-C18-REMOVED (every other node was removed before the restore, each settled at its acknowledgement or by statement: a single node restored without the typed action)";
         }
     }

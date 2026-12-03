@@ -21,8 +21,13 @@ added node is dropped (redundant with it), the record carries the MCLT*w* and Lh
 re-check's Wl replaces a running one, and the settle-deadline file and the first-start marker stay
 out of configuration backups. 5, third simulator round (2026-12-02): the pool's previous lease time and
 MCLT in configuration close C14 and its mirror, checked is a flag that only a start or a re-check
-clears, every version carries the heads of the node that stored it (a restore after a version is shown
-by the node's own record), and a node that is unreadable or unheard counts as Wl in a removal.
+clears, every version carries the heads of the node that wrote it (a restore after a version is shown
+by the node's own record), and a node that is unreadable or unheard counts as Wl in a removal. 5, fourth
+simulator round (2026-12-02): the heads in a version are the writer's and an adopting node keeps them;
+the previous lease time and MCLT live from the lowering to the active's clearing, which can be nearly two
+old lease times, and a node that was down gets the clearing with the lowering; a configuration restored
+from a backup older than a raise of a lease time, on a node with no other member, is listed as an
+exception (A6).
 
 This note reopens the question for design. It is not a decision to build. ADR-091 stands until the
 owner amends it, and nothing here is built before that. *Recommendation* means what this note
@@ -67,7 +72,7 @@ every other node that starts within 24 h 15 min of that loss is not checked unti
 settle deadline passes: renewals go on as 15-min leases, and new devices wait until then (at most
 24 h 15 min after the loss). Nothing can show that the starting node's store is not an old image
 (rule 6). A clean restart, a power cut where every store survives and a dead primary (the survivor
-does not restart, so it stays checked) stay at W. After a lowering of the lease time, a lost store waits the old Wl for one old lease time (rule 2).
+does not restart, so it stays checked) stay at W. After a lowering of the lease time, a lost store waits the old Wl while the previous lease time is set (rule 2): from the lowering until an active has cleared it, which is one old lease time after the lowering for an active that stored the lowering, nearly two old lease times for an active with no window of its own (it first runs a new one from its activation), and longer while no active runs.
 
 ## 2. What changed since ADR-091
 
@@ -200,8 +205,9 @@ A5: the election of ADR-056 never gives two nodes a live lease at once for one v
 (`tests/sim.rs`). A6: an operator's typed statement or input is true: that a node removed by
 statement (also at a new record) is switched off and will not serve again with its identity and
 store, the phrase that ends Wl early (decision 12), that a range is disjoint from another server's,
-that an imported lease file is complete, and that a hand-edited configuration file that lowers a
-lease time keeps its previous value. Where a case needs more, the case table says so.
+that an imported lease file is complete, that a hand-edited configuration file that lowers a
+lease time keeps its previous value, and that a configuration restored from a backup on a node with no
+other member is not older than the last raise of a lease time. Where a case needs more, the case table says so.
 
 **Quantities.**
 
@@ -288,7 +294,7 @@ began.
    cluster directory, outside the lease store. Fields: the version (*e*, *v*: the writer's epoch and
    a counter) and the writer's ID; the active; the set; the *non-serving members* (eligible members
    never named in any version as active or in the set); the mode and the voter set it was agreed
-   with; MCLT; Lhw; the MCLT*w* and Lhw windows; the heads of the node that stored the version (below). It travels on the lease stream, not in the
+   with; MCLT; Lhw; the MCLT*w* and Lhw windows; the heads of the node that wrote the version (below). It travels on the lease stream, not in the
    configuration log; a node acknowledges a version after its fsync. At start a node reads its record
    and never rebuilds it from configuration, heartbeats or pulls. A node with no record answers and
    acknowledges nothing until it adopts one that names it. A node its record does not name is not
@@ -306,7 +312,8 @@ began.
    - A version that adds a node carries the active's heads. The added node's acknowledgements count
      only after it holds every row up to the heads (rule 6). A node leaves the non-serving list only in
      a version that adds it. An old active that adopts its successor's record is added back this way.
-   - Every version carries the heads of the node that stored it, taken when it stored it. At every
+   - Every version carries the heads of the node that wrote it, as they were when the version took effect
+     on that node; a node that adopts a version keeps them unchanged. At every
      start a node compares the heads in its own record with its chain, as rule 6 does for a peer's
      heads: a higher *n* for a *G* of its own that its chain does not reach shows the store older (a
      restore without the typed action after the version was stored, or a lost store when it adopted
@@ -438,7 +445,7 @@ began.
    - An address in conflict (rule 8) gets a NAK for either client's renewal.
 
 5. **Waits** (I3; lengths in *the waits*, above). Each is a stored deadline (rule 7) that a restart
-   continues; a wait kept in a lost store or record is lost with it; the Wl of the lost store starts later and, with Lhw from rule 2, is no shorter, so it covers the lost wait; starting one again for the same cause never moves its deadline later. During a wait the
+   continues; a wait kept in a lost store or record is lost with it; the Wl of the lost store starts later and covers the lost wait: while the previous lease time is set it counts in Lhw (rule 2), and once the active has cleared it, every lease given at the old lease time ended before the clear and every later lease is at most the new lease time; starting one again for the same cause never moves its deadline later. During a wait the
    active renews within rule 4 and gives nothing new. The DHCP and Cluster pages show each wait, its
    reason and the time left.
    - **Reuse.** An address goes to another client only when it is ACTIVE for nobody and not in
@@ -600,8 +607,8 @@ and whether that is shown.
 | C10 | A node removed by statement is switched on again | ADR-155's removed list refuses its stream on every upgraded node; a node cut off from all of them does not know of its removal. | No beyond A6. No node can close it while the removed node is cut off |
 | C11 | A node is added | Tightening: the active needs it at once, and has no contact until the node's pull reached the heads in the version that added it (rules 2, 3, 6). | Yes |
 | C12 | Failover switched to automatic, or a witness added, on one side of a partition | The allowance needs every node in the set to have stored that version, with the same voter set (rules 2, 3 (b)). | Yes |
-| C13 | Rollout with mixed versions; MCLT or a lease time changed | Only the active answers. A raise takes effect only after every node in the set stored it; a lowered value stays in every wait for one old period, across a restart too, and in configuration beside the lowering until the active clears it (rule 2); *B*ack uses the MCLT stored with each row; rows outside a node's ranges are kept (rules 2, 4, 7, 8, 9). | Yes |
-| C14 | A lease time lowered, then a disk, a record or a store lost within one old lease time; the mirror (simulator finding F6: the record lost, the lease time lowered, then a start with an empty store) and a store lost twice (seed 7208); a single node or a cluster | Wl uses Lhw from the record windows and from the pool's previous lease time (rule 2), which lives in configuration: the cluster's configuration log, or a backup (one taken before the lowering holds the old value, one taken after holds the previous value). | Yes, except a hand-edited configuration file that lowers a lease time without the previous value (A6) |
+| C13 | Rollout with mixed versions; MCLT or a lease time changed | Only the active answers. A raise takes effect only after every node in the set stored it; a lowered value stays in every wait for one old period, across a restart too, and in configuration beside the lowering until the active clears it (rule 2); *B*ack uses the MCLT stored with each row; rows outside a node's ranges are kept (rules 2, 4, 7, 8, 9). | Yes, except a single node whose configuration is restored from a backup older than a raise of its lease time (C14, A6) |
+| C14 | A lease time lowered, then a disk, a record or a store lost within one old lease time; the mirror (simulator finding F6: the record lost, the lease time lowered, then a start with an empty store) and a store lost twice (seed 7208); a single node or a cluster | Wl uses Lhw from the record windows and from the pool's previous lease time (rule 2), which lives in configuration: the cluster's configuration log, or a backup (one taken before the lowering holds the old value, one taken after holds the previous value). | Yes, except a hand-edited configuration file that lowers a lease time without the previous value, and a configuration restored, on a node with no other member, from a backup older than a raise of a lease time (A6): a single node's disk holds its configuration too, so the restored one holds the old, shorter lease time and no previous value, Wl is short, and a lease of the longer time is still held |
 | C15 | Store lost while running (a write fails) | The answer follows the commit, so a failed write means no answer. At restart the store is lost: Wl (rule 6; B3). | Yes |
 | C16 | The lease store lost, the record kept; or no record at all | The record lives outside the lease store; a node with no record answers nothing (rule 2). A store created empty at any start but the first is lost, with or without the record: Wl (rule 6; B3). | Yes |
 | C17 | A commit confirmed and then lost at a power cut | The lease store's own file with `synchronous=FULL` (rule 8). | Yes, given A3 |
@@ -625,7 +632,7 @@ and whether that is shown.
 | C35 | A pool taken over from another server; a device with a hand-set address in the pool; another DHCP server on the LAN | Wl, an import or a disjoint range (decision 15). Beyond that, outside the cluster's reach: the passive check, DECLINE, the preview's warning, and detection (section 6). | Wl: yes. An import or a disjoint range: given A6. The rest: no |
 | C36 | An old active elected again after another node held the role, dropped it and went away | Re-check at the activation (rule 6): every member confirms, or, once a member is removed, its confirm-by time (rule 2), or Wl from the activation (B3) | Yes, given one vote per epoch |
 
-**Where P is not shown.** C10, a hand-edited lowering of a lease time (C14, A6), C30, C34, the rest of C35, C18's restores to one point
+**Where P is not shown.** C10, a hand-edited lowering of a lease time and a configuration restored from a backup older than the last raise of a lease time on a node with no other member (C13, C14, A6), C30, C34, the rest of C35, C18's restores to one point
 without the typed action on every holder of the newer rows, the restore of a node that wrote the lost rows after its record's last version while its set was empty, a whole-disk image restore of a member, a single node's restore, decision 13 (b), and C26's forged or buggy renewal (new in revision
 5: it needs a lost or unchecked store and a device that renews an address another device holds).
 
@@ -641,7 +648,9 @@ without the typed action on every holder of the newer rows, the restore of a nod
   an admin ends it; renewals go on. A node that starts, re-checks or is promoted within Wl of a
   statement is not checked until then (rule 2). An acknowledged removal costs nobody a wait that the
   removed node's staying would not have cost.
-- After a lowering of the lease time or MCLT, for one old period, a node that loses its disk or store
+- After a lowering of the lease time or MCLT, while the previous value is set (one old period for an
+  active that stored the lowering, nearly two for an active with no window of its own, longer while no
+  active runs), a node that loses its disk or store
   waits the old Wl (for example 24 h 15 min instead of 2 h 1 min): what it waited before the
   lowering (rule 2). The cost is one configuration field per pool and one clearing change per
   lowering. A running node's flag "checked" is not cleared by a later removal or a member that loses
@@ -735,7 +744,7 @@ P1 to P6 (section 11); the rule named is mutation-checked. The round that found 
 | 60 | C14 | Seed 12203: a single node's whole disk is lost, the lease time is lowered while it is down, it starts with an empty store, and its Wl would count the lowered Lhw (8) | Rule 2: the previous lease time in configuration; it survives the loss of the disk |
 | 61 | C14 | Seeds 319 and 11551: the same in a manual pair and in a pair with a witness; the node that lost its disk has no record to adopt, so no raise of a running wait could help (8) | The same: Lhw counts the previous lease time at the start, before any record is adopted |
 | 62 | C14 | Seed 7208: the store is lost twice; the second loss takes the running Wl with it, and the lease time was lowered between (8) | Rule 2: Lhw cannot drop while the previous value is set; rule 5: a lost wait is covered by the later Wl |
-| 63 | C18 | A manual pair: A gives X an address and extends it to 24 h, B is removed after the rows and goes away, A's store is restored without the typed action from an image before the rows (8) | Rule 2: the version that removed B carries A's heads, so A's own record shows the store older at the start |
+| 63 | C18 | A manual pair: A gives X an address and extends it to 24 h, B is removed after the rows and goes away, A's store is restored without the typed action from an image before the rows (8) | Rule 2: the version that removed B, which A wrote, carries A's heads, so A's own record shows the store older at the start |
 | 64 | C36, C9 | A manual pair, two addresses: A is checked and running, B loses its store, B's removal is acknowledged with a confirm-by time a day ahead, and a new client asks a minute later: A gives it the second address with no wait (cost, 8) | Rule 6: checked is a flag; a later removal clears nothing |
 
 A working client can still lose its address, though never to another device: when no node answers
@@ -954,8 +963,11 @@ until both waits pass; **P6** outside a new active's W at most one node holds th
   a member that is not settled confirms, no re-check after an unseen active, a store created empty is
   lost only while the record exists, a removed member stops counting at once, the confirm-by time
   kept by the active only; of the third round: the previous lease time and MCLT count in no wait, a
-  start keeps the checked flag, the re-check keeps it, a version carries no heads, the record carries
-  no windows). Liveness: the old active dies and the
+  start keeps the checked flag, the re-check keeps it, a version carries no heads; the last one, the
+  record carries no windows, is shown by a mechanism test only: no schedule gives a duplicate with it
+  switched off, because the previous values in configuration (rule 2) cover the same period; it is a
+  redundant defence, and the recommendation is to drop it from the rules unless the owner wants a
+  second defence for a configuration that lost its previous value). Liveness: the old active dies and the
   winner, alone with the witness, serves new clients after W; three serving nodes in manual mode,
   a promotion while one node still reaches the old active, and the new active reaches the right; a
   node with a lost store that reconnects every few seconds leaves Wl once, at its first deadline;

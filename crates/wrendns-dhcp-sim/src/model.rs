@@ -439,8 +439,8 @@ pub struct Record {
     pub mclt_win: Vec<(Ms, Ms)>,
     /// Rule 2: the Lhw windows: (superseded lease time, time left).
     pub l_win: Vec<(Ms, Ms)>,
-    /// Rule 2 (seed 12423): the heads of the node that stored the version, taken when it stored
-    /// it. A node whose own store shows less than the heads of its own record for its own *G* is
+    /// Rule 2 (seed 12423): the heads of the node that WROTE the version, as they were when the
+    /// version took effect on it; a node that adopts the version keeps them unchanged. A node whose own store shows less than the heads of its own record for its own *G* is
     /// older (rule 6).
     pub heads: BTreeMap<Gen, u64>,
 }
@@ -512,6 +512,12 @@ pub struct Disk {
     pub prev_lease: Option<Ms>,
     /// The same for MCLT (MCLT*w* counts it while it is set).
     pub prev_mclt: Option<Ms>,
+    /// Rule 2 (finding 4): the active cleared the previous lease time (MCLT) of the lease time
+    /// (MCLT) `t` of its record, and this node's record does not hold `t` yet. The configuration
+    /// log delivers the lowering and the clearing together when the node adopts the configuration
+    /// (a version with `t`, or its start with a record that holds it), so the clearing is applied
+    /// then and the node does not keep a previous value for ever.
+    pub clear_prev: (Option<Ms>, Option<Ms>),
     /// The record file's own boot-clock mark.
     pub rec_mark: Ms,
     /// The lease store.
@@ -923,6 +929,9 @@ pub struct Node {
     pub kept_back: BTreeMap<Addr, Ms>,
     /// Audit only: the removals this node wrote that took effect (never read by a rule).
     pub removal_log: Vec<RemovalLog>,
+    /// Audit only: the real time of every record version this node stored (its own or adopted),
+    /// never read by a rule (the classifier of the C18 exception for a removed member uses it).
+    pub ver_log: Vec<i64>,
 }
 
 /// What `answer` decided, for the audit and the trace.
@@ -949,6 +958,7 @@ impl Node {
                 cfg_lease: None,
                 prev_lease: None,
                 prev_mclt: None,
+                clear_prev: (None, None),
                 rec_mark: 0,
                 store,
                 store_state: StoreState::Ok,
@@ -987,6 +997,24 @@ impl Node {
             kept_back_rel: BTreeMap::new(),
             kept_back: BTreeMap::new(),
             removal_log: Vec::new(),
+            ver_log: Vec::new(),
+        }
+    }
+
+    /// Rule 2 (finding 4): applies the active's clearing of the previous values when this node's
+    /// record holds the value the active's record held at the clearing.
+    pub fn apply_clear(&mut self) {
+        let Some(r) = self.disk.record.as_ref() else {
+            return;
+        };
+        let (lease, mclt) = (r.lease, r.mclt);
+        if self.disk.clear_prev.0 == Some(lease) {
+            self.disk.prev_lease = None;
+            self.disk.clear_prev.0 = None;
+        }
+        if self.disk.clear_prev.1 == Some(mclt) {
+            self.disk.prev_mclt = None;
+            self.disk.clear_prev.1 = None;
         }
     }
 
@@ -2451,6 +2479,7 @@ impl Node {
     /// superseding version; Lhw likewise. Each superseded value is stored with the end of its
     /// window".
     fn store_record(&mut self, cx: &Cx, r: Record, now: Ms, adopted: bool) {
+        self.ver_log.push(cx.real);
         // Rule 2 (F5): "Each node that stores the version keeps it [the confirm-by time] as a
         // deadline counted from receipt, with rule 7's factor 1.004 for each relay." A removal that
         // is new to this node sets the deadline; a rewritten removal (a later value) raises it.
@@ -2520,7 +2549,8 @@ impl Node {
         }
         let mut r = r;
         if !adopted {
-            // Rule 2 (seed 12423): a version carries the heads of the node that stores it.
+            // Rule 2 (seed 12423): a version carries the heads of the node that wrote it, when it
+            // takes effect there (`!adopted`); an adopted version keeps its writer's.
             r.heads = if cx.mu.has(Mutation::NoHeadsInRecord) {
                 BTreeMap::new()
             } else {
@@ -2529,6 +2559,7 @@ impl Node {
         }
         self.disk.record = Some(r);
         self.disk.rec_mark = now;
+        self.apply_clear();
     }
 
     /// Rule 2: the heads a version carries: for each *G*, the highest *n* this node holds with no
@@ -2543,47 +2574,57 @@ impl Node {
         h
     }
 
+    /// Rule 2 (F6, finding 4): "an active with no such window (its record file was lost) first runs
+    /// one of the previous value x (1 + rho) from its activation": a node whose record names it as
+    /// the active starts, for each previous value that is set and has no window of at least that
+    /// size, one now. Called at the activation (a start as the active, a takeover, a new record).
+    fn seed_prev_windows(&mut self, cx: &Cx) {
+        if cx.mu.has(Mutation::NoPreviousLease) || self.rec().is_none_or(|r| r.active != self.id) {
+            return;
+        }
+        let now = self.now(cx);
+        if let Some(v) = self.disk.prev_lease {
+            if !self.disk.l_hist.iter().any(|(x, _)| *x >= v) {
+                self.disk
+                    .l_hist
+                    .push((v, now + ((v as f64) * (1.0 + RHO)) as Ms));
+            }
+        }
+        if let Some(v) = self.disk.prev_mclt {
+            if !self.disk.mclt_hist.iter().any(|(x, _)| *x >= v) {
+                self.disk
+                    .mclt_hist
+                    .push((v, now + ((v as f64) * (1.0 + RHO)) as Ms));
+            }
+        }
+    }
+
     /// Rule 2 (F6): the active's test for clearing the previous values: for each one that is set,
     /// the active's own window for it (a superseded value at least as large, with the end of its
-    /// window) has ended. An active with no such window (its record file was lost) first runs one of
-    /// the previous value x (1 + rho) from now. Returns (clear the lease time, clear the MCLT).
+    /// window) has ended. Returns (clear the lease time, clear the MCLT).
     pub fn prev_ready(&mut self, cx: &Cx) -> (bool, bool) {
         if !self.is_active(cx) || cx.mu.has(Mutation::NoPreviousLease) {
             return (false, false);
         }
+        // A previous value that was set after the activation (no window yet) starts one now.
+        self.seed_prev_windows(cx);
         let now = self.now(cx);
         let mut out = (false, false);
         if let Some(v) = self.disk.prev_lease {
-            let ends: Vec<Ms> = self
+            out.0 = self
                 .disk
                 .l_hist
                 .iter()
                 .filter(|(x, _)| *x >= v)
-                .map(|(_, u)| *u)
-                .collect();
-            if ends.is_empty() {
-                self.disk
-                    .l_hist
-                    .push((v, now + ((v as f64) * (1.0 + RHO)) as Ms));
-            } else {
-                out.0 = ends.iter().all(|u| *u <= now);
-            }
+                .all(|(_, u)| *u <= now);
         }
         if let Some(v) = self.disk.prev_mclt {
-            let ends: Vec<Ms> = self
+            out.1 = self
                 .disk
                 .mclt_hist
                 .iter()
                 .filter(|(x, _)| *x >= v)
-                .map(|(_, u)| *u)
-                .collect();
-            if ends.is_empty() {
-                self.disk
-                    .mclt_hist
-                    .push((v, now + ((v as f64) * (1.0 + RHO)) as Ms));
-            } else {
-                out.1 = ends.iter().all(|u| *u <= now);
-            }
+                .all(|(_, u)| *u <= now);
         }
         out
     }
@@ -2856,6 +2897,7 @@ impl Node {
     /// replaced". Rule 6: a node that becomes active "while not current and whose acknowledgements
     /// did not count" waits Wl from its activation.
     fn activate(&mut self, cx: &mut Cx, old: Option<NodeId>) {
+        self.seed_prev_windows(cx);
         if cx.cfg.single {
             return;
         }
@@ -2981,6 +3023,7 @@ impl Node {
         }
         self.disk.pending.clear();
         self.store_record(cx, rec, now, false);
+        self.seed_prev_windows(cx);
         self.start_wait(cx, true, "new record".to_string(), now, None);
     }
 
@@ -3107,6 +3150,9 @@ impl Node {
         let now = self.clock.local(cx.real);
         self.up = true;
         self.started_local = now;
+        // Rule 2 (finding 4): the configuration log brings a clearing of the previous values that
+        // the active made while this node was down.
+        self.apply_clear();
         // Rule 7: the restart rewrite.
         let d = now - self.disk.store.mark;
         self.disk.store.shift(d);
@@ -3288,6 +3334,10 @@ impl Node {
         }
         if cx.cfg.single {
             self.primary = true;
+        }
+        // Rule 2: a start as the active (a single node, a manual primary) is an activation.
+        if self.primary {
+            self.seed_prev_windows(cx);
         }
         if lost || typed {
             // Rule 6: a node whose store was lost has no rows; its acknowledgements do not count.
