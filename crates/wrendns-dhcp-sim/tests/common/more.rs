@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! More sequences of the table, in the same style as `mod.rs`.
 #![allow(
     dead_code,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The checker: property P on the ground truth (what each client believes it holds, on real time,
 //! against every other client) and P1 to P6 and I1 to I5 as section 11 and section 4.5 state them.
 //!

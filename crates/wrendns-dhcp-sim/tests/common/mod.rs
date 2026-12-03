@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The schedules of the note's sequence table (section 4.5), shared by `sequences.rs` (the rules
 //! hold: P is not violated) and `mutations.rs` (the same schedule with the named rule broken: the
 //! simulator must find the violation). Names: A = node 0 (the first active), B = node 1, C = node 2;

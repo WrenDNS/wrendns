@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Helpers for fixed schedules: a world already through its start-up, times in minutes and hours,
 //! and the two assertions the sequence tests use.
 

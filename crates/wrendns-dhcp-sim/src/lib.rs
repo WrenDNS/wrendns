@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! A deterministic simulator of the failover rules of `docs/design/dhcp.md` section 4.5.
 //!
 //! It is a MODEL, not product code: no sockets, no real time, no DHCP packet parsing. The state of

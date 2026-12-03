@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The sequences of the note's table (section 4.5) as fixed schedules. Each test states the rule that
 //! stops the duplicate, asserts that P holds, and asserts that the dangerous step really happened
 //! (the contested address was granted by the first node and, where the note says the second node

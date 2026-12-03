@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! A small seeded generator (xorshift64*), deterministic per seed, as `wrendns-cluster/tests/sim.rs`.
 
 /// Deterministic pseudo-random numbers.

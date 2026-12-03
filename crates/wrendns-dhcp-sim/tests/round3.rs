@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The third simulator round (FINDINGS.md): the rule changes and the schedule of each.
 //!
 //! * The checked flag (rule 6) is a flag: a later removal with a confirm-by time ahead does not

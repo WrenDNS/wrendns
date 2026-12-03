@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The world: nodes with their own clocks, the election abstraction, the network, the clients and
 //! the fault events (crash, restart, power cut, store lost or restored, promotion, removal,
 //! configuration change, partition, early end of a wait).

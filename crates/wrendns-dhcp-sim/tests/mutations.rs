@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! One test per rule that the simulator can catch: the same schedule as the sequence test, with the
 //! rule broken by a switch in `Mutations`, must produce a violation (the code is named). A mutation
 //! that no schedule in this crate catches has no test here; the list is in AMBIGUITIES.md and the

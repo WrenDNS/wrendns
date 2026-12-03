@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Seeded random schedules inside the assumptions A1 to A6. The count comes from the environment
 //! variable `DHCP_SIM_SCHEDULES` (default 10,000 in a release build, 300 in a debug build), the
 //! first seed from `DHCP_SIM_SEED` (default 1), the threads from `DHCP_SIM_THREADS` (default 6) and

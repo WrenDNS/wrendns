@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Finding F5 (FINDINGS.md): the removal of a member that is not settled. Rule 2: a version that
 //! removes a node carries a confirm-by time for it; rule 6: a removed member stops counting for
 //! "checked" only at that time. Sequence 57 is seed 13882 (`tests/random.rs`); sequence 58 is the

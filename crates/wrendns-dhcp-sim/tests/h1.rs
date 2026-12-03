@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Finding H1 (FINDINGS.md): a lost store on the replica confirms a restored store on the active,
 //! which then gives an address that is still held. Rule 6 now counts only the confirmation of a
 //! settled member; `UnsettledConfirms` is the old behaviour.

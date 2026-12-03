@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The state of one node and the transitions of rules 1 to 9 of `docs/design/dhcp.md` section 4.5.
 //!
 //! Every time in this file is a node-local boot-clock time in milliseconds ("`Ms`") unless a

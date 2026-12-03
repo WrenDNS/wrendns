@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 use wrendns_dhcp_sim::script::*;
 use wrendns_dhcp_sim::world::{Ev, WorldCfg};
 
