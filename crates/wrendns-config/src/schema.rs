@@ -122,6 +122,11 @@ pub struct Config {
         skip_serializing_if = "crate::cmdb_feed::CmdbFeedConfig::is_default"
     )]
     pub cmdb_feed: crate::cmdb_feed::CmdbFeedConfig,
+    /// REQ: OPS-008, OPS-905, CLU-903 (T51.3, ADR-1132) - the DHCPv4 server (`[dhcp]`): off by
+    /// default, pools and reservations shared by the cluster. Stored and validated only in this
+    /// stage. Serialized only when set (CLU-010).
+    #[serde(default, skip_serializing_if = "crate::dhcp::DhcpConfig::is_default")]
+    pub dhcp: crate::dhcp::DhcpConfig,
     /// Response cache.
     pub cache: CacheConfig,
     /// DNSSEC validation of forwarded answers (DNS-011).
@@ -215,6 +220,7 @@ impl Default for Config {
             discovery: crate::discovery::DiscoveryConfig::default(),
             cmdb: crate::cmdb::CmdbConfig::default(),
             cmdb_feed: crate::cmdb_feed::CmdbFeedConfig::default(),
+            dhcp: crate::dhcp::DhcpConfig::default(),
             file_set: Vec::new(),
             client_stored: Vec::new(),
             client_id_from_map: Vec::new(),
@@ -277,6 +283,10 @@ pub struct NodeConfig {
     /// API may be. Paths in the config files aren't limited. Only this node's own files set it:
     /// the cluster never shares it.
     pub secret_file_dirs: Vec<SafeString>,
+    /// REQ: OPS-905 (T51.3 stage 1, ADR-1132) - this node's own intent to serve DHCP. Node-local,
+    /// never shared. A validation error while true in this build: the guarded switch-on does not
+    /// exist yet, and a node always starts listen-only.
+    pub dhcp_serve: bool,
 }
 
 /// REQ: API-014 — `[node] secret_file_dirs` when not set: where Docker, Kubernetes and the
@@ -303,6 +313,7 @@ impl Default for NodeConfig {
                 .iter()
                 .map(|d| SafeString::from(*d))
                 .collect(),
+            dhcp_serve: false,
         }
     }
 }

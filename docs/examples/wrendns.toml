@@ -90,3 +90,17 @@ value = "192.168.1.10"
 
 [local]
 auto_ptr = true
+
+# DHCPv4 (opt-in, off by default; see docs/running.md). Stored and validated only in this build.
+# [dhcp]
+# enabled = true
+# [[dhcp.pool]]
+# name = "lan"
+# network = "192.168.1.0/24"
+# range_start = "192.168.1.100"
+# range_end = "192.168.1.199"
+# router = "192.168.1.1"
+# lease_time_secs = 43200
+# [[dhcp.reservation]]
+# mac = "aa:bb:cc:dd:ee:01"
+# ip = "192.168.1.50"

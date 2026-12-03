@@ -157,6 +157,10 @@
       "default": 1,
       "minimum": 0
     },
+    "dhcp": {
+      "description": "REQ: OPS-008, OPS-905, CLU-903 (T51.3, ADR-1132) - the DHCPv4 server (`[dhcp]`): off by\ndefault, pools and reservations shared by the cluster. Stored and validated only in this\nstage. Serialized only when set (CLU-010).",
+      "$ref": "#/$defs/DhcpConfig"
+    },
     "discovery": {
       "description": "REQ: DSC-001 (T25.2, ADR-907) — the network inventory (`[discovery]`): off by default,\none designated node, admin-only writes. Serialized only when set (CLU-010).",
       "$ref": "#/$defs/DiscoveryConfig"
@@ -336,6 +340,7 @@
       "$ref": "#/$defs/NodeConfig",
       "default": {
         "data_dir": "/var/lib/wrendns",
+        "dhcp_serve": false,
         "drain_delay_secs": 0,
         "maintenance_default_secs": 3600,
         "name": "",
@@ -1831,6 +1836,226 @@
           "type": "string",
           "const": "unknown"
         }
+      ]
+    },
+    "DhcpConfig": {
+      "description": "The `[dhcp]` section.",
+      "type": "object",
+      "properties": {
+        "eligible_nodes": {
+          "description": "The nodes that may serve DHCP, by node name. Empty: this node (a single node). More than one\nis a validation error until replication ships (T51.7).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "enabled": {
+          "description": "Allow this cluster's DHCP server to exist. Off by default: with it off no DHCP task starts\nand no socket opens. A node that is allowed starts listen-only and serves only after its own\nchecks pass and an administrator switches it on (a guarded action).",
+          "type": "boolean",
+          "default": false
+        },
+        "pool": {
+          "description": "Address pools.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DhcpPoolConfig"
+          }
+        },
+        "reservation": {
+          "description": "Fixed addresses by MAC.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DhcpReservation"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "DhcpPoolConfig": {
+      "description": "One address pool (the options of `docs/design/dhcp.md` section 5).",
+      "type": "object",
+      "properties": {
+        "dns": {
+          "description": "DNS servers (option 6). Empty: the serving nodes' own addresses.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv4"
+          }
+        },
+        "domain": {
+          "description": "The domain name (option 15). Left out: none is sent.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "exclusions": {
+          "description": "Addresses inside the range that are never handed out: single addresses (`192.0.2.5`) or\nranges (`192.0.2.10-192.0.2.20`).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "lease_time_secs": {
+          "description": "The lease time in seconds (option 51): 60 to 2592000 (30 days). Default one day.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 86400,
+          "minimum": 0
+        },
+        "listen_only_min_secs": {
+          "description": "The least time, in seconds, the node listens before the switch-on is offered: 600 to 86400.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 600,
+          "minimum": 0
+        },
+        "mclt_secs": {
+          "description": "The maximum client lead time in seconds: 300 to 86400. Default 900 (15 minutes).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 900,
+          "minimum": 0
+        },
+        "name": {
+          "description": "The pool's name: lowercase letters, digits and hyphens, 1 to 32 characters, unique.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "network": {
+          "description": "The network the pool serves, as an IPv4 CIDR (`192.0.2.0/24`): it gives the subnet mask\n(option 1). Prefix 8 to 30.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "ntp": {
+          "description": "NTP servers (option 42).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv4"
+          }
+        },
+        "previous_lease_time_secs": {
+          "description": "The longest lease time this pool gave before the last time it was lowered, in seconds. Set\nby the system in the same change that lowers `lease_time_secs` (a lowered value never\nforgets what clients may still hold). Left out: never lowered.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "previous_mclt_secs": {
+          "description": "The MCLT before the last time it was lowered, set the same way.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "range_end": {
+          "description": "The last address handed out, inside the network, not before `range_start`.",
+          "type": "string",
+          "format": "ipv4"
+        },
+        "range_start": {
+          "description": "The first address handed out, inside the network.",
+          "type": "string",
+          "format": "ipv4"
+        },
+        "router": {
+          "description": "The default router (option 3), inside the network. Left out: none is sent.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "search": {
+          "description": "The domain search list (option 119).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "t1_secs": {
+          "description": "The renewal time T1 in seconds (option 58). Left out: half the lease time.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "t2_secs": {
+          "description": "The rebinding time T2 in seconds (option 59). Left out: seven eighths of the lease time.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "network",
+        "range_start",
+        "range_end"
+      ]
+    },
+    "DhcpReservation": {
+      "description": "A fixed address for one device, by MAC.",
+      "type": "object",
+      "properties": {
+        "client": {
+          "description": "The `[[client]]` this reservation belongs to, by its `id`. Only a link for the screens: a\nreservation never changes the client's group and never writes the CMDB.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "hostname": {
+          "description": "The host name the device is told (option 12): one DNS label. Left out: the device's own.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "ip": {
+          "description": "The address, inside a pool's network. Unique.",
+          "type": "string",
+          "format": "ipv4"
+        },
+        "mac": {
+          "description": "The device's MAC, `aa:bb:cc:dd:ee:ff` (stored lowercase). Unique.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "note": {
+          "description": "A note for people, at most 128 characters. Untrusted text.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mac",
+        "ip"
       ]
     },
     "DiscoveryConfig": {
@@ -3582,6 +3807,11 @@
           "type": "string",
           "default": "/var/lib/wrendns",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "dhcp_serve": {
+          "description": "REQ: OPS-905 (T51.3 stage 1, ADR-1132) - this node's own intent to serve DHCP. Node-local,\nnever shared. A validation error while true in this build: the guarded switch-on does not\nexist yet, and a node always starts listen-only.",
+          "type": "boolean",
+          "default": false
         },
         "drain_delay_secs": {
           "description": "REQ: OPS-007 — on shutdown, keep answering this many seconds after reporting not ready,\nso load balancers and Kubernetes Services stop sending queries first (the Helm charts\nset 5). 0 stops as soon as in-flight lookups finish. At most 60.",

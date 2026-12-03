@@ -3141,3 +3141,93 @@ fn obs_902_geoip_databases_are_three_switches() {
         "{errs:?}"
     );
 }
+
+// REQ: OPS-008, OPS-905, CLU-903 (T51.3 stage 1, ADR-1132) - the `[dhcp]` section.
+const DHCP_TOML: &str = r#"
+[dhcp]
+enabled = true
+[[dhcp.pool]]
+name = "lan"
+network = "192.0.2.0/24"
+range_start = "192.0.2.100"
+range_end = "192.0.2.199"
+router = "192.0.2.1"
+dns = ["192.0.2.2"]
+domain = "home.arpa"
+lease_time_secs = 43200
+[[dhcp.reservation]]
+mac = "AA:BB:CC:DD:EE:01"
+ip = "192.0.2.50"
+hostname = "printer"
+"#;
+
+#[test]
+fn ops_008_config_with_dhcp_section_loads() {
+    let l = load_str(DHCP_TOML).unwrap();
+    let d = &l.config.dhcp;
+    assert!(d.enabled);
+    assert_eq!(d.pool.len(), 1);
+    assert_eq!(d.pool[0].lease_time_secs, 43_200);
+    assert_eq!(d.pool[0].mclt_secs, 900);
+    assert_eq!(d.reservation[0].name(), "aa:bb:cc:dd:ee:01");
+    // A section at its defaults is not shared (CLU-010); one that is set is.
+    assert!(
+        wrendns_config::shared::shared_part(&Config::default())
+            .get("dhcp")
+            .is_none()
+    );
+    assert!(
+        wrendns_config::shared::shared_part(&l.config)
+            .get("dhcp")
+            .is_some()
+    );
+}
+
+#[test]
+fn ops_008_pool_overlap_rejected() {
+    let t = format!(
+        "{DHCP_TOML}\n[[dhcp.pool]]\nname = \"b\"\nnetwork = \"192.0.2.0/24\"\nrange_start = \"192.0.2.150\"\nrange_end = \"192.0.2.220\"\n"
+    );
+    let e = load_str(&t).unwrap_err();
+    assert!(paths(&e).contains(&"dhcp.pool[1].range_start"), "{e:?}");
+}
+
+#[test]
+fn ops_008_pool_range_and_reservation_checked() {
+    let outside = DHCP_TOML.replace("192.0.2.199", "198.51.100.9");
+    assert!(paths(&load_str(&outside).unwrap_err()).contains(&"dhcp.pool[0].range_end"));
+    let stray = DHCP_TOML.replace("192.0.2.50", "198.51.100.50");
+    assert!(paths(&load_str(&stray).unwrap_err()).contains(&"dhcp.reservation[0].ip"));
+    let dup = format!(
+        "{DHCP_TOML}\n[[dhcp.reservation]]\nmac = \"aa-bb-cc-dd-ee-01\"\nip = \"192.0.2.51\"\n"
+    );
+    assert!(paths(&load_str(&dup).unwrap_err()).contains(&"dhcp.reservation[1].mac"));
+}
+
+#[test]
+fn clu_903_two_eligible_nodes_is_validation_error() {
+    let two = DHCP_TOML.replace("enabled = true", "enabled = true\neligible_nodes = [\"a\", \"b\"]");
+    assert!(paths(&load_str(&two).unwrap_err()).contains(&"dhcp.eligible_nodes"));
+    let one = DHCP_TOML.replace("enabled = true", "enabled = true\neligible_nodes = [\"a\"]");
+    load_str(&one).unwrap();
+}
+
+#[test]
+fn ops_905_serving_flag_rejected_before_switch_on_exists() {
+    let e = load_str("[node]\ndhcp_serve = true\n").unwrap_err();
+    assert!(paths(&e).contains(&"node.dhcp_serve"), "{e:?}");
+    // False is the default, and the flag is node-local: never shared.
+    load_str("[node]\ndhcp_serve = false\n").unwrap();
+}
+
+#[test]
+fn dsc_919_unknown_client_link_is_a_warning_not_an_error() {
+    let t = DHCP_TOML.replace("hostname = \"printer\"", "client = \"ci_00000000000000000000000000000001\"");
+    let l = load_str(&t).unwrap();
+    assert!(l.warnings.iter().any(|w| w.contains("ci_000000")), "{:?}", l.warnings);
+    // A link to an existing client id is quiet, and changes no group.
+    let t = format!("{t}\n[[client]]\nname = \"Printer\"\nmatch = [\"192.0.2.50\"]\nid = \"ci_00000000000000000000000000000001\"\n");
+    let l = load_str(&t).unwrap();
+    assert!(l.warnings.iter().all(|w| !w.contains("ci_000000")), "{:?}", l.warnings);
+    assert!(l.config.client[0].groups.is_empty());
+}
