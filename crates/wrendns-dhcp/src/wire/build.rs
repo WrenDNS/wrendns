@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The builder: a reply packet from a request, a [`Reply`] and the options of the pool.
+
+use std::net::Ipv4Addr;
+
+use super::{MAGIC, MIN_REPLY_LEN, MessageType, Packet, Reply};
+
+/// The longest encoded search list the builder writes (keeps a reply inside one frame).
+const MAX_SEARCH_LEN: usize = 1024;
+/// The most addresses one address-list option carries.
+const MAX_ADDRS: usize = 63;
+
+/// The options a reply carries (`docs/design/dhcp.md`; one pool).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyConfig {
+    /// The server identifier (option 54) and the default DNS address.
+    pub server_ip: Ipv4Addr,
+    /// The subnet mask (option 1).
+    pub mask: Ipv4Addr,
+    /// The router (option 3).
+    pub router: Option<Ipv4Addr>,
+    /// The DNS servers (option 6); the server itself when empty.
+    pub dns: Vec<Ipv4Addr>,
+    /// The NTP servers (option 42).
+    pub ntp: Vec<Ipv4Addr>,
+    /// The domain name (option 15).
+    pub domain: Option<String>,
+    /// The domain search list (option 119, RFC 3397).
+    pub search: Vec<String>,
+    /// The lease time in seconds this reply grants (options 51, 58 and 59).
+    pub lease_secs: u32,
+}
+
+/// A domain search list (option 119, RFC 3397): DNS names in wire format, uncompressed. A name
+/// that would encode past 255 bytes is skipped, and the whole list stops at 1,024 bytes.
+pub fn search_list(names: &[String]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for n in names {
+        let mut enc = Vec::new();
+        for label in n.trim_end_matches('.').split('.').filter(|l| !l.is_empty()) {
+            let bytes = label.as_bytes();
+            let take = bytes.get(..63).unwrap_or(bytes);
+            enc.push(u8::try_from(take.len()).unwrap_or(63));
+            enc.extend_from_slice(take);
+        }
+        if enc.is_empty() || enc.len() >= 255 {
+            continue;
+        }
+        enc.push(0);
+        if out.len().saturating_add(enc.len()) > MAX_SEARCH_LEN {
+            break;
+        }
+        out.extend_from_slice(&enc);
+    }
+    out
+}
+
+/// Appends option `code`, split into 255-byte pieces when longer (RFC 3396).
+fn opt(out: &mut Vec<u8>, code: u8, v: &[u8]) {
+    for chunk in v.chunks(255) {
+        out.push(code);
+        out.push(u8::try_from(chunk.len()).unwrap_or(255));
+        out.extend_from_slice(chunk);
+    }
+}
+
+fn ips(v: &[Ipv4Addr]) -> Vec<u8> {
+    v.iter().take(MAX_ADDRS).flat_map(Ipv4Addr::octets).collect()
+}
+
+fn put(b: &mut [u8], at: usize, v: &[u8]) {
+    if let Some(dst) = b.get_mut(at..at.saturating_add(v.len())) {
+        dst.copy_from_slice(v);
+    }
+}
+
+/// The BOOTREPLY for `reply` to `p`. A NAK carries only the type and the server identifier; the ACK
+/// of an INFORM carries no lease times.
+pub fn build(c: &ReplyConfig, p: &Packet, reply: &Reply) -> Vec<u8> {
+    let mut b = vec![0u8; 240];
+    put(&mut b, 0, &[2, 1, p.hlen]); // BOOTREPLY, Ethernet, hlen
+    put(&mut b, 4, &p.xid.to_be_bytes());
+    put(&mut b, 10, &p.flags.to_be_bytes());
+    if reply.msg_type == MessageType::Ack && p.msg_type == MessageType::Inform {
+        put(&mut b, 12, &p.ciaddr.octets());
+    }
+    put(&mut b, 16, &reply.yiaddr.octets());
+    put(&mut b, 24, &p.giaddr.octets());
+    put(&mut b, 28, &p.chaddr);
+    put(&mut b, 236, &MAGIC);
+    opt(&mut b, 53, &[reply.msg_type.code()]);
+    opt(&mut b, 54, &c.server_ip.octets());
+    if reply.msg_type != MessageType::Nak {
+        if p.msg_type != MessageType::Inform {
+            let l = c.lease_secs;
+            opt(&mut b, 51, &l.to_be_bytes());
+            opt(&mut b, 58, &(l / 2).to_be_bytes());
+            opt(&mut b, 59, &(l / 8 * 7).to_be_bytes());
+        }
+        opt(&mut b, 1, &c.mask.octets());
+        if let Some(r) = c.router {
+            opt(&mut b, 3, &r.octets());
+        }
+        if c.dns.is_empty() {
+            opt(&mut b, 6, &c.server_ip.octets());
+        } else {
+            opt(&mut b, 6, &ips(&c.dns));
+        }
+        if let Some(d) = &c.domain {
+            opt(&mut b, 15, d.as_bytes());
+        }
+        if !c.ntp.is_empty() {
+            opt(&mut b, 42, &ips(&c.ntp));
+        }
+        let search = search_list(&c.search);
+        if !search.is_empty() {
+            opt(&mut b, 119, &search);
+        }
+        let bcast = u32::from(c.server_ip) | !u32::from(c.mask);
+        opt(&mut b, 28, &Ipv4Addr::from(bcast).octets());
+    }
+    b.push(255);
+    if b.len() < MIN_REPLY_LEN {
+        b.resize(MIN_REPLY_LEN, 0);
+    }
+    b
+}
