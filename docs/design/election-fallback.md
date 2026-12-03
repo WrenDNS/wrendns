@@ -637,3 +637,5 @@ What the build changed against the text above, and what it measured:
 - **Mutations 1 to 6** fail as the note says: 1 and 2 give two writers (the fixed schedule of 1;
   the primary cut off from the fallback alone for 2); 3 leaves L + 12 s in every seed of the
   issue-260 schedule; 4 breaks L + 1 s in 15 % of the clean failures; 5 and 6 in 80 %.
+
+**Drill on a real cluster (2026-12-03).** On the home cluster of three nodes, build 1.1.0-edge.226, the primary's service was stopped for 75 s. The node the primary had named as fallback was elected primary 10.6 s after the stop (epoch 7 to 8), on its first try, and the third node followed as replica at the same moment. DNS on the virtual address answered every one of 130 one-second samples, and the old primary returned as a replica.

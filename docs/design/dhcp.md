@@ -3,9 +3,9 @@
 **Status (2026-12-03): decided.** The owner took the 16 decisions of section 13 through the question
 tool, on 2026-12-02 and 2026-12-03, each as this note recommended; ADR-1132 records them and amends
 ADR-091. The rules of section 4.5 are the specification: a change of one needs the simulator run
-(`crates/wrendns-dhcp-sim`) and an entry in the revisions below. Not decided: when the DHCP milestone
-(M51 in `spec/10`) starts relative to other milestones; whether the redundant "windows in the record"
-defence stays (section 11).
+(`crates/wrendns-dhcp-sim`) and an entry in the revisions below. Three points that were open were decided on 2026-12-03 (revision 7): M51
+(in `spec/10`) starts now, with T51.3; an overlap with a UniFi network's DHCP range refuses the switch-on
+(section 6); the redundant "windows in the record" defence is kept (section 11).
 
 **Requirements:** OPS-008 (restored by ADR-1132), CLU-004, CLU-005, CLU-010, DNS-023, DSC-001,
 DSC-012, DSC-918, API-010. **ADRs:** ADR-1132 (the decisions), ADR-091 (amended by ADR-1132), ADR-078 (Superseded), ADR-051,
@@ -35,7 +35,11 @@ the previous lease time and MCLT live from the lowering to the active's clearing
 old lease times, and a node that was down gets the clearing with the lowering; a configuration restored
 from a backup older than a raise of a lease time, on a node with no other member, is listed as an
 exception (A6). 6 (2026-12-03): the owner's decisions recorded (status line, section 13 and ADR-1132);
-no rule changed.
+no rule changed. 7 (2026-12-03): three more owner decisions through the question tool, each as
+recommended: M51 starts now, with T51.3 (one wave alongside other work; the failover stages stay behind the
+simulator); the switch-on is refused when a pool's range overlaps the DHCP range of a UniFi network whose
+DHCP is on (section 6), where it had said "refuses or warns"; the "windows in the record" defence is kept
+as defence in depth (section 11). No rule of section 4.5 changed, so no simulator run.
 
 The owner decided to build this (decision 1 (c), ADR-1132); the build is M51 in `spec/10`, and nothing
 is built yet. Where the note says *recommended*, the text is about the options of section 13 as the
@@ -803,7 +807,8 @@ P6 than to get right together, and a witness gives a pair most of the benefit wi
   the client chose (RFC 2131), so one naming a server that is not a cluster node proves another
   server on the LAN, with no packet sent; it raises an alert while serving too. The node also reads
   UniFi's networks with `dhcpd_enabled` and the range (`crates/wrendns/src/routers.rs`,
-  `unifi_networks`), and flags a pool that overlaps a network whose router serves DHCP. A server that
+  `unifi_networks`), and refuses the switch-on of a pool that overlaps the range of a network whose
+  router serves DHCP (decided 2026-12-03; see the guarded switch-on below). A server that
   stays quiet during listen-only is not seen.
 - **Another server, actively.** One DISCOVER would find a silent server at once, but it is a probe,
   which ADR-907 rules out for the inventory. Decided (decision 6 (b)): passive, plus a "Check now" button that
@@ -822,9 +827,11 @@ P6 than to get right together, and a witness gives a pair most of the benefit wi
   what it would have answered, the servers and conflicts it saw, and the addresses clients claimed in
   REBINDING and INIT-REBOOT, and sends nothing. The DHCP page shows "what WrenDNS would have done".
 - **Guarded switch-on** (ADR-956: preview, typed phrase, reason, audit, alert), node-scoped (ADR-978),
-  `immediate` mode. The preview refuses or warns when another server was seen, when the pool overlaps
-  a router network with DHCP on, or when listen-only ran less than the minimum (default 10 minutes,
-  decision 8), and says what section 1.1 means for this pool. Pools are ordinary shared
+  `immediate` mode. The preview refuses when another server was seen, when the pool's range overlaps the DHCP
+  range of a UniFi network whose DHCP is on (owner decision 2026-12-03: refused, the network named,
+  and the operator changes the UniFi range first; it applies when the overlap is known, and what an
+  unreadable gateway does is not decided), or when listen-only ran less than the minimum (default 10
+  minutes, decision 8), and says what section 1.1 means for this pool. Pools are ordinary shared
   configuration; only "this node answers" is guarded.
 - **Taking over from another server** (Pi-hole, the router): its clients renew by unicast to it, so
   listen-only does not see them. Decided (decision 15 (a)): wait Wl. A Pi-hole lease import
@@ -975,7 +982,8 @@ until both waits pass; **P6** outside a new active's W at most one node holds th
   record carries no windows, is shown by a mechanism test only: no schedule gives a duplicate with it
   switched off, because the previous values in configuration (rule 2) cover the same period; it is a
   redundant defence; `FINDINGS.md` recommends dropping it, and whether to keep it is an open design
-  point, not decided: it stays in the rules until the owner decides). Liveness: the old active dies and the
+  point; the owner decided on 2026-12-03 to keep it, as defence in depth, not required by the simulator's
+  result: the simulator does not cover wall-clock faults, more than three nodes or false statements). Liveness: the old active dies and the
   winner, alone with the witness, serves new clients after W; three serving nodes in manual mode,
   a promotion while one node still reaches the old active, and the new active reaches the right; a
   node with a lost store that reconnects every few seconds leaves Wl once, at its first deadline;
@@ -997,7 +1005,7 @@ until both waits pass; **P6** outside a new active's W at most one node holds th
 
 ## 12. Order of the build (tasks and acceptance criteria)
 
-Milestone M51 in `spec/10` (ADR-1132); its tasks follow this order. OPS-008 is restored with new text, plus CLU-903 and OPS-905. The milestone's start relative to other milestones is not decided.
+Milestone M51 in `spec/10` (ADR-1132); its tasks follow this order. OPS-008 is restored with new text, plus CLU-903 and OPS-905. The milestone starts now (owner decision 2026-12-03), with D2 (T51.3), one wave alongside other work.
 Every task reports its image and memory deltas against ADR-916 and ADR-1031.
 
 1. **D1 Amend ADR-091 and the spec** (done by the owner's decisions). AC: ADR-1132 accepted; OPS-008
@@ -1077,7 +1085,8 @@ the restore screen point to that action; there is no extra wait (A6, rows C13 an
    (b) An address field on `[[client]]`. Reason: policy matching and addresses stay apart.
 8. **Switch-on.** Decided: (a). (a) Guarded, with a minimum listen-only time (10 minutes) and a refusal
    when another server was seen. (b) Guarded, no minimum. (c) An ordinary setting. Reason: a second
-   DHCP server breaks a LAN, and listen-only is where it shows.
+   DHCP server breaks a LAN, and listen-only is where it shows. *Added 2026-12-03:* the refusal also covers
+   a pool that overlaps the DHCP range of a UniFi network whose DHCP is on (section 6).
 9. **PXE and vendor options.** Decided: (a), none now; (b) a typed admin-only list comes later. (c) Raw
    options by code. Reason: few homes need them, and raw options can break clients.
 10. **Platforms for the first version.** Decided: (a). (a) Native and Compose on the host network. (b)

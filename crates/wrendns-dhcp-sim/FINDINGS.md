@@ -392,6 +392,9 @@ The independent check of round 3 left six findings. Each is closed in the note a
    carry, has run out). Said in section 11 of the note. Recommendation: remove the windows from the
    record (one rule fewer to build and test) unless the owner wants a second defence for a
    configuration that lost its previous value. The note and the model keep it until the owner decides.
+   *Owner decision, 2026-12-03:* the defence is kept, as defence in depth. The simulator does not cover
+   wall-clock faults, more than three nodes or false statements, so its result does not show the defence
+   is not needed.
 
 ### The run after the fourth round
 
