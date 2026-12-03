@@ -652,5 +652,8 @@ pub(crate) fn offline(
 }
 
 #[cfg(test)]
+#[path = "support_dhcp_tests.rs"]
+mod dhcp_tests;
+#[cfg(test)]
 #[path = "support_tests.rs"]
 mod tests;

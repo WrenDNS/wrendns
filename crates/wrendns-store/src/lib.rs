@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cmdb;
+pub mod dhcp;
 pub mod qlog;
 pub mod rollup;
 pub mod state;
