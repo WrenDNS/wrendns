@@ -637,7 +637,7 @@ and whether that is shown.
 | C32 | A forged DECLINE or RELEASE; a reservation moved or added on a held address | The holder only, and the address still waits (rule 9). | Yes |
 | C33 | Both clients of a conflict keep renewing | A NAK for both (rule 4). | Yes |
 | C34 | A false statement or input: a removal by statement, a new record, an early end of Wl, a disjoint range, an incomplete import | The design rests on the operator here, as the draft's PARTNER-DOWN does (A6). The "lease store restored" action only adds a wait. | No |
-| C35 | A pool taken over from another server; a device with a hand-set address in the pool; another DHCP server on the LAN | Wl, an import or a disjoint range (decision 15). Beyond that, outside the cluster's reach: the passive check, DECLINE, the preview's warning, and detection (section 6). | Wl: yes. An import or a disjoint range: given A6. The rest: no |
+| C35 | A pool taken over from another server; a device with a hand-set address in the pool; another DHCP server on the LAN | Wl (decision 15 (a)); a Pi-hole import later. Beyond that, outside the cluster's reach: the passive check, DECLINE, the preview's warning, and detection (section 6). | Wl: yes. An import or a disjoint range: given A6. The rest: no |
 | C36 | An old active elected again after another node held the role, dropped it and went away | Re-check at the activation (rule 6): every member confirms, or, once a member is removed, its confirm-by time (rule 2), or Wl from the activation (B3) | Yes, given one vote per epoch |
 
 **Where P is not shown.** (Decided 2026-12-02: of the cases below, only the two single-node ones, a restore from an old disk image and a configuration rebuilt from a backup taken before a raise of a lease time, without the typed "lease store restored" action, are a documented exception. The docs and the restore screen point to that action; there is no extra wait. The other cases stay as listed.) C10, a hand-edited lowering of a lease time and a configuration restored from a backup older than the last raise of a lease time on a node with no other member (C13, C14, A6), C30, C34, the rest of C35, C18's restores to one point
@@ -713,7 +713,7 @@ P1 to P6 (section 11); the rule named is mutation-checked. The round that found 
 | 21 | C32 | A reservation moved or added on a held address (2) | Rule 9 |
 | 22 | C13 | A range edit, or nodes on different configuration versions (1) | Rules 8, 9 |
 | 23 | — | Own shares overlap (1) | No shares (section 4.6) |
-| 24 | C35 | A pool taken over from another server whose clients hold leases (1) | Wl; an import or a disjoint range rests on A6 (decision 15) |
+| 24 | C35 | A pool taken over from another server whose clients hold leases (1) | Wl (decision 15 (a)); the later Pi-hole import rests on A6 |
 | 25 | C9 | A configuration edit, a switch-off, a missing heartbeat or a restart drops a node from the set (3) | Rule 2: the stored record; removal needs the node's acknowledgement |
 | 26 | C12 | Failover switched to automatic on one side, a promotion on the other (3) | Rule 3 (b): the stored version and the record's voters |
 | 27 | C13 | MCLT or a lease time changed during a rollout (3) | Rules 2, 4 |
