@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# REQ: OPS-008 (T51.3) - the lease store keeps the DHCP crate's rows, waits and generations (a pure library, no new package).
+wrendns-dhcp = { version = "1.1.0", path = "../wrendns-dhcp" }
 # REQ: OBS-003 — segment checksums (blake3) and per-column compression (zstd), as in
 # wrendns-filter; regex-automata for regex/glob qname search (02 §7).
 blake3 = "1.8.7"

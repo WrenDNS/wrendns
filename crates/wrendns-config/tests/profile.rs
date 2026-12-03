@@ -145,3 +145,17 @@ fn nfr_001_every_size_override_names_a_locked_package() {
         }
     }
 }
+
+/// REQ: OPS-008 (T51.3) - the DHCP library runs on its own thread, off the DNS path, so it is built
+/// for size, and it is not on the hot list.
+#[test]
+fn ops_008_dhcp_crate_is_size_optimized_and_off_the_hot_list() {
+    let entries = overrides();
+    assert!(
+        entries
+            .iter()
+            .any(|(spec, level)| spec == "wrendns-dhcp" && level.as_deref() == Some("s")),
+        "wrendns-dhcp must be in [profile.release.package.*] at opt-level = \"s\""
+    );
+    assert!(!HOT.contains(&"wrendns-dhcp"));
+}

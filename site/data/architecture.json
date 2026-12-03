@@ -137,6 +137,15 @@
       "reqs": ["CLU-001", "CLU-003", "CLU-004", "CLU-005", "CLU-010"],
       "code": "crates/wrendns-cluster/src"
     },
+    "wrendns-dhcp": {
+      "layer": "control",
+      "summary": "The pure DHCP library: lease rows, waits, the serving record, the wire code and the rule transitions.",
+      "detail": "A library with no async runtime, no sockets, no clock and no third-party crate. It holds the shared types of the lease store (the lease row and its states, generations and write order, the waits W and Wl with their causes, the node's serving record), the status snapshot and the commands the node sends to the DHCP thread, and later the wire parser and the rule transitions of the DHCP design note. The simulator and the node call the same functions.",
+      "types": ["LeaseRow", "LeaseState", "Wait", "WaitCause", "NodeRecord", "Command", "Status"],
+      "adrs": ["ADR-1132"],
+      "reqs": ["OPS-008", "OPS-905", "CLU-903"],
+      "code": "crates/wrendns-dhcp/src"
+    },
     "wrendns-dhcp-sim": {
       "layer": "control",
       "summary": "A test-only simulator of the DHCP failover rules: random and fixed schedules that look for one address held by two clients.",

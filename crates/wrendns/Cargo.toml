@@ -83,6 +83,8 @@ wrendns-support = { path = "../wrendns-support" }
 wrendns-observation = { path = "../wrendns-observation" }
 wrendns-filter = { version = "1.1.0", path = "../wrendns-filter" }
 wrendns-store = { version = "1.1.0", path = "../wrendns-store" }
+# REQ: OPS-008 (T51.3) - the DHCP thread runs the pure rule transitions of this library.
+wrendns-dhcp = { version = "1.1.0", path = "../wrendns-dhcp" }
 # REQ: CLD-902 (T36.5) — the cloud identity reuses the tunnel crate's pin file and key parsing; a
 # workspace crate, not a new package.
 wrendns-tunnel = { version = "1.1.0", path = "../wrendns-tunnel" }
