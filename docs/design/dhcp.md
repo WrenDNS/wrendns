@@ -1,9 +1,16 @@
 # DHCP served by the cluster: design notes (GitHub issue 156)
 
-**Requirements:** OPS-008 (struck out, ADR-091), CLU-004, CLU-005, CLU-010, DNS-023, DSC-001,
-DSC-012, DSC-918, API-010. **ADRs:** ADR-091 (Accepted, stands), ADR-078 (Superseded), ADR-051,
+**Status (2026-12-03): decided.** The owner took the 16 decisions of section 13 through the question
+tool, on 2026-12-02 and 2026-12-03, each as this note recommended; ADR-1132 records them and amends
+ADR-091. The rules of section 4.5 are the specification: a change of one needs the simulator run
+(`crates/wrendns-dhcp-sim`) and an entry in the revisions below. Not decided: when the DHCP milestone
+(M51 in `spec/10`) starts relative to other milestones; whether the redundant "windows in the record"
+defence stays (section 11).
+
+**Requirements:** OPS-008 (restored by ADR-1132), CLU-004, CLU-005, CLU-010, DNS-023, DSC-001,
+DSC-012, DSC-918, API-010. **ADRs:** ADR-1132 (the decisions), ADR-091 (amended by ADR-1132), ADR-078 (Superseded), ADR-051,
 ADR-048, ADR-056, ADR-080, ADR-102 (Proposed), ADR-116 (Proposed), ADR-118 (Proposed), ADR-154,
-ADR-155 (amended by this note, section 14), ADR-156, ADR-916, ADR-954, ADR-956, ADR-975, ADR-907,
+ADR-155 (amended by ADR-1132), ADR-156, ADR-916, ADR-954, ADR-956, ADR-975, ADR-907,
 ADR-902, ADR-978, ADR-983, ADR-990, ADR-999, ADR-1005, ADR-1021, ADR-1031, ADR-1126 (Proposed).
 **Tasks:** T7.19 and T9.15 (built, then removed). **Issue:** 156, "run DHCP address pools (reopens
 ADR-091)". **Owner request:** 2026-12-02, "we need to work out how to add DHCP to the cluster".
@@ -27,11 +34,12 @@ simulator round (2026-12-02): the heads in a version are the writer's and an ado
 the previous lease time and MCLT live from the lowering to the active's clearing, which can be nearly two
 old lease times, and a node that was down gets the clearing with the lowering; a configuration restored
 from a backup older than a raise of a lease time, on a node with no other member, is listed as an
-exception (A6).
+exception (A6). 6 (2026-12-03): the owner's decisions recorded (status line, section 13 and ADR-1132);
+no rule changed.
 
-This note reopens the question for design. It is not a decision to build. ADR-091 stands until the
-owner amends it, and nothing here is built before that. *Recommendation* means what this note
-proposes; *open* means an owner decision (section 13). Facts from the code or the spec carry their
+The owner decided to build this (decision 1 (c), ADR-1132); the build is M51 in `spec/10`, and nothing
+is built yet. Where the note says *recommended*, the text is about the options of section 13 as the
+owner saw them; every decided point says "decided". Facts from the code or the spec carry their
 source; facts from outside (RFCs, the ISC failover draft) say how far they were checked; section 15
 lists what could not be checked.
 
@@ -46,7 +54,7 @@ give one address to two devices. Section 4 works that out against what the clust
 ### 1.1 What a home sees
 
 The source for every service cost in this note; section 4.5 derives it. Leases 24 h, MCLT 15 min,
-the recommended decisions. *Renewals go on*: devices keep their addresses (those the lost node served
+the owner's decisions (section 13). *Renewals go on*: devices keep their addresses (those the lost node served
 rebind to the new active by broadcast at 87.5 % of their lease). *Devices drop*: each loses its
 address between 12 h and 24 h after the event. *New devices* means devices that ask for a new address.
 
@@ -58,7 +66,7 @@ address between 12 h and 24 h after the event. *New devices* means devices that 
 | A power cut, one node never returns | As row 2 | As row 2 | Primary lost: as row 2 once promoted. Replica lost: nothing answers, renewals included, until it is removed by statement (b); then renewals at once, new devices after 24 h 15 min |
 | A replica dies | Renewals go on, as 15-min leases; new devices go on | The same | Renewals stop and devices drop (c), until the replica returns, or is removed by statement (b): then as the cell above |
 | A partition, then the heal | The majority side as row 1; devices that reach only the other side drop. At the heal, new devices may pause 15½ min | The same | No answers until the heal or a promotion; with a promotion, as row 1, and new devices may pause 15½ min at the heal |
-| No failover, one named node (decision 2 c), and it dies | Nothing answers until it returns or an operator moves serving by a configuration change; devices drop. After the move: renewals at once, new devices after 24 h 15 min | The same | The same |
+| Not chosen: no failover, one named node (decision 2 c), and it dies | Nothing answers until it returns or an operator moves serving by a configuration change; devices drop. After the move: renewals at once, new devices after 24 h 15 min | The same | The same |
 
 (a) An admin ends the wait at once in a guarded preview by typing that this node's lease store was not
 restored from an old copy (decision 12 b); if that is false, one address can reach two devices.
@@ -92,15 +100,15 @@ product should own". On 2026-12-02:
 5. **What did not change.** Most routers serve DHCP well, and WrenDNS reads their leases (ADR-080,
    ADR-902). A mistake still breaks a LAN, so whatever is built is opt-in, off by default and guarded.
 
-## 3. Three answers to issue 156, and the recommendation
+## 3. Three answers to issue 156, and the decision
 
 | Answer | What it means | For | Against |
 |---|---|---|---|
 | **Leave descoped** | ADR-091 stands. | No new risk. | Points 1 to 3 above stay unanswered; Pi-hole users keep a second product. |
 | **Manage the router's DHCP** | WrenDNS writes reservations or pool settings to the gateway. | The router keeps serving; no HA question. | Forbidden today. ADR-999 point 1 (Accepted) allows one UniFi write class, a linked group's members, and names "reservation" and "network" among what WrenDNS must not write; ADR-1126 point 1 (Proposed) repeats it for fixed IPs and reservations. Behind both stand the read-only router posture of DSC-001 and ADR-907. Each router kind would need its own adapter and ADR; UniFi only at first. It does nothing for the router that cannot do the job (point 2), nor for Pi-hole users without UniFi. |
-| **Serve DHCP** (recommended) | WrenDNS answers DHCPv4 itself, opt-in, with the cluster rule of section 4. | Answers points 1 to 3; names arrive with the lease; the cluster gives HA a router does not. | A privileged port, a lease store, a failover design, and a new way to break a LAN, which section 6 guards. |
+| **Serve DHCP** (decided, decision 1 (c)) | WrenDNS answers DHCPv4 itself, opt-in, with the cluster rule of section 4. | Answers points 1 to 3; names arrive with the lease; the cluster gives HA a router does not. | A privileged port, a lease store, a failover design, and a new way to break a LAN, which section 6 guards. |
 
-**Recommendation:** serve DHCP, opt-in and off by default, built in the order of section 12, with
+**Decided (decision 1 (c)):** serve DHCP, opt-in and off by default, built in the order of section 12, with
 the high-availability design of section 4.5. Writing the router's DHCP stays a separate idea: if the
 owner wants it, it gets its own ADR on top of ADR-999 and ADR-1126, and it is not part of this note.
 
@@ -179,7 +187,7 @@ replication alone does not prevent duplicates.
 
 ### 4.4 (merged into 4.1 and 4.3 in revision 5; the number is kept so that references stay valid)
 
-### 4.5 Recommendation: one allocator, derived from one safety property
+### 4.5 Decided: one allocator, derived from one safety property
 
 **The safety property (P).** No address is held by two clients at overlapping times, each client
 holding it from its ACK to the end it was given, counted on its own clock.
@@ -266,7 +274,7 @@ and Wl each state of the store costs; the case table and the sequence table name
 bound each case rests on. **Decision 16 (b)** would let a node without contact extend within
 *B*ack. Fact 3 then fails: such a lease ends up to 1.5 L + MCLT after the last acknowledgement
 (*P* = write + T1 + L, T1 = 0.5 L), and Wl must become (1.5 Lhw + MCLT*w* + I) × (1 + ρ) + D, about
-36 h 37 min. This note recommends (a) and uses the table above.
+36 h 37 min. The owner decided (a) (decision 16), and the table above is used.
 
 **Why I1 to I5 give P.** Let clients X and Y hold address *a* at overlapping times, and let node N
 give Y the later grant. That was a first grant or a reuse, so N held the right (I1) with a checked
@@ -540,7 +548,7 @@ began.
      node whose restored record lists as non-serving the only member with its newer rows while that
      member is away, nor the restore of a node that wrote the lost rows after its record's last version while its set was empty (for
      this it is a single node; the heads in its record show a restore after a version, rule 2), nor a whole-disk image restore of a member. Decision 13
-     chooses between Wl for new clients (recommended) and trusting an unchecked store after W.
+     chose Wl for new clients, (a), over trusting an unchecked store after W (b).
    - Only an admin ends Wl early, in a guarded preview that lists the addresses listen-only saw and
      the clients renewed during the wait (decision 12; A6).
 
@@ -632,7 +640,7 @@ and whether that is shown.
 | C35 | A pool taken over from another server; a device with a hand-set address in the pool; another DHCP server on the LAN | Wl, an import or a disjoint range (decision 15). Beyond that, outside the cluster's reach: the passive check, DECLINE, the preview's warning, and detection (section 6). | Wl: yes. An import or a disjoint range: given A6. The rest: no |
 | C36 | An old active elected again after another node held the role, dropped it and went away | Re-check at the activation (rule 6): every member confirms, or, once a member is removed, its confirm-by time (rule 2), or Wl from the activation (B3) | Yes, given one vote per epoch |
 
-**Where P is not shown.** C10, a hand-edited lowering of a lease time and a configuration restored from a backup older than the last raise of a lease time on a node with no other member (C13, C14, A6), C30, C34, the rest of C35, C18's restores to one point
+**Where P is not shown.** (Decided 2026-12-03: the single-node cases below, a restore from an old disk image and a configuration rebuilt from a backup taken before a raise of a lease time, without the typed "lease store restored" action, are a documented exception. The docs and the restore screen point to that action; there is no extra wait.) C10, a hand-edited lowering of a lease time and a configuration restored from a backup older than the last raise of a lease time on a node with no other member (C13, C14, A6), C30, C34, the rest of C35, C18's restores to one point
 without the typed action on every holder of the newer rows, the restore of a node that wrote the lost rows after its record's last version while its set was empty, a whole-disk image restore of a member, a single node's restore, decision 13 (b), and C26's forged or buggy renewal (new in revision
 5: it needs a lost or unchecked store and a device that renews an address another device holds).
 
@@ -773,15 +781,15 @@ P6 than to get right together, and a witness gives a pair most of the benefit wi
 
 ## 5. Scope
 
-- **DHCPv4 first** (recommendation). Sections 4 and 6 are about DHCPv4.
+- **DHCPv4 first** (decided, decision 3 (b)). Sections 4 and 6 are about DHCPv4.
 - **DHCPv6** later, if ever (decision 3). Many networks run IPv6 on SLAAC only, and Android does not
   use stateful DHCPv6 (widely reported; not checked). If built: the same rules with DUIDs and IA_NA.
 - **Router advertisements: never.** They make WrenDNS a router. The router's RDNSS option can point
   at WrenDNS, which already names IPv6 addresses from the router's reports (ADR-983).
 - **Several VLANs.** A relay on the router (replies go unicast to `giaddr:67`, as the removed code
-  did) or a host interface per VLAN (the node must know the arrival interface). Recommendation: the
+  did) or a host interface per VLAN (the node must know the arrival interface). Decided (decision 4 (b)): the
   own LAN plus relayed pools first, a pool chosen by `giaddr` or by the receiving address; host
-  interfaces later (decision 4). Whether a router can relay to two servers is not checked; UniFi's
+  interfaces later. Whether a router can relay to two servers is not checked; UniFi's
   relay setting needs a check on a real gateway, a supervised step.
 - **Per pool:** range, mask, router (3), DNS (6, default the serving nodes' own addresses, as
   `spec/12` §8 recommends), domain (15), search list (119), NTP (42), lease time (51), T1 and T2 (58,
@@ -798,10 +806,10 @@ P6 than to get right together, and a witness gives a pair most of the benefit wi
   `unifi_networks`), and flags a pool that overlaps a network whose router serves DHCP. A server that
   stays quiet during listen-only is not seen.
 - **Another server, actively.** One DISCOVER would find a silent server at once, but it is a probe,
-  which ADR-907 rules out for the inventory. Recommendation: passive, plus a "Check now" button that
-  sends one DISCOVER when an admin presses it, if the owner allows it (decision 6).
-- **Conflict check.** The server's probe and the client's check are SHOULDs (§2.2, §4.4.1). The
-  recommendation is passive only (decision 5), on **every serving node, discovery on or not**, each
+  which ADR-907 rules out for the inventory. Decided (decision 6 (b)): passive, plus a "Check now" button that
+  sends one DISCOVER when an admin presses it; the owner granted this as an exception to ADR-907.
+- **Conflict check.** The server's probe and the client's check are SHOULDs (§2.2, §4.4.1). Decided:
+  passive only (decision 5 (a)), on **every serving node, discovery on or not**, each
   reading its own host (a local read, so ADR-907 is not touched): the kernel neighbour table (as the
   inventory's class 2, `docs/design/network-inventory.md`, read by the DHCP thread because the
   inventory runs only on the designated node with discovery on, `spec/12` §11); the DNS client
@@ -901,7 +909,7 @@ and 46756478. It is the fork's own code, so there is no licence question.
 
 A lease holds a MAC or client identifier, an address and usually a host name, copied to every serving
 node. The inventory hashes names at level 1 and is refused at 2 and above (ADR-907), as are the CMDB
-(ADR-1005 §12) and the feed (DSC-918). Recommendation (decision 11):
+(ADR-1005 §12) and the feed (DSC-918). Decided (decision 11 (a)):
 
 - **Every level.** The store keeps the protocol minimum: client identifier or MAC, address, state,
   *E*, *P*, the writer. It is operational state like `inventory.json`: not in configuration backups
@@ -914,7 +922,7 @@ node. The inventory hashes names at level 1 and is refused at 2 and above (ADR-9
   shown (Leases tab, the API, MCP tools, the inventory source, the feed). MACs and addresses shown.
 - **Level 2 and above.** Serving with the protocol minimum only: no host name, no lease name in DNS,
   no inventory or feed source, no last client, per-lease rows for admins only (to clear conflicts),
-  counts per pool for everyone else. The alternative is to refuse serving at these levels.
+  counts per pool for everyone else. Refusing serving at these levels was decision 11 (b), not chosen.
 - **Observation records** (listen-only, servers seen, conflicts, the detector, the Wl-end preview)
   are kept 7 days under the same per-level rules, and left out of support packages unless asked for.
 
@@ -966,8 +974,8 @@ until both waits pass; **P6** outside a new active's W at most one node holds th
   start keeps the checked flag, the re-check keeps it, a version carries no heads; the last one, the
   record carries no windows, is shown by a mechanism test only: no schedule gives a duplicate with it
   switched off, because the previous values in configuration (rule 2) cover the same period; it is a
-  redundant defence, and the recommendation is to drop it from the rules unless the owner wants a
-  second defence for a configuration that lost its previous value). Liveness: the old active dies and the
+  redundant defence; `FINDINGS.md` recommends dropping it, and whether to keep it is an open design
+  point, not decided: it stays in the rules until the owner decides). Liveness: the old active dies and the
   winner, alone with the witness, serves new clients after W; three serving nodes in manual mode,
   a promotion while one node still reaches the old active, and the new active reaches the right; a
   node with a lost store that reconnects every few seconds leaves Wl once, at its first deadline;
@@ -987,13 +995,13 @@ until both waits pass; **P6** outside a new active's W at most one node holds th
 - **Playwright** for each UI item; **promtool** for each alert. CI runs on path filters (the DHCP
   module, the cluster crate, the workflow), one full run at a time.
 
-## 12. Recommended order (draft tasks and acceptance criteria)
+## 12. Order of the build (tasks and acceptance criteria)
 
-Milestone number at planning time; OPS-008 restored with new text, plus new fork IDs where needed.
+Milestone M51 in `spec/10` (ADR-1132); its tasks follow this order. OPS-008 is restored with new text, plus CLU-903 and OPS-905. The milestone's start relative to other milestones is not decided.
 Every task reports its image and memory deltas against ADR-916 and ADR-1031.
 
-1. **D1 Amend ADR-091 and the spec** (owner first). AC: section 14's amendment, filled from the
-   answers, accepted; OPS-008 restored; `spec/00` no longer lists "a DHCP server" as out of scope.
+1. **D1 Amend ADR-091 and the spec** (done by the owner's decisions). AC: ADR-1132 accepted; OPS-008
+   restored; `spec/00` no longer lists "a DHCP server" as out of scope.
 2. **D2 Single node, listen-only and serving.** The wire code with its fuzz target and denied lints,
    pools, options, reservations, the lease store with its states and `synchronous=FULL`, its own
    thread, passive detection and conflict check, listen-only, start-up, Wl with generations, renewals
@@ -1024,114 +1032,99 @@ Every task reports its image and memory deltas against ADR-916 and ADR-1031.
    (`plan_set_dhcp_reservation`), no tool for the guarded or typed actions; user docs, site, help.
 9. **Later, each its own decision:** host interfaces per VLAN, PXE and vendor options, DHCPv6.
 
-## 13. Decisions for the owner
+## 13. Decisions of the owner
 
-One batch, asked together. Each decision gives options, one recommendation and one reason, and the
-cost where there is one. **"Accept all recommendations"** takes every recommendation. Dependencies:
-decision 1 first (descoped: the rest fall away); decision 2 sets whether D4 and D5 are built and
-whether decisions 13, 14 and 16 matter; decisions 5 and 6 both touch ADR-907; decision 8's minimum
-assumes decision 6's passive detection; decision 10 depends on decision 4; decision 11 limits
-decision 7 and D3; decisions 12, 13 and 15 use decision 8's guarded preview.
+The owner took all 16 decisions through the question tool, on 2026-12-02 and 2026-12-03, each as the
+note recommended ("accept all recommendations"). Each decision below starts with what was decided,
+then keeps the options, the reason and the cost where there is one. ADR-1132 records them. Dependencies
+that the decisions had: decision 1 first (descoped: the rest fall away); decision 2 sets whether D4
+and D5 are built and whether decisions 13, 14 and 16 matter; decisions 5 and 6 both touch ADR-907;
+decision 8's minimum assumes decision 6's passive detection; decision 10 depends on decision 4;
+decision 11 limits decision 7 and D3; decisions 12, 13 and 15 use decision 8's guarded preview.
 
-1. **Does ADR-091 change?** (a) Leave DHCP descoped. (b) Manage the router's DHCP (a new ADR on top
-   of ADR-999 and ADR-1126). (c) Serve DHCPv4, opt-in and off by default, in section 12's order.
-   **Recommendation: (c).** It answers Pi-hole users and weak routers, and adds no risk when off.
-2. **The HA model.** (a) One allocator with failover (section 4.5), MCLT 15 minutes, 24-hour leases,
-   a witness or three voters required before a cluster serves. Cost (section 1.1): a dead primary
-   costs about 16 minutes without new devices and no lost renewals; a restart of the survivor while
-   the primary is dead costs up to 24 h 15 min without new devices, renewals going on. (b) The same,
-   also for a manual pair: a dead primary then costs no answers at all until a promotion (devices drop
-   from 12 h), and a dead replica stops renewals until it returns or is removed by statement. (c) One
-   named node, no failover: no replication, record or simulator, no change to the election code,
-   about half the code, nothing that rests on A1, A5 or a statement. Cost: when the node is down
-   nothing answers until it returns or an operator moves serving by a configuration change; devices
-   drop from 12 h, all by 24 h; after the move renewals go on and new devices wait 24 h 15 min.
-   (d) Option (a) now and section 4.6 planned later. **Recommendation: (a).** It keeps every device
-   connected through a dead primary, where (c) loses them all within a day unless someone acts.
-3. **IPv6.** (a) DHCPv4 only. (b) DHCPv4 now, DHCPv6 as its own later decision. (c) Also router
-   advertisements. **Recommendation: (b).** Many networks run SLAAC alone, and RAs make WrenDNS a
-   router.
-4. **VLANs.** (a) Own LAN only. (b) Own LAN plus pools through a relay. (c) Also host interfaces per
-   VLAN. **Recommendation: (b), with (c) later.** A relay needs no change to the node's network.
-5. **Conflict check before an offer.** (a) Passive: neighbour table, DNS clients, DECLINE. (b) An ICMP
-   echo before each offer, an exception to ADR-907. **Recommendation: (a), with the preview's
-   warning.** Many hosts drop echo requests (Windows on a public profile by default).
-6. **Finding another DHCP server.** (a) Passive only. (b) Also one DISCOVER when an admin presses
-   "Check now". (c) Also on a schedule. **Recommendation: (b).** One packet on request finds a quiet
-   server at once; it needs the owner's leave as an exception to ADR-907.
-7. **Where reservations live.** (a) DHCP configuration, linked to a `[[client]]` by id. (b) An address
-   field on `[[client]]`. **Recommendation: (a).** Policy matching and addresses stay apart.
-8. **Switch-on.** (a) Guarded, with a minimum listen-only time (10 minutes) and a refusal when another
-   server was seen. (b) Guarded, no minimum. (c) An ordinary setting. **Recommendation: (a).** A
-   second DHCP server breaks a LAN, and listen-only is where it shows.
-9. **PXE and vendor options.** (a) None. (b) A typed list, admin-only. (c) Raw options by code.
-   **Recommendation: (a) now, (b) later.** Few homes need them, and raw options can break clients.
-10. **Platforms for the first version.** (a) Native and Compose on the host network. (b) Also Helm
-    with host networking. (c) Also relay-only Kubernetes. **Recommendation: (a), Kubernetes
-    documented as relay-only and untested.** Only these give the broadcast path without unrun checks.
-11. **Privacy levels.** (a) Section 9.1. (b) Refuse serving at level 2 and above. (c) Names unhashed
-    at level 1. **Recommendation: (a).** DHCP stays usable at every level and never shows more than
-    the inventory does.
-12. **A lost, older or restored store.** (a) Wl with no early end. (b) Wl with an admin's early end
-    in the guarded preview, which lists the addresses seen and renewed during the wait, with a typed
-    phrase: for an unchecked store, that it was not restored from an old copy; for a lost or restored
-    store, that the list holds every device in use. **Recommendation: (b).** A day without new devices is often
+Also decided (2026-12-02): the remaining duplicate-address cases on a **single node**, a restore from
+an old disk image and a configuration rebuilt from a backup taken before a raise of a lease time,
+both without the typed "lease store restored" action, are a **documented exception**. The docs and
+the restore screen point to that action; there is no extra wait (A6, rows C13 and C14).
+
+1. **Does ADR-091 change?** Decided: (c). (a) Leave DHCP descoped. (b) Manage the router's DHCP (a
+   new ADR on top of ADR-999 and ADR-1126). (c) Serve DHCPv4, opt-in and off by default, in section
+   12's order. Reason: it answers Pi-hole users and weak routers, and adds no risk when off.
+2. **The HA model.** Decided: (a). (a) One allocator with failover (section 4.5), MCLT 15 minutes,
+   24-hour leases, a witness or three voters required before a cluster serves; a manual pair does not
+   serve. Cost (section 1.1): a dead primary costs about 16 minutes without new devices and no lost
+   renewals; a restart of the survivor while the primary is dead costs up to 24 h 15 min without new
+   devices, renewals going on. (b) The same, also for a manual pair: a dead primary then costs no
+   answers at all until a promotion (devices drop from 12 h), and a dead replica stops renewals until
+   it returns or is removed by statement. (c) One named node, no failover: no replication, record or
+   simulator, no change to the election code, about half the code, nothing that rests on A1, A5 or a
+   statement. Cost: when the node is down nothing answers until it returns or an operator moves
+   serving by a configuration change; devices drop from 12 h, all by 24 h; after the move renewals go
+   on and new devices wait 24 h 15 min. (d) Option (a) now and section 4.6 planned later. Reason: (a)
+   keeps every device connected through a dead primary, where (c) loses them all within a day unless
+   someone acts.
+3. **IPv6.** Decided: (b). (a) DHCPv4 only. (b) DHCPv4 now, DHCPv6 as its own later decision. (c) Also
+   router advertisements. Reason: many networks run SLAAC alone, and RAs make WrenDNS a router.
+4. **VLANs.** Decided: (b). (a) Own LAN only. (b) Own LAN plus pools through a relay. (c) Also host
+   interfaces per VLAN; those come later. Reason: a relay needs no change to the node's network.
+5. **Conflict check before an offer.** Decided: (a). (a) Passive: neighbour table, DNS clients,
+   DECLINE, with the preview's warning. (b) An ICMP echo before each offer, an exception to ADR-907.
+   Reason: many hosts drop echo requests (Windows on a public profile by default).
+6. **Finding another DHCP server.** Decided: (b). (a) Passive only. (b) Also one DISCOVER when an
+   admin presses "Check now". (c) Also on a schedule. Reason: one packet on request finds a quiet
+   server at once. The owner granted it as an exception to ADR-907.
+7. **Where reservations live.** Decided: (a). (a) DHCP configuration, linked to a `[[client]]` by id.
+   (b) An address field on `[[client]]`. Reason: policy matching and addresses stay apart.
+8. **Switch-on.** Decided: (a). (a) Guarded, with a minimum listen-only time (10 minutes) and a refusal
+   when another server was seen. (b) Guarded, no minimum. (c) An ordinary setting. Reason: a second
+   DHCP server breaks a LAN, and listen-only is where it shows.
+9. **PXE and vendor options.** Decided: (a), none now; (b) a typed admin-only list comes later. (c) Raw
+   options by code. Reason: few homes need them, and raw options can break clients.
+10. **Platforms for the first version.** Decided: (a). (a) Native and Compose on the host network. (b)
+    Also Helm with host networking. (c) Also relay-only Kubernetes. Kubernetes is documented as
+    relay-only and untested. Reason: only these give the broadcast path without unrun checks.
+11. **Privacy levels.** Decided: (a). (a) Section 9.1. (b) Refuse serving at level 2 and above. (c)
+    Names unhashed at level 1. Reason: DHCP stays usable at every level and never shows more than the
+    inventory does.
+12. **A lost, older or restored store.** Decided: (b). (a) Wl with no early end. (b) Wl with an admin's
+    early end in the guarded preview, which lists the addresses seen and renewed during the wait, with
+    a typed phrase: for an unchecked store, that it was not restored from an old copy; for a lost or
+    restored store, that the list holds every device in use. Reason: a day without new devices is often
     too long, and the admin can check the list. Cost: a false phrase can give one address to two
-    devices. The early end does not change the settle deadline (rule 6). A restored store that a version of the node's own record followed is shown by the heads in that record (rule 2) and waits Wl without the typed action.
-13. **A cluster node whose store is not checked** (it restarted, and a member does not answer or
-    holds no entry). (a) It renews leases that clients hold (rule 4) and gives no new address until
-    every member confirms, at most Wl, unless an admin ends Wl (decision 12). (b) It trusts its store
-    after W, as a single node does, with the typed "lease store restored" action. **Recommendation:
-    (a).** Under (b) a store restored from an old image can give one address to two devices. Cost:
-    after the primary dies, a restart of the survivor (a blip, an upgrade, an offline promotion)
-    stops new devices for up to 24 h 15 min; renewals go on.
-14. **A serving node out of contact that the admin wants to remove.** (a) A removal by statement
-    (rule 2): admin-only, a typed statement that the node is off and will not serve again, then Wl, which every node that
-    stores the version keeps as a confirm-by time (a node that starts or is promoted within Wl of the
-    statement is not checked until then); ADR-155's removal follows, and the node returns only with a fresh token, an empty directory and
-    a new ID (section 14). (b) None: the node leaves the set only when it acknowledges.
-    **Recommendation: (a).** Without it a dead replica in a manual pair stops renewals for good; the
-    statement is the draft's PARTNER-DOWN. Cost: a false statement can give one address to two
-    devices.
-15. **Taking over another server's pool** (Pi-hole, the router). (a) Wait Wl. (b) Import the old
-    server's leases where readable. (c) A range disjoint from the old server's, refused where it
-    overlaps a UniFi network's DHCP range. **Recommendation: (a), with (b) for Pi-hole once its file
-    proves readable.** Wl needs no operator input; an import and a disjoint range rest on A6.
-16. **What an active without contact extends** (new). (a) Nothing: it moves no end later. (b) Up to
-    *B*ack, as revision 4 allowed. **Recommendation: (a).** Under (b) every Wl grows from about
-    24 h 15 min to about 36 h 37 min (section 4.5, the bound), and a Wl comes with every lost store
-    and every restart that meets a dead member; (b) helps only a manual pair whose replica died or is
-    cut off. Cost of (a): there, devices drop from 12 h instead of from about 24 h 15 min, unless the
-    replica returns or is removed by statement.
+    devices. The early end does not change the settle deadline (rule 6). A restored store that a
+    version of the node's own record followed is shown by the heads in that record (rule 2) and waits
+    Wl without the typed action.
+13. **A cluster node whose store is not checked** (it restarted, and a member does not answer or holds
+    no entry). Decided: (a). (a) It renews leases that clients hold (rule 4) and gives no new address
+    until every member confirms, at most Wl, unless an admin ends Wl (decision 12). (b) It trusts its
+    store after W, as a single node does, with the typed "lease store restored" action. Reason: under
+    (b) a store restored from an old image can give one address to two devices. Cost: after the
+    primary dies, a restart of the survivor (a blip, an upgrade, an offline promotion) stops new
+    devices for up to 24 h 15 min; renewals go on.
+14. **A serving node out of contact that the admin wants to remove.** Decided: (a). (a) A removal by
+    statement (rule 2): admin-only, a typed statement that the node is off and will not serve again,
+    then Wl, which every node that stores the version keeps as a confirm-by time (a node that starts
+    or is promoted within Wl of the statement is not checked until then); ADR-155's removal follows,
+    and the node returns only with a fresh token, an empty directory and a new ID. (b) None: the node
+    leaves the set only when it acknowledges. Reason: without it a dead replica in a manual pair stops
+    renewals for good; the statement is the draft's PARTNER-DOWN. Cost: a false statement can give one
+    address to two devices.
+15. **Taking over another server's pool** (Pi-hole, the router). Decided: (a). (a) Wait Wl. (b) Import
+    the old server's leases where readable. (c) A range disjoint from the old server's, refused where
+    it overlaps a UniFi network's DHCP range. A Pi-hole lease import (b) comes later, once its file
+    proves readable. Reason: Wl needs no operator input; an import and a disjoint range rest on A6.
+16. **What an active without contact extends.** Decided: (a). (a) Nothing: it moves no end later. (b) Up
+    to *B*ack, as revision 4 allowed. Reason: under (b) every Wl grows from about 24 h 15 min to about
+    36 h 37 min (section 4.5, the bound), and a Wl comes with every lost store and every restart that
+    meets a dead member; (b) helps only a manual pair whose replica died or is cut off. Cost of (a):
+    there, devices drop from 12 h instead of from about 24 h 15 min, unless the replica returns or is
+    removed by statement.
 
-## 14. Proposed amendment to ADR-091 (draft, to be filled after the answers; not applied)
+## 14. The amendment to ADR-091
 
-The cluster rules are in section 4.5 and are not restated here. This text assumes "accept all
-recommendations".
-
-> **Amended 2026-12-xx (owner decision; GitHub issue 156; `docs/design/dhcp.md`):** the owner
-> reopened DHCP on 2026-12-02 and [decision 1] decided that WrenDNS may serve DHCPv4 again, opt-in and
-> off by default, for networks whose router cannot do the job, for Pi-hole users, and for one place
-> for addresses and names. Most networks keep the router's DHCP and WrenDNS's reading of its leases.
-> - That a node answers is a guarded, node-scoped change (ADR-956) that starts in listen-only
->   [decision 8: for at least 10 minutes] and is refused while another DHCP server was seen. No DHCP
->   decision uses a wall clock.
-> - In a cluster [decision 2: with a witness or three voters], one property holds: no address is held
->   by two clients at overlapping times, by the rules of `docs/design/dhcp.md` §4.5, which this ADR
->   adopts with decisions 12 to 14 and 16. Only the active node answers.
-> - ADR-155 is amended: the removal of a serving node first removes it from the serving set, by its
->   acknowledgement or by the typed statement [decision 14], which no agent token may give.
-> - DHCPv4 only [decision 3]; no router advertisements; [decisions 5 and 6] no probing: ADR-907
->   stands. Privacy as `docs/design/dhcp.md` §9.1 [decision 11].
-> - OPS-008 is restored with this scope; ADR-078's packet handling is reused, its authoritative NAK
->   and one-node rule replaced. Writing the router's DHCP stays outside (ADR-999, ADR-1126).
-
-Variants: decision 1 other than (c): no amendment. Decision 2 (b): drop "with a witness or three
-voters". Decision 2 (c): "one named node serves a pool, with no failover; another node takes over
-only by a configuration change and a full lease time's wait for new devices". Decision 6 (b): "one
-DISCOVER, sent only when an admin presses Check now, is an exception to ADR-907". Decision 5 (b): add
-"and one ICMP echo before an offer". Decision 11 (b): "serving is a validation error at level 2 and
-above". Decision 14 (b): drop the ADR-155 bullet. Decisions 13, 14 or 16 other than (a): the adopted rules change as section 4.5 names.
+ADR-1132 (`spec/11`) holds the decisions and amends ADR-091, ADR-907 and ADR-155, with the rows OPS-008,
+DSC-001 and DNS-023 of `spec/01` and the non-goal in `spec/00`. The draft text that stood here is
+replaced by it. The cluster rules stay in section 4.5.
 
 ## 15. What this note could not verify
 
@@ -1139,9 +1132,12 @@ above". Decision 14 (b): drop the ADR-155 bullet. Decisions 13, 14 or 16 other t
 - Whether a relay can reach a Kubernetes UDP Service, and whether common routers (UniFi in
   particular) relay to two servers; a check on the owner's gateway is a supervised step.
 - Whether `SO_BINDTODEVICE` needs `CAP_NET_RAW` on the fork's kernels.
-- Section 4.5 is a design argument, not a proof checked by a tool. No simulator exists, and P1 to P6
-  have not been run. The renewal rule for unchecked stores (rule 4) and the relay factor (rule 7)
-  are new in revision 5 and were not reviewed before this revision.
+- Section 4.5 is a design argument, checked by a simulator (`crates/wrendns-dhcp-sim`, 20,000 random
+  schedules and the fixed ones, five review rounds), not a proof. What the simulator does not cover is
+  listed in its `FINDINGS.md` (the wall clock, packet formats, more than three nodes, an admin's early
+  end of a wait and false statements, a restore while the node runs, the single-node restore detector,
+  a first-ever start, rule 8's merge-conflict path). The real code is not yet shown to follow the model
+  (T51.7 does that).
 - The cluster facts were read on `main` (`failover.rs`, `election.rs`, `net.rs`, `node.rs`,
   `cluster.rs`, `clock.rs`, `wrendns-store` `state.rs`, `Cargo.toml`). Not checked: that ADR-056's
   simulator covers a voter set changed on one side of a partition (A5 assumes one voter set).
