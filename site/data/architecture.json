@@ -137,6 +137,15 @@
       "reqs": ["CLU-001", "CLU-003", "CLU-004", "CLU-005", "CLU-010"],
       "code": "crates/wrendns-cluster/src"
     },
+    "wrendns-dhcp-sim": {
+      "layer": "control",
+      "summary": "A test-only simulator of the DHCP failover rules: random and fixed schedules that look for one address held by two clients.",
+      "detail": "A model of the rules of the DHCP design note's section 4.5 (the serving record, the wait after a lost or restored store, the right to grant), with nodes, clocks, an election abstraction, a network, clients and fault events. It checks the safety property and its five companions over seeded random schedules, and each rule has a mutation that must make a property fail. It is not product code and is not linked into the binary.",
+      "types": ["World", "WorldCfg", "Params", "Mutation"],
+      "adrs": ["ADR-1132"],
+      "reqs": ["CLU-903", "OPS-008"],
+      "code": "crates/wrendns-dhcp-sim/src"
+    },
     "wrendns-tunnel": {
       "layer": "control",
       "summary": "The node's outbound tunnel to WrenDNS Cloud: pinned TLS, the control protocol, relayed streams.",
