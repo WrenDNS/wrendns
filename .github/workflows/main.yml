@@ -204,6 +204,13 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release -p wrendns-cluster --test sim -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+      # REQ: CLU-903, T51.1 — the DHCP failover simulator's random schedules (the release default,
+      # 10,000). The 20,000-schedule run is nightly.yml's; this one runs on every main build.
+      - name: wrendns-dhcp-sim (10k schedules, release)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release -p wrendns-dhcp-sim --test random -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/test.log"
       # Job logs need a token to read; annotations don't. Surface failing tests there.
       - name: Annotate failing tests
         if: failure()
