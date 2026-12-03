@@ -262,6 +262,17 @@ pub struct Heartbeat {
     /// a window no rollout owns.
     #[prost(string, optional, tag = "48")]
     pub maintenance_update: Option<String>,
+    /// REQ: CLU-005 (ADR-1130, 3c) - the replica the primary names as its election fallback, sent by
+    /// the primary only; absent when it names none and from older nodes. Shown on the Cluster page
+    /// (it also covers manual failover); the election never reads it (the name there comes from
+    /// the renewal ask).
+    #[prost(string, optional, tag = "49")]
+    pub fallback: Option<String>,
+    /// REQ: CLU-005 (ADR-1130, 3c) - the sender's data epoch (`local_state().epoch`), which `epoch`
+    /// (the larger of the role epoch and the data epoch) does not give: the primary ranks replicas
+    /// by `(applied_epoch, applied_seq)`, the pair the vote check compares. Absent from older nodes.
+    #[prost(uint64, optional, tag = "50")]
+    pub applied_epoch: Option<u64>,
 }
 
 /// REQ: OPS-903, CLU-902 (T43.4, design 6.2) - a node's update helper as the node reads it: the
@@ -1039,6 +1050,45 @@ mod tests {
             ..Heartbeat::default()
         };
         assert_eq!(Heartbeat::decode(&new.encode_to_vec()[..]).unwrap(), new);
+    }
+
+    /// REQ: CLU-005, CLU-010 (ADR-1130, 3c) - the fallback name (tag 49) and the data epoch (tag 50)
+    /// are optional both ways: an older node's heartbeat decodes with neither, they survive a round
+    /// trip, and a node that does not know them (tags it has never seen) decodes ours and skips them.
+    #[test]
+    fn clu_005_fallback_the_heartbeat_field_is_optional_both_ways() {
+        #[derive(Clone, PartialEq, Message)]
+        struct Before {
+            #[prost(uint64, tag = "4")]
+            qps: u64,
+        }
+        let old = Heartbeat {
+            qps: 3,
+            ..Heartbeat::default()
+        }
+        .encode_to_vec();
+        let hb = Heartbeat::decode(&old[..]).unwrap();
+        assert_eq!((hb.fallback, hb.applied_epoch), (None, None));
+        let new = Heartbeat {
+            qps: 3,
+            fallback: Some("n2".into()),
+            applied_epoch: Some(4),
+            ..Heartbeat::default()
+        };
+        assert_eq!(Heartbeat::decode(&new.encode_to_vec()[..]).unwrap(), new);
+        // An absent field costs nothing on the wire.
+        assert_eq!(
+            Heartbeat {
+                fallback: None,
+                applied_epoch: None,
+                ..new.clone()
+            }
+            .encode_to_vec(),
+            old
+        );
+        // A node of the version before: the same message without tags 49 and 50.
+        let seen = Before::decode(&new.encode_to_vec()[..]).unwrap();
+        assert_eq!(seen.qps, 3);
     }
 
     /// REQ: OPS-010, CLU-010 (T13.4) — the maintenance fields are optional both ways: an older

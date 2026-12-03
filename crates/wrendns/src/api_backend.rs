@@ -1256,6 +1256,11 @@ impl Backend for ApiBackend {
                 "This node would become the primary at epoch {epoch}: it publishes the configuration from the last version it applied, every node follows it, and an old primary that comes back steps down."
             )
         };
+        // REQ: CLU-005 (ADR-1130, 3f) - in manual mode the plan says which replica the primary named.
+        let impact = match crate::cluster::fallback_advice(&c.members(), &c.identity.meta.node_id) {
+            Some(advice) => format!("{impact} {advice}"),
+            None => impact,
+        };
         Ok(wrendns_api::model::PromotePlan {
             applied: false,
             epoch,

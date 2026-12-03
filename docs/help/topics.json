@@ -941,6 +941,16 @@
       "docs": "clusters"
     },
     {
+      "id": "cluster-fallback",
+      "title": "The fallback stands first",
+      "term": "Fallback",
+      "summary": "The primary chooses one replica as the fallback and names it in each renewal of its lease. The fallback is the node that stands first if the primary fails. The choice is automatic: the replica that is up, granting and most caught up with the configuration, with a Git-managed replica first when the configuration comes from Git.",
+      "when": "The Failover line shows the fallback's site and when it was named, and the node row carries a Fallback badge. Under manual failover nobody stands automatically, and the line says so.",
+      "example": "fallback: pi-b since 14:05. When the primary dies, pi-b stands at once, about 15 seconds after the primary's last renewal. The Events list shows \"Fallback named\" when the choice changes.",
+      "caution": "The fallback is not a promotion. It changes when the cluster's state changes, and nothing moves until the primary fails. Under manual failover a person still promotes a node. The fallback is not the replica a replica's main link moves to, which is a different thing.",
+      "docs": "clusters"
+    },
+    {
       "id": "cluster-witness",
       "title": "A witness only votes",
       "term": "Witness",

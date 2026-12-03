@@ -7150,7 +7150,8 @@ export interface components {
             detail: string;
             /**
              * @description `joined`, `connected`, `disconnected`, `restarted`, `published`, `applied`,
-             *     `sync_failed`, `rejected`.
+             *     `sync_failed`, `rejected`, and `fallback_named` (T24.46, ADR-1130: the primary's choice of
+             *     the fallback changed; a routine change, so no alert and no audit entry).
              */
             kind: string;
             nodeId: string;
@@ -7159,6 +7160,31 @@ export interface components {
         ClusterFailover: {
             /** @description Whether elections run: `auto`, with three or more voters, this node one of them. */
             active: boolean;
+            /**
+             * @description REQ: CLU-005 (T24.46, ADR-1130) — the node ID of the fallback: the node that stands first if
+             *     the primary fails. The primary chooses it automatically and names it in each renewal. Null
+             *     when no replica can hold the role (none up, eligible, out of maintenance and granting).
+             */
+            fallback?: string | null;
+            /**
+             * Format: int64
+             * @description REQ: CLU-005 (T24.46, ADR-1130) — on a replica: the epoch of the primary's renewal in which
+             *     this node last heard the name, while that naming matches its vote. Null on the primary, and
+             *     when no name is held.
+             */
+            fallbackHeardEpoch?: number | null;
+            /**
+             * Format: int64
+             * @description REQ: CLU-005 (T24.46, ADR-1130) — since when the fallback has been named, in Unix ms. On the
+             *     primary, when it named the node; on a replica, when this node first heard the name. Null
+             *     when `fallback` is null.
+             */
+            fallbackSince?: number | null;
+            /**
+             * @description REQ: CLU-005 (T24.46, ADR-1130) — the fallback's site, the name the Cluster page shows for it.
+             *     Null when `fallback` is null.
+             */
+            fallbackSite?: string | null;
             /** @description This node is the elected primary and its lease holds. */
             leaseHeld: boolean;
             /**
