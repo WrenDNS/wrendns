@@ -109,6 +109,8 @@ pub struct Packet {
     pub hostname: Option<String>,
     /// The parameter request list (option 55).
     pub param_list: Vec<u8>,
+    /// The largest DHCP message the client accepts (option 57), as sent (not yet clamped).
+    pub max_size: Option<u16>,
 }
 
 impl Packet {
@@ -146,12 +148,7 @@ pub struct Reply {
 }
 
 /// Where a reply goes (RFC 2131 section 4.1): the relay, the client's address, or broadcast.
-pub fn destination(
-    p: &Packet,
-    reply: &Reply,
-    client_port: u16,
-    server_port: u16,
-) -> SocketAddrV4 {
+pub fn destination(p: &Packet, reply: &Reply, client_port: u16, server_port: u16) -> SocketAddrV4 {
     if !p.giaddr.is_unspecified() {
         return SocketAddrV4::new(p.giaddr, server_port);
     }

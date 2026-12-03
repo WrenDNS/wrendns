@@ -93,6 +93,7 @@ pub fn parse(b: &[u8]) -> Result<Packet, WireError> {
     let mut client_id: Vec<u8> = Vec::new();
     let mut hostname_raw: Vec<u8> = Vec::new();
     let mut param_list: Vec<u8> = Vec::new();
+    let mut max_size = None;
     let mut i = HEADER_LEN;
     while i < b.len() {
         let code = *b.get(i).ok_or_else(short)?;
@@ -117,6 +118,7 @@ pub fn parse(b: &[u8]) -> Result<Packet, WireError> {
             61 => append(&mut client_id, v, MAX_ID_LEN),
             12 => append(&mut hostname_raw, v, MAX_ID_LEN),
             55 => append(&mut param_list, v, MAX_ID_LEN),
+            57 => max_size = <[u8; 2]>::try_from(v).ok().map(u16::from_be_bytes),
             _ => {}
         }
         i = end;
@@ -141,5 +143,6 @@ pub fn parse(b: &[u8]) -> Result<Packet, WireError> {
         client_id,
         hostname: clean_hostname(&hostname_raw),
         param_list,
+        max_size,
     })
 }

@@ -26,10 +26,19 @@ fuzz_target!(|data: &[u8]| {
         lease_secs: u32::try_from(n).unwrap_or(0).wrapping_mul(1_000_003),
     };
     for t in [MessageType::Offer, MessageType::Ack, MessageType::Nak] {
-        let reply = Reply { msg_type: t, yiaddr: p.requested.unwrap_or(Ipv4Addr::UNSPECIFIED) };
+        let reply = Reply {
+            msg_type: t,
+            yiaddr: p.requested.unwrap_or(Ipv4Addr::UNSPECIFIED),
+        };
         let _ = destination(&p, &reply, 68, 67);
         let mut out = build(&cfg, &p, &reply);
         assert!(out.len() >= 300);
+        // The reply fits the client's size (576 less headers by default, at most 1472).
+        let cap = p
+            .max_size
+            .map_or(548, |m| usize::from(m).max(576) - 28)
+            .min(1472);
+        assert!(out.len() <= cap);
         if let Some(op) = out.first_mut() {
             *op = 1;
         }

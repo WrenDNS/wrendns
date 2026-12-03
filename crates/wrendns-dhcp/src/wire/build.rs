@@ -5,6 +5,27 @@ use std::net::Ipv4Addr;
 
 use super::{MAGIC, MIN_REPLY_LEN, MessageType, Packet, Reply};
 
+/// The DHCP message size a client without option 57 is offered (576 less 28 of IP and UDP headers).
+const DEFAULT_MAX_MESSAGE: usize = 548;
+/// The most a reply ever takes (an Ethernet payload less 28).
+const CEILING_MESSAGE: usize = 1472;
+
+/// What the size fit keeps of the optional options.
+#[derive(Clone, Copy)]
+struct Keep {
+    search: bool,
+    ntp: bool,
+    domain: bool,
+    dns: usize,
+}
+
+/// The reply size budget for `p`: option 57 (never below 576, headers taken off) up to 1472.
+fn budget(p: &Packet) -> usize {
+    p.max_size
+        .map_or(DEFAULT_MAX_MESSAGE, |m| usize::from(m).max(576) - 28)
+        .min(CEILING_MESSAGE)
+}
+
 /// The longest encoded search list the builder writes (keeps a reply inside one frame).
 const MAX_SEARCH_LEN: usize = 1024;
 /// The most addresses one address-list option carries.
@@ -65,7 +86,10 @@ fn opt(out: &mut Vec<u8>, code: u8, v: &[u8]) {
 }
 
 fn ips(v: &[Ipv4Addr]) -> Vec<u8> {
-    v.iter().take(MAX_ADDRS).flat_map(Ipv4Addr::octets).collect()
+    v.iter()
+        .take(MAX_ADDRS)
+        .flat_map(Ipv4Addr::octets)
+        .collect()
 }
 
 fn put(b: &mut [u8], at: usize, v: &[u8]) {
@@ -76,11 +100,72 @@ fn put(b: &mut [u8], at: usize, v: &[u8]) {
 
 /// The BOOTREPLY for `reply` to `p`. A NAK carries only the type and the server identifier; the ACK
 /// of an INFORM carries no lease times.
+///
+/// The reply fits the client's option 57 (576 when it sends none, at most 1500 with headers): the
+/// search list goes first, then the NTP servers, then the domain, then DNS addresses.
 pub fn build(c: &ReplyConfig, p: &Packet, reply: &Reply) -> Vec<u8> {
+    let max = budget(p);
+    let steps = [
+        Keep {
+            search: true,
+            ntp: true,
+            domain: true,
+            dns: MAX_ADDRS,
+        },
+        Keep {
+            search: false,
+            ntp: true,
+            domain: true,
+            dns: MAX_ADDRS,
+        },
+        Keep {
+            search: false,
+            ntp: false,
+            domain: true,
+            dns: MAX_ADDRS,
+        },
+        Keep {
+            search: false,
+            ntp: false,
+            domain: false,
+            dns: MAX_ADDRS,
+        },
+    ];
+    for k in steps {
+        let b = build_with(c, p, *reply, k);
+        if b.len() <= max {
+            return b;
+        }
+    }
+    let mut dns = MAX_ADDRS;
+    loop {
+        let b = build_with(
+            c,
+            p,
+            *reply,
+            Keep {
+                search: false,
+                ntp: false,
+                domain: false,
+                dns,
+            },
+        );
+        if b.len() <= max || dns <= 1 {
+            return b;
+        }
+        dns -= 1;
+    }
+}
+
+fn build_with(c: &ReplyConfig, p: &Packet, reply: Reply, keep: Keep) -> Vec<u8> {
     let mut b = vec![0u8; 240];
-    put(&mut b, 0, &[2, 1, p.hlen]); // BOOTREPLY, Ethernet, hlen
+    put(&mut b, 0, &[2, p.htype, p.hlen]); // BOOTREPLY, hardware type, hlen
     put(&mut b, 4, &p.xid.to_be_bytes());
-    put(&mut b, 10, &p.flags.to_be_bytes());
+    let mut flags = p.flags;
+    if reply.msg_type == MessageType::Nak && !p.giaddr.is_unspecified() {
+        flags |= 0x8000; // RFC 2131 4.3.2: a NAK through a relay is broadcast
+    }
+    put(&mut b, 10, &flags.to_be_bytes());
     if reply.msg_type == MessageType::Ack && p.msg_type == MessageType::Inform {
         put(&mut b, 12, &p.ciaddr.octets());
     }
@@ -104,15 +189,19 @@ pub fn build(c: &ReplyConfig, p: &Packet, reply: &Reply) -> Vec<u8> {
         if c.dns.is_empty() {
             opt(&mut b, 6, &c.server_ip.octets());
         } else {
-            opt(&mut b, 6, &ips(&c.dns));
+            opt(&mut b, 6, &ips(c.dns.get(..keep.dns).unwrap_or(&c.dns)));
         }
-        if let Some(d) = &c.domain {
-            opt(&mut b, 15, d.as_bytes());
+        if let Some(d) = c.domain.as_ref().filter(|_| keep.domain) {
+            opt(&mut b, 15, d.as_bytes().get(..255).unwrap_or(d.as_bytes()));
         }
-        if !c.ntp.is_empty() {
+        if keep.ntp && !c.ntp.is_empty() {
             opt(&mut b, 42, &ips(&c.ntp));
         }
-        let search = search_list(&c.search);
+        let search = if keep.search {
+            search_list(&c.search)
+        } else {
+            Vec::new()
+        };
         if !search.is_empty() {
             opt(&mut b, 119, &search);
         }
