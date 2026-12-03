@@ -158,7 +158,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [parse_query, parse_response, cache_response, differential, parse_list, qlog_segment, support_redact, snmp_ber, snmp_usm, snmp_walk, http1_response, mmdb]
+        target: [parse_query, parse_response, cache_response, differential, parse_list, qlog_segment, support_redact, snmp_ber, snmp_usm, snmp_walk, http1_response, mmdb, dhcp_packet]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
