@@ -32,6 +32,7 @@ jobs:
       code: ${{ steps.diff.outputs.code }}
       ui: ${{ steps.diff.outputs.ui }}
       native: ${{ steps.diff.outputs.native }}
+      dhcp: ${{ steps.diff.outputs.dhcp }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Full history, so that the base commit is reachable and the two can be diffed.
@@ -46,6 +47,7 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" = workflow_dispatch ]; then
             python3 scripts/pr_changes.py --all | tee -a "$GITHUB_OUTPUT"
+            echo "dhcp=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -z "$BASE_SHA" ]; then
@@ -59,6 +61,16 @@ jobs:
           echo "Changed paths:"
           tr '\0' '\n' < "$RUNNER_TEMP/changed.z"
           python3 scripts/pr_changes.py < "$RUNNER_TEMP/changed.z" | tee -a "$GITHUB_OUTPUT"
+          # REQ: CLU-903, T51.1 — the DHCP simulator's step in the test job runs only for a change under
+          # these two crates (the simulator links the DHCP rules; the cluster crate is what they model).
+          # grep -z reads the NUL-separated paths; the path prefixes are anchored at the start of a path.
+          # There is no DHCP product crate yet: when one lands (the rule functions of T51.7 sit in it,
+          # from T51.3 on), add its directory to this pattern and to the step's comment in the test job.
+          if grep -zqE '^crates/(wrendns-dhcp-sim|wrendns-cluster)/' "$RUNNER_TEMP/changed.z"; then
+            echo "dhcp=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dhcp=false" >> "$GITHUB_OUTPUT"
+          fi
 
   fmt:
     needs: changes
@@ -128,6 +140,15 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release -p wrendns-cluster --test sim -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+      # REQ: CLU-903, T51.1 — the DHCP simulator's 10,000 random schedules, only when the change is under
+      # crates/wrendns-dhcp-sim/ or crates/wrendns-cluster/ (the `dhcp` output of the changes job). No DHCP
+      # product crate exists yet (T51.3 and T51.7 add one); when it lands, its path joins that filter.
+      - name: wrendns-dhcp-sim (10k schedules, release)
+        if: needs.changes.outputs.dhcp == 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release -p wrendns-dhcp-sim --test random -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/test.log"
       # Job logs need a token to read; annotations don't. Surface failing tests there.
       - name: Annotate failing tests
         if: failure()
