@@ -32,6 +32,12 @@ pub(crate) const LOCATION: &str = "location";
 /// REQ: CLD-904 (T36.10b) - DNS providers made through the API, by name: the body is a
 /// `[[dns_provider]]` (the files' providers win). The credential is only ever a stored secret's name.
 pub(crate) const DNS_PROVIDER: &str = "dns_provider";
+/// REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - DHCP pools made through the API, by name: the body is a
+/// `[[dhcp.pool]]` (the files' pools win).
+pub(crate) const DHCP_POOL: &str = "dhcp_pool";
+/// REQ: OPS-008, DSC-919 (T51.3, ADR-1132) - DHCP reservations made through the API, by MAC
+/// (lowercase, colons): the body is a `[[dhcp.reservation]]` (the files' reservations win).
+pub(crate) const DHCP_RESERVATION: &str = "dhcp_reservation";
 /// Quick rules (T6.12, ADR-067), stored by ID.
 pub(crate) const RULE: &str = "rule";
 /// T7.5 (ADR-069): these may override or hide the files' entry of the same name.
@@ -244,6 +250,10 @@ pub(crate) struct Entries {
     pub(crate) locations: Vec<(String, wrendns_config::LocationConfig)>,
     /// REQ: CLD-904 (T36.10b) - the DNS providers made through the API, by name.
     pub(crate) dns_providers: Vec<(String, wrendns_config::DnsProviderConfig)>,
+    /// REQ: OPS-008 (T51.3) - the DHCP pools made through the API, by name.
+    pub(crate) dhcp_pools: Vec<(String, wrendns_config::DhcpPoolConfig)>,
+    /// REQ: OPS-008, DSC-919 (T51.3) - the DHCP reservations made through the API, by MAC.
+    pub(crate) dhcp_reservations: Vec<(String, wrendns_config::DhcpReservation)>,
     pub(crate) rules: Vec<wrendns_config::RuleConfig>,
     pub(crate) upstreams: Vec<(String, Ovr<Upstream>)>,
     pub(crate) upstream_groups: Vec<(String, Ovr<UpstreamGroup>)>,
@@ -503,6 +513,8 @@ pub(crate) fn entries(state: &State) -> Entries {
         zones: decode(state, ZONE),
         locations: decode(state, LOCATION),
         dns_providers: decode(state, DNS_PROVIDER),
+        dhcp_pools: decode(state, DHCP_POOL),
+        dhcp_reservations: decode(state, DHCP_RESERVATION),
         rules: decode::<wrendns_config::RuleConfig>(state, RULE)
             .into_iter()
             .map(|(_, r)| r)
@@ -875,6 +887,20 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
             continue;
         }
         cfg.dns_provider.push(p.clone());
+    }
+    // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools and reservations made through the API; one the files
+    // define wins (a reservation by its MAC).
+    for (_, p) in &e.dhcp_pools {
+        if file.dhcp.pool.iter().any(|f| f.name == p.name) {
+            continue;
+        }
+        cfg.dhcp.pool.push(p.clone());
+    }
+    for (_, r) in &e.dhcp_reservations {
+        if file.dhcp.reservation.iter().any(|f| f.name() == r.name()) {
+            continue;
+        }
+        cfg.dhcp.reservation.push(r.clone());
     }
     if let Err(v) = wrendns_config::validate_config(&cfg) {
         errs.extend(v.iter().map(ToString::to_string));
