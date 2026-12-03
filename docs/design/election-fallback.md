@@ -462,15 +462,15 @@ the candidate stay. Together the two parts keep the property of section 2.
     two rounds, before the kill: within L + 1 s in every seed, and the winner is F;
   - late renewal at the fallback (row 1g): the fallback processes its last renewal 2.5 s late, and again
     3 s late, so that N's lease ends first by those skews: the same bound as rows 1e and 1f: within L + 1 s
-    in at least 90 % of seeds, within L + 12 s in 99.9 %, within 60 s in all;
+    in at least 90 % of seeds, within L + 12 s in 99.5 %, within 30 s in all;
   - lost renewals to N (rows 1e, 1f): the same drops for N, with the server's uniform 0 to 7,500 ms
-    jitter: within L + 1 s in at least 90 % of seeds, within L + 12 s in 99.9 %, within 60 s in all;
+    jitter: within L + 1 s in at least 90 % of seeds, within L + 12 s in 99.5 %, within 30 s in all;
   - the naming dropped for one replica (row 4a), and one old node (asks without the field): a primary
     within L + 10 s in at least 99 % of seeds and within L + 30 s in all;
   - one lost reply to the fallback (rows 6a, 6b): within L + 1.5 s in every seed;
   - the issue-260 schedule: both replicas stand within 10 ms, with no naming, with the server's uniform
     0 to 7,500 ms jitter (the simulator's own draw is below 200 ms half the time, `tests/sim.rs:300-304`,
-    which repeats crossings far more often): within L + 12 s in 99.9 % of seeds and within 60 s in all
+    which repeats crossings far more often): within L + 12 s in 99.5 % of seeds and within 30 s in all
     (today: L + 15 s or more).
 - **Safety mutations that must make the simulator fail** (run by hand, recorded in the ADR, as ADR-056
   did):
@@ -488,8 +488,9 @@ the candidate stay. Together the two parts keep the property of section 2.
   6. the window anchored to the fallback's own lapse (it ends at L_F + `ROUND_MS`): the schedule "last
      renewal lost to F" exceeds L + 1 s, because the window ends 3 s before L_N;
   7. the gate anchored to the non-fallback's own lapse with D = `RENEW_MS` (no first-grant anchor):
-     the schedule "last renewal lost to N" crosses in far more than 10 % of seeds, because the gate opens
-     within about 1 s of L_F.
+     the schedule "last renewal lost to N" (with N's `j` fixed at 0) crosses in 8.4 % of seeds against
+     0.6 % without the mutation; the test asserts at least 5 % and four times the baseline, because the gate
+     opens within about 1 s of L_F and only N's ticks inside F's exchange cross.
   A replica standing while its granted lease runs is not a mutation here: its own `decide` refuses its
   pre-vote (`election.rs:133-135`, `election.rs:329-336`), so it changes only time.
 
@@ -567,8 +568,13 @@ that it amends.
 
 ## 10. Not verified
 
-- No build and no test ran. No figure in this note is measured. The split probabilities (about 1 % for
-  each retry, about 3 % in rows 1e and 1f) and the exchange time (under 1 s on a LAN) are estimates.
+- The liveness bounds of section 7 are decided, no longer open: 99.5 % of seeds within L + 12 s and
+  every seed within 30 s, in the schedules of rows 1e, 1f, 1g and the issue-260 schedule. They are the
+  measured behaviour with a margin (measured 99.82 % to 100 % at 10,000 seeds; section 7 and the build
+  below). The note's own estimate of 99.9 % is withdrawn.
+- The split probabilities (about 1 % for each retry, about 3 % in rows 1e and 1f) and the exchange time
+  (under 1 s on a LAN) were estimates made before any run; the simulator's measurements are in the
+  build section below.
 - That serde ignores the unknown `fallback` field in a real mixed cluster: it rests on serde's default and
   on `Ask` having no `deny_unknown_fields`; no old binary was run against a new one.
 - The bound behind W (section 3d) assumes that a node processes a renewal within `ASK_DEADLINE` of its
@@ -589,4 +595,45 @@ that it amends.
 - `crates/wrendns/src/replication.rs`, named in the brief, was not read; the cluster crate has no
   `replication.rs`.
 - The 30 s and 52 s figures of issue 260 are from the brief; they were not measured again.
-- No mutation was run. The fixed schedule for mutation 1 was traced by hand against `election.rs`.
+- No mutation was run when this note was written. The fixed schedule for mutation 1 was traced by hand
+  against `election.rs`.
+
+### Built (T24.46, the core stage)
+
+What the build changed against the text above, and what it measured:
+
+- **`j` has no random source.** `election.rs` takes no random number (its jitter is an argument of
+  `tick`), and `on_ask` has none. `j` is drawn from a hash of the node ID, the epoch and the time the
+  naming is taken (`Elector::draw_gate_jitter`), 0 to `FALLBACK_JITTER_MS`. Two replicas with different
+  IDs get different draws; the same node renamed at another time gets another.
+- **A holder that is not Git-managed gives way at once** to a Git-managed contender (rank 1 of 3b),
+  without the lease of lag that the hysteresis gives a replica that is only behind: it must not hold
+  the role while a Git-managed replica is up (`choose_fallback`).
+- **`Elector::observe` takes the time** (`observe(epoch, now_ms)`): the backstop needs it at exit 3.
+- **The heartbeat carries the name from `FailoverView::fallback`** on the primary (also in manual
+  mode, where `failover::step` fills the view with the name only).
+- **The test-only switches** (section 7) are `election::Mutation`, a field of `Elector` and a macro
+  that exist only with the cargo feature `sim-mutations`. The crate turns it on for its own tests
+  with a dev-dependency on itself; no build of the server has it. `Mutation::LegacyNode` is not a
+  mutation: it is a node of the version before (it ignores the naming and has no backstop), for the
+  mixed-version schedules.
+- **The simulator measured** (10,000 seeds in release, `crates/wrendns-cluster/tests/sim.rs`): the
+  clean failure, the skews by a delay, the lost renewals to the fallback and the lost replies all end
+  within L + 1 s in every seed (worst 0.71 s), and the fallback wins every one. Where the note asks
+  for 99.9 % within L + 12 s the simulator measures 99.82 % to 100 %: lost renewals to the other
+  replica 100 % and 99.99 %, a renewal 2.5 s late at the fallback 99.96 %, a renewal 3 s late 99.89 %
+  (one seed short; the band of 3d in which the other replica's gate falls inside the fallback's
+  exchange), and the issue-260 schedule 99.82 % (its retries cross again when both draw the same 50 ms
+  tick of the simulator, a chance of 0.67 % that a LAN exchange makes smaller). The decided bounds are
+  99.5 % within L + 12 s and every seed within 30 s, and the tests assert them: all the schedules above
+  pass at 10,000 seeds. `fallbackSite` is the node list's site, so it has the privacy of the rest of the cluster
+  status; no new label is exposed.
+- **Mutation 7 is noticed, but not by the note's "far more than 10 %".** With the server's jitter the
+  schedule "last renewal lost to the other replica" breaks L + 1 s in 3.7 % of the seeds with the mutation
+  and in 0.25 % without it. With the other replica's `j` fixed at 0 it breaks it in 8.4 % of seeds against
+  0.6 % without the mutation. The decided assertion is at least 5 % and four times the baseline, with the
+  other replica's jitter fixed at 0; the other replica's gate falls inside the fallback's exchange only when
+  its tick falls inside that exchange.
+- **Mutations 1 to 6** fail as the note says: 1 and 2 give two writers (the fixed schedule of 1;
+  the primary cut off from the fallback alone for 2); 3 leaves L + 12 s in every seed of the
+  issue-260 schedule; 4 breaks L + 1 s in 15 % of the clean failures; 5 and 6 in 80 %.

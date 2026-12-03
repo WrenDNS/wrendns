@@ -508,6 +508,12 @@ pub struct Member {
     pub primary_silent_s: Option<u64>,
     /// `gitops` or `file` (ADR-048).
     pub config_source: String,
+    /// REQ: CLU-005 (ADR-1130, 3c) - the election fallback this node names, as its last heartbeat
+    /// said (only a primary sends one; `None` from an older node).
+    pub fallback: Option<String>,
+    /// REQ: CLU-005 (ADR-1130, 3c) - its data epoch, from its heartbeats (`None` from an older node:
+    /// the rank then uses `epoch`).
+    pub applied_epoch: Option<u64>,
     /// The cluster protocol it speaks (CLU-010).
     pub protocol: u32,
     /// The Git commit of the configuration it serves (ADR-049).
@@ -1511,6 +1517,16 @@ impl Cluster {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// REQ: CLU-005 (ADR-1130, 3c) - the fallback this node names as the primary, for its heartbeat:
+    /// only its own choice, never a naming it heard from another primary.
+    fn own_fallback(&self) -> Option<String> {
+        if !self.is_primary() {
+            return None;
+        }
+        let v = self.failover_view();
+        if v.own_choice { v.fallback } else { None }
     }
 
     pub(crate) fn set_failover_view(&self, v: crate::failover::FailoverView) {
@@ -2761,6 +2777,10 @@ impl Cluster {
                     .as_ref()
                     .map(|w| w.update.clone())
                     .filter(|u| !u.is_empty()),
+                // REQ: CLU-005 (ADR-1130, 3c) - the primary names its fallback; the data epoch is
+                // what the primary ranks replicas by.
+                fallback: self.own_fallback(),
+                applied_epoch: Some(l.epoch),
             })),
         }
     }
@@ -2830,6 +2850,8 @@ impl Cluster {
                         behind_since_ms: prev.as_ref().and_then(|p| p.behind_since_ms),
                         primary_silent_s: None,
                         config_source: h.config_source,
+                        fallback: prev.as_ref().and_then(|p| p.fallback.clone()),
+                        applied_epoch: prev.as_ref().and_then(|p| p.applied_epoch),
                         protocol: h.protocol,
                         source_commit: h.source_commit,
                         trust_fp: prev
@@ -2977,6 +2999,8 @@ impl Cluster {
                         m.emergency = emergency;
                     }
                     m.applied_seq = hb.applied_seq;
+                    m.applied_epoch = hb.applied_epoch;
+                    m.fallback = hb.fallback.take();
                     m.qps = hb.qps;
                     m.queries_last_minute = hb
                         .queries_last_minute

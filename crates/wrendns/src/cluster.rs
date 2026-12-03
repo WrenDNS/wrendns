@@ -830,6 +830,30 @@ fn voter_links_check(f: &wrendns_api::model::ClusterFailover) -> wrendns_api::mo
     }
 }
 
+/// REQ: CLU-005 (T24.46, ADR-1130) — the site of the node named as the fallback, from the node
+/// list; `None` when the node is not in it.
+fn fallback_site(fallback: &str, nodes: &[wrendns_api::model::ClusterNode]) -> Option<String> {
+    nodes
+        .iter()
+        .find(|n| n.node_id == fallback)
+        .map(|n| n.site.clone())
+}
+
+/// REQ: CLU-005 (T24.46, ADR-1130) — the fallback fields of the election's view as the API reports
+/// them: the name, its site (the name the Cluster page shows), since when, and the epoch heard.
+fn fallback_fields(
+    v: &wrendns_cluster::failover::FailoverView,
+    nodes: &[wrendns_api::model::ClusterNode],
+) -> (Option<String>, Option<String>, Option<u64>, Option<u64>) {
+    let site = v.fallback.as_deref().and_then(|f| fallback_site(f, nodes));
+    (
+        v.fallback.clone(),
+        site,
+        v.fallback_since_ms,
+        v.fallback_heard_epoch,
+    )
+}
+
 /// The election as the API reports it (ADR-056).
 fn failover_view(
     c: &Cluster,
@@ -842,7 +866,13 @@ fn failover_view(
         .filter(|v| **v == id.meta.node_id || nodes.iter().any(|n| n.node_id == **v && n.connected))
         .count();
     let v = c.failover_view();
+    let (fallback, fallback_site, fallback_since, fallback_heard_epoch) =
+        fallback_fields(&v, nodes);
     wrendns_api::model::ClusterFailover {
+        fallback,
+        fallback_site,
+        fallback_since,
+        fallback_heard_epoch,
         mode: id.meta.failover.clone(),
         active: wrendns_cluster::failover::active(&id),
         voters: u32::try_from(voters.len()).unwrap_or(u32::MAX),
@@ -1001,6 +1031,24 @@ pub(crate) fn promote_plan(
         .fold(c.role().1, u64::max)
         + 1;
     Ok((epoch, role == Role::Emergency))
+}
+
+/// REQ: CLU-005 (ADR-1130, 3f) — the advice a manual promotion plan adds: the replica the primary
+/// named as its fallback in its last heartbeat (`primary` may be gone: the name is the last one
+/// heard), unless it is this node. `None` when no primary named one.
+pub(crate) fn fallback_advice(
+    members: &[wrendns_cluster::net::Member],
+    self_id: &str,
+) -> Option<String> {
+    let named = members
+        .iter()
+        .find(|m| m.primary)
+        .and_then(|m| m.fallback.as_deref())?;
+    Some(if named == self_id {
+        "The named fallback is this node.".to_owned()
+    } else {
+        format!("The named fallback is {named}: promote that node first when it is up.")
+    })
 }
 
 /// How long the conditions for an automatic takeover must hold before it happens: a node that
@@ -1756,6 +1804,10 @@ mod tests {
             voted_epoch: 1,
             voted_for: None,
             unstable_voters: Vec::new(),
+            fallback: None,
+            fallback_site: None,
+            fallback_since: None,
+            fallback_heard_epoch: None,
         };
         let steady = voter_links_check(&f);
         assert!(steady.ok && steady.id == "voter_links" && steady.fix.is_none());
@@ -1769,6 +1821,61 @@ mod tests {
         assert!(!flaky.ok);
         assert!(flaky.summary.contains("node-b") && flaky.summary.contains("5 times in 10 min"));
         assert!(flaky.fix.is_some_and(|x| x.contains("the main link ended")));
+    }
+
+    /// REQ: CLU-005 (T24.46) — the cluster view carries the named fallback with its site, the time
+    /// it was named and the epoch it was heard in; with no fallback named, nothing is shown.
+    #[test]
+    fn clu_005_fallback_is_in_the_cluster_view() {
+        let nodes = vec![pod("pi-a", "a", 1), pod("pi-b", "b", 2)];
+        let v = wrendns_cluster::failover::FailoverView {
+            fallback: Some("id-b".into()),
+            fallback_since_ms: Some(1_700_000_000_000),
+            fallback_heard_epoch: Some(4),
+            ..Default::default()
+        };
+        assert_eq!(
+            fallback_fields(&v, &nodes),
+            (
+                Some("id-b".to_owned()),
+                Some("pi-b".to_owned()),
+                Some(1_700_000_000_000),
+                Some(4)
+            )
+        );
+        // No name: nothing is reported.
+        let none = wrendns_cluster::failover::FailoverView::default();
+        assert_eq!(fallback_fields(&none, &nodes), (None, None, None, None));
+    }
+
+    /// REQ: CLU-005 (ADR-1130, 3f) — the manual promotion plan's advice names the primary's fallback.
+    #[test]
+    fn clu_005_t24_46_the_promotion_plan_names_the_fallback() {
+        let mut primary = wrendns_cluster::net::Member {
+            node_id: "id-a".into(),
+            primary: true,
+            ..Default::default()
+        };
+        assert_eq!(fallback_advice(&[primary.clone()], "id-c"), None);
+        primary.fallback = Some("id-b".into());
+        let members = [primary];
+        assert_eq!(
+            fallback_advice(&members, "id-c").as_deref(),
+            Some("The named fallback is id-b: promote that node first when it is up.")
+        );
+        assert_eq!(
+            fallback_advice(&members, "id-b").as_deref(),
+            Some("The named fallback is this node.")
+        );
+    }
+
+    /// REQ: CLU-005 (T24.46) — the fallback's site is looked up in the node list; a node that is
+    /// not listed has no site to show.
+    #[test]
+    fn clu_005_t24_46_fallback_site_comes_from_the_node_list() {
+        let nodes = vec![pod("pi-a", "a", 1), pod("pi-b", "b", 2)];
+        assert_eq!(fallback_site("id-b", &nodes).as_deref(), Some("pi-b"));
+        assert_eq!(fallback_site("id-z", &nodes), None);
     }
 
     fn pod(site: &str, name: &str, qps: u32) -> wrendns_api::model::ClusterNode {

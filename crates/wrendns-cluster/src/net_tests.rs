@@ -1299,6 +1299,7 @@ fn clu_005_an_unknown_member_is_trusted_with_nothing() {
         round: 1,
         pre: false,
         applied: Default::default(),
+        fallback: None,
     };
     let err =
         crate::failover::answer(&primary, &pod, &serde_json::to_vec(&ask).unwrap()).unwrap_err();
@@ -2978,6 +2979,8 @@ mod voters_linked {
             .iter()
             .position(|n| n.c().is_primary())
             .expect("one node is the primary");
+        // REQ: CLU-005 (ADR-1130) - the replica the primary names as its fallback, before the kill.
+        let named = nodes[primary].c().failover_view().fallback;
         nodes[primary].stop();
         let survivors: Vec<usize> = (0..3).filter(|i| *i != primary).collect();
         let started = std::time::Instant::now();
@@ -2999,9 +3002,27 @@ mod voters_linked {
         }
         let took = started.elapsed();
         eprintln!("elected after {took:?}");
-        assert!(
-            took < Duration::from_millis(crate::election::LEASE_MS) + Duration::from_secs(20),
-            "the election took {took:?}"
+        // REQ: CLU-005 (ADR-1130) - the bound is derived from the election's constants: the kill to
+        // the lapse (at most one lease), one second for the poll and the tick, a fallback that
+        // cannot win (a slow runner) adding D (the other replica's wait, here with its `j` of up to
+        // 1 s inside the second), then a pre-vote and a vote on loopback (two rounds at most), and
+        // one second for the poll. 15 + 2.5 + 1 + 4 + 1 = 23.5 s. It catches a return of the
+        // split that issue 260 reported, which the earlier bound (lease + 20 s) hid.
+        let bound = Duration::from_millis(
+            crate::election::LEASE_MS
+                + crate::election::FALLBACK_WAIT_MS
+                + 1_000
+                + 2 * crate::election::ROUND_MS
+                + 1_000,
+        );
+        assert!(took < bound, "the election took {took:?}, bound {bound:?}");
+        // The winner is normally the node the primary named; on a slow runner the other replica
+        // can win in its own right, so this only logs.
+        let winner = survivors.iter().find(|i| nodes[**i].c().is_primary());
+        eprintln!(
+            "the primary named {named:?}; the winner was {:?} (node ids of the winner: {:?})",
+            winner,
+            winner.map(|i| nodes[*i].c().identity.meta.node_id.clone())
         );
         let r = watch_for_two(&nodes, &survivors, 15).await;
         eprintln!("after the election (main-link moves): {r:?}");
