@@ -29,7 +29,7 @@ pub fn widest(
 /// W: `(mclt_w + I)(1 + rho) + D`.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 pub fn w_len(mclt_w: DurMs) -> DurMs {
-    (((mclt_w.saturating_add(I_MS)) as f64) * (1.0 + RHO)) as DurMs + D_MS
+    ((((mclt_w.max(0).saturating_add(I_MS)) as f64) * (1.0 + RHO)) as DurMs).saturating_add(D_MS)
 }
 
 /// Wl: `(lhw + I)(1 + rho) + D`.
@@ -75,7 +75,8 @@ impl WaitBook {
     /// Starts a wait of `cause` that began at `start` and lasts `len`.
     ///
     /// The settle deadline is raised first, for a cause that raises it ([`WaitCause::raises_settle`]),
-    /// whether or not a wait of the cause already runs: it never moves earlier. A running wait of
+    /// whether or not a wait of the cause already runs: it never moves earlier, and a repeat that
+    /// ends later raises it (conservative). A running wait of
     /// the same cause is kept as it is. An ended one of the cause is replaced.
     pub fn start(&mut self, cause: WaitCause, start: BootMs, len: DurMs, now: BootMs) -> Started {
         let until = start.plus(len);
@@ -187,18 +188,25 @@ mod tests {
     }
 
     #[test]
+    fn ops_008_wait_length_saturates_on_extreme_values() {
+        assert_eq!(w_len(i64::MAX), i64::MAX);
+        assert!(wl_len(-10_000_000) > 0);
+        assert_eq!(w_len(i64::MIN), w_len(0));
+    }
+
+    #[test]
     fn clu_903_same_cause_never_moves_later() {
         let mut b = WaitBook::default();
         let now = BootMs::new(1000);
         let s1 = b.start(WaitCause::StoreLost, now, 5000, now);
         assert_eq!(s1, Started::New(BootMs::new(6000)));
-        // A repeat later does not move the deadline.
+        // A repeat later does not replace the running wait.
         let later = BootMs::new(3000);
         let s2 = b.start(WaitCause::StoreLost, later, 5000, later);
         assert_eq!(s2, Started::Running(BootMs::new(6000)));
         assert_eq!(b.waits.len(), 1);
-        // The settle deadline is raised by the first and not moved earlier or later by the repeat's
-        // dedupe (the repeat's own end is later, and a raise is a max).
+        // The settle deadline is a max: the repeat's later end (3000 + 5000) raises it, though the
+        // running wait itself is kept.
         assert_eq!(b.settle_until, BootMs::new(8000));
     }
 

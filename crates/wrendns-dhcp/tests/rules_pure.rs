@@ -11,7 +11,7 @@ use std::path::PathBuf;
 /// Names that must not appear in the rules' code. Built from parts so this file does not hold them
 /// in one piece.
 fn forbidden() -> Vec<String> {
-    let parts: [(&str, &str); 14] = [
+    let parts: [(&str, &str); 19] = [
         ("std::", "time"),
         ("Instant", "::now"),
         ("System", "Time"),
@@ -26,8 +26,26 @@ fn forbidden() -> Vec<String> {
         ("get", "random"),
         ("tok", "io"),
         ("Random", "State"),
+        ("std::", "net"),
+        ("lib", "c::"),
+        ("sock", "et"),
+        ("std::", "{"),
+        ("core::", "{"),
     ];
     parts.iter().map(|(a, b)| format!("{a}{b}")).collect()
+}
+
+fn rs_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(rs_files(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }
 
 fn rules_dir() -> PathBuf {
@@ -40,8 +58,7 @@ fn rules_dir() -> PathBuf {
 fn clu_903_rules_read_no_clock() {
     let bad = forbidden();
     let mut files = 0;
-    for entry in fs::read_dir(rules_dir()).unwrap() {
-        let path = entry.unwrap().path();
+    for path in rs_files(&rules_dir()) {
         if path.extension().and_then(|e| e.to_str()) != Some("rs") {
             continue;
         }

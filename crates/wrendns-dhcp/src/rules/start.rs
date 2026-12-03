@@ -32,11 +32,13 @@ pub enum FirstStart {
 ///
 /// - A restore note: [`FirstStart::Restored`] (a restore through WrenDNS leaves a note and no
 ///   marker; the node waits Wl), whatever else exists.
-/// - The marker: [`FirstStart::Real`] (the join wrote it, the first start consumes it).
+/// - A record without a store: [`FirstStart::Lost`], marker or not. A node that has served before
+///   left its record; a marker beside it is stale (a crash before it was consumed, an image
+///   restore), and trusting it could hand one address to two clients.
+/// - The marker (with no record, or with a store): [`FirstStart::Real`] (the join wrote it).
 /// - No marker, no store, no record, no note: [`FirstStart::Real`]. The directory is empty, so the
 ///   runtime's first start; there is nothing a loss could have taken.
-/// - Anything else with no marker (a record without a store, a store that is gone while the record
-///   or other files stay): [`FirstStart::Lost`].
+/// - Anything else with no marker (a store that is gone while other files stay): [`FirstStart::Lost`].
 ///
 /// A store that exists and is readable is not "created empty" and does not call this.
 #[allow(clippy::fn_params_excessive_bools)] // four independent facts of the directory: a truth table
@@ -48,6 +50,8 @@ pub const fn first_start_policy(
 ) -> FirstStart {
     if restore_note {
         FirstStart::Restored
+    } else if record_present && !store_present {
+        FirstStart::Lost
     } else if marker || (!store_present && !record_present) {
         FirstStart::Real
     } else {
@@ -248,8 +252,14 @@ pub fn start(input: StartInput) -> Started {
 
     // Rule 2: the quantities. The record's lease time and MCLT when the record is readable, the
     // configuration's otherwise; the previous values count with or without a record (rule 2).
+    // The longer of the record's and the configured value, so a bad record (zero, negative) cannot
+    // shorten a wait.
     let (lease, mclt, rec_heads) = match &record {
-        RecordRead::Present(r) => (r.lease, r.mclt, Some(&r.heads)),
+        RecordRead::Present(r) => (
+            r.lease.max(config.lease),
+            r.mclt.max(config.mclt),
+            Some(&r.heads),
+        ),
         _ => (config.lease, config.mclt, None),
     };
     let quantities = Quantities {
@@ -282,10 +292,17 @@ pub fn start(input: StartInput) -> Started {
     };
 
     // Rule 6: the record's heads against the chain (a store restored without the typed action).
-    if let (StoreVerdict::Intact, Some(heads)) = (verdict, rec_heads) {
-        for f in r#gen::check_record_heads(&mut gens, heads, node) {
-            fx.push(Effect::StoreFoundOlder { g: f.g, n: f.n });
-            start_wait(&mut state, WaitCause::Older(f.g), now, now, &mut fx);
+    // An intact store that is older than the record starts Wl per finding. For a lost, unreadable
+    // or restored store the loss's own Wl already covers every earlier G, so the record's G values
+    // join the chain as superseded entries without a second wait (else the next start, with an
+    // intact store, would find them again and wait about 24 h more).
+    if let Some(heads) = rec_heads {
+        let found = r#gen::check_record_heads(&mut gens, heads, node);
+        if verdict == StoreVerdict::Intact {
+            for f in found {
+                fx.push(Effect::StoreFoundOlder { g: f.g, n: f.n });
+                start_wait(&mut state, WaitCause::Older(f.g), now, now, &mut fx);
+            }
         }
     }
     state.gens = gens;
@@ -389,13 +406,54 @@ mod tests {
     fn clu_903_first_start_with_marker_not_lost() {
         let mut i = input(1000);
         i.beside.marker = true;
-        i.record = RecordRead::Present(Box::new(NodeRecord::single(0, 1, 15 * MIN, LEASE)));
         let s = start(i);
         assert_eq!(s.verdict, StoreVerdict::FirstStart);
         assert_eq!(s.state.book.waits.len(), 0);
         assert!(s.effects.contains(&Effect::ConsumeFirstStartMarker));
         assert_eq!(s.state.book.settle_until, BootMs::ZERO);
         assert!(s.state.checked);
+    }
+
+    #[test]
+    fn clu_903_stale_marker_with_record_and_no_store_is_lost() {
+        let mut i = input(1000);
+        i.beside.marker = true;
+        i.record = RecordRead::Present(Box::new(NodeRecord::single(0, 1, 15 * MIN, LEASE)));
+        let s = start(i);
+        assert_eq!(s.verdict, StoreVerdict::Lost);
+        assert!(s.effects.contains(&Effect::ConsumeFirstStartMarker));
+        assert_eq!(s.state.book.waits.len(), 1);
+    }
+
+    #[test]
+    fn clu_903_lost_store_does_not_start_older_wait_at_next_start() {
+        let mut rec = NodeRecord::single(0, 1, 15 * MIN, LEASE);
+        let mut heads = RecordHeads::new();
+        heads.insert(Gen { owner: 0, id: 1 }, 9);
+        rec.heads = heads;
+        let mut i = input(1000);
+        i.record = RecordRead::Present(Box::new(rec.clone()));
+        let first = start(i);
+        assert_eq!(first.verdict, StoreVerdict::Lost);
+        assert_eq!(first.state.book.waits.len(), 1);
+        let mut j = input(1000 + 25 * HOUR);
+        j.record = RecordRead::Present(Box::new(rec));
+        j.store = StoreRead::Present(StoredStore {
+            gens: first.state.gens.clone(),
+            waits: first.state.book.waits.clone(),
+            mark: BootMs::new(1000),
+        });
+        j.beside.mark = Some(BootMs::new(1000));
+        let second = start(j);
+        assert_eq!(second.verdict, StoreVerdict::Intact);
+        assert!(
+            second
+                .state
+                .book
+                .waits
+                .iter()
+                .all(|w| !matches!(w.cause, WaitCause::Older(_)))
+        );
     }
 
     #[test]
@@ -419,10 +477,10 @@ mod tests {
             first_start_policy(true, false, true, true),
             FirstStart::Restored
         );
-        // A marker is a first start whatever else exists.
+        // A record without a store is a loss even beside a marker (the marker is stale).
         assert_eq!(
             first_start_policy(true, false, true, false),
-            FirstStart::Real
+            FirstStart::Lost
         );
         assert_eq!(
             first_start_policy(true, false, false, false),
@@ -528,14 +586,27 @@ mod tests {
     }
 
     #[test]
-    fn clu_903_wall_clock_step_changes_no_end() {
-        // The rules take the boot clock only. Two starts that differ in nothing but a "wall clock"
-        // the node would show (not an input at all) give the same result.
-        let mut i = input(1000);
-        i.store = store(900, Vec::new());
-        i.beside.mark = Some(BootMs::new(900));
-        i.beside.settle_until = Some(BootMs::new(70_000));
-        assert_eq!(start(i.clone()), start(i));
+    fn clu_903_same_time_left_gives_same_remaining_wait_at_different_marks() {
+        // Two starts that differ only in their boot-clock marks, with the same time left on the
+        // stored wait, leave the same remaining Wl.
+        let left = |mark: i64, now: i64| {
+            let mut i = input(now);
+            let w = Wait {
+                cause: WaitCause::StoreLost,
+                until: BootMs::new(mark + 60_000),
+                watch: None,
+            };
+            i.store = store(mark, vec![w]);
+            i.beside.mark = Some(BootMs::new(mark));
+            i.beside.settle_until = Some(BootMs::new(mark + 60_000));
+            let s = start(i);
+            s.state
+                .book
+                .waits
+                .first()
+                .map(|w| w.until.since(BootMs::new(now)))
+        };
+        assert_eq!(left(900, 1000), left(5_000_000, 5_000_100));
     }
 
     #[test]
