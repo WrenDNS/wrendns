@@ -1,6 +1,6 @@
 # Findings of the DHCP failover simulator
 
-The simulator models the failover rules of `docs/design/dhcp.md` (revision 5 with its two simulator
+The simulator models the failover rules of `docs/design/dhcp.md` (revision 5 with its three simulator
 rounds, section 4.5) and searches
 for schedules that give one address to two clients at the same time. Nothing here is product code.
 
@@ -161,7 +161,7 @@ re-check or are promoted within Wl of the statement: ask the owner (the cheaper 
 removed node's last reported deadline plus a new C18 exception for the removal by statement of the
 only holder of a restored node's newer rows).
 
-### F6: the lease time lowered after the record was lost (OPEN, a real break; the mirror of C14)
+### F6: the lease time lowered after the record was lost (closed in the third round; the mirror of C14)
 
 - **Schedule** (seed 12203, shrunk to 5 groups, a single node, two addresses, manual). Client 0 gets
   address 1 and its lease is extended to 24 h (until 90,143 s). At 4,853 s the whole disk is lost
@@ -178,14 +178,15 @@ only holder of a restored node's newer rows).
   the lease time is lowered to 4 h while the record is lost; a new record carries 4 h and no window;
   the store is lost again at 64,426 s, which takes the running Wl with it (it lives in the lease
   store); the second Wl counts 4 h and ends before client 0's lease.
-- **Fix to consider.** The one C14 names (a configuration field per pool with the old lease time and
+- **Fix applied in the third round** (see below): the one C14 names (a configuration field per pool with the old lease time and
   its end, set by the primary) closes both. A cheaper one for seed 7208 only: a new Wl never ends
   before the settle deadline of an earlier loss (the settle-deadline file survives a store loss).
-  Not applied: the owner decides.
+  It is the rule now (rule 2, the previous lease time and MCLT).
 - **Seeds.** 7208 and 12203 (`dhcp_sim_seeds_7208_and_12203_open_c14_mirror_still_violate`), class
-  OPEN-C14-MIRROR. Both were counted as KNOWN-C14 by the loose classifier of the first round.
+  OPEN-C14-MIRROR in the second round. Both were counted as KNOWN-C14 by the loose classifier of the
+  first round. They hold P since the third round (`dhcp_sim_seeds_c14_and_f6_hold_and_fail_without_the_previous_lease_time`).
 
-## The second round (2026-12-03)
+## The second round (2026-12-02)
 
 Changes: F5 fixed (above); the record carries the MCLT*w* and Lhw windows as durations (a node that
 adopts the record gets them back; before, the model kept them on the disk only and `RecordLost`
@@ -211,7 +212,12 @@ none to hold it.
   11442, 12300, 12721, 13471, 13532, 14142, 16024, 16081, 17282, 17661, 17746, 19687). One remains a
   true KNOWN-C18-REMOVED (seed 12423).
 - 8 of the 10 KNOWN-C14 schedules stay KNOWN-C14 (319, 923, 3513, 8713, 10645, 10779, 11551, 17710):
-  the windows in the record do not help, because a whole-disk loss loses them with the record.
+  the windows in the record do not help, because a whole-disk loss loses them with the record. Two of
+  the eight are clusters, not single nodes (319 a manual pair, 11551 a pair with a witness), which the
+  second round did not see (the note called C14 a single node's case). In both the node that lost its
+  disk had an empty set at the loss, its peer was gone for good and no record with the windows was
+  left to adopt; a raise of a running wait on adoption could not have closed them. The third round
+  closes all eight.
 - 2 move to UNCLASSIFIED and are F6 (7208, 12203).
 - The model gap (the record did not carry the windows) was real, but carrying them removed none of
   the 10: all ten still violate (eight as C14, two as F6).
@@ -246,6 +252,54 @@ simulator change; no cost in section 1.1), or write the cost into rows 1 and 5 a
 is applied. The simulator elects at epoch + 1 after every lapse (`world.rs`), unlike `election.rs`;
 that is harmless for the re-check, because the gap stays + 1.
 
+## The third round (2026-12-02)
+
+The owner decided: fix what the simulator finds. Verdicts on the open findings of the second check, and
+the changes (each is the default behaviour in the model, with a mutation that turns it off):
+
+| Finding | Rule in the note (section 4.5) | Model | Mutation (the old break) |
+|---|---|---|---|
+| C14 and F6 (also in clusters: seeds 319, 11551) | Rule 2, last bullet: a change that lowers a pool's lease time or MCLT sets, in the same change, the previous value in configuration; MCLT*w* and Lhw count it while it is set, at every start, with or without a record file; the active clears it when its own window has ended. Rule 5: a wait lost with a store or record is covered by the later Wl, because Lhw cannot drop. C14 and C13 rows, A6, "Where P is not shown" | `Disk::prev_lease`, `Disk::prev_mclt`, `lhw`, `mclt_w`, `store_record`, `Node::prev_ready`, `world.rs` (`Ev::Config`, `NodeTick`) | `NoPreviousLease` (seeds 319, 923, 3513, 7208, 8713, 10645, 10779, 11551, 12203, 17710; the single-node schedule in `sequences.rs`) |
+| The model worked "checked" out at each use | Rule 6: checked is a flag that a start or a re-check clears; a later removal, an added member or a member that loses its store clears nothing | `Node::checked`, `latch_checked`, `checked_predicate`, `start`, `take_over` | `CheckedSurvivesStart` (the H1 seeds; `dhcp_sim_h1_checked_flag_survives_a_start_duplicate`), `CheckedSurvivesRecheck` (sequence 54; seed 6549 with `UnsettledConfirms`); the cost test `dhcp_sim_round3_removal_of_an_unsettled_member_costs_a_checked_active_no_wait` fails on a model that works the predicate out at each use |
+| Seed 12423 (a restore after a removal) | Rule 2: every version carries the heads of the node that stored it; rule 6 comparison at every start against them | `Record::heads`, `store_record`, `record_heads`, `start` | `NoHeadsInRecord` (`tests/round3.rs`) |
+| The windows in the record had no mutation | Rule 2 (unchanged) | `make_msg` | `NoWindowsInRecord` (mechanism test only) |
+| A node that is unreadable or unheard counts as Wl in a removal | Rule 2, removal bullet (the model already did it; the note now says so) | `settle_left`, `propose` | none (text only) |
+| A new record without the removal by statement of every unreached member (the model gap of seed 11551) | Rule 2 (unchanged: "each one it cannot reach needs a removal by statement") | `new_record` lists every serving member outside the set as removed | none |
+
+Verdicts. Finding 1 (C14 seeds in clusters) was partly right: 319 and 11551 are clusters, and a raise
+of a running wait on adoption could not close them (the node had no record to adopt); the previous
+lease time in configuration closes them without it. Finding 2 (F6 left open) was right. Finding 3
+(the model works "checked" out at each use) was right: the note was right and the model stronger.
+Finding 4 (seed 12423): the shrunk schedule writes the rows after the version that emptied the set
+(the node's set was empty when it wrote them), which is the listed exception of C18; the schedule the
+first replay described (rows written before the version) is closed by the heads in the record
+(`dhcp_sim_round3_restore_after_a_removal_is_shown_by_the_heads_in_the_record`). The classifier of
+KNOWN-C18-REMOVED now needs every other node's removal to have taken effect before the first grant.
+The classes KNOWN-C14 and OPEN-C14-MIRROR are deleted: a duplicate of that shape is UNCLASSIFIED and
+fails the run.
+
+The heads in the record are one more defence for the old breaks, so the seed tests of H1, RECLOSS and
+F5 (`seed_breaks` in `tests/random.rs`) switch `NoHeadsInRecord` on with the mutation under test, as
+earlier rounds did with `UnsettledConfirms`; `dhcp_sim_mut_rule6_record_loss_counts_as_lost_store`
+needs it too.
+
+### The run after the third round
+
+20,000 random schedules (seeds 1 to 20,000, four parts of 5,000 on 8 threads, release build, about
+10 minutes in all). 28 schedules end in a duplicate address (112 before). Classes:
+
+| Class | Schedules | What it is |
+|---|---|---|
+| KNOWN-C18 | 27 | a single node restored without the typed action from an image older than the first grant, and the rows not shown by the heads of its record (100 before: with `NoHeadsInRecord` the first part of 5,000 has 28 instead of 10) |
+| KNOWN-C18-REMOVED | 1 | seed 12423: the node left after the other was removed, the rows written after the removal took effect |
+| KNOWN-C14, OPEN-C14-MIRROR | 0 | closed (9 and 2 before) |
+| UNCLASSIFIED, H1, RECLOSS, B2571, F5, F6 | 0 | fixed or none |
+| KNOWN-C18-ALL | 0 | (none in these seeds) |
+
+Per part: seeds 1 to 5,000: 10 (all KNOWN-C18); 5,001 to 10,000: 8; 10,001 to 15,000: 5 (4 and the
+one KNOWN-C18-REMOVED); 15,001 to 20,000: 5. No model bug, no assumption break and no new or remaining
+break of the design was found. The 11 schedules of C14 and F6 hold P; 7208 and 12203 are among them.
+
 ## Mutations
 
 Each mutation breaks one rule and must lead to a duplicate. Most are caught. Sixteen were not caught by
@@ -257,7 +311,8 @@ The mutations of the first round: `UnsettledConfirms` (H1; sequence 53 variants,
 and `LostOnlyWithRecord` (RECLOSS; sequence 56 only with `UnsettledConfirms` too, and alone in
 `dhcp_sim_recloss_alone_*`). `NoSettleCarry` is gone with the carry. The second round adds
 `RemovedConfirmsAtOnce` (seed 13882, sequence 58, its statement variant, eight seeds of the old
-removed class) and `ConfirmByActiveOnly` (sequence 58).
+removed class) and `ConfirmByActiveOnly` (sequence 58). The third round adds `NoPreviousLease`,
+`CheckedSurvivesStart`, `CheckedSurvivesRecheck`, `NoHeadsInRecord` and `NoWindowsInRecord` (above).
 
 ## What the simulator does not cover
 
@@ -277,10 +332,21 @@ removed class) and `ConfirmByActiveOnly` (sequence 58).
   loss and a record loss in one downtime (the same effect); a whole-disk image restore of a member
   is an untyped restore (the note's exception) and is not drawn separately.
 - A running wait that is raised when a node learns a larger MCLT*w* or Lhw from an adopted record: not
-  modelled (no schedule needed it).
+  modelled. The third round does not need it (the previous lease time counts at the start). A cluster
+  form that it would close, if the previous value were not in configuration (a manual pair, both
+  records holding the 24 h window, a power cut that takes A's disk and B's store: A's running waits
+  count the configured, lowered value until it adopts B's record), is not reached by any run.
 - A third voter that keeps a three-node election lease while the intermediate active's only witness
   is gone (sequence 55 as written): the model has a witness only with two nodes.
-- F6 is open (OPEN-C14-MIRROR counts it and does not fail the random test).
+- A hand-edited configuration file that lowers a lease time without the previous value (the note's A6
+  exception to C14): not modelled.
+- A removed node that raises its settle deadline after its last message and then receives a removal
+  late, while another node's confirm-by time (counted from an earlier receipt) ends before the new
+  deadline (open finding of the third check, low): no duplicate reached, no rule changed.
+- The heads in the record are taken when a version is stored, not between versions: rows written
+  after the last version are not shown by the record (the C18 exception "wrote the lost rows while its
+  set was empty" stays). Refreshing them with the 60 s boot-clock mark would close more; not done.
+- The mutation `NoWindowsInRecord` is shown by a mechanism test (`tests/round3.rs`), not by a duplicate.
 - The epoch-gap options (above): neither is built.
 - An admin's early end of Wl and the settle deadline: the model's `end_waits` leaves the deadline, but
   the random search does not use the early end.

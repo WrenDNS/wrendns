@@ -76,6 +76,11 @@ fn fixes() -> Vec<Mutation> {
             "LostOnlyWithRecord" => out.push(Mutation::LostOnlyWithRecord),
             "RemovedConfirmsAtOnce" => out.push(Mutation::RemovedConfirmsAtOnce),
             "ConfirmByActiveOnly" => out.push(Mutation::ConfirmByActiveOnly),
+            "NoPreviousLease" => out.push(Mutation::NoPreviousLease),
+            "CheckedSurvivesStart" => out.push(Mutation::CheckedSurvivesStart),
+            "CheckedSurvivesRecheck" => out.push(Mutation::CheckedSurvivesRecheck),
+            "NoHeadsInRecord" => out.push(Mutation::NoHeadsInRecord),
+            "NoWindowsInRecord" => out.push(Mutation::NoWindowsInRecord),
             _ => {}
         }
     }
@@ -719,8 +724,10 @@ fn classify(s: &Spec, v: &Violation) -> &'static str {
     }
     // C18-REMOVED: the node that gave the second grant was restored without the typed action from an
     // image that lacks the row, and every other node was removed before the restore (by a true
-    // statement, or by an acknowledgement of a node that was settled when it acknowledged). The
-    // survivor is a single node (row C18). A removal of a member that was not settled is F5.
+    // statement, or by an acknowledgement of a node that was settled when it acknowledged), before
+    // the first grant. The survivor is a single node (row C18). A removal of a member that was not
+    // settled is F5; a removal after the rows is shown by the heads in the record (seed 12423 as the
+    // simulator's search first drew it).
     let pair_restore = if s.nodes >= 2 {
         restore_loses_the_row(&evs, by, first)
     } else {
@@ -732,108 +739,18 @@ fn classify(s: &Spec, v: &Violation) -> &'static str {
             .flat_map(|i| sc.w.nodes[i].removal_log.iter().copied())
             .collect();
         let alone = (0..s.nodes as u8).filter(|o| *o != by).all(|o| {
+            // The lost rows were written while the set was empty: the removal took effect before
+            // the first grant (row C18: "the restored node wrote the lost rows while its set was
+            // empty"). A removal after the rows is shown by the heads in the record (rule 2).
             log.iter()
-                .any(|l| l.node == o && l.real < tr && (l.statement || l.settled))
+                .any(|l| l.node == o && l.real < tr && l.real < first && (l.statement || l.settled))
         });
         if alone {
             return "KNOWN-C18-REMOVED (every other node was removed before the restore, each settled at its acknowledgement or by statement: a single node restored without the typed action)";
         }
     }
-    // C14: a lease time lowered, then the whole disk of the grantor lost within one old lease time of
-    // the lowering (the record file with Lhw and the store go together).
-    {
-        let mut lease = 24 * 3_600_000i64;
-        let mut lowered: Vec<(i64, i64)> = Vec::new(); // (time, old lease)
-        for (t, e) in &evs {
-            if let Ev::Config {
-                change: Change::Lease(x),
-                ..
-            } = e
-            {
-                if *x < lease {
-                    lowered.push((*t, lease));
-                }
-                lease = *x;
-            }
-        }
-        let dt = downtimes(s);
-        let disk_lost: Vec<i64> = evs
-            .iter()
-            .filter_map(|(t, e)| match e {
-                Ev::DiskLost(n) if *n == by => Some(*t),
-                Ev::RecordLost(n) if *n == by => {
-                    // with a store loss in the same downtime
-                    let same = dt[by as usize]
-                        .iter()
-                        .find(|(a, b)| *a <= *t && *t <= *b)
-                        .is_some_and(|(a, b)| {
-                            evs.iter().any(|(t2, e2)| {
-                                matches!(e2, Ev::StoreGone(m) if *m == by) && *a <= *t2 && *t2 <= *b
-                            })
-                        });
-                    same.then_some(*t)
-                }
-                _ => None,
-            })
-            .collect();
-        if lowered
-            .iter()
-            .any(|(tl, old)| disk_lost.iter().any(|t| *t > *tl && *t <= *tl + *old))
-        {
-            return "KNOWN-C14 (a lowered lease time, then the whole disk of the node that gave the second grant lost within one old lease time)";
-        }
-    }
-    // OPEN-C14-MIRROR (FINDINGS.md, F6): the mirror of C14, a real break the note does not list. The
-    // record file (with the Lhw windows) of the grantor is lost, the lease time is then lowered
-    // within one old lease time, and a start of the grantor whose store is created empty comes
-    // after the lowering: its Wl counts Lhw from the lowered value (or the running Wl of the first
-    // loss went with the store).
-    {
-        let mut lease = 24 * 3_600_000i64;
-        let mut lowered: Vec<(i64, i64)> = Vec::new();
-        for (t, e) in &evs {
-            if let Ev::Config {
-                change: Change::Lease(x),
-                ..
-            } = e
-            {
-                if *x < lease {
-                    lowered.push((*t, lease));
-                }
-                lease = *x;
-            }
-        }
-        let rec_lost: Vec<i64> = evs
-            .iter()
-            .filter_map(|(t, e)| match e {
-                Ev::RecordLost(n) | Ev::DiskLost(n) if *n == by => Some(*t),
-                _ => None,
-            })
-            .collect();
-        let store_lost: Vec<i64> = evs
-            .iter()
-            .filter_map(|(t, e)| match e {
-                Ev::StoreGone(n) | Ev::DiskLost(n) if *n == by => Some(*t),
-                _ => None,
-            })
-            .collect();
-        let starts: Vec<i64> = evs
-            .iter()
-            .filter_map(|(t, e)| matches!(e, Ev::Start(n) if *n == by).then_some(*t))
-            .collect();
-        let hit = lowered.iter().any(|(tl, old)| {
-            rec_lost.iter().any(|tr| *tr < *tl && *tl <= *tr + *old)
-                && starts.iter().any(|ts| {
-                    *ts > *tl
-                        && store_lost
-                            .iter()
-                            .any(|tg| *tg < *ts && !starts.iter().any(|t2| *tg < *t2 && *t2 < *ts))
-                })
-        });
-        if hit {
-            return "OPEN-C14-MIRROR (the record file lost, the lease time lowered within one old lease time, then a start with an empty store: the Wl counts the lowered Lhw; a real break, FINDINGS.md F6)";
-        }
-    }
+    // C14 and its mirror (F6) are closed since the third round (the pool's previous lease time and
+    // MCLT in configuration, rule 2): a duplicate of that shape is UNCLASSIFIED and fails the run.
     if is_h1(s, v, true) {
         return "H1 (restore without the typed action, another store lost in the same outage)";
     }
@@ -992,9 +909,13 @@ fn seed_breaks(seed: u64, breaks: &[Mutation]) {
         !run_with(&s, false, &[]).w.has_code("P1"),
         "seed {seed} violates P1 with the rules as designed"
     );
+    // The heads in the record (rule 2, third round) are one more defence for these seeds: a restored
+    // or lost store of a node that is also shown by its own record. The old break needs it off too.
+    let mut all = breaks.to_vec();
+    all.push(Mutation::NoHeadsInRecord);
     assert!(
-        run_with(&s, false, breaks).w.has_code("P1"),
-        "seed {seed} must violate P1 with {breaks:?}"
+        run_with(&s, false, &all).w.has_code("P1"),
+        "seed {seed} must violate P1 with {all:?}"
     );
 }
 
@@ -1069,23 +990,37 @@ fn dhcp_sim_seeds_of_the_old_removed_class_are_f5() {
     }
 }
 
-/// Seeds 7208 and 12203 are F6 (FINDINGS.md, OPEN-C14-MIRROR): the record file is lost, the lease
-/// time is lowered, and a start with an empty store counts Wl from the lowered value. A real break
-/// of the design that is open: the test records that the simulator still finds it, and must be
-/// turned round when the note closes it.
+/// C14 and its mirror F6 (FINDINGS.md), closed in the third round by the pool's previous lease time
+/// and MCLT in configuration (rule 2): the nine schedules that the second round classed as C14
+/// (seeds 319 and 11551 are clusters, not single nodes) and the two of F6 (7208, 12203) hold P with
+/// the rules as designed, and each violates P1 with `NoPreviousLease`.
 #[test]
-fn dhcp_sim_seeds_7208_and_12203_open_c14_mirror_still_violate() {
-    for seed in [7208, 12203] {
-        let s = gen_spec(seed);
-        let sc = run_with(&s, false, &[]);
-        let v = sc.w.viol.first().expect("a violation");
-        assert_eq!(v.code, "P1");
-        let small = shrink(s, "P1");
-        let sv = run(&small, false).w.viol.first().cloned().expect("shrunk");
-        assert!(
-            classify(&small, &sv).starts_with("OPEN-C14-MIRROR"),
-            "seed {seed}: {}",
-            classify(&small, &sv)
-        );
+fn dhcp_sim_seeds_c14_and_f6_hold_and_fail_without_the_previous_lease_time() {
+    for seed in [
+        319, 923, 3513, 8713, 10645, 10779, 11551, 17710, 7208, 12203,
+    ] {
+        seed_breaks(seed, &[Mutation::NoPreviousLease]);
     }
+}
+
+/// Finding 3 (the checked flag): "Checked is a flag every start clears". Without that clearing a
+/// restored store keeps the flag of its earlier process and grants at once (the H1 seeds).
+#[test]
+fn dhcp_sim_seeds_h1_fail_when_a_start_keeps_the_checked_flag() {
+    for seed in [58, 258, 1085, 2252, 4763, 6348] {
+        seed_breaks(seed, &[Mutation::CheckedSurvivesStart]);
+    }
+}
+
+/// Finding 3: the re-check after an unseen active clears the flag "as a start does". Seed 6549 is
+/// covered by the settled rule too, so it takes both breaks together.
+#[test]
+fn dhcp_sim_seed_6549_fails_when_the_recheck_keeps_the_checked_flag() {
+    seed_breaks(
+        6549,
+        &[
+            Mutation::CheckedSurvivesRecheck,
+            Mutation::UnsettledConfirms,
+        ],
+    );
 }

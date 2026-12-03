@@ -756,8 +756,30 @@ impl World {
                 );
             }
             Ev::Config { node, change } => {
-                if let Change::Lease(x) = &change {
-                    self.nodes[node as usize].disk.cfg_lease = Some(*x);
+                // Rule 2 (F6): a change that lowers the lease time or MCLT sets, in the same
+                // change, the pool's previous value (the larger of the old value and one still set).
+                {
+                    let nd = &mut self.nodes[node as usize];
+                    let rec_lease = nd.disk.record.as_ref().map(|r| r.lease);
+                    let rec_mclt = nd.disk.record.as_ref().map(|r| r.mclt);
+                    match &change {
+                        Change::Lease(x) => {
+                            let old = nd.disk.cfg_lease.or(rec_lease).unwrap_or(self.prm.lease);
+                            if *x < old {
+                                nd.disk.prev_lease =
+                                    Some(nd.disk.prev_lease.map_or(old, |p| p.max(old)));
+                            }
+                            nd.disk.cfg_lease = Some(*x);
+                        }
+                        Change::Mclt(x) => {
+                            let old = rec_mclt.unwrap_or(self.prm.mclt);
+                            if *x < old {
+                                nd.disk.prev_mclt =
+                                    Some(nd.disk.prev_mclt.map_or(old, |p| p.max(old)));
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 self.note(format!("configuration change {change:?} at n{node}"));
                 let mut cx = cx!(self);
@@ -934,8 +956,19 @@ impl World {
                 if self.nodes[n as usize].up {
                     let mut cx = cx!(self);
                     self.nodes[n as usize].tick(&mut cx);
+                    // Rule 2 (F6): the active clears the previous values by a configuration change
+                    // once its window for them has ended; it reaches every node that is up.
+                    let (cl, cm) = self.nodes[n as usize].prev_ready(&cx);
                     let out = std::mem::take(&mut cx.out);
                     self.flush(out);
+                    for nd in self.nodes.iter_mut().filter(|x| x.up) {
+                        if cl {
+                            nd.disk.prev_lease = None;
+                        }
+                        if cm {
+                            nd.disk.prev_mclt = None;
+                        }
+                    }
                 }
                 let t = self.now + KA_MS;
                 self.at(t, Ev::NodeTick(n));

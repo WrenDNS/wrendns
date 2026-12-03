@@ -676,12 +676,13 @@ fn dhcp_sim_c35_foreign_lease_in_the_pool_is_found() {
     sc.assert_violation("P1");
 }
 
-/// C14: the lease time is lowered, then the single node's whole disk (the store and the record file
-/// with Lhw) is lost within one old lease time and the operator installs again with the lowered lease
-/// time. Wl (the new record) then uses the new, shorter time.
-#[test]
-fn dhcp_sim_c14_lease_time_lowered_then_whole_disk_lost_is_found() {
-    let mut sc = Sc::new(&base(1, false, false, &none()));
+/// C14 (closed in the third round, rule 2): the lease time is lowered, then the single node's whole
+/// disk (the store and the record file with Lhw) is lost within one old lease time and the operator
+/// installs again with the lowered lease time. The lowering also set the pool's previous lease time
+/// in configuration, so Wl (the new record) counts the old time and P holds; with `NoPreviousLease`
+/// the shorter new time is used and the duplicate follows.
+fn c14_single(mu: &Mutations) -> Sc {
+    let mut sc = Sc::new(&base(1, false, false, mu));
     sc.at(min(2.0), Ev::Want(X));
     sc.at(
         hrs(1.0),
@@ -705,7 +706,17 @@ fn dhcp_sim_c14_lease_time_lowered_then_whole_disk_lost_is_found() {
     sc.at(hrs(1.0) + hrs(2.0), Ev::Want(Y));
     sc.run(hrs(4.0));
     assert!(served(&sc, X, Some(A), 0));
-    sc.assert_violation("P1");
+    sc
+}
+
+#[test]
+fn dhcp_sim_c14_lease_time_lowered_then_whole_disk_lost_holds() {
+    c14_single(&none()).assert_p_holds();
+}
+
+#[test]
+fn dhcp_sim_c14_fails_without_the_previous_lease_time() {
+    c14_single(&Mutations::of(Mutation::NoPreviousLease)).assert_violation("P1");
 }
 
 // ---------------------------------------------------------------------------------------------

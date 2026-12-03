@@ -50,7 +50,10 @@ separates the two).
 
 17. **Rule 2, a node with no record.** The note: it answers nothing and "never rebuilds it from
     configuration". Taken literally, also for a single node; the operator's typed new record (an
-    `Ev::NewRecord`) starts Wl with the configured lease time (`cfg_lease`, the lowered value of C14).
+    `Ev::NewRecord`) starts Wl with the configured lease time (`cfg_lease`) and the pool's previous lease
+    time (`prev_lease`, rule 2, third round: the old value of C14). The model also lists every serving
+    member outside the new set as removed by statement (the note: "each one it cannot reach needs a
+    removal by statement"); the generator had left it out (seed 11551).
 
 18. **Rule 6, where the settle deadline is stored.** (a) In the lease store. (b) In a file of its own
     beside the record. Taken: (b). With (a) a store restored from an old image brings back an older
@@ -75,8 +78,31 @@ separates the two).
 22. **Rule 2, the windows in the record.** The record carries the MCLT*w* and Lhw windows still
     running as durations from the send; a node that adopts a version raises its own windows to them
     (receipt plus the duration, with the relay factor). The model sets them when it sends a version
-    and does not raise a running wait when a node learns a larger window (the replay of the 38
-    schedules did not need it).
+    and does not raise a running wait when a node learns a larger window: the third round does not need
+    it, because the previous lease time and MCLT (rule 2) are in configuration and count at the start,
+    before any record is adopted (seeds 319 and 11551). `NoWindowsInRecord` is shown by a mechanism
+    test only (`tests/round3.rs`).
+23. **Rule 2, the heads in a record.** The note (third round): every version carries the heads of the
+    node that stored it, taken when it stored it. The model takes them at `store_record` when the node
+    writes or lets a version take effect (the highest *n* with no gap per *G*, its current *G*
+    included) and keeps a received version's heads as sent. A version still pending, as it travels to
+    the other nodes, carries none. At a start, a *G* of the node's own with a higher *n* in its own
+    record than its chain reaches is a store found older: Wl from that start, the *G* added to the
+    chain as superseded; skipped when the store is lost or the typed action ran (Wl anyway). The
+    heads are not refreshed between versions (every 60 s with the boot-clock mark would close more of
+    C18; not done, the owner decides).
+24. **Rule 2, the previous lease time and MCLT.** The note: set in the same configuration change that
+    lowers a value, kept on every node that stores the lowering, cleared by the active when its own
+    window has ended. The model keeps them in `Disk::prev_lease` and `Disk::prev_mclt` (configuration:
+    no loss of store, record or disk clears them), sets them in the `Ev::Config` arm (the node that
+    receives the change) and in `store_record` (every node that stores a lowering version), counts
+    them in `lhw` and `mclt_w`, and clears them on every node that is up when the active's own window
+    for the value has ended (`prev_ready`, called from the active's tick); an active with no window
+    pushes one of the value x (1 + rho) at its first tick. A node that is down keeps them.
+25. **Rule 6, the checked flag.** The model keeps `Node::checked`, set when the predicate holds
+    (every eligible member confirmed, every confirm-by time passed) at a confirmation and at each
+    tick, cleared by a start and by the re-check only. A message that finds the store older does not
+    clear it; the Wl of that discovery (a cause of its own) blocks first grants.
 
 ## Sequences that are not encoded, and why
 
@@ -97,8 +123,9 @@ separates the two).
   beyond A6"; the simulator cannot show a duplicate, so no test asserts one.
 - C30 (a paused process beyond A1): `dhcp_sim_c30_pause_beyond_a1_is_found` finds it.
 - C18 (a single node restored without the typed action): `dhcp_sim_c18_single_node_untyped_restore_is_found`; the random run finds the same.
-- C14: `dhcp_sim_c14_lease_time_lowered_then_whole_disk_lost_is_found` (the whole-disk loss also clears the
-  Lhw windows of the record file; the operator installs again with the lowered lease time).
+- C14 is closed since the third round (rule 2: the pool's previous lease time): `dhcp_sim_c14_lease_time_lowered_then_whole_disk_lost_holds`
+  holds P and `dhcp_sim_c14_fails_without_the_previous_lease_time` finds the duplicate with `NoPreviousLease`. A
+  hand-edited configuration file that lowers a lease time without the previous value (A6) is not modelled.
 - C35 beyond Wl: `dhcp_sim_c35_foreign_lease_in_the_pool_is_found` (a lease from outside the cluster).
 
 ## Note defects found (not ambiguities; see FINDINGS.md)
@@ -124,7 +151,7 @@ separates the two).
 ## Mutations that no schedule in this crate catches
 
 `AckIgnoresHeads`, `AdoptRecordAtSameEpoch`, `BackUsesCurrentMclt`, `HeadsWithoutOwnG`,
-`MergeKeepsLastWriter`, `NoAbandonWait`, `NoFencing`, `NoOlderDetection`, `NoRelayFactor`, `NoWindows`, `RecordRebuiltAtStart`, `RestartKeepsBack`,
+`MergeKeepsLastWriter`, `NoAbandonWait`, `NoFencing`, `NoOlderDetection`, `NoRelayFactor`, `NoWindows`, `NoWindowsInRecord` (a mechanism test only), `RecordRebuiltAtStart`, `RestartKeepsBack`,
 `UncheckedExtendsAnyKind`, `WFromActivation` (alone, and in the pairs tried in `catalog.rs`).
 Reasons that the model shows: the reuse wait counts P (a whole L/2 + L), which dominates the margins
 rho, the relay factor and D; the heads and "current" mechanism, with a replica that holds the rows,

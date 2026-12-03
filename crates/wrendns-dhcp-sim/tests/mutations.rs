@@ -243,6 +243,14 @@ caught!(
     "P1"
 );
 
+caught!(
+    dhcp_sim_mut_rule6_checked_flag_survives_the_recheck,
+    "Rule 6 (finding 3): the re-check after an unseen active does not clear the checked flag: seq 54.",
+    [CheckedSurvivesRecheck],
+    s54,
+    "P1"
+);
+
 /// Sequence 55 is not a duplicate even without the re-check, in this model: after C dies A has no
 /// majority of the three voters, so its election lease ends within 15 s and A cannot grant. The
 /// re-check is the rule that covers it where a third voter keeps the lease (a witness with three
@@ -261,8 +269,15 @@ fn dhcp_sim_seq_55_has_no_duplicate_even_without_the_recheck() {
 /// alone: the replica's whole disk lost while the active is restored without the typed action.
 #[test]
 fn dhcp_sim_mut_rule6_record_loss_counts_as_lost_store() {
-    let sc = s56(&with(&[LostOnlyWithRecord, UnsettledConfirms]));
+    // The heads in an adopted record are a third defence (the node that adopts the record sees
+    // that the peer holds rows of its own *G* that its new store lacks), so it goes off too.
+    let sc = s56(&with(&[
+        LostOnlyWithRecord,
+        UnsettledConfirms,
+        NoHeadsInRecord,
+    ]));
     sc.assert_violation("P1");
+    s56(&with(&[LostOnlyWithRecord, UnsettledConfirms])).assert_p_holds();
     s56(&with(&[LostOnlyWithRecord])).assert_p_holds();
     s56(&with(&[UnsettledConfirms])).assert_p_holds();
 }

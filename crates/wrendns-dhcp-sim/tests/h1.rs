@@ -317,3 +317,16 @@ fn dhcp_sim_disk_lost_is_a_lost_store() {
     let e = sc.w.explain(1);
     assert!(e.contains("settled false"), "C is not settled: {e}");
 }
+
+/// Rule 6, "Checked is a flag every start clears" (third round): if a start keeps the flag, the
+/// restored store of the H1 schedule (sequence 53) is checked from its first moment and grants
+/// after W, whatever the members say. Two variants: the replica's store lost, and the second power
+/// cut. The schedules stop it by default.
+#[test]
+fn dhcp_sim_h1_checked_flag_survives_a_start_duplicate() {
+    h1_schedule(true, false).assert_p_holds();
+    let sc = h1_schedule_with(true, false, &[Mutation::CheckedSurvivesStart]);
+    sc.assert_violation("P1");
+    let sc = h1_second_power_cut(&[Mutation::CheckedSurvivesStart]);
+    sc.assert_violation("P1");
+}

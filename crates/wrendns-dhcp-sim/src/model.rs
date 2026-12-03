@@ -178,6 +178,18 @@ pub enum Mutation {
     /// Rule 2 (F5): only the node that writes the removal keeps the confirm-by time; the other
     /// nodes that store the version do not. Shows that the replication is needed.
     ConfirmByActiveOnly,
+    /// Rule 2 (F6, C14): the pool's previous lease time and MCLT (kept in configuration beside a
+    /// lowering) count in no wait. This is the break of C14 and of its mirror F6.
+    NoPreviousLease,
+    /// Rule 6 (finding 3): a start does not clear the checked flag (it survives a restart).
+    CheckedSurvivesStart,
+    /// Rule 6 (finding 3): the re-check after an unseen active does not clear the checked flag.
+    CheckedSurvivesRecheck,
+    /// Rule 2 (seed 12423): a version carries no heads of the writer, so a restore of the writer's
+    /// store without the typed action is not shown by its own record.
+    NoHeadsInRecord,
+    /// Rule 2: the record does not carry the MCLT*w* and Lhw windows (an adopting node gets none).
+    NoWindowsInRecord,
 }
 
 /// A set of mutations.
@@ -427,6 +439,10 @@ pub struct Record {
     pub mclt_win: Vec<(Ms, Ms)>,
     /// Rule 2: the Lhw windows: (superseded lease time, time left).
     pub l_win: Vec<(Ms, Ms)>,
+    /// Rule 2 (seed 12423): the heads of the node that stored the version, taken when it stored
+    /// it. A node whose own store shows less than the heads of its own record for its own *G* is
+    /// older (rule 6).
+    pub heads: BTreeMap<Gen, u64>,
 }
 
 impl Record {
@@ -489,6 +505,13 @@ pub struct Disk {
     /// The lease time in the configuration file (survives the loss of the record file in the model
     /// only as the operator's configured value, used when a single node creates its record again).
     pub cfg_lease: Option<Ms>,
+    /// Rule 2 (F6, C14): the pool's *previous* lease time, set in configuration in the same change
+    /// that lowers the lease time (the larger of the old value and a previous value still set).
+    /// Configuration, so no loss of the store, the record file or the whole disk clears it. Lhw
+    /// counts it while it is set. The active clears it when its window for it has ended.
+    pub prev_lease: Option<Ms>,
+    /// The same for MCLT (MCLT*w* counts it while it is set).
+    pub prev_mclt: Option<Ms>,
     /// The record file's own boot-clock mark.
     pub rec_mark: Ms,
     /// The lease store.
@@ -869,6 +892,9 @@ pub struct Node {
     pub peers: BTreeMap<NodeId, Peer>,
     /// Members that confirmed the store (rule 6, checked).
     pub confirmed: BTreeSet<NodeId>,
+    /// Rule 6: "Checked is a flag every start clears": set when the predicate holds (every eligible
+    /// member confirmed, every confirm-by time passed), cleared only at a start or at a re-check.
+    pub checked: bool,
     /// Offers: address -> (client, expiry).
     pub offers: BTreeMap<Addr, (ClientId, Ms)>,
     /// Whether another writer's record at this node's own epoch was seen (rule 2).
@@ -921,6 +947,8 @@ impl Node {
                 mclt_hist: Vec::new(),
                 l_hist: Vec::new(),
                 cfg_lease: None,
+                prev_lease: None,
+                prev_mclt: None,
                 rec_mark: 0,
                 store,
                 store_state: StoreState::Ok,
@@ -944,6 +972,7 @@ impl Node {
             acks: BTreeMap::new(),
             peers: BTreeMap::new(),
             confirmed: BTreeSet::new(),
+            checked: false,
             offers: BTreeMap::new(),
             rival: false,
             elect: None,
@@ -982,11 +1011,18 @@ impl Node {
     pub fn mclt_w(&self, cx: &Cx) -> Ms {
         let now = self.now(cx);
         let base = self.rec().map_or(cx.prm.mclt, |r| r.mclt);
+        // Rule 2 (F6): the pool's previous MCLT counts while it is set, with or without a record.
+        let prev = if cx.mu.has(Mutation::NoPreviousLease) {
+            None
+        } else {
+            self.disk.prev_mclt
+        };
         self.disk
             .mclt_hist
             .iter()
             .filter(|(_, u)| *u > now)
             .map(|(v, _)| *v)
+            .chain(prev)
             .fold(base, Ms::max)
     }
 
@@ -997,11 +1033,19 @@ impl Node {
         let base = self
             .rec()
             .map_or(self.disk.cfg_lease.unwrap_or(cx.prm.lease), |r| r.lease);
+        // Rule 2 (F6): the pool's previous lease time counts while it is set, with or without a
+        // record file.
+        let prev = if cx.mu.has(Mutation::NoPreviousLease) {
+            None
+        } else {
+            self.disk.prev_lease
+        };
         self.disk
             .l_hist
             .iter()
             .filter(|(_, u)| *u > now)
             .map(|(v, _)| *v)
+            .chain(prev)
             .fold(base, Ms::max)
     }
 
@@ -1133,9 +1177,14 @@ impl Node {
     /// Rule 6: "In a cluster it is set when every eligible member that the record does not list as
     /// non-serving confirmed the store". A single node sets it at once.
     pub fn is_checked(&self, cx: &Cx) -> bool {
-        if cx.mu.has(Mutation::NoCheckedRequirement) || cx.cfg.single {
-            return true;
-        }
+        cx.mu.has(Mutation::NoCheckedRequirement) || cx.cfg.single || self.checked
+    }
+
+    /// Rule 6: the predicate that sets the flag: every eligible member that the record does not list
+    /// as non-serving confirmed the store and the confirm-by time of every removed member passed.
+    /// It is worked out when a member confirms and at each tick, never at each use: a later version
+    /// clears nothing.
+    fn checked_predicate(&self, cx: &Cx) -> bool {
         let Some(rec) = self.rec() else { return false };
         let now = self.now(cx);
         // Rule 6 (F5): "and the confirm-by time of every member the record lists as removed
@@ -1155,6 +1204,13 @@ impl Node {
                     **m != self.id && !rec.nonserving.contains(m) && !rec.removed.contains(m)
                 })
                 .all(|m| self.confirmed.contains(m))
+    }
+
+    /// Rule 6: sets the flag when the predicate holds.
+    fn latch_checked(&mut self, cx: &Cx) {
+        if !self.checked && self.up && self.checked_predicate(cx) {
+            self.checked = true;
+        }
     }
 
     /// Decision 13 (a) (rule 5: "Wl for a store lost, unreadable, restored, not checked (decision 13)"):
@@ -1255,6 +1311,7 @@ impl Node {
             // settled neither adds nor removes a confirmation.
             if confirmed && (sender_settled || cx.mu.has(Mutation::UnsettledConfirms)) {
                 self.confirmed.insert(from);
+                self.latch_checked(cx);
             }
         } else {
             for (g, n) in older {
@@ -2048,9 +2105,11 @@ impl Node {
             v.extend(self.disk.pending.iter().map(|p| p.rec.clone()));
             // Rule 2: the record carries the MCLTw and Lhw windows, as durations from the send.
             let (mw, lw) = self.windows_left(now);
-            for r in &mut v {
-                r.mclt_win = mw.clone();
-                r.l_win = lw.clone();
+            if !cx.mu.has(Mutation::NoWindowsInRecord) {
+                for r in &mut v {
+                    r.mclt_win = mw.clone();
+                    r.l_win = lw.clone();
+                }
             }
             v
         } else {
@@ -2435,6 +2494,17 @@ impl Node {
             }
         }
         if let Some(old) = self.disk.record.as_ref() {
+            // Rule 2 (F6): a version that lowers a pool's lease time or MCLT also sets the pool's
+            // previous value in configuration (the larger of the old value and one still set), on
+            // every node that stores the version.
+            if r.lease < old.lease {
+                let v = self.disk.prev_lease.map_or(old.lease, |p| p.max(old.lease));
+                self.disk.prev_lease = Some(v);
+            }
+            if r.mclt < old.mclt {
+                let v = self.disk.prev_mclt.map_or(old.mclt, |p| p.max(old.mclt));
+                self.disk.prev_mclt = Some(v);
+            }
             if !cx.mu.has(Mutation::NoWindows) {
                 if old.mclt != r.mclt {
                     self.disk
@@ -2448,8 +2518,74 @@ impl Node {
                 }
             }
         }
+        let mut r = r;
+        if !adopted {
+            // Rule 2 (seed 12423): a version carries the heads of the node that stores it.
+            r.heads = if cx.mu.has(Mutation::NoHeadsInRecord) {
+                BTreeMap::new()
+            } else {
+                self.record_heads()
+            };
+        }
         self.disk.record = Some(r);
         self.disk.rec_mark = now;
+    }
+
+    /// Rule 2: the heads a version carries: for each *G*, the highest *n* this node holds with no
+    /// gap, its own current *G* included.
+    fn record_heads(&self) -> BTreeMap<Gen, u64> {
+        let st = &self.disk.store;
+        let mut h: BTreeMap<Gen, u64> = st.head.iter().map(|(g, n)| (*g, *n)).collect();
+        h.insert(
+            st.cur_g,
+            st.cur_n.max(h.get(&st.cur_g).copied().unwrap_or(0)),
+        );
+        h
+    }
+
+    /// Rule 2 (F6): the active's test for clearing the previous values: for each one that is set,
+    /// the active's own window for it (a superseded value at least as large, with the end of its
+    /// window) has ended. An active with no such window (its record file was lost) first runs one of
+    /// the previous value x (1 + rho) from now. Returns (clear the lease time, clear the MCLT).
+    pub fn prev_ready(&mut self, cx: &Cx) -> (bool, bool) {
+        if !self.is_active(cx) || cx.mu.has(Mutation::NoPreviousLease) {
+            return (false, false);
+        }
+        let now = self.now(cx);
+        let mut out = (false, false);
+        if let Some(v) = self.disk.prev_lease {
+            let ends: Vec<Ms> = self
+                .disk
+                .l_hist
+                .iter()
+                .filter(|(x, _)| *x >= v)
+                .map(|(_, u)| *u)
+                .collect();
+            if ends.is_empty() {
+                self.disk
+                    .l_hist
+                    .push((v, now + ((v as f64) * (1.0 + RHO)) as Ms));
+            } else {
+                out.0 = ends.iter().all(|u| *u <= now);
+            }
+        }
+        if let Some(v) = self.disk.prev_mclt {
+            let ends: Vec<Ms> = self
+                .disk
+                .mclt_hist
+                .iter()
+                .filter(|(x, _)| *x >= v)
+                .map(|(_, u)| *u)
+                .collect();
+            if ends.is_empty() {
+                self.disk
+                    .mclt_hist
+                    .push((v, now + ((v as f64) * (1.0 + RHO)) as Ms));
+            } else {
+                out.1 = ends.iter().all(|u| *u <= now);
+            }
+        }
+        out
     }
 
     /// Rule 2: "Configuration says what the record should become; the active turns each change into
@@ -2642,6 +2778,9 @@ impl Node {
                 )
             });
             self.confirmed.clear();
+            if !cx.mu.has(Mutation::CheckedSurvivesRecheck) {
+                self.checked = false;
+            }
             self.disk.store.waits.retain(|w| w.cause != NOT_CHECKED);
             self.start_wait(cx, true, NOT_CHECKED.to_string(), now, None);
         }
@@ -2797,6 +2936,15 @@ impl Node {
         if !self.up || !self.primary {
             return;
         }
+        // Rule 2: "each one it cannot reach needs a removal by statement": every serving member
+        // outside the set is listed as removed (by statement), so a configured member that the
+        // node does not reach still counts until its confirm-by time.
+        let mut removed = removed;
+        for m in &cx.cfg.serving {
+            if *m != self.id && !set.contains(m) {
+                removed.insert(*m);
+            }
+        }
         let now = self.now(cx);
         let (mclt, lease) = (cx.prm.mclt, self.disk.cfg_lease.unwrap_or(cx.prm.lease));
         let wl = self.wl_len(cx);
@@ -2812,6 +2960,7 @@ impl Node {
             removed_wait: removed.iter().map(|n| (*n, wl)).collect(),
             mclt_win: Vec::new(),
             l_win: Vec::new(),
+            heads: BTreeMap::new(),
             set,
             nonserving: BTreeSet::new(),
             removed,
@@ -2887,6 +3036,7 @@ impl Node {
             self.disk.store.mark = now;
             self.disk.rec_mark = now;
         }
+        self.latch_checked(cx);
         if !cx.cfg.single && self.listening_done(cx) && !self.is_checked(cx) {
             let from = self.started_local;
             self.start_wait(cx, true, NOT_CHECKED.to_string(), from, None);
@@ -2982,6 +3132,9 @@ impl Node {
         self.acks = if keep_acks { old_acks } else { BTreeMap::new() };
         self.peers.clear();
         self.confirmed.clear();
+        if !cx.mu.has(Mutation::CheckedSurvivesStart) {
+            self.checked = false;
+        }
         self.offers.clear();
         self.pulls.clear();
         self.counted.clear();
@@ -3050,6 +3203,49 @@ impl Node {
             st.announced.insert(g, 0);
         }
         let typed = std::mem::take(&mut self.disk.typed_restore);
+        // Rule 2 and rule 6 (seed 12423): the record carries the heads of the node that stored it.
+        // A higher *n* in them for a *G* of this node's chain, or a *G* of this node that its chain
+        // does not hold, shows that the store is older (restored without the typed action): the
+        // node waits Wl from this start and adds the *G* to its chain as superseded.
+        if !lost && !typed && !cx.mu.has(Mutation::NoHeadsInRecord) {
+            let heads: Vec<(Gen, u64)> = self
+                .disk
+                .record
+                .as_ref()
+                .map(|r| r.heads.iter().map(|(g, n)| (*g, *n)).collect())
+                .unwrap_or_default();
+            for (g, n) in heads {
+                if g.owner != self.id || g == self.disk.store.cur_g {
+                    continue;
+                }
+                let fine = match self.disk.store.chain.iter_mut().find(|c| c.g == g) {
+                    Some(c) if n <= c.end_n => true,
+                    Some(c) if c.superseded => {
+                        c.end_n = n;
+                        true
+                    }
+                    _ => false,
+                };
+                if fine {
+                    continue;
+                }
+                if let Some(c) = self.disk.store.chain.iter_mut().find(|c| c.g == g) {
+                    c.end_n = n;
+                    c.superseded = true;
+                } else {
+                    self.disk.store.chain.push(ChainEntry {
+                        g,
+                        end_n: n,
+                        superseded: true,
+                        placeholder: false,
+                    });
+                }
+                self.log(cx, || {
+                    format!("store found older: its own record's heads hold {g:?} up to {n}")
+                });
+                self.start_wait(cx, true, format!("{OLDER_PREFIX}{g:?}"), now, None);
+            }
+        }
         self.next_try = now;
         self.listen_until = if cx.cfg.single { now } else { now + I_MS };
         // A "not checked" wait that already ended belongs to an earlier process.
@@ -3164,5 +3360,6 @@ pub fn initial_record(
         removed_wait: BTreeMap::new(),
         mclt_win: Vec::new(),
         l_win: Vec::new(),
+        heads: BTreeMap::new(),
     }
 }
