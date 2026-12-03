@@ -22,9 +22,10 @@ fn ops_008_store_not_in_config_backup() {
     let data = tmp.path().join("data");
     fs::create_dir_all(&data).unwrap();
     let conf = tmp.path().join("wrendns.toml");
+    let dir = data.display().to_string().replace('\\', "/");
     fs::write(
         &conf,
-        format!("[node]\nname = \"pi\"\ndata_dir = \"{}\"\n", data.display()),
+        format!("[node]\nname = \"pi\"\ndata_dir = '{dir}'\n"),
     )
     .unwrap();
     // Something a backup does take, so the archive is not empty.
@@ -32,7 +33,7 @@ fn ops_008_store_not_in_config_backup() {
     // A real lease store with a row, and the other three files.
     let (mut store, _) = wrendns_store::dhcp::DhcpStore::open(&data.join("dhcp.db"), 0).unwrap();
     store
-        .write_mark(wrendns_dhcp::types::BootMs::new(1), None)
+        .write_mark(wrendns_dhcp::types::BootMs::new(1), None, None)
         .unwrap();
     drop(store);
     for name in &DHCP_FILES[1..] {

@@ -331,8 +331,11 @@ fn clu_903_store_rewrite_boot_clock_one_transaction() {
         }),
     )
     .unwrap();
-    settle.write(BootMs::new(90_000)).unwrap();
-    s.write_mark(BootMs::new(32_000), Some(&rec)).unwrap();
+    settle
+        .write(BootMs::new(90_000), BootMs::new(30_000))
+        .unwrap();
+    s.write_mark(BootMs::new(32_000), Some(&rec), Some(&settle))
+        .unwrap();
     assert_eq!(s.mark().unwrap(), Some(BootMs::new(32_000)));
 
     // The node rebooted: its clock reads 1000. Offset = 1000 - 32000.
@@ -349,6 +352,10 @@ fn clu_903_store_rewrite_boot_clock_one_transaction() {
     assert_eq!(l.observations[0].at, BootMs::new(14_000));
     assert_eq!(l.mark, Some(BootMs::new(1000)));
     assert_eq!(settle.read().unwrap(), Some(BootMs::new(59_000)));
+    assert_eq!(
+        settle.read_with_mark().unwrap(),
+        Some((BootMs::new(59_000), BootMs::new(1000)))
+    );
     // The record: its mark and window deadlines moved by the same offset; the time left at the
     // mark is what the downtime-free rewrite keeps (5 min was left at 30 s, 2 s have run).
     let back = rec.read().unwrap().unwrap();
@@ -371,7 +378,7 @@ fn clu_903_store_rewrite_rolls_back_as_one_transaction() {
         watch: None,
     });
     s.commit(&b, None).unwrap();
-    s.write_mark(BootMs::new(1000), None).unwrap();
+    s.write_mark(BootMs::new(1000), None, None).unwrap();
     drop(s);
     let raw = rusqlite::Connection::open(&p.store).unwrap();
     raw.execute_batch("DROP TABLE observations").unwrap();
@@ -394,6 +401,70 @@ fn clu_903_store_rewrite_rolls_back_as_one_transaction() {
         })
         .unwrap();
     assert_eq!((e, w, m.as_str()), (50_000, 70_000, "1000"));
+}
+
+#[test]
+fn clu_903_store_rewrite_crash_between_files_and_store_never_double_shifts() {
+    // Regression: after a reboot (negative offset), if a crash occurs after record/settle are
+    // rewritten and before the SQLite store commits its new mark, the next start must NOT shift
+    // record/settle by the negative offset a second time (which would shorten settle_until).
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, p) = open(d.path(), 0);
+    let rec = p.record_file();
+    let settle = p.settle_file();
+    let mut r = NodeRecord::single(0, 1, 15 * MIN, HOUR);
+    r.l_win = vec![(2 * HOUR, 40 * MIN)];
+    let mut b = Batch::default();
+    b.waits.push(Wait {
+        cause: WaitCause::StoreLost,
+        until: BootMs::new(1_090_000),
+        watch: None,
+    });
+    s.commit(
+        &b,
+        Some(RecordWrite {
+            file: &rec,
+            record: &r,
+            now: BootMs::new(1_000_000),
+        }),
+    )
+    .unwrap();
+    settle
+        .write(BootMs::new(1_090_000), BootMs::new(1_000_000))
+        .unwrap();
+
+    // Reboot 1 at now = 5_000 (offset = -995_000): side files rewrite, then crash before store!
+    assert_eq!(rec.rewrite_to(BootMs::new(5_000)).unwrap(), Some(-995_000));
+    assert_eq!(
+        settle.rewrite_to(BootMs::new(5_000)).unwrap(),
+        Some(-995_000)
+    );
+    // Reboot 2 at now = 2_000: full rewrite_boot_clock runs while store still has mark = 1_000_000.
+    let off = s
+        .rewrite_boot_clock(BootMs::new(2_000), Some(&rec), Some(&settle))
+        .unwrap();
+    assert_eq!(off, -998_000);
+    // Every file keeps the exact 90_000 ms remaining from now = 2_000 (92_000) with zero double shift.
+    assert_eq!(s.load().unwrap().waits[0].until, BootMs::new(92_000));
+    assert_eq!(settle.read().unwrap(), Some(BootMs::new(92_000)));
+    let back = rec.read().unwrap().unwrap();
+    assert_eq!(back.mark, BootMs::new(2_000));
+    assert_eq!(back.record.l_win, vec![(2 * HOUR, 40 * MIN)]);
+}
+
+#[test]
+fn clu_903_store_uninitialized_db_reports_created() {
+    // Regression: a crash after SQLite creates the file header (non-empty) and before MIGRATION_1
+    // commits meta.schema must report Opened::Created, not Opened::Existing, so it cannot mask a
+    // lost store.
+    let d = tempfile::tempdir().unwrap();
+    let p = DhcpPaths::in_dir(d.path());
+    let raw = rusqlite::Connection::open(&p.store).unwrap();
+    raw.pragma_update(None, "journal_mode", "WAL").unwrap();
+    drop(raw);
+    assert!(wrendns_store::dhcp::store_present(&p.store));
+    let (_s, opened) = DhcpStore::open(&p.store, 0).unwrap();
+    assert_eq!(opened, Opened::Created);
 }
 
 #[test]

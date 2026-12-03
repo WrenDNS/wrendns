@@ -377,10 +377,10 @@ impl DhcpStore {
             path: path.to_owned(),
             level,
         };
-        store.setup(existed)?;
+        let created_schema = store.setup(existed)?;
         Ok((
             store,
-            if existed {
+            if existed && !created_schema {
                 Opened::Existing
             } else {
                 Opened::Created
@@ -388,7 +388,7 @@ impl DhcpStore {
         ))
     }
 
-    fn setup(&mut self, existed: bool) -> Result<()> {
+    fn setup(&mut self, existed: bool) -> Result<bool> {
         let c = &self.conn;
         c.busy_timeout(std::time::Duration::from_secs(5))?;
         c.pragma_update(None, "journal_mode", "WAL")
@@ -430,7 +430,7 @@ impl DhcpStore {
             )?;
             tx.commit()?;
         }
-        Ok(())
+        Ok(have == 0)
     }
 
     /// Every write goes through a transaction.
@@ -610,46 +610,49 @@ impl DhcpStore {
     }
 
     /// The mark of the boot clock, written at least every 60 s (rule 7): in the store and, when
-    /// given, in the record file.
-    pub fn write_mark(&mut self, now: BootMs, record: Option<&RecordFile>) -> Result<()> {
+    /// given, in the record and settle files.
+    pub fn write_mark(
+        &mut self,
+        now: BootMs,
+        record: Option<&RecordFile>,
+        settle: Option<&SettleFile>,
+    ) -> Result<()> {
         let tx = self.tx()?;
         put_mark(&tx, now)?;
         tx.commit()?;
         if let Some(f) = record {
             f.set_mark(now)?;
         }
+        if let Some(f) = settle {
+            f.set_mark(now)?;
+        }
         Ok(())
     }
 
-    /// The start-up rewrite (rule 7): every stored boot-clock time moves by one offset,
-    /// `now - last mark`, so each becomes `now + (time - mark)`. The store is rewritten in one
-    /// transaction; the record and the settle file by the same offset. The files go first: a crash
-    /// between them shifts a file twice, which only makes its times later. The mark is the
-    /// store's, or the record's when the store has none. Returns the offset (zero when there is
-    /// no mark to rewrite from).
+    /// The start-up rewrite (rule 7): every stored boot-clock time moves to `now + (time - mark)`.
+    /// Each file (record, settle, store) carries its own boot-clock mark and rewrites atomically
+    /// from that mark to `now`, so a crash at any point between them never double-shifts or
+    /// shortens a deadline (even when `now < mark` after a reboot). The store is rewritten in one
+    /// transaction. Returns the store's offset (or the side file's when the store had no mark;
+    /// zero when nothing had a mark).
     pub fn rewrite_boot_clock(
         &mut self,
         now: BootMs,
         record: Option<&RecordFile>,
         settle: Option<&SettleFile>,
     ) -> Result<DurMs> {
-        let mark = match self.read_mark()? {
-            Some(m) => Some(m),
-            None => match record {
-                Some(f) => f.mark()?,
-                None => None,
-            },
+        let rec_off = match record {
+            Some(f) => f.rewrite_to(now)?,
+            None => None,
         };
-        let Some(mark) = mark else {
-            return Ok(0);
+        let settle_off = match settle {
+            Some(f) => f.rewrite_to(now)?,
+            None => None,
         };
-        let off = now.since(mark);
-        if let Some(f) = record {
-            f.rewrite_by(off)?;
-        }
-        if let Some(f) = settle {
-            f.rewrite_by(off)?;
-        }
+        let Some(store_mark) = self.read_mark()? else {
+            return Ok(rec_off.or(settle_off).unwrap_or(0));
+        };
+        let off = now.since(store_mark);
         let tx = self.tx()?;
         for sql in [
             "UPDATE leases SET e = e + ?1, p = p + ?1",

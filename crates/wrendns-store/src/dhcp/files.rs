@@ -193,9 +193,12 @@ impl Marker {
 #[derive(Serialize, Deserialize)]
 struct SettleDoc {
     until: i64,
+    mark: i64,
 }
 
-/// The settle-deadline file (rule 6), a stored boot-clock deadline (rule 7).
+/// The settle-deadline file (rule 6), a stored boot-clock deadline (rule 7) kept with its own
+/// boot-clock mark so a start-up rewrite is crash-idempotent for both positive and negative
+/// offsets.
 #[derive(Clone, Debug)]
 pub struct SettleFile {
     path: PathBuf,
@@ -209,21 +212,12 @@ impl SettleFile {
         }
     }
 
-    /// Stores the deadline.
-    pub fn write(&self, until: BootMs) -> Result<(), DhcpStoreError> {
-        let doc = SettleDoc { until: until.get() };
-        let bytes = serde_json::to_vec(&doc)
-            .map_err(|e| DhcpStoreError::RecordUnreadable(e.to_string()))?;
-        atomic_write(&self.path, &bytes)
-    }
-
-    /// The stored deadline; `None` when there is no file.
-    pub fn read(&self) -> Result<Option<BootMs>, DhcpStoreError> {
+    fn get(&self) -> Result<Option<SettleDoc>, DhcpStoreError> {
         match std::fs::read(&self.path) {
             Ok(b) => {
                 let d: SettleDoc = serde_json::from_slice(&b)
                     .map_err(|e| DhcpStoreError::RecordUnreadable(format!("settle file: {e}")))?;
-                Ok(Some(BootMs::new(d.until)))
+                Ok(Some(d))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(DhcpStoreError::RecordUnreadable(format!(
@@ -232,12 +226,53 @@ impl SettleFile {
         }
     }
 
-    /// Moves the deadline by `offset` (the start-up rewrite); no file is no change.
-    pub fn rewrite_by(&self, offset: DurMs) -> Result<(), DhcpStoreError> {
-        if let Some(t) = self.read()? {
-            self.write(t.plus(offset))?;
+    fn put(&self, doc: &SettleDoc) -> Result<(), DhcpStoreError> {
+        let bytes =
+            serde_json::to_vec(doc).map_err(|e| DhcpStoreError::RecordUnreadable(e.to_string()))?;
+        atomic_write(&self.path, &bytes)
+    }
+
+    /// Stores the deadline with the boot clock at `now` as its mark.
+    pub fn write(&self, until: BootMs, now: BootMs) -> Result<(), DhcpStoreError> {
+        self.put(&SettleDoc {
+            until: until.get(),
+            mark: now.get(),
+        })
+    }
+
+    /// The stored deadline; `None` when there is no file.
+    pub fn read(&self) -> Result<Option<BootMs>, DhcpStoreError> {
+        Ok(self.get()?.map(|d| BootMs::new(d.until)))
+    }
+
+    /// The stored deadline and its boot-clock mark; `None` when there is no file.
+    pub fn read_with_mark(&self) -> Result<Option<(BootMs, BootMs)>, DhcpStoreError> {
+        Ok(self
+            .get()?
+            .map(|d| (BootMs::new(d.until), BootMs::new(d.mark))))
+    }
+
+    /// Moves the mark to `now`; the deadline stays unchanged. No file is no change.
+    pub fn set_mark(&self, now: BootMs) -> Result<(), DhcpStoreError> {
+        if let Some(mut d) = self.get()? {
+            d.mark = now.get();
+            self.put(&d)?;
         }
         Ok(())
+    }
+
+    /// Crash-idempotent start-up rewrite: shifts the deadline by `now - mark` and records `now`
+    /// as the new mark atomically. Returns the offset applied, or `None` when no file exists.
+    pub fn rewrite_to(&self, now: BootMs) -> Result<Option<DurMs>, DhcpStoreError> {
+        if let Some(d) = self.get()? {
+            let off = now.since(BootMs::new(d.mark));
+            self.put(&SettleDoc {
+                until: BootMs::new(d.until).plus(off).get(),
+                mark: now.get(),
+            })?;
+            return Ok(Some(off));
+        }
+        Ok(None)
     }
 }
 
@@ -415,10 +450,12 @@ impl RecordFile {
         Ok(())
     }
 
-    /// The start-up rewrite: every deadline and the mark move by `offset`.
-    pub fn rewrite_by(&self, offset: DurMs) -> Result<(), DhcpStoreError> {
+    /// Crash-idempotent start-up rewrite: shifts every deadline by `now - mark` and records `now`
+    /// as the new mark atomically. Returns the offset applied, or `None` when no file exists.
+    pub fn rewrite_to(&self, now: BootMs) -> Result<Option<DurMs>, DhcpStoreError> {
         if let Some(mut d) = self.get()? {
-            d.mark = d.mark.saturating_add(offset);
+            let offset = now.since(BootMs::new(d.mark));
+            d.mark = now.get();
             for (_, t) in &mut d.removed_wait {
                 *t = t.saturating_add(offset);
             }
@@ -426,7 +463,8 @@ impl RecordFile {
                 *t = t.saturating_add(offset);
             }
             self.put(&d)?;
+            return Ok(Some(offset));
         }
-        Ok(())
+        Ok(None)
     }
 }
