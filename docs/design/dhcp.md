@@ -58,7 +58,7 @@ the owner's decisions (section 13). *Renewals go on*: devices keep their address
 rebind to the new active by broadcast at 87.5 % of their lease). *Devices drop*: each loses its
 address between 12 h and 24 h after the event. *New devices* means devices that ask for a new address.
 
-| Event | Three voters, automatic (the owner's cluster) | Pair with a witness | Pair, manual |
+| Event | Three voters, automatic (the owner's cluster) | Pair with a witness | Manual failover mode (a manual pair does not serve, decision 2 (a); the column applies to three voters in manual mode) |
 |---|---|---|---|
 | The primary dies | Renewals go on; new devices after about 16 min | The same | Nothing answers until an operator promotes; devices drop. After the promotion: renewals at once, new devices 15½ min later |
 | The primary dies, then the survivor restarts (a power blip, an upgrade, an offline promotion) | Renewals go on, as 15-min leases; new devices after up to 24 h 15 min (a) | The same | The same, from the promotion |
@@ -640,7 +640,7 @@ and whether that is shown.
 | C35 | A pool taken over from another server; a device with a hand-set address in the pool; another DHCP server on the LAN | Wl, an import or a disjoint range (decision 15). Beyond that, outside the cluster's reach: the passive check, DECLINE, the preview's warning, and detection (section 6). | Wl: yes. An import or a disjoint range: given A6. The rest: no |
 | C36 | An old active elected again after another node held the role, dropped it and went away | Re-check at the activation (rule 6): every member confirms, or, once a member is removed, its confirm-by time (rule 2), or Wl from the activation (B3) | Yes, given one vote per epoch |
 
-**Where P is not shown.** (Decided 2026-12-03: the single-node cases below, a restore from an old disk image and a configuration rebuilt from a backup taken before a raise of a lease time, without the typed "lease store restored" action, are a documented exception. The docs and the restore screen point to that action; there is no extra wait.) C10, a hand-edited lowering of a lease time and a configuration restored from a backup older than the last raise of a lease time on a node with no other member (C13, C14, A6), C30, C34, the rest of C35, C18's restores to one point
+**Where P is not shown.** (Decided 2026-12-02: of the cases below, only the two single-node ones, a restore from an old disk image and a configuration rebuilt from a backup taken before a raise of a lease time, without the typed "lease store restored" action, are a documented exception. The docs and the restore screen point to that action; there is no extra wait. The other cases stay as listed.) C10, a hand-edited lowering of a lease time and a configuration restored from a backup older than the last raise of a lease time on a node with no other member (C13, C14, A6), C30, C34, the rest of C35, C18's restores to one point
 without the typed action on every holder of the newer rows, the restore of a node that wrote the lost rows after its record's last version while its set was empty, a whole-disk image restore of a member, a single node's restore, decision 13 (b), and C26's forged or buggy renewal (new in revision
 5: it needs a lost or unchecked store and a device that renews an address another device holds).
 
@@ -827,8 +827,8 @@ P6 than to get right together, and a witness gives a pair most of the benefit wi
   decision 8), and says what section 1.1 means for this pool. Pools are ordinary shared
   configuration; only "this node answers" is guarded.
 - **Taking over from another server** (Pi-hole, the router): its clients renew by unicast to it, so
-  listen-only does not see them. Decision 15: wait Wl, import its leases where the importer can read
-  them (Pi-hole's file is dnsmasq's format; not checked), or use a disjoint range.
+  listen-only does not see them. Decided (decision 15 (a)): wait Wl. A Pi-hole lease import
+  comes later, once its file (dnsmasq's format; not checked) proves readable; a disjoint range was not chosen.
 - **Switch-off** is ordinary and immediate; leases are kept, and the node stays in the set until a
   removal (rule 2).
 - **No agent switch-on.** Agents get no write path to the guarded entry, a removal by statement, a
@@ -1116,14 +1116,16 @@ the restore screen point to that action; there is no extra wait (A6, rows C13 an
 16. **What an active without contact extends.** Decided: (a). (a) Nothing: it moves no end later. (b) Up
     to *B*ack, as revision 4 allowed. Reason: under (b) every Wl grows from about 24 h 15 min to about
     36 h 37 min (section 4.5, the bound), and a Wl comes with every lost store and every restart that
-    meets a dead member; (b) helps only a manual pair whose replica died or is cut off. Cost of (a):
-    there, devices drop from 12 h instead of from about 24 h 15 min, unless the replica returns or is
-    removed by statement.
+    meets a dead member; (b) helps only a cluster in manual failover mode whose replica died or is cut off. Cost of (a):
+    there, in a cluster in manual failover mode (a manual pair does not serve, decision 2 (a)), devices
+    drop from 12 h instead of from about 24 h 15 min, unless the replica returns or is removed by
+    statement.
 
 ## 14. The amendment to ADR-091
 
-ADR-1132 (`spec/11`) holds the decisions and amends ADR-091, ADR-907 and ADR-155, with the rows OPS-008,
-DSC-001 and DNS-023 of `spec/01` and the non-goal in `spec/00`. The draft text that stood here is
+ADR-1132 (`spec/11`) holds the decisions. It amends ADR-091, ADR-907, ADR-155 and ADR-102 (the lease
+store), restores OPS-008, adds CLU-903 and OPS-905, and notes DSC-001, DNS-023, the non-goal in `spec/00`,
+`spec/06` §7 and `spec/08` §7. The draft text that stood here is
 replaced by it. The cluster rules stay in section 4.5.
 
 ## 15. What this note could not verify
