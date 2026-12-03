@@ -829,7 +829,7 @@ P6 than to get right together, and a witness gives a pair most of the benefit wi
 - **Guarded switch-on** (ADR-956: preview, typed phrase, reason, audit, alert), node-scoped (ADR-978),
   `immediate` mode. The preview refuses when another server was seen, when the pool's range overlaps the DHCP
   range of a UniFi network whose DHCP is on (owner decision 2026-12-03: refused, the network named,
-  and the operator changes the UniFi range first; it applies when the overlap is known), or when listen-only ran less than the minimum (default 10
+  and the operator changes the UniFi range first), or when listen-only ran less than the minimum (default 10
   minutes, decision 8), and says what section 1.1 means for this pool. Pools are ordinary shared
   configuration; only "this node answers" is guarded.
 - **Taking over from another server** (Pi-hole, the router): its clients renew by unicast to it, so
