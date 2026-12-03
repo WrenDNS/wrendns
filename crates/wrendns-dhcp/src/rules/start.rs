@@ -246,10 +246,6 @@ pub fn start(input: StartInput) -> Started {
         fx.push(Effect::ConsumeRestoreNote);
     }
 
-    // Rule 6: a new G, the previous one joins the chain.
-    let mut gens = r#gen::new_generation(prev_gens, node, fresh_gen);
-    fx.push(Effect::WriteGenerations);
-
     // Rule 2: the quantities. The record's lease time and MCLT when the record is readable, the
     // configuration's otherwise; the previous values count with or without a record (rule 2).
     // The longer of the record's and the configured value, so a bad record (zero, negative) cannot
@@ -262,6 +258,11 @@ pub fn start(input: StartInput) -> Started {
         ),
         _ => (config.lease, config.mclt, None),
     };
+
+    // Rule 6: a new G, the previous one joins the chain. Avoid any G already in the record's heads
+    // so a lost or older store cannot collide with an earlier G and skip older-store detection.
+    let mut gens = r#gen::new_generation_avoiding(prev_gens, node, fresh_gen, rec_heads);
+    fx.push(Effect::WriteGenerations);
     let quantities = Quantities {
         lease,
         mclt,
@@ -662,6 +663,37 @@ mod tests {
         assert_eq!(
             WaitKind::Wl,
             t.state.book.waits.first().map_or(WaitKind::W, Wait::kind)
+        );
+    }
+
+    #[test]
+    fn clu_903_new_generation_avoids_record_heads() {
+        // Even if fresh_gen collides with a generation in the record's heads that is missing from
+        // an older restored store's chain, start picks a distinct G and still detects the older
+        // store.
+        let colliding = Gen { owner: 0, id: 1000 };
+        let mut rec = NodeRecord::single(0, 1, 15 * MIN, LEASE);
+        let mut heads = RecordHeads::new();
+        heads.insert(colliding, 5);
+        rec.heads = heads;
+        let mut i = input(1000);
+        i.fresh_gen = colliding.id;
+        i.record = RecordRead::Present(Box::new(rec));
+        i.store = store(1000, Vec::new());
+        i.beside.mark = Some(BootMs::new(1000));
+        let s = start(i);
+        assert_eq!(s.verdict, StoreVerdict::Intact);
+        assert_ne!(s.state.gens.cur, colliding);
+        assert!(
+            s.effects
+                .contains(&Effect::StoreFoundOlder { g: colliding, n: 5 })
+        );
+        assert!(
+            s.state
+                .book
+                .waits
+                .iter()
+                .any(|w| w.cause == WaitCause::Older(colliding))
         );
     }
 

@@ -61,6 +61,19 @@ pub fn empty(owner: NodeId, fresh: u32) -> GenState {
 /// is no previous generation to add, and the chain starts empty.
 #[must_use]
 pub fn new_generation(prev: Option<GenState>, owner: NodeId, fresh: u32) -> GenState {
+    new_generation_avoiding(prev, owner, fresh, None)
+}
+
+/// Like [`new_generation`], and also avoids any generation id for `owner` already present in
+/// `record_heads` so a lost or restored store can never reuse an earlier generation id from its
+/// own record (which would let `check_record_heads` skip it as `gens.cur`).
+#[must_use]
+pub fn new_generation_avoiding(
+    prev: Option<GenState>,
+    owner: NodeId,
+    fresh: u32,
+    record_heads: Option<&RecordHeads>,
+) -> GenState {
     let (mut chain, starts) = match prev {
         Some(p) => {
             let mut c = p.chain;
@@ -74,10 +87,14 @@ pub fn new_generation(prev: Option<GenState>, owner: NodeId, fresh: u32) -> GenS
         }
         None => (Vec::new(), 0),
     };
+    let head_count = record_heads.map_or(0, |h| h.keys().filter(|g| g.owner == owner).count());
     let id = unused_id(
         fresh,
-        |i| chain.iter().any(|c| c.g == Gen { owner, id: i }),
-        chain.len(),
+        |i| {
+            let g = Gen { owner, id: i };
+            chain.iter().any(|c| c.g == g) || record_heads.is_some_and(|h| h.contains_key(&g))
+        },
+        chain.len().saturating_add(head_count),
     );
     chain.shrink_to_fit();
     GenState {
