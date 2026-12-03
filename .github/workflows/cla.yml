@@ -5,7 +5,8 @@
 # and id, the PR, the comment, the time) is committed to signatures/cla.json on the branch
 # `cla-signatures`, which keeps it out of main's history. No GitHub App and no third-party action: one
 # script below does it with the workflow's own GITHUB_TOKEN (it replaced contributor-assistant/github-action
-# on 2026-12-03: that repository is archived, and the workflow stopped starting on 2026-12-02). The check
+# on 2026-12-03: that repository is archived). pull_request_target is blocked in public repositories by
+# GitHub's default Actions event policy since 2026-12-02; this repository allows it with its own policy. The check
 # is required by the `main` ruleset under the context `cla` (this file's job id, reported by the GitHub
 # Actions app; added 2026-11-26), and the `cla-signatures` branch is left out of the ruleset.
 #
