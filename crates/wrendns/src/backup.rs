@@ -1137,6 +1137,9 @@ fn restore_staged(
 }
 
 #[cfg(test)]
+#[path = "backup_dhcp_tests.rs"]
+mod dhcp_tests;
+#[cfg(test)]
 mod secret_tests;
 #[cfg(test)]
 mod tests;
