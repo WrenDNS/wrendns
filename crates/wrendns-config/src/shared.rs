@@ -152,6 +152,16 @@ pub fn with_shared(local: &Config, shared: &Value) -> Result<Config, Vec<ConfigE
             merged.insert("cmdb_feed".to_owned(), d);
         }
     }
+    // REQ: CLU-010, OPS-008 — `[dhcp]` is left out at its defaults, so a replica at defaults needs
+    // the key present for a primary's `[dhcp]` section to replace (and drops back to defaults when
+    // the primary stops sending it).
+    if let Ok(d) = serde_json::to_value(crate::dhcp::DhcpConfig::default()) {
+        if shared.contains_key("dhcp") {
+            merged.entry("dhcp".to_owned()).or_insert(d);
+        } else {
+            merged.insert("dhcp".to_owned(), d);
+        }
+    }
     for (k, v) in shared {
         if NODE_LOCAL.contains(&k.as_str()) {
             continue;
@@ -211,6 +221,32 @@ mod tests {
         // A used setting is sent.
         let p2 = load("[dnssec]\nmode = \"validate\"\n");
         assert!(shared_part(&p2).as_object().unwrap().contains_key("dnssec"));
+    }
+
+    // REQ: CLU-010, OPS-008 — `[dhcp]` stays out of shared_part at defaults, merges onto a
+    // default replica when set on the primary, and drops back to defaults when cleared.
+    #[test]
+    fn clu_010_dhcp_shared_config_merges_onto_default_replica() {
+        let default_cfg = load("");
+        assert!(
+            !shared_part(&default_cfg)
+                .as_object()
+                .unwrap()
+                .contains_key("dhcp")
+        );
+        let primary = load(
+            "[dhcp]\nenabled = true\n[[dhcp.pool]]\nname = \"lan\"\nnetwork = \"192.0.2.0/24\"\nrange_start = \"192.0.2.100\"\nrange_end = \"192.0.2.199\"\n",
+        );
+        let shared = shared_part(&primary);
+        assert!(shared.get("dhcp").is_some(), "{shared}");
+        let merged = with_shared(&default_cfg, &shared).unwrap();
+        assert!(merged.dhcp.enabled);
+        assert_eq!(merged.dhcp.pool.len(), 1);
+        assert_eq!(merged.dhcp.pool[0].name.as_str(), "lan");
+        // Clearing on the primary resets the replica to default.
+        let reset = with_shared(&merged, &shared_part(&default_cfg)).unwrap();
+        assert!(!reset.dhcp.enabled);
+        assert_eq!(reset.dhcp.pool.len(), 0);
     }
 
     fn load(toml: &str) -> Config {

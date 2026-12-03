@@ -89,6 +89,9 @@ pub(crate) const SHARED_KINDS: &[&str] = &[
     crate::managed::LOCATION,
     // REQ: CLD-904 (T36.10b) - and the DNS providers (a build that does not know the kind skips the row).
     crate::managed::DNS_PROVIDER,
+    // REQ: OPS-008, DSC-919 (T51.3) - and the DHCP pools and reservations (the same skip rule).
+    crate::managed::DHCP_POOL,
+    crate::managed::DHCP_RESERVATION,
     crate::managed::SLO,
     crate::managed::PROBE,
     crate::managed::UPSTREAM_CHECK,

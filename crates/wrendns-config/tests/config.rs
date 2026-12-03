@@ -3206,7 +3206,10 @@ fn ops_008_pool_range_and_reservation_checked() {
 
 #[test]
 fn clu_903_two_eligible_nodes_is_validation_error() {
-    let two = DHCP_TOML.replace("enabled = true", "enabled = true\neligible_nodes = [\"a\", \"b\"]");
+    let two = DHCP_TOML.replace(
+        "enabled = true",
+        "enabled = true\neligible_nodes = [\"a\", \"b\"]",
+    );
     assert!(paths(&load_str(&two).unwrap_err()).contains(&"dhcp.eligible_nodes"));
     let one = DHCP_TOML.replace("enabled = true", "enabled = true\neligible_nodes = [\"a\"]");
     load_str(&one).unwrap();
@@ -3222,12 +3225,25 @@ fn ops_905_serving_flag_rejected_before_switch_on_exists() {
 
 #[test]
 fn dsc_919_unknown_client_link_is_a_warning_not_an_error() {
-    let t = DHCP_TOML.replace("hostname = \"printer\"", "client = \"ci_00000000000000000000000000000001\"");
+    let t = DHCP_TOML.replace(
+        "hostname = \"printer\"",
+        "client = \"ci_00000000000000000000000000000001\"",
+    );
     let l = load_str(&t).unwrap();
-    assert!(l.warnings.iter().any(|w| w.contains("ci_000000")), "{:?}", l.warnings);
+    assert!(
+        l.warnings.iter().any(|w| w.contains("ci_000000")),
+        "{:?}",
+        l.warnings
+    );
     // A link to an existing client id is quiet, and changes no group.
-    let t = format!("{t}\n[[client]]\nname = \"Printer\"\nmatch = [\"192.0.2.50\"]\nid = \"ci_00000000000000000000000000000001\"\n");
+    let t = format!(
+        "{t}\n[[client]]\nname = \"Printer\"\nmatch = [\"192.0.2.50\"]\nid = \"ci_00000000000000000000000000000001\"\n"
+    );
     let l = load_str(&t).unwrap();
-    assert!(l.warnings.iter().all(|w| !w.contains("ci_000000")), "{:?}", l.warnings);
-    assert!(l.config.client[0].groups.is_empty());
+    assert!(
+        l.warnings.iter().all(|w| !w.contains("ci_000000")),
+        "{:?}",
+        l.warnings
+    );
+    assert_eq!(l.config.client[0].groups.len(), 0);
 }

@@ -17,8 +17,8 @@ pub mod categories;
 pub mod cmdb;
 pub mod cmdb_feed;
 pub mod credentials;
-pub mod discovery;
 pub mod dhcp;
+pub mod discovery;
 pub mod dns_provider;
 mod env;
 pub mod gate;
@@ -41,11 +41,11 @@ use toml::{Table, Value};
 
 pub use cmdb::CmdbConfig;
 pub use cmdb_feed::CmdbFeedConfig;
+pub use dhcp::{DhcpConfig, DhcpPoolConfig, DhcpReservation, normalize_mac};
 pub use discovery::{
     CredentialRole, DiscoveryConfig, DiscoverySubnet, SnmpAgent, SnmpCredential, SnmpTable,
     SnmpVersion, UnifiReads,
 };
-pub use dhcp::{DhcpConfig, DhcpPoolConfig, DhcpReservation, normalize_mac};
 pub use dns_provider::{DnsProviderConfig, DnsProviderKind, challenge_name, challenge_target};
 pub use env::{ENV_PREFIX, NEVER_INHERITED};
 pub use gate::{DefaultGate, HostFacts, default_gate, gate_warnings, is_wildcard};

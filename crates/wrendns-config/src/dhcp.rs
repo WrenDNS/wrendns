@@ -147,39 +147,32 @@ impl DhcpPoolConfig {
     /// REQ: OPS-008, OPS-905 (ADR-1132 point 10) - sets the "previous" values in the same change as
     /// a lowered lease time or MCLT. `before` is the pool as it was. A lowered `lease_time_secs`
     /// keeps the longest value ever given (the older previous, or the old lease time) in
-    /// `previous_lease_time_secs`; the same for the MCLT. A raise leaves them as they are. Returns
-    /// whether it changed anything.
+    /// `previous_lease_time_secs`; the same for the MCLT. A raise or unrelated edit preserves any
+    /// existing previous value (never shortening or dropping it). Returns `true` only when the
+    /// lease time or MCLT was actually lowered.
     pub fn record_lowering(&mut self, before: &DhcpPoolConfig) -> bool {
-        let mut changed = false;
+        let mut lowered = false;
         if self.lease_time_secs < before.lease_time_secs {
             let keep = before
                 .previous_lease_time_secs
                 .unwrap_or(0)
                 .max(before.lease_time_secs);
             let new = self.previous_lease_time_secs.unwrap_or(0).max(keep);
-            if self.previous_lease_time_secs != Some(new) {
-                self.previous_lease_time_secs = Some(new);
-                changed = true;
-            }
-        } else if self.previous_lease_time_secs.is_none() {
-            self.previous_lease_time_secs = before.previous_lease_time_secs;
-            changed |= self.previous_lease_time_secs.is_some();
+            self.previous_lease_time_secs = Some(new);
+            lowered = true;
+        } else if let Some(prev) = before.previous_lease_time_secs {
+            self.previous_lease_time_secs =
+                Some(self.previous_lease_time_secs.unwrap_or(0).max(prev));
         }
         if self.mclt_secs < before.mclt_secs {
-            let keep = before
-                .previous_mclt_secs
-                .unwrap_or(0)
-                .max(before.mclt_secs);
+            let keep = before.previous_mclt_secs.unwrap_or(0).max(before.mclt_secs);
             let new = self.previous_mclt_secs.unwrap_or(0).max(keep);
-            if self.previous_mclt_secs != Some(new) {
-                self.previous_mclt_secs = Some(new);
-                changed = true;
-            }
-        } else if self.previous_mclt_secs.is_none() {
-            self.previous_mclt_secs = before.previous_mclt_secs;
-            changed |= self.previous_mclt_secs.is_some();
+            self.previous_mclt_secs = Some(new);
+            lowered = true;
+        } else if let Some(prev) = before.previous_mclt_secs {
+            self.previous_mclt_secs = Some(self.previous_mclt_secs.unwrap_or(0).max(prev));
         }
-        changed
+        lowered
     }
 }
 
@@ -237,7 +230,9 @@ pub fn parse_v4_net(s: &str) -> Result<(Ipv4Addr, u8), String> {
         return Err(format!("`{s}` is not an IPv4 network (DHCPv4 only)"));
     };
     if !s.contains('/') {
-        return Err(format!("`{s}`: write the network as a CIDR (`192.0.2.0/24`)"));
+        return Err(format!(
+            "`{s}`: write the network as a CIDR (`192.0.2.0/24`)"
+        ));
     }
     if !(8..=30).contains(&c.prefix) {
         return Err(format!("`{s}`: the prefix is 8 to 30"));
@@ -276,7 +271,8 @@ fn domain_ok(d: &str) -> bool {
 
 /// Parses one exclusion: an address or `first-last`.
 pub fn parse_exclusion(s: &str) -> Result<(Ipv4Addr, Ipv4Addr), String> {
-    let bad = || format!("`{s}`: write an address (`192.0.2.5`) or a range (`192.0.2.10-192.0.2.20`)");
+    let bad =
+        || format!("`{s}`: write an address (`192.0.2.5`) or a range (`192.0.2.10-192.0.2.20`)");
     let (a, b) = match s.trim().split_once('-') {
         Some((a, b)) => (a.trim(), b.trim()),
         None => (s.trim(), s.trim()),
@@ -296,7 +292,7 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut err = |p: String, m: String| out.push((p, m));
-    let d = &cfg.dhcp;
+    let dhcp = &cfg.dhcp;
     // REQ: OPS-905 (T51.3 stage 1) - the switch-on does not exist yet: a node that serves is a
     // later stage's. The flag is the node-local intent; it is refused until the guarded switch-on
     // (ADR-956) ships, so no file can ask for what nothing can do.
@@ -306,13 +302,13 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
             "this build cannot serve DHCP yet: the guarded switch-on is not part of it (a node always starts listen-only)".into(),
         );
     }
-    if d.eligible_nodes.len() > 1 {
+    if dhcp.eligible_nodes.len() > 1 {
         err(
             "dhcp.eligible_nodes".into(),
             "at most one eligible node until DHCP replication ships (T51.7): serving on a cluster with more than one is refused".into(),
         );
     }
-    for (j, n) in d.eligible_nodes.iter().enumerate() {
+    for (j, n) in dhcp.eligible_nodes.iter().enumerate() {
         if n.trim().is_empty() || n.len() > 63 {
             err(
                 format!("dhcp.eligible_nodes[{j}]"),
@@ -320,10 +316,10 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
             );
         }
     }
-    if d.pool.len() > MAX_POOLS {
+    if dhcp.pool.len() > MAX_POOLS {
         err("dhcp.pool".into(), format!("at most {MAX_POOLS} pools"));
     }
-    if d.reservation.len() > MAX_RESERVATIONS {
+    if dhcp.reservation.len() > MAX_RESERVATIONS {
         err(
             "dhcp.reservation".into(),
             format!("at most {MAX_RESERVATIONS} reservations"),
@@ -333,13 +329,15 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
     // (pool index, first, last) of every pool whose range parsed.
     let mut ranges: Vec<(usize, u32, u32)> = Vec::new();
     let mut nets: Vec<(Ipv4Addr, u8)> = Vec::new();
-    for (i, p) in d.pool.iter().enumerate() {
+    for (i, p) in dhcp.pool.iter().enumerate() {
         let at = format!("dhcp.pool[{i}]");
         let name = p.name.as_str();
         if !name_ok(name) {
             err(
                 format!("{at}.name"),
-                format!("`{name}` is not a name: lowercase letters, digits and hyphens, 1 to 32 characters, not starting or ending with a hyphen"),
+                format!(
+                    "`{name}` is not a name: lowercase letters, digits and hyphens, 1 to 32 characters, not starting or ending with a hyphen"
+                ),
             );
         } else if !names.insert(name) {
             err(format!("{at}.name"), format!("`{name}` is used twice"));
@@ -354,8 +352,8 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
                 None
             }
         };
-        let (s, e) = (u32::from(p.range_start), u32::from(p.range_end));
-        if s > e {
+        let (start, end) = (u32::from(p.range_start), u32::from(p.range_end));
+        if start > end {
             err(
                 format!("{at}.range_end"),
                 "the range ends before it starts".into(),
@@ -364,30 +362,36 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
         if let Some(net) = net {
             let mask = u32::MAX << (32 - u32::from(net.1));
             let bcast = u32::from(net.0) | !mask;
-            for (f, a) in [("range_start", p.range_start), ("range_end", p.range_end)] {
-                let v = u32::from(a);
-                if !in_net(net, a) {
+            for (f, addr) in [("range_start", p.range_start), ("range_end", p.range_end)] {
+                let v = u32::from(addr);
+                if !in_net(net, addr) {
                     err(
                         format!("{at}.{f}"),
-                        format!("{a} is outside the network {}", p.network),
+                        format!("{addr} is outside the network {}", p.network),
                     );
                 } else if v == u32::from(net.0) || v == bcast {
                     err(
                         format!("{at}.{f}"),
-                        format!("{a} is the network or broadcast address"),
+                        format!("{addr} is the network or broadcast address"),
                     );
                 }
             }
-            if let Some(r) = p.router
-                && !in_net(net, r)
-            {
-                err(
-                    format!("{at}.router"),
-                    format!("{r} is outside the network {}", p.network),
-                );
+            if let Some(r) = p.router {
+                let rv = u32::from(r);
+                if !in_net(net, r) {
+                    err(
+                        format!("{at}.router"),
+                        format!("{r} is outside the network {}", p.network),
+                    );
+                } else if rv == u32::from(net.0) || rv == bcast {
+                    err(
+                        format!("{at}.router"),
+                        format!("{r} is the network or broadcast address"),
+                    );
+                }
             }
-            if s <= e && in_net(net, p.range_start) && in_net(net, p.range_end) {
-                ranges.push((i, s, e));
+            if start <= end && in_net(net, p.range_start) && in_net(net, p.range_end) {
+                ranges.push((i, start, end));
             }
         }
         if p.dns.len() > 8 {
@@ -440,7 +444,9 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
         if !(LISTEN_ONLY_MIN_SECS..=LISTEN_ONLY_MAX_SECS).contains(&p.listen_only_min_secs) {
             err(
                 format!("{at}.listen_only_min_secs"),
-                format!("from {LISTEN_ONLY_MIN_SECS} to {LISTEN_ONLY_MAX_SECS} seconds (10 minutes to a day)"),
+                format!(
+                    "from {LISTEN_ONLY_MIN_SECS} to {LISTEN_ONLY_MAX_SECS} seconds (10 minutes to a day)"
+                ),
             );
         }
         if p.t1_secs.is_some() || p.t2_secs.is_some() {
@@ -450,18 +456,23 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
             if t1v == 0 || t1v >= t2v || t2v >= lease {
                 err(
                     format!("{at}.t1_secs"),
-                    format!("T1 must be shorter than T2, and T2 shorter than the lease time ({lease} seconds): got {t1v} and {t2v}"),
+                    format!(
+                        "T1 must be shorter than T2, and T2 shorter than the lease time ({lease} seconds): got {t1v} and {t2v}"
+                    ),
                 );
             }
         }
         for (j, x) in p.exclusions.iter().enumerate() {
             match parse_exclusion(x.as_str()) {
-                Ok((a, b)) => {
-                    let (lo, hi) = (u32::from(a), u32::from(b));
+                Ok((ex_start, ex_end)) => {
+                    let (lo, hi) = (u32::from(ex_start), u32::from(ex_end));
                     if lo < u32::from(p.range_start) || hi > u32::from(p.range_end) {
                         err(
                             format!("{at}.exclusions[{j}]"),
-                            format!("`{x}` is outside the range {}-{}", p.range_start, p.range_end),
+                            format!(
+                                "`{x}` is outside the range {}-{}",
+                                p.range_start, p.range_end
+                            ),
                         );
                     }
                 }
@@ -470,14 +481,14 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
         }
     }
     // No two pools overlap (ranges), the second named with the first.
-    for (a, (i, s1, e1)) in ranges.iter().enumerate() {
-        for (j, s2, e2) in &ranges[a + 1..] {
+    for (idx, (i, s1, e1)) in ranges.iter().enumerate() {
+        for (j, s2, e2) in &ranges[idx + 1..] {
             if s1 <= e2 && s2 <= e1 {
                 err(
                     format!("dhcp.pool[{j}].range_start"),
                     format!(
                         "overlaps pool `{}`: two pools may not give out the same address",
-                        d.pool[*i].name
+                        dhcp.pool[*i].name
                     ),
                 );
             }
@@ -486,7 +497,7 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
     // Reservations.
     let mut macs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut ips: std::collections::HashSet<Ipv4Addr> = std::collections::HashSet::new();
-    for (i, r) in d.reservation.iter().enumerate() {
+    for (i, r) in dhcp.reservation.iter().enumerate() {
         let at = format!("dhcp.reservation[{i}]");
         match normalize_mac(r.mac.as_str()) {
             None => err(
@@ -502,7 +513,17 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
         if !ips.insert(r.ip) {
             err(format!("{at}.ip"), format!("{} is used twice", r.ip));
         }
-        if !nets.iter().any(|n| in_net(*n, r.ip)) {
+        if let Some(net) = nets.iter().find(|n| in_net(**n, r.ip)) {
+            let mask = u32::MAX << (32 - u32::from(net.1));
+            let bcast = u32::from(net.0) | !mask;
+            let v = u32::from(r.ip);
+            if v == u32::from(net.0) || v == bcast {
+                err(
+                    format!("{at}.ip"),
+                    format!("{} is the network or broadcast address", r.ip),
+                );
+            }
+        } else {
             err(
                 format!("{at}.ip"),
                 format!("{} is inside no pool's network", r.ip),
@@ -538,8 +559,9 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
             ));
         }
     }
-    if d.enabled && d.pool.is_empty() {
-        warnings.push("dhcp.enabled is on and no pool is defined: there is nothing to serve".into());
+    if dhcp.enabled && dhcp.pool.is_empty() {
+        warnings
+            .push("dhcp.enabled is on and no pool is defined: there is nothing to serve".into());
     }
     (out, warnings)
 }
@@ -590,15 +612,15 @@ router = "192.0.2.1"
         again.lease_time_secs = 1800;
         again.record_lowering(&before2);
         assert_eq!(again.previous_lease_time_secs, Some(LEASE_DEFAULT_SECS));
-        // A raise leaves the previous value as it was.
+        // A raise leaves the previous value as it was and does not report a lowering.
         let mut up = before2.clone();
         up.lease_time_secs = 7200;
-        up.record_lowering(&before2);
+        assert!(!up.record_lowering(&before2));
         assert_eq!(up.previous_lease_time_secs, Some(LEASE_DEFAULT_SECS));
-        // A body that left the previous value out does not drop it.
+        // A body that left the previous value out does not drop it or falsely report a lowering.
         let mut bare = before2.clone();
         bare.previous_lease_time_secs = None;
-        bare.record_lowering(&before2);
+        assert!(!bare.record_lowering(&before2));
         assert_eq!(bare.previous_lease_time_secs, Some(LEASE_DEFAULT_SECS));
     }
 

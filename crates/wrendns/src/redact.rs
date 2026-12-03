@@ -16,6 +16,8 @@ pub(crate) const fn api_kind(kind: ManagedKind) -> &'static str {
         ManagedKind::Zone => "zone",
         ManagedKind::Location => "location",
         ManagedKind::DnsProvider => "dns_provider",
+        ManagedKind::DhcpPool => "dhcp_pool",
+        ManagedKind::DhcpReservation => "dhcp_reservation",
         ManagedKind::Rule => "rule",
         ManagedKind::Upstream => "upstream",
         ManagedKind::UpstreamGroup => "upstream_group",

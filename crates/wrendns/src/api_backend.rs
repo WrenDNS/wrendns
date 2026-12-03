@@ -25,6 +25,63 @@ use wrendns_upstream::health::Breaker;
 
 use crate::http::Sources;
 
+// REQ: OPS-008, OPS-905, CLU-903 (T51.3 stage 1) - the DHCP pools and reservations as managed kinds.
+// Declared here by path so that `main.rs` (owned by the runtime's stage) needs no new line.
+#[path = "dhcp_settings.rs"]
+mod dhcp_settings;
+
+/// REQ: OPS-008 (T51.3 stage 1) - what the API reads of a DHCP lease store. The stage that opens the
+/// store (S2-F) implements it; the lease routes (S2-G) read through it. Until then the slot is empty.
+#[allow(dead_code)] // read by the lease routes of the next stage
+pub(crate) trait DhcpStoreReader: Send + Sync {
+    /// The leases of the store, every state.
+    fn leases(&self) -> Vec<wrendns_dhcp::types::LeaseRow>;
+}
+
+/// REQ: OPS-008 (T51.3 stage 1) - the empty DHCP handle: the status the DHCP thread publishes (an
+/// `ArcSwap`, read by the API with no lock) and the slot for the store reader. Both start empty (no
+/// pool, no store), and nothing in this stage sets them: the runtime does, in stage 2.
+#[allow(dead_code)] // set by the runtime and read by the routes of the next stage
+pub(crate) struct DhcpHandle {
+    status: arc_swap::ArcSwap<wrendns_dhcp::status::Status>,
+    store: std::sync::RwLock<Option<Arc<dyn DhcpStoreReader>>>,
+}
+
+#[allow(dead_code)] // used from the next stage
+impl DhcpHandle {
+    fn new() -> Self {
+        Self {
+            status: arc_swap::ArcSwap::from_pointee(wrendns_dhcp::status::Status::default()),
+            store: std::sync::RwLock::new(None),
+        }
+    }
+    /// The status last published (no pools before the thread runs).
+    pub(crate) fn status(&self) -> Arc<wrendns_dhcp::status::Status> {
+        self.status.load_full()
+    }
+    /// Publishes a new status.
+    pub(crate) fn set_status(&self, s: wrendns_dhcp::status::Status) {
+        self.status.store(Arc::new(s));
+    }
+    /// The store reader, when the thread has opened one.
+    pub(crate) fn store(&self) -> Option<Arc<dyn DhcpStoreReader>> {
+        self.store.read().ok().and_then(|g| g.clone())
+    }
+    /// Sets (or clears) the store reader.
+    pub(crate) fn set_store(&self, s: Option<Arc<dyn DhcpStoreReader>>) {
+        if let Ok(mut g) = self.store.write() {
+            *g = s;
+        }
+    }
+}
+
+/// The process's DHCP handle.
+#[allow(dead_code)] // used from the next stage
+pub(crate) fn dhcp_handle() -> &'static DhcpHandle {
+    static H: std::sync::OnceLock<DhcpHandle> = std::sync::OnceLock::new();
+    H.get_or_init(DhcpHandle::new)
+}
+
 /// REQ: DNS-904 — how many recursor traces one node runs at once.
 static RECURSOR_TRACES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
@@ -3598,6 +3655,13 @@ impl Backend for ApiBackend {
     fn dns_providers(&self) -> wrendns_api::model::DnsProviderList {
         crate::dns_provider_settings::list(&self.src)
     }
+    // REQ: OPS-008, DSC-919 (T51.3) - the DHCP pools and reservations in effect.
+    fn dhcp_pools(&self) -> wrendns_api::dhcp_config_api::DhcpPoolList {
+        dhcp_settings::pools(&self.src)
+    }
+    fn dhcp_reservations(&self) -> wrendns_api::dhcp_config_api::DhcpReservationList {
+        dhcp_settings::reservations(&self.src)
+    }
     // REQ: API-016 (T23.10) — the providers (settings are the node-managed entries every member
     // holds; the status is this node's).
     fn oidc_provider_entries(&self) -> wrendns_api::model::OidcProviderList {
@@ -6087,6 +6151,8 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::Zone => crate::managed::ZONE,
         ManagedKind::Location => crate::managed::LOCATION,
         ManagedKind::DnsProvider => crate::managed::DNS_PROVIDER,
+        ManagedKind::DhcpPool => crate::managed::DHCP_POOL,
+        ManagedKind::DhcpReservation => crate::managed::DHCP_RESERVATION,
         ManagedKind::Rule => crate::managed::RULE,
         ManagedKind::Upstream => crate::managed::UPSTREAM,
         ManagedKind::UpstreamGroup => crate::managed::UPSTREAM_GROUP,
@@ -6806,6 +6872,10 @@ pub(crate) fn managed_impact(
         (ManagedKind::DnsProvider, _) => {
             "Stored and shared by the cluster with no restart. No DNS answer changes: a provider is called only to write a record at the DNS host when an admin or a certificate or dynamic-DNS task asks, always through the write engine (dry run, ownership ledger, rate limits), and never on the query path.".into()
         }
+        // REQ: OPS-008 (T51.3) - pools and reservations are stored; this build serves no address.
+        (ManagedKind::DhcpPool | ManagedKind::DhcpReservation, _) => {
+            "Stored and shared by the cluster with no restart. This build serves no DHCP address: nothing on the DNS path changes.".into()
+        }
         (ManagedKind::Router, _) => {
             "Polled by this node at its interval (by the primary, for a stored credential); the names it reports reach DNS after the next poll.".into()
         }
@@ -6927,6 +6997,13 @@ fn plan_managed(
     // REQ: CLD-904 (T36.10b) - DNS providers: admin-only, shared, files win, secrets by reference.
     if w.kind == ManagedKind::DnsProvider {
         return crate::dns_provider_settings::plan(src, state, w);
+    }
+    // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools and reservations: admin-only, shared, files win.
+    if w.kind == ManagedKind::DhcpPool {
+        return dhcp_settings::plan_pool(src, state, w);
+    }
+    if w.kind == ManagedKind::DhcpReservation {
+        return dhcp_settings::plan_reservation(src, state, w);
     }
     // REQ: API-016 (T23.7, ADR-921) — routers have their own plan (admin-only, file-read-only).
     if w.kind == ManagedKind::Router {
@@ -9357,6 +9434,8 @@ fn keep_in_git(
         ManagedKind::Zone => "zone",
         ManagedKind::Location => "location",
         ManagedKind::DnsProvider => "dns_provider",
+        ManagedKind::DhcpPool => "dhcp.pool",
+        ManagedKind::DhcpReservation => "dhcp.reservation",
         ManagedKind::Rule => "rule",
         ManagedKind::Upstream => "upstream",
         ManagedKind::UpstreamGroup => "upstream_group",

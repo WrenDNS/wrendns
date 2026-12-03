@@ -723,6 +723,32 @@ export const api = {
     call<S['ConfigChange']>('DELETE', `/locations/${encodeURIComponent(slug)}`, {
       headers: { ...(reason ? { 'x-wrendns-reason': reason } : {}), 'idempotency-key': newKey() },
     }),
+  // REQ: OPS-008, DSC-919 (T51.3 stage 1, ADR-1132) — DHCP pools and reservations: stored and validated
+  // only in this stage (admin writes, dry-run preview).
+  dhcpPools: () => get<S['DhcpPoolList']>('/dhcp/pools'),
+  putDhcpPool: (name: string, body: S['DhcpPoolBody'], dryRun = false) =>
+    call<S['ConfigChange']>('PUT', `/dhcp/pools/${encodeURIComponent(name)}`, {
+      body,
+      query: { dryRun: dryRun || undefined },
+      headers: dryRun ? {} : { 'idempotency-key': newKey() },
+    }),
+  deleteDhcpPool: (name: string, dryRun = false) =>
+    call<S['ConfigChange']>('DELETE', `/dhcp/pools/${encodeURIComponent(name)}`, {
+      query: { dryRun: dryRun || undefined },
+      headers: dryRun ? {} : { 'idempotency-key': newKey() },
+    }),
+  dhcpReservations: () => get<S['DhcpReservationList']>('/dhcp/reservations'),
+  putDhcpReservation: (mac: string, body: S['DhcpReservationBody'], dryRun = false) =>
+    call<S['ConfigChange']>('PUT', `/dhcp/reservations/${encodeURIComponent(mac)}`, {
+      body,
+      query: { dryRun: dryRun || undefined },
+      headers: dryRun ? {} : { 'idempotency-key': newKey() },
+    }),
+  deleteDhcpReservation: (mac: string, dryRun = false) =>
+    call<S['ConfigChange']>('DELETE', `/dhcp/reservations/${encodeURIComponent(mac)}`, {
+      query: { dryRun: dryRun || undefined },
+      headers: dryRun ? {} : { 'idempotency-key': newKey() },
+    }),
   putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string) =>
     call<S['ConfigChange']>('PUT', `/${path}/${encodeURIComponent(name)}`, {
       body,

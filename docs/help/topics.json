@@ -2702,6 +2702,36 @@
       "example": "10.20.0.0/24 is a new IoT VLAN: add it here and its devices are answered, with no restart on any node.",
       "caution": "Adding a public range, such as 0.0.0.0/0, makes plain DNS (UDP and TCP) answer that range from the internet, because it carries no device key: you are warned before you save. A list that leaves out the address you are using now (or, behind a proxy, the proxy's address) is refused, and so is Revert to the file when the file's list would leave you out, so it cannot lock you out of this page. Only admins change it, and no agent token can. A known device key on an encrypted listener is answered from any address, whatever this list holds.",
       "docs": "who-can-query-and-how-often"
+    },
+    {
+      "id": "dhcp",
+      "title": "DHCP pools and reservations",
+      "term": "[dhcp]",
+      "summary": "Opt-in DHCPv4 address pools and fixed reservations for your LAN, stored in the shared configuration and off by default. Pools and reservations added here are validated and replicated across the cluster without a restart. A pool or reservation defined in the configuration files wins and is shown as set by file.",
+      "when": "You want WrenDNS to manage your LAN's DHCPv4 pools and reservations. In this stage pools and reservations are stored and validated only; no node serves addresses until the guarded switch-on ships.",
+      "example": "A home LAN on 192.0.2.0/24 with a pool from 192.0.2.100 to 192.0.2.199 and fixed reservations for a printer and NAS.",
+      "caution": "Only admins can add, change or remove pools and reservations; agent tokens cannot write them. On a cluster, the first write waits until every member runs a build that knows [dhcp]. Serving on a cluster with more than one eligible node stays refused until lease replication ships.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-pool-editor",
+      "title": "DHCP pool editor",
+      "term": "[[dhcp.pool]]",
+      "summary": "Defines one IPv4 subnet's dynamic range, router, DNS and NTP options, lease time, renewal timers (T1 and T2), maximum client lead time (MCLT), excluded addresses and minimum listen-only time. Pools cannot overlap each other's ranges.",
+      "when": "You add a new subnet pool or adjust its range, options, exclusions or timers. Use Check first to validate the pool and see any warnings before Apply saves it.",
+      "example": "Network 192.0.2.0/24, range 192.0.2.100 to 192.0.2.199, router 192.0.2.1, lease time 86400 s (1 day) and MCLT 900 s (15 minutes).",
+      "caution": "Lowering a pool's lease time or MCLT records the previous longer value in the same change so clients still holding an earlier lease remain protected during restarts and failover. Pools defined in the configuration files are read-only here.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-reservations",
+      "title": "DHCP reservations",
+      "term": "[[dhcp.reservation]]",
+      "summary": "Maps one device MAC address to a fixed IPv4 address inside a configured pool's network, with an optional host name (option 12), human note and link to a configured client entry by its id.",
+      "when": "A printer, server or infrastructure device needs the same IPv4 address every time it asks for a lease.",
+      "example": "MAC aa:bb:cc:dd:ee:01 reserved to 192.0.2.50 with host name printer, linked to the Printer client entry.",
+      "caution": "Linking a reservation to a client entry is a link for display only: it never changes the client's filtering group and never writes the CMDB. Reservations defined in the configuration files win and cannot be changed here.",
+      "docs": "running"
     }
   ]
 }

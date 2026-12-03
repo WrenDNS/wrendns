@@ -33,6 +33,8 @@
   import Clients from './pages/Clients.svelte';
   import Routers from './pages/Routers.svelte';
   import Networks from './pages/Networks.svelte';
+  // REQ: OPS-008 (T51.3, ADR-1132) — DHCPv4 pools and reservations, a lazy chunk.
+  import DhcpRoute from './pages/DhcpRoute.svelte';
   // REQ: DSC-001 (T25.2) — the network inventory's settings and status, a lazy chunk.
   import NetworkInventoryRoute from './pages/NetworkInventoryRoute.svelte';
   import CmdbRoute from './pages/CmdbRoute.svelte';
@@ -67,6 +69,8 @@
     { path: '/clients', label: 'Clients', page: Clients, icon: 'clients', section: 'Devices' },
     // REQ: API-013 (T24.15) — the networks the routers report, beside Clients.
     { path: '/networks', label: 'Networks', page: Networks, icon: 'networks', section: 'Devices' },
+    // REQ: OPS-008 (T51.3, ADR-1132) — DHCPv4 address pools and reservations.
+    { path: '/dhcp', label: 'DHCP', page: DhcpRoute, icon: 'networks', section: 'Devices' },
     // REQ: DSC-001 (T25.2, ADR-907) — the network inventory: its settings (admins) and status.
     { path: '/network-inventory', label: 'Network inventory', page: NetworkInventoryRoute, icon: 'inventory', section: 'Devices' },
     // REQ: DSC-901, DSC-902, DSC-903 (T31.2) — the CMDB: one record for each thing on the network, its sources
