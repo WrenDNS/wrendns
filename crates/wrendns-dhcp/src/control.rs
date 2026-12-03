@@ -50,6 +50,8 @@ mod tests {
         }
     }
 
+    /// A compile-time guard in the main: `name` is an exhaustive match, so a new variant must be
+    /// named there. The array below is checked at run time for the variants it lists.
     #[test]
     fn ops_905_command_has_no_check_now() {
         let all = [

@@ -27,8 +27,22 @@ pub type DurMs = i64;
 /// A node's index in the cluster membership (the model's `NodeId`). A single node is `0`.
 pub type NodeId = u32;
 
-/// The highest `n` held (or announced) per generation.
-pub type Heads = BTreeMap<Gen, u64>;
+/// The heads a version record carries (rule 2): one number per generation, the highest `n` held.
+/// Not the per-node pair of rule 6; that is [`HeadPair`].
+pub type RecordHeads = BTreeMap<Gen, u64>;
+
+/// What a node keeps per generation (rule 6): the highest `n` announced and the highest `n` held
+/// with no gap (the simulator's `Heads` value).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct HeadPair {
+    /// The highest `n` announced for the generation.
+    pub announced: u64,
+    /// The highest `n` held with no gap.
+    pub held: u64,
+}
+
+/// A node's heads per generation (rule 6).
+pub type NodeHeads = BTreeMap<Gen, HeadPair>;
 
 /// One second.
 pub const SEC: DurMs = 1000;
@@ -198,7 +212,9 @@ impl fmt::Display for LeaseState {
 /// it; one that does not is keyed by its hardware address.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum ClientKey {
-    /// The hardware address (no client identifier).
+    /// The hardware address (no client identifier). Six bytes only (Ethernet): the wire layer
+    /// must drop a request with no option 61 and another hardware length, so it never reaches the
+    /// store.
     Mac([u8; 6]),
     /// The client identifier (option 61), type byte included.
     Id(Vec<u8>),
@@ -316,10 +332,18 @@ pub enum WaitKind {
 /// deadline later", so a cause is the key of a stored wait.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum WaitCause {
-    /// W: the node became active at this epoch (a promotion, an election, a restart as the active).
+    /// W: the node became active at this epoch (a promotion or an election). A restart as the
+    /// active is [`WaitCause::RestartAsActive`], because the epoch does not change.
     Activation {
         /// The epoch of the activation.
         epoch: u64,
+    },
+    /// W: the node restarted as the active (a manual primary keeps its epoch). Keyed by the
+    /// process's start counter, so each restart's wait counts from that restart and does not
+    /// dedupe against a wait of an earlier run.
+    RestartAsActive {
+        /// The start counter (the process clock id) of this run.
+        clock: u64,
     },
     /// Wl: the node became active while not current and its acknowledgements did not count.
     AcksNotCounted {
@@ -348,7 +372,9 @@ impl WaitCause {
     /// The length class of the wait this cause starts.
     pub const fn kind(&self) -> WaitKind {
         match self {
-            WaitCause::Activation { .. } | WaitCause::OtherWriter(_) => WaitKind::W,
+            WaitCause::Activation { .. }
+            | WaitCause::RestartAsActive { .. }
+            | WaitCause::OtherWriter(_) => WaitKind::W,
             _ => WaitKind::Wl,
         }
     }
@@ -370,6 +396,7 @@ impl WaitCause {
     pub fn label(&self) -> String {
         match self {
             WaitCause::Activation { epoch } => format!("active at epoch {epoch}"),
+            WaitCause::RestartAsActive { clock } => format!("restart as active (run {clock})"),
             WaitCause::AcksNotCounted { epoch } => {
                 format!("acks did not count at activation e{epoch}")
             }
@@ -442,14 +469,14 @@ pub struct NodeRecord {
     pub removed: BTreeSet<NodeId>,
     /// The mode: automatic failover (`true`) or manual.
     pub automatic: bool,
-    /// The voter set the mode was agreed with (a bit set).
-    pub voters: u32,
+    /// The voter set the mode was agreed with (by member index; no size limit).
+    pub voters: BTreeSet<NodeId>,
     /// MCLT (the maximum client lead time).
     pub mclt: DurMs,
     /// The lease time of the record (the base of Lhw).
     pub lease: DurMs,
     /// "A version that adds a node carries the active's heads": per added node, the active's heads.
-    pub added: BTreeMap<NodeId, Heads>,
+    pub added: BTreeMap<NodeId, RecordHeads>,
     /// Rule 2 (F5): per removed node, its confirm-by time as a duration.
     pub removed_wait: BTreeMap<NodeId, DurMs>,
     /// Rule 2: the MCLT*w* windows as (superseded MCLT, time left).
@@ -458,7 +485,7 @@ pub struct NodeRecord {
     pub l_win: Vec<(DurMs, DurMs)>,
     /// Rule 2: the heads of the node that wrote the version, as they were when it took effect on
     /// that node; a node that adopts the version keeps them unchanged.
-    pub heads: Heads,
+    pub heads: RecordHeads,
 }
 
 impl NodeRecord {
@@ -473,14 +500,14 @@ impl NodeRecord {
             nonserving: BTreeSet::new(),
             removed: BTreeSet::new(),
             automatic: false,
-            voters: 0,
+            voters: BTreeSet::new(),
             mclt,
             lease,
             added: BTreeMap::new(),
             removed_wait: BTreeMap::new(),
             mclt_win: Vec::new(),
             l_win: Vec::new(),
-            heads: Heads::new(),
+            heads: RecordHeads::new(),
         }
     }
 
@@ -582,6 +609,11 @@ mod tests {
     fn clu_903_wait_causes_have_the_model_kind_and_settle_rule() {
         let g1 = g(1, 0xab);
         assert_eq!(WaitCause::Activation { epoch: 2 }.kind(), WaitKind::W);
+        assert_eq!(WaitCause::RestartAsActive { clock: 1 }.kind(), WaitKind::W);
+        assert_ne!(
+            WaitCause::RestartAsActive { clock: 1 },
+            WaitCause::RestartAsActive { clock: 2 }
+        );
         assert_eq!(WaitCause::OtherWriter(g1).kind(), WaitKind::W);
         for c in [
             WaitCause::AcksNotCounted { epoch: 2 },
