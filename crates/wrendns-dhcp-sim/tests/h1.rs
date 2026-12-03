@@ -250,53 +250,70 @@ fn dhcp_sim_h1_liveness_after_the_settle_deadline() {
     assert_eq!(sc.grants(), 2, "node 0 is checked again and waits W only");
 }
 
-/// F1: a writer that is itself unsettled (its store was lost) adds a member; the version carries its
-/// settle deadline, so the added member is not settled either and cannot launder the writer's
-/// knowledge (its heads are the writer's heads). Mechanism test; no duplicate schedule is known that
-/// needs the carry (neither the fixed schedules nor 10,000 random ones separate it).
-fn f1_schedule(muts: &[Mutation]) -> Sc {
-    let mut sc = Sc::new(&WorldCfg {
-        auto: false,
-        witness: false,
-        ..cfg_pair(1, muts)
-    });
-    sc.at(min(2.0), Ev::Want(0));
-    sc.at(hrs(1.0), Ev::Crash(0));
-    sc.at(hrs(1.0) + sec(1.0), Ev::StoreGone(0));
-    sc.at(hrs(1.0) + min(5.0), Ev::Start(0));
+/// RECLOSS alone (rule 6, "lost"): the H1 schedule, but the replica's whole disk is lost (store,
+/// record file, settle deadline and first-start marker go together). B (node 0) is restored without
+/// the typed action from an image taken before X's grant. C (node 1) starts with an empty store and
+/// no record; it adopts B's record on contact. A store created empty at a start that finds no
+/// marker is lost (rule 6), so C is not settled and does not confirm B's new G; under
+/// `LostOnlyWithRecord` the store counts as lost only while the record exists, C is settled at
+/// once, confirms B's G, and B waits W only: X and Y hold the address together. The image is older
+/// than the first contact of B and C, so B's store has never heard of a generation of C: no
+/// comparison of heads can show C's store lost (a store lost after B knew its generations is found
+/// older, which is a Wl of its own: H1's schedules).
+pub fn recloss_alone(muts: &[Mutation]) -> Sc {
+    // Not `Sc::new`: that runs the start-up (30 s) first, and the image must be taken before C's
+    // first message reaches B (about 3 s after the start): B's restored store has then never heard
+    // of any generation of C, so no comparison of heads can show C's lost store older, and only
+    // rule 6's "lost" can.
+    let mut sc = Sc {
+        w: wrendns_dhcp_sim::world::World::new(&cfg_pair(1, muts)),
+    };
+    sc.at(sec(1.0), Ev::Backup(0, 1));
+    // B is active from its start and waits W (15 min) before its first grant.
+    sc.at(min(20.0), Ev::Want(0));
+    sc.at(hrs(3.0), Ev::PowerCut);
+    sc.at(hrs(3.0) + sec(1.0), Ev::DiskLost(1));
     sc.at(
-        hrs(1.0) + min(10.0),
-        Ev::Config {
+        hrs(3.0) + sec(2.0),
+        Ev::Restore {
             node: 0,
-            change: wrendns_dhcp_sim::model::Change::Remove(1),
+            img: 1,
+            typed: false,
         },
     );
-    sc.at(
-        hrs(1.0) + min(20.0),
-        Ev::Config {
-            node: 0,
-            change: wrendns_dhcp_sim::model::Change::Add(1),
-        },
-    );
-    sc.run(hrs(1.0) + min(30.0));
+    let t = hrs(3.0) + min(5.0);
+    sc.at(t, Ev::Start(0))
+        .at(t, Ev::Start(WITNESS))
+        .at(t + sec(1.0), Ev::Start(1));
+    sc.at(t + min(25.0), Ev::Want(1));
+    sc.run(t + min(45.0));
     sc
 }
 
 #[test]
-fn dhcp_sim_f1_added_member_inherits_the_writers_settle_deadline() {
-    let mut sc = f1_schedule(&[]);
+fn dhcp_sim_recloss_alone_holds_by_default() {
+    let sc = recloss_alone(&[]);
+    eprintln!("{}", sc.w.report());
     sc.assert_p_holds();
-    let e = sc.w.explain(1);
-    assert!(
-        e.contains("settled false"),
-        "the added member is unsettled: {e}"
-    );
-    assert!(sc.trace_has("n1   adopts record"), "B adopted the version");
 }
 
+/// Without the rule (a store created empty is lost only while the record exists) the duplicate
+/// follows with no other rule broken.
 #[test]
-fn dhcp_sim_f1_without_the_carry_the_added_member_is_settled() {
-    let mut sc = f1_schedule(&[Mutation::NoSettleCarry]);
+fn dhcp_sim_recloss_alone_breaks_with_the_record_loss_not_a_lost_store() {
+    let sc = recloss_alone(&[Mutation::LostOnlyWithRecord]);
+    sc.assert_violation("P1");
+}
+
+/// A whole-disk loss counts as a lost store: Wl at the next start, not settled for a Wl.
+#[test]
+fn dhcp_sim_disk_lost_is_a_lost_store() {
+    let mut sc = recloss_alone(&[]);
+    assert!(
+        sc.trace_has("n1   starts Wl (store lost)"),
+        "{}",
+        sc.w.report()
+    );
     let e = sc.w.explain(1);
-    assert!(e.contains("settled true"), "no carry: {e}");
+    assert!(e.contains("settled false"), "C is not settled: {e}");
 }

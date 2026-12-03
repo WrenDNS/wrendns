@@ -42,6 +42,10 @@ fn push(cx: &mut Cx, code: &'static str, text: String) {
             text,
             by: None,
             why: String::new(),
+            addr: 0,
+            first_client: 0,
+            first_real: 0,
+            first_by: None,
         });
     }
 }
@@ -208,6 +212,10 @@ pub fn on_hold(w: &mut World, idx: usize) {
                     text,
                     by: Some(h.by),
                     why: h.why.clone(),
+                    addr: h.addr,
+                    first_client: o.client,
+                    first_real: o.from,
+                    first_by: Some(o.by),
                 });
             }
         }
@@ -231,6 +239,10 @@ pub fn after_event(w: &mut World) {
                 text,
                 by: None,
                 why: String::new(),
+                addr: 0,
+                first_client: 0,
+                first_real: 0,
+                first_by: None,
             });
         }
     }

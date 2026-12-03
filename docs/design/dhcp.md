@@ -14,7 +14,12 @@ added the current store and durable waits. 5 (2026-12-02): one bound for every w
 a wait, a new *G* at every start, the relay factor, section 1.1, and a shorter note. 5, first simulator
 round (2026-12-03): only a settled member confirms a store (a member that lost its store does not),
 a re-check after an unseen active, a store created empty is lost at every start but the first, and
-a version that adds a node carries its writer's settle deadline.
+a version that adds a node carries its writer's settle deadline. 5, second simulator round
+(2026-12-03): the removal of a member carries a confirm-by time that every node keeps (a member that
+is not settled no longer ends a not-checked Wl by being removed), the carried settle deadline of an
+added node is dropped (redundant with it), the record carries the MCLT*w* and Lhw windows, the
+re-check's Wl replaces a running one, and the settle-deadline file and the first-start marker stay
+out of configuration backups.
 
 This note reopens the question for design. It is not a decision to build. ADR-091 stands until the
 owner amends it, and nothing here is built before that. *Recommendation* means what this note
@@ -51,7 +56,8 @@ address between 12 h and 24 h after the event. *New devices* means devices that 
 restored from an old copy (decision 12 b); if that is false, one address can reach two devices.
 Under decision 13 (b) the wait is 15½ min, with the same risk and no statement. (b) The admin types
 that the node is off and will not serve again (decision 14); if it is in fact serving, one address
-can reach two devices. (c) Under decision 16 (b), devices drop from about 24 h 15 min instead.
+can reach two devices. A node that starts, re-checks or is promoted within 24 h 15 min of the
+statement is not checked until then (rule 2): renewals go on, new devices wait. (c) Under decision 16 (b), devices drop from about 24 h 15 min instead.
 Other lease times: "drop" scales with L, 24 h 15 min becomes 12 h 7 min (L = 12 h) or 1 h 1 min
 (L = 1 h); 15½ min depends on MCLT only. (d) If a node's lease store is lost (a card or disk fault),
 every other node that starts within 24 h 15 min of that loss is not checked until the lost node's
@@ -231,8 +237,10 @@ So, for any node N, every lease that M gave ends by:
   pull had not ended, so *t*c is before N's activation. If M never added N back, then M dropped N at
   its promotion or election, so M's epoch lies above the epoch of N's record. N's next activation
   then re-checks (rule 6): M is an eligible member, so N is checked only after M's heads reached it
-  (N then pulls and waits W from that moment: B1, B2), and otherwise N waits Wl from the activation,
-  after the end of M's lease (A5). For a removal by statement or a new record, M is off before the
+  (N then pulls and waits W from that moment: B1, B2) or, once M is removed, after the confirm-by
+  time its removal carried (rule 2). That time ends after every row M lost (its settle deadline), or
+  it is the statement plus Wl. Otherwise N waits Wl from the activation, after the end of M's lease
+  (A5). For a removal by statement or a new record, M is off before the
   statement (A6).
 
 **The waits, derived from the bound.** Each is a stored deadline on the boot clock (rule 7).
@@ -241,7 +249,7 @@ So, for any node N, every lease that M gave ends by:
 |---|---|---|---|
 | Reuse | B1 | *t*0 + (*T* − *t*0) × (1 + ρ) × 1.004^*h* + D, with *h* the row's relays (rule 7) | *t*0, the moment the latest of *E* and every *P* was set or received |
 | W | B2 | (MCLT*w* + I) × (1 + ρ) + D: about 15½ minutes | The later of the moment a node becomes active and its last message from the node it replaced (memory only; after a restart, the restart); and the moment an active learns of rows of another writer (rule 6) |
-| Wl | B3 | (Lhw + I) × (1 + ρ) + D: about 24 h 15 min | The start, for a store lost, unreadable, restored or not checked; the moment a node finds its store older (rule 6); the activation, for a node whose acknowledgements did not count or whose record names it as the active at an epoch more than one below the new one (rule 6); the statement, for a removal by statement or a new record |
+| Wl | B3 | (Lhw + I) × (1 + ρ) + D: about 24 h 15 min | The start, for a store lost, unreadable, restored or not checked; the moment a node finds its store older (rule 6); the activation, for a node whose acknowledgements did not count or whose record names it as the active at an epoch more than one below the new one (rule 6); the statement, for a removal by statement or a new record (every other node counts the same length from its receipt of the version: the confirm-by time, rule 2) |
 
 Every use of a wait was checked against this table: rule 5 uses the three; rule 6 says which of W
 and Wl each state of the store costs; the case table and the sequence table name the part of the
@@ -291,11 +299,16 @@ began.
      one, so the old one must stay true for it.
    - A switch-off, a pool edit that no longer names a node, or a missing heartbeat changes the set
      only through these steps; until the node acknowledges, it stays in the set.
-   - A version that adds a node carries the active's heads and its settle deadline (rule 6): the
-     writer's own, or the end of its running not-checked Wl if that is later. The added node's
-     acknowledgements count only after it holds every row up to the heads (rule 6), and it is not
-     settled before the carried deadline. A node leaves the non-serving list only in a
-     version that adds it. An old active that adopts its successor's record is added back this way.
+   - A version that adds a node carries the active's heads. The added node's acknowledgements count
+     only after it holds every row up to the heads (rule 6). A node leaves the non-serving list only in
+     a version that adds it. An old active that adopts its successor's record is added back this way.
+   - A version that removes a node carries a *confirm-by* time for it, as a duration (rule 7). For a
+     removal the node acknowledges, it is the node's settle deadline as its last message to the
+     active gave it (zero if it was settled), and the node acknowledges the version only if its own
+     settle deadline is not later; the active rewrites a pending removal when the node reports a
+     later deadline. For a removal by statement, it is the statement plus Wl. Each node that stores
+     the version keeps it as a deadline counted from receipt, with rule 7's factor 1.004 for each
+     relay.
    - **A promotion** (record says manual) or **an election** (a live lease for the record's voter
      set) is a loosening step with no acknowledgement. The new primary, if its record names it in the
      set, writes a version at its new epoch that names itself active and drops the node its record
@@ -321,7 +334,8 @@ began.
    - MCLT*w* is the largest MCLT of the current version and of each version superseded less than
      that version's MCLT × (1 + ρ) ago, counted from when this node stored the superseding version;
      Lhw likewise. Each superseded value is stored with the end of its window as a deadline (rule 7),
-     so a lowered value shortens no wait, across a restart too.
+     so a lowered value shortens no wait, across a restart too. The record carries the windows still
+     running as durations, so a node that adopts it gets them back.
 
 3. **Contact and the right to grant** (I1). A node has *contact* when one of these holds:
    - **(a) The base rule, in every mode.** Every node in its set acknowledged, as a non-active node
@@ -435,15 +449,15 @@ began.
      per *G*, the highest *n* announced to it and the highest it holds with no gap. The chain lives
      in the lease store (one small entry per start) and is never pruned.
    - **Checked** is a flag every start clears; a single node sets it at once. In a cluster it is set
-     when every eligible member that the record does not list as non-serving confirmed the store: the
+     when every eligible member that the record does not list as non-serving confirmed the store, and
+     the confirm-by time of every member the record lists as removed (rule 2) has passed: the
      member is *settled* and holds an entry for the node's current *G*, or for a *G* of the chain at
      or below the *n* where it ended. No entry, no answer, or an answer from a member that is not
      settled is unknown. A node is *settled* when its store is readable and its *settle deadline* has
      passed. The settle deadline is a stored deadline (rule 7), in a file of its own beside the
      record, so that a restore of the lease store does not bring back an older value. It is raised to
      the end of the Wl that starts when the node's store is found lost, reported restored (the typed
-     action) or found older, and to the value a version that adds the node carries (rule 2). It never
-     moves earlier, and an admin's early end of Wl (decision 12) does not change it. Every message
+     action) or found older. It never moves earlier, and an admin's early end of Wl (decision 12) does not change it. Every message
      carries the sender's settled bit. A member that is not settled still sends its heads, so a higher
      *n* it holds still shows a store older. A higher *n* for a *G* of the chain, or a *G* for
      this node that is neither current nor in the chain, means the store is older: the node stops
@@ -463,9 +477,12 @@ began.
      a missing *G*: it is found older. Shorter rows are B2, which W covers at every start or activation
      as the active. When every member that could show the image is old has lost its store, none of them
      is settled, so N is not checked and waits Wl (decision 13). A promotion, an election or a removal
-     never sets the flag. **Re-check after an unseen active:** an election or a promotion at epoch *e*′
+     never sets the flag by itself: a removed member stops counting only at its confirm-by time.
+     **Re-check after an unseen active:** an election or a promotion at epoch *e*′
      of a node whose stored record names it as the active at epoch *e*, with *e*′ > *e* + 1, clears the
-     flag as a start does, and starts the not-checked Wl from that activation. Another node may have
+     flag as a start does, and starts the not-checked Wl from that activation; that Wl replaces any
+     not-checked Wl that is running (rule 5's "never moves later" does not apply to it, because the
+     intermediate active's rows end after the earlier one). Another node may have
      held the role at an epoch in between and dropped this node, so this node holds none of that node's
      rows. With one vote per epoch (ADR-056, `election.rs`), no other node held the role when
      *e*′ = *e* + 1, and a lease renewed at the same epoch is not an activation.
@@ -482,8 +499,11 @@ began.
      first start consumes it; a store created empty at a start that finds no marker is lost, whether
      or not the record exists. A lost store, and a store reported restored (the typed "lease store restored" action),
      waits Wl. A store with no rows for a good reason (a new pool, every lease expired, a node just
-     added that pulled to its heads) is not lost. The lease store is not in configuration backups
-     (section 9.1), so a restore through WrenDNS gives an empty store and Wl.
+     added that pulled to its heads) is not lost. The lease store, the first-start marker and the
+     settle-deadline file are not in configuration backups (section 9.1), so a restore through WrenDNS
+     gives an empty store with no marker, and Wl. A whole-disk image restore of a member brings back
+     an older marker, store and settle deadline together: it counts as a restore without the typed
+     action (the exception below).
    - **What the comparison cannot see.** A single node cannot detect a store restored from an old
      image; it relies on the typed action and a detector (a REQUEST for an address the store shows
      FREE or held by another client pauses first grants and reuse and raises an alert). A cluster
@@ -491,7 +511,7 @@ began.
      itself restored without the typed action (every node restored to one point is one case), nor a
      node whose restored record lists as non-serving the only member with its newer rows while that
      member is away, nor the restore of a node that wrote the lost rows while its set was empty (for
-     this it is a single node). Decision 13
+     this it is a single node), nor a whole-disk image restore of a member. Decision 13
      chooses between Wl for new clients (recommended) and trusting an unchecked store after W.
    - Only an admin ends Wl early, in a guarded preview that lists the addresses listen-only saw and
      the clients renewed during the wait (decision 12; A6).
@@ -555,16 +575,16 @@ and whether that is shown.
 | C6 | A promotion or election of a node outside the set, of a node added back before its pull ended, or of a node that joined while its pull ran | A node its record does not name writes no version (rule 2); a node whose acknowledgements did not count waits Wl (rule 6; B3). | Yes |
 | C7 | Two primaries at one epoch | Neither record is adopted; each new primary keeps every node but its record's active in its set (rules 2, 3). | Yes for P. Service needs an offline promotion of a third eligible node |
 | C8 | ADR-048's takeover of an emergency primary; maintenance and hand-over (ADR-118, ADR-154) | Each is a promotion or an election: W applies (rules 2, 5). | Yes |
-| C9 | A configuration edit removes a node or stops its serving; a switch-off; a missing heartbeat | The set changes only by a version the removed node acknowledged, or by a removal by statement. Each version is classified against the last one that took effect (rule 2). | Yes, except a false statement (A6) |
+| C9 | A configuration edit removes a node or stops its serving; a switch-off; a missing heartbeat | The set changes only by a version the removed node acknowledged, or by a removal by statement. Each version is classified against the last one that took effect (rule 2). A removed member's missing confirmation counts until its confirm-by time (rules 2, 6). | Yes, except a false statement (A6) |
 | C10 | A node removed by statement is switched on again | ADR-155's removed list refuses its stream on every upgraded node; a node cut off from all of them does not know of its removal. | No beyond A6. No node can close it while the removed node is cut off |
 | C11 | A node is added | Tightening: the active needs it at once, and has no contact until the node's pull reached the heads in the version that added it (rules 2, 3, 6). | Yes |
 | C12 | Failover switched to automatic, or a witness added, on one side of a partition | The allowance needs every node in the set to have stored that version, with the same voter set (rules 2, 3 (b)). | Yes |
 | C13 | Rollout with mixed versions; MCLT or a lease time changed | Only the active answers. A raise takes effect only after every node in the set stored it; a lowered value stays in every wait for one old period, across a restart too; *B*ack uses the MCLT stored with each row; rows outside a node's ranges are kept (rules 2, 4, 7, 8, 9). | Yes, except C14 |
-| C14 | A lease time lowered, then a single node's disk lost within one old lease time | Wl uses Lhw from the record file, which a whole-disk loss also loses. | No. Cost to close: one more configuration field per pool (the old lease time and its end), set by the primary |
+| C14 | A lease time lowered, then a single node's disk lost within one old lease time | Wl uses Lhw from the record file, which a whole-disk loss also loses. The mirror is the same case (simulator finding F6): the record lost, the lease time lowered, then a start with an empty store, all within one old lease time. | No. Cost to close: one more configuration field per pool (the old lease time and its end), set by the primary |
 | C15 | Store lost while running (a write fails) | The answer follows the commit, so a failed write means no answer. At restart the store is lost: Wl (rule 6; B3). | Yes |
 | C16 | The lease store lost, the record kept; or no record at all | The record lives outside the lease store; a node with no record answers nothing (rule 2). A store created empty at any start but the first is lost, with or without the record: Wl (rule 6; B3). | Yes |
 | C17 | A commit confirmed and then lost at a power cut | The lease store's own file with `synchronous=FULL` (rule 8). | Yes, given A3 |
-| C18 | Store restored from a backup, at start or while running | The comparison with every member that may hold rows, on positive confirmation only, and again on every connection (rule 6). | Yes in a cluster with decision 13 (a), also when the only other holders of the newer rows lost their stores (they are not settled), except when every holder of the newer rows was restored without the typed action, or when the restored record lists as non-serving the only member with newer rows and that member is away. No on a single node (typed action and detector only), and no under decision 13 (b) when a member does not confirm |
+| C18 | Store restored from a backup, at start or while running | The comparison with every member that may hold rows, on positive confirmation only, and again on every connection (rule 6). | Yes in a cluster with decision 13 (a), also when the only other holders of the newer rows lost their stores (they are not settled), except when every holder of the newer rows was restored without the typed action, or when the restored record lists as non-serving the only member with newer rows and that member is away, or when the restored node wrote the lost rows while its set was empty, or when a member's whole-disk image is restored. No on a single node (typed action and detector only), and no under decision 13 (b) when a member does not confirm |
 | C19 | A wall clock ahead or behind by any amount, stepped, or wrong at boot | No decision reads a wall clock (rule 7). | Yes |
 | C20 | Clock rates, and rows relayed through other nodes | Every wait has (1 + ρ) for a chain of three clocks within 0.3 % each, and 1.004 for each relay (A2, rule 7). | Yes within A2 |
 | C21 | Restart of the active, or a power cut that restarts every node and all return | Listen-only, then a checked store; waits in progress continue; every *B*ack dropped (rule 7); in a cluster W, whatever the set (rule 5; B2). Until checked, renewals only (rule 4). | Yes |
@@ -582,10 +602,10 @@ and whether that is shown.
 | C33 | Both clients of a conflict keep renewing | A NAK for both (rule 4). | Yes |
 | C34 | A false statement or input: a removal by statement, a new record, an early end of Wl, a disjoint range, an incomplete import | The design rests on the operator here, as the draft's PARTNER-DOWN does (A6). The "lease store restored" action only adds a wait. | No |
 | C35 | A pool taken over from another server; a device with a hand-set address in the pool; another DHCP server on the LAN | Wl, an import or a disjoint range (decision 15). Beyond that, outside the cluster's reach: the passive check, DECLINE, the preview's warning, and detection (section 6). | Wl: yes. An import or a disjoint range: given A6. The rest: no |
-| C36 | An old active elected again after another node held the role, dropped it and went away | Re-check at the activation (rule 6): every member confirms, or Wl from the activation (B3) | Yes, given one vote per epoch |
+| C36 | An old active elected again after another node held the role, dropped it and went away | Re-check at the activation (rule 6): every member confirms, or, once a member is removed, its confirm-by time (rule 2), or Wl from the activation (B3) | Yes, given one vote per epoch |
 
-**Where P is not shown.** C10, C14, C30, C34, the rest of C35, C18's restores to one point
-without the typed action on every holder of the newer rows, a single node's restore, decision 13 (b), and C26's forged or buggy renewal (new in revision
+**Where P is not shown.** C10, C14 (also its mirror), C30, C34, the rest of C35, C18's restores to one point
+without the typed action on every holder of the newer rows, the restore of a node that wrote the lost rows while its set was empty, a whole-disk image restore of a member, a single node's restore, decision 13 (b), and C26's forged or buggy renewal (new in revision
 5: it needs a lost or unchecked store and a device that renews an address another device holds).
 
 **What this costs: service.** Section 1.1 is the source; this list adds what it does not show.
@@ -597,7 +617,9 @@ without the typed action on every holder of the newer rows, a single node's rest
 - A node added, or an old active added back: nothing new until its pull ends (seconds), and in
   manual mode no renewal either, because the active has no contact until then. A heal after a promotion where the cut-off side wrote a row: no new clients for W.
 - A lost store on a single node, a removal by statement, a new record: no new clients for Wl unless
-  an admin ends it; renewals go on.
+  an admin ends it; renewals go on. A node that starts, re-checks or is promoted within Wl of a
+  statement is not checked until then (rule 2). An acknowledged removal costs nobody a wait that the
+  removed node's staying would not have cost.
 - Three voters: a survivor that restarts usually becomes the primary again (section 4.1); if a node
   that did not restart wins instead, new clients wait only W.
 - With a replica down and the active then stopping too, every client drops within about 15 minutes,
@@ -681,6 +703,9 @@ P1 to P6 (section 11); the rule named is mutation-checked. The round that found 
 | 54 | C36 | Pair with a witness: N1 elected in a partition drops N0, extends to L with an empty set, and dies; N0 is elected again (6) | Rule 6: re-check after an unseen active |
 | 55 | C36 | Three nodes: B elected drops A, extends X with C's acknowledgement; B dies; C votes for A and dies before its heads reach A (6) | The same |
 | 56 | C16 | A node loses its store and its record file; the other node, which runs Wl, dies for good; the first is promoted offline (6) | Rule 6: a store created empty at any start but the first is lost |
+| 57 | C36, C9 | Pair with a witness (seed 13882): N1 is elected in a cut, drops N0, extends to L with an empty set; its store and record are lost; N0 is elected, not checked because N1 is not settled; the admin removes N1 and N1 acknowledges, which would end N0's not-checked Wl (7) | Rule 2: the removal carries N1's settle deadline as a confirm-by time; rule 6: a removed member stops counting at it |
+| 58 | C36, C9 | Manual, three nodes: A gives X the address; A restored without the typed action, B's store lost; C joins; B is removed (acknowledged, or by statement); A restarts and C is promoted online. Keeping the wait on the active only does not stop it, because C's flag would not wait (7) | Rule 2: every node that stores the version keeps the confirm-by time |
+| 59 | C16 | A replica loses its whole disk (store, record, marker, settle deadline) while the active is restored without the typed action from an image older than their first contact, so no comparison of heads can show the loss (7) | Rule 6: a store created empty at a start that finds no marker is lost |
 
 A working client can still lose its address, though never to another device: when no node answers
 it (the active down without a promotion, or a manual active without contact), when it got a first
@@ -839,8 +864,9 @@ node. The inventory hashes names at level 1 and is refused at 2 and above (ADR-9
 (ADR-1005 §12) and the feed (DSC-918). Recommendation (decision 11):
 
 - **Every level.** The store keeps the protocol minimum: client identifier or MAC, address, state,
-  *E*, *P*, the writer. It is operational state like `inventory.json`: not in configuration backups,
-  left out of support packages unless asked for, then pseudonymised (ADR-156). Replication goes only
+  *E*, *P*, the writer. It is operational state like `inventory.json`: not in configuration backups
+  (nor are the first-start marker and the settle-deadline file, rule 6), left out of support
+  packages unless asked for, then pseudonymised (ADR-156). Replication goes only
   to serving nodes over mTLS. ABANDONED addresses keep no client.
 - **Level 0.** Everything kept and shown; a freed address keeps its last client for at most 30 days,
   so a returning device gets its old address (RFC 2131 §4.3.1).
@@ -895,7 +921,8 @@ until both waits pass; **P6** outside a new active's W at most one node holds th
   case table and of the sequence table (section 4.5); P1 to P6 over at least 10k schedules; each rule
   mutation-checked (removing it makes a named property fail; the rules of revision 5's simulator round:
   a member that is not settled confirms, no re-check after an unseen active, a store created empty is
-  lost only while the record exists, a version that adds a node carries no settle deadline). Liveness: the old active dies and the
+  lost only while the record exists, a removed member stops counting at once, the confirm-by time
+  kept by the active only). Liveness: the old active dies and the
   winner, alone with the witness, serves new clients after W; three serving nodes in manual mode,
   a promotion while one node still reaches the old active, and the new active reaches the right; a
   node with a lost store that reconnects every few seconds leaves Wl once, at its first deadline;
@@ -1014,8 +1041,9 @@ decision 7 and D3; decisions 12, 13 and 15 use decision 8's guarded preview.
     after the primary dies, a restart of the survivor (a blip, an upgrade, an offline promotion)
     stops new devices for up to 24 h 15 min; renewals go on.
 14. **A serving node out of contact that the admin wants to remove.** (a) A removal by statement
-    (rule 2): admin-only, a typed statement that the node is off and will not serve again, then Wl;
-    ADR-155's removal follows, and the node returns only with a fresh token, an empty directory and
+    (rule 2): admin-only, a typed statement that the node is off and will not serve again, then Wl, which every node that
+    stores the version keeps as a confirm-by time (a node that starts or is promoted within Wl of the
+    statement is not checked until then); ADR-155's removal follows, and the node returns only with a fresh token, an empty directory and
     a new ID (section 14). (b) None: the node leaves the set only when it acknowledges.
     **Recommendation: (a).** Without it a dead replica in a manual pair stops renewals for good; the
     statement is the draft's PARTNER-DOWN. Cost: a false statement can give one address to two

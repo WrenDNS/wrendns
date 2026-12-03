@@ -1,6 +1,7 @@
 //! Seeded random schedules inside the assumptions A1 to A6. The count comes from the environment
 //! variable `DHCP_SIM_SCHEDULES` (default 10,000 in a release build, 300 in a debug build), the
 //! first seed from `DHCP_SIM_SEED` (default 1), the threads from `DHCP_SIM_THREADS` (default 6) and
+//! `DHCP_SIM_LIST=1` prints the class of every violating seed (`CLASS seed N class`);
 //! `DHCP_SIM_MUT` may switch on mutations for the whole run (names of `Mutation`, comma separated; for
 //! example `UnsettledConfirms`, to see the old H1 break again).
 //!
@@ -8,22 +9,29 @@
 //! violation remains) and printed as a minimal trace. Every distinct violation is classified from
 //! the shrunk schedule and the run itself:
 //!
-//! - `KNOWN-C18`: an untyped restore on a single node, or on the one node left after every other was
-//!   removed (the note's row C18, not covered);
-//! - `KNOWN-C18-REMOVED`: the same after every other node was removed (by a statement or an
-//!   acknowledged removal; the removed node may have lost its store, see FINDINGS.md, F5);
-//! - `KNOWN-C14`: a lowered lease time, then the record file (with Lhw) lost on the node that gave the
-//!   second grant (row C14, not covered);
-//! - `KNOWN-C18-ALL`: every serving node was restored without the typed action (the note: a cluster
-//!   cannot detect every node restored to one consistent point);
+//! Every class needs the timing of the note's exception, not only the events: the restore comes after
+//! the earlier holder's ACK and from an image taken before it (t_b < first grant < t_r).
+//!
+//! - `KNOWN-C18`: an untyped restore on a single node (the note's row C18, not covered);
+//! - `KNOWN-C18-REMOVED`: the same on the node left after every other node was removed before the
+//!   restore, each by a true statement or by an acknowledgement of a node that was settled when it
+//!   acknowledged (a removed node that was not settled is F5, closed by rule 2's confirm-by time);
+//! - `KNOWN-C14`: a lease time lowered, then the whole disk (store and record file with Lhw) of the
+//!   node that gave the second grant lost within one old lease time of the lowering (row C14);
+//! - `OPEN-C14-MIRROR`: the record file lost, then the lease time lowered, then a start with an empty
+//!   store (FINDINGS.md, F6): a real break that the note does not list; counted, not a test failure;
+//! - `KNOWN-C18-ALL`: every serving node restored without the typed action from an image taken
+//!   before the row was written, and none holds the row (the note: a cluster cannot detect every
+//!   node restored to one consistent point);
 //! - `H1` and `H1-OLDWL`: the H1 shape still violates (it must not: rule 6 only counts a settled
 //!   member; a remaining one is a new break and the test fails);
 //! - `UNCLASSIFIED`: anything else (a remaining or new break of the rules, a model bug or an
 //!   assumption break); the test fails on these (and on any violation that is not P1).
 //!
 //! The fixes of FINDINGS.md (settled members, re-check after an unseen active, a store created empty
-//! is lost after the first start) are the default; their mutations are `UnsettledConfirms`,
-//! `NoRecheckAfterUnseenActive` and `LostOnlyWithRecord`.
+//! is lost after the first start, the confirm-by time of a removed member) are the default; their
+//! mutations are `UnsettledConfirms`, `NoRecheckAfterUnseenActive`, `LostOnlyWithRecord`,
+//! `RemovedConfirmsAtOnce` and `ConfirmByActiveOnly`.
 
 #![allow(
     clippy::pedantic,
@@ -66,7 +74,8 @@ fn fixes() -> Vec<Mutation> {
             "UnsettledConfirms" => out.push(Mutation::UnsettledConfirms),
             "NoRecheckAfterUnseenActive" => out.push(Mutation::NoRecheckAfterUnseenActive),
             "LostOnlyWithRecord" => out.push(Mutation::LostOnlyWithRecord),
-            "NoSettleCarry" => out.push(Mutation::NoSettleCarry),
+            "RemovedConfirmsAtOnce" => out.push(Mutation::RemovedConfirmsAtOnce),
+            "ConfirmByActiveOnly" => out.push(Mutation::ConfirmByActiveOnly),
             _ => {}
         }
     }
@@ -664,55 +673,166 @@ fn is_h1(s: &Spec, v: &Violation, strict: bool) -> bool {
     false
 }
 
+/// The time of the image that a restore at `tr` puts back: the latest backup of that image before it.
+fn image_time(evs: &[(i64, Ev)], node: u8, img: u8, tr: i64) -> Option<i64> {
+    evs.iter()
+        .filter(|(t, e)| *t <= tr && matches!(e, Ev::Backup(n, i) if *n == node && *i == img))
+        .map(|(t, _)| *t)
+        .max()
+}
+
+/// The untyped restores of `node`: (restore time, image time).
+fn untyped_restores(evs: &[(i64, Ev)], node: u8) -> Vec<(i64, i64)> {
+    evs.iter()
+        .filter_map(|(t, e)| match e {
+            Ev::Restore {
+                node: n,
+                img,
+                typed: false,
+            } if *n == node => image_time(evs, node, *img, *t).map(|tb| (*t, tb)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An untyped restore of `node` from an image taken before the earlier holder's ACK, after it: the
+/// image lacks the row (t_b < first_real < t_r).
+fn restore_loses_the_row(evs: &[(i64, Ev)], node: u8, first_real: i64) -> Option<i64> {
+    untyped_restores(evs, node)
+        .into_iter()
+        .filter(|(tr, tb)| *tb < first_real && first_real < *tr)
+        .map(|(tr, _)| tr)
+        .min()
+}
+
 fn classify(s: &Spec, v: &Violation) -> &'static str {
     if v.code != "P1" {
         return "UNCLASSIFIED (audit)";
     }
     let evs = flat(s);
-    let untyped_restore = evs
-        .iter()
-        .any(|(_, e)| matches!(e, Ev::Restore { typed: false, .. }));
-    if s.nodes == 1 && untyped_restore {
-        return "KNOWN-C18 (a single node restored without the typed action)";
+    let Some(by) = v.by else {
+        return "UNCLASSIFIED";
+    };
+    let first = v.first_real;
+    if s.nodes == 1 && restore_loses_the_row(&evs, by, first).is_some() {
+        return "KNOWN-C18 (a single node restored without the typed action from an image taken before the first grant)";
     }
-    // every other node was removed (by a true statement or an acknowledged removal): the survivor
-    // is a single node again, and a single node cannot see a restore (row C18)
-    if untyped_restore && s.nodes >= 2 {
+    // C18-REMOVED: the node that gave the second grant was restored without the typed action from an
+    // image that lacks the row, and every other node was removed before the restore (by a true
+    // statement, or by an acknowledgement of a node that was settled when it acknowledged). The
+    // survivor is a single node (row C18). A removal of a member that was not settled is F5.
+    let pair_restore = if s.nodes >= 2 {
+        restore_loses_the_row(&evs, by, first)
+    } else {
+        None
+    };
+    if let Some(tr) = pair_restore {
         let sc = run(s, false);
-        let alone = v.by.is_some_and(|by| {
-            sc.w.disk(by).record.as_ref().is_some_and(|r| {
-                (0..s.nodes as u8)
-                    .filter(|o| *o != by)
-                    .all(|o| r.removed.contains(&o))
-            })
+        let log: Vec<_> = (0..s.nodes)
+            .flat_map(|i| sc.w.nodes[i].removal_log.iter().copied())
+            .collect();
+        let alone = (0..s.nodes as u8).filter(|o| *o != by).all(|o| {
+            log.iter()
+                .any(|l| l.node == o && l.real < tr && (l.statement || l.settled))
         });
-        let by_statement = evs
-            .iter()
-            .filter_map(|(_, e)| match e {
-                Ev::RemoveByStatement { target, .. } => Some(*target),
-                _ => None,
-            })
-            .collect::<Vec<u8>>();
-        let all_stated = (0..s.nodes as u8)
-            .filter(|o| Some(*o) != v.by)
-            .all(|o| by_statement.contains(&o));
-        if alone || all_stated {
-            return "KNOWN-C18-REMOVED (every other node was removed: a single node restored without the typed action)";
+        if alone {
+            return "KNOWN-C18-REMOVED (every other node was removed before the restore, each settled at its acknowledgement or by statement: a single node restored without the typed action)";
         }
     }
-    if evs.iter().any(|(_, e)| {
-        matches!(
-            e,
-            Ev::Config {
-                change: Change::Lease(_),
-                ..
-            }
-        )
-    }) && evs
-        .iter()
-        .any(|(_, e)| matches!(e, Ev::RecordLost(n) if Some(*n) == v.by))
+    // C14: a lease time lowered, then the whole disk of the grantor lost within one old lease time of
+    // the lowering (the record file with Lhw and the store go together).
     {
-        return "KNOWN-C14 (a lowered lease time, then the record file lost with Lhw on the node that gave the second grant)";
+        let mut lease = 24 * 3_600_000i64;
+        let mut lowered: Vec<(i64, i64)> = Vec::new(); // (time, old lease)
+        for (t, e) in &evs {
+            if let Ev::Config {
+                change: Change::Lease(x),
+                ..
+            } = e
+            {
+                if *x < lease {
+                    lowered.push((*t, lease));
+                }
+                lease = *x;
+            }
+        }
+        let dt = downtimes(s);
+        let disk_lost: Vec<i64> = evs
+            .iter()
+            .filter_map(|(t, e)| match e {
+                Ev::DiskLost(n) if *n == by => Some(*t),
+                Ev::RecordLost(n) if *n == by => {
+                    // with a store loss in the same downtime
+                    let same = dt[by as usize]
+                        .iter()
+                        .find(|(a, b)| *a <= *t && *t <= *b)
+                        .is_some_and(|(a, b)| {
+                            evs.iter().any(|(t2, e2)| {
+                                matches!(e2, Ev::StoreGone(m) if *m == by) && *a <= *t2 && *t2 <= *b
+                            })
+                        });
+                    same.then_some(*t)
+                }
+                _ => None,
+            })
+            .collect();
+        if lowered
+            .iter()
+            .any(|(tl, old)| disk_lost.iter().any(|t| *t > *tl && *t <= *tl + *old))
+        {
+            return "KNOWN-C14 (a lowered lease time, then the whole disk of the node that gave the second grant lost within one old lease time)";
+        }
+    }
+    // OPEN-C14-MIRROR (FINDINGS.md, F6): the mirror of C14, a real break the note does not list. The
+    // record file (with the Lhw windows) of the grantor is lost, the lease time is then lowered
+    // within one old lease time, and a start of the grantor whose store is created empty comes
+    // after the lowering: its Wl counts Lhw from the lowered value (or the running Wl of the first
+    // loss went with the store).
+    {
+        let mut lease = 24 * 3_600_000i64;
+        let mut lowered: Vec<(i64, i64)> = Vec::new();
+        for (t, e) in &evs {
+            if let Ev::Config {
+                change: Change::Lease(x),
+                ..
+            } = e
+            {
+                if *x < lease {
+                    lowered.push((*t, lease));
+                }
+                lease = *x;
+            }
+        }
+        let rec_lost: Vec<i64> = evs
+            .iter()
+            .filter_map(|(t, e)| match e {
+                Ev::RecordLost(n) | Ev::DiskLost(n) if *n == by => Some(*t),
+                _ => None,
+            })
+            .collect();
+        let store_lost: Vec<i64> = evs
+            .iter()
+            .filter_map(|(t, e)| match e {
+                Ev::StoreGone(n) | Ev::DiskLost(n) if *n == by => Some(*t),
+                _ => None,
+            })
+            .collect();
+        let starts: Vec<i64> = evs
+            .iter()
+            .filter_map(|(t, e)| matches!(e, Ev::Start(n) if *n == by).then_some(*t))
+            .collect();
+        let hit = lowered.iter().any(|(tl, old)| {
+            rec_lost.iter().any(|tr| *tr < *tl && *tl <= *tr + *old)
+                && starts.iter().any(|ts| {
+                    *ts > *tl
+                        && store_lost
+                            .iter()
+                            .any(|tg| *tg < *ts && !starts.iter().any(|t2| *tg < *t2 && *t2 < *ts))
+                })
+        });
+        if hit {
+            return "OPEN-C14-MIRROR (the record file lost, the lease time lowered within one old lease time, then a start with an empty store: the Wl counts the lowered Lhw; a real break, FINDINGS.md F6)";
+        }
     }
     if is_h1(s, v, true) {
         return "H1 (restore without the typed action, another store lost in the same outage)";
@@ -720,13 +840,31 @@ fn classify(s: &Spec, v: &Violation) -> &'static str {
     if is_h1(s, v, false) {
         return "H1-OLDWL (the H1 shape, but a Wl the grantor began before the other node's grant is still running; the grantor's Wl is older than the other grant)";
     }
-    if untyped_restore
-        && (0..s.nodes as u8).all(|n| {
-            evs.iter()
-                .any(|(_, e)| matches!(e, Ev::Restore { node, typed: false, .. } if *node == n))
-        })
+    // C18-ALL: every node that held the duplicated row was restored without the typed action from
+    // an image taken before the row was written, and none holds it at the second grant.
     {
-        return "KNOWN-C18-ALL (every serving node restored without the typed action)";
+        let sc = run(s, false);
+        let holders: Vec<u8> = (0..s.nodes as u8)
+            .filter(|n| {
+                evs.iter()
+                    .any(|(_, e)| matches!(e, Ev::Restore { node, typed: false, .. } if node == n))
+            })
+            .collect();
+        let none_holds = (0..s.nodes as u8).all(|n| {
+            sc.w.disk(n)
+                .store
+                .rows
+                .get(&v.addr)
+                .is_none_or(|r| r.client != Some(v.first_client))
+        });
+        let all_restored = (0..s.nodes as u8).all(|n| {
+            untyped_restores(&evs, n)
+                .iter()
+                .any(|(tr, tb)| *tb < first && first < *tr)
+        });
+        if !holders.is_empty() && all_restored && none_holds {
+            return "KNOWN-C18-ALL (every serving node restored without the typed action from an image taken before the row was written; none holds it)";
+        }
     }
     "UNCLASSIFIED"
 }
@@ -773,6 +911,12 @@ fn lane(
         let sv = run(&small, false).w.viol.first().cloned();
         let Some(sv) = sv else { continue };
         let class = classify(&small, &sv);
+        if std::env::var("DHCP_SIM_LIST").is_ok() {
+            eprintln!(
+                "CLASS seed {seed} {}",
+                class.split(' ').next().unwrap_or("?")
+            );
+        }
         *counts
             .entry(class.split(' ').next().unwrap_or("?").to_string())
             .or_default() += 1;
@@ -896,11 +1040,52 @@ fn dhcp_sim_seed_4439_settle_deadline_survives_a_store_restore() {
     assert!(!run_with(&s, false, &[]).w.has_code("P1"));
 }
 
-/// Seed 13882 is a remaining break (FINDINGS.md, F5): an admin removes a member that lost its store
-/// (not settled); the removal ends the not-checked Wl and the active gives an address that the
-/// removed member had given from rows it lost. The test records that the simulator finds it.
+/// Seed 13882 (FINDINGS.md, F5): an admin removes a member that lost its store (not settled). The
+/// removal carries the member's settle deadline as a confirm-by time, so the not-checked Wl runs on
+/// (rule 2, rule 6) and P holds; with `RemovedConfirmsAtOnce` the removal ends the Wl and the active
+/// gives an address that the removed member had given from rows it lost.
 #[test]
-fn dhcp_sim_seed_13882_removal_of_an_unsettled_member_is_found() {
+fn dhcp_sim_seed_13882_removal_of_an_unsettled_member_waits_until_its_confirm_by_time() {
     let s = gen_spec(13882);
-    assert!(run_with(&s, false, &[]).w.has_code("P1"));
+    assert!(
+        !run_with(&s, false, &[]).w.has_code("P1"),
+        "seed 13882 violates P1 with the rules as designed"
+    );
+    assert!(
+        run_with(&s, false, &[Mutation::RemovedConfirmsAtOnce])
+            .w
+            .has_code("P1"),
+        "seed 13882 must violate P1 with RemovedConfirmsAtOnce"
+    );
+}
+
+/// Seeds of the first 20,000-schedule run that the old classifier called KNOWN-C18-REMOVED but that
+/// are F5: a removed member that was not settled. With the confirm-by time they hold P; with
+/// `RemovedConfirmsAtOnce` they violate again.
+#[test]
+fn dhcp_sim_seeds_of_the_old_removed_class_are_f5() {
+    for seed in [1696, 1849, 2197, 3012, 3836, 4446, 5732, 5813] {
+        seed_breaks(seed, &[Mutation::RemovedConfirmsAtOnce]);
+    }
+}
+
+/// Seeds 7208 and 12203 are F6 (FINDINGS.md, OPEN-C14-MIRROR): the record file is lost, the lease
+/// time is lowered, and a start with an empty store counts Wl from the lowered value. A real break
+/// of the design that is open: the test records that the simulator still finds it, and must be
+/// turned round when the note closes it.
+#[test]
+fn dhcp_sim_seeds_7208_and_12203_open_c14_mirror_still_violate() {
+    for seed in [7208, 12203] {
+        let s = gen_spec(seed);
+        let sc = run_with(&s, false, &[]);
+        let v = sc.w.viol.first().expect("a violation");
+        assert_eq!(v.code, "P1");
+        let small = shrink(s, "P1");
+        let sv = run(&small, false).w.viol.first().cloned().expect("shrunk");
+        assert!(
+            classify(&small, &sv).starts_with("OPEN-C14-MIRROR"),
+            "seed {seed}: {}",
+            classify(&small, &sv)
+        );
+    }
 }

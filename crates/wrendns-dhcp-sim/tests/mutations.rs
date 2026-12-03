@@ -255,9 +255,10 @@ fn dhcp_sim_seq_55_has_no_duplicate_even_without_the_recheck() {
     }
 }
 
-/// Rule 6 (RECLOSS, C37): a store created empty is lost only while the record exists. The settled
-/// rule and the not-checked Wl cover the schedule too, so it takes both breaks together (and each
-/// alone is covered by the other).
+/// Rule 6 (RECLOSS, C16): a store created empty is lost only while the record exists. In this
+/// schedule (seq 56) the settled rule and the not-checked Wl cover it too, so it takes both breaks
+/// together. `tests/h1.rs` (`dhcp_sim_recloss_alone_*`) has the schedule that the mutation breaks
+/// alone: the replica's whole disk lost while the active is restored without the typed action.
 #[test]
 fn dhcp_sim_mut_rule6_record_loss_counts_as_lost_store() {
     let sc = s56(&with(&[LostOnlyWithRecord, UnsettledConfirms]));

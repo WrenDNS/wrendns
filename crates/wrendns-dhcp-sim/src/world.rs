@@ -86,6 +86,10 @@ pub enum Ev {
     StoreBroken(NodeId),
     /// The record file is gone.
     RecordLost(NodeId),
+    /// The whole disk of a node is lost or replaced by an image: the store, the record file and
+    /// the settle-deadline and first-start files are gone together (rule 6, "lost": a missing
+    /// marker means lost). The node starts as a new process with an empty store.
+    DiskLost(NodeId),
     /// Copies the store to image `u8`.
     Backup(NodeId, u8),
     /// Puts image `img` back as the store (the node is down), with or without the typed action.
@@ -681,7 +685,22 @@ impl World {
                 nd.disk.record = None;
                 nd.disk.l_hist.clear();
                 nd.disk.mclt_hist.clear();
+                nd.disk.removed_until.clear();
                 nd.disk.pending.clear();
+            }
+            Ev::DiskLost(n) => {
+                self.note(format!("whole disk of n{n} lost"));
+                let nd = &mut self.nodes[n as usize];
+                nd.disk.store_state = StoreState::Gone;
+                nd.disk.record = None;
+                nd.disk.l_hist.clear();
+                nd.disk.mclt_hist.clear();
+                nd.disk.removed_until.clear();
+                nd.disk.pending.clear();
+                // The settle-deadline file and the first-start marker are gone too: no marker
+                // means the empty store at the next start is lost.
+                nd.disk.settle_until = 0;
+                nd.disk.first_start_marker = false;
             }
             Ev::Backup(n, i) => {
                 self.note(format!("backup of the store of n{n} as image {i}"));

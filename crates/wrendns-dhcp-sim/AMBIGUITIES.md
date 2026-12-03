@@ -56,15 +56,27 @@ separates the two).
     beside the record. Taken: (b). With (a) a store restored from an old image brings back an older
     deadline and a member that lost its store looks settled again (seed 4439).
 19. **Rule 6, the first-start marker.** The note says the join writes it and the first start consumes
-    it. Taken: a file of its own that `RecordLost` and `StoreGone` leave alone; a whole-disk loss
-    is not modelled.
+    it. Taken: a file of its own that `RecordLost` and `StoreGone` leave alone; `DiskLost` (the whole
+    disk: store, record, settle deadline and marker) removes it, so the empty store of the next start
+    is lost.
 20. **Rule 6, the re-check at an activation.** The note says the flag is cleared and the not-checked Wl
     starts from the activation. Taken: any not-checked Wl that was running is replaced by a new one from
     the activation; members re-confirm with their next message (at most 5 s later) and the wait is then
     dropped as for a start.
-21. **Rule 2, the settle carry.** The note says a version carries the writer's settle deadline or the
-    end of its running not-checked Wl. Taken: a duration from the writing; the added node applies it
-    only when the version newly adds it (its stored record did not list it in the set).
+21. **Rule 2, the confirm-by time of a removal.** The note says a version that removes a node carries
+    it as a duration that each node keeps from receipt. Taken: `Record::removed_wait`, with the
+    receiver's deadline in `Disk::removed_until` (the relay factor 1.004 for a node that adopts the
+    version, none for the writer). A node that stores a removal it did not have sets the deadline; a
+    rewritten removal (a later value) raises it. The removed node refuses to store a version whose
+    value is below its own settle deadline, so its stored version does not show the acknowledgement.
+    The active rewrites a pending removal (a new counter) when the node reports a later deadline; a
+    node it has never heard from counts as not settled for a Wl. The settle carry of a version that
+    adds a node (the former F1 rule) is dropped.
+22. **Rule 2, the windows in the record.** The record carries the MCLT*w* and Lhw windows still
+    running as durations from the send; a node that adopts a version raises its own windows to them
+    (receipt plus the duration, with the relay factor). The model sets them when it sends a version
+    and does not raise a running wait when a node learns a larger window (the replay of the 38
+    schedules did not need it).
 
 ## Sequences that are not encoded, and why
 

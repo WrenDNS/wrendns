@@ -1,6 +1,7 @@
 # Findings of the DHCP failover simulator
 
-The simulator models the failover rules of `docs/design/dhcp.md` (revision 5, section 4.5) and searches
+The simulator models the failover rules of `docs/design/dhcp.md` (revision 5 with its two simulator
+rounds, section 4.5) and searches
 for schedules that give one address to two clients at the same time. Nothing here is product code.
 
 Replay one schedule:
@@ -78,7 +79,7 @@ simulator round) and in the model, as the default behaviour; each old break is a
 | H1 | Rule 6, "Checked": only a *settled* member confirms; the settle deadline is raised to the end of the Wl of a store found lost, restored or older; every message carries the settled bit | `Node::settled`, `Disk::settle_until`, `start_wait`, `compare_heads` | `UnsettledConfirms` |
 | B2571 | Rule 6, "Re-check after an unseen active": elected at an epoch above the record's epoch + 1 clears the flag and starts the not-checked Wl | `Node::take_over` | `NoRecheckAfterUnseenActive` |
 | RECLOSS | Rule 6, "lost": a store created empty at any start but the first; the join's first-start marker | `Disk::first_start_marker`, `Node::start` | `LostOnlyWithRecord` |
-| F1 (laundering through an added member) | Rule 2: a version that adds a node carries its writer's settle deadline | `Record::settle_carry`, `Node::settle_carry_now`, `adopt_records` | `NoSettleCarry` |
+| F1 (laundering through an added member) | Rule 2: a version that adds a node carries its writer's settle deadline. Dropped in the second round (see below) | | |
 
 Two details the first design left open, both settled by the simulator:
 
@@ -98,9 +99,8 @@ Findings that the new rules do not separate:
   model: after C dies A has no majority of three voters, so its election lease ends within 15 s.
   The re-check covers the form where a third voter keeps the lease; no schedule of this crate reaches
   it.
-- `NoSettleCarry` is shown by a mechanism test (`dhcp_sim_f1_*`: the added member is unsettled) and
-  by no duplicate: neither a fixed schedule nor 20,000 random ones (two parts of 5,000 with the
-  mutation on gave the same counts) separate it.
+- `NoSettleCarry` (F1) was shown by a mechanism test and by no duplicate: neither a fixed schedule
+  nor 20,000 random ones separated it. It is dropped in the second round.
 - The seeds 97, 2571 and 3628 of the first run no longer reproduce on the code of the first run
   either (the generator changed afterwards); they are not tested.
 
@@ -119,7 +119,7 @@ Findings that the new rules do not separate:
 
 No model bug and no assumption break was found in these runs.
 
-### F5: the removal of a member that is not settled ends the not-checked Wl
+### F5: the removal of a member that is not settled ends the not-checked Wl (closed in the second round)
 
 - **Schedule** (seed 13882, shrunk to 6 groups, pair with a witness, automatic, two addresses). N0 is
   cut off; N1 is elected with the witness, drops N0 (empty set), gives client 1 address 1 and extends
@@ -136,12 +136,115 @@ No model bug and no assumption break was found in these runs.
 - **Why it is a break and not C18.** N0's store is intact. The rows that N0 does not hold were
   written by N1 and lost with N1's store; N1's Wl (and its settle deadline) covered them, and the
   removal ended that protection without a wait of N0's own.
-- **A fix to consider.** A removal of a member whose last message said it was not settled leaves the
-  not-checked Wl running, or starts a Wl from the removal (as a removal by statement does). It costs a
-  wait only in this rare case. Not applied: the owner decides.
-- **Seeds.** 13882 (`dhcp_sim_seed_13882_removal_of_an_unsettled_member_is_found`). The class
-  KNOWN-C18-REMOVED may hide more of the same, because a removed node that lost its store ends the
-  wait in the same way; the classifier does not separate them.
+- **A fix that is not enough.** A removed member's settle deadline kept by the active only (it keeps
+  its Wl) does not stop schedule S5b (manual, three nodes): A (restored without the typed action) is
+  not checked because B lost its store; C joins and lacks X's row; B's removal is acknowledged; A
+  restarts and C is promoted online. C's record lists B as removed, so C is checked at once and gives
+  X's address to Y after W. Every node that is not checked needs the removed member's bound.
+- **Seeds.** 13882 (`dhcp_sim_seed_13882_removal_of_an_unsettled_member_waits_until_its_confirm_by_time`).
+  The class KNOWN-C18-REMOVED hid more of the same: see the replay below.
+
+#### The fix (second round)
+
+Rule 2: a version that removes a node carries a confirm-by time for it as a duration (the node's
+settle deadline as its last message gave it, or the statement plus Wl); every node that stores the
+version keeps it as a deadline counted from receipt. The removed node acknowledges only if its own
+settle deadline is not later. Rule 6: "checked" also needs the confirm-by time of every removed
+member to have passed. Model: `Record::removed_wait`, `Disk::removed_until`, `Msg::settle_left`,
+`is_checked`, `adopt_records` (the refusal), `advance_pending` (the rewrite), `remove_by_statement`.
+Mutations: `RemovedConfirmsAtOnce` (seed 13882, S5b, the statement variant of S5b),
+`ConfirmByActiveOnly` (S5b only: the replication is needed). Sequences 57 and 58 of the note.
+Cost: none for a clean restart, a power cut where every node returns, or a dead primary (no
+removal); an acknowledged removal of a settled node costs zero; of a node that is not settled, nobody
+waits longer than if the node had stayed. A removal by statement adds a wait for nodes that start,
+re-check or are promoted within Wl of the statement: ask the owner (the cheaper option is the
+removed node's last reported deadline plus a new C18 exception for the removal by statement of the
+only holder of a restored node's newer rows).
+
+### F6: the lease time lowered after the record was lost (OPEN, a real break; the mirror of C14)
+
+- **Schedule** (seed 12203, shrunk to 5 groups, a single node, two addresses, manual). Client 0 gets
+  address 1 and its lease is extended to 24 h (until 90,143 s). At 4,853 s the whole disk is lost
+  (store and record file in one downtime). At 6,571 s the lease time is lowered to 2 h in the
+  configuration; the node is down. At 7,082 s it starts with an empty store: Wl (store lost) counts
+  the lowered Lhw (2 h, about 7,289 s), the operator switches on a new record (a second Wl of the same
+  length), and at 14,419 s client 1 gets address 1 while client 0 holds it until 90,143 s.
+- **Rule sentence that allowed the second grant.** Rule 5/Quantities: Wl = (Lhw + I) × (1 + ρ) + D,
+  "Lhw is the largest lease time in use now or within the last Lhw (rule 2)"; the node has no record
+  and with it no window of the old value, so Lhw is the configured value. This is row C14's mechanism
+  ("Wl uses Lhw from the record file, which a whole-disk loss also loses") in the other order: the
+  note lists a lowering before the loss only.
+- **Seed 7208** (7 groups) is the same with a second store loss: the first loss starts a 24 h Wl;
+  the lease time is lowered to 4 h while the record is lost; a new record carries 4 h and no window;
+  the store is lost again at 64,426 s, which takes the running Wl with it (it lives in the lease
+  store); the second Wl counts 4 h and ends before client 0's lease.
+- **Fix to consider.** The one C14 names (a configuration field per pool with the old lease time and
+  its end, set by the primary) closes both. A cheaper one for seed 7208 only: a new Wl never ends
+  before the settle deadline of an earlier loss (the settle-deadline file survives a store loss).
+  Not applied: the owner decides.
+- **Seeds.** 7208 and 12203 (`dhcp_sim_seeds_7208_and_12203_open_c14_mirror_still_violate`), class
+  OPEN-C14-MIRROR. Both were counted as KNOWN-C14 by the loose classifier of the first round.
+
+## The second round (2026-12-03)
+
+Changes: F5 fixed (above); the record carries the MCLT*w* and Lhw windows as durations (a node that
+adopts the record gets them back; before, the model kept them on the disk only and `RecordLost`
+cleared them for good); the settle carry of F1 dropped (redundant once a removal carries a confirm-by
+time: no schedule needed it); a whole-disk loss modelled (`Ev::DiskLost`: store, record file,
+settle-deadline file and first-start marker go together; the next start finds an empty store and no
+marker, so the store is lost); RECLOSS shown alone (`recloss_alone` in `tests/h1.rs`: the replica's
+whole disk lost while the active is restored from an image older than their first contact, so no
+heads can show the loss; with `LostOnlyWithRecord` alone the duplicate follows).
+
+The classifier is narrower now (`tests/random.rs`): every class needs the timing of the note's
+exception (restore from an image taken before the earlier holder's ACK, after it), KNOWN-C18-REMOVED
+needs every other node removed before the restore, each settled at its acknowledgement or by
+statement (the model logs removals for this), KNOWN-C14 needs the whole disk lost within one old
+lease time of a lowering, KNOWN-C18-ALL needs every node restored from images older than the row and
+none to hold it.
+
+### Replay of the 38 schedules of the first run (28 KNOWN-C18-REMOVED, 10 KNOWN-C14), new code
+
+- 27 of the 28 KNOWN-C18-REMOVED schedules no longer violate. They were F5: with
+  `RemovedConfirmsAtOnce` they violate again and the narrowed classifier calls them UNCLASSIFIED
+  (seeds 1696, 1849, 2197, 3012, 3836, 4446, 5732, 5813, 6254, 6926, 7573, 8241, 8669, 9553, 10492,
+  11442, 12300, 12721, 13471, 13532, 14142, 16024, 16081, 17282, 17661, 17746, 19687). One remains a
+  true KNOWN-C18-REMOVED (seed 12423).
+- 8 of the 10 KNOWN-C14 schedules stay KNOWN-C14 (319, 923, 3513, 8713, 10645, 10779, 11551, 17710):
+  the windows in the record do not help, because a whole-disk loss loses them with the record.
+- 2 move to UNCLASSIFIED and are F6 (7208, 12203).
+- The model gap (the record did not carry the windows) was real, but carrying them removed none of
+  the 10: all ten still violate (eight as C14, two as F6).
+
+### The run after the second round
+
+20,000 random schedules (seeds 1 to 20,000, four parts of 5,000 on 8 threads, release build, about
+14 minutes in all). 112 schedules end in a duplicate address (140 before). Classes:
+
+| Class | Schedules | What it is |
+|---|---|---|
+| KNOWN-C18 | 100 | a single node restored without the typed action from an image older than the first grant; the note lists it |
+| KNOWN-C14 | 9 | a lease time lowered, then the whole disk lost within one old lease time; the note lists it |
+| KNOWN-C18-REMOVED | 1 | the node left after every other was removed (settled at the acknowledgement, or by statement) before the restore |
+| OPEN-C14-MIRROR | 2 | F6 above (seeds 7208, 12203): a real break, open |
+| UNCLASSIFIED, H1, RECLOSS, B2571, F5 | 0 | fixed or none |
+| KNOWN-C18-ALL | 0 | (none in these seeds) |
+
+No model bug and no assumption break was found in these runs. Run with `DHCP_SIM_LIST=1` to print the
+class of every violating seed (`CLASS seed N class`).
+
+### Not applied: epoch gaps (owner decision)
+
+The open finding that an election at an epoch above the record's epoch + 1 can happen without another
+winner is partly refuted: `election.rs` keeps the same epoch for a renewal after a lapse (also after a
+witness restart; `failover.rs` resumes the epoch), so a lease lost to a witness blip does not leave a
+gap. The residual (a rival's pre-vote passes and its real vote fails after granting at e + 1; the
+active steps down and wins e + 2 with a member down, so it re-checks and new devices wait up to
+24 h 15 min) is rare. Two options for the owner: narrow the re-check (each voter reports the highest
+epoch in which it granted a real vote to another candidate; the cluster crate and ADR-056's
+simulator change; no cost in section 1.1), or write the cost into rows 1 and 5 as a footnote. Neither
+is applied. The simulator elects at epoch + 1 after every lapse (`world.rs`), unlike `election.rs`;
+that is harmless for the re-check, because the gap stays + 1.
 
 ## Mutations
 
@@ -150,9 +253,11 @@ any schedule in the first build; the review made five of them live. `ContactBNoS
 not caught by any schedule, and the merge-conflict path of rule 8 cannot be reached in the model.
 
 The mutations of the first round: `UnsettledConfirms` (H1; sequence 53 variants, `tests/h1.rs`, seeds
-58, 258, 1085, 2252, 4763, 6348 and, slowly, 4003), `NoRecheckAfterUnseenActive` (B2571; sequence 54),
-`LostOnlyWithRecord` (RECLOSS; sequence 56, only with `UnsettledConfirms` too) and `NoSettleCarry`
-(F1; a mechanism test, no duplicate).
+58, 258, 1085, 2252, 4763, 6348 and, slowly, 4003), `NoRecheckAfterUnseenActive` (B2571; sequence 54)
+and `LostOnlyWithRecord` (RECLOSS; sequence 56 only with `UnsettledConfirms` too, and alone in
+`dhcp_sim_recloss_alone_*`). `NoSettleCarry` is gone with the carry. The second round adds
+`RemovedConfirmsAtOnce` (seed 13882, sequence 58, its statement variant, eight seeds of the old
+removed class) and `ConfirmByActiveOnly` (sequence 58).
 
 ## What the simulator does not cover
 
@@ -168,11 +273,14 @@ The mutations of the first round: `UnsettledConfirms` (H1; sequence 53 variants,
 - The single-node restore detector (C18) and a removed node switched on again (C10: not reproduced).
 - The "empty record set" image variant of sequence 39.
 - The stored-version path of rule 3 (b).
-- A whole disk lost (store, record file and first-start marker together): the node cannot tell it from
-  a first start (C14's neighbour); the marker is its own file in the model and `RecordLost` leaves it.
-- A duplicate that needs the settle carry of a version that adds a node (F1): no schedule found.
+- A whole disk lost is modelled (`Ev::DiskLost`), but the random generator still draws it as a store
+  loss and a record loss in one downtime (the same effect); a whole-disk image restore of a member
+  is an untyped restore (the note's exception) and is not drawn separately.
+- A running wait that is raised when a node learns a larger MCLT*w* or Lhw from an adopted record: not
+  modelled (no schedule needed it).
 - A third voter that keeps a three-node election lease while the intermediate active's only witness
   is gone (sequence 55 as written): the model has a witness only with two nodes.
-- F5 is open; its classifier shares a class with the listed C18 after a removal.
+- F6 is open (OPEN-C14-MIRROR counts it and does not fail the random test).
+- The epoch-gap options (above): neither is built.
 - An admin's early end of Wl and the settle deadline: the model's `end_waits` leaves the deadline, but
   the random search does not use the early end.

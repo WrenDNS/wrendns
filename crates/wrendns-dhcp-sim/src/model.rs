@@ -171,9 +171,13 @@ pub enum Mutation {
     /// Rule 6 (RECLOSS): a store created empty at a start is lost only when the node's record
     /// exists (no first-start marker). This is the break of finding RECLOSS.
     LostOnlyWithRecord,
-    /// Rule 2 (F1): a version that adds a node carries no settle deadline for it, so an unchecked
-    /// or unsettled writer can launder its knowledge through the added node.
-    NoSettleCarry,
+    /// Rule 2 and rule 6 (F5): a removed member stops counting at once (no confirm-by time), so
+    /// the removal of a member that is not settled ends a not-checked Wl. This is the break of
+    /// finding F5.
+    RemovedConfirmsAtOnce,
+    /// Rule 2 (F5): only the node that writes the removal keeps the confirm-by time; the other
+    /// nodes that store the version do not. Shows that the replication is needed.
+    ConfirmByActiveOnly,
 }
 
 /// A set of mutations.
@@ -415,10 +419,14 @@ pub struct Record {
     pub lease: Ms,
     /// "A version that adds a node carries the active's heads."
     pub added: BTreeMap<NodeId, BTreeMap<Gen, u64>>,
-    /// Rule 2 (F1): per added node, how long from the writing its settle deadline lies ahead: the
-    /// writer's own, or the end of its running not-checked Wl (the knowledge the heads carry is
-    /// only as good as the writer's).
-    pub settle_carry: BTreeMap<NodeId, Ms>,
+    /// Rule 2 (F5): per removed node, its *confirm-by* time as a duration: the node's settle
+    /// deadline as its last message gave it (zero if it was settled), or the statement plus Wl.
+    /// Each node that stores the version keeps it as a deadline counted from receipt.
+    pub removed_wait: BTreeMap<NodeId, Ms>,
+    /// Rule 2: "the MCLTw and Lhw windows" as durations still to run: (superseded MCLT, time left).
+    pub mclt_win: Vec<(Ms, Ms)>,
+    /// Rule 2: the Lhw windows: (superseded lease time, time left).
+    pub l_win: Vec<(Ms, Ms)>,
 }
 
 impl Record {
@@ -498,6 +506,9 @@ pub struct Disk {
     /// store is readable and this has passed. It only moves later; an admin's early end of Wl leaves
     /// it. Rewritten at a start like the record's windows (rule 7).
     pub settle_until: Ms,
+    /// Rule 2 (F5): per removed node, the stored *confirm-by* deadline (rule 7): until then the
+    /// node's missing confirmation still counts. Beside the record.
+    pub removed_until: BTreeMap<NodeId, Ms>,
     /// The highest epoch the node saw.
     pub epoch: u64,
     /// The persisted cluster role (manual mode keeps a primary a primary across a restart).
@@ -529,6 +540,8 @@ pub struct Msg {
     pub heads: Heads,
     /// Rule 6: whether the sender is settled (its store is readable and its settle deadline passed).
     pub settled: bool,
+    /// Rule 2 (F5): how long its settle deadline still lies ahead, as a duration (zero if settled).
+    pub settle_left: Ms,
     /// The sender's stored record: (e, v, automatic, voters).
     pub rec_info: Option<(u64, u64, bool, u32)>,
     /// The versions the sender sends (it travels on the lease stream).
@@ -685,6 +698,30 @@ pub struct Violation {
     pub by: Option<NodeId>,
     /// For P1: what allowed the second grant (the node's own account).
     pub why: String,
+    /// For P1: the address.
+    pub addr: Addr,
+    /// For P1: the earlier holder.
+    pub first_client: ClientId,
+    /// For P1: the real time of the earlier holder's ACK.
+    pub first_real: Ms,
+    /// For P1: the node that gave the earlier holder its lease.
+    pub first_by: Option<NodeId>,
+}
+
+/// A removal that took effect (audit only, for the classifier of the random search).
+#[derive(Clone, Copy, Debug)]
+pub struct RemovalLog {
+    /// The removed node.
+    pub node: NodeId,
+    /// The node that wrote it.
+    pub writer: NodeId,
+    /// Whether the removed node reported itself settled in its last message before the removal took
+    /// effect (an acknowledged removal).
+    pub settled: bool,
+    /// Whether it was a removal by statement (or a new record).
+    pub statement: bool,
+    /// Real time.
+    pub real: Ms,
 }
 
 /// The trace.
@@ -807,6 +844,8 @@ pub struct Peer {
     pub last_msg: Ms,
     /// Its epoch in that message.
     pub epoch: u64,
+    /// How long its settle deadline lay ahead in that message (rule 2, F5).
+    pub settle_left: Ms,
 }
 
 /// A node.
@@ -856,6 +895,8 @@ pub struct Node {
     pub kept_back_rel: BTreeMap<Addr, Ms>,
     /// `RestartKeepsBack`: the same, rewritten at the start as an absolute local time.
     pub kept_back: BTreeMap<Addr, Ms>,
+    /// Audit only: the removals this node wrote that took effect (never read by a rule).
+    pub removal_log: Vec<RemovalLog>,
 }
 
 /// What `answer` decided, for the audit and the trace.
@@ -886,6 +927,7 @@ impl Node {
                 typed_restore: false,
                 first_start_marker: true,
                 settle_until: 0,
+                removed_until: BTreeMap::new(),
                 epoch: 1,
                 primary: false,
                 offline_promoted: false,
@@ -915,6 +957,7 @@ impl Node {
             started_local: 0,
             kept_back_rel: BTreeMap::new(),
             kept_back: BTreeMap::new(),
+            removal_log: Vec::new(),
         }
     }
 
@@ -1040,23 +1083,14 @@ impl Node {
         self.disk.store_state == StoreState::Ok && self.now(cx) >= self.disk.settle_until
     }
 
-    /// Rule 2 (F1): how long from now a node added by this node's version stays unsettled: this
-    /// node's own settle deadline or, when it is not checked, the end of its running not-checked Wl,
-    /// whichever is later (never below zero).
-    fn settle_carry_now(&self, cx: &Cx) -> Ms {
-        if cx.mu.has(Mutation::NoSettleCarry) {
-            return 0;
+    /// Rule 2 (F5): how long from now this node's settle deadline lies ahead, as a duration (zero
+    /// when it has passed). A node whose store is not readable counts as not settled for a long
+    /// time: it reports the length of a Wl.
+    pub fn settle_left(&self, cx: &Cx) -> Ms {
+        if self.disk.store_state != StoreState::Ok {
+            return self.wl_len(cx);
         }
-        let now = self.now(cx);
-        let mut end = self.disk.settle_until;
-        if !self.is_checked(cx) {
-            for w in &self.disk.store.waits {
-                if w.long && w.cause == NOT_CHECKED {
-                    end = end.max(w.until);
-                }
-            }
-        }
-        (end - now).max(0)
+        (self.disk.settle_until - self.now(cx)).max(0)
     }
 
     /// Whether any wait runs (rule 3: "it is in no wait (rule 5)").
@@ -1103,11 +1137,24 @@ impl Node {
             return true;
         }
         let Some(rec) = self.rec() else { return false };
-        cx.cfg
-            .members
-            .iter()
-            .filter(|m| **m != self.id && !rec.nonserving.contains(m) && !rec.removed.contains(m))
-            .all(|m| self.confirmed.contains(m))
+        let now = self.now(cx);
+        // Rule 6 (F5): "and the confirm-by time of every member the record lists as removed
+        // (rule 2) has passed".
+        let removed_done = cx.mu.has(Mutation::RemovedConfirmsAtOnce)
+            || rec
+                .removed
+                .iter()
+                .filter(|m| **m != self.id)
+                .all(|m| self.disk.removed_until.get(m).is_none_or(|u| now >= *u));
+        removed_done
+            && cx
+                .cfg
+                .members
+                .iter()
+                .filter(|m| {
+                    **m != self.id && !rec.nonserving.contains(m) && !rec.removed.contains(m)
+                })
+                .all(|m| self.confirmed.contains(m))
     }
 
     /// Decision 13 (a) (rule 5: "Wl for a store lost, unreadable, restored, not checked (decision 13)"):
@@ -1999,6 +2046,12 @@ impl Node {
         let recs = if active || self.primary {
             let mut v: Vec<Record> = self.rec().into_iter().cloned().collect();
             v.extend(self.disk.pending.iter().map(|p| p.rec.clone()));
+            // Rule 2: the record carries the MCLTw and Lhw windows, as durations from the send.
+            let (mw, lw) = self.windows_left(now);
+            for r in &mut v {
+                r.mclt_win = mw.clone();
+                r.l_win = lw.clone();
+            }
             v
         } else {
             Vec::new()
@@ -2013,6 +2066,7 @@ impl Node {
             n_at_send: self.disk.store.cur_n,
             heads: self.my_heads(cx),
             settled: self.settled(cx),
+            settle_left: self.settle_left(cx),
             rec_info: self.rec_info(),
             recs,
             body,
@@ -2082,6 +2136,7 @@ impl Node {
                 rec: m.rec_info,
                 last_msg: now,
                 epoch: m.epoch,
+                settle_left: m.settle_left,
             },
         );
         self.compare_heads(cx, m.from, &m.heads, m.settled);
@@ -2268,6 +2323,28 @@ impl Node {
             if !adopt {
                 continue;
             }
+            // Rule 2 (F5): a node acknowledges a version that removes it "only if its own settle
+            // deadline is not later" than the confirm-by time the version carries for it. It keeps
+            // the older record, so its stored version does not show the acknowledgement.
+            if r.removed.contains(&self.id)
+                && !self.rec().is_some_and(|x| x.removed.contains(&self.id))
+                && !cx.mu.has(Mutation::RemovedConfirmsAtOnce)
+            {
+                let by = r.removed_wait.get(&self.id).copied().unwrap_or(0);
+                let own = self.settle_left(cx);
+                if own > by {
+                    self.log(cx, || {
+                        format!(
+                            "does not acknowledge its removal (e{} v{}): settle deadline {:.0}s ahead, the version carries {:.0}s",
+                            r.e,
+                            r.v,
+                            own as f64 / 1000.0,
+                            by as f64 / 1000.0
+                        )
+                    });
+                    continue;
+                }
+            }
             // A promoted primary does not adopt a lower record over its own at a higher epoch.
             self.log(cx, || {
                 format!(
@@ -2276,13 +2353,7 @@ impl Node {
                 )
             });
             let was_in_set = self.rec().is_some_and(|x| x.set.contains(&self.id));
-            self.store_record(cx, r.clone(), now);
-            if r.set.contains(&self.id) && !was_in_set {
-                // Rule 2 (F1): a version that adds this node carries the settle deadline of its writer.
-                if let Some(c) = r.settle_carry.get(&self.id).copied().filter(|c| *c > 0) {
-                    self.disk.settle_until = self.disk.settle_until.max(now + c);
-                }
-            }
+            self.store_record(cx, r.clone(), now, true);
             if r.set.contains(&self.id) {
                 // Rule 6: acknowledgements "counted" only if the node was in the writer's set and
                 // current up to the heads that added it.
@@ -2305,11 +2376,64 @@ impl Node {
         self.disk.pending.clear();
     }
 
+    /// Rule 2: the windows still running, as durations from `now`.
+    fn windows_left(&self, now: Ms) -> (Vec<(Ms, Ms)>, Vec<(Ms, Ms)>) {
+        let f = |h: &Vec<(Ms, Ms)>| {
+            h.iter()
+                .filter(|(_, u)| *u > now)
+                .map(|(v, u)| (*v, *u - now))
+                .collect::<Vec<_>>()
+        };
+        (f(&self.disk.mclt_hist), f(&self.disk.l_hist))
+    }
+
     /// Rule 2: "MCLT*w* is the largest MCLT of the current version and of each version superseded
     /// less than that version's MCLT × (1 + ρ) ago, counted from when this node stored the
     /// superseding version; Lhw likewise. Each superseded value is stored with the end of its
     /// window".
-    fn store_record(&mut self, cx: &Cx, r: Record, now: Ms) {
+    fn store_record(&mut self, cx: &Cx, r: Record, now: Ms, adopted: bool) {
+        // Rule 2 (F5): "Each node that stores the version keeps it [the confirm-by time] as a
+        // deadline counted from receipt, with rule 7's factor 1.004 for each relay." A removal that
+        // is new to this node sets the deadline; a rewritten removal (a later value) raises it.
+        let factor = if cx.mu.has(Mutation::NoRelayFactor) || !adopted {
+            1.0
+        } else {
+            RELAY
+        };
+        for n in &r.removed {
+            let Some(d) = r.removed_wait.get(n).copied() else {
+                continue;
+            };
+            let until = now + ((d as f64) * factor) as Ms;
+            let old = self.disk.record.as_ref();
+            let was_removed = old.is_some_and(|o| o.removed.contains(n));
+            let same = old.is_some_and(|o| o.removed_wait.get(n) == Some(&d));
+            if adopted && cx.mu.has(Mutation::ConfirmByActiveOnly) {
+                continue;
+            }
+            if !was_removed {
+                self.disk.removed_until.insert(*n, until);
+            } else if !same {
+                let e = self.disk.removed_until.entry(*n).or_insert(0);
+                *e = (*e).max(until);
+            }
+        }
+        if adopted {
+            // Rule 2: a node that adopts the record gets the windows back (a node whose record file
+            // was lost has none); each window is a duration from receipt and only makes a wait later.
+            for (v, d) in &r.mclt_win {
+                let u = now + ((*d as f64) * factor) as Ms;
+                if !self.disk.mclt_hist.iter().any(|(x, y)| x == v && *y >= u) {
+                    self.disk.mclt_hist.push((*v, u));
+                }
+            }
+            for (v, d) in &r.l_win {
+                let u = now + ((*d as f64) * factor) as Ms;
+                if !self.disk.l_hist.iter().any(|(x, y)| x == v && *y >= u) {
+                    self.disk.l_hist.push((*v, u));
+                }
+            }
+        }
         if let Some(old) = self.disk.record.as_ref() {
             if !cx.mu.has(Mutation::NoWindows) {
                 if old.mclt != r.mclt {
@@ -2361,15 +2485,23 @@ impl Node {
             Change::Add(n) => {
                 new.set.insert(n);
                 new.removed.remove(&n);
+                new.removed_wait.remove(&n);
                 new.nonserving.remove(&n);
                 let heads: BTreeMap<Gen, u64> =
                     self.disk.store.head.iter().map(|(g, h)| (*g, *h)).collect();
                 new.added.insert(n, heads);
-                new.settle_carry.insert(n, self.settle_carry_now(cx));
             }
             Change::Remove(n) => {
                 new.set.remove(&n);
                 new.removed.insert(n);
+                // Rule 2 (F5): "For a removal the node acknowledges, it is the node's settle
+                // deadline as its last message to the active gave it (zero if it was settled)". A
+                // node never heard from is taken as not settled for a Wl.
+                let left = match self.peers.get(&n) {
+                    Some(p) => p.settle_left,
+                    None => self.wl_len(cx),
+                };
+                new.removed_wait.insert(n, left);
             }
             Change::Mclt(x) => new.mclt = x,
             Change::Lease(x) => new.lease = x,
@@ -2417,6 +2549,35 @@ impl Node {
     }
 
     fn advance_pending(&mut self, cx: &mut Cx, now: Ms) {
+        // Rule 2 (F5): a pending removal is rewritten (a new counter, a later confirm-by time) when
+        // the node it removes reports a settle deadline later than the one the version carries; the
+        // node does not acknowledge a version that carries less than its own deadline.
+        let mut bump = 0u64;
+        let mut raised: BTreeMap<NodeId, Ms> = BTreeMap::new();
+        for p in &mut self.disk.pending {
+            let mut changed = false;
+            let ns: Vec<NodeId> = p.rec.removed_wait.keys().copied().collect();
+            for n in ns {
+                let mut v = p.rec.removed_wait[&n];
+                if let Some(r) = raised.get(&n) {
+                    v = v.max(*r);
+                }
+                if p.needs.contains(&n) {
+                    if let Some(pe) = self.peers.get(&n) {
+                        v = v.max(pe.settle_left);
+                    }
+                }
+                if v != p.rec.removed_wait[&n] {
+                    p.rec.removed_wait.insert(n, v);
+                    raised.insert(n, v);
+                    changed = true;
+                }
+            }
+            if changed {
+                bump += 1;
+            }
+            p.rec.v += bump;
+        }
         while let Some(front) = self.disk.pending.first() {
             let ver = front.rec.ver();
             let acked = front.needs.iter().all(|n| {
@@ -2432,7 +2593,18 @@ impl Node {
             self.log(cx, || {
                 format!("record e{} v{} takes effect", p.rec.e, p.rec.v)
             });
-            self.store_record(cx, p.rec, now);
+            let eff_removed = self.rec().map(|r| r.removed.clone()).unwrap_or_default();
+            for n in p.rec.removed.difference(&eff_removed) {
+                let settled = self.peers.get(n).is_some_and(|pe| pe.settle_left == 0);
+                self.removal_log.push(RemovalLog {
+                    node: *n,
+                    writer: self.id,
+                    settled,
+                    statement: false,
+                    real: cx.real,
+                });
+            }
+            self.store_record(cx, p.rec, now, false);
         }
     }
 
@@ -2493,7 +2665,7 @@ impl Node {
                 )
             });
             self.disk.pending.clear();
-            self.store_record(cx, new, now);
+            self.store_record(cx, new, now, false);
             self.activate(cx, Some(old));
         } else if let Some(a) = self
             .acks
@@ -2518,15 +2690,13 @@ impl Node {
                 new.set.remove(&self.id);
                 // The version names this node active and serving: it is no longer a removed node.
                 new.removed.remove(&self.id);
+                new.removed_wait.remove(&self.id);
                 new.nonserving.remove(&self.id);
                 new.active = self.id;
                 let heads: BTreeMap<Gen, u64> =
                     self.disk.store.head.iter().map(|(g, h)| (*g, *h)).collect();
-                let carry = self.settle_carry_now(cx);
-                new.settle_carry.clear();
                 for n in &new.set {
                     new.added.insert(*n, heads.clone());
-                    new.settle_carry.insert(*n, carry);
                 }
                 self.log(cx, || {
                     format!(
@@ -2535,7 +2705,7 @@ impl Node {
                     )
                 });
                 self.disk.pending.clear();
-                self.store_record(cx, new, now);
+                self.store_record(cx, new, now, false);
                 self.activate(cx, Some(old));
             }
         }
@@ -2597,6 +2767,9 @@ impl Node {
         };
         rec.set.remove(&target);
         rec.removed.insert(target);
+        // Rule 2 (F5): "For a removal by statement, it is the statement plus Wl."
+        let wl = self.wl_len(cx);
+        rec.removed_wait.insert(target, wl);
         rec.v = if rec.writer == self.id && rec.e == self.epoch {
             rec.v + 1
         } else {
@@ -2605,8 +2778,15 @@ impl Node {
         rec.e = self.epoch;
         rec.writer = self.id;
         self.log(cx, || format!("removal of n{target} by statement"));
+        self.removal_log.push(RemovalLog {
+            node: target,
+            writer: self.id,
+            settled: false,
+            statement: true,
+            real: cx.real,
+        });
         self.disk.pending.clear();
-        self.store_record(cx, rec, now);
+        self.store_record(cx, rec, now, false);
         self.start_wait(cx, true, format!("statement removing n{target}"), now, None);
     }
 
@@ -2619,6 +2799,7 @@ impl Node {
         }
         let now = self.now(cx);
         let (mclt, lease) = (cx.prm.mclt, self.disk.cfg_lease.unwrap_or(cx.prm.lease));
+        let wl = self.wl_len(cx);
         let heads: BTreeMap<Gen, u64> =
             self.disk.store.head.iter().map(|(g, h)| (*g, *h)).collect();
         let rec = Record {
@@ -2627,7 +2808,10 @@ impl Node {
             writer: self.id,
             active: self.id,
             added: set.iter().map(|n| (*n, heads.clone())).collect(),
-            settle_carry: BTreeMap::new(),
+            // A node it cannot reach is removed by statement: the statement plus Wl (rule 2).
+            removed_wait: removed.iter().map(|n| (*n, wl)).collect(),
+            mclt_win: Vec::new(),
+            l_win: Vec::new(),
             set,
             nonserving: BTreeSet::new(),
             removed,
@@ -2637,8 +2821,17 @@ impl Node {
             lease,
         };
         self.log(cx, || "switches on a new record".to_string());
+        for n in &rec.removed {
+            self.removal_log.push(RemovalLog {
+                node: *n,
+                writer: self.id,
+                settled: false,
+                statement: true,
+                real: cx.real,
+            });
+        }
         self.disk.pending.clear();
-        self.store_record(cx, rec, now);
+        self.store_record(cx, rec, now, false);
         self.start_wait(cx, true, "new record".to_string(), now, None);
     }
 
@@ -2775,6 +2968,9 @@ impl Node {
             *u += dr;
         }
         self.disk.settle_until += dr;
+        for u in self.disk.removed_until.values_mut() {
+            *u += dr;
+        }
         self.disk.store.mark = now;
         self.disk.rec_mark = now;
         let keep_acks = cx.mu.has(Mutation::KeepAcksAcrossRestart);
@@ -2965,6 +3161,8 @@ pub fn initial_record(
         mclt: prm.mclt,
         lease: prm.lease,
         added: BTreeMap::new(),
-        settle_carry: BTreeMap::new(),
+        removed_wait: BTreeMap::new(),
+        mclt_win: Vec::new(),
+        l_win: Vec::new(),
     }
 }
