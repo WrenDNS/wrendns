@@ -1,29 +1,29 @@
 //! Seeded random schedules inside the assumptions A1 to A6. The count comes from the environment
 //! variable `DHCP_SIM_SCHEDULES` (default 10,000 in a release build, 300 in a debug build), the
 //! first seed from `DHCP_SIM_SEED` (default 1), the threads from `DHCP_SIM_THREADS` (default 6) and
-//! `DHCP_SIM_FIX` may switch on the suggested fixes of FINDINGS.md (`h1`, `empty`, `recloss`, comma
-//! separated).
+//! `DHCP_SIM_MUT` may switch on mutations for the whole run (names of `Mutation`, comma separated; for
+//! example `UnsettledConfirms`, to see the old H1 break again).
 //!
 //! A schedule that violates a property is shrunk (whole groups of events are dropped while the same
 //! violation remains) and printed as a minimal trace. Every distinct violation is classified from
 //! the shrunk schedule and the run itself:
 //!
-//! - `H1`: the second grant came from a node whose store was restored from an image without the
-//!   typed action, in one outage with another node's lost store, with no Wl started by the node;
 //! - `KNOWN-C18`: an untyped restore on a single node, or on the one node left after every other was
 //!   removed (the note's row C18, not covered);
+//! - `KNOWN-C18-REMOVED`: the same after every other node was removed (by a statement or an
+//!   acknowledged removal; the removed node may have lost its store, see FINDINGS.md, F5);
 //! - `KNOWN-C14`: a lowered lease time, then the record file (with Lhw) lost on the node that gave the
 //!   second grant (row C14, not covered);
 //! - `KNOWN-C18-ALL`: every serving node was restored without the typed action (the note: a cluster
 //!   cannot detect every node restored to one consistent point);
-//! - `B2571`: not H1 and gone when `EmptySetLimit` is on (an active with an empty set extends to L);
-//! - `RECLOSS`: gone when `RecordLossFix` is on (a node that lost its record with its store is
-//!   treated as a node just added);
-//! - `H1-VARIANT`: not matching the H1 shape, but gone when `H1Fix` is on;
-//! - `UNCLASSIFIED`: anything else; the test fails on these (and on any violation that is not P1).
+//! - `H1` and `H1-OLDWL`: the H1 shape still violates (it must not: rule 6 only counts a settled
+//!   member; a remaining one is a new break and the test fails);
+//! - `UNCLASSIFIED`: anything else (a remaining or new break of the rules, a model bug or an
+//!   assumption break); the test fails on these (and on any violation that is not P1).
 //!
-//! The classes `H1` and `B2571` are open breaks of the design (see FINDINGS.md); the test reports
-//! them and passes.
+//! The fixes of FINDINGS.md (settled members, re-check after an unseen active, a store created empty
+//! is lost after the first start) are the default; their mutations are `UnsettledConfirms`,
+//! `NoRecheckAfterUnseenActive` and `LostOnlyWithRecord`.
 
 #![allow(
     clippy::pedantic,
@@ -57,15 +57,16 @@ struct Spec {
     end: i64,
 }
 
-/// The fixes switched on for the whole run (`DHCP_SIM_FIX`).
+/// The mutations switched on for the whole run (`DHCP_SIM_MUT`).
 fn fixes() -> Vec<Mutation> {
-    let v = std::env::var("DHCP_SIM_FIX").unwrap_or_default();
+    let v = std::env::var("DHCP_SIM_MUT").unwrap_or_default();
     let mut out = Vec::new();
     for w in v.split(',') {
         match w.trim() {
-            "h1" => out.push(Mutation::H1Fix),
-            "empty" => out.push(Mutation::EmptySetLimit),
-            "recloss" => out.push(Mutation::RecordLossFix),
+            "UnsettledConfirms" => out.push(Mutation::UnsettledConfirms),
+            "NoRecheckAfterUnseenActive" => out.push(Mutation::NoRecheckAfterUnseenActive),
+            "LostOnlyWithRecord" => out.push(Mutation::LostOnlyWithRecord),
+            "NoSettleCarry" => out.push(Mutation::NoSettleCarry),
             _ => {}
         }
     }
@@ -696,7 +697,7 @@ fn classify(s: &Spec, v: &Violation) -> &'static str {
             .filter(|o| Some(*o) != v.by)
             .all(|o| by_statement.contains(&o));
         if alone || all_stated {
-            return "KNOWN-C18 (every other node was removed: a single node restored without the typed action)";
+            return "KNOWN-C18-REMOVED (every other node was removed: a single node restored without the typed action)";
         }
     }
     if evs.iter().any(|(_, e)| {
@@ -717,7 +718,7 @@ fn classify(s: &Spec, v: &Violation) -> &'static str {
         return "H1 (restore without the typed action, another store lost in the same outage)";
     }
     if is_h1(s, v, false) {
-        return "H1-OLDWL (the H1 shape, but a Wl the grantor began before the other node's grant is still running; H1Fix does not cover it)";
+        return "H1-OLDWL (the H1 shape, but a Wl the grantor began before the other node's grant is still running; the grantor's Wl is older than the other grant)";
     }
     if untyped_restore
         && (0..s.nodes as u8).all(|n| {
@@ -726,21 +727,6 @@ fn classify(s: &Spec, v: &Violation) -> &'static str {
         })
     {
         return "KNOWN-C18-ALL (every serving node restored without the typed action)";
-    }
-    if !run_with(s, false, &[Mutation::RecordLossFix])
-        .w
-        .has_code("P1")
-    {
-        return "RECLOSS (a node that lost its record with its store is treated as just added; gone with RecordLossFix)";
-    }
-    if !run_with(s, false, &[Mutation::EmptySetLimit])
-        .w
-        .has_code("P1")
-    {
-        return "B2571 (an active with an empty set extends to L; gone with EmptySetLimit)";
-    }
-    if !run_with(s, false, &[Mutation::H1Fix]).w.has_code("P1") {
-        return "H1-VARIANT (gone with H1Fix, not the exact H1 shape)";
     }
     "UNCLASSIFIED"
 }
@@ -844,11 +830,77 @@ fn dhcp_sim_random_schedules() {
     }
     let bad: Vec<_> = seen
         .iter()
-        .filter(|(k, _)| k.contains(" UNCLASSIFIED"))
+        .filter(|(k, _)| k.contains(" UNCLASSIFIED") || k.contains(" H1"))
         .collect();
     assert!(
         bad.is_empty(),
         "{} unclassified violation(s); see the traces above",
         bad.len()
     );
+}
+
+/// The seeds of the three findings: each must pass with the rules as designed and fail with its
+/// break switched on (RECLOSS and B2571 are each covered by the settled rule too, so the old break
+/// needs `UnsettledConfirms` with it).
+fn seed_breaks(seed: u64, breaks: &[Mutation]) {
+    let s = gen_spec(seed);
+    assert!(
+        !run_with(&s, false, &[]).w.has_code("P1"),
+        "seed {seed} violates P1 with the rules as designed"
+    );
+    assert!(
+        run_with(&s, false, breaks).w.has_code("P1"),
+        "seed {seed} must violate P1 with {breaks:?}"
+    );
+}
+
+#[test]
+fn dhcp_sim_seeds_h1_fail_when_unsettled_members_confirm() {
+    for seed in [58, 258, 1085, 2252, 4763, 6348] {
+        seed_breaks(seed, &[Mutation::UnsettledConfirms]);
+    }
+}
+
+#[test]
+#[ignore = "slow: seed 4003 takes about 20 s in a release build"]
+fn dhcp_sim_seed_4003_h1_variant() {
+    seed_breaks(4003, &[Mutation::UnsettledConfirms]);
+}
+
+#[test]
+fn dhcp_sim_seeds_recloss_fail_when_the_record_loss_is_not_a_lost_store() {
+    for seed in [1614, 1650, 2845, 4892] {
+        seed_breaks(
+            seed,
+            &[Mutation::LostOnlyWithRecord, Mutation::UnsettledConfirms],
+        );
+    }
+}
+
+#[test]
+fn dhcp_sim_seed_6549_b2571_fails_without_the_recheck() {
+    seed_breaks(
+        6549,
+        &[
+            Mutation::NoRecheckAfterUnseenActive,
+            Mutation::UnsettledConfirms,
+        ],
+    );
+}
+
+/// Seed 4439: a member restored from an old image after it lost its store. The settle deadline lives
+/// in a file of its own, so the restore does not bring back an older (earlier) value.
+#[test]
+fn dhcp_sim_seed_4439_settle_deadline_survives_a_store_restore() {
+    let s = gen_spec(4439);
+    assert!(!run_with(&s, false, &[]).w.has_code("P1"));
+}
+
+/// Seed 13882 is a remaining break (FINDINGS.md, F5): an admin removes a member that lost its store
+/// (not settled); the removal ends the not-checked Wl and the active gives an address that the
+/// removed member had given from rows it lost. The test records that the simulator finds it.
+#[test]
+fn dhcp_sim_seed_13882_removal_of_an_unsettled_member_is_found() {
+    let s = gen_spec(13882);
+    assert!(run_with(&s, false, &[]).w.has_code("P1"));
 }

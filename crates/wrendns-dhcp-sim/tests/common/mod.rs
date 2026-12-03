@@ -446,5 +446,62 @@ pub fn s13(mu: &Mutations, true_statement: bool) -> Sc {
     sc
 }
 
+/// Sequence 54 (C36): a pair with a witness (A = node 0 active, B = node 1). A is cut off; B is
+/// elected, drops A (its set is empty), gives Y an address, extends it to 24 h and dies. The cut
+/// heals; A is elected again at an epoch above its record's epoch + 1 and has never heard of B's
+/// rows. Rule 6: A is not checked (B is gone) and waits Wl, so Z waits.
+pub fn s54(mu: &Mutations) -> Sc {
+    let mut sc = Sc::new(&base(2, true, true, mu));
+    sc.at(min(2.0), Ev::Partition(vec![vec![A], vec![B, WITNESS]]));
+    sc.at(min(25.0), Ev::Want(Y));
+    sc.at(min(40.0), Ev::Crash(B));
+    sc.at(min(41.0), Ev::Heal);
+    sc.at(min(65.0), Ev::Want(Z));
+    sc.run(hrs(3.0));
+    sc
+}
+
+/// Sequence 55 (C36): three nodes (A, B, C), automatic. A is cut off; B is elected with C and drops
+/// A; Y gets an address that B extends to 24 h with C's acknowledgement; B dies. After the heal C
+/// votes for A and dies before its heads reach A. A is elected at an epoch above its record's epoch
+/// + 1, and waits only W without the re-check; with it A is not checked and waits Wl.
+pub fn s55(mu: &Mutations, c_dies_at: i64) -> Sc {
+    let mut sc = Sc::new(&base(3, false, true, mu));
+    sc.at(min(2.0), Ev::Partition(vec![vec![A], vec![B, C]]));
+    sc.at(min(25.0), Ev::Want(Y));
+    sc.at(min(40.0), Ev::Crash(B));
+    // The heal falls between two keep-alives of C (every 5 s from 5/3 s on a 5 s grid).
+    let heal = min(41.0) + 200;
+    sc.at(heal, Ev::Heal);
+    sc.at(heal + c_dies_at, Ev::Crash(C));
+    sc.at(min(65.0), Ev::Want(Z));
+    sc.run(hrs(3.0));
+    sc
+}
+
+/// Sequence 56 (C37, finding RECLOSS), a manual pair: A is active and gives X an address for 24 h; B
+/// is promoted and A becomes its replica. A loses its store and its record file; B's store becomes
+/// unreadable and B restarts with an empty one (B runs Wl, "store lost"). A restarts with no record
+/// and takes B's. B dies for good; A is promoted offline and waits W. Rule 6 (a store created empty
+/// at any start but the first is lost): A runs Wl, so Y waits.
+pub fn s56(mu: &Mutations) -> Sc {
+    let mut sc = Sc::new(&base(2, false, false, mu));
+    sc.at(min(2.0), Ev::Want(X));
+    sc.at(hrs(1.0), Ev::PromoteOnline(B));
+    sc.at(hrs(2.0), Ev::Crash(A));
+    sc.at(hrs(2.0) + 500, Ev::StoreGone(A));
+    sc.at(hrs(2.0) + 600, Ev::RecordLost(A));
+    sc.at(hrs(2.0) + min(10.0), Ev::StoreBroken(B));
+    sc.at(hrs(2.0) + min(10.0) + 14_000, Ev::Crash(B));
+    sc.at(hrs(2.0) + min(20.0), Ev::Start(A));
+    sc.at(hrs(2.0) + min(35.0), Ev::Start(B));
+    sc.at(hrs(5.0), Ev::Crash(A));
+    sc.at(hrs(5.0) + 500, Ev::PromoteOffline(A));
+    sc.at(hrs(5.0) + min(10.0), Ev::Start(A));
+    sc.at(hrs(6.0), Ev::Want(Y));
+    sc.run(hrs(8.0));
+    sc
+}
+
 mod more;
 pub use more::*;

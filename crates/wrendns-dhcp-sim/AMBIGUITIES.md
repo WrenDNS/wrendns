@@ -52,6 +52,20 @@ separates the two).
     configuration". Taken literally, also for a single node; the operator's typed new record (an
     `Ev::NewRecord`) starts Wl with the configured lease time (`cfg_lease`, the lowered value of C14).
 
+18. **Rule 6, where the settle deadline is stored.** (a) In the lease store. (b) In a file of its own
+    beside the record. Taken: (b). With (a) a store restored from an old image brings back an older
+    deadline and a member that lost its store looks settled again (seed 4439).
+19. **Rule 6, the first-start marker.** The note says the join writes it and the first start consumes
+    it. Taken: a file of its own that `RecordLost` and `StoreGone` leave alone; a whole-disk loss
+    is not modelled.
+20. **Rule 6, the re-check at an activation.** The note says the flag is cleared and the not-checked Wl
+    starts from the activation. Taken: any not-checked Wl that was running is replaced by a new one from
+    the activation; members re-confirm with their next message (at most 5 s later) and the wait is then
+    dropped as for a start.
+21. **Rule 2, the settle carry.** The note says a version carries the writer's settle deadline or the
+    end of its running not-checked Wl. Taken: a duration from the writing; the added node applies it
+    only when the version newly adds it (its stored record did not list it in the set).
+
 ## Sequences that are not encoded, and why
 
 - 15 (C19, no wall clock): the model has no wall clock at all (I5 holds by construction). The test
@@ -80,7 +94,8 @@ separates the two).
 - Rule 4, Back over an empty set. The note gives Back as the minimum over the set, and a minimum over
   no nodes has no limit; the literal reading lets an active with an empty set extend to L. The random
   run turns this into a duplicate address (finding B2571). The simulator follows the literal text; the
-  fix is the model option `EmptySetLimit` (off by default).
+  fix taken is the re-check after an unseen active (rule 6, `NoRecheckAfterUnseenActive` is the old
+  behaviour).
 
 ## Choices taken during the independent-review fix stage
 

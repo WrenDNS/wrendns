@@ -232,3 +232,36 @@ fn dhcp_sim_mut_edge_sweep_baseline_and_wi() {
 fn dhcp_sim_mut_rule5_no_rho_edge_sweep() {
     assert!(sweep_finds(&with(&[NoRho])), "NoRho is caught by the sweep");
 }
+
+// ---- mutations of the fixes for H1, B2571 and RECLOSS ---------------------------------------------
+
+caught!(
+    dhcp_sim_mut_rule6_no_recheck_after_unseen_active,
+    "Rule 6 (B2571, C36): no re-check when a node is elected again above its record's epoch + 1: seq 54.",
+    [NoRecheckAfterUnseenActive],
+    s54,
+    "P1"
+);
+
+/// Sequence 55 is not a duplicate even without the re-check, in this model: after C dies A has no
+/// majority of the three voters, so its election lease ends within 15 s and A cannot grant. The
+/// re-check is the rule that covers it where a third voter keeps the lease (a witness with three
+/// nodes is outside the generator and this crate).
+#[test]
+fn dhcp_sim_seq_55_has_no_duplicate_even_without_the_recheck() {
+    for d in (0..8_000).step_by(500) {
+        let sc = s55(&with(&[NoRecheckAfterUnseenActive]), d);
+        sc.assert_p_holds();
+    }
+}
+
+/// Rule 6 (RECLOSS, C37): a store created empty is lost only while the record exists. The settled
+/// rule and the not-checked Wl cover the schedule too, so it takes both breaks together (and each
+/// alone is covered by the other).
+#[test]
+fn dhcp_sim_mut_rule6_record_loss_counts_as_lost_store() {
+    let sc = s56(&with(&[LostOnlyWithRecord, UnsettledConfirms]));
+    sc.assert_violation("P1");
+    s56(&with(&[LostOnlyWithRecord])).assert_p_holds();
+    s56(&with(&[UnsettledConfirms])).assert_p_holds();
+}

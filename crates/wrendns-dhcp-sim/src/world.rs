@@ -1369,7 +1369,7 @@ impl World {
         };
         let nd = &self.nodes[n as usize];
         format!(
-            "n{n}: up {} primary {} active {} answering {} contact {} (a {} b {}) checked {} current {} in_wait {} wl {} rival {} waits {:?}",
+            "n{n}: up {} primary {} active {} answering {} contact {} (a {} b {}) checked {} current {} in_wait {} wl {} rival {} settled {} waits {:?}",
             nd.up,
             nd.primary,
             nd.is_active(&cx),
@@ -1382,6 +1382,7 @@ impl World {
             nd.in_wait(&cx),
             nd.in_wl(&cx),
             nd.rival,
+            nd.settled(&cx),
             nd.disk
                 .store
                 .waits

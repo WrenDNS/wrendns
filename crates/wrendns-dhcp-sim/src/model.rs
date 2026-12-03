@@ -51,6 +51,12 @@ pub const A1_PAUSE_MS: Ms = SEC;
 
 /// Lease time, MCLT and the pool size of a run (the record's first values).
 pub const NOT_CHECKED: &str = "not checked";
+/// The cause of the Wl that starts when a store is found lost (rule 6).
+pub const STORE_LOST: &str = "store lost";
+/// The cause of the Wl that starts at the start after the typed restore (rule 6).
+pub const STORE_RESTORED_TYPED: &str = "store restored (typed)";
+/// The start of the cause of a Wl for a store found older (rule 6).
+pub const OLDER_PREFIX: &str = "older ";
 
 #[derive(Clone, Debug)]
 pub struct Params {
@@ -156,21 +162,18 @@ pub enum Mutation {
     /// Rule 6: a superseded chain entry does not confirm and starts Wl again at every connection
     /// ("a superseded entry confirms, so the same *G* never starts Wl again").
     NoSupersession,
-    /// NOT a mutation: the suggested fix for finding H1 (FINDINGS.md). A member confirms a node
-    /// only when it holds an entry for the node's PREVIOUS generation (the newest entry of the
-    /// node's chain, at or below the n where it ended, or superseded) that it did NOT learn from
-    /// the node's current process, when the chain is not empty (heads carry, per generation, the
-    /// clock ID of the process that told the member of it); an entry for the node's current
-    /// generation alone confirms only a node with an empty chain. Off by default.
-    H1Fix,
-    /// NOT a mutation: the suggested fix for finding B2571 (FINDINGS.md). In a cluster an active
-    /// whose set is empty extends at most MCLT (rule 4: "With an empty set it has no limit" no
-    /// longer applies). Off by default.
-    EmptySetLimit,
-    /// NOT a mutation: the suggested fix for finding RECLOSS (FINDINGS.md). A store created empty
-    /// at a start counts as lost (Wl) also when the record file is gone too, unless it is the
-    /// node's very first start. Off by default.
-    RecordLossFix,
+    /// Rule 6 (H1): a member that is not settled (its store was lost, restored or found older less
+    /// than Wl ago) still confirms a node's store. This is the break of finding H1.
+    UnsettledConfirms,
+    /// Rule 6 (B2571): no re-check when a node whose record names it active is elected or promoted at
+    /// an epoch above the record's epoch + 1. This is the break of finding B2571.
+    NoRecheckAfterUnseenActive,
+    /// Rule 6 (RECLOSS): a store created empty at a start is lost only when the node's record
+    /// exists (no first-start marker). This is the break of finding RECLOSS.
+    LostOnlyWithRecord,
+    /// Rule 2 (F1): a version that adds a node carries no settle deadline for it, so an unchecked
+    /// or unsettled writer can launder its knowledge through the added node.
+    NoSettleCarry,
 }
 
 /// A set of mutations.
@@ -331,9 +334,6 @@ pub struct Store {
     pub head: BTreeMap<Gen, u64>,
     /// "the highest *n* announced to it", per G.
     pub announced: BTreeMap<Gen, u64>,
-    /// Where this store first heard of each G: the node and the clock ID of its process that told
-    /// it (kept for `Mutation::H1Fix` only; the note's rules do not have it).
-    pub learned: BTreeMap<Gen, (NodeId, u64)>,
     /// The merged rows.
     pub rows: BTreeMap<Addr, Row>,
     /// The reuse deadline of each address (rule 5, Reuse).
@@ -358,7 +358,6 @@ impl Store {
             held: BTreeMap::new(),
             head: BTreeMap::new(),
             announced: BTreeMap::new(),
-            learned: BTreeMap::new(),
             rows: BTreeMap::new(),
             reuse: BTreeMap::new(),
             waits: Vec::new(),
@@ -416,6 +415,10 @@ pub struct Record {
     pub lease: Ms,
     /// "A version that adds a node carries the active's heads."
     pub added: BTreeMap<NodeId, BTreeMap<Gen, u64>>,
+    /// Rule 2 (F1): per added node, how long from the writing its settle deadline lies ahead: the
+    /// writer's own, or the end of its running not-checked Wl (the knowledge the heads carry is
+    /// only as good as the writer's).
+    pub settle_carry: BTreeMap<NodeId, Ms>,
 }
 
 impl Record {
@@ -486,6 +489,15 @@ pub struct Disk {
     pub store_state: StoreState,
     /// The typed "lease store restored" action (rule 6): the next start waits Wl.
     pub typed_restore: bool,
+    /// Rule 6: the first-start marker, written by the join and consumed at the node's first start.
+    /// It is a file of its own (neither the store nor the record). A store created empty at any
+    /// start after the first is lost, whether or not the record exists.
+    pub first_start_marker: bool,
+    /// Rule 6: the settle deadline, a stored deadline (rule 7) in a file of its own, so that a
+    /// restore of the lease store does not bring back an older value. The node is *settled* when its
+    /// store is readable and this has passed. It only moves later; an admin's early end of Wl leaves
+    /// it. Rewritten at a start like the record's windows (rule 7).
+    pub settle_until: Ms,
     /// The highest epoch the node saw.
     pub epoch: u64,
     /// The persisted cluster role (manual mode keeps a primary a primary across a restart).
@@ -515,9 +527,8 @@ pub struct Msg {
     pub n_at_send: u64,
     /// The sender's heads, its own current G always included.
     pub heads: Heads,
-    /// For `Mutation::H1Fix`: per G in the heads that the sender first heard of from the receiver,
-    /// the clock ID of the receiver's process that told it.
-    pub told: BTreeMap<Gen, u64>,
+    /// Rule 6: whether the sender is settled (its store is readable and its settle deadline passed).
+    pub settled: bool,
     /// The sender's stored record: (e, v, automatic, voters).
     pub rec_info: Option<(u64, u64, bool, u32)>,
     /// The versions the sender sends (it travels on the lease stream).
@@ -873,6 +884,8 @@ impl Node {
                 store,
                 store_state: StoreState::Ok,
                 typed_restore: false,
+                first_start_marker: true,
+                settle_until: 0,
                 epoch: 1,
                 primary: false,
                 offline_promoted: false,
@@ -937,7 +950,10 @@ impl Node {
     /// Quantities: "Lhw is the largest lease time in use now or within the last Lhw (rule 2)".
     pub fn lhw(&self, cx: &Cx) -> Ms {
         let now = self.now(cx);
-        let base = self.rec().map_or(cx.prm.lease, |r| r.lease);
+        // Without a record file the node knows only the lease time in its configuration file.
+        let base = self
+            .rec()
+            .map_or(self.disk.cfg_lease.unwrap_or(cx.prm.lease), |r| r.lease);
         self.disk
             .l_hist
             .iter()
@@ -975,10 +991,20 @@ impl Node {
         start: Ms,
         watch: Option<NodeId>,
     ) {
+        let now = self.now(cx);
+        if long
+            && (cause == STORE_LOST
+                || cause == STORE_RESTORED_TYPED
+                || cause.starts_with(OLDER_PREFIX))
+        {
+            // Rule 6: the settle deadline is raised to the end of the Wl that a lost, restored or
+            // older store starts, whether or not that Wl is cut short or deduplicated.
+            let end = start + self.wl_len(cx);
+            self.disk.settle_until = self.disk.settle_until.max(end);
+        }
         if long && cx.mu.has(Mutation::NoWl) {
             return;
         }
-        let now = self.now(cx);
         if self
             .disk
             .store
@@ -1007,6 +1033,30 @@ impl Node {
             until,
             watch,
         });
+    }
+
+    /// Rule 6: a node is *settled* when its store is readable and its settle deadline has passed.
+    pub fn settled(&self, cx: &Cx) -> bool {
+        self.disk.store_state == StoreState::Ok && self.now(cx) >= self.disk.settle_until
+    }
+
+    /// Rule 2 (F1): how long from now a node added by this node's version stays unsettled: this
+    /// node's own settle deadline or, when it is not checked, the end of its running not-checked Wl,
+    /// whichever is later (never below zero).
+    fn settle_carry_now(&self, cx: &Cx) -> Ms {
+        if cx.mu.has(Mutation::NoSettleCarry) {
+            return 0;
+        }
+        let now = self.now(cx);
+        let mut end = self.disk.settle_until;
+        if !self.is_checked(cx) {
+            for w in &self.disk.store.waits {
+                if w.long && w.cause == NOT_CHECKED {
+                    end = end.max(w.until);
+                }
+            }
+        }
+        (end - now).max(0)
     }
 
     /// Whether any wait runs (rule 3: "it is in no wait (rule 5)").
@@ -1116,22 +1166,8 @@ impl Node {
     /// current nor in the chain, means the store is older: "the node stops first grants and reuse
     /// (renewals go on, rule 4), pulls, and waits Wl from that moment"; the *G* is added to the chain
     /// as superseded.
-    fn compare_heads(
-        &mut self,
-        cx: &mut Cx,
-        from: NodeId,
-        sender_clock: u64,
-        heads: &Heads,
-        told: &BTreeMap<Gen, u64>,
-    ) {
+    fn compare_heads(&mut self, cx: &mut Cx, from: NodeId, heads: &Heads, sender_settled: bool) {
         let now = self.now(cx);
-        for g in heads.keys() {
-            self.disk
-                .store
-                .learned
-                .entry(*g)
-                .or_insert((from, sender_clock));
-        }
         for (g, (a, h)) in heads {
             let hi = (*a).max(*h);
             let e = self.disk.store.announced.entry(*g).or_insert(0);
@@ -1140,41 +1176,22 @@ impl Node {
             }
         }
         let mut confirmed = false;
-        let mut seen_cur = false;
-        let mut seen_prev = false;
         let mut older: Vec<(Gen, u64)> = Vec::new();
         let cur = self.disk.store.cur_g;
-        let prev_g = self
-            .disk
-            .store
-            .chain
-            .iter()
-            .rev()
-            .find(|c| !c.placeholder)
-            .map(|c| c.g);
         if !cx.mu.has(Mutation::NoOlderDetection) {
             for (g, (a, h)) in heads {
                 if g.owner != self.id {
                     continue;
                 }
                 let n = (*a).max(*h);
-                // H1Fix: an entry counts only if the member did not learn it from this very process.
-                let independent = told.get(g) != Some(&self.clock.id);
                 if *g == cur {
                     confirmed = true;
-                    seen_cur = true;
                 } else if let Some(c) = self.disk.store.chain.iter_mut().find(|c| c.g == *g) {
                     if n <= c.end_n && !(c.superseded && cx.mu.has(Mutation::NoSupersession)) {
                         confirmed = true;
-                        if Some(*g) == prev_g && independent {
-                            seen_prev = true;
-                        }
                     } else if c.superseded && !cx.mu.has(Mutation::NoSupersession) {
                         c.end_n = n;
                         confirmed = true;
-                        if Some(*g) == prev_g && independent {
-                            seen_prev = true;
-                        }
                     } else {
                         // Also NoSupersession: a superseded entry does not confirm; Wl again.
                         older.push((*g, n));
@@ -1183,18 +1200,13 @@ impl Node {
                     older.push((*g, n));
                 }
             }
-            if cx.mu.has(Mutation::H1Fix) {
-                confirmed = if prev_g.is_some() {
-                    seen_prev
-                } else {
-                    seen_cur
-                };
-            }
         } else {
             confirmed = true;
         }
         if older.is_empty() {
-            if confirmed {
+            // Rule 6 (H1): only a settled member confirms; a message from a member that is not
+            // settled neither adds nor removes a confirmation.
+            if confirmed && (sender_settled || cx.mu.has(Mutation::UnsettledConfirms)) {
                 self.confirmed.insert(from);
             }
         } else {
@@ -1213,7 +1225,7 @@ impl Node {
                 self.log(cx, || {
                     format!("store found older: n{from} holds {g:?} up to {n}")
                 });
-                self.start_wait(cx, true, format!("older {g:?}"), now, None);
+                self.start_wait(cx, true, format!("{OLDER_PREFIX}{g:?}"), now, None);
             }
             self.confirmed.clear();
             self.counted.clear();
@@ -1444,7 +1456,6 @@ impl Node {
             return short;
         }
         match self.back(cx, addr) {
-            Some(None) if cx.mu.has(Mutation::EmptySetLimit) && !cx.cfg.single => short,
             Some(None) => now + l,
             Some(Some(b)) => (now + l).min(b.max(now + mclt)),
             None => short,
@@ -2001,14 +2012,7 @@ impl Node {
             active,
             n_at_send: self.disk.store.cur_n,
             heads: self.my_heads(cx),
-            told: self
-                .disk
-                .store
-                .learned
-                .iter()
-                .filter(|(_, (src, _))| *src == to)
-                .map(|(g, (_, c))| (*g, *c))
-                .collect(),
+            settled: self.settled(cx),
             rec_info: self.rec_info(),
             recs,
             body,
@@ -2080,7 +2084,7 @@ impl Node {
                 epoch: m.epoch,
             },
         );
-        self.compare_heads(cx, m.from, m.clock_id, &m.heads, &m.told);
+        self.compare_heads(cx, m.from, &m.heads, m.settled);
         self.adopt_records(cx, &m);
         let from = m.from;
         match m.body {
@@ -2273,6 +2277,12 @@ impl Node {
             });
             let was_in_set = self.rec().is_some_and(|x| x.set.contains(&self.id));
             self.store_record(cx, r.clone(), now);
+            if r.set.contains(&self.id) && !was_in_set {
+                // Rule 2 (F1): a version that adds this node carries the settle deadline of its writer.
+                if let Some(c) = r.settle_carry.get(&self.id).copied().filter(|c| *c > 0) {
+                    self.disk.settle_until = self.disk.settle_until.max(now + c);
+                }
+            }
             if r.set.contains(&self.id) {
                 // Rule 6: acknowledgements "counted" only if the node was in the writer's set and
                 // current up to the heads that added it.
@@ -2355,6 +2365,7 @@ impl Node {
                 let heads: BTreeMap<Gen, u64> =
                     self.disk.store.head.iter().map(|(g, h)| (*g, *h)).collect();
                 new.added.insert(n, heads);
+                new.settle_carry.insert(n, self.settle_carry_now(cx));
             }
             Change::Remove(n) => {
                 new.set.remove(&n);
@@ -2445,6 +2456,23 @@ impl Node {
         if rec.active == self.id && rec.e == self.epoch {
             return;
         }
+        if rec.active == self.id
+            && self.epoch > rec.e + 1
+            && !cx.mu.has(Mutation::NoRecheckAfterUnseenActive)
+        {
+            // Rule 6: re-check after an unseen active. Another node may have held the role at an
+            // epoch in between and dropped this node: the flag is cleared as at a start and the
+            // not-checked Wl runs from this activation.
+            self.log(cx, || {
+                format!(
+                    "re-check: elected at epoch {} above its record's epoch {} + 1",
+                    self.epoch, rec.e
+                )
+            });
+            self.confirmed.clear();
+            self.disk.store.waits.retain(|w| w.cause != NOT_CHECKED);
+            self.start_wait(cx, true, NOT_CHECKED.to_string(), now, None);
+        }
         if rec.names(self.id) {
             let old = rec.active;
             let mut new = rec.clone();
@@ -2494,8 +2522,11 @@ impl Node {
                 new.active = self.id;
                 let heads: BTreeMap<Gen, u64> =
                     self.disk.store.head.iter().map(|(g, h)| (*g, *h)).collect();
+                let carry = self.settle_carry_now(cx);
+                new.settle_carry.clear();
                 for n in &new.set {
                     new.added.insert(*n, heads.clone());
+                    new.settle_carry.insert(*n, carry);
                 }
                 self.log(cx, || {
                     format!(
@@ -2596,6 +2627,7 @@ impl Node {
             writer: self.id,
             active: self.id,
             added: set.iter().map(|n| (*n, heads.clone())).collect(),
+            settle_carry: BTreeMap::new(),
             set,
             nonserving: BTreeSet::new(),
             removed,
@@ -2742,6 +2774,7 @@ impl Node {
         for (_, u) in &mut self.disk.l_hist {
             *u += dr;
         }
+        self.disk.settle_until += dr;
         self.disk.store.mark = now;
         self.disk.rec_mark = now;
         let keep_acks = cx.mu.has(Mutation::KeepAcksAcrossRestart);
@@ -2781,6 +2814,7 @@ impl Node {
         }
         // Rule 6: a lost store.
         let record_exists = self.disk.record.is_some();
+        let first_start = std::mem::take(&mut self.disk.first_start_marker);
         let mut lost = false;
         if self.disk.store_state != StoreState::Ok {
             let owner = self.id;
@@ -2791,7 +2825,9 @@ impl Node {
             self.disk.store.seq = seq;
             self.disk.store.chain = chain_prev;
             self.disk.store_state = StoreState::Ok;
-            lost = record_exists || (cx.mu.has(Mutation::RecordLossFix) && seq > 0);
+            // Rule 6: created empty at any start but the first (the join's marker), or while the
+            // record exists.
+            lost = record_exists || (!first_start && !cx.mu.has(Mutation::LostOnlyWithRecord));
             self.log(cx, || {
                 format!("store created empty (record exists: {record_exists})")
             });
@@ -2826,10 +2862,10 @@ impl Node {
             .waits
             .retain(|w| !(w.cause == NOT_CHECKED && w.until <= now));
         if lost {
-            self.start_wait(cx, true, "store lost".to_string(), now, None);
+            self.start_wait(cx, true, STORE_LOST.to_string(), now, None);
         }
         if typed {
-            self.start_wait(cx, true, "store restored (typed)".to_string(), now, None);
+            self.start_wait(cx, true, STORE_RESTORED_TYPED.to_string(), now, None);
         }
         self.log(cx, || {
             format!(
@@ -2929,5 +2965,6 @@ pub fn initial_record(
         mclt: prm.mclt,
         lease: prm.lease,
         added: BTreeMap::new(),
+        settle_carry: BTreeMap::new(),
     }
 }

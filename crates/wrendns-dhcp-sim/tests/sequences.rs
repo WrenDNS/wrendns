@@ -617,12 +617,10 @@ fn dhcp_sim_seq_52_replica_restart_with_dns_only_member_down() {
 }
 
 /// Sequence 39, the variant "whose only peer lost its store" (finding H1 in a manual pair): B's store
-/// is restored from an image taken before X's grant, A's store is lost, A confirms B's new G, B is
-/// promoted and waits W only. The note's table says rule 6 stops it; the simulator finds the
-/// duplicate (see FINDINGS.md, H1).
-#[test]
-fn dhcp_sim_seq_39_variant_peer_lost_store_is_h1() {
-    let mut sc = Sc::new(&base(2, false, false, &none()));
+/// is restored from an image taken before X's grant, A's store is lost, A would confirm B's new G, B
+/// is promoted. Rule 6 counts only a settled member: A is not settled, so B is not checked and waits Wl.
+fn s39_variant(mu: &Mutations) -> Sc {
+    let mut sc = Sc::new(&base(2, false, false, mu));
     sc.at(60_000, Ev::Backup(B, 1));
     sc.at(120_000, Ev::Want(X));
     sc.at(hrs(1.0), Ev::Crash(A));
@@ -642,6 +640,18 @@ fn dhcp_sim_seq_39_variant_peer_lost_store_is_h1() {
     sc.at(hrs(1.0) + min(7.0), Ev::PromoteOnline(B));
     sc.at(hrs(2.0), Ev::Want(Y));
     sc.run(hrs(4.0));
+    sc
+}
+
+#[test]
+fn dhcp_sim_seq_39_variant_peer_lost_store_holds() {
+    let sc = s39_variant(&none());
+    sc.assert_p_holds();
+}
+
+#[test]
+fn dhcp_sim_seq_39_variant_unsettled_member_confirms_is_h1() {
+    let sc = s39_variant(&Mutations::of(Mutation::UnsettledConfirms));
     eprintln!("{}", sc.w.report());
     sc.assert_violation("P1");
 }
@@ -757,4 +767,36 @@ fn dhcp_sim_edge_sweep_automatic_pair_grant_at_every_moment() {
         late > 0,
         "no run put A's grant near its election lease end ({total} runs)"
     );
+}
+
+/// Sequence 54 (C36): an old active elected again after another node held the role, dropped it and
+/// went away. The re-check (rule 6) makes A wait Wl from the activation.
+#[test]
+fn dhcp_sim_seq_54_old_active_elected_again() {
+    let sc = s54(&none());
+    eprintln!("{}", sc.w.report());
+    sc.assert_p_holds();
+    assert!(served(&sc, Y, Some(B), 0), "Y was served by B");
+    assert!(!served(&sc, Z, Some(A), 0), "A waits for Z");
+    assert!(sc.trace_has("re-check: elected at epoch"));
+}
+
+/// Sequence 55 (C36), three nodes: C votes for A and dies before its heads reach A.
+#[test]
+fn dhcp_sim_seq_55_three_nodes_voter_dies() {
+    for d in [0, 500, 1_000, 2_000, 4_000, 8_000] {
+        let sc = s55(&none(), d);
+        sc.assert_p_holds();
+    }
+}
+
+/// Sequence 56 (C37): a node that lost its store and its record file runs Wl like any lost store.
+#[test]
+fn dhcp_sim_seq_56_store_and_record_lost() {
+    let sc = s56(&none());
+    eprintln!("{}", sc.w.report());
+    sc.assert_p_holds();
+    assert!(served(&sc, X, Some(A), 0));
+    assert!(!served(&sc, Y, None, 0), "Y waits");
+    assert!(sc.trace_has("n0   starts Wl (store lost)"));
 }

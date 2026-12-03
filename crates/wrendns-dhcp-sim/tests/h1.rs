@@ -1,35 +1,39 @@
-//! The open finding H1 of the latest review (see the report): a lost store on the replica confirms a
-//! restored store on the active, which then gives an address that is still held.
+//! Finding H1 (FINDINGS.md): a lost store on the replica confirms a restored store on the active,
+//! which then gives an address that is still held. Rule 6 now counts only the confirmation of a
+//! settled member; `UnsettledConfirms` is the old behaviour.
 
 use wrendns_dhcp_sim::model::{Mutation, Mutations};
 use wrendns_dhcp_sim::script::*;
 use wrendns_dhcp_sim::world::{Ev, WITNESS, WorldCfg};
 
+fn mu_of(muts: &[Mutation]) -> Mutations {
+    muts.iter().fold(Mutations::none(), |a, m| a.with(*m))
+}
+
+fn cfg_pair(npool: u8, muts: &[Mutation]) -> WorldCfg {
+    WorldCfg {
+        mu: mu_of(muts),
+        clients: 2,
+        prm: wrendns_dhcp_sim::Params {
+            npool,
+            ..Default::default()
+        },
+        ..WorldCfg::default()
+    }
+}
+
 /// The schedule of H1: B (node 0) active, C (node 1) replica, a witness, automatic failover. X
 /// renews address a (the whole pool) to about 24 h with C's fresh acknowledgement. A power cut. C's
 /// store is lost; B's store comes back from an image taken before X's grant, without the typed
-/// "lease store restored" action. B starts first, takes a new G, C confirms it, B waits only W and
-/// gives a to Y while X still holds it.
+/// "lease store restored" action. B starts first, takes a new G, C confirms it (before rule 6 counted
+/// only settled members), B waits only W and gives a to Y while X still holds it.
 pub fn h1_schedule(c_store_lost: bool, typed: bool) -> Sc {
     h1_schedule_with(c_store_lost, typed, &[])
 }
 
-/// The same with the fixes of FINDINGS.md switched on.
-pub fn h1_schedule_with(c_store_lost: bool, typed: bool, fixes: &[Mutation]) -> Sc {
-    let mut mu = Mutations::none();
-    for f in fixes {
-        mu = mu.with(*f);
-    }
-    let cfg = WorldCfg {
-        mu,
-        clients: 2,
-        prm: wrendns_dhcp_sim::Params {
-            npool: 1,
-            ..Default::default()
-        },
-        ..WorldCfg::default()
-    };
-    let mut sc = Sc::new(&cfg);
+/// The same with mutations switched on.
+pub fn h1_schedule_with(c_store_lost: bool, typed: bool, muts: &[Mutation]) -> Sc {
+    let mut sc = Sc::new(&cfg_pair(1, muts));
     let (x, y) = (0, 1);
     sc.at(min(1.0), Ev::Backup(0, 1));
     sc.at(min(2.0), Ev::Want(x));
@@ -55,54 +59,32 @@ pub fn h1_schedule_with(c_store_lost: bool, typed: bool, fixes: &[Mutation]) -> 
     sc
 }
 
+/// With rule 6 as designed: C lost its store, so it is not settled and does not confirm B; B is not
+/// checked and waits Wl.
 #[test]
-fn dhcp_sim_h1_lost_store_confirms_restored_store_duplicate() {
+fn dhcp_sim_h1_settled_rule_stops_it() {
     let sc = h1_schedule(true, false);
-    eprintln!("{}", sc.w.report());
-    assert!(sc.grants() >= 2, "X and Y must both have been granted");
-    sc.assert_violation("P1");
-    // The reason, as the note's rules give it: B is checked and current, started no Wl, and gave a
-    // first grant after W only; C holds no entry for the generation of B's chain.
-    let v = sc.w.viol.first().expect("a violation");
-    assert_eq!(v.by, Some(0), "B gave the second grant");
-    assert!(v.why.contains("checked true"), "{}", v.why);
-    assert!(
-        v.why.contains("Wl of this process: []"),
-        "B started no Wl: {}",
-        v.why
-    );
-    assert!(
-        v.why.contains("confirmed by {1}"),
-        "C confirmed B: {}",
-        v.why
-    );
-    // C's only entry for the generation of B's chain (the restored image) comes from B's own
-    // process in this run.
-    let g_image = sc.w.disk(0).store.chain.last().expect("B's chain").g;
-    let learned = sc.w.disk(1).store.learned.get(&g_image).copied();
-    assert_eq!(
-        learned.map(|(src, _)| src),
-        Some(0),
-        "C learned the image's generation from B"
-    );
-}
-
-/// The suggested fix for H1 (`Mutation::H1Fix`): a member confirms a node only when it holds an
-/// entry for the node's previous generation, so a member that lost its store confirms nobody.
-#[test]
-fn dhcp_sim_h1_fix_stops_it() {
-    let sc = h1_schedule_with(true, false, &[Mutation::H1Fix]);
     eprintln!("{}", sc.w.report());
     sc.assert_p_holds();
     assert_eq!(sc.grants(), 1, "Y must not have been given a");
+    assert!(
+        sc.trace_has("starts Wl (not checked)"),
+        "B waits Wl, not checked"
+    );
 }
 
-/// With the fix on, the control with C's store intact still stops H1 as before.
+/// The old behaviour (a member that lost its store confirms): the duplicate of finding H1.
 #[test]
-fn dhcp_sim_h1_fix_keeps_normal_confirmation() {
-    let sc = h1_schedule_with(false, false, &[Mutation::H1Fix]);
-    sc.assert_p_holds();
-    assert_eq!(sc.grants(), 1);
+fn dhcp_sim_h1_unsettled_member_confirms_duplicate() {
+    let sc = h1_schedule_with(true, false, &[Mutation::UnsettledConfirms]);
+    eprintln!("{}", sc.w.report());
+    assert!(sc.grants() >= 2, "X and Y must both have been granted");
+    sc.assert_violation("P1");
+    let v = sc.w.viol.first().expect("a violation");
+    assert_eq!(v.by, Some(0), "B gave the second grant");
+    assert!(v.why.contains("checked true"), "{}", v.why);
+    assert!(v.why.contains("Wl of this process: []"), "{}", v.why);
+    assert!(v.why.contains("confirmed by {1}"), "{}", v.why);
 }
 
 /// The control: the same schedule with C's store intact is stopped by rule 6 (the comparison finds
@@ -121,4 +103,200 @@ fn dhcp_sim_h1_control_typed_action_stops_it() {
     let sc = h1_schedule(true, true);
     sc.assert_p_holds();
     assert_eq!(sc.grants(), 1, "Y must not have been given a");
+}
+
+/// A second power cut after the first (seed 6348's shape): the earlier process already ran from the
+/// image, so an entry that C learned from it would confirm the image (the first tried fix failed
+/// here). The settle deadline is stored and continues across the restarts.
+pub fn h1_second_power_cut(muts: &[Mutation]) -> Sc {
+    let mut sc = Sc::new(&cfg_pair(1, muts));
+    sc.at(min(1.0), Ev::Backup(0, 1));
+    sc.at(min(2.0), Ev::Want(0));
+    sc.at(hrs(3.0), Ev::PowerCut);
+    sc.at(hrs(3.0) + sec(1.0), Ev::StoreGone(1));
+    sc.at(
+        hrs(3.0) + sec(2.0),
+        Ev::Restore {
+            node: 0,
+            img: 1,
+            typed: false,
+        },
+    );
+    let t = hrs(3.0) + min(5.0);
+    sc.at(t, Ev::Start(0))
+        .at(t, Ev::Start(WITNESS))
+        .at(t + sec(1.0), Ev::Start(1));
+    let t2 = t + min(30.0);
+    sc.at(t2, Ev::PowerCut);
+    let t3 = t2 + min(1.0);
+    sc.at(t3, Ev::Start(0))
+        .at(t3, Ev::Start(WITNESS))
+        .at(t3, Ev::Start(1));
+    sc.at(t + min(56.0), Ev::Want(1));
+    sc.run(t + min(80.0));
+    sc
+}
+
+#[test]
+fn dhcp_sim_h1_second_power_cut() {
+    let sc = h1_second_power_cut(&[]);
+    eprintln!("{}", sc.w.report());
+    sc.assert_p_holds();
+    assert_eq!(sc.grants(), 1, "Y must not have been given a");
+}
+
+#[test]
+fn dhcp_sim_h1_second_power_cut_unsettled_confirms_duplicate() {
+    let sc = h1_second_power_cut(&[Mutation::UnsettledConfirms]);
+    sc.assert_violation("P1");
+}
+
+/// Three nodes (0, 1, 2), automatic: node 0 restored without the typed action, node 1's store
+/// lost, node 2's store lost too when `also_lose_2`.
+pub fn h1_three_nodes(also_lose_2: bool, muts: &[Mutation]) -> Sc {
+    let cfg = WorldCfg {
+        nodes: 3,
+        witness: false,
+        ..cfg_pair(1, muts)
+    };
+    let mut sc = Sc::new(&cfg);
+    sc.at(min(1.0), Ev::Backup(0, 1));
+    sc.at(min(2.0), Ev::Want(0));
+    sc.at(hrs(3.0), Ev::PowerCut);
+    sc.at(hrs(3.0) + sec(1.0), Ev::StoreGone(1));
+    if also_lose_2 {
+        sc.at(hrs(3.0) + sec(1.5), Ev::StoreGone(2));
+    }
+    sc.at(
+        hrs(3.0) + sec(2.0),
+        Ev::Restore {
+            node: 0,
+            img: 1,
+            typed: false,
+        },
+    );
+    let t = hrs(3.0) + min(5.0);
+    sc.at(t, Ev::Start(0))
+        .at(t + sec(1.0), Ev::Start(1))
+        .at(t + sec(2.0), Ev::Start(2));
+    sc.at(t + min(25.0), Ev::Want(1));
+    sc.run(t + min(45.0));
+    sc
+}
+
+/// Node 2 holds the newer rows and is settled: node 0 is found older (Wl).
+#[test]
+fn dhcp_sim_h1_three_nodes_one_intact() {
+    let sc = h1_three_nodes(false, &[]);
+    eprintln!("{}", sc.w.report());
+    sc.assert_p_holds();
+}
+
+/// Nodes 1 and 2 both lost their stores: neither is settled, so node 0 is not checked and waits Wl.
+#[test]
+fn dhcp_sim_h1_three_nodes_both_lost() {
+    let sc = h1_three_nodes(true, &[]);
+    eprintln!("{}", sc.w.report());
+    sc.assert_p_holds();
+    assert_eq!(sc.grants(), 1);
+}
+
+#[test]
+fn dhcp_sim_h1_three_nodes_both_lost_unsettled_confirms_duplicate() {
+    let sc = h1_three_nodes(true, &[Mutation::UnsettledConfirms]);
+    sc.assert_violation("P1");
+}
+
+/// Cost control: a power cut with every store intact. Everyone is settled, so the node is checked
+/// and Y gets the second (free) address within W + 1 min of the starts: no Wl anywhere.
+#[test]
+fn dhcp_sim_h1_cost_power_cut_all_stores_intact() {
+    let mut sc = Sc::new(&cfg_pair(2, &[]));
+    sc.at(min(2.0), Ev::Want(0));
+    sc.at(hrs(3.0), Ev::PowerCut);
+    let t = hrs(3.0) + min(5.0);
+    sc.at(t, Ev::Start(0))
+        .at(t, Ev::Start(WITNESS))
+        .at(t + sec(1.0), Ev::Start(1));
+    // W is about 15 min 27 s; Y asks 16 min 27 s after the starts.
+    sc.at(t + min(16.5), Ev::Want(1));
+    sc.run(t + min(18.0));
+    sc.assert_p_holds();
+    assert_eq!(sc.grants(), 2, "Y got the free address within W + 1 min");
+    for cause in ["(store lost)", "(store restored", "(older "] {
+        assert!(!sc.trace_has(cause), "no Wl for: {cause}");
+    }
+}
+
+/// Liveness: C lost its store; B restarts after C's settle deadline has passed and is checked, so
+/// it waits W only.
+#[test]
+fn dhcp_sim_h1_liveness_after_the_settle_deadline() {
+    let mut sc = Sc::new(&cfg_pair(2, &[]));
+    sc.at(min(2.0), Ev::Want(0));
+    sc.at(hrs(1.0), Ev::PowerCut);
+    sc.at(hrs(1.0) + sec(1.0), Ev::StoreGone(1));
+    let t = hrs(1.0) + min(5.0);
+    sc.at(t, Ev::Start(0))
+        .at(t, Ev::Start(WITNESS))
+        .at(t + sec(1.0), Ev::Start(1));
+    // 26 h later (C's Wl ended 24 h 15 min after its start) node 0 restarts alone.
+    let t2 = t + hrs(26.0);
+    sc.at(t2 - sec(1.0), Ev::Crash(0));
+    sc.at(t2, Ev::Start(0));
+    sc.at(t2 + min(16.5), Ev::Want(1));
+    sc.run(t2 + min(18.0));
+    sc.assert_p_holds();
+    assert_eq!(sc.grants(), 2, "node 0 is checked again and waits W only");
+}
+
+/// F1: a writer that is itself unsettled (its store was lost) adds a member; the version carries its
+/// settle deadline, so the added member is not settled either and cannot launder the writer's
+/// knowledge (its heads are the writer's heads). Mechanism test; no duplicate schedule is known that
+/// needs the carry (neither the fixed schedules nor 10,000 random ones separate it).
+fn f1_schedule(muts: &[Mutation]) -> Sc {
+    let mut sc = Sc::new(&WorldCfg {
+        auto: false,
+        witness: false,
+        ..cfg_pair(1, muts)
+    });
+    sc.at(min(2.0), Ev::Want(0));
+    sc.at(hrs(1.0), Ev::Crash(0));
+    sc.at(hrs(1.0) + sec(1.0), Ev::StoreGone(0));
+    sc.at(hrs(1.0) + min(5.0), Ev::Start(0));
+    sc.at(
+        hrs(1.0) + min(10.0),
+        Ev::Config {
+            node: 0,
+            change: wrendns_dhcp_sim::model::Change::Remove(1),
+        },
+    );
+    sc.at(
+        hrs(1.0) + min(20.0),
+        Ev::Config {
+            node: 0,
+            change: wrendns_dhcp_sim::model::Change::Add(1),
+        },
+    );
+    sc.run(hrs(1.0) + min(30.0));
+    sc
+}
+
+#[test]
+fn dhcp_sim_f1_added_member_inherits_the_writers_settle_deadline() {
+    let mut sc = f1_schedule(&[]);
+    sc.assert_p_holds();
+    let e = sc.w.explain(1);
+    assert!(
+        e.contains("settled false"),
+        "the added member is unsettled: {e}"
+    );
+    assert!(sc.trace_has("n1   adopts record"), "B adopted the version");
+}
+
+#[test]
+fn dhcp_sim_f1_without_the_carry_the_added_member_is_settled() {
+    let mut sc = f1_schedule(&[Mutation::NoSettleCarry]);
+    let e = sc.w.explain(1);
+    assert!(e.contains("settled true"), "no carry: {e}");
 }
