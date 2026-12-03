@@ -503,5 +503,6 @@ pub(crate) fn plan(src: &Sources, state: &State, w: &ManagedWrite) -> Result<Man
         candidate: merged,
         redirect: None,
         node: Some(node),
+        hidden_by_file: false,
     })
 }

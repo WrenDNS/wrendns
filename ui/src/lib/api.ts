@@ -729,8 +729,11 @@ export const api = {
       query: { dryRun: dryRun || undefined, simulate: dryRun ? simulate : undefined },
       headers: dryRun ? {} : { 'idempotency-key': newKey() },
     }),
-  deleteEntry: (path: EntryPath, name: string) =>
-    call<S['ConfigChange']>('DELETE', `/${path}/${encodeURIComponent(name)}`, { headers: { 'idempotency-key': newKey() } }),
+  deleteEntry: (path: EntryPath, name: string, dryRun = false) =>
+    call<S['ConfigChange']>('DELETE', `/${path}/${encodeURIComponent(name)}`, {
+      query: { dryRun: dryRun || undefined },
+      headers: dryRun ? {} : { 'idempotency-key': newKey() },
+    }),
   deleteRule: (id: string) =>
     call<S['ConfigChange']>('DELETE', `/rules/${encodeURIComponent(id)}`, { headers: { 'idempotency-key': newKey() } }),
   deleteClient: (name: string) =>
