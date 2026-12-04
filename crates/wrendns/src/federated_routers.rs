@@ -128,6 +128,7 @@ mod tests {
             devices: 0,
             used_percent: 0.0,
             outside_pool: 0,
+            dhcp_pool: None,
         }
     }
 
@@ -143,6 +144,9 @@ mod tests {
             dns_name: None,
             offline,
             ipv6: Vec::new(),
+            reserved: false,
+            node: None,
+            state: None,
         }
     }
 

@@ -2199,6 +2199,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dhcp/observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Listen-only DHCPv4 observations: foreign servers, conflicts, claims and router overlaps.
+         * @description OPS-905, ADR-102 (T51.3 stage 2). At privacy level 2 and above, per-device rows are returned
+         *     to admins only; viewers and operators receive counts.
+         */
+        get: operations["dhcp_observations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dhcp/pools": {
         parameters: {
             query?: never;
@@ -2312,6 +2333,27 @@ export interface paths {
          *     `dhcp.reservation.delete`.
          */
         delete: operations["delete_dhcp_reservation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Runtime status of the DHCPv4 pools on this node.
+         * @description OPS-008, OPS-905, CLU-903 (T51.3 stage 2). Per-pool state, range, usage, active node, running
+         *     safety wait, unanswered and renewed-in-wait counts, foreign servers seen, and held-back reason.
+         */
+        get: operations["dhcp_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -8373,6 +8415,38 @@ export interface components {
             truncated: boolean;
             truncatedReason?: string | null;
         };
+        /** @description An address a client claimed in REBINDING or INIT-REBOOT while listening only. */
+        DhcpClaimInfo: {
+            /** @description Client hardware address. */
+            client: string;
+            /** @description Claimed IPv4 address. */
+            ip: string;
+            /** @description `rebinding` or `init-reboot`. */
+            kind: string;
+            /**
+             * Format: int64
+             * @description Seconds since last observed.
+             */
+            lastSeenSecsAgo: number;
+            /** @description Pool name. */
+            pool: string;
+        };
+        /** @description One conflict observation (neighbour table, DNS client, or DECLINE). */
+        DhcpConflictInfo: {
+            /** @description Conflicting IPv4 address. */
+            ip: string;
+            /**
+             * Format: int64
+             * @description Seconds since last observed.
+             */
+            lastSeenSecsAgo: number;
+            /** @description Observed hardware address, when known. */
+            mac?: string | null;
+            /** @description Pool name. */
+            pool: string;
+            /** @description Detection source (`neighbour`, `dns_client`, or `decline`). */
+            source: string;
+        };
         /** @description A device named by a router's DHCP or by mDNS (REQ: API-010; T8.2, T8.3). */
         DhcpLease: {
             /** @description The device's name in WrenDNS (a named client, else the host name). */
@@ -8397,12 +8471,16 @@ export interface components {
              */
             ipv6?: string[];
             mac: string;
+            /** @description REQ: OPS-008 (T51.3 stage 2) — the serving node name for own DHCP leases (`source = "dhcp"`). */
+            node?: string | null;
             /**
              * @description REQ: T8.2 (ADR-166, ADR-942) — a client the router remembers but doesn't see now (UniFi's
              *     offline clients). It is listed so the admin can see it, but it names no DNS name, gives
              *     no discovery binding and isn't counted in a network's devices.
              */
             offline: boolean;
+            /** @description REQ: OPS-008 (T51.3 stage 2) — true when this lease matches a configured DHCP reservation. */
+            reserved?: boolean;
             /**
              * @description REQ: API-012 (T22.3) — the `[[router]]` whose answer named it (`udm`,
              *     `home-assistant`); absent for mDNS.
@@ -8413,6 +8491,44 @@ export interface components {
              *     `[clients] mdns`; no MAC).
              */
             source: string;
+            /**
+             * @description REQ: OPS-008 (T51.3 stage 2) — lease state (`active`, `expired`, `released`, `reset`,
+             *     `abandoned`) for own DHCP leases (`source = "dhcp"`).
+             */
+            state?: string | null;
+        };
+        /** @description Listen-only observations (`GET /api/v1/dhcp/observations`). */
+        DhcpObservationsResponse: {
+            /** @description Socket bind error, if any. */
+            bindError?: string | null;
+            /** @description REBINDING / INIT-REBOOT claims (hidden for non-admins at privacy level 2+). */
+            claims?: components["schemas"]["DhcpClaimInfo"][];
+            /** @description Total client claims observed. */
+            claimsCount: number;
+            /** @description Conflict observations (hidden for non-admins at privacy level 2+). */
+            conflicts?: components["schemas"]["DhcpConflictInfo"][];
+            /** @description Total distinct conflicts observed. */
+            conflictsCount: number;
+            /**
+             * Format: int32
+             * @description Active telemetry privacy level.
+             */
+            privacyLevel: number;
+            /** @description Router networks with DHCP enabled overlapping a WrenDNS pool. */
+            routerOverlaps?: components["schemas"]["DhcpRouterOverlapInfo"][];
+            /**
+             * @description True at privacy level 2+ for non-admins when per-device rows are withheld and only counts
+             *     are returned.
+             */
+            rowsHidden: boolean;
+            /** @description Total foreign servers seen. */
+            serversCount: number;
+            /** @description Foreign servers passively detected. */
+            serversSeen?: components["schemas"]["DhcpServerSeenInfo"][];
+            /** @description True when a configured UniFi gateway could not be read. */
+            unifiUnreadable: boolean;
+            /** @description Recent listen-only "what WrenDNS would have done" entries (hidden for non-admins at level 2+). */
+            wouldHaveDone?: components["schemas"]["DhcpWouldHaveDoneInfo"][];
         };
         /**
          * @description The fields of one `[[dhcp.pool]]` (also the body of `PUT /api/v1/dhcp/pools/{name}`: the name
@@ -8496,6 +8612,60 @@ export interface components {
             /** @description True when the files set `enabled` or `eligible_nodes` (this stage has no API for them). */
             switchesSetByFile: boolean;
         };
+        /** @description Runtime status of one configured DHCPv4 pool. */
+        DhcpPoolStatusInfo: {
+            /**
+             * Format: int32
+             * @description Active leases in this pool.
+             */
+            active: number;
+            /** @description Active node name, when known. */
+            activeNode?: string | null;
+            /**
+             * Format: int32
+             * @description Devices that asked and got no answer since start or the last wait.
+             */
+            askedUnanswered: number;
+            /**
+             * Format: int32
+             * @description Distinct conflict observations on this pool.
+             */
+            conflicts: number;
+            /**
+             * @description Why a pool is held back from serving (`listen_only_at_start`, `minimum_listen_only`,
+             *     `other_server_seen`, `unifi_overlap`, `waiting`, `store_not_checked`, `not_active`,
+             *     `unreadable`).
+             */
+            heldBack?: string | null;
+            /**
+             * Format: int64
+             * @description Seconds this pool has been in listen-only mode, if currently listening only.
+             */
+            listenOnlySecs?: number | null;
+            /** @description Pool name. */
+            pool: string;
+            /** @description Last address in the dynamic range. */
+            rangeEnd: string;
+            /** @description First address in the dynamic range. */
+            rangeStart: string;
+            /**
+             * Format: int32
+             * @description Clients renewed during a safety wait.
+             */
+            renewedInWait: number;
+            /** @description Foreign DHCP servers seen on this pool. */
+            serversSeen?: components["schemas"]["DhcpServerSeenInfo"][];
+            /** @description `off`, `listen_only`, or `serving`. */
+            state: string;
+            /**
+             * Format: int32
+             * @description Usable dynamic addresses in this pool.
+             */
+            total: number;
+            /** @description True when a configured UniFi gateway could not be read. */
+            unifiUnreadable: boolean;
+            wait?: components["schemas"]["DhcpWaitInfo"] | null;
+        };
         /**
          * @description The fields of one `[[dhcp.reservation]]` (also the body of `PUT /api/v1/dhcp/reservations/{mac}`:
          *     the MAC comes from the path).
@@ -8527,6 +8697,85 @@ export interface components {
         DhcpReservationList: {
             /** @description The reservations. */
             items: components["schemas"]["DhcpReservationEntry"][];
+        };
+        /** @description A router network with DHCP enabled whose range overlaps a WrenDNS pool. */
+        DhcpRouterOverlapInfo: {
+            /** @description Network name reported by the router. */
+            network: string;
+            /** @description WrenDNS pool name. */
+            pool: string;
+            /** @description Router DHCP range end. */
+            rangeEnd: string;
+            /** @description Router DHCP range start. */
+            rangeStart: string;
+            /** @description Router name from `[[router]]`. */
+            router: string;
+        };
+        /** @description Another DHCPv4 server passively observed on a pool's network. */
+        DhcpServerSeenInfo: {
+            /** @description Server identifier (IPv4). */
+            addr: string;
+            /**
+             * Format: int64
+             * @description Number of observations since start.
+             */
+            count: number;
+            /**
+             * Format: int64
+             * @description Seconds since last observed.
+             */
+            lastSeenSecsAgo: number;
+            /** @description Pool name (`*` when not mapped to a single pool). */
+            pool: string;
+        };
+        /** @description Overall DHCPv4 runtime status (`GET /api/v1/dhcp/status`). */
+        DhcpStatusResponse: {
+            /** @description Socket bind error on port 67, if any (DNS stays up). */
+            bindError?: string | null;
+            /** @description Whether `[dhcp] enabled` is true in the running configuration. */
+            enabled: boolean;
+            /** @description Per-pool status cards in configuration order. */
+            pools?: components["schemas"]["DhcpPoolStatusInfo"][];
+            /**
+             * Format: int32
+             * @description Active telemetry privacy level (0, 1, 2 or 3).
+             */
+            privacyLevel: number;
+        };
+        /** @description A running DHCPv4 safety wait (W or Wl). */
+        DhcpWaitInfo: {
+            /** @description Why the wait started. */
+            cause: string;
+            /**
+             * Format: int64
+             * @description Seconds remaining on the boot clock.
+             */
+            endsInSecs: number;
+            /**
+             * Format: int64
+             * @description Approximate wall-clock end (Unix seconds) for display only.
+             */
+            endsUnixSeconds: number;
+            /** @description `W` (short activation wait) or `Wl` (long lease-time wait). */
+            kind: string;
+        };
+        /** @description One listen-only "what WrenDNS would have done" entry. */
+        DhcpWouldHaveDoneInfo: {
+            /** @description Planned action (`would-offer`, `would-renew`, `silent`). */
+            action: string;
+            /** @description Client hardware address. */
+            client: string;
+            /** @description Address involved, if any. */
+            ip?: string | null;
+            /** @description Pool name. */
+            pool: string;
+            /** @description Why that action was chosen. */
+            reason: string;
+            /**
+             * Format: int64
+             * @description Seconds since observed.
+             */
+            secsAgo: number;
         };
         /**
          * @description REQ: DSC-004, DSC-014 (T25.6, ADR-908) — one SNMP agent as the poller sees it. Everything that
@@ -10716,12 +10965,16 @@ export interface components {
                  */
                 ipv6?: string[];
                 mac: string;
+                /** @description REQ: OPS-008 (T51.3 stage 2) — the serving node name for own DHCP leases (`source = "dhcp"`). */
+                node?: string | null;
                 /**
                  * @description REQ: T8.2 (ADR-166, ADR-942) — a client the router remembers but doesn't see now (UniFi's
                  *     offline clients). It is listed so the admin can see it, but it names no DNS name, gives
                  *     no discovery binding and isn't counted in a network's devices.
                  */
                 offline: boolean;
+                /** @description REQ: OPS-008 (T51.3 stage 2) — true when this lease matches a configured DHCP reservation. */
+                reserved?: boolean;
                 /**
                  * @description REQ: API-012 (T22.3) — the `[[router]]` whose answer named it (`udm`,
                  *     `home-assistant`); absent for mDNS.
@@ -10732,6 +10985,11 @@ export interface components {
                  *     `[clients] mdns`; no MAC).
                  */
                 source: string;
+                /**
+                 * @description REQ: OPS-008 (T51.3 stage 2) — lease state (`active`, `expired`, `released`, `reset`,
+                 *     `abandoned`) for own DHCP leases (`source = "dhcp"`).
+                 */
+                state?: string | null;
             }[];
             /** @description Cluster nodes that couldn't be read, for federated reads (CLU-002). */
             missingNodes?: string[];
@@ -11039,6 +11297,7 @@ export interface components {
                  */
                 devices: number;
                 dhcpEnd?: string | null;
+                dhcpPool?: components["schemas"]["NetworkDhcpPool"] | null;
                 /** @description The DHCP pool, when the router serves DHCP on it. */
                 dhcpStart?: string | null;
                 /** @description The domain the router hands out on it. */
@@ -12558,6 +12817,29 @@ export interface components {
          * @enum {string}
          */
         NameMatch: "substring" | "exact" | "suffix" | "glob" | "regex";
+        /** @description REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool configured on a network. */
+        NetworkDhcpPool: {
+            /**
+             * Format: int32
+             * @description Active leases in this pool.
+             */
+            active: number;
+            /** @description Pool name from `[[dhcp.pool]]`. */
+            name: string;
+            /** @description Last address in the dynamic range. */
+            rangeEnd: string;
+            /** @description First address in the dynamic range. */
+            rangeStart: string;
+            /** @description True when the router also reports DHCP enabled on an overlapping range. */
+            routerDhcpOverlap: boolean;
+            /** @description Runtime state (`off`, `listen_only`, `serving`). */
+            state: string;
+            /**
+             * Format: int32
+             * @description Usable dynamic addresses in this pool.
+             */
+            total: number;
+        };
         /**
          * @description `GET /api/v1/map/health`: counts by health, what is red or yellow and why, and the busiest
          *     flows. Device names are left out at privacy level 2 and above (they are not in the map then).
@@ -12594,6 +12876,7 @@ export interface components {
              */
             devices: number;
             dhcpEnd?: string | null;
+            dhcpPool?: components["schemas"]["NetworkDhcpPool"] | null;
             /** @description The DHCP pool, when the router serves DHCP on it. */
             dhcpStart?: string | null;
             /** @description The domain the router hands out on it. */
@@ -20182,6 +20465,26 @@ export interface operations {
             };
         };
     };
+    dhcp_observations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The DHCP observations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpObservationsResponse"];
+                };
+            };
+        };
+    };
     list_dhcp_pools: {
         parameters: {
             query?: never;
@@ -20595,6 +20898,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dhcp_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The DHCP runtime status. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpStatusResponse"];
                 };
             };
         };

@@ -261,6 +261,9 @@ mod tests {
             dns_name: None,
             offline: false,
             ipv6: Vec::new(),
+            reserved: false,
+            node: None,
+            state: None,
         }
     }
 

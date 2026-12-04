@@ -155,7 +155,26 @@
                 <td class="mono">{n.subnet}</td>
                 <td class="num">{n.vlan ?? '–'}</td>
                 <td class="mono small wide">{n.gateway ?? '–'}</td>
-                <td class="mono small wide">{dhcp(n)}</td>
+                <td class="mono small wide">
+                  {#if n.dhcpStart && n.dhcpEnd}
+                    <div data-testid="network-router-dhcp">
+                      {dhcp(n)}
+                      <span class="badge warn" data-testid="network-router-dhcp-on">router DHCP on</span>
+                    </div>
+                  {:else if !n.dhcpPool}
+                    none
+                  {/if}
+                  {#if n.dhcpPool}
+                    <div data-testid="network-wrendns-pool">
+                      <span class="badge info">{n.dhcpPool.name}</span>
+                      <span>{n.dhcpPool.rangeStart} – {n.dhcpPool.rangeEnd}</span>
+                      <span class="muted">({n.dhcpPool.state}, {n.dhcpPool.active}/{n.dhcpPool.total})</span>
+                      {#if n.dhcpPool.routerDhcpOverlap}
+                        <span class="badge warn" data-testid="network-dhcp-overlap">overlap</span>
+                      {/if}
+                    </div>
+                  {/if}
+                </td>
                 <td class="mono small wide">{n.domain ?? '–'}</td>
                 <td class="small">{n.router ?? '–'}</td>
                 <td class="small">

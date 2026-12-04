@@ -3599,6 +3599,9 @@ impl Backend for ApiBackend {
                 // REQ: DNS-023 (T24.8) — the addresses the router reports; an offline client
                 // has none (it isn't on the network now).
                 ipv6: l.ipv6.iter().map(ToString::to_string).collect(),
+                reserved: false,
+                node: None,
+                state: None,
             })
             .collect();
         // REQ: T8.3, T8.6 — and the names devices announce over mDNS (routers win). An offline
@@ -3623,8 +3626,14 @@ impl Backend for ApiBackend {
                 dns_name: dns_name(&l.ip),
                 offline: false,
                 ipv6: Vec::new(),
+                reserved: false,
+                node: None,
+                state: None,
             });
         }
+        // REQ: OPS-008 (T51.3 stage 2) — merge own DHCP leases (`source = "dhcp"`).
+        let cfg = self.src.config.load_full();
+        v.extend(crate::dhcp::runtime::global().own_lease_rows(&cfg));
         v.sort_by_key(|l| l.ip.parse::<std::net::Ipv4Addr>().map_or(0, u32::from));
         v
     }
@@ -3661,6 +3670,18 @@ impl Backend for ApiBackend {
     }
     fn dhcp_reservations(&self) -> wrendns_api::dhcp_config_api::DhcpReservationList {
         dhcp_settings::reservations(&self.src)
+    }
+    fn dhcp_status(&self) -> wrendns_api::dhcp_api::DhcpStatusResponse {
+        let cfg = self.src.config.load_full();
+        let node = crate::http::node_name(&cfg);
+        crate::dhcp::runtime::global().status_response(&cfg, &node)
+    }
+    fn dhcp_observations(&self) -> wrendns_api::dhcp_api::DhcpObservationsResponse {
+        let level = self.src.config.load().telemetry.qlog.privacy_level;
+        crate::dhcp::runtime::global().observations_response(level)
+    }
+    fn privacy_level(&self) -> u8 {
+        self.src.config.load().telemetry.qlog.privacy_level
     }
     // REQ: API-016 (T23.10) — the providers (settings are the node-managed entries every member
     // holds; the status is this node's).
@@ -3826,6 +3847,41 @@ impl Backend for ApiBackend {
                 .map(|g| g.name.to_string())
         };
         let mut out: Vec<wrendns_api::model::NetworkInfo> = Vec::new();
+        let dhcp_cfg = self.src.config.load_full();
+        let dhcp_status = dhcp_handle().status();
+        let dhcp_pool_for = |net: Ipv4Addr,
+                             prefix: u8,
+                             r: Option<&crate::routers::Network>|
+         -> Option<wrendns_api::model::NetworkDhcpPool> {
+            let pool = dhcp_cfg
+                .dhcp
+                .pool
+                .iter()
+                .find(|p| p.net() == Some((net, prefix)))?;
+            let live = dhcp_status.pool(pool.name.as_str());
+            let state = match live.map(|s| s.state) {
+                Some(wrendns_dhcp::status::PoolState::Serving) => "serving",
+                Some(wrendns_dhcp::status::PoolState::ListenOnly) => "listen_only",
+                Some(wrendns_dhcp::status::PoolState::Off) | None => "off",
+            }
+            .to_owned();
+            let router_dhcp_overlap = match r.and_then(|rn| rn.dhcp_start.zip(rn.dhcp_stop)) {
+                Some((rs, re)) => {
+                    u32::from(pool.range_start) <= u32::from(re)
+                        && u32::from(rs) <= u32::from(pool.range_end)
+                }
+                None => false,
+            };
+            Some(wrendns_api::model::NetworkDhcpPool {
+                name: pool.name.as_str().to_owned(),
+                range_start: pool.range_start.to_string(),
+                range_end: pool.range_end.to_string(),
+                state,
+                active: live.map_or(0, |s| s.usage.active),
+                total: live.map_or(0, |s| s.usage.total),
+                router_dhcp_overlap,
+            })
+        };
         let mut info = |name: String,
                         net: Ipv4Addr,
                         prefix: u8,
@@ -3866,6 +3922,7 @@ impl Backend for ApiBackend {
                 devices,
                 used_percent,
                 outside_pool,
+                dhcp_pool: dhcp_pool_for(net, prefix, r),
             });
         };
         let nets = self.src.pipeline.router_networks.load();

@@ -726,6 +726,8 @@ export const api = {
   // REQ: OPS-008, DSC-919 (T51.3 stage 1, ADR-1132) — DHCP pools and reservations: stored and validated
   // only in this stage (admin writes, dry-run preview).
   dhcpPools: () => get<S['DhcpPoolList']>('/dhcp/pools'),
+  dhcpStatus: () => get<S['DhcpStatusResponse']>('/dhcp/status'),
+  dhcpObservations: () => get<S['DhcpObservationsResponse']>('/dhcp/observations'),
   putDhcpPool: (name: string, body: S['DhcpPoolBody'], dryRun = false) =>
     call<S['ConfigChange']>('PUT', `/dhcp/pools/${encodeURIComponent(name)}`, {
       body,

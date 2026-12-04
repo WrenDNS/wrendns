@@ -3223,6 +3223,15 @@ impl Backend for Federated {
     fn dhcp_reservations(&self) -> wrendns_api::dhcp_config_api::DhcpReservationList {
         self.local.dhcp_reservations()
     }
+    fn dhcp_status(&self) -> wrendns_api::dhcp_api::DhcpStatusResponse {
+        self.local.dhcp_status()
+    }
+    fn dhcp_observations(&self) -> wrendns_api::dhcp_api::DhcpObservationsResponse {
+        self.local.dhcp_observations()
+    }
+    fn privacy_level(&self) -> u8 {
+        self.local.privacy_level()
+    }
     // REQ: UPS-004 (T24.36) — the catalog is the same everywhere; the IPv6 route is this node's.
     fn upstream_presets(&self) -> wrendns_api::model::UpstreamPresets {
         self.local.upstream_presets()
