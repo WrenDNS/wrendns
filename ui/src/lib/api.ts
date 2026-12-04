@@ -751,6 +751,10 @@ export const api = {
       query: { dryRun: dryRun || undefined },
       headers: dryRun ? {} : { 'idempotency-key': newKey() },
     }),
+  // REQ: OPS-905, OPS-008, ADR-907 (T51.3 stage 3) — admin Check now probe and lease release (RESET).
+  dhcpCheckNow: () => post<S['DhcpCheckResponse']>('/dhcp/check'),
+  dhcpReleaseLease: (mac: string) =>
+    post<S['DhcpReleaseResponse']>(`/dhcp/leases/${encodeURIComponent(mac)}/release`),
   putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string) =>
     call<S['ConfigChange']>('PUT', `/${path}/${encodeURIComponent(name)}`, {
       body,

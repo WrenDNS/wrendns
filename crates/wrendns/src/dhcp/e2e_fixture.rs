@@ -73,14 +73,21 @@ const fn one() -> u64 {
 }
 
 /// Loads fixture observations from `WRENDNS_E2E_DHCP_FIXTURE` into `state`, if the env var is set.
+/// Passing `"default"` seeds a standard stage-3 fixture containing a foreign DHCP server
+/// (`192.0.2.254`) and an overlapping UniFi network (`Default`, `192.0.2.100`–`192.0.2.250`).
 pub(crate) fn apply_env(state: &mut ObserveState, now: BootMs) {
     let Ok(path) = std::env::var("WRENDNS_E2E_DHCP_FIXTURE") else {
         return;
     };
-    if path.trim().is_empty() {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
         return;
     }
-    let Ok(bytes) = std::fs::read(&path) else {
+    if trimmed == "default" {
+        apply_default_fixture(state, now);
+        return;
+    }
+    let Ok(bytes) = std::fs::read(trimmed) else {
         tracing::warn!(path, "e2e DHCP fixture could not be read");
         return;
     };
@@ -88,6 +95,54 @@ pub(crate) fn apply_env(state: &mut ObserveState, now: BootMs) {
         tracing::warn!(path, "e2e DHCP fixture is invalid JSON");
         return;
     };
+    apply_doc(state, doc, now);
+}
+
+/// Seeds the stage-3 default e2e fixture: one foreign DHCP server (`192.0.2.254`), one
+/// overlapping UniFi network (`Default`), one passive conflict, and one rebinding claim.
+pub(crate) fn apply_default_fixture(state: &mut ObserveState, now: BootMs) {
+    apply_doc(
+        state,
+        FixtureDoc {
+            servers_seen: vec![FixtureServer {
+                pool: "lan".to_owned(),
+                server: Ipv4Addr::new(192, 0, 2, 254),
+                count: 2,
+            }],
+            conflicts: vec![FixtureConflict {
+                pool: "lan".to_owned(),
+                ip: Ipv4Addr::new(192, 0, 2, 105),
+                source: "neighbour".to_owned(),
+                mac: Some("02:00:00:00:00:55".to_owned()),
+            }],
+            claims: vec![FixtureClaim {
+                pool: "lan".to_owned(),
+                ip: Ipv4Addr::new(192, 0, 2, 110),
+                client: "02:00:00:00:00:60".to_owned(),
+                kind: "rebinding".to_owned(),
+            }],
+            would_have_done: vec![FixtureWouldHave {
+                pool: "lan".to_owned(),
+                client: "02:00:00:00:00:61".to_owned(),
+                ip: Some(Ipv4Addr::new(192, 0, 2, 111)),
+                action: "would-offer".to_owned(),
+                reason: "listen-only".to_owned(),
+            }],
+            router_overlaps: vec![FixtureOverlap {
+                pool: "lan".to_owned(),
+                router: "udm".to_owned(),
+                network: "Default".to_owned(),
+                range_start: Ipv4Addr::new(192, 0, 2, 100),
+                range_end: Ipv4Addr::new(192, 0, 2, 250),
+            }],
+            unifi_unreadable: false,
+            bind_error: None,
+        },
+        now,
+    );
+}
+
+fn apply_doc(state: &mut ObserveState, doc: FixtureDoc, now: BootMs) {
     for s in doc.servers_seen {
         state.insert_server(ServerSeenRecord {
             pool: s.pool,

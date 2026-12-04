@@ -2762,6 +2762,46 @@
       "example": "MAC aa:bb:cc:dd:ee:01 reserved to 192.0.2.50 with host name printer, linked to the Printer client entry.",
       "caution": "Linking a reservation to a client entry is a link for display only: it never changes the client's filtering group and never writes the CMDB. Reservations defined in the configuration files win and cannot be changed here.",
       "docs": "running"
+    },
+    {
+      "id": "dhcp-serving",
+      "title": "Switch DHCP serving on or off",
+      "term": "dhcp-serve",
+      "summary": "Guarded node-scoped control that switches this node between listen-only and active DHCPv4 serving. Switching on requires a review preview and typed confirmation after listen-only has run for the pool minimum with no other DHCP server observed and no overlapping router DHCP range.",
+      "when": "You have verified your pools, disabled any overlapping router DHCP server, and are ready for this node to hand out DHCPv4 leases on the LAN.",
+      "example": "Review switch-on after 10 minutes of clean listen-only, verify the preview warnings about static devices and single-node failover, and type the confirmation phrase.",
+      "caution": "Agent tokens cannot switch serving on. Switching off is immediate and keeps existing leases in the store.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-store-restored",
+      "title": "Mark DHCP lease store restored",
+      "term": "dhcp-store-restored",
+      "summary": "Guarded action that tells WrenDNS this node's lease store was restored from a backup or disk image, starting a long safety wait (Wl) so no new addresses are handed out until older leases expire while existing clients continue renewing.",
+      "when": "Immediately after restoring a host backup or disk image outside WrenDNS's built-in restore.",
+      "example": "After restoring an SD card backup from yesterday, mark the lease store restored so WrenDNS runs Wl before assigning new leases.",
+      "caution": "Admin interactive sessions only; agent tokens are refused. The typed confirmation text is recorded in the audit log.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-wait-end",
+      "title": "End DHCP long wait (Wl) early",
+      "term": "dhcp-wait-end",
+      "summary": "Guarded action that ends a running long safety wait (Wl) before its deadline, after listing the pool addresses seen and clients renewed during the wait.",
+      "when": "You know this node's lease store was not restored from an older copy and want new devices to receive addresses right away.",
+      "example": "After checking that every expected static and rebinding device is accounted for, review the preview and confirm ending Wl early.",
+      "caution": "Ending Wl early when an older lease store was restored can hand out a duplicate IPv4 address. Admin interactive sessions only.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-check-now",
+      "title": "Check now for another DHCP server",
+      "term": "Check now",
+      "summary": "Sends one active DHCPDISCOVER from UDP port 68 using this node's deterministic locally administered probe MAC and lists any DHCPv4 servers that reply with a DHCPOFFER.",
+      "when": "Before switching DHCP serving on, to detect a quiet DHCP server on the LAN that passive listen-only has not seen yet.",
+      "example": "Press Check now to verify whether a router or another host answers on port 67 before enabling serving.",
+      "caution": "Admin interactive sessions only, rate-limited, and never run on a schedule or by an agent. If UDP port 68 is held by a host DHCP client, nothing is sent.",
+      "docs": "running"
     }
   ]
 }

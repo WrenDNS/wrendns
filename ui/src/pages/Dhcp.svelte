@@ -14,6 +14,9 @@
   import DhcpLeases from '../lib/components/DhcpLeases.svelte';
   import DhcpConflicts from '../lib/components/DhcpConflicts.svelte';
   import DhcpWaitBanner from '../lib/components/DhcpWaitBanner.svelte';
+  import DhcpSwitchOn from '../lib/components/DhcpSwitchOn.svelte';
+  import DhcpTypedActions from '../lib/components/DhcpTypedActions.svelte';
+  import DhcpCheckNow from '../lib/components/DhcpCheckNow.svelte';
 
   type PoolEntry = S['DhcpPoolEntry'];
   type PoolStatus = S['DhcpPoolStatusInfo'];
@@ -212,6 +215,24 @@
           {/each}
         </div>
       {/if}
+
+      {#if admin}
+        <div class="pool-grid" data-testid="dhcp-admin-controls">
+          <DhcpSwitchOn
+            {status}
+            enabled={pools?.enabled ?? false}
+            hasPools={(pools?.items.length ?? 0) > 0}
+            onchanged={load}
+          />
+          <DhcpCheckNow enabled={pools?.enabled ?? false} onchecked={load} />
+          <DhcpTypedActions
+            {status}
+            {observations}
+            enabled={pools?.enabled ?? false}
+            onchanged={load}
+          />
+        </div>
+      {/if}
     </section>
   {:else if tab === 'leases'}
     <DhcpLeases
@@ -219,6 +240,7 @@
       privacyLevel={status?.privacyLevel ?? 0}
       {admin}
       activeCount={activeLeaseCount}
+      onchanged={load}
     />
   {:else if tab === 'reservations'}
     <DhcpReservations
