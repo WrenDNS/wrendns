@@ -12,54 +12,25 @@
 
   const waiting = $derived(pools.filter((p) => p.wait != null));
 
-  function formatDuration(secs: number): string {
-    if (secs <= 0) return 'ending now';
-    const h = Math.floor(secs / 3600);
-    const m = Math.floor((secs % 3600) / 60);
-    const s = secs % 60;
-    if (h > 0) return `${h}h ${m}m`;
-    if (m > 0) return `${m}m ${s}s`;
-    return `${s}s`;
-  }
+  const fmt = (s: number) =>
+    s <= 0 ? 'ending now' : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 </script>
 
 {#if waiting.length > 0}
-  <section class="notice warn wait-banner" role="status" data-testid="dhcp-wait-banner">
-    <div class="banner-head">
+  <section class="notice warn dhcp-stack" role="status" data-testid="dhcp-wait-banner">
+    <div class="row">
       <strong>DHCP safety wait active</strong>
       <HelpButton id="dhcp-wait-banner" />
     </div>
-    <ul class="wait-list small">
+    <ul class="dhcp-list small">
       {#each waiting as p (p.pool)}
         {@const w = p.wait!}
         <li data-testid="dhcp-wait-item">
-          <span class="mono">{p.pool}</span>
-          — <span class="badge warn">{w.kind}</span>
-          <span>{w.cause}</span>,
-          <span>ends in <strong class="mono">{formatDuration(w.endsInSecs)}</strong></span>
-          <span class="muted">
-            ({p.askedUnanswered} asked unanswered, {p.renewedInWait} renewed in wait)
-          </span>
+          <span class="mono">{p.pool}</span> — <span class="badge warn">{w.kind}</span>
+          <span>{w.cause}</span>, ends in <strong class="mono">{fmt(w.endsInSecs)}</strong>
+          <span class="muted">({p.askedUnanswered} asked unanswered, {p.renewedInWait} renewed in wait)</span>
         </li>
       {/each}
     </ul>
   </section>
 {/if}
-
-<style>
-  .wait-banner {
-    display: grid;
-    gap: var(--space-2);
-  }
-  .banner-head {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-  }
-  .wait-list {
-    margin: 0;
-    padding-left: var(--space-4);
-    display: grid;
-    gap: var(--space-1);
-  }
-</style>

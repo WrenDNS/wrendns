@@ -271,4 +271,40 @@
     grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
     gap: var(--space-3);
   }
+  .page :global(.dhcp-stack) {
+    display: grid;
+    gap: var(--space-3);
+    align-content: start;
+  }
+  .page :global(.dhcp-stack h3),
+  .page :global(.dhcp-stack h4),
+  .page :global(.dhcp-bar h2) {
+    margin: 0;
+  }
+  .page :global(.dhcp-bar p) {
+    margin: var(--space-1) 0 0;
+  }
+  .page :global(.dhcp-list) {
+    margin: 0;
+    padding-left: var(--space-4);
+    display: grid;
+    gap: var(--space-1);
+  }
+  .page :global(.dhcp-meta) {
+    display: grid;
+    gap: var(--space-1);
+    margin: 0;
+  }
+  .page :global(.dhcp-meta > div) {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .page :global(.dhcp-meta dt) {
+    color: var(--ink-muted);
+  }
+  .page :global(.dhcp-meta dd) {
+    margin: 0;
+    text-align: right;
+  }
 </style>

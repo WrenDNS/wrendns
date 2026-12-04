@@ -24,15 +24,15 @@
   const ownLeases = $derived(leases.filter((l) => l.source === 'dhcp'));
   const countsOnly = $derived(privacyLevel >= 2 && !admin);
 
-  function formatEnd(unix: number): string {
-    if (!unix) return '–';
-    const d = new Date(unix * 1000);
+  const fmtEnd = (u: number) => {
+    if (!u) return '–';
+    const d = new Date(u * 1000);
     return Number.isNaN(d.getTime()) ? '–' : d.toLocaleString();
-  }
+  };
 </script>
 
-<section class="leases-section" data-testid="dhcp-leases-tab">
-  <div class="bar">
+<section class="dhcp-stack" data-testid="dhcp-leases-tab">
+  <div class="dhcp-bar">
     <div>
       <h2>Leases<HelpButton id="dhcp-leases" /></h2>
       <p class="muted small">
@@ -60,9 +60,7 @@
           <tr>
             <th>MAC</th>
             <th>Address</th>
-            {#if privacyLevel < 2}
-              <th>Name</th>
-            {/if}
+            {#if privacyLevel < 2}<th>Name</th>{/if}
             <th>Client</th>
             <th>Node</th>
             <th>State</th>
@@ -80,10 +78,8 @@
               {/if}
               <td>{l.clientName ?? '–'}</td>
               <td class="mono">{l.node ?? '–'}</td>
-              <td>
-                <span class="badge" data-testid="dhcp-lease-state">{l.state ?? 'active'}</span>
-              </td>
-              <td class="mono small">{formatEnd(l.expiresUnixSeconds)}</td>
+              <td><span class="badge" data-testid="dhcp-lease-state">{l.state ?? 'active'}</span></td>
+              <td class="mono small">{fmtEnd(l.expiresUnixSeconds)}</td>
               <td>
                 {#if l.reserved}
                   <span class="badge info" data-testid="dhcp-lease-reserved">reserved</span>
@@ -98,16 +94,3 @@
     </div>
   {/if}
 </section>
-
-<style>
-  .leases-section {
-    display: grid;
-    gap: var(--space-3);
-  }
-  .bar h2 {
-    margin: 0;
-  }
-  .bar p {
-    margin: var(--space-1) 0 0;
-  }
-</style>

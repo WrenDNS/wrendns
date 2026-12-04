@@ -301,7 +301,7 @@ pub(crate) fn pool_total_addresses(pool: &PoolDef) -> u32 {
     count
 }
 
-fn find_pool_for_addr<'a>(pools: &'a [PoolDef], addr: Ipv4Addr) -> Option<&'a PoolDef> {
+fn find_pool_for_addr(pools: &[PoolDef], addr: Ipv4Addr) -> Option<&PoolDef> {
     if addr.is_unspecified() {
         return None;
     }

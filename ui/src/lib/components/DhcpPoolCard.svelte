@@ -34,72 +34,31 @@
   const p = $derived(entry.pool);
   const pname = $derived(p.name ?? '');
 
-  function stateLabel(state: string | undefined): string {
-    switch (state) {
-      case 'serving':
-        return 'serving';
-      case 'listen_only':
-        return 'listen-only';
-      case 'off':
-      default:
-        return 'off';
-    }
-  }
-
-  function stateClass(state: string | undefined): string {
-    switch (state) {
-      case 'serving':
-        return 'ok';
-      case 'listen_only':
-        return 'info';
-      default:
-        return '';
-    }
-  }
-
-  function heldBackText(reason: string): string {
-    switch (reason) {
-      case 'listen_only_at_start':
-        return 'Listen-only until switched on';
-      case 'minimum_listen_only':
-        return 'Waiting for minimum listen-only time';
-      case 'other_server_seen':
-        return 'Another DHCP server was seen on this network';
-      case 'unifi_overlap':
-        return 'Overlaps a router network with DHCP enabled';
-      case 'waiting':
-        return 'Safety wait in progress';
-      case 'store_not_checked':
-        return 'Lease store is not checked or current';
-      case 'not_active':
-        return 'This node is not the active DHCP node';
-      case 'unreadable':
-        return 'Socket or lease store unavailable';
-      default:
-        return reason;
-    }
-  }
-
-  function formatDuration(secs: number): string {
-    if (secs <= 0) return '0s';
-    const h = Math.floor(secs / 3600);
-    const m = Math.floor((secs % 3600) / 60);
-    const s = secs % 60;
-    if (h > 0) return `${h}h ${m}m`;
-    if (m > 0) return `${m}m ${s}s`;
-    return `${s}s`;
-  }
+  const STATE_LABEL: Record<string, string> = { serving: 'serving', listen_only: 'listen-only', off: 'off' };
+  const STATE_CLASS: Record<string, string> = { serving: 'ok', listen_only: 'info' };
+  const HELD_BACK: Record<string, string> = {
+    listen_only_at_start: 'Listen-only until switched on',
+    minimum_listen_only: 'Waiting for minimum listen-only time',
+    other_server_seen: 'Another DHCP server was seen on this network',
+    unifi_overlap: 'Overlaps a router network with DHCP enabled',
+    waiting: 'Safety wait in progress',
+    store_not_checked: 'Lease store is not checked or current',
+    not_active: 'This node is not the active DHCP node',
+    unreadable: 'Socket or lease store unavailable',
+  };
+  const fmtDur = (s: number) =>
+    s <= 0 ? '0s' : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 </script>
 
-<article class="card pool-card" data-testid="dhcp-pool-card">
+<article class="card dhcp-stack" data-testid="dhcp-pool-card">
   <div class="card-head">
     <div>
       <h3 class="mono">{pname}</h3>
       <div class="muted small mono">{p.network}</div>
     </div>
-    <div class="badges">
-      <span class="badge {stateClass(status?.state)}" data-testid="dhcp-pool-state">
-        {stateLabel(status?.state)}
+    <div class="row">
+      <span class="badge {STATE_CLASS[status?.state ?? ''] ?? ''}" data-testid="dhcp-pool-state">
+        {STATE_LABEL[status?.state ?? ''] ?? 'off'}
       </span>
       {#if entry.setByFile}
         <span class="badge" data-testid="dhcp-pool-set-by-file">set by file</span>
@@ -110,8 +69,8 @@
   </div>
 
   {#if status?.heldBack}
-    <p class="notice small held-back" data-testid="dhcp-pool-held-back">
-      Serving held back: {heldBackText(status.heldBack)}
+    <p class="notice small" data-testid="dhcp-pool-held-back">
+      Serving held back: {HELD_BACK[status.heldBack] ?? status.heldBack}
     </p>
   {/if}
 
@@ -121,7 +80,7 @@
     </p>
   {/if}
 
-  <dl class="meta small">
+  <dl class="dhcp-meta small">
     <div>
       <dt>Range</dt>
       <dd class="mono">{p.range_start} – {p.range_end}</dd>
@@ -129,9 +88,7 @@
     {#if status}
       <div>
         <dt>Use</dt>
-        <dd class="mono" data-testid="dhcp-pool-usage">
-          {status.active} / {status.total}
-        </dd>
+        <dd class="mono" data-testid="dhcp-pool-usage">{status.active} / {status.total}</dd>
       </div>
       {#if status.activeNode}
         <div>
@@ -143,7 +100,7 @@
         <div>
           <dt>Wait ({status.wait.kind})</dt>
           <dd data-testid="dhcp-pool-wait">
-            {status.wait.cause} — ends in <span class="mono">{formatDuration(status.wait.endsInSecs)}</span>
+            {status.wait.cause} — ends in <span class="mono">{fmtDur(status.wait.endsInSecs)}</span>
           </dd>
         </div>
       {/if}
@@ -188,34 +145,14 @@
         {/if}
       </dd>
     </div>
-    {#if p.router}
-      <div>
-        <dt>Router</dt>
-        <dd class="mono">{p.router}</dd>
-      </div>
-    {/if}
-    {#if p.domain}
-      <div>
-        <dt>Domain</dt>
-        <dd class="mono">{p.domain}</dd>
-      </div>
-    {/if}
-    {#if p.dns && p.dns.length > 0}
-      <div>
-        <dt>DNS</dt>
-        <dd class="mono">{p.dns.join(', ')}</dd>
-      </div>
-    {/if}
-    {#if p.exclusions && p.exclusions.length > 0}
-      <div>
-        <dt>Exclusions</dt>
-        <dd class="mono">{p.exclusions.join(', ')}</dd>
-      </div>
-    {/if}
+    {#if p.router}<div><dt>Router</dt><dd class="mono">{p.router}</dd></div>{/if}
+    {#if p.domain}<div><dt>Domain</dt><dd class="mono">{p.domain}</dd></div>{/if}
+    {#if p.dns && p.dns.length > 0}<div><dt>DNS</dt><dd class="mono">{p.dns.join(', ')}</dd></div>{/if}
+    {#if p.exclusions && p.exclusions.length > 0}<div><dt>Exclusions</dt><dd class="mono">{p.exclusions.join(', ')}</dd></div>{/if}
   </dl>
 
   {#if admin}
-    <div class="card-actions">
+    <div class="row">
       {#if entry.setByFile}
         <span class="muted small">Defined in configuration files (read-only here).</span>
       {:else if confirmDelete}
@@ -230,52 +167,3 @@
     </div>
   {/if}
 </article>
-
-<style>
-  .pool-card {
-    display: grid;
-    gap: var(--space-3);
-    align-content: start;
-  }
-  .card-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: var(--space-2);
-  }
-  .card-head h3 {
-    margin: 0;
-  }
-  .badges {
-    display: flex;
-    gap: var(--space-1);
-    flex-wrap: wrap;
-    justify-content: flex-end;
-  }
-  .held-back {
-    margin: 0;
-  }
-  .meta {
-    display: grid;
-    gap: var(--space-1);
-    margin: 0;
-  }
-  .meta > div {
-    display: flex;
-    justify-content: space-between;
-    gap: var(--space-2);
-  }
-  .meta dt {
-    color: var(--ink-muted);
-  }
-  .meta dd {
-    margin: 0;
-    text-align: right;
-  }
-  .card-actions {
-    display: flex;
-    gap: var(--space-2);
-    padding-top: var(--space-2);
-    border-top: 1px solid var(--border);
-  }
-</style>

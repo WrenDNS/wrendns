@@ -46,6 +46,8 @@ pub(crate) enum ThreadMsg {
 /// shorten a lease or wait.
 pub(crate) fn boot_now() -> BootMs {
     #[cfg(target_os = "linux")]
+    #[allow(clippy::useless_conversion)]
+    // tv_sec/tv_nsec are i32 on 32-bit targets and i64 on 64-bit
     {
         let ts = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
         let ms = i64::from(ts.tv_sec)
@@ -86,32 +88,33 @@ mod tests {
     use super::thread::Feeds;
 
     fn sample_cfg(enabled: bool) -> Config {
-        let mut cfg = Config::default();
-        cfg.dhcp = DhcpConfig {
-            enabled,
-            eligible_nodes: Vec::new(),
-            pool: vec![DhcpPoolConfig {
-                name: SafeString::new("lan").unwrap(),
-                network: SafeString::new("192.0.2.0/24").unwrap(),
-                range_start: Ipv4Addr::new(192, 0, 2, 100),
-                range_end: Ipv4Addr::new(192, 0, 2, 200),
-                router: Some(Ipv4Addr::new(192, 0, 2, 1)),
-                dns: Vec::new(),
-                domain: None,
-                search: Vec::new(),
-                ntp: Vec::new(),
-                lease_time_secs: 86_400,
-                t1_secs: None,
-                t2_secs: None,
-                mclt_secs: 900,
-                previous_lease_time_secs: None,
-                previous_mclt_secs: None,
-                exclusions: Vec::new(),
-                listen_only_min_secs: 600,
-            }],
-            reservation: Vec::new(),
-        };
-        cfg
+        Config {
+            dhcp: DhcpConfig {
+                enabled,
+                eligible_nodes: Vec::new(),
+                pool: vec![DhcpPoolConfig {
+                    name: SafeString::new("lan").unwrap(),
+                    network: SafeString::new("192.0.2.0/24").unwrap(),
+                    range_start: Ipv4Addr::new(192, 0, 2, 100),
+                    range_end: Ipv4Addr::new(192, 0, 2, 200),
+                    router: Some(Ipv4Addr::new(192, 0, 2, 1)),
+                    dns: Vec::new(),
+                    domain: None,
+                    search: Vec::new(),
+                    ntp: Vec::new(),
+                    lease_time_secs: 86_400,
+                    t1_secs: None,
+                    t2_secs: None,
+                    mclt_secs: 900,
+                    previous_lease_time_secs: None,
+                    previous_mclt_secs: None,
+                    exclusions: Vec::new(),
+                    listen_only_min_secs: 600,
+                }],
+                reservation: Vec::new(),
+            },
+            ..Default::default()
+        }
     }
 
     fn standalone_own() -> Own {

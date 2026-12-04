@@ -17,16 +17,16 @@
   const claims = $derived(observations?.claims ?? []);
   const wouldHaveDone = $derived(observations?.wouldHaveDone ?? []);
 
-  function formatAgo(secs: number): string {
-    if (secs < 60) return `${secs}s ago`;
-    const m = Math.floor(secs / 60);
-    if (m < 60) return `${m}m ago`;
-    return `${Math.floor(m / 60)}h ${m % 60}m ago`;
-  }
+  const ago = (s: number) =>
+    s < 60
+      ? `${s}s ago`
+      : s < 3600
+        ? `${Math.floor(s / 60)}m ago`
+        : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ago`;
 </script>
 
-<section class="conflicts-section" data-testid="dhcp-conflicts-tab">
-  <div class="bar">
+<section class="dhcp-stack" data-testid="dhcp-conflicts-tab">
+  <div class="dhcp-bar">
     <div>
       <h2>Conflicts and other servers<HelpButton id="dhcp-conflicts" /></h2>
       <p class="muted small">
@@ -53,7 +53,7 @@
       </p>
     {/if}
 
-    <div class="card sub-card">
+    <div class="card dhcp-stack">
       <h3>Other DHCP servers seen ({observations.serversCount})</h3>
       {#if serversSeen.length === 0}
         <p class="muted small">No other DHCP server has been observed.</p>
@@ -74,7 +74,7 @@
                   <td class="mono">{s.pool}</td>
                   <td class="mono">{s.addr}</td>
                   <td class="mono">{s.count}</td>
-                  <td class="small muted">{formatAgo(s.lastSeenSecsAgo)}</td>
+                  <td class="small muted">{ago(s.lastSeenSecsAgo)}</td>
                 </tr>
               {/each}
             </tbody>
@@ -84,7 +84,7 @@
     </div>
 
     {#if routerOverlaps.length > 0}
-      <div class="card sub-card">
+      <div class="card dhcp-stack">
         <h3>Router DHCP overlaps ({routerOverlaps.length})</h3>
         <div class="table-wrap">
           <table data-testid="dhcp-overlaps-table">
@@ -112,7 +112,7 @@
     {/if}
 
     {#if !observations.rowsHidden}
-      <div class="card sub-card">
+      <div class="card dhcp-stack">
         <h3>Address conflicts ({observations.conflictsCount})</h3>
         {#if conflicts.length === 0}
           <p class="muted small">No address conflicts observed.</p>
@@ -135,7 +135,7 @@
                     <td class="mono">{c.ip}</td>
                     <td><span class="badge warn">{c.source}</span></td>
                     <td class="mono">{c.mac ?? '–'}</td>
-                    <td class="small muted">{formatAgo(c.lastSeenSecsAgo)}</td>
+                    <td class="small muted">{ago(c.lastSeenSecsAgo)}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -144,7 +144,7 @@
         {/if}
       </div>
 
-      <div class="card sub-card">
+      <div class="card dhcp-stack">
         <h3>Client claims and listen-only activity ({observations.claimsCount})</h3>
         {#if claims.length === 0 && wouldHaveDone.length === 0}
           <p class="muted small">No listen-only claims or requests recorded yet.</p>
@@ -168,7 +168,7 @@
                       <td class="mono">{cl.ip}</td>
                       <td class="mono">{cl.client}</td>
                       <td><span class="badge">{cl.kind}</span></td>
-                      <td class="small muted">{formatAgo(cl.lastSeenSecsAgo)}</td>
+                      <td class="small muted">{ago(cl.lastSeenSecsAgo)}</td>
                     </tr>
                   {/each}
                 </tbody>
@@ -198,7 +198,7 @@
                       <td class="mono">{w.ip ?? '–'}</td>
                       <td class="mono">{w.action}</td>
                       <td class="small">{w.reason}</td>
-                      <td class="small muted">{formatAgo(w.secsAgo)}</td>
+                      <td class="small muted">{ago(w.secsAgo)}</td>
                     </tr>
                   {/each}
                 </tbody>
@@ -210,24 +210,3 @@
     {/if}
   {/if}
 </section>
-
-<style>
-  .conflicts-section {
-    display: grid;
-    gap: var(--space-3);
-  }
-  .bar h2 {
-    margin: 0;
-  }
-  .bar p {
-    margin: var(--space-1) 0 0;
-  }
-  .sub-card {
-    display: grid;
-    gap: var(--space-2);
-  }
-  .sub-card h3,
-  .sub-card h4 {
-    margin: 0;
-  }
-</style>

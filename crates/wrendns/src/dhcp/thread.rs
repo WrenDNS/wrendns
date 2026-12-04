@@ -60,10 +60,13 @@ impl crate::api_backend::DhcpStoreReader for SnapshotReader {
     }
 }
 
+/// DNS client query callback returning `(v4-mapped IP, count)` pairs for the last hour.
+pub(crate) type DnsClientsFn = Arc<dyn Fn(i64) -> Vec<([u8; 16], u64)> + Send + Sync>;
+
 /// External read handles passed from `server.rs` (or tests) into the DHCP thread.
 pub(crate) struct Feeds {
     /// DNS client addresses of the last hour `(v4-mapped IP, count)`. Only called at levels 0-1.
-    pub(crate) dns_clients: Arc<dyn Fn(i64) -> Vec<([u8; 16], u64)> + Send + Sync>,
+    pub(crate) dns_clients: DnsClientsFn,
     /// Router networks (local) and whether any configured UniFi gateway failed locally.
     pub(crate) router_networks: Arc<dyn Fn() -> (Vec<crate::routers::Network>, bool) + Send + Sync>,
     /// Cluster handle so a non-primary eligible node can also read the primary's router view.
@@ -166,6 +169,7 @@ struct OpenedState {
     store_unreadable: bool,
 }
 
+#[allow(clippy::too_many_lines)] // ordered start-up sequence: store, record, boot-clock rewrite, initial publish
 fn open_and_start(
     data_dir: &Path,
     cfg: &DhcpConfig,
