@@ -5,7 +5,7 @@
 //! node with DHCP off exports no DHCP series.
 
 use wrendns_dhcp::types::WaitKind;
-use wrendns_telemetry::PromWriter;
+use wrendns_telemetry::prom::PromWriter;
 
 /// Renders the DHCP gauges into `/metrics`.
 pub(crate) fn render(w: &mut PromWriter) {

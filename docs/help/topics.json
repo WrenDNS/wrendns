@@ -2729,7 +2729,7 @@
       "term": "dhcp leases",
       "summary": "Lists addresses held in WrenDNS's own DHCPv4 lease store, showing each device's MAC address, IPv4 address, host name, serving node, lease state, expiry time and whether the address is reserved.",
       "when": "You want to inspect which devices hold leases from WrenDNS, check lease expiry times, or see reserved and abandoned addresses.",
-      "example": "02:00:00:00:00:01 holding 192.0.2.100 (active, reserved) on node pi-1.",
+      "example": "02:00:00:00:00:01 holding 192.0.2.100 (active, reserved) on node node-a.",
       "caution": "At privacy level 1, host names are hashed with the cluster privacy key. At privacy level 2 and above, host names are never stored or shown, and non-administrators see pool counts only.",
       "docs": "running"
     },

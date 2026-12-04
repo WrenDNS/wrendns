@@ -11,6 +11,12 @@
 
   let { observations }: { observations: Obs | null } = $props();
 
+  const serversSeen = $derived(observations?.serversSeen ?? []);
+  const routerOverlaps = $derived(observations?.routerOverlaps ?? []);
+  const conflicts = $derived(observations?.conflicts ?? []);
+  const claims = $derived(observations?.claims ?? []);
+  const wouldHaveDone = $derived(observations?.wouldHaveDone ?? []);
+
   function formatAgo(secs: number): string {
     if (secs < 60) return `${secs}s ago`;
     const m = Math.floor(secs / 60);
@@ -49,7 +55,7 @@
 
     <div class="card sub-card">
       <h3>Other DHCP servers seen ({observations.serversCount})</h3>
-      {#if observations.serversSeen.length === 0}
+      {#if serversSeen.length === 0}
         <p class="muted small">No other DHCP server has been observed.</p>
       {:else}
         <div class="table-wrap">
@@ -63,7 +69,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each observations.serversSeen as s (s.pool + ':' + s.addr)}
+              {#each serversSeen as s (s.pool + ':' + s.addr)}
                 <tr data-testid="dhcp-server-row">
                   <td class="mono">{s.pool}</td>
                   <td class="mono">{s.addr}</td>
@@ -77,9 +83,9 @@
       {/if}
     </div>
 
-    {#if observations.routerOverlaps.length > 0}
+    {#if routerOverlaps.length > 0}
       <div class="card sub-card">
-        <h3>Router DHCP overlaps ({observations.routerOverlaps.length})</h3>
+        <h3>Router DHCP overlaps ({routerOverlaps.length})</h3>
         <div class="table-wrap">
           <table data-testid="dhcp-overlaps-table">
             <thead>
@@ -91,7 +97,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each observations.routerOverlaps as o (o.pool + ':' + o.router + ':' + o.network)}
+              {#each routerOverlaps as o (o.pool + ':' + o.router + ':' + o.network)}
                 <tr data-testid="dhcp-overlap-row">
                   <td class="mono">{o.pool}</td>
                   <td>{o.router}</td>
@@ -108,7 +114,7 @@
     {#if !observations.rowsHidden}
       <div class="card sub-card">
         <h3>Address conflicts ({observations.conflictsCount})</h3>
-        {#if observations.conflicts.length === 0}
+        {#if conflicts.length === 0}
           <p class="muted small">No address conflicts observed.</p>
         {:else}
           <div class="table-wrap">
@@ -123,7 +129,7 @@
                 </tr>
               </thead>
               <tbody>
-                {#each observations.conflicts as c (c.pool + ':' + c.ip + ':' + c.source)}
+                {#each conflicts as c (c.pool + ':' + c.ip + ':' + c.source)}
                   <tr data-testid="dhcp-conflict-row">
                     <td class="mono">{c.pool}</td>
                     <td class="mono">{c.ip}</td>
@@ -140,10 +146,10 @@
 
       <div class="card sub-card">
         <h3>Client claims and listen-only activity ({observations.claimsCount})</h3>
-        {#if observations.claims.length === 0 && observations.wouldHaveDone.length === 0}
+        {#if claims.length === 0 && wouldHaveDone.length === 0}
           <p class="muted small">No listen-only claims or requests recorded yet.</p>
         {:else}
-          {#if observations.claims.length > 0}
+          {#if claims.length > 0}
             <div class="table-wrap">
               <table data-testid="dhcp-claims-table">
                 <thead>
@@ -156,7 +162,7 @@
                   </tr>
                 </thead>
                 <tbody>
-                  {#each observations.claims as cl (cl.pool + ':' + cl.ip + ':' + cl.client)}
+                  {#each claims as cl (cl.pool + ':' + cl.ip + ':' + cl.client)}
                     <tr data-testid="dhcp-claim-row">
                       <td class="mono">{cl.pool}</td>
                       <td class="mono">{cl.ip}</td>
@@ -170,7 +176,7 @@
             </div>
           {/if}
 
-          {#if observations.wouldHaveDone.length > 0}
+          {#if wouldHaveDone.length > 0}
             <h4>What WrenDNS would have done</h4>
             <div class="table-wrap">
               <table data-testid="dhcp-would-have-table">
@@ -185,7 +191,7 @@
                   </tr>
                 </thead>
                 <tbody>
-                  {#each observations.wouldHaveDone as w, idx (idx)}
+                  {#each wouldHaveDone as w, idx (idx)}
                     <tr data-testid="dhcp-would-have-row">
                       <td class="mono">{w.pool}</td>
                       <td class="mono">{w.client}</td>

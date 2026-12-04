@@ -354,7 +354,7 @@ mod tests {
             offline: false,
             ipv6: Vec::new(),
             reserved,
-            node: Some("pi-1".into()),
+            node: Some("node-a".into()),
             state: Some("active".into()),
         }
     }
@@ -374,7 +374,7 @@ mod tests {
         let v = serde_json::to_value(&rows[0]).expect("serializes");
         assert_eq!(v["source"], "dhcp");
         assert_eq!(v["reserved"], true);
-        assert_eq!(v["node"], "pi-1");
+        assert_eq!(v["node"], "node-a");
         assert_eq!(v["state"], "active");
         assert_eq!(v["hostname"], "laptop");
         let v1 = serde_json::to_value(&rows[1]).expect("serializes");
@@ -387,7 +387,7 @@ mod tests {
     fn ops_008_privacy_level1_hashes_host_names() {
         wrendns_telemetry::event::set_privacy_key([7u8; 32]);
         let rows = shape_leases(
-            vec![own_lease("192.0.2.100", Some("nates-laptop"), false)],
+            vec![own_lease("192.0.2.100", Some("workstation-1"), false)],
             1,
             false,
         );
@@ -398,8 +398,8 @@ mod tests {
             .hostname
             .as_deref()
             .expect("hashed hostname present");
-        assert_ne!(hashed, "nates-laptop");
-        assert_eq!(hashed, hash_hostname("nates-laptop"));
+        assert_ne!(hashed, "workstation-1");
+        assert_eq!(hashed, hash_hostname("workstation-1"));
         assert_ne!(hashed, "");
     }
 

@@ -116,8 +116,8 @@ mod tests {
 
     fn standalone_own() -> Own {
         Own {
-            node_id: "node-1".to_owned(),
-            name: "pi-1".to_owned(),
+            node_id: "node-a".to_owned(),
+            name: "node-a".to_owned(),
             primary: true,
             ephemeral: false,
             witness: false,
@@ -142,14 +142,14 @@ mod tests {
         requested: Option<Ipv4Addr>,
         server_id: Option<Ipv4Addr>,
     ) -> Packet {
-        let mut chaddr = [0u8; 16];
-        chaddr[..6].copy_from_slice(&mac);
+        let mut hw = [0u8; 16];
+        hw[..6].copy_from_slice(&mac);
         Packet {
             xid: 0x1122_3344,
             flags: 0,
             ciaddr,
             giaddr: Ipv4Addr::UNSPECIFIED,
-            chaddr,
+            chaddr: hw,
             hlen: 6,
             htype: 1,
             msg_type,

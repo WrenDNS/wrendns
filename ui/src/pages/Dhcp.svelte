@@ -49,7 +49,7 @@
   const conflictBadgeCount = $derived(
     (observations?.serversCount ?? 0) +
       (observations?.conflictsCount ?? 0) +
-      (observations?.routerOverlaps.length ?? 0),
+      (observations?.routerOverlaps?.length ?? 0),
   );
 
   async function load() {

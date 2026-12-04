@@ -485,9 +485,9 @@ fn build_status(
             Some(HeldBack::UnifiOverlap)
         } else if wait.is_some() {
             Some(HeldBack::Waiting)
-        } else if !node_state.listen.min_passed(now) {
+        } else if !node_state.listen.minimum_passed(now) {
             Some(HeldBack::MinimumListenOnly {
-                until: node_state.listen.min_until,
+                until: node_state.listen.minimum_until,
             })
         } else {
             Some(HeldBack::ListenOnlyAtStart)
