@@ -1332,15 +1332,7 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
                         }
                     }
                     ThreadMsg::CheckNow(press, reply) => {
-                        let node_for_probe = ctx.args.node_name.clone();
-                        let res = match tokio::task::spawn_blocking(move || {
-                            probe::run(press, &node_for_probe)
-                        })
-                        .await
-                        {
-                            Ok(r) => r,
-                            Err(e) => Err(format!("Check now task failed: {e}")),
-                        };
+                        let res = probe::run(press, &ctx.args.node_name, &ctx.pools).await;
                         if let Ok(ref found) = res {
                             let own = (ctx.args.feeds.own_ips)();
                             let now = boot_now();

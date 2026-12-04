@@ -82,6 +82,8 @@ sudo ip netns exec "$NS" ip addr add 192.0.2.10/24 dev eth0
 sudo ip netns exec "$NS_CLI" ip addr add 192.0.2.20/24 dev eth0
 sudo ip netns exec "$NS" ip link set eth0 up
 sudo ip netns exec "$NS_CLI" ip link set eth0 up
+sudo ip netns exec "$NS" ip route add 255.255.255.255/32 dev eth0
+sudo ip netns exec "$NS_CLI" ip route add 255.255.255.255/32 dev eth0
 pass
 
 cat >"$WORK/wrendns.toml" <<EOF
