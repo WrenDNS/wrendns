@@ -12,7 +12,10 @@
 
 pub mod clock;
 pub mod r#gen;
+pub mod guard;
+pub mod lease;
 pub mod listen;
 pub mod node;
+pub mod pick;
 pub mod start;
 pub mod wait;

@@ -1,22 +1,30 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // REQ: OPS-008, OPS-905, CLU-903, DSC-919 (T51.3 stage 1, ADR-1132) — the DHCP page shell:
-  // Pools and Reservations tabs. Stage 1 stores and validates pools and reservations only;
-  // listen-only runtime cards, leases, conflicts and guarded switch-on join in stages 2 and 3.
+  // REQ: OPS-008, OPS-905, CLU-903, DSC-919 (T51.3 stages 1-2, ADR-1132) — the DHCP page:
+  // wait banner, pool cards (configured settings + live listen-only status), Leases tab,
+  // Reservations tab, and Conflicts and other servers tab.
   import { api, type S } from '../lib/api';
   import { can } from '../lib/session.svelte';
   import { poll } from '../lib/poll';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
+  import DhcpPoolCard from '../lib/components/DhcpPoolCard.svelte';
   import DhcpPoolEditor from '../lib/components/DhcpPoolEditor.svelte';
   import DhcpReservations from '../lib/components/DhcpReservations.svelte';
+  import DhcpLeases from '../lib/components/DhcpLeases.svelte';
+  import DhcpConflicts from '../lib/components/DhcpConflicts.svelte';
+  import DhcpWaitBanner from '../lib/components/DhcpWaitBanner.svelte';
 
   type PoolEntry = S['DhcpPoolEntry'];
+  type PoolStatus = S['DhcpPoolStatusInfo'];
 
   let pools = $state<S['DhcpPoolList'] | null>(null);
   let reservations = $state<S['DhcpReservationList'] | null>(null);
+  let status = $state<S['DhcpStatusResponse'] | null>(null);
+  let observations = $state<S['DhcpObservationsResponse'] | null>(null);
+  let leases = $state<S['DhcpLease'][]>([]);
   let error = $state<unknown>(null);
-  let tab = $state<'pools' | 'reservations'>('pools');
+  let tab = $state<'pools' | 'leases' | 'reservations' | 'conflicts'>('pools');
 
   let editorOpen = $state(false);
   let editingPool = $state<PoolEntry | null>(null);
@@ -26,11 +34,38 @@
 
   const admin = $derived(can('admin'));
 
+  const statusByPool = $derived.by(() => {
+    const map = new Map<string, PoolStatus>();
+    for (const p of status?.pools ?? []) {
+      map.set(p.pool, p);
+    }
+    return map;
+  });
+
+  const ownLeaseCount = $derived(leases.filter((l) => l.source === 'dhcp').length);
+  const activeLeaseCount = $derived(
+    (status?.pools ?? []).reduce((sum, p) => sum + p.active, 0),
+  );
+  const conflictBadgeCount = $derived(
+    (observations?.serversCount ?? 0) +
+      (observations?.conflictsCount ?? 0) +
+      (observations?.routerOverlaps?.length ?? 0),
+  );
+
   async function load() {
     try {
-      const [p, r] = await Promise.all([api.dhcpPools(), api.dhcpReservations()]);
+      const [p, r, st, obs, ls] = await Promise.all([
+        api.dhcpPools(),
+        api.dhcpReservations(),
+        api.dhcpStatus().catch(() => null),
+        api.dhcpObservations().catch(() => null),
+        api.dhcpLeases().catch(() => ({ items: [] as S['DhcpLease'][] })),
+      ]);
       pools = p;
       reservations = r;
+      status = st;
+      observations = obs;
+      leases = ls.items ?? [];
       error = null;
     } catch (e) {
       error = e;
@@ -68,9 +103,17 @@
   <h1>DHCP<HelpButton id="dhcp" /></h1>
   <ErrorNote {error} />
 
+  {#if status?.bindError}
+    <p class="notice warn small" role="status" data-testid="dhcp-bind-error-banner">
+      DHCP listener is off: {status.bindError}. DNS service is unaffected.
+    </p>
+  {/if}
+
+  <DhcpWaitBanner pools={status?.pools ?? []} />
+
   <p class="notice small" role="status" data-testid="dhcp-stage1-note">
-    Pools and reservations are stored and validated here. No DHCP address is served by this build:
-    the listen-only runtime and guarded switch-on are not active yet.
+    Pools start in listen-only mode on every start-up so WrenDNS can observe the LAN before
+    serving.
     {#if pools}
       <span>
         Configuration flag <code>[dhcp] enabled</code> is {pools.enabled ? 'on' : 'off'}
@@ -96,12 +139,32 @@
     <button
       type="button"
       role="tab"
+      aria-selected={tab === 'leases'}
+      class:active={tab === 'leases'}
+      data-testid="dhcp-tab-leases"
+      onclick={() => (tab = 'leases')}
+    >
+      Leases ({status && status.privacyLevel >= 2 && !admin ? activeLeaseCount : ownLeaseCount})
+    </button>
+    <button
+      type="button"
+      role="tab"
       aria-selected={tab === 'reservations'}
       class:active={tab === 'reservations'}
       data-testid="dhcp-tab-reservations"
       onclick={() => (tab = 'reservations')}
     >
       Reservations ({reservations?.items.length ?? 0})
+    </button>
+    <button
+      type="button"
+      role="tab"
+      aria-selected={tab === 'conflicts'}
+      class:active={tab === 'conflicts'}
+      data-testid="dhcp-tab-conflicts"
+      onclick={() => (tab = 'conflicts')}
+    >
+      Conflicts and other servers ({conflictBadgeCount})
     </button>
   </div>
 
@@ -111,7 +174,8 @@
         <div>
           <h2>Address pools</h2>
           <p class="muted small">
-            Each pool defines one IPv4 subnet range and its DHCP options. Entries defined in the configuration files win.
+            Each pool defines one IPv4 subnet range and its DHCP options. Entries defined in the
+            configuration files win.
           </p>
         </div>
         {#if admin}
@@ -133,106 +197,38 @@
       {:else}
         <div class="pool-grid">
           {#each pools.items as entry (entry.pool.name)}
-            {@const p = entry.pool}
-            {@const pname = p.name ?? ''}
-            <article class="card pool-card" data-testid="dhcp-pool-card">
-              <div class="card-head">
-                <div>
-                  <h3 class="mono">{pname}</h3>
-                  <div class="muted small mono">{p.network}</div>
-                </div>
-                <div class="badges">
-                  {#if entry.setByFile}
-                    <span class="badge" data-testid="dhcp-pool-set-by-file">set by file</span>
-                  {:else}
-                    <span class="badge">API</span>
-                  {/if}
-                </div>
-              </div>
-
-              <dl class="meta small">
-                <div>
-                  <dt>Range</dt>
-                  <dd class="mono">{p.range_start} – {p.range_end}</dd>
-                </div>
-                <div>
-                  <dt>Lease time</dt>
-                  <dd class="mono">
-                    {p.lease_time_secs ?? 86400} s
-                    {#if p.previous_lease_time_secs}
-                      <span class="muted">(prev {p.previous_lease_time_secs} s)</span>
-                    {/if}
-                  </dd>
-                </div>
-                <div>
-                  <dt>MCLT</dt>
-                  <dd class="mono">
-                    {p.mclt_secs ?? 900} s
-                    {#if p.previous_mclt_secs}
-                      <span class="muted">(prev {p.previous_mclt_secs} s)</span>
-                    {/if}
-                  </dd>
-                </div>
-                {#if p.router}
-                  <div>
-                    <dt>Router</dt>
-                    <dd class="mono">{p.router}</dd>
-                  </div>
-                {/if}
-                {#if p.domain}
-                  <div>
-                    <dt>Domain</dt>
-                    <dd class="mono">{p.domain}</dd>
-                  </div>
-                {/if}
-                {#if p.dns && p.dns.length > 0}
-                  <div>
-                    <dt>DNS</dt>
-                    <dd class="mono">{p.dns.join(', ')}</dd>
-                  </div>
-                {/if}
-                {#if p.exclusions && p.exclusions.length > 0}
-                  <div>
-                    <dt>Exclusions</dt>
-                    <dd class="mono">{p.exclusions.join(', ')}</dd>
-                  </div>
-                {/if}
-              </dl>
-
-              {#if admin}
-                <div class="card-actions">
-                  {#if entry.setByFile}
-                    <span class="muted small">Defined in configuration files (read-only here).</span>
-                  {:else if confirmDelete === pname}
-                    <button
-                      type="button"
-                      class="danger"
-                      disabled={busy}
-                      onclick={() => void removePool(pname)}
-                    >
-                      Confirm delete
-                    </button>
-                    <button type="button" disabled={busy} onclick={() => (confirmDelete = null)}>
-                      Cancel
-                    </button>
-                  {:else}
-                    <button type="button" onclick={() => openPoolEditor(entry)}>Edit</button>
-                    <button type="button" onclick={() => (confirmDelete = pname)}>Delete</button>
-                  {/if}
-                </div>
-              {/if}
-            </article>
+            {@const pname = entry.pool.name ?? ''}
+            <DhcpPoolCard
+              {entry}
+              status={statusByPool.get(pname) ?? null}
+              {admin}
+              confirmDelete={confirmDelete === pname}
+              {busy}
+              onedit={() => openPoolEditor(entry)}
+              onaskdelete={() => (confirmDelete = pname)}
+              onconfirmdelete={() => void removePool(pname)}
+              oncanceldelete={() => (confirmDelete = null)}
+            />
           {/each}
         </div>
       {/if}
     </section>
-  {:else}
+  {:else if tab === 'leases'}
+    <DhcpLeases
+      {leases}
+      privacyLevel={status?.privacyLevel ?? 0}
+      {admin}
+      activeCount={activeLeaseCount}
+    />
+  {:else if tab === 'reservations'}
     <DhcpReservations
       items={reservations?.items ?? []}
       {admin}
       hasPools={(pools?.items.length ?? 0) > 0}
       onchanged={load}
     />
+  {:else}
+    <DhcpConflicts {observations} />
   {/if}
 </div>
 
@@ -246,6 +242,7 @@
     gap: var(--space-2);
     border-bottom: 1px solid var(--border);
     padding-bottom: var(--space-2);
+    flex-wrap: wrap;
   }
   .tabs button.active {
     background: var(--surface);
@@ -274,41 +271,40 @@
     grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
     gap: var(--space-3);
   }
-  .pool-card {
+  .page :global(.dhcp-stack) {
     display: grid;
     gap: var(--space-3);
     align-content: start;
   }
-  .card-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: var(--space-2);
-  }
-  .card-head h3 {
+  .page :global(.dhcp-stack h3),
+  .page :global(.dhcp-stack h4),
+  .page :global(.dhcp-bar h2) {
     margin: 0;
   }
-  .meta {
+  .page :global(.dhcp-bar p) {
+    margin: var(--space-1) 0 0;
+  }
+  .page :global(.dhcp-list) {
+    margin: 0;
+    padding-left: var(--space-4);
+    display: grid;
+    gap: var(--space-1);
+  }
+  .page :global(.dhcp-meta) {
     display: grid;
     gap: var(--space-1);
     margin: 0;
   }
-  .meta > div {
+  .page :global(.dhcp-meta > div) {
     display: flex;
     justify-content: space-between;
     gap: var(--space-2);
   }
-  .meta dt {
+  .page :global(.dhcp-meta dt) {
     color: var(--ink-muted);
   }
-  .meta dd {
+  .page :global(.dhcp-meta dd) {
     margin: 0;
     text-align: right;
-  }
-  .card-actions {
-    display: flex;
-    gap: var(--space-2);
-    padding-top: var(--space-2);
-    border-top: 1px solid var(--border);
   }
 </style>

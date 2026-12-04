@@ -29,6 +29,45 @@ type RoundAnswer = (usize, String, Vec<u8>);
 const KIND: &str = "api.read";
 /// How long a read waits for peers (CLU-002: a dead node costs at most this).
 const DEADLINE: Duration = Duration::from_secs(2);
+/// REQ: OPS-905 (T51.3 stage 2, ADR-1132) - fetches the primary's router networks and router
+/// statuses asynchronously so a non-primary eligible DHCP node sees UniFi DHCP-on ranges and
+/// gateway read errors without blocking its current-thread runtime.
+pub(crate) async fn primary_router_networks(
+    cluster: &wrendns_cluster::net::Cluster,
+) -> Option<(
+    Vec<crate::routers::Network>,
+    Vec<(String, wrendns_api::model::RouterStatus)>,
+)> {
+    if cluster.is_primary() {
+        return None;
+    }
+    let primary = cluster.reachable_primary()?;
+    let body = serde_json::to_vec(&Read::RouterView).ok()?;
+    let reply = cluster.call(&primary, KIND, body, DEADLINE).await.ok()?;
+    let view = serde_json::from_slice::<routers_view::RouterView>(&reply).ok()?;
+    let nets = view
+        .networks
+        .into_iter()
+        .filter(|n| n.source == "router")
+        .filter_map(|n| {
+            let (subnet, prefix) = wrendns_config::dhcp::parse_v4_net(&n.subnet).ok()?;
+            Some(crate::routers::Network {
+                router: n.router.unwrap_or_default(),
+                name: n.name,
+                vlan: n.vlan,
+                subnet,
+                prefix,
+                gateway: n.gateway.and_then(|s| s.parse().ok()),
+                dhcp_start: n.dhcp_start.and_then(|s| s.parse().ok()),
+                dhcp_stop: n.dhcp_end.and_then(|s| s.parse().ok()),
+                domain: n.domain,
+                purpose: n.purpose,
+            })
+        })
+        .collect();
+    Some((nets, view.statuses))
+}
+
 #[path = "federated_routers.rs"]
 mod routers_view;
 #[path = "federated_support.rs"]
@@ -3183,6 +3222,15 @@ impl Backend for Federated {
     }
     fn dhcp_reservations(&self) -> wrendns_api::dhcp_config_api::DhcpReservationList {
         self.local.dhcp_reservations()
+    }
+    fn dhcp_status(&self) -> wrendns_api::dhcp_api::DhcpStatusResponse {
+        self.local.dhcp_status()
+    }
+    fn dhcp_observations(&self) -> wrendns_api::dhcp_api::DhcpObservationsResponse {
+        self.local.dhcp_observations()
+    }
+    fn privacy_level(&self) -> u8 {
+        self.local.privacy_level()
     }
     // REQ: UPS-004 (T24.36) — the catalog is the same everywhere; the IPv6 route is this node's.
     fn upstream_presets(&self) -> wrendns_api::model::UpstreamPresets {

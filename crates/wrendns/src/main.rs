@@ -40,6 +40,7 @@ mod ctl;
 mod datadir;
 mod device_dns;
 mod devices;
+mod dhcp;
 mod discovery;
 mod dns_provider;
 #[cfg(test)]

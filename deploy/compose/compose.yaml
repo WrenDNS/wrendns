@@ -13,8 +13,9 @@ services:
     command: ["run", "-c", "/etc/wrendns/wrendns.toml"]
     network_mode: host
     restart: unless-stopped
-    # Port 53 needs NET_BIND_SERVICE: run as root with only that capability. To run as the
-    # image's unprivileged user instead, set the host sysctl net.ipv4.ip_unprivileged_port_start=53
+    # Ports 53 (DNS) and 67 (DHCPv4, when enabled) need NET_BIND_SERVICE: run as root with only
+    # that capability (no CAP_NET_RAW; docs/design/dhcp.md §7). To run as the image's unprivileged
+    # user instead, set the host sysctl net.ipv4.ip_unprivileged_port_start=53
     # (docs/running.md#raspberry-pi-and-linux) and uncomment `user`.
     user: "0:0"
     # user: "65532:65532"

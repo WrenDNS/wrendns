@@ -2708,9 +2708,39 @@
       "title": "DHCP pools and reservations",
       "term": "[dhcp]",
       "summary": "Opt-in DHCPv4 address pools and fixed reservations for your LAN, stored in the shared configuration and off by default. Pools and reservations added here are validated and replicated across the cluster without a restart. A pool or reservation defined in the configuration files wins and is shown as set by file.",
-      "when": "You want WrenDNS to manage your LAN's DHCPv4 pools and reservations. In this stage pools and reservations are stored and validated only; no node serves addresses until the guarded switch-on ships.",
+      "when": "You want WrenDNS to manage your LAN's DHCPv4 pools and reservations, observe existing servers and address conflicts in listen-only mode, and inspect active leases.",
       "example": "A home LAN on 192.0.2.0/24 with a pool from 192.0.2.100 to 192.0.2.199 and fixed reservations for a printer and NAS.",
-      "caution": "Only admins can add, change or remove pools and reservations; agent tokens cannot write them. On a cluster, the first write waits until every member runs a build that knows [dhcp]. Serving on a cluster with more than one eligible node stays refused until lease replication ships.",
+      "caution": "Only admins can add, change or remove pools and reservations; agent tokens cannot write them. Every pool starts in listen-only mode and sends nothing until an admin switches it on.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-wait-banner",
+      "title": "DHCP safety wait",
+      "term": "W / Wl",
+      "summary": "A safety wait prevents duplicate IPv4 addresses after a lost, unreadable, restored or older lease store (Wl) or an activation (W). While a wait runs, no new addresses are handed out; clients renewing or rebinding their existing address can still be extended up to MCLT.",
+      "when": "Shown automatically whenever a pool has a running W or Wl wait, together with the cause, time remaining, unanswered request count and renewed-in-wait count.",
+      "example": "Store lost: Wl runs for one lease time plus safety margins while existing clients renew.",
+      "caution": "Wait deadlines are tracked on the node's monotonic boot clock and survive restarts and wall-clock jumps.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-leases",
+      "title": "DHCP leases",
+      "term": "dhcp leases",
+      "summary": "Lists addresses held in WrenDNS's own DHCPv4 lease store, showing each device's MAC address, IPv4 address, host name, serving node, lease state, expiry time and whether the address is reserved.",
+      "when": "You want to inspect which devices hold leases from WrenDNS, check lease expiry times, or see reserved and abandoned addresses.",
+      "example": "02:00:00:00:00:01 holding 192.0.2.100 (active, reserved) on node node-a.",
+      "caution": "At privacy level 1, host names are hashed with the cluster privacy key. At privacy level 2 and above, host names are never stored or shown, and non-administrators see pool counts only.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-conflicts",
+      "title": "Conflicts and other DHCP servers",
+      "term": "listen-only observations",
+      "summary": "Shows what WrenDNS observed passively on UDP port 67 and the local host: other DHCPv4 servers seen in SELECTING packets, overlapping router DHCP ranges, address conflicts from the neighbour table, DNS clients or DECLINE messages, and what WrenDNS would have done while listening only.",
+      "when": "Before switching a pool from listen-only to serving, or when investigating duplicate IPv4 addresses or rogue DHCP servers on a LAN.",
+      "example": "Another DHCP server observed at 192.0.2.1 in a client's SELECTING request, or a static host seen in the kernel neighbour table inside the pool range.",
+      "caution": "DNS client addresses are only checked at privacy levels 0 and 1. At privacy level 2 and above, per-device conflict and claim rows are visible to administrators only.",
       "docs": "running"
     },
     {

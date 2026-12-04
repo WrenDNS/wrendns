@@ -2546,7 +2546,7 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // /observations/status (T31.9b).
     // 229 with OPS-008's /dhcp/pools, /dhcp/pools/{name}, /dhcp/reservations and
     // /dhcp/reservations/{mac} (T51.3 stage 1).
-    assert_eq!(paths.len(), 229);
+    assert_eq!(paths.len(), 231);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

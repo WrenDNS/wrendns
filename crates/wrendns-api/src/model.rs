@@ -3166,6 +3166,36 @@ pub struct DhcpLease {
     /// each answers AAAA and an `ip6.arpa` PTR under `dnsName`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ipv6: Vec<String>,
+    /// REQ: OPS-008 (T51.3 stage 2) — true when this lease matches a configured DHCP reservation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reserved: bool,
+    /// REQ: OPS-008 (T51.3 stage 2) — the serving node name for own DHCP leases (`source = "dhcp"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// REQ: OPS-008 (T51.3 stage 2) — lease state (`active`, `expired`, `released`, `reset`,
+    /// `abandoned`) for own DHCP leases (`source = "dhcp"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+}
+
+/// REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool configured on a network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDhcpPool {
+    /// Pool name from `[[dhcp.pool]]`.
+    pub name: String,
+    /// First address in the dynamic range.
+    pub range_start: String,
+    /// Last address in the dynamic range.
+    pub range_end: String,
+    /// Runtime state (`off`, `listen_only`, `serving`).
+    pub state: String,
+    /// Active leases in this pool.
+    pub active: u32,
+    /// Usable dynamic addresses in this pool.
+    pub total: u32,
+    /// True when the router also reports DHCP enabled on an overlapping range.
+    pub router_dhcp_overlap: bool,
 }
 
 /// REQ: API-013 (T22.2) — a network: a LAN or VLAN a router reported, or a client group's
@@ -3212,6 +3242,9 @@ pub struct NetworkInfo {
     pub used_percent: f64,
     /// Of `devices`, those outside the DHCP pool (fixed addresses and reservations).
     pub outside_pool: u64,
+    /// REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool on this network, when configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dhcp_pool: Option<NetworkDhcpPool>,
 }
 
 /// Names a list shares with another (OBS-009).
@@ -5290,6 +5323,9 @@ mod dhcp_lease_tests {
             dns_name: None,
             offline,
             ipv6: Vec::new(),
+            reserved: false,
+            node: None,
+            state: None,
         };
         let on = serde_json::to_value(lease(true)).expect("serializes");
         let off = serde_json::to_value(lease(false)).expect("serializes");

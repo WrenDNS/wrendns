@@ -5734,6 +5734,28 @@
         }
       }
     },
+    "/api/v1/dhcp/observations": {
+      "get": {
+        "tags": [
+          "dhcp"
+        ],
+        "summary": "Listen-only DHCPv4 observations: foreign servers, conflicts, claims and router overlaps.",
+        "description": "OPS-905, ADR-102 (T51.3 stage 2). At privacy level 2 and above, per-device rows are returned\nto admins only; viewers and operators receive counts.",
+        "operationId": "dhcp_observations",
+        "responses": {
+          "200": {
+            "description": "The DHCP observations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DhcpObservationsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/dhcp/pools": {
       "get": {
         "tags": [
@@ -6279,6 +6301,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dhcp/status": {
+      "get": {
+        "tags": [
+          "dhcp"
+        ],
+        "summary": "Runtime status of the DHCPv4 pools on this node.",
+        "description": "OPS-008, OPS-905, CLU-903 (T51.3 stage 2). Per-pool state, range, usage, active node, running\nsafety wait, unanswered and renewed-in-wait counts, foreign servers seen, and held-back reason.",
+        "operationId": "dhcp_status",
+        "responses": {
+          "200": {
+            "description": "The DHCP runtime status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DhcpStatusResponse"
                 }
               }
             }
@@ -24238,6 +24282,78 @@
           }
         }
       },
+      "DhcpClaimInfo": {
+        "type": "object",
+        "description": "An address a client claimed in REBINDING or INIT-REBOOT while listening only.",
+        "required": [
+          "pool",
+          "ip",
+          "client",
+          "kind",
+          "lastSeenSecsAgo"
+        ],
+        "properties": {
+          "client": {
+            "type": "string",
+            "description": "Client hardware address."
+          },
+          "ip": {
+            "type": "string",
+            "description": "Claimed IPv4 address."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`rebinding` or `init-reboot`."
+          },
+          "lastSeenSecsAgo": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since last observed.",
+            "minimum": 0
+          },
+          "pool": {
+            "type": "string",
+            "description": "Pool name."
+          }
+        }
+      },
+      "DhcpConflictInfo": {
+        "type": "object",
+        "description": "One conflict observation (neighbour table, DNS client, or DECLINE).",
+        "required": [
+          "pool",
+          "ip",
+          "source",
+          "lastSeenSecsAgo"
+        ],
+        "properties": {
+          "ip": {
+            "type": "string",
+            "description": "Conflicting IPv4 address."
+          },
+          "lastSeenSecsAgo": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since last observed.",
+            "minimum": 0
+          },
+          "mac": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Observed hardware address, when known."
+          },
+          "pool": {
+            "type": "string",
+            "description": "Pool name."
+          },
+          "source": {
+            "type": "string",
+            "description": "Detection source (`neighbour`, `dns_client`, or `decline`)."
+          }
+        }
+      },
       "DhcpLease": {
         "type": "object",
         "description": "A device named by a router's DHCP or by mDNS (REQ: API-010; T8.2, T8.3).",
@@ -24289,9 +24405,20 @@
           "mac": {
             "type": "string"
           },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: OPS-008 (T51.3 stage 2) — the serving node name for own DHCP leases (`source = \"dhcp\"`)."
+          },
           "offline": {
             "type": "boolean",
             "description": "REQ: T8.2 (ADR-166, ADR-942) — a client the router remembers but doesn't see now (UniFi's\noffline clients). It is listed so the admin can see it, but it names no DNS name, gives\nno discovery binding and isn't counted in a network's devices."
+          },
+          "reserved": {
+            "type": "boolean",
+            "description": "REQ: OPS-008 (T51.3 stage 2) — true when this lease matches a configured DHCP reservation."
           },
           "router": {
             "type": [
@@ -24303,6 +24430,98 @@
           "source": {
             "type": "string",
             "description": "`router` (read from a `[[router]]`) or `mdns` (the name the device announces,\n`[clients] mdns`; no MAC)."
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: OPS-008 (T51.3 stage 2) — lease state (`active`, `expired`, `released`, `reset`,\n`abandoned`) for own DHCP leases (`source = \"dhcp\"`)."
+          }
+        }
+      },
+      "DhcpObservationsResponse": {
+        "type": "object",
+        "description": "Listen-only observations (`GET /api/v1/dhcp/observations`).",
+        "required": [
+          "privacyLevel",
+          "rowsHidden",
+          "serversCount",
+          "conflictsCount",
+          "claimsCount",
+          "unifiUnreadable"
+        ],
+        "properties": {
+          "bindError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Socket bind error, if any."
+          },
+          "claims": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpClaimInfo"
+            },
+            "description": "REBINDING / INIT-REBOOT claims (hidden for non-admins at privacy level 2+)."
+          },
+          "claimsCount": {
+            "type": "integer",
+            "description": "Total client claims observed.",
+            "minimum": 0
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpConflictInfo"
+            },
+            "description": "Conflict observations (hidden for non-admins at privacy level 2+)."
+          },
+          "conflictsCount": {
+            "type": "integer",
+            "description": "Total distinct conflicts observed.",
+            "minimum": 0
+          },
+          "privacyLevel": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Active telemetry privacy level.",
+            "minimum": 0
+          },
+          "routerOverlaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpRouterOverlapInfo"
+            },
+            "description": "Router networks with DHCP enabled overlapping a WrenDNS pool."
+          },
+          "rowsHidden": {
+            "type": "boolean",
+            "description": "True at privacy level 2+ for non-admins when per-device rows are withheld and only counts\nare returned."
+          },
+          "serversCount": {
+            "type": "integer",
+            "description": "Total foreign servers seen.",
+            "minimum": 0
+          },
+          "serversSeen": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpServerSeenInfo"
+            },
+            "description": "Foreign servers passively detected."
+          },
+          "unifiUnreadable": {
+            "type": "boolean",
+            "description": "True when a configured UniFi gateway could not be read."
+          },
+          "wouldHaveDone": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpWouldHaveDoneInfo"
+            },
+            "description": "Recent listen-only \"what WrenDNS would have done\" entries (hidden for non-admins at level 2+)."
           }
         }
       },
@@ -24495,6 +24714,115 @@
           }
         }
       },
+      "DhcpPoolStatusInfo": {
+        "type": "object",
+        "description": "Runtime status of one configured DHCPv4 pool.",
+        "required": [
+          "pool",
+          "state",
+          "rangeStart",
+          "rangeEnd",
+          "active",
+          "total",
+          "askedUnanswered",
+          "renewedInWait",
+          "conflicts",
+          "unifiUnreadable"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Active leases in this pool.",
+            "minimum": 0
+          },
+          "activeNode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Active node name, when known."
+          },
+          "askedUnanswered": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Devices that asked and got no answer since start or the last wait.",
+            "minimum": 0
+          },
+          "conflicts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Distinct conflict observations on this pool.",
+            "minimum": 0
+          },
+          "heldBack": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a pool is held back from serving (`listen_only_at_start`, `minimum_listen_only`,\n`other_server_seen`, `unifi_overlap`, `waiting`, `store_not_checked`, `not_active`,\n`unreadable`)."
+          },
+          "listenOnlySecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds this pool has been in listen-only mode, if currently listening only.",
+            "minimum": 0
+          },
+          "pool": {
+            "type": "string",
+            "description": "Pool name."
+          },
+          "rangeEnd": {
+            "type": "string",
+            "description": "Last address in the dynamic range."
+          },
+          "rangeStart": {
+            "type": "string",
+            "description": "First address in the dynamic range."
+          },
+          "renewedInWait": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Clients renewed during a safety wait.",
+            "minimum": 0
+          },
+          "serversSeen": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpServerSeenInfo"
+            },
+            "description": "Foreign DHCP servers seen on this pool."
+          },
+          "state": {
+            "type": "string",
+            "description": "`off`, `listen_only`, or `serving`."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Usable dynamic addresses in this pool.",
+            "minimum": 0
+          },
+          "unifiUnreadable": {
+            "type": "boolean",
+            "description": "True when a configured UniFi gateway could not be read."
+          },
+          "wait": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DhcpWaitInfo",
+                "description": "Longest running wait, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "DhcpReservationBody": {
         "type": "object",
         "description": "The fields of one `[[dhcp.reservation]]` (also the body of `PUT /api/v1/dhcp/reservations/{mac}`:\nthe MAC comes from the path).",
@@ -24576,6 +24904,179 @@
               "$ref": "#/components/schemas/DhcpReservationEntry"
             },
             "description": "The reservations."
+          }
+        }
+      },
+      "DhcpRouterOverlapInfo": {
+        "type": "object",
+        "description": "A router network with DHCP enabled whose range overlaps a WrenDNS pool.",
+        "required": [
+          "pool",
+          "router",
+          "network",
+          "rangeStart",
+          "rangeEnd"
+        ],
+        "properties": {
+          "network": {
+            "type": "string",
+            "description": "Network name reported by the router."
+          },
+          "pool": {
+            "type": "string",
+            "description": "WrenDNS pool name."
+          },
+          "rangeEnd": {
+            "type": "string",
+            "description": "Router DHCP range end."
+          },
+          "rangeStart": {
+            "type": "string",
+            "description": "Router DHCP range start."
+          },
+          "router": {
+            "type": "string",
+            "description": "Router name from `[[router]]`."
+          }
+        }
+      },
+      "DhcpServerSeenInfo": {
+        "type": "object",
+        "description": "Another DHCPv4 server passively observed on a pool's network.",
+        "required": [
+          "pool",
+          "addr",
+          "lastSeenSecsAgo",
+          "count"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string",
+            "description": "Server identifier (IPv4)."
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of observations since start.",
+            "minimum": 0
+          },
+          "lastSeenSecsAgo": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since last observed.",
+            "minimum": 0
+          },
+          "pool": {
+            "type": "string",
+            "description": "Pool name (`*` when not mapped to a single pool)."
+          }
+        }
+      },
+      "DhcpStatusResponse": {
+        "type": "object",
+        "description": "Overall DHCPv4 runtime status (`GET /api/v1/dhcp/status`).",
+        "required": [
+          "enabled",
+          "privacyLevel"
+        ],
+        "properties": {
+          "bindError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Socket bind error on port 67, if any (DNS stays up)."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether `[dhcp] enabled` is true in the running configuration."
+          },
+          "pools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpPoolStatusInfo"
+            },
+            "description": "Per-pool status cards in configuration order."
+          },
+          "privacyLevel": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Active telemetry privacy level (0, 1, 2 or 3).",
+            "minimum": 0
+          }
+        }
+      },
+      "DhcpWaitInfo": {
+        "type": "object",
+        "description": "A running DHCPv4 safety wait (W or Wl).",
+        "required": [
+          "kind",
+          "cause",
+          "endsInSecs",
+          "endsUnixSeconds"
+        ],
+        "properties": {
+          "cause": {
+            "type": "string",
+            "description": "Why the wait started."
+          },
+          "endsInSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds remaining on the boot clock.",
+            "minimum": 0
+          },
+          "endsUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Approximate wall-clock end (Unix seconds) for display only.",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "description": "`W` (short activation wait) or `Wl` (long lease-time wait)."
+          }
+        }
+      },
+      "DhcpWouldHaveDoneInfo": {
+        "type": "object",
+        "description": "One listen-only \"what WrenDNS would have done\" entry.",
+        "required": [
+          "pool",
+          "client",
+          "action",
+          "reason",
+          "secsAgo"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Planned action (`would-offer`, `would-renew`, `silent`)."
+          },
+          "client": {
+            "type": "string",
+            "description": "Client hardware address."
+          },
+          "ip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address involved, if any."
+          },
+          "pool": {
+            "type": "string",
+            "description": "Pool name."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why that action was chosen."
+          },
+          "secsAgo": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since observed.",
+            "minimum": 0
           }
         }
       },
@@ -29554,9 +30055,20 @@
                 "mac": {
                   "type": "string"
                 },
+                "node": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "REQ: OPS-008 (T51.3 stage 2) — the serving node name for own DHCP leases (`source = \"dhcp\"`)."
+                },
                 "offline": {
                   "type": "boolean",
                   "description": "REQ: T8.2 (ADR-166, ADR-942) — a client the router remembers but doesn't see now (UniFi's\noffline clients). It is listed so the admin can see it, but it names no DNS name, gives\nno discovery binding and isn't counted in a network's devices."
+                },
+                "reserved": {
+                  "type": "boolean",
+                  "description": "REQ: OPS-008 (T51.3 stage 2) — true when this lease matches a configured DHCP reservation."
                 },
                 "router": {
                   "type": [
@@ -29568,6 +30080,13 @@
                 "source": {
                   "type": "string",
                   "description": "`router` (read from a `[[router]]`) or `mdns` (the name the device announces,\n`[clients] mdns`; no MAC)."
+                },
+                "state": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "REQ: OPS-008 (T51.3 stage 2) — lease state (`active`, `expired`, `released`, `reset`,\n`abandoned`) for own DHCP leases (`source = \"dhcp\"`)."
                 }
               }
             }
@@ -30274,6 +30793,17 @@
                   "type": [
                     "string",
                     "null"
+                  ]
+                },
+                "dhcpPool": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NetworkDhcpPool",
+                      "description": "REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool on this network, when configured."
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "dhcpStart": {
@@ -33774,6 +34304,53 @@
           "regex"
         ]
       },
+      "NetworkDhcpPool": {
+        "type": "object",
+        "description": "REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool configured on a network.",
+        "required": [
+          "name",
+          "rangeStart",
+          "rangeEnd",
+          "state",
+          "active",
+          "total",
+          "routerDhcpOverlap"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Active leases in this pool.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Pool name from `[[dhcp.pool]]`."
+          },
+          "rangeEnd": {
+            "type": "string",
+            "description": "Last address in the dynamic range."
+          },
+          "rangeStart": {
+            "type": "string",
+            "description": "First address in the dynamic range."
+          },
+          "routerDhcpOverlap": {
+            "type": "boolean",
+            "description": "True when the router also reports DHCP enabled on an overlapping range."
+          },
+          "state": {
+            "type": "string",
+            "description": "Runtime state (`off`, `listen_only`, `serving`)."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Usable dynamic addresses in this pool.",
+            "minimum": 0
+          }
+        }
+      },
       "NetworkHealth": {
         "type": "object",
         "description": "`GET /api/v1/map/health`: counts by health, what is red or yellow and why, and the busiest\nflows. Device names are left out at privacy level 2 and above (they are not in the map then).",
@@ -33862,6 +34439,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "dhcpPool": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NetworkDhcpPool",
+                "description": "REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool on this network, when configured."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "dhcpStart": {
