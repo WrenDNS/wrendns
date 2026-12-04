@@ -17,4 +17,4 @@ RUN apk add --no-cache \
       tcpdump \
       python3 \
       bind-tools \
- && mkdir -p /run/kea /var/lib/kea /var/lib/dhcpcd
+ && mkdir -p /run/kea /var/lib/kea /var/lib/dhcpcd /run/dhcpcd

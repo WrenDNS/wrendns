@@ -48,6 +48,8 @@ cleanup() {
     docker logs --tail 60 "$NODE_CTR" 2>&1 || true
     echo "--- kea logs (last 40 lines)"
     docker logs --tail 40 "$KEA_CTR" 2>&1 || true
+    echo "--- dhcpcd logs (last 40 lines)"
+    docker logs --tail 40 wrendns-dhcp-dhcpcd 2>&1 || true
   fi
   docker rm -f "$NODE_CTR" "$KEA_CTR" wrendns-dhcp-dhcpcd >/dev/null 2>&1
   docker network rm "$NET" >/dev/null 2>&1
@@ -346,11 +348,12 @@ pass "udhcpc bound $udhcpc_ip, renewed, released; reply src == option 54 == $NOD
 
 step "AC2: dhcpcd (BSD-2-Clause) client DORA, API lease visibility, renew, and release"
 docker rm -f wrendns-dhcp-dhcpcd >/dev/null 2>&1 || true
-docker run -d --name wrendns-dhcp-dhcpcd --network "$NET" --cap-add NET_ADMIN --cap-add NET_RAW \
+docker run -d --name wrendns-dhcp-dhcpcd --network "$NET" \
+  --cap-add NET_ADMIN --cap-add NET_RAW --security-opt seccomp=unconfined \
   --entrypoint sh "$CLIENTS_IMG" -ec '
     ip addr flush dev eth0
     touch /tmp/flushed
-    exec dhcpcd -4 -B --noipv4ll -t 15 eth0
+    exec dhcpcd -4 -B -d -A --noipv4ll --nohook resolv.conf,hostname -t 20 eth0
   ' >/dev/null
 dhcpcd_ip=
 for _ in $(seq 1 40); do

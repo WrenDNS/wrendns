@@ -211,10 +211,6 @@ fn probe_ifindices(pools: &[PoolDef]) -> Vec<u32> {
 /// already held (e.g., by a host DHCP client), returns an error and sends nothing. Sends via
 /// `IP_PKTINFO` (`ipi_ifindex`) on each pool's interface so probing works on isolated networks
 /// without a default route and on multi-homed hosts.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "AdminPress is a single-use capability token proving an admin route press"
-)]
 pub(crate) async fn run(
     press: AdminPress,
     node: &str,
