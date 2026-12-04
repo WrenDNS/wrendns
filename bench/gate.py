@@ -28,6 +28,7 @@ import os
 import pathlib
 import random
 import signal
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -107,11 +108,14 @@ def blocked_names(n):
 class Stack:
     """The stub upstream and a pinned server with one optional plain-names list."""
 
-    def __init__(self, args, data_dir, names_file=None):
+    def __init__(self, args, data_dir, names_file=None, extra_toml=""):
         self.args, self.data_dir = args, pathlib.Path(data_dir)
         self.cfg = self.data_dir / "wrendns.toml"
         lists = [names_file] if names_file else []
-        self.cfg.write_text(bench.server_config(args.workers, data_dir, f"udp://127.0.0.1:{bench.STUB_PORT}", lists))
+        text = bench.server_config(args.workers, data_dir, f"udp://127.0.0.1:{bench.STUB_PORT}", lists)
+        if extra_toml:
+            text = text + "\n" + extra_toml.strip() + "\n"
+        self.cfg.write_text(text)
         self.stub = subprocess.Popen([sys.executable, str(HERE / "stub_upstream.py"), "--port", str(bench.STUB_PORT)],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         bench.wait_port(bench.STUB_PORT)
@@ -179,6 +183,157 @@ def gate_size(tag):
     return (proc.stdout + proc.stderr).strip()
 
 
+# REQ: OPS-008, CLU-903 (T51.3 AC8) — /18-equivalent (16,384 active leases) DHCP gate case.
+DHCP_18_EXTRA_TOML = """
+[dhcp]
+enabled = true
+
+[[dhcp.pool]]
+name = "bench18"
+network = "198.18.0.0/17"
+range_start = "198.18.0.1"
+range_end = "198.18.64.0"
+router = "198.18.0.1"
+lease_time_secs = 86400
+mclt_secs = 900
+listen_only_min_secs = 600
+"""
+
+
+def seed_dhcp_18_store(data_dir, count=16_384):
+    """Creates `data_dir/dhcp.db` with `count` active rows matching `wrendns-store/src/dhcp.rs`
+    MIGRATION_1 (WAL, synchronous=FULL, secure_delete=ON), measures single-tx fsync latency and
+    single-tx 16,384-row boot-clock rewrite latency."""
+    db_path = pathlib.Path(data_dir) / "dhcp.db"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = FULL")
+        conn.execute("PRAGMA secure_delete = ON")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE leases (
+                addr INTEGER PRIMARY KEY, client_kind INTEGER, client BLOB, state INTEGER NOT NULL,
+                e INTEGER NOT NULL, p INTEGER NOT NULL, mclt INTEGER NOT NULL, lease INTEGER NOT NULL,
+                conflict_kind INTEGER, conflict BLOB, h INTEGER NOT NULL,
+                g_owner INTEGER NOT NULL, g_id INTEGER NOT NULL, n INTEGER NOT NULL,
+                o_epoch INTEGER NOT NULL, o_owner INTEGER NOT NULL, o_seq INTEGER NOT NULL, o_n INTEGER NOT NULL
+            );
+            CREATE TABLE hostnames (addr INTEGER PRIMARY KEY, name TEXT NOT NULL);
+            CREATE TABLE last_clients (
+                addr INTEGER PRIMARY KEY, kind INTEGER NOT NULL, client BLOB NOT NULL, freed_at INTEGER NOT NULL
+            );
+            CREATE TABLE reuse (addr INTEGER PRIMARY KEY, until INTEGER NOT NULL);
+            CREATE TABLE waits (
+                tag TEXT NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL, until INTEGER NOT NULL,
+                PRIMARY KEY (tag, a, b)
+            );
+            CREATE TABLE chain (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, owner INTEGER NOT NULL, id INTEGER NOT NULL,
+                end_n INTEGER NOT NULL, superseded INTEGER NOT NULL, placeholder INTEGER NOT NULL,
+                UNIQUE (owner, id)
+            );
+            CREATE TABLE observations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
+                detail TEXT NOT NULL
+            );
+            """
+        )
+        base_ip = (198 << 24) | (18 << 16)
+        boot_ms = 60_000
+        leases = []
+        hosts = []
+        for i in range(1, count + 1):
+            addr = base_ip + i
+            mac = bytes([0x02, 0x18, 0x00, (i >> 16) & 0xFF, (i >> 8) & 0xFF, i & 0xFF])
+            leases.append(
+                (addr, 1, mac, 1, boot_ms + 86_400_000, boot_ms + 900_000, 900_000, 86_400_000,
+                 None, None, 0, 0, 1, i, 1, 0, 1, i)
+            )
+            hosts.append((addr, f"host-{i:05d}"))
+        with conn:
+            conn.executemany(
+                "INSERT INTO leases VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", leases
+            )
+            conn.executemany("INSERT INTO hostnames VALUES (?,?)", hosts)
+            conn.execute("INSERT INTO chain (owner, id, end_n, superseded, placeholder) VALUES (0, 1, ?, 0, 0)", (count,))
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('schema', '1')")
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('mark', ?)", (str(boot_ms),))
+
+        # Measure single-transaction synchronous=FULL commit latency (50 updates).
+        fsync_ms = []
+        for k in range(50):
+            t0 = time.monotonic()
+            with conn:
+                conn.execute("UPDATE leases SET e = e + 1000, n = n + 1 WHERE addr = ?", (base_ip + 1 + k,))
+            fsync_ms.append((time.monotonic() - t0) * 1000.0)
+        fsync_ms.sort()
+
+        # Measure single-transaction boot-clock rewrite of all 16,384 rows.
+        t0 = time.monotonic()
+        with conn:
+            conn.execute("UPDATE leases SET e = e + 5000, p = p + 5000")
+            conn.execute("UPDATE reuse SET until = until + 5000")
+            conn.execute("UPDATE waits SET until = until + 5000")
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('mark', ?)", (str(boot_ms + 5000),))
+        rewrite_ms = (time.monotonic() - t0) * 1000.0
+    finally:
+        conn.close()
+    os.chmod(db_path, 0o600)
+    return {
+        "rows": count,
+        "db_kib": round(db_path.stat().st_size / 1024, 1),
+        "fsync_p50_ms": round(statistics.median(fsync_ms), 2),
+        "fsync_p99_ms": round(fsync_ms[min(len(fsync_ms) - 1, int(0.99 * len(fsync_ms)))], 2),
+        "rewrite_16384_ms": round(rewrite_ms, 1),
+    }
+
+
+def run_dhcp_18_case(args, tmp_root):
+    """REQ: OPS-008 (T51.3 AC8) — measures DHCP-on idle RSS (<= 32 MiB unchanged) and DHCP-on
+    full /18 leased (16,384 active rows) RSS (<= 128 MiB unchanged), plus fsync and rewrite."""
+    d_idle = pathlib.Path(tmp_root) / "dhcp_idle"
+    d_idle.mkdir()
+    st_idle = Stack(args, d_idle, extra_toml=DHCP_18_EXTRA_TOML)
+    try:
+        t0, ready = st_idle.start()
+        idle_ready_ms = round((ready - t0) * 1000, 1)
+        time.sleep(3)
+        idle_rss, idle_hwm = st_idle.rss_mib()
+    finally:
+        st_idle.close()
+
+    d_18 = pathlib.Path(tmp_root) / "dhcp_18_leased"
+    d_18.mkdir()
+    store_stats = seed_dhcp_18_store(d_18, 16_384)
+    st_18 = Stack(args, d_18, extra_toml=DHCP_18_EXTRA_TOML)
+    try:
+        t0, ready = st_18.start()
+        loaded_ready_ms = round((ready - t0) * 1000, 1)
+        time.sleep(4)
+        loaded_rss, loaded_hwm = st_18.rss_mib()
+    finally:
+        st_18.close()
+
+    res = {
+        "idle_rss_mib": idle_rss,
+        "idle_peak_mib": idle_hwm,
+        "idle_ready_ms": idle_ready_ms,
+        "loaded_rss_mib": loaded_rss,
+        "loaded_peak_mib": loaded_hwm,
+        "loaded_ready_ms": loaded_ready_ms,
+        **store_stats,
+    }
+    print(
+        f"dhcp_18_leased: idle RSS {idle_rss} MiB (gate <= 32), 16,384-row RSS {loaded_rss} MiB "
+        f"(peak {loaded_hwm}, gate <= 128), fsync p50={store_stats['fsync_p50_ms']} ms "
+        f"p99={store_stats['fsync_p99_ms']} ms, 16k rewrite={store_stats['rewrite_16384_ms']} ms",
+        file=sys.stderr,
+    )
+    return res
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bin", default=str(ROOT / "target/bench-fast/wrendns"))
@@ -191,9 +346,22 @@ def main():
     ap.add_argument("--duration", type=int, default=20, help="seconds per measured run")
     ap.add_argument("--image", default="ghcr.io/nbacheller/wrendns:latest")
     ap.add_argument("--out", default=str(HERE / "results"))
+    ap.add_argument("--dhcp-only", action="store_true", help="run only the dhcp_18_leased RSS/fsync/rewrite gate")
     args = ap.parse_args()
 
     tmp = tempfile.TemporaryDirectory(prefix="wrendns-gate-")
+    if args.dhcp_only:
+        try:
+            d18 = run_dhcp_18_case(args, tmp.name)
+        finally:
+            tmp.cleanup()
+        print(json.dumps({"dhcp_18_leased": d18}, indent=2))
+        if d18["idle_rss_mib"] > 32 or d18["loaded_rss_mib"] > 128:
+            sys.exit(
+                f"DHCP memory gate exceeded (idle={d18['idle_rss_mib']} MiB <= 32, "
+                f"loaded={d18['loaded_rss_mib']} MiB <= 128)"
+            )
+        return
     pinned_dnsperf(args.client_cpus, tmp.name)
     corpora = HERE / "corpora"
     hot, _ = corpus.generate("cache-hot", corpora)
@@ -276,6 +444,11 @@ def main():
         print(f"2M names: {r['compile_2m_s']}", file=sys.stderr)
     finally:
         st.close()
+
+    # 6: DHCP on, idle and full /18 leased (16,384 active rows) — AC8 unchanged RSS gates.
+    try:
+        r["dhcp_18_leased"] = run_dhcp_18_case(args, tmp.name)
+    finally:
         tmp.cleanup()
 
     r["image_size"] = gate_size(args.image)
@@ -309,6 +482,17 @@ def report(r):
         ("List compile, 2M names (this host, not a Pi 4)", "≤ 8 s on a Pi 4",
          f"first {r['compile_2m_s']['first']} s, recompile {r['compile_2m_s']['recompile']} s", None),
     ]
+    if "dhcp_18_leased" in r:
+        d18 = r["dhcp_18_leased"]
+        rows.append((
+            "DHCP on idle RSS", "≤ 32 MiB", f"{d18['idle_rss_mib']} MiB", d18["idle_rss_mib"] <= 32
+        ))
+        rows.append((
+            "DHCP on, 16,384 active leases (/18) RSS", "≤ 128 MiB",
+            f"{d18['loaded_rss_mib']} MiB (peak {d18['loaded_peak_mib']} MiB; "
+            f"fsync p50 {d18['fsync_p50_ms']} ms, 16k rewrite {d18['rewrite_16384_ms']} ms)",
+            d18["loaded_rss_mib"] <= 128,
+        ))
     lines = ["| Gate | Target | Measured | Status |", "|---|---|---|---|"]
     for name, target, got, ok in rows:
         status = "info" if ok is None else ("pass" if ok else "**fail**")

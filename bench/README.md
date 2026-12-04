@@ -77,8 +77,16 @@ Run it on a machine with spare cores (the homelab, not the Pi). Quiet-window p99
 
 ```sh
 python3 bench/gate.py --duration 20
+python3 bench/gate.py --dhcp-only   # DHCP-on idle + 16,384-lease (/18) RSS, fsync & rewrite gate (AC8)
 ```
 Same-host tail latency isn't trustworthy (the client's scheduling shows up in its p99); the latency gates need the load generator on separate hardware.
+
+## DHCP flood vs DNS latency (T51.3 AC7)
+`bench/dhcp_flood.py` (`make bench-dhcp-flood`) drives line-rate DHCPv4 `DISCOVER`, `REQUEST` (rotating MACs) and malformed packets against the DHCP UDP port while running alternating quiet and flood `cache-hot` DNS windows via `dnsperf`. It verifies zero DNS loss, zero `SERVFAIL`, and unchanged DNS p50/p99 latency under the flood (CLU-004).
+
+```sh
+make bench-dhcp-flood
+```
 
 ## Where memory goes (T10.2)
 `bench/memprobe.py` starts the server like `gate.py` and prints RSS split by mapping (heap, the binary's own pages, mapped files, stacks) next to the server's counters (cache bytes and entries, lookup index bytes), idle and with `--names` blocked names and `--fill` cache entries. `--extra` appends config (`'[telemetry.qlog]\nenabled = false'`) to see what a feature costs; `--bin` measures another build, such as a release binary. `cargo test --release -p wrendns-cache --test footprint -- --nocapture` reports the cache's own heap per entry.

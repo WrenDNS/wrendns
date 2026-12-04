@@ -1,4 +1,4 @@
-.PHONY: check fmt clippy test deny build bench-smoke bench-full bench-transports image image-all bench-proto udp-scaling fuzz
+.PHONY: check fmt clippy test deny build bench-smoke bench-full bench-transports bench-dhcp-flood image image-all bench-proto udp-scaling fuzz
 
 check: fmt clippy test deny
 
@@ -28,6 +28,10 @@ bench-full:
 # T9.13 — cache hits over UDP, TCP, DoT, and DoH (DoH needs h2load).
 bench-transports:
 	./bench/run.sh transports
+
+# REQ: OPS-008, CLU-004 (T51.3 AC7) — DHCP packet flood while measuring DNS cache-hot latency.
+bench-dhcp-flood:
+	python3 bench/dhcp_flood.py
 
 # REQ: OPS-001 — host-arch image, then the hardened smoke test (read-only, caps dropped, non-root).
 image:

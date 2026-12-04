@@ -34,3 +34,11 @@ jobs:
         env:
           WRENDNS_BIN: target/bench-fast/wrendns
         run: sudo -E bash deploy/dhcp/powercut.sh
+      - name: "DHCP /18 RSS, fsync and 16,384-row rewrite gate (AC8)"
+        run: |
+          sudo setcap cap_net_bind_service=+ep target/bench-fast/wrendns
+          python3 bench/gate.py --dhcp-only --bin target/bench-fast/wrendns --server-cpus 0-1
+      - name: "DHCP flood vs DNS latency (AC7)"
+        run: |
+          sh .github/scripts/apt-install.sh dnsperf
+          python3 bench/dhcp_flood.py --bin target/bench-fast/wrendns --rounds 2 --duration 5 --rate 5000 --max-regression 25
