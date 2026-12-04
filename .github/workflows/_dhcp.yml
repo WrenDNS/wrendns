@@ -41,4 +41,4 @@ jobs:
       - name: "DHCP flood vs DNS latency (AC7)"
         run: |
           sh .github/scripts/apt-install.sh dnsperf
-          python3 bench/dhcp_flood.py --bin target/bench-fast/wrendns --rounds 2 --duration 5 --rate 5000 --max-regression 25
+          python3 bench/dhcp_flood.py --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --flood-cpus 3 --dns-threads 1 --flood-threads 1 --rounds 2 --duration 5 --rate 5000 --max-regression 25

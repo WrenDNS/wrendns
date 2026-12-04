@@ -34,7 +34,7 @@ use wrendns_dhcp::rules::start::{
 use wrendns_dhcp::status::{HeldBack, PoolState, PoolStatus, PoolUse, Status, WaitStatus};
 use wrendns_dhcp::types::{BootMs, DurMs, Gen, LeaseRow, NodeRecord};
 use wrendns_dhcp::wire::{MAX_PACKET_LEN, MessageType, parse};
-use wrendns_net::LocalAddr;
+use wrendns_net::{Ipv4Interface, LocalAddr};
 use wrendns_store::dhcp::{
     Batch, DhcpPaths, DhcpStore, DhcpStoreError, Observation as StoreObservation, Opened,
     RecordFile, SettleFile,
@@ -42,8 +42,8 @@ use wrendns_store::dhcp::{
 
 use super::observe::{
     ConflictRecord, ObservationSnapshot, ObserveState, ServerSeenRecord, active_lease_holders,
-    observe_dns_clients, observe_neighbors, observe_packet, observe_router_overlaps, pool_defs,
-    pool_total_addresses,
+    observe_dns_clients, observe_neighbors, observe_packet_with_preview, observe_router_overlaps,
+    pool_defs, pool_total_addresses,
 };
 use super::socket::{DHCP_CLIENT_PORT, DHCP_SERVER_PORT, ModeSocket};
 use super::writer::{PendingCommit, WriteGate};
@@ -51,6 +51,12 @@ use super::{ThreadMsg, boot_now, metrics, probe, serve};
 
 /// Interval between passive conflict & router-overlap scans.
 const SCAN_EVERY: Duration = Duration::from_secs(30);
+/// Minimum interval between packet-triggered status/observation snapshot publishes (20 Hz cap
+/// under floods; ticks, flushes, and commands still publish immediately).
+const PUBLISH_MIN_INTERVAL_MS: i64 = 50;
+/// Minimum interval between listen-only "what WrenDNS would have done" rule evaluations (20 Hz
+/// cap under floods so cloning [`LeaseBook`] never starves DNS).
+const PREVIEW_MIN_INTERVAL_MS: i64 = 50;
 
 /// Snapshot of leases and host names published for the API's lock-free reads.
 #[derive(Clone, Debug, Default)]
@@ -512,9 +518,18 @@ struct ThreadCtx {
     gate: WriteGate,
     pending: PendingCommit,
     sock: Option<ModeSocket>,
+    cached_ifaces: Vec<Ipv4Interface>,
+    cached_own_ips: Vec<Ipv4Addr>,
+    last_publish: BootMs,
+    last_preview: BootMs,
 }
 
 impl ThreadCtx {
+    fn refresh_net_info(&mut self) {
+        self.cached_ifaces = wrendns_net::ipv4_interfaces().unwrap_or_default();
+        self.cached_own_ips = (self.args.feeds.own_ips)();
+    }
+
     fn publish_leases(&mut self) {
         self.opened.rows = self.book.rows.values().cloned().collect();
         self.args.leases.store(Arc::new(LeaseSnapshot {
@@ -524,7 +539,7 @@ impl ThreadCtx {
         }));
     }
 
-    fn publish(&self, now: BootMs) {
+    fn publish(&mut self, now: BootMs) {
         let sock_serving = self.sock.as_ref().is_some_and(ModeSocket::is_serving);
         let status = build_status(
             &self.pools,
@@ -539,6 +554,13 @@ impl ThreadCtx {
         crate::api_backend::dhcp_handle().set_status(status);
         self.args.observations.store(Arc::new(self.obs.snapshot()));
         metrics::set_serving_held_back(self.serving.held_back.keys().cloned().collect());
+        self.last_publish = now;
+    }
+
+    fn publish_throttled(&mut self, now: BootMs) {
+        if now.since(self.last_publish) >= PUBLISH_MIN_INTERVAL_MS {
+            self.publish(now);
+        }
     }
 
     fn apply_hostname_effects(&mut self, effects: &[LeaseEffect]) {
@@ -575,6 +597,7 @@ impl ThreadCtx {
         if self.pending.is_empty() {
             return;
         }
+        let lease_changes = self.pending.has_lease_changes();
         match self.pending.flush(
             self.opened.store.as_mut(),
             &self.rec_file,
@@ -583,7 +606,9 @@ impl ThreadCtx {
         ) {
             Ok(replies) => {
                 self.record_commit_thread();
-                self.publish_leases();
+                if lease_changes {
+                    self.publish_leases();
+                }
                 if let Some(ref s) = self.sock
                     && s.is_serving()
                 {
@@ -705,84 +730,97 @@ impl ThreadCtx {
             IpAddr::V6(_) => None,
         });
         let incoming_ifindex = local.map(|l| l.ifindex);
-        let ifaces = wrendns_net::ipv4_interfaces().unwrap_or_default();
-        let own_ips = (self.args.feeds.own_ips)();
 
-        let matched =
-            serve::select_pool(&pkt, &self.pools, incoming_dst, &ifaces, incoming_ifindex)
-                .map(|(idx, p)| (idx, p.clone()));
+        let matched_idx = serve::select_pool(
+            &pkt,
+            &self.pools,
+            incoming_dst,
+            &self.cached_ifaces,
+            incoming_ifindex,
+        )
+        .map(|(idx, _)| idx);
         let sock_serving = self.sock.as_ref().is_some_and(ModeSocket::is_serving);
 
-        if let Some((pool_idx, pool_def)) = matched
-            && sock_serving
-            && self.serving.active.contains(&pool_def.name)
-        {
-            // REQ: OPS-905 - foreign servers observed while serving keep raising
-            // `wrendns_dhcp_other_server_seen` (`DHCPOtherServerSeen`).
-            if pkt.msg_type == MessageType::Request
-                && let Some(sid) = pkt.server_id
-                && !sid.is_unspecified()
-                && !own_ips.contains(&sid)
-            {
-                self.obs.insert_server(ServerSeenRecord {
-                    pool: pool_def.name.clone(),
-                    server: sid,
-                    last_seen: now,
-                    count: 1,
-                });
-                let detail = if self.args.privacy_level >= 2 {
-                    String::new()
-                } else {
-                    format!("pool={} server={sid}", pool_def.name)
-                };
-                self.pending.push_observations(vec![StoreObservation {
-                    at: now,
-                    kind: "other_server".to_owned(),
-                    detail,
-                }]);
-            }
-            if pkt.msg_type == MessageType::Decline
-                && let Some(ip) = pkt.requested.filter(|a| !a.is_unspecified())
-            {
-                self.obs.insert_conflict(ConflictRecord {
-                    pool: pool_def.name.clone(),
-                    ip,
-                    source: "decline".to_owned(),
-                    mac: Some(pkt.mac_text()),
-                    last_seen: now,
-                });
-            }
+        let is_active_serving = sock_serving
+            && matched_idx
+                .and_then(|idx| self.pools.get(idx))
+                .is_some_and(|p| self.serving.active.contains(&p.name));
 
-            if let Some((server_ip, out_ifindex)) =
-                serve::select_server_ip(&pool_def, &ifaces, &own_ips, incoming_ifindex)
-                && let Some(pool_cfg) = self.args.cfg.pool.get(pool_idx)
-            {
-                let outcome = serve::process_serving_packet(
-                    &mut self.opened.node_state,
-                    &mut self.book,
-                    &mut self.gate,
-                    &pool_def,
-                    pool_cfg,
-                    server_ip,
-                    out_ifindex,
-                    &pkt,
-                    incoming_dst,
-                    self.args.privacy_level,
-                    DHCP_CLIENT_PORT,
-                    DHCP_SERVER_PORT,
-                    now,
-                );
-                if outcome.unanswered {
-                    self.obs.bump_unanswered(&pool_def.name);
+        if is_active_serving && let Some(pool_idx) = matched_idx {
+            let outcome = if let Some(pool_def) = self.pools.get(pool_idx) {
+                // REQ: OPS-905 - foreign servers observed while serving keep raising
+                // `wrendns_dhcp_other_server_seen` (`DHCPOtherServerSeen`).
+                if pkt.msg_type == MessageType::Request
+                    && let Some(sid) = pkt.server_id
+                    && !sid.is_unspecified()
+                    && !self.cached_own_ips.contains(&sid)
+                    && self.obs.note_server(&pool_def.name, sid, now)
+                {
+                    let detail = if self.args.privacy_level >= 2 {
+                        String::new()
+                    } else {
+                        format!("pool={} server={sid}", pool_def.name)
+                    };
+                    self.pending.push_observations(vec![StoreObservation {
+                        at: now,
+                        kind: "other_server".to_owned(),
+                        detail,
+                    }]);
                 }
-                if outcome.renewed_in_wait {
-                    let c = self
-                        .serving
-                        .renewed_in_wait
-                        .entry(pool_def.name.clone())
-                        .or_insert(0);
-                    *c = c.saturating_add(1);
+                if pkt.msg_type == MessageType::Decline
+                    && let Some(ip) = pkt.requested.filter(|a| !a.is_unspecified())
+                {
+                    let _ = self.obs.insert_conflict(ConflictRecord {
+                        pool: pool_def.name.clone(),
+                        ip,
+                        source: "decline".to_owned(),
+                        mac: Some(pkt.mac_text()),
+                        last_seen: now,
+                    });
                 }
+
+                if let Some((server_ip, out_ifindex)) = serve::select_server_ip(
+                    pool_def,
+                    &self.cached_ifaces,
+                    &self.cached_own_ips,
+                    incoming_ifindex,
+                ) && let Some(pool_cfg) = self.args.cfg.pool.get(pool_idx)
+                {
+                    let outcome = serve::process_serving_packet(
+                        &mut self.opened.node_state,
+                        &mut self.book,
+                        &mut self.gate,
+                        pool_def,
+                        pool_cfg,
+                        server_ip,
+                        out_ifindex,
+                        &pkt,
+                        incoming_dst,
+                        self.args.privacy_level,
+                        DHCP_CLIENT_PORT,
+                        DHCP_SERVER_PORT,
+                        now,
+                    );
+                    if outcome.unanswered {
+                        self.obs.bump_unanswered(&pool_def.name);
+                    }
+                    if outcome.renewed_in_wait {
+                        let c = self
+                            .serving
+                            .renewed_in_wait
+                            .entry(pool_def.name.clone())
+                            .or_insert(0);
+                        *c = c.saturating_add(1);
+                    }
+                    Some(outcome)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some(outcome) = outcome {
                 if let Some(rep) = outcome.immediate_reply
                     && let Some(ref s) = self.sock
                     && let Err(e) = s
@@ -812,45 +850,53 @@ impl ThreadCtx {
                     }
                 }
             }
-            self.publish(now);
+            self.publish_throttled(now);
             return;
         }
 
         // Listen-only path: never transmits; observes foreign servers/claims/declines and records
-        // exact "what WrenDNS would have done" through read-only rule evaluation.
-        let new_obs = observe_packet(
+        // exact "what WrenDNS would have done" through read-only rule evaluation (throttled under
+        // floods so `LeaseBook` cloning and snapshot publishing never starve DNS).
+        let want_preview = now.since(self.last_preview) >= PREVIEW_MIN_INTERVAL_MS;
+        let new_obs = observe_packet_with_preview(
             &pkt,
-            &own_ips,
+            &self.cached_own_ips,
             &self.pools,
             &mut self.obs,
             now,
             self.args.privacy_level,
+            want_preview,
         );
-        if let Some((_, pool_def)) =
-            serve::select_pool(&pkt, &self.pools, incoming_dst, &ifaces, incoming_ifindex)
-        {
-            let eval_ip = serve::select_server_ip(pool_def, &ifaces, &own_ips, incoming_ifindex)
+        if want_preview {
+            self.last_preview = now;
+            if let Some(pool_idx) = matched_idx
+                && let Some(pool_def) = self.pools.get(pool_idx)
+            {
+                let eval_ip = serve::select_server_ip(
+                    pool_def,
+                    &self.cached_ifaces,
+                    &self.cached_own_ips,
+                    incoming_ifindex,
+                )
                 .map_or(Ipv4Addr::UNSPECIFIED, |(ip, _)| ip);
-            if let Some(whd) = serve::evaluate_listen_only(
-                &self.opened.node_state,
-                &self.book,
-                pool_def,
-                eval_ip,
-                &pkt,
-                incoming_dst,
-                self.args.privacy_level,
-                now,
-            ) {
-                self.obs.refine_would_have_done(whd);
+                if let Some(whd) = serve::evaluate_listen_only(
+                    &self.opened.node_state,
+                    &self.book,
+                    pool_def,
+                    eval_ip,
+                    &pkt,
+                    incoming_dst,
+                    self.args.privacy_level,
+                    now,
+                ) {
+                    self.obs.refine_would_have_done(whd);
+                }
             }
         }
-        commit_observations(
-            self.opened.store.as_mut(),
-            new_obs,
-            #[cfg(test)]
-            &self.args.commit_thread,
-        );
-        self.publish(now);
+        if !new_obs.is_empty() {
+            self.pending.push_observations(new_obs);
+        }
+        self.publish_throttled(now);
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1023,6 +1069,7 @@ impl ThreadCtx {
             }
             Command::SetServing { pool, on } => {
                 self.flush_pending(now).await;
+                self.refresh_net_info();
                 let targets: Vec<String> = if pool == "*" {
                     self.pools.iter().map(|p| p.name.clone()).collect()
                 } else {
@@ -1144,30 +1191,6 @@ fn build_status(
     Status { pools: out }
 }
 
-fn commit_observations(
-    store: Option<&mut DhcpStore>,
-    observations: Vec<StoreObservation>,
-    #[cfg(test)] commit_thread: &std::sync::Mutex<Option<String>>,
-) {
-    if observations.is_empty() {
-        return;
-    }
-    if let Some(s) = store {
-        let batch = Batch {
-            observations,
-            ..Batch::default()
-        };
-        if let Err(e) = s.commit(&batch, None) {
-            tracing::warn!(error = %e, "DHCP observation commit failed");
-        } else {
-            #[cfg(test)]
-            if let Ok(mut g) = commit_thread.lock() {
-                *g = std::thread::current().name().map(str::to_owned);
-            }
-        }
-    }
-}
-
 #[allow(clippy::too_many_lines)]
 async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
     let paths = DhcpPaths::in_dir(&args.data_dir);
@@ -1224,6 +1247,8 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
         }
     }
 
+    let cached_ifaces = wrendns_net::ipv4_interfaces().unwrap_or_default();
+    let cached_own_ips = (args.feeds.own_ips)();
     let mut ctx = ThreadCtx {
         args,
         paths,
@@ -1238,6 +1263,10 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
         gate: WriteGate::default(),
         pending: PendingCommit::default(),
         sock,
+        cached_ifaces,
+        cached_own_ips,
+        last_publish: BootMs::new(start_now.0.saturating_sub(PUBLISH_MIN_INTERVAL_MS)),
+        last_preview: BootMs::new(start_now.0.saturating_sub(PREVIEW_MIN_INTERVAL_MS)),
     };
 
     // Initial passive conflict & router overlap scan, followed by startup guard re-check if
@@ -1247,6 +1276,9 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
         ctx.reconcile_serving(start_now);
     }
     ctx.publish(start_now);
+    // Allow the very first packet after startup to publish/preview immediately.
+    ctx.last_publish = BootMs::new(start_now.0.saturating_sub(PUBLISH_MIN_INTERVAL_MS));
+    ctx.last_preview = BootMs::new(start_now.0.saturating_sub(PREVIEW_MIN_INTERVAL_MS));
 
     let mut tick_iv = tokio::time::interval(Duration::from_secs(1));
     tick_iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1274,6 +1306,7 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
             }
             _ = tick_iv.tick() => {
                 let now = boot_now();
+                ctx.refresh_net_info();
                 ctx.flush_pending(now).await;
                 let state = std::mem::replace(
                     &mut ctx.opened.node_state,
@@ -1332,19 +1365,19 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
                         }
                     }
                     ThreadMsg::CheckNow(press, reply) => {
+                        ctx.refresh_net_info();
                         let res = probe::run(press, &ctx.args.node_name, &ctx.pools).await;
                         if let Ok(ref found) = res {
-                            let own = (ctx.args.feeds.own_ips)();
                             let now = boot_now();
                             for srv in &found.servers {
-                                if !own.contains(srv) {
+                                if !ctx.cached_own_ips.contains(srv) {
                                     let pool_name = ctx
                                         .pools
                                         .iter()
                                         .find(|p| p.in_network(*srv))
                                         .or_else(|| ctx.pools.first())
                                         .map_or_else(|| "*".to_owned(), |p| p.name.clone());
-                                    ctx.obs.insert_server(ServerSeenRecord {
+                                    let _ = ctx.obs.insert_server(ServerSeenRecord {
                                         pool: pool_name,
                                         server: *srv,
                                         last_seen: now,

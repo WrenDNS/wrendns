@@ -22,6 +22,7 @@ import json
 import os
 import pathlib
 import random
+import shutil
 import socket
 import statistics
 import struct
@@ -89,18 +90,64 @@ def prebuild_frames(count: int = 4096) -> list[bytes]:
     return [build_dhcp_packet(kinds[i % len(kinds)], i) for i in range(count)]
 
 
+def parse_cpu_list(spec: str) -> set[int]:
+    """Parses a Linux CPU list like `0-1,3` into a set of integer CPU IDs."""
+    cpus: set[int] = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo, hi = part.split("-", 1)
+            cpus.update(range(int(lo), int(hi) + 1))
+        else:
+            cpus.add(int(part))
+    return cpus
+
+
+def pin_cmd(cmd: list[str], cpus: str | None) -> list[str]:
+    if cpus and shutil.which("taskset"):
+        return ["taskset", "-c", cpus, *cmd]
+    return cmd
+
+
+def pinned_dnsperf(cpus: str, tmp: pathlib.Path) -> None:
+    """Pins `dnsperf` to `cpus` via a PATH shim (matching `bench/gate.py`)."""
+    real = shutil.which("dnsperf")
+    if not real or not shutil.which("taskset"):
+        return
+    shim = tmp / "bin"
+    shim.mkdir(exist_ok=True)
+    wrapper = shim / "dnsperf"
+    wrapper.write_text(f'#!/bin/sh\nexec taskset -c {cpus} {real} "$@"\n')
+    wrapper.chmod(0o755)
+    os.environ["PATH"] = f"{shim}:{os.environ['PATH']}"
+
+
 class Flooder:
     """Drives line-rate UDP packets to `dhcp_target` across `threads` sockets."""
 
-    def __init__(self, target: tuple[str, int], threads: int, frames: list[bytes]):
+    def __init__(
+        self,
+        target: tuple[str, int],
+        threads: int,
+        frames: list[bytes],
+        cpus: str | None = None,
+    ):
         self.target = target
         self.threads = threads
         self.frames = frames
+        self.cpu_set = parse_cpu_list(cpus) if cpus else None
         self._stop = threading.Event()
         self._counts = [0] * threads
         self._workers: list[threading.Thread] = []
 
     def _run(self, idx: int) -> None:
+        if self.cpu_set and hasattr(os, "sched_setaffinity"):
+            try:
+                os.sched_setaffinity(0, self.cpu_set)
+            except OSError:
+                pass
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         frames = self.frames
         n = len(frames)
@@ -190,6 +237,9 @@ def main() -> int:
     ap.add_argument("--target", help="external DNS host:port (skips launching local wrendns)")
     ap.add_argument("--dhcp-target", default="127.0.0.1:67", help="DHCP UDP host:port to flood")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--server-cpus", help="CPU list for wrendns (e.g. 0-1); DNS + DHCP share these")
+    ap.add_argument("--dns-cpus", help="CPU list for dnsperf + stub upstream (e.g. 2)")
+    ap.add_argument("--flood-cpus", help="CPU list for the UDP flood sender threads (e.g. 3)")
     ap.add_argument("--rounds", type=int, default=4, help="alternating quiet/flood round pairs")
     ap.add_argument("--duration", type=int, default=10, help="seconds per window")
     ap.add_argument("--rate", type=int, default=20_000, help="fixed DNS QPS (0 = saturating)")
@@ -215,24 +265,28 @@ def main() -> int:
 
     stub = None
     server = None
-    tmp = None
+    tmp = tempfile.TemporaryDirectory(prefix="wrendns-dhcp-flood-")
+    d = pathlib.Path(tmp.name)
+    if args.dns_cpus:
+        pinned_dnsperf(args.dns_cpus, d)
     if args.target:
         h, p = args.target.rsplit(":", 1)
         dns_target = (h, int(p))
     else:
-        tmp = tempfile.TemporaryDirectory(prefix="wrendns-dhcp-flood-")
-        d = pathlib.Path(tmp.name)
         cfg = d / "wrendns.toml"
         cfg.write_text(dhcp_server_config(args.workers, d, f"udp://127.0.0.1:{bench.STUB_PORT}"))
         stub = subprocess.Popen(
-            [sys.executable, str(HERE / "stub_upstream.py"), "--port", str(bench.STUB_PORT)],
+            pin_cmd(
+                [sys.executable, str(HERE / "stub_upstream.py"), "--port", str(bench.STUB_PORT)],
+                args.dns_cpus,
+            ),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         bench.wait_port(bench.STUB_PORT)
         log = open(d / "server.log", "w")
         server = subprocess.Popen(
-            [args.bin, "run", "-c", str(cfg)],
+            pin_cmd([args.bin, "run", "-c", str(cfg)], args.server_cpus),
             stdout=log,
             stderr=subprocess.STDOUT,
             env=dict(os.environ, RUST_LOG="warn"),
@@ -255,7 +309,11 @@ def main() -> int:
         for rnd in range(args.rounds):
             order = ("quiet", "flood") if rnd % 2 == 0 else ("flood", "quiet")
             for mode in order:
-                fl = Flooder(dhcp_target, args.flood_threads, frames) if mode == "flood" else None
+                fl = (
+                    Flooder(dhcp_target, args.flood_threads, frames, cpus=args.flood_cpus)
+                    if mode == "flood"
+                    else None
+                )
                 res = run_window(dns_target, hot, args.duration, args, fl)
                 res["round"] = rnd + 1
                 res["mode"] = mode
@@ -294,9 +352,14 @@ def main() -> int:
         "git": bench.git_info(),
         "host": bench.host_info(),
         "params": {
+            "workers": args.workers,
+            "server_cpus": args.server_cpus,
+            "dns_cpus": args.dns_cpus,
+            "flood_cpus": args.flood_cpus,
             "rounds": args.rounds,
             "duration": args.duration,
             "rate": args.rate,
+            "dns_threads": args.dns_threads,
             "flood_threads": args.flood_threads,
             "dhcp_target": args.dhcp_target,
         },

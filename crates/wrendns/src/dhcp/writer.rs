@@ -169,6 +169,12 @@ impl PendingCommit {
             .map(|t| tokio::time::Instant::from_std(t + MAX_GROUP_WAIT))
     }
 
+    /// Whether the pending batch mutates lease rows or host names (and thus requires republishing
+    /// the published lease snapshot).
+    pub(crate) fn has_lease_changes(&self) -> bool {
+        !self.batch.rows.is_empty() || !self.batch.names.is_empty()
+    }
+
     /// Whether the batch reached [`MAX_GROUP_ROWS`] and should flush immediately.
     pub(crate) fn should_flush_now(&self) -> bool {
         self.batch.rows.len() >= MAX_GROUP_ROWS

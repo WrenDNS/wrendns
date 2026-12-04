@@ -25,6 +25,8 @@ const MAX_CONFLICTS: usize = 1024;
 const MAX_CLAIMS: usize = 1024;
 /// Maximum recent "would-have-done" entries kept in memory.
 const MAX_WOULD_HAVE: usize = 256;
+/// Cooldown before persisting a duplicate observation row for an already-seen server/conflict/claim.
+const OBS_COOLDOWN_MS: i64 = 60_000;
 
 /// Another DHCPv4 server passively observed on a pool's network.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,36 +104,88 @@ pub(crate) struct ObserveState {
 }
 
 impl ObserveState {
+    /// Records or updates a foreign server observation without allocating on an existing entry.
+    ///
+    /// Returns `true` if the sighting is new or followed a `>= 60 s` gap (so the caller should
+    /// persist one audit row in `observations` rather than one per flooded packet).
+    pub(crate) fn note_server(&mut self, pool: &str, server: Ipv4Addr, now: BootMs) -> bool {
+        if let Some((_, existing)) = self
+            .servers
+            .iter_mut()
+            .find(|((p, s), _)| p == pool && *s == server)
+        {
+            let emit = now.since(existing.last_seen) >= OBS_COOLDOWN_MS;
+            existing.last_seen = now;
+            existing.count = existing.count.saturating_add(1);
+            return emit;
+        }
+        if self.servers.len() < MAX_SERVERS {
+            let pool_owned = pool.to_owned();
+            self.servers.insert(
+                (pool_owned.clone(), server),
+                ServerSeenRecord {
+                    pool: pool_owned,
+                    server,
+                    last_seen: now,
+                    count: 1,
+                },
+            );
+            return true;
+        }
+        false
+    }
+
     /// Records or updates a foreign server observation.
-    pub(crate) fn insert_server(&mut self, rec: ServerSeenRecord) {
+    pub(crate) fn insert_server(&mut self, rec: ServerSeenRecord) -> bool {
         let key = (rec.pool.clone(), rec.server);
         if let Some(existing) = self.servers.get_mut(&key) {
+            let emit = rec.last_seen.since(existing.last_seen) >= OBS_COOLDOWN_MS;
             existing.last_seen = rec.last_seen;
             existing.count = existing.count.saturating_add(rec.count.max(1));
-        } else if self.servers.len() < MAX_SERVERS {
-            self.servers.insert(key, rec);
+            return emit;
         }
+        if self.servers.len() < MAX_SERVERS {
+            self.servers.insert(key, rec);
+            return true;
+        }
+        false
     }
 
     /// Records or updates a conflict observation.
-    pub(crate) fn insert_conflict(&mut self, rec: ConflictRecord) {
+    ///
+    /// Returns `true` when newly inserted or after a `>= 60 s` gap since the previous sighting.
+    pub(crate) fn insert_conflict(&mut self, rec: ConflictRecord) -> bool {
         let key = (rec.pool.clone(), rec.ip, rec.source.clone());
         if let Some(existing) = self.conflicts.get_mut(&key) {
+            let emit = rec.last_seen.since(existing.last_seen) >= OBS_COOLDOWN_MS;
             existing.last_seen = rec.last_seen;
             if rec.mac.is_some() {
                 existing.mac = rec.mac;
             }
-        } else if self.conflicts.len() < MAX_CONFLICTS {
-            self.conflicts.insert(key, rec);
+            return emit;
         }
+        if self.conflicts.len() < MAX_CONFLICTS {
+            self.conflicts.insert(key, rec);
+            return true;
+        }
+        false
     }
 
     /// Records or updates a REBINDING / INIT-REBOOT claim.
-    pub(crate) fn insert_claim(&mut self, rec: ClaimRecord) {
+    ///
+    /// Returns `true` when newly inserted or after a `>= 60 s` gap since the previous sighting.
+    pub(crate) fn insert_claim(&mut self, rec: ClaimRecord) -> bool {
         let key = (rec.pool.clone(), rec.ip);
-        if self.claims.contains_key(&key) || self.claims.len() < MAX_CLAIMS {
-            self.claims.insert(key, rec);
+        if let Some(existing) = self.claims.get_mut(&key) {
+            let emit = rec.last_seen.since(existing.last_seen) >= OBS_COOLDOWN_MS;
+            *existing = rec;
+            return emit;
         }
+        if self.claims.len() < MAX_CLAIMS {
+            self.claims.insert(key, rec);
+            return true;
+        }
+        false
     }
 
     /// Appends a "what WrenDNS would have done" entry (capped ring).
@@ -178,8 +232,11 @@ impl ObserveState {
 
     /// Increments the unanswered counter for `pool`.
     pub(crate) fn bump_unanswered(&mut self, pool: &str) {
-        let c = self.asked_unanswered.entry(pool.to_owned()).or_insert(0);
-        *c = c.saturating_add(1);
+        if let Some(c) = self.asked_unanswered.get_mut(pool) {
+            *c = c.saturating_add(1);
+        } else {
+            self.asked_unanswered.insert(pool.to_owned(), 1);
+        }
     }
 
     /// Unanswered request count for `pool`.
@@ -343,7 +400,7 @@ fn detail_for(privacy_level: u8, detail: impl FnOnce() -> String) -> String {
 ///
 /// REQ: OPS-905 - detects foreign servers in SELECTING, records REBINDING/INIT-REBOOT claims,
 /// records DECLINE as a conflict observation, and records what WrenDNS would have done.
-#[allow(clippy::too_many_lines)]
+#[cfg(test)]
 pub(crate) fn observe_packet(
     pkt: &Packet,
     own_ips: &[Ipv4Addr],
@@ -351,6 +408,23 @@ pub(crate) fn observe_packet(
     state: &mut ObserveState,
     now: BootMs,
     privacy_level: u8,
+) -> Vec<StoreObservation> {
+    observe_packet_with_preview(pkt, own_ips, pools, state, now, privacy_level, true)
+}
+
+/// Observes one parsed DHCPv4 packet in listen-only mode (no reply sent, no lease row modified),
+/// with `record_preview` allowing the caller to throttle the 256-entry "what WrenDNS would have
+/// done" ring under a packet flood while keeping every server/conflict/claim and unanswered
+/// counter accurate.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn observe_packet_with_preview(
+    pkt: &Packet,
+    own_ips: &[Ipv4Addr],
+    pools: &[PoolDef],
+    state: &mut ObserveState,
+    now: BootMs,
+    privacy_level: u8,
+    record_preview: bool,
 ) -> Vec<StoreObservation> {
     let mut out = Vec::new();
     // REQ: ADR-907 (T51.3 stage 3) — skip our own active Check now probe MAC.
@@ -360,7 +434,6 @@ pub(crate) fn observe_packet(
             return out;
         }
     }
-    let client_mac = pkt.mac_text();
 
     match pkt.msg_type {
         MessageType::Request => {
@@ -369,14 +442,9 @@ pub(crate) fn observe_packet(
                 let target_ip = pkt.requested.unwrap_or(sid);
                 let pool_name = find_pool_for_addr(pools, target_ip)
                     .or_else(|| find_pool_for_addr(pools, sid))
-                    .map_or_else(|| fallback_pool_name(pools).to_owned(), |p| p.name.clone());
-                if !sid.is_unspecified() && !own_ips.contains(&sid) {
-                    state.insert_server(ServerSeenRecord {
-                        pool: pool_name.clone(),
-                        server: sid,
-                        last_seen: now,
-                        count: 1,
-                    });
+                    .map_or_else(|| fallback_pool_name(pools), |p| p.name.as_str());
+                let is_own = own_ips.contains(&sid);
+                if !sid.is_unspecified() && !is_own && state.note_server(pool_name, sid, now) {
                     out.push(StoreObservation {
                         at: now,
                         kind: "other_server".to_owned(),
@@ -385,107 +453,123 @@ pub(crate) fn observe_packet(
                         }),
                     });
                 }
-                state.push_would_have_done(WouldHaveDone {
-                    pool: pool_name,
-                    client: client_mac,
-                    ip: pkt.requested,
-                    action: "silent".to_owned(),
-                    reason: if own_ips.contains(&sid) {
-                        "listen-only".to_owned()
-                    } else {
-                        format!("other-server:{sid}")
-                    },
-                    at: now,
-                });
+                if record_preview {
+                    state.push_would_have_done(WouldHaveDone {
+                        pool: pool_name.to_owned(),
+                        client: pkt.mac_text(),
+                        ip: pkt.requested,
+                        action: "silent".to_owned(),
+                        reason: if is_own {
+                            "listen-only".to_owned()
+                        } else {
+                            format!("other-server:{sid}")
+                        },
+                        at: now,
+                    });
+                }
             } else if !pkt.ciaddr.is_unspecified() {
                 // REBINDING (or RENEWING broadcast): client claims `ciaddr`.
                 let pool_name = find_pool_for_addr(pools, pkt.ciaddr)
-                    .map_or_else(|| fallback_pool_name(pools).to_owned(), |p| p.name.clone());
-                state.insert_claim(ClaimRecord {
-                    pool: pool_name.clone(),
+                    .map_or_else(|| fallback_pool_name(pools), |p| p.name.as_str());
+                let client_mac = pkt.mac_text();
+                let emit = state.insert_claim(ClaimRecord {
+                    pool: pool_name.to_owned(),
                     ip: pkt.ciaddr,
                     client: client_mac.clone(),
                     kind: "rebinding".to_owned(),
                     last_seen: now,
                 });
-                state.bump_unanswered(&pool_name);
-                state.push_would_have_done(WouldHaveDone {
-                    pool: pool_name.clone(),
-                    client: client_mac.clone(),
-                    ip: Some(pkt.ciaddr),
-                    action: "would-renew".to_owned(),
-                    reason: "listen-only".to_owned(),
-                    at: now,
-                });
-                out.push(StoreObservation {
-                    at: now,
-                    kind: "claim_rebinding".to_owned(),
-                    detail: detail_for(privacy_level, || {
-                        format!("pool={pool_name} ip={} client={client_mac}", pkt.ciaddr)
-                    }),
-                });
+                state.bump_unanswered(pool_name);
+                if record_preview {
+                    state.push_would_have_done(WouldHaveDone {
+                        pool: pool_name.to_owned(),
+                        client: client_mac.clone(),
+                        ip: Some(pkt.ciaddr),
+                        action: "would-renew".to_owned(),
+                        reason: "listen-only".to_owned(),
+                        at: now,
+                    });
+                }
+                if emit {
+                    out.push(StoreObservation {
+                        at: now,
+                        kind: "claim_rebinding".to_owned(),
+                        detail: detail_for(privacy_level, || {
+                            format!("pool={pool_name} ip={} client={client_mac}", pkt.ciaddr)
+                        }),
+                    });
+                }
             } else if let Some(req_ip) = pkt.requested {
                 // INIT-REBOOT: client asks to confirm `requested` with no server_id.
                 let pool_name = find_pool_for_addr(pools, req_ip)
-                    .map_or_else(|| fallback_pool_name(pools).to_owned(), |p| p.name.clone());
-                state.insert_claim(ClaimRecord {
-                    pool: pool_name.clone(),
+                    .map_or_else(|| fallback_pool_name(pools), |p| p.name.as_str());
+                let client_mac = pkt.mac_text();
+                let emit = state.insert_claim(ClaimRecord {
+                    pool: pool_name.to_owned(),
                     ip: req_ip,
                     client: client_mac.clone(),
                     kind: "init-reboot".to_owned(),
                     last_seen: now,
                 });
-                state.push_would_have_done(WouldHaveDone {
-                    pool: pool_name.clone(),
-                    client: client_mac.clone(),
-                    ip: Some(req_ip),
-                    action: "silent".to_owned(),
-                    reason: "init-reboot-unknown".to_owned(),
-                    at: now,
-                });
-                out.push(StoreObservation {
-                    at: now,
-                    kind: "claim_init_reboot".to_owned(),
-                    detail: detail_for(privacy_level, || {
-                        format!("pool={pool_name} ip={req_ip} client={client_mac}")
-                    }),
-                });
+                if record_preview {
+                    state.push_would_have_done(WouldHaveDone {
+                        pool: pool_name.to_owned(),
+                        client: client_mac.clone(),
+                        ip: Some(req_ip),
+                        action: "silent".to_owned(),
+                        reason: "init-reboot-unknown".to_owned(),
+                        at: now,
+                    });
+                }
+                if emit {
+                    out.push(StoreObservation {
+                        at: now,
+                        kind: "claim_init_reboot".to_owned(),
+                        detail: detail_for(privacy_level, || {
+                            format!("pool={pool_name} ip={req_ip} client={client_mac}")
+                        }),
+                    });
+                }
             }
         }
         MessageType::Decline => {
             if let Some(ip) = pkt.requested.filter(|a| !a.is_unspecified()) {
                 let pool_name = find_pool_for_addr(pools, ip)
-                    .map_or_else(|| fallback_pool_name(pools).to_owned(), |p| p.name.clone());
-                state.insert_conflict(ConflictRecord {
-                    pool: pool_name.clone(),
+                    .map_or_else(|| fallback_pool_name(pools), |p| p.name.as_str());
+                let client_mac = pkt.mac_text();
+                if state.insert_conflict(ConflictRecord {
+                    pool: pool_name.to_owned(),
                     ip,
                     source: "decline".to_owned(),
                     mac: Some(client_mac.clone()),
                     last_seen: now,
-                });
-                out.push(StoreObservation {
-                    at: now,
-                    kind: "decline".to_owned(),
-                    detail: detail_for(privacy_level, || {
-                        format!("pool={pool_name} ip={ip} client={client_mac}")
-                    }),
-                });
+                }) {
+                    out.push(StoreObservation {
+                        at: now,
+                        kind: "decline".to_owned(),
+                        detail: detail_for(privacy_level, || {
+                            format!("pool={pool_name} ip={ip} client={client_mac}")
+                        }),
+                    });
+                }
             }
         }
         MessageType::Discover => {
             let pool_name = pkt
                 .requested
                 .and_then(|ip| find_pool_for_addr(pools, ip))
-                .map_or_else(|| fallback_pool_name(pools).to_owned(), |p| p.name.clone());
-            state.bump_unanswered(&pool_name);
-            state.push_would_have_done(WouldHaveDone {
-                pool: pool_name,
-                client: client_mac,
-                ip: pkt.requested,
-                action: "would-offer".to_owned(),
-                reason: "listen-only".to_owned(),
-                at: now,
-            });
+                .map_or_else(|| fallback_pool_name(pools), |p| p.name.as_str());
+            state.bump_unanswered(pool_name);
+            if record_preview {
+                state.push_would_have_done(WouldHaveDone {
+                    pool: pool_name.to_owned(),
+                    client: pkt.mac_text(),
+                    ip: pkt.requested,
+                    action: "would-offer".to_owned(),
+                    reason: "listen-only".to_owned(),
+                    at: now,
+                });
+            }
         }
         MessageType::Release
         | MessageType::Inform
@@ -552,20 +636,21 @@ pub(crate) fn observe_neighbors(
         }
         let [m0, m1, m2, m3, m4, m5] = n.mac;
         let mac_str = format!("{m0:02x}:{m1:02x}:{m2:02x}:{m3:02x}:{m4:02x}:{m5:02x}");
-        state.insert_conflict(ConflictRecord {
+        if state.insert_conflict(ConflictRecord {
             pool: pool.name.clone(),
             ip,
             source: "neighbour".to_owned(),
             mac: Some(mac_str.clone()),
             last_seen: now,
-        });
-        out.push(StoreObservation {
-            at: now,
-            kind: "conflict_neighbour".to_owned(),
-            detail: detail_for(privacy_level, || {
-                format!("pool={} ip={ip} mac={mac_str}", pool.name)
-            }),
-        });
+        }) {
+            out.push(StoreObservation {
+                at: now,
+                kind: "conflict_neighbour".to_owned(),
+                detail: detail_for(privacy_level, || {
+                    format!("pool={} ip={ip} mac={mac_str}", pool.name)
+                }),
+            });
+        }
     }
     out
 }
@@ -596,18 +681,19 @@ pub(crate) fn observe_dns_clients(
         if active.contains_key(&ip) || pool.reserved_for(ip).is_some() {
             continue;
         }
-        state.insert_conflict(ConflictRecord {
+        if state.insert_conflict(ConflictRecord {
             pool: pool.name.clone(),
             ip,
             source: "dns_client".to_owned(),
             mac: None,
             last_seen: now,
-        });
-        out.push(StoreObservation {
-            at: now,
-            kind: "conflict_dns".to_owned(),
-            detail: format!("pool={} ip={ip}", pool.name),
-        });
+        }) {
+            out.push(StoreObservation {
+                at: now,
+                kind: "conflict_dns".to_owned(),
+                detail: format!("pool={} ip={ip}", pool.name),
+            });
+        }
     }
     out
 }
