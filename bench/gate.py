@@ -291,15 +291,29 @@ def seed_dhcp_18_store(data_dir, count=16_384):
 
 
 def run_dhcp_18_case(args, tmp_root):
-    """REQ: OPS-008 (T51.3 AC8) — measures DHCP-on idle RSS (<= 32 MiB unchanged) and DHCP-on
-    full /18 leased (16,384 active rows) RSS (<= 128 MiB unchanged), plus fsync and rewrite."""
+    """REQ: OPS-008 (T51.3 AC8) — measures DHCP-off baseline idle RSS, DHCP-on idle RSS (<= 32 MiB
+    unchanged), and DHCP-on full /18 leased (16,384 active rows) RSS (<= 128 MiB unchanged), plus
+    fsync and rewrite. Waits 20 s after ready so server.rs's 15 s start-up code-page trim
+    (T10.2, matching bench/memprobe.py) has completed."""
+    settle_secs = 20
+
+    d_off = pathlib.Path(tmp_root) / "dhcp_off_idle"
+    d_off.mkdir()
+    st_off = Stack(args, d_off)
+    try:
+        st_off.start()
+        time.sleep(settle_secs)
+        baseline_idle_rss, baseline_idle_hwm = st_off.rss_mib()
+    finally:
+        st_off.close()
+
     d_idle = pathlib.Path(tmp_root) / "dhcp_idle"
     d_idle.mkdir()
     st_idle = Stack(args, d_idle, extra_toml=DHCP_18_EXTRA_TOML)
     try:
         t0, ready = st_idle.start()
         idle_ready_ms = round((ready - t0) * 1000, 1)
-        time.sleep(3)
+        time.sleep(settle_secs)
         idle_rss, idle_hwm = st_idle.rss_mib()
     finally:
         st_idle.close()
@@ -311,24 +325,30 @@ def run_dhcp_18_case(args, tmp_root):
     try:
         t0, ready = st_18.start()
         loaded_ready_ms = round((ready - t0) * 1000, 1)
-        time.sleep(4)
+        time.sleep(settle_secs)
         loaded_rss, loaded_hwm = st_18.rss_mib()
     finally:
         st_18.close()
 
     res = {
+        "baseline_idle_rss_mib": baseline_idle_rss,
+        "baseline_idle_peak_mib": baseline_idle_hwm,
         "idle_rss_mib": idle_rss,
         "idle_peak_mib": idle_hwm,
+        "dhcp_idle_delta_mib": round(idle_rss - baseline_idle_rss, 1),
         "idle_ready_ms": idle_ready_ms,
         "loaded_rss_mib": loaded_rss,
         "loaded_peak_mib": loaded_hwm,
+        "dhcp_16k_delta_mib": round(loaded_rss - idle_rss, 1),
         "loaded_ready_ms": loaded_ready_ms,
         **store_stats,
     }
     print(
-        f"dhcp_18_leased: idle RSS {idle_rss} MiB (gate <= 32), 16,384-row RSS {loaded_rss} MiB "
-        f"(peak {loaded_hwm}, gate <= 128), fsync p50={store_stats['fsync_p50_ms']} ms "
-        f"p99={store_stats['fsync_p99_ms']} ms, 16k rewrite={store_stats['rewrite_16384_ms']} ms",
+        f"dhcp_18_leased (settled {settle_secs}s): baseline off idle {baseline_idle_rss} MiB, "
+        f"DHCP-on idle {idle_rss} MiB (delta {res['dhcp_idle_delta_mib']:+.1f} MiB, gate <= 32), "
+        f"16,384-row RSS {loaded_rss} MiB (delta {res['dhcp_16k_delta_mib']:+.1f} MiB, peak {loaded_hwm}, "
+        f"gate <= 128), fsync p50={store_stats['fsync_p50_ms']} ms p99={store_stats['fsync_p99_ms']} ms, "
+        f"16k rewrite={store_stats['rewrite_16384_ms']} ms",
         file=sys.stderr,
     )
     return res
