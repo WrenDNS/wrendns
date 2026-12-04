@@ -112,6 +112,23 @@ const TABLE: &[(&str, Class)] = &[
     ("cluster.name", Name(C::Cluster)),
     ("cluster.rollout.canaries[]", Name(C::Node)),
     ("cluster.site", Name(C::Cluster)),
+    // REQ: OPS-008, OPS-011 (T51.3, ADR-1132) - DHCPv4 pool and reservation configuration.
+    ("dhcp.eligible_nodes[]", Name(C::Node)),
+    ("dhcp.pool[].dns[]", Scan),
+    ("dhcp.pool[].domain", Scan),
+    ("dhcp.pool[].exclusions[]", Scan),
+    ("dhcp.pool[].name", Plain),
+    ("dhcp.pool[].network", Scan),
+    ("dhcp.pool[].ntp[]", Scan),
+    ("dhcp.pool[].range_end", Scan),
+    ("dhcp.pool[].range_start", Scan),
+    ("dhcp.pool[].router", Scan),
+    ("dhcp.pool[].search[]", Scan),
+    ("dhcp.reservation[].client", Name(C::Device)),
+    ("dhcp.reservation[].hostname", Name(C::Device)),
+    ("dhcp.reservation[].ip", Scan),
+    ("dhcp.reservation[].mac", Scan),
+    ("dhcp.reservation[].note", Free),
     // REQ: CLD-904 (T36.10b) - a DNS provider names an account and a zone; the credential is a
     // stored secret's name (`credential_ref`), never a value, and the table has no `_file`.
     ("dns_provider[].algorithm", Plain),
