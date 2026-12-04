@@ -265,6 +265,22 @@ fn strip_tuning(cfg: &mut Config, e: &Entry, own: &Config) {
             }
             return;
         }
+        // REQ: OPS-008, DSC-919 (T51.3) - a DHCP pool by name, and a reservation by MAC, go back to
+        // the files' entry of that name (or go).
+        managed::DHCP_POOL => {
+            cfg.dhcp.pool.retain(|p| p.name.as_str() != e.name);
+            if let Some(o) = own.dhcp.pool.iter().find(|p| p.name.as_str() == e.name) {
+                cfg.dhcp.pool.push(o.clone());
+            }
+            return;
+        }
+        managed::DHCP_RESERVATION => {
+            cfg.dhcp.reservation.retain(|r| r.name() != e.name);
+            if let Some(o) = own.dhcp.reservation.iter().find(|r| r.name() == e.name) {
+                cfg.dhcp.reservation.push(o.clone());
+            }
+            return;
+        }
         managed::DNSSEC => K::Dnssec,
         managed::FILTER => K::Filter,
         managed::DRILL => K::Drill,
@@ -316,6 +332,8 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::ZONE,
     managed::LOCATION,
     managed::DNS_PROVIDER,
+    managed::DHCP_POOL,
+    managed::DHCP_RESERVATION,
     managed::SLO,
     managed::PROBE,
     managed::UPSTREAM_CHECK,
@@ -744,6 +762,23 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
             push(&mut out, managed::DNS_PROVIDER, p.name.as_str(), b);
         }
     }
+    // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools by name and reservations by MAC; the files' win.
+    for p in &served.dhcp.pool {
+        if own.dhcp.pool.iter().any(|o| o.name == p.name) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(p) {
+            push(&mut out, managed::DHCP_POOL, p.name.as_str(), b);
+        }
+    }
+    for r in &served.dhcp.reservation {
+        if own.dhcp.reservation.iter().any(|o| o.name() == r.name()) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(r) {
+            push(&mut out, managed::DHCP_RESERVATION, &r.name(), b);
+        }
+    }
     // Sections the API replaces whole.
     macro_rules! whole {
         ($kind:expr, $a:expr, $b:expr) => {
@@ -890,6 +925,8 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             managed::ZONE
             | managed::LOCATION
             | managed::DNS_PROVIDER
+            | managed::DHCP_POOL
+            | managed::DHCP_RESERVATION
             | managed::DNSSEC
             | managed::FILTER
             | managed::DRILL

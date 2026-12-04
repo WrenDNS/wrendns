@@ -2199,6 +2199,124 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dhcp/pools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The DHCP pools in effect.
+         * @description OPS-008 (T51.3, ADR-1132). Each pool with the defaults filled in and where it comes from (the
+         *     config files, which win and are read-only here, or the API). Also the section's switches. This
+         *     build stores and validates pools only: it serves no address.
+         */
+        get: operations["list_dhcp_pools"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/pools/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One DHCP pool.
+         * @description OPS-008 (T51.3). The same entry `GET /api/v1/dhcp/pools` lists.
+         */
+        get: operations["get_dhcp_pool"];
+        /**
+         * Add or change a DHCP pool.
+         * @description OPS-008, CLU-903 (T51.3, ADR-1132). The body has the fields of `[[dhcp.pool]]` (the name comes
+         *     from the path): `network`, `range_start`, `range_end`, `router`, `dns`, `domain`, `search`, `ntp`,
+         *     `lease_time_secs`, `t1_secs`, `t2_secs`, `mclt_secs`, `exclusions` and `listen_only_min_secs`. A
+         *     lowered `lease_time_secs` or `mclt_secs` sets the matching `previous_...` value in the same change.
+         *     Admins only: an operator or an agent is refused (403). A pool the config files define is read-only
+         *     here (409 `set_by_file`). The first pool waits until every cluster member runs a build that knows
+         *     `[dhcp]` (409 `members_too_old`). A pool that overlaps another pool's range is refused (422). This
+         *     build stores and validates pools only: it serves no address. Audited as `dhcp.pool.create` or
+         *     `dhcp.pool.update`.
+         */
+        put: operations["put_dhcp_pool"];
+        post?: never;
+        /**
+         * Remove a DHCP pool that the API added.
+         * @description OPS-008 (T51.3). A reservation left outside every remaining pool's network makes the change
+         *     invalid (422): remove or move it first. A pool the config files define can't be removed here
+         *     (409). Admins only. Audited as `dhcp.pool.delete`.
+         */
+        delete: operations["delete_dhcp_pool"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/reservations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The DHCP reservations in effect.
+         * @description OPS-008, DSC-919 (T51.3). Each reservation (MAC, address, host name, the `[[client]]` it is linked
+         *     to) and where it comes from. A reservation never changes a client's group and never writes the
+         *     CMDB.
+         */
+        get: operations["list_dhcp_reservations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/reservations/{mac}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One DHCP reservation.
+         * @description OPS-008, DSC-919 (T51.3). The same entry `GET /api/v1/dhcp/reservations` lists; the path is the
+         *     MAC (any case, colons or hyphens).
+         */
+        get: operations["get_dhcp_reservation"];
+        /**
+         * Add or change a DHCP reservation.
+         * @description OPS-008, DSC-919 (T51.3, ADR-1132). The path is the device's MAC (any case, colons or hyphens);
+         *     the body has the other fields of `[[dhcp.reservation]]`: `ip`, `hostname`, `client` and `note`.
+         *     `client` links the reservation to a `[[client]]` by its id; a link to an id that does not exist is a
+         *     warning. A reservation never changes the client's group and never writes the CMDB. The address
+         *     must be inside a pool's network and not used by another reservation. Admins only. Audited as
+         *     `dhcp.reservation.create` or `dhcp.reservation.update`.
+         */
+        put: operations["put_dhcp_reservation"];
+        post?: never;
+        /**
+         * Remove a DHCP reservation that the API added.
+         * @description OPS-008, DSC-919 (T51.3). The device may get another address at its next lease. A reservation the
+         *     config files define can't be removed here (409). Admins only. Audited as
+         *     `dhcp.reservation.delete`.
+         */
+        delete: operations["delete_dhcp_reservation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/discovery-settings/default": {
         parameters: {
             query?: never;
@@ -8295,6 +8413,120 @@ export interface components {
              *     `[clients] mdns`; no MAC).
              */
             source: string;
+        };
+        /**
+         * @description The fields of one `[[dhcp.pool]]` (also the body of `PUT /api/v1/dhcp/pools/{name}`: the name
+         *     comes from the path). Addresses are IPv4 strings; times are seconds.
+         */
+        DhcpPoolBody: {
+            /** @description DNS servers (option 6); empty: the serving nodes' own addresses. */
+            dns?: string[];
+            /** @description The domain name (option 15). */
+            domain?: string | null;
+            /** @description Addresses inside the range never handed out: `192.0.2.5` or `192.0.2.10-192.0.2.20`. */
+            exclusions?: string[];
+            /**
+             * Format: int32
+             * @description The lease time in seconds, 60 to 2592000; default 86400.
+             */
+            lease_time_secs?: number | null;
+            /**
+             * Format: int32
+             * @description The least listen-only time in seconds before the switch-on is offered, 600 to 86400.
+             */
+            listen_only_min_secs?: number | null;
+            /**
+             * Format: int32
+             * @description The maximum client lead time in seconds, 300 to 86400; default 900.
+             */
+            mclt_secs?: number | null;
+            /** @description The pool's name (the path's, on a write). */
+            name?: string;
+            /** @description The network as an IPv4 CIDR (`192.0.2.0/24`), prefix 8 to 30. */
+            network: string;
+            /** @description NTP servers (option 42). */
+            ntp?: string[];
+            /**
+             * Format: int32
+             * @description The longest lease time before the last time it was lowered. Set by the system in the same
+             *     change that lowers `lease_time_secs`.
+             */
+            previous_lease_time_secs?: number | null;
+            /**
+             * Format: int32
+             * @description The MCLT before the last time it was lowered, set the same way.
+             */
+            previous_mclt_secs?: number | null;
+            /** @description The last address handed out. */
+            range_end: string;
+            /** @description The first address handed out. */
+            range_start: string;
+            /** @description The default router (option 3). */
+            router?: string | null;
+            /** @description The domain search list (option 119). */
+            search?: string[];
+            /**
+             * Format: int32
+             * @description The renewal time T1 in seconds (option 58).
+             */
+            t1_secs?: number | null;
+            /**
+             * Format: int32
+             * @description The rebinding time T2 in seconds (option 59).
+             */
+            t2_secs?: number | null;
+        };
+        /** @description One pool in effect. */
+        DhcpPoolEntry: {
+            /** @description The pool, with the defaults filled in. */
+            pool: components["schemas"]["DhcpPoolBody"];
+            /** @description True when the config files define the pool. */
+            setByFile: boolean;
+            /** @description `file` (the config files define it: read-only here, shown as set by file) or `api`. */
+            source: string;
+        };
+        /** @description The pools (`GET /api/v1/dhcp/pools`) and the section's switches. */
+        DhcpPoolList: {
+            /** @description `[dhcp] eligible_nodes` (empty: this node). */
+            eligibleNodes: string[];
+            /** @description `[dhcp] enabled`: whether DHCP may exist in this cluster. In this stage nothing serves. */
+            enabled: boolean;
+            /** @description The pools. */
+            items: components["schemas"]["DhcpPoolEntry"][];
+            /** @description True when the files set `enabled` or `eligible_nodes` (this stage has no API for them). */
+            switchesSetByFile: boolean;
+        };
+        /**
+         * @description The fields of one `[[dhcp.reservation]]` (also the body of `PUT /api/v1/dhcp/reservations/{mac}`:
+         *     the MAC comes from the path).
+         */
+        DhcpReservationBody: {
+            /** @description The `[[client]]` this belongs to, by its id. A link only: it changes no group. */
+            client?: string | null;
+            /** @description The host name the device is told (option 12): one DNS label. */
+            hostname?: string | null;
+            /** @description The address, inside a pool's network. */
+            ip: string;
+            /** @description The MAC, lowercase with colons (the path's, on a write). */
+            mac?: string;
+            /** @description A note for people, at most 128 characters. */
+            note?: string | null;
+        };
+        /** @description One reservation in effect. */
+        DhcpReservationEntry: {
+            /** @description The name of the `[[client]]` the link points at, when it exists. */
+            clientName?: string | null;
+            /** @description The reservation. */
+            reservation: components["schemas"]["DhcpReservationBody"];
+            /** @description True when the config files define the reservation. */
+            setByFile: boolean;
+            /** @description `file` or `api`. */
+            source: string;
+        };
+        /** @description The reservations (`GET /api/v1/dhcp/reservations`). */
+        DhcpReservationList: {
+            /** @description The reservations. */
+            items: components["schemas"]["DhcpReservationEntry"][];
         };
         /**
          * @description REQ: DSC-004, DSC-014 (T25.6, ADR-908) — one SNMP agent as the poller sees it. Everything that
@@ -19946,6 +20178,423 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Items_DhcpLease"];
+                };
+            };
+        };
+    };
+    list_dhcp_pools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pools. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpPoolList"];
+                };
+            };
+        };
+    };
+    get_dhcp_pool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The pool's name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pool. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpPoolEntry"];
+                };
+            };
+            /** @description No such pool. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_dhcp_pool: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The pool's name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DhcpPoolBody"];
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can change a DHCP pool. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define this pool; or `members_too_old`: a cluster member runs an older version. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is wrong, or the configuration wouldn't be valid. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_dhcp_pool: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The pool's name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can remove a DHCP pool. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No DHCP pool by that name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A reservation would be left outside every pool. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_dhcp_reservations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reservations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpReservationList"];
+                };
+            };
+        };
+    };
+    get_dhcp_reservation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The MAC address. */
+                mac: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reservation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpReservationEntry"];
+                };
+            };
+            /** @description No such reservation. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_dhcp_reservation: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The MAC address. */
+                mac: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DhcpReservationBody"];
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can change a DHCP reservation. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define this reservation; or `members_too_old`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is wrong, the address is in no pool, or the configuration wouldn't be valid. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_dhcp_reservation: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The MAC address. */
+                mac: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can remove a DHCP reservation. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No DHCP reservation for that MAC. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };

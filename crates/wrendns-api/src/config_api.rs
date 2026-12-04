@@ -168,6 +168,15 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
             "/api/v1/dns-providers/{name}",
             put(put_dns_provider).delete(delete_dns_provider),
         )
+        // REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - DHCP pools and reservations (admin-only, shared; no agent).
+        .route(
+            "/api/v1/dhcp/pools/{name}",
+            put(put_dhcp_pool).delete(delete_dhcp_pool),
+        )
+        .route(
+            "/api/v1/dhcp/reservations/{mac}",
+            put(put_dhcp_reservation).delete(delete_dhcp_reservation),
+        )
         // REQ: API-016 (T23.10, ADR-967) — OIDC providers (admin-only, node-managed).
         .route(
             "/api/v1/oidc-providers/{id}",
@@ -1253,6 +1262,168 @@ pub(crate) async fn delete_dns_provider(
         request,
         name,
         Op::Managed(ManagedKind::DnsProvider, None),
+    )
+    .await
+}
+
+/// Add or change a DHCP pool.
+///
+/// OPS-008, CLU-903 (T51.3, ADR-1132). The body has the fields of `[[dhcp.pool]]` (the name comes
+/// from the path): `network`, `range_start`, `range_end`, `router`, `dns`, `domain`, `search`, `ntp`,
+/// `lease_time_secs`, `t1_secs`, `t2_secs`, `mclt_secs`, `exclusions` and `listen_only_min_secs`. A
+/// lowered `lease_time_secs` or `mclt_secs` sets the matching `previous_...` value in the same change.
+/// Admins only: an operator or an agent is refused (403). A pool the config files define is read-only
+/// here (409 `set_by_file`). The first pool waits until every cluster member runs a build that knows
+/// `[dhcp]` (409 `members_too_old`). A pool that overlaps another pool's range is refused (422). This
+/// build stores and validates pools only: it serves no address. Audited as `dhcp.pool.create` or
+/// `dhcp.pool.update`.
+#[utoipa::path(put, path = "/api/v1/dhcp/pools/{name}", tag = "dhcp",
+    params(("name" = String, Path, description = "The pool's name."), DryRun),
+    request_body = crate::dhcp_config_api::DhcpPoolBody,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin can change a DHCP pool."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define this pool; or `members_too_old`: a cluster member runs an older version."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+        (status = 422, body = Problem, description = "A field is wrong, or the configuration wouldn't be valid."),
+    ))]
+pub(crate) async fn put_dhcp_pool(
+    State((backend, auth)): State<Ctx>,
+    Path(name): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let input = match body(b) {
+        Ok(i) => i,
+        Err(p) => return p.into_response(),
+    };
+    let request = format!("PUT /dhcp/pools/{name} {}", json_of(&input));
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        name,
+        Op::Managed(ManagedKind::DhcpPool, Some(input)),
+    )
+    .await
+}
+
+/// Remove a DHCP pool that the API added.
+///
+/// OPS-008 (T51.3). A reservation left outside every remaining pool's network makes the change
+/// invalid (422): remove or move it first. A pool the config files define can't be removed here
+/// (409). Admins only. Audited as `dhcp.pool.delete`.
+#[utoipa::path(delete, path = "/api/v1/dhcp/pools/{name}", tag = "dhcp",
+    params(("name" = String, Path, description = "The pool's name."), DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin can remove a DHCP pool."),
+        (status = 404, body = Problem, description = "No DHCP pool by that name."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define it."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+        (status = 422, body = Problem, description = "A reservation would be left outside every pool."),
+    ))]
+pub(crate) async fn delete_dhcp_pool(
+    State((backend, auth)): State<Ctx>,
+    Path(name): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    let request = format!("DELETE /dhcp/pools/{name}");
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        name,
+        Op::Managed(ManagedKind::DhcpPool, None),
+    )
+    .await
+}
+
+/// Add or change a DHCP reservation.
+///
+/// OPS-008, DSC-919 (T51.3, ADR-1132). The path is the device's MAC (any case, colons or hyphens);
+/// the body has the other fields of `[[dhcp.reservation]]`: `ip`, `hostname`, `client` and `note`.
+/// `client` links the reservation to a `[[client]]` by its id; a link to an id that does not exist is a
+/// warning. A reservation never changes the client's group and never writes the CMDB. The address
+/// must be inside a pool's network and not used by another reservation. Admins only. Audited as
+/// `dhcp.reservation.create` or `dhcp.reservation.update`.
+#[utoipa::path(put, path = "/api/v1/dhcp/reservations/{mac}", tag = "dhcp",
+    params(("mac" = String, Path, description = "The MAC address."), DryRun),
+    request_body = crate::dhcp_config_api::DhcpReservationBody,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin can change a DHCP reservation."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define this reservation; or `members_too_old`."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+        (status = 422, body = Problem, description = "A field is wrong, the address is in no pool, or the configuration wouldn't be valid."),
+    ))]
+pub(crate) async fn put_dhcp_reservation(
+    State((backend, auth)): State<Ctx>,
+    Path(mac): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let input = match body(b) {
+        Ok(i) => i,
+        Err(p) => return p.into_response(),
+    };
+    let request = format!("PUT /dhcp/reservations/{mac} {}", json_of(&input));
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        mac,
+        Op::Managed(ManagedKind::DhcpReservation, Some(input)),
+    )
+    .await
+}
+
+/// Remove a DHCP reservation that the API added.
+///
+/// OPS-008, DSC-919 (T51.3). The device may get another address at its next lease. A reservation the
+/// config files define can't be removed here (409). Admins only. Audited as
+/// `dhcp.reservation.delete`.
+#[utoipa::path(delete, path = "/api/v1/dhcp/reservations/{mac}", tag = "dhcp",
+    params(("mac" = String, Path, description = "The MAC address."), DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin can remove a DHCP reservation."),
+        (status = 404, body = Problem, description = "No DHCP reservation for that MAC."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define it."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+    ))]
+pub(crate) async fn delete_dhcp_reservation(
+    State((backend, auth)): State<Ctx>,
+    Path(mac): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    let request = format!("DELETE /dhcp/reservations/{mac}");
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        mac,
+        Op::Managed(ManagedKind::DhcpReservation, None),
     )
     .await
 }
@@ -3867,6 +4038,9 @@ impl Op {
             Self::Managed(ManagedKind::Zone, _) => "zone",
             Self::Managed(ManagedKind::Location, _) => "location",
             Self::Managed(ManagedKind::DnsProvider, _) => "dns_provider",
+            // REQ: OPS-008 (T51.3) - the action is `dhcp.pool.create`, `.update` or `.delete`.
+            Self::Managed(ManagedKind::DhcpPool, _) => "dhcp.pool",
+            Self::Managed(ManagedKind::DhcpReservation, _) => "dhcp.reservation",
             Self::Managed(ManagedKind::Rule, _) => "rule",
             Self::Managed(ManagedKind::Upstream, _) => "upstream",
             Self::Managed(ManagedKind::UpstreamGroup, _) => "upstream_group",
@@ -3909,6 +4083,13 @@ impl Op {
             Self::Managed(ManagedKind::TelemetryMetrics, _) => "metrics_settings",
             Self::Managed(ManagedKind::TelemetryDnstap, _) => "dnstap_settings",
         }
+    }
+    /// REQ: OPS-008 (T51.3) - the DHCP kinds name what a write did: `create`, `update` or `delete`.
+    fn names_create_update(&self) -> bool {
+        matches!(
+            self,
+            Self::Managed(ManagedKind::DhcpPool | ManagedKind::DhcpReservation, _)
+        )
     }
     fn deleting(&self) -> bool {
         matches!(self, Self::Client(None) | Self::Managed(_, None))
@@ -4669,11 +4850,12 @@ async fn write_inner(
         }
     }
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
-    let action = format!(
+    let mut action = format!(
         "{}.{}",
         op.audit_kind(),
         if op.deleting() { "delete" } else { "put" }
     );
+    let create_update = op.names_create_update();
     // REQ: DNS-014, API-901 (T27.14h) — the list also limits the web UI and the API (ADR-029): a list
     // that leaves out the address this request came from is refused, a dry run included.
     if let Op::Managed(ManagedKind::Access, body) = &op {
@@ -4771,6 +4953,18 @@ async fn write_inner(
         // REQ: OBS-007, API-905 (T40.13) - a per-node change (the dnstap settings) names its node.
         if let Some(node) = c.get("node").filter(|n| !n.is_null()) {
             detail["node"] = node.clone();
+        }
+        // REQ: OPS-008 (T51.3) - a DHCP write is `create` when nothing was there before, else `update`.
+        if create_update && !action.ends_with(".delete") {
+            let kind = action.trim_end_matches(".put").to_owned();
+            action = format!(
+                "{kind}.{}",
+                if c["before"].is_null() {
+                    "create"
+                } else {
+                    "update"
+                }
+            );
         }
         auth.record(&actor, &action, &name, &detail);
     }

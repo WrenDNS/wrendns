@@ -1,0 +1,16 @@
+[package]
+name = "wrendns-dhcp"
+description = "The pure DHCP library: shared types, the lease row, waits and the node record, the wire code and the rule transitions (no runtime, no sockets, no clock)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# REQ: OPS-008 (ADR-1132) - a pure library: no async runtime, no wrendns crate and no third-party
+# crate, so the simulator and the node link the same transitions. tests/deps.rs keeps it so.
+[dependencies]

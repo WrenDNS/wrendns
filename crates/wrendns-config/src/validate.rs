@@ -97,6 +97,12 @@ pub(crate) fn validate(
     discovery(cfg, &mut r);
     cmdb(cfg, &mut r);
     cmdb_feed(cfg, &mut r);
+    // REQ: OPS-008, OPS-905, CLU-903 (T51.3) - `[dhcp]`.
+    let (dhcp_errors, dhcp_warnings) = crate::dhcp::problems(cfg);
+    for (path, msg) in dhcp_errors {
+        r.err(path, msg);
+    }
+    r.warnings.extend(dhcp_warnings);
     r.warnings
 }
 

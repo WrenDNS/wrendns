@@ -12,3 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+
+# REQ: OPS-008 - the simulator links the product crate only to drive its pure transitions in tests.
+[dev-dependencies]
+wrendns-dhcp = { version = "1.1.0", path = "../wrendns-dhcp" }

@@ -291,6 +291,8 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Zone => "zone",
                 ManagedKind::Location => "location",
                 ManagedKind::DnsProvider => "dns_provider",
+                ManagedKind::DhcpPool => "dhcp_pool",
+                ManagedKind::DhcpReservation => "dhcp_reservation",
                 ManagedKind::Rule => "rule",
                 ManagedKind::Upstream => "upstream",
                 ManagedKind::UpstreamGroup => "upstream_group",

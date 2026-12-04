@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: OPS-008, OPS-905, CLU-903, DSC-919 (T51.3 stage 1, ADR-1132) - the reads of the DHCP
+//! configuration: the pools and the reservations in effect, each with where it comes from. Writes
+//! (`PUT` and `DELETE /api/v1/dhcp/pools/{name}` and `/api/v1/dhcp/reservations/{mac}`) are in
+//! `config_api`, admin only, audited as `dhcp.pool.create|update|delete` and
+//! `dhcp.reservation.create|update|delete`. This stage stores and validates only: nothing here
+//! starts a server or answers a client, and a reservation never changes a client's group or writes
+//! the CMDB.
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::routing::get;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::Shared;
+use crate::problem::Problem;
+
+/// The fields of one `[[dhcp.pool]]` (also the body of `PUT /api/v1/dhcp/pools/{name}`: the name
+/// comes from the path). Addresses are IPv4 strings; times are seconds.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DhcpPoolBody {
+    /// The pool's name (the path's, on a write).
+    #[serde(default)]
+    pub name: String,
+    /// The network as an IPv4 CIDR (`192.0.2.0/24`), prefix 8 to 30.
+    pub network: String,
+    /// The first address handed out.
+    pub range_start: String,
+    /// The last address handed out.
+    pub range_end: String,
+    /// The default router (option 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router: Option<String>,
+    /// DNS servers (option 6); empty: the serving nodes' own addresses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<String>,
+    /// The domain name (option 15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// The domain search list (option 119).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub search: Vec<String>,
+    /// NTP servers (option 42).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ntp: Vec<String>,
+    /// The lease time in seconds, 60 to 2592000; default 86400.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_time_secs: Option<u32>,
+    /// The renewal time T1 in seconds (option 58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t1_secs: Option<u32>,
+    /// The rebinding time T2 in seconds (option 59).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t2_secs: Option<u32>,
+    /// The maximum client lead time in seconds, 300 to 86400; default 900.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mclt_secs: Option<u32>,
+    /// The longest lease time before the last time it was lowered. Set by the system in the same
+    /// change that lowers `lease_time_secs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_lease_time_secs: Option<u32>,
+    /// The MCLT before the last time it was lowered, set the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_mclt_secs: Option<u32>,
+    /// Addresses inside the range never handed out: `192.0.2.5` or `192.0.2.10-192.0.2.20`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusions: Vec<String>,
+    /// The least listen-only time in seconds before the switch-on is offered, 600 to 86400.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_only_min_secs: Option<u32>,
+}
+
+/// One pool in effect.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpPoolEntry {
+    /// The pool, with the defaults filled in.
+    pub pool: DhcpPoolBody,
+    /// `file` (the config files define it: read-only here, shown as set by file) or `api`.
+    pub source: String,
+    /// True when the config files define the pool.
+    pub set_by_file: bool,
+}
+
+/// The pools (`GET /api/v1/dhcp/pools`) and the section's switches.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpPoolList {
+    /// `[dhcp] enabled`: whether DHCP may exist in this cluster. In this stage nothing serves.
+    pub enabled: bool,
+    /// `[dhcp] eligible_nodes` (empty: this node).
+    pub eligible_nodes: Vec<String>,
+    /// True when the files set `enabled` or `eligible_nodes` (this stage has no API for them).
+    pub switches_set_by_file: bool,
+    /// The pools.
+    pub items: Vec<DhcpPoolEntry>,
+}
+
+/// The fields of one `[[dhcp.reservation]]` (also the body of `PUT /api/v1/dhcp/reservations/{mac}`:
+/// the MAC comes from the path).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DhcpReservationBody {
+    /// The MAC, lowercase with colons (the path's, on a write).
+    #[serde(default)]
+    pub mac: String,
+    /// The address, inside a pool's network.
+    pub ip: String,
+    /// The host name the device is told (option 12): one DNS label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    /// The `[[client]]` this belongs to, by its id. A link only: it changes no group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// A note for people, at most 128 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// One reservation in effect.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpReservationEntry {
+    /// The reservation.
+    pub reservation: DhcpReservationBody,
+    /// `file` or `api`.
+    pub source: String,
+    /// True when the config files define the reservation.
+    pub set_by_file: bool,
+    /// The name of the `[[client]]` the link points at, when it exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_name: Option<String>,
+}
+
+/// The reservations (`GET /api/v1/dhcp/reservations`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpReservationList {
+    /// The reservations.
+    pub items: Vec<DhcpReservationEntry>,
+}
+
+/// The read routes (viewers and up; no agent scope reaches them in this stage).
+pub(crate) fn read_routes(backend: Shared) -> axum::Router {
+    axum::Router::new()
+        .route("/api/v1/dhcp/pools", get(list_dhcp_pools))
+        .route("/api/v1/dhcp/pools/{name}", get(get_dhcp_pool))
+        .route("/api/v1/dhcp/reservations", get(list_dhcp_reservations))
+        .route("/api/v1/dhcp/reservations/{mac}", get(get_dhcp_reservation))
+        .with_state(backend)
+}
+
+/// The DHCP pools in effect.
+///
+/// OPS-008 (T51.3, ADR-1132). Each pool with the defaults filled in and where it comes from (the
+/// config files, which win and are read-only here, or the API). Also the section's switches. This
+/// build stores and validates pools only: it serves no address.
+#[utoipa::path(get, path = "/api/v1/dhcp/pools", tag = "dhcp",
+    responses((status = 200, body = DhcpPoolList, description = "The pools.")))]
+pub(crate) async fn list_dhcp_pools(State(b): State<Shared>) -> Json<DhcpPoolList> {
+    let b = crate::request_backend(&b);
+    Json(
+        tokio::task::spawn_blocking(move || b.dhcp_pools())
+            .await
+            .unwrap_or_default(),
+    )
+}
+
+/// One DHCP pool.
+///
+/// OPS-008 (T51.3). The same entry `GET /api/v1/dhcp/pools` lists.
+#[utoipa::path(get, path = "/api/v1/dhcp/pools/{name}", tag = "dhcp",
+    params(("name" = String, Path, description = "The pool's name.")),
+    responses(
+        (status = 200, body = DhcpPoolEntry, description = "The pool."),
+        (status = 404, body = Problem, description = "No such pool."),
+    ))]
+pub(crate) async fn get_dhcp_pool(
+    State(b): State<Shared>,
+    Path(name): Path<String>,
+) -> Result<Json<DhcpPoolEntry>, Problem> {
+    let b = crate::request_backend(&b);
+    let list = tokio::task::spawn_blocking(move || b.dhcp_pools())
+        .await
+        .unwrap_or_default();
+    list.items
+        .into_iter()
+        .find(|p| p.pool.name == name)
+        .map(Json)
+        .ok_or_else(|| Problem::not_found(format!("no DHCP pool `{name}`")))
+}
+
+/// The DHCP reservations in effect.
+///
+/// OPS-008, DSC-919 (T51.3). Each reservation (MAC, address, host name, the `[[client]]` it is linked
+/// to) and where it comes from. A reservation never changes a client's group and never writes the
+/// CMDB.
+#[utoipa::path(get, path = "/api/v1/dhcp/reservations", tag = "dhcp",
+    responses((status = 200, body = DhcpReservationList, description = "The reservations.")))]
+pub(crate) async fn list_dhcp_reservations(State(b): State<Shared>) -> Json<DhcpReservationList> {
+    let b = crate::request_backend(&b);
+    Json(
+        tokio::task::spawn_blocking(move || b.dhcp_reservations())
+            .await
+            .unwrap_or_default(),
+    )
+}
+
+/// One DHCP reservation.
+///
+/// OPS-008, DSC-919 (T51.3). The same entry `GET /api/v1/dhcp/reservations` lists; the path is the
+/// MAC (any case, colons or hyphens).
+#[utoipa::path(get, path = "/api/v1/dhcp/reservations/{mac}", tag = "dhcp",
+    params(("mac" = String, Path, description = "The MAC address.")),
+    responses(
+        (status = 200, body = DhcpReservationEntry, description = "The reservation."),
+        (status = 404, body = Problem, description = "No such reservation."),
+    ))]
+pub(crate) async fn get_dhcp_reservation(
+    State(b): State<Shared>,
+    Path(mac): Path<String>,
+) -> Result<Json<DhcpReservationEntry>, Problem> {
+    let want = mac.trim().to_ascii_lowercase().replace('-', ":");
+    let b = crate::request_backend(&b);
+    let list = tokio::task::spawn_blocking(move || b.dhcp_reservations())
+        .await
+        .unwrap_or_default();
+    list.items
+        .into_iter()
+        .find(|r| r.reservation.mac == want)
+        .map(Json)
+        .ok_or_else(|| Problem::not_found(format!("no DHCP reservation for `{mac}`")))
+}

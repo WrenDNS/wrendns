@@ -1,0 +1,636 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: OPS-008, OPS-905, CLU-903, DSC-919 (T51.3 stage 1, ADR-1132) - `[dhcp]`: the DHCPv4 server's
+//! shared configuration. The section is named `[dhcp]` (the choice T51.3 leaves to its builder):
+//! `enabled`, the nodes that may serve (`eligible_nodes`), the address pools (`[[dhcp.pool]]`) and the
+//! reservations (`[[dhcp.reservation]]`, keyed by MAC, with an optional link to a `[[client]]` by id).
+//!
+//! It is a shared section: the cluster replicates it, and the pools and reservations made through the
+//! API are the managed kinds `dhcp_pool` and `dhcp_reservation` (the files win). This stage stores and
+//! validates only: nothing here opens a socket or answers a client. A reservation never changes a
+//! client's group and never writes the CMDB (DSC-919).
+//!
+//! Validation lives here so the file loader, the API and a replica's merge refuse the same tables
+//! with the same words.
+
+use std::net::Ipv4Addr;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::Config;
+use crate::types::{Cidr, SafeString};
+
+/// Most pools a configuration may hold.
+pub const MAX_POOLS: usize = 64;
+/// Most reservations a configuration may hold.
+pub const MAX_RESERVATIONS: usize = 4096;
+/// A lease time: smallest, in seconds (one minute).
+pub const LEASE_MIN_SECS: u32 = 60;
+/// A lease time: largest, in seconds (30 days).
+pub const LEASE_MAX_SECS: u32 = 30 * 86_400;
+/// The default lease time, in seconds (one day).
+pub const LEASE_DEFAULT_SECS: u32 = 86_400;
+/// The maximum client lead time (MCLT): smallest, in seconds (5 minutes).
+pub const MCLT_MIN_SECS: u32 = 300;
+/// The maximum client lead time: largest, in seconds (24 hours).
+pub const MCLT_MAX_SECS: u32 = 86_400;
+/// The maximum client lead time: default, in seconds (15 minutes).
+pub const MCLT_DEFAULT_SECS: u32 = 900;
+/// The listen-only time before the switch-on is offered: smallest and default, in seconds
+/// (10 minutes, ADR-1132 point 5).
+pub const LISTEN_ONLY_MIN_SECS: u32 = 600;
+/// The listen-only time: largest, in seconds (a day).
+pub const LISTEN_ONLY_MAX_SECS: u32 = 86_400;
+
+fn d_lease() -> u32 {
+    LEASE_DEFAULT_SECS
+}
+fn d_mclt() -> u32 {
+    MCLT_DEFAULT_SECS
+}
+fn d_listen() -> u32 {
+    LISTEN_ONLY_MIN_SECS
+}
+
+/// The `[dhcp]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct DhcpConfig {
+    /// Allow this cluster's DHCP server to exist. Off by default: with it off no DHCP task starts
+    /// and no socket opens. A node that is allowed starts listen-only and serves only after its own
+    /// checks pass and an administrator switches it on (a guarded action).
+    pub enabled: bool,
+    /// The nodes that may serve DHCP, by node name. Empty: this node (a single node). More than one
+    /// is a validation error until replication ships (T51.7).
+    pub eligible_nodes: Vec<SafeString>,
+    /// Address pools.
+    pub pool: Vec<DhcpPoolConfig>,
+    /// Fixed addresses by MAC.
+    pub reservation: Vec<DhcpReservation>,
+}
+
+impl DhcpConfig {
+    /// True when the section is left at its defaults (it is then not serialized, CLU-010).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// One address pool (the options of `docs/design/dhcp.md` section 5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DhcpPoolConfig {
+    /// The pool's name: lowercase letters, digits and hyphens, 1 to 32 characters, unique.
+    pub name: SafeString,
+    /// The network the pool serves, as an IPv4 CIDR (`192.0.2.0/24`): it gives the subnet mask
+    /// (option 1). Prefix 8 to 30.
+    pub network: SafeString,
+    /// The first address handed out, inside the network.
+    pub range_start: Ipv4Addr,
+    /// The last address handed out, inside the network, not before `range_start`.
+    pub range_end: Ipv4Addr,
+    /// The default router (option 3), inside the network. Left out: none is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router: Option<Ipv4Addr>,
+    /// DNS servers (option 6). Empty: the serving nodes' own addresses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<Ipv4Addr>,
+    /// The domain name (option 15). Left out: none is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<SafeString>,
+    /// The domain search list (option 119).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub search: Vec<SafeString>,
+    /// NTP servers (option 42).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ntp: Vec<Ipv4Addr>,
+    /// The lease time in seconds (option 51): 60 to 2592000 (30 days). Default one day.
+    #[serde(default = "d_lease")]
+    pub lease_time_secs: u32,
+    /// The renewal time T1 in seconds (option 58). Left out: half the lease time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t1_secs: Option<u32>,
+    /// The rebinding time T2 in seconds (option 59). Left out: seven eighths of the lease time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t2_secs: Option<u32>,
+    /// The maximum client lead time in seconds: 300 to 86400. Default 900 (15 minutes).
+    #[serde(default = "d_mclt")]
+    pub mclt_secs: u32,
+    /// The longest lease time this pool gave before the last time it was lowered, in seconds. Set
+    /// by the system in the same change that lowers `lease_time_secs` (a lowered value never
+    /// forgets what clients may still hold). Left out: never lowered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_lease_time_secs: Option<u32>,
+    /// The MCLT before the last time it was lowered, set the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_mclt_secs: Option<u32>,
+    /// Addresses inside the range that are never handed out: single addresses (`192.0.2.5`) or
+    /// ranges (`192.0.2.10-192.0.2.20`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusions: Vec<SafeString>,
+    /// The least time, in seconds, the node listens before the switch-on is offered: 600 to 86400.
+    #[serde(default = "d_listen")]
+    pub listen_only_min_secs: u32,
+}
+
+impl DhcpPoolConfig {
+    /// The pool's name (the entry's name in the API).
+    pub fn name(&self) -> &str {
+        self.name.as_str()
+    }
+
+    /// The pool's network, when it parses as an IPv4 CIDR.
+    pub fn net(&self) -> Option<(Ipv4Addr, u8)> {
+        parse_v4_net(self.network.as_str()).ok()
+    }
+
+    /// REQ: OPS-008, OPS-905 (ADR-1132 point 10) - sets the "previous" values in the same change as
+    /// a lowered lease time or MCLT. `before` is the pool as it was. A lowered `lease_time_secs`
+    /// keeps the longest value ever given (the older previous, or the old lease time) in
+    /// `previous_lease_time_secs`; the same for the MCLT. A raise or unrelated edit preserves any
+    /// existing previous value (never shortening or dropping it). Returns `true` only when the
+    /// lease time or MCLT was actually lowered.
+    pub fn record_lowering(&mut self, before: &DhcpPoolConfig) -> bool {
+        let mut lowered = false;
+        if self.lease_time_secs < before.lease_time_secs {
+            let keep = before
+                .previous_lease_time_secs
+                .unwrap_or(0)
+                .max(before.lease_time_secs);
+            let new = self.previous_lease_time_secs.unwrap_or(0).max(keep);
+            self.previous_lease_time_secs = Some(new);
+            lowered = true;
+        } else if let Some(prev) = before.previous_lease_time_secs {
+            self.previous_lease_time_secs =
+                Some(self.previous_lease_time_secs.unwrap_or(0).max(prev));
+        }
+        if self.mclt_secs < before.mclt_secs {
+            let keep = before.previous_mclt_secs.unwrap_or(0).max(before.mclt_secs);
+            let new = self.previous_mclt_secs.unwrap_or(0).max(keep);
+            self.previous_mclt_secs = Some(new);
+            lowered = true;
+        } else if let Some(prev) = before.previous_mclt_secs {
+            self.previous_mclt_secs = Some(self.previous_mclt_secs.unwrap_or(0).max(prev));
+        }
+        lowered
+    }
+}
+
+/// A fixed address for one device, by MAC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DhcpReservation {
+    /// The device's MAC, `aa:bb:cc:dd:ee:ff` (stored lowercase). Unique.
+    pub mac: SafeString,
+    /// The address, inside a pool's network. Unique.
+    pub ip: Ipv4Addr,
+    /// The host name the device is told (option 12): one DNS label. Left out: the device's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<SafeString>,
+    /// The `[[client]]` this reservation belongs to, by its `id`. Only a link for the screens: a
+    /// reservation never changes the client's group and never writes the CMDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<SafeString>,
+    /// A note for people, at most 128 characters. Untrusted text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<SafeString>,
+}
+
+impl DhcpReservation {
+    /// The entry's name in the API: the MAC, lowercase with colons.
+    pub fn name(&self) -> String {
+        normalize_mac(self.mac.as_str()).unwrap_or_else(|| self.mac.as_str().to_ascii_lowercase())
+    }
+}
+
+/// A MAC as `aa:bb:cc:dd:ee:ff` (lowercase), from colon- or hyphen-separated hex. `None` when it
+/// is not six two-digit hex groups.
+pub fn normalize_mac(s: &str) -> Option<String> {
+    let parts: Vec<&str> = s.trim().split([':', '-']).collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut out = String::with_capacity(17);
+    for (i, p) in parts.iter().enumerate() {
+        if p.len() != 2 || !p.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        if i > 0 {
+            out.push(':');
+        }
+        out.push_str(&p.to_ascii_lowercase());
+    }
+    Some(out)
+}
+
+/// Parses `a.b.c.d/p` as an IPv4 network (the host bits cleared), prefix 8 to 30.
+pub fn parse_v4_net(s: &str) -> Result<(Ipv4Addr, u8), String> {
+    let c = Cidr::parse(s)?;
+    let std::net::IpAddr::V4(a) = c.addr else {
+        return Err(format!("`{s}` is not an IPv4 network (DHCPv4 only)"));
+    };
+    if !s.contains('/') {
+        return Err(format!(
+            "`{s}`: write the network as a CIDR (`192.0.2.0/24`)"
+        ));
+    }
+    if !(8..=30).contains(&c.prefix) {
+        return Err(format!("`{s}`: the prefix is 8 to 30"));
+    }
+    let mask = u32::MAX << (32 - u32::from(c.prefix));
+    Ok((Ipv4Addr::from(u32::from(a) & mask), c.prefix))
+}
+
+fn in_net(net: (Ipv4Addr, u8), a: Ipv4Addr) -> bool {
+    let mask = u32::MAX << (32 - u32::from(net.1));
+    u32::from(a) & mask == u32::from(net.0)
+}
+
+fn name_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 32
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && b[0] != b'-'
+        && b[b.len() - 1] != b'-'
+}
+
+fn domain_ok(d: &str) -> bool {
+    let d = d.trim_end_matches('.');
+    !d.is_empty()
+        && d.len() <= 200
+        && d.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// Parses one exclusion: an address or `first-last`.
+pub fn parse_exclusion(s: &str) -> Result<(Ipv4Addr, Ipv4Addr), String> {
+    let bad =
+        || format!("`{s}`: write an address (`192.0.2.5`) or a range (`192.0.2.10-192.0.2.20`)");
+    let (a, b) = match s.trim().split_once('-') {
+        Some((a, b)) => (a.trim(), b.trim()),
+        None => (s.trim(), s.trim()),
+    };
+    let a: Ipv4Addr = a.parse().map_err(|_| bad())?;
+    let b: Ipv4Addr = b.parse().map_err(|_| bad())?;
+    if u32::from(a) > u32::from(b) {
+        return Err(format!("`{s}`: the range ends before it starts"));
+    }
+    Ok((a, b))
+}
+
+/// Every problem in `[dhcp]` and the `dhcp_serve` flag, as `(path, message)` pairs, and the
+/// warnings. Each names the bad field.
+#[allow(clippy::too_many_lines)] // one pass, one check per field
+pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut err = |p: String, m: String| out.push((p, m));
+    let dhcp = &cfg.dhcp;
+    // REQ: OPS-905 (T51.3 stage 1) - the switch-on does not exist yet: a node that serves is a
+    // later stage's. The flag is the node-local intent; it is refused until the guarded switch-on
+    // (ADR-956) ships, so no file can ask for what nothing can do.
+    if cfg.node.dhcp_serve {
+        err(
+            "node.dhcp_serve".into(),
+            "this build cannot serve DHCP yet: the guarded switch-on is not part of it (a node always starts listen-only)".into(),
+        );
+    }
+    if dhcp.eligible_nodes.len() > 1 {
+        err(
+            "dhcp.eligible_nodes".into(),
+            "at most one eligible node until DHCP replication ships (T51.7): serving on a cluster with more than one is refused".into(),
+        );
+    }
+    for (j, n) in dhcp.eligible_nodes.iter().enumerate() {
+        if n.trim().is_empty() || n.len() > 63 {
+            err(
+                format!("dhcp.eligible_nodes[{j}]"),
+                "a node name of 1 to 63 characters".into(),
+            );
+        }
+    }
+    if dhcp.pool.len() > MAX_POOLS {
+        err("dhcp.pool".into(), format!("at most {MAX_POOLS} pools"));
+    }
+    if dhcp.reservation.len() > MAX_RESERVATIONS {
+        err(
+            "dhcp.reservation".into(),
+            format!("at most {MAX_RESERVATIONS} reservations"),
+        );
+    }
+    let mut names: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    // (pool index, first, last) of every pool whose range parsed.
+    let mut ranges: Vec<(usize, u32, u32)> = Vec::new();
+    let mut nets: Vec<(Ipv4Addr, u8)> = Vec::new();
+    for (i, p) in dhcp.pool.iter().enumerate() {
+        let at = format!("dhcp.pool[{i}]");
+        let name = p.name.as_str();
+        if !name_ok(name) {
+            err(
+                format!("{at}.name"),
+                format!(
+                    "`{name}` is not a name: lowercase letters, digits and hyphens, 1 to 32 characters, not starting or ending with a hyphen"
+                ),
+            );
+        } else if !names.insert(name) {
+            err(format!("{at}.name"), format!("`{name}` is used twice"));
+        }
+        let net = match parse_v4_net(p.network.as_str()) {
+            Ok(n) => {
+                nets.push(n);
+                Some(n)
+            }
+            Err(m) => {
+                err(format!("{at}.network"), m);
+                None
+            }
+        };
+        let (start, end) = (u32::from(p.range_start), u32::from(p.range_end));
+        if start > end {
+            err(
+                format!("{at}.range_end"),
+                "the range ends before it starts".into(),
+            );
+        }
+        if let Some(net) = net {
+            let mask = u32::MAX << (32 - u32::from(net.1));
+            let bcast = u32::from(net.0) | !mask;
+            for (f, addr) in [("range_start", p.range_start), ("range_end", p.range_end)] {
+                let v = u32::from(addr);
+                if !in_net(net, addr) {
+                    err(
+                        format!("{at}.{f}"),
+                        format!("{addr} is outside the network {}", p.network),
+                    );
+                } else if v == u32::from(net.0) || v == bcast {
+                    err(
+                        format!("{at}.{f}"),
+                        format!("{addr} is the network or broadcast address"),
+                    );
+                }
+            }
+            if let Some(r) = p.router {
+                let rv = u32::from(r);
+                if !in_net(net, r) {
+                    err(
+                        format!("{at}.router"),
+                        format!("{r} is outside the network {}", p.network),
+                    );
+                } else if rv == u32::from(net.0) || rv == bcast {
+                    err(
+                        format!("{at}.router"),
+                        format!("{r} is the network or broadcast address"),
+                    );
+                }
+            }
+            if start <= end && in_net(net, p.range_start) && in_net(net, p.range_end) {
+                ranges.push((i, start, end));
+            }
+        }
+        if p.dns.len() > 8 {
+            err(format!("{at}.dns"), "at most 8 DNS servers".into());
+        }
+        if p.ntp.len() > 8 {
+            err(format!("{at}.ntp"), "at most 8 NTP servers".into());
+        }
+        if let Some(dom) = &p.domain
+            && !domain_ok(dom.trim())
+        {
+            err(
+                format!("{at}.domain"),
+                "a domain name of at most 200 characters, such as home.arpa".into(),
+            );
+        }
+        if p.search.len() > 8 {
+            err(format!("{at}.search"), "at most 8 search domains".into());
+        }
+        for (j, sd) in p.search.iter().enumerate() {
+            if !domain_ok(sd.trim()) {
+                err(format!("{at}.search[{j}]"), "not a domain name".into());
+            }
+        }
+        if !(LEASE_MIN_SECS..=LEASE_MAX_SECS).contains(&p.lease_time_secs) {
+            err(
+                format!("{at}.lease_time_secs"),
+                format!("from {LEASE_MIN_SECS} to {LEASE_MAX_SECS} seconds (a minute to 30 days)"),
+            );
+        }
+        if !(MCLT_MIN_SECS..=MCLT_MAX_SECS).contains(&p.mclt_secs) {
+            err(
+                format!("{at}.mclt_secs"),
+                format!("from {MCLT_MIN_SECS} to {MCLT_MAX_SECS} seconds (5 minutes to 24 hours)"),
+            );
+        }
+        for (f, v) in [
+            ("previous_lease_time_secs", p.previous_lease_time_secs),
+            ("previous_mclt_secs", p.previous_mclt_secs),
+        ] {
+            if let Some(v) = v
+                && !(1..=LEASE_MAX_SECS).contains(&v)
+            {
+                err(
+                    format!("{at}.{f}"),
+                    format!("from 1 to {LEASE_MAX_SECS} seconds"),
+                );
+            }
+        }
+        if !(LISTEN_ONLY_MIN_SECS..=LISTEN_ONLY_MAX_SECS).contains(&p.listen_only_min_secs) {
+            err(
+                format!("{at}.listen_only_min_secs"),
+                format!(
+                    "from {LISTEN_ONLY_MIN_SECS} to {LISTEN_ONLY_MAX_SECS} seconds (10 minutes to a day)"
+                ),
+            );
+        }
+        if p.t1_secs.is_some() || p.t2_secs.is_some() {
+            let lease = p.lease_time_secs;
+            let t1v = p.t1_secs.unwrap_or(lease / 2);
+            let t2v = p.t2_secs.unwrap_or(lease / 8 * 7);
+            if t1v == 0 || t1v >= t2v || t2v >= lease {
+                err(
+                    format!("{at}.t1_secs"),
+                    format!(
+                        "T1 must be shorter than T2, and T2 shorter than the lease time ({lease} seconds): got {t1v} and {t2v}"
+                    ),
+                );
+            }
+        }
+        for (j, x) in p.exclusions.iter().enumerate() {
+            match parse_exclusion(x.as_str()) {
+                Ok((ex_start, ex_end)) => {
+                    let (lo, hi) = (u32::from(ex_start), u32::from(ex_end));
+                    if lo < u32::from(p.range_start) || hi > u32::from(p.range_end) {
+                        err(
+                            format!("{at}.exclusions[{j}]"),
+                            format!(
+                                "`{x}` is outside the range {}-{}",
+                                p.range_start, p.range_end
+                            ),
+                        );
+                    }
+                }
+                Err(m) => err(format!("{at}.exclusions[{j}]"), m),
+            }
+        }
+    }
+    // No two pools overlap (ranges), the second named with the first.
+    for (idx, (i, s1, e1)) in ranges.iter().enumerate() {
+        for (j, s2, e2) in &ranges[idx + 1..] {
+            if s1 <= e2 && s2 <= e1 {
+                err(
+                    format!("dhcp.pool[{j}].range_start"),
+                    format!(
+                        "overlaps pool `{}`: two pools may not give out the same address",
+                        dhcp.pool[*i].name
+                    ),
+                );
+            }
+        }
+    }
+    // Reservations.
+    let mut macs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut ips: std::collections::HashSet<Ipv4Addr> = std::collections::HashSet::new();
+    for (i, r) in dhcp.reservation.iter().enumerate() {
+        let at = format!("dhcp.reservation[{i}]");
+        match normalize_mac(r.mac.as_str()) {
+            None => err(
+                format!("{at}.mac"),
+                format!("`{}` is not a MAC address (aa:bb:cc:dd:ee:ff)", r.mac),
+            ),
+            Some(m) => {
+                if !macs.insert(m) {
+                    err(format!("{at}.mac"), format!("`{}` is used twice", r.mac));
+                }
+            }
+        }
+        if !ips.insert(r.ip) {
+            err(format!("{at}.ip"), format!("{} is used twice", r.ip));
+        }
+        if let Some(net) = nets.iter().find(|n| in_net(**n, r.ip)) {
+            let mask = u32::MAX << (32 - u32::from(net.1));
+            let bcast = u32::from(net.0) | !mask;
+            let v = u32::from(r.ip);
+            if v == u32::from(net.0) || v == bcast {
+                err(
+                    format!("{at}.ip"),
+                    format!("{} is the network or broadcast address", r.ip),
+                );
+            }
+        } else {
+            err(
+                format!("{at}.ip"),
+                format!("{} is inside no pool's network", r.ip),
+            );
+        }
+        if let Some(h) = &r.hostname {
+            let h = h.as_str();
+            let ok = !h.is_empty()
+                && h.len() <= 63
+                && !h.starts_with('-')
+                && !h.ends_with('-')
+                && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            if !ok {
+                err(
+                    format!("{at}.hostname"),
+                    "one DNS label: letters, digits and hyphens, 1 to 63 characters".into(),
+                );
+            }
+        }
+        if let Some(n) = &r.note
+            && n.chars().count() > 128
+        {
+            err(format!("{at}.note"), "at most 128 characters".into());
+        }
+        if let Some(c) = &r.client
+            && !cfg
+                .client
+                .iter()
+                .any(|k| k.id.as_ref().is_some_and(|id| id.as_str() == c.as_str()))
+        {
+            warnings.push(format!(
+                "dhcp.reservation[{i}].client: no [[client]] has the id `{c}`; the reservation still works"
+            ));
+        }
+    }
+    if dhcp.enabled && dhcp.pool.is_empty() {
+        warnings
+            .push("dhcp.enabled is on and no pool is defined: there is nothing to serve".into());
+    }
+    (out, warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Loader;
+
+    fn load(toml: &str) -> Result<Config, Vec<crate::ConfigError>> {
+        Loader::new().toml_str("t", toml).load().map(|l| l.config)
+    }
+
+    const POOL: &str = r#"
+[dhcp]
+enabled = true
+[[dhcp.pool]]
+name = "lan"
+network = "192.0.2.0/24"
+range_start = "192.0.2.100"
+range_end = "192.0.2.199"
+router = "192.0.2.1"
+"#;
+
+    #[test]
+    fn ops_008_pool_defaults() {
+        let c = load(POOL).unwrap();
+        let p = &c.dhcp.pool[0];
+        assert_eq!(p.lease_time_secs, LEASE_DEFAULT_SECS);
+        assert_eq!(p.mclt_secs, MCLT_DEFAULT_SECS);
+        assert_eq!(p.listen_only_min_secs, LISTEN_ONLY_MIN_SECS);
+        assert!(p.previous_lease_time_secs.is_none());
+    }
+
+    #[test]
+    fn ops_008_lowering_records_the_previous_values() {
+        let c = load(POOL).unwrap();
+        let before = c.dhcp.pool[0].clone();
+        let mut after = before.clone();
+        after.lease_time_secs = 3600;
+        after.mclt_secs = 600;
+        assert!(after.record_lowering(&before));
+        assert_eq!(after.previous_lease_time_secs, Some(LEASE_DEFAULT_SECS));
+        assert_eq!(after.previous_mclt_secs, Some(MCLT_DEFAULT_SECS));
+        // A second, deeper lowering keeps the longest value ever given.
+        let before2 = after.clone();
+        let mut again = before2.clone();
+        again.lease_time_secs = 1800;
+        again.record_lowering(&before2);
+        assert_eq!(again.previous_lease_time_secs, Some(LEASE_DEFAULT_SECS));
+        // A raise leaves the previous value as it was and does not report a lowering.
+        let mut up = before2.clone();
+        up.lease_time_secs = 7200;
+        assert!(!up.record_lowering(&before2));
+        assert_eq!(up.previous_lease_time_secs, Some(LEASE_DEFAULT_SECS));
+        // A body that left the previous value out does not drop it or falsely report a lowering.
+        let mut bare = before2.clone();
+        bare.previous_lease_time_secs = None;
+        assert!(!bare.record_lowering(&before2));
+        assert_eq!(bare.previous_lease_time_secs, Some(LEASE_DEFAULT_SECS));
+    }
+
+    #[test]
+    fn ops_008_mac_normalizes() {
+        assert_eq!(
+            normalize_mac("AA-BB-CC-DD-EE-0F").as_deref(),
+            Some("aa:bb:cc:dd:ee:0f")
+        );
+        assert!(normalize_mac("aa:bb:cc:dd:ee").is_none());
+        assert!(normalize_mac("aa:bb:cc:dd:ee:gg").is_none());
+    }
+}

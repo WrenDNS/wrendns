@@ -3388,6 +3388,7 @@ dependencies = [
  "wrendns-cache",
  "wrendns-cluster",
  "wrendns-config",
+ "wrendns-dhcp",
  "wrendns-filter",
  "wrendns-git",
  "wrendns-net",
@@ -3490,8 +3491,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrendns-dhcp"
+version = "1.1.0"
+
+[[package]]
 name = "wrendns-dhcp-sim"
 version = "1.1.0"
+dependencies = [
+ "wrendns-dhcp",
+]
 
 [[package]]
 name = "wrendns-filter"
@@ -3633,6 +3641,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "wrendns-dhcp",
  "wrendns-telemetry",
  "xxhash-rust",
  "zstd",

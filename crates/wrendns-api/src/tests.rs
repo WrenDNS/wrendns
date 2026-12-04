@@ -2544,7 +2544,9 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 221 with DSC-919's PUT /clients/{id}/cmdb-hint (T31.10a).
     // 225 with DSC-918's /cmdb-feed-settings/default, /observations, /observations/snapshot and
     // /observations/status (T31.9b).
-    assert_eq!(paths.len(), 225);
+    // 229 with OPS-008's /dhcp/pools, /dhcp/pools/{name}, /dhcp/reservations and
+    // /dhcp/reservations/{mac} (T51.3 stage 1).
+    assert_eq!(paths.len(), 229);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

@@ -668,6 +668,19 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         "cf-home",
         &json!({"name": "cf-home", "kind": "cloudflare", "zone": "example.net", "credential_ref": "cf"}),
     );
+    // REQ: OPS-008, DSC-919 (T51.3) - a DHCP pool by name and a reservation by MAC.
+    put_row(
+        &a,
+        "dhcp_pool",
+        "lan",
+        &json!({"name": "lan", "network": "192.0.2.0/24", "range_start": "192.0.2.100", "range_end": "192.0.2.199"}),
+    );
+    put_row(
+        &a,
+        "dhcp_reservation",
+        "aa:bb:cc:dd:ee:01",
+        &json!({"mac": "aa:bb:cc:dd:ee:01", "ip": "192.0.2.50"}),
+    );
     let file = crate::managed_adopt_tests::file_of(&a);
     let merged = crate::managed::merge(&file, &entries(a.auth.state())).unwrap();
     let derived = crate::managed_adopt::derive(&merged, &file);
