@@ -876,6 +876,8 @@ pub(crate) fn render(src: &Sources) -> String {
     src.cmdb.render_metrics(&mut w);
     // REQ: DSC-918 (T31.9b) — the observation feed's ring and pulls, while it runs here.
     src.cmdb.feed().render_metrics(&mut w);
+    // REQ: OPS-008, OPS-905 (T51.3 stage 2) — DHCP listen-only & safety wait gauges, when on.
+    crate::dhcp::metrics::render(&mut w);
     crate::simulate::render(&mut w);
     src.identify.render(&mut w);
     // REQ: FLT-017 — the workload table's size, age, and the watcher's errors.

@@ -1628,6 +1628,9 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     // REQ: DSC-901 (T31.2, ADR-1005 section 1) — the CMDB starts here only if `[cmdb]` is on and this
     // node is the one `[discovery]` designates (even when discovery itself is off).
     reconcile_cmdb(&sources, &pipeline, &cfg);
+    // REQ: OPS-008, OPS-905 (T51.3 stage 2, ADR-1132) — the DHCP thread starts here only when
+    // `[dhcp] enabled` is true and this node is eligible.
+    reconcile_dhcp(&sources, &pipeline, &cfg);
     // REQ: API-902 (T27.14g0, ADR-1113) - announce the API URL to the cluster (the Hello and every
     // heartbeat carry it); `reload` refreshes it when the API address or scheme changes.
     if let Some(c) = sources.cluster.as_deref() {
@@ -1660,6 +1663,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
                     let cfg = s.config.load_full();
                     reconcile_discovery(&s, &p, &cfg);
                     reconcile_cmdb(&s, &p, &cfg);
+                    reconcile_dhcp(&s, &p, &cfg);
                 }
             }
         });
@@ -1927,6 +1931,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     // REQ: DSC-906 (T31.2) — the CMDB flushes its last-seen times and stops.
     let cmdb = Arc::clone(&sources.cmdb);
     let _ = tokio::task::spawn_blocking(move || cmdb.stop()).await;
+    // REQ: OPS-008 (T51.3 stage 2) — stop the DHCP thread cleanly before draining.
+    let _ = tokio::task::spawn_blocking(|| crate::dhcp::runtime::global().stop()).await;
     // REQ: CLU-009 — a resolver pod leaves the cluster now rather than showing as down until
     // it expires (2 s at most; if the primary can't be reached, expiry still cleans up).
     // Before the stop signal: it closes the stream to the primary that the leave goes over.
@@ -2223,6 +2229,7 @@ async fn reload(
     }
     reconcile_discovery(sources, pipeline, &new);
     reconcile_cmdb(sources, pipeline, &new);
+    reconcile_dhcp(sources, pipeline, &new);
     // REQ: DSC-925 (T44.0) - a device name that changed in this reload is recorded with what changed
     // it (the write's hint, else the files). Off the main loop's thread; DNS never waits on it.
     {
@@ -2453,6 +2460,65 @@ fn reconcile_cmdb(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
     // A stopping CMDB flushes and joins its thread: that happens off the runtime's workers.
     drop(tokio::task::spawn_blocking(move || {
         rt.reconcile(generation, &cfg, &data_dir, &own, feeds);
+    }));
+}
+
+/// REQ: OPS-008, OPS-905, CLU-004 (T51.3 stage 2, ADR-1132) — the DHCP listen-only thread starts,
+/// stops or restarts to match `cfg` and node eligibility. Called at start-up, on reload, and when
+/// cluster leadership changes.
+fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
+    let own = crate::discovery::runtime::own_of(sources.cluster.as_deref(), cfg);
+    let data_dir = std::path::PathBuf::from(cfg.node.data_dir.as_str());
+    let cfg_clone = cfg.clone();
+    let telemetry = Arc::clone(&pipeline.telemetry);
+    let router_networks = Arc::clone(&pipeline.router_networks);
+    let routers_board = Arc::clone(&sources.routers);
+    let configured_routers = cfg.router.clone();
+    let unifi_routers: Vec<String> = cfg
+        .router
+        .iter()
+        .filter(|r| r.kind == wrendns_config::RouterKind::Unifi)
+        .map(|r| r.name.as_str().to_owned())
+        .collect();
+    let feeds = crate::dhcp::thread::Feeds {
+        dns_clients: Arc::new(move |now| {
+            telemetry
+                .aggregates()
+                .last_hour_counts(u64::try_from(now).unwrap_or(0))
+        }),
+        router_networks: Arc::new(move || {
+            let nets = router_networks.load_full().as_ref().clone();
+            let snap = routers_board.snapshot();
+            let unifi_unreadable = configured_routers
+                .iter()
+                .filter(|r| r.kind == wrendns_config::RouterKind::Unifi)
+                .any(|r| {
+                    snap.get(r.name.as_str())
+                        .is_none_or(|st| st.state == "failing" || st.error.is_some())
+                });
+            (nets, unifi_unreadable)
+        }),
+        cluster: sources.cluster.clone(),
+        unifi_routers,
+        own_ips: Arc::new(|| {
+            wrendns_net::local_addrs()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|a| match a.ip {
+                    std::net::IpAddr::V4(v4) => Some(v4),
+                    std::net::IpAddr::V6(_) => None,
+                })
+                .collect()
+        }),
+        bind_addr: std::net::SocketAddrV4::new(
+            std::net::Ipv4Addr::UNSPECIFIED,
+            crate::dhcp::socket::DHCP_SERVER_PORT,
+        ),
+    };
+    let rt = crate::dhcp::runtime::global();
+    let generation = rt.next_generation();
+    drop(tokio::task::spawn_blocking(move || {
+        rt.reconcile(generation, &cfg_clone, &data_dir, &own, feeds);
     }));
 }
 
