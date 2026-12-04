@@ -297,3 +297,75 @@ tests:
           - exp_labels: { severity: warning, job: wrendns-metrics, instance: k3s, node: c3, site: lab }
             exp_annotations:
               summary: Cluster node c3 (lab) hasn't been heard from for over a minute; DNS on every node keeps working. See Cluster in the web UI.
+
+  # REQ: OPS-008, OPS-905, CLU-903 (T51.3) — DHCPv4 alerts: firing and quiet cases for all five.
+  - interval: 1m
+    input_series:
+      - series: 'wrendns_dhcp_in_long_wait{job="wrendns-metrics",instance="node-a",pool="lan"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_in_long_wait{job="wrendns-metrics",instance="node-b",pool="guest"}'
+        values: "0x15"
+      - series: 'wrendns_dhcp_asked_unanswered{job="wrendns-metrics",instance="node-a",pool="lan"}'
+        values: "3x15"
+      - series: 'wrendns_dhcp_asked_unanswered{job="wrendns-metrics",instance="node-b",pool="guest"}'
+        values: "0x15"
+      - series: 'wrendns_dhcp_discover_dropped_total{job="wrendns-metrics",instance="node-a"}'
+        values: "0x5 4x10"
+      - series: 'wrendns_dhcp_discover_dropped_total{job="wrendns-metrics",instance="node-b"}'
+        values: "2x15"
+      - series: 'wrendns_dhcp_other_server_seen{job="wrendns-metrics",instance="node-a",pool="lan"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_other_server_seen{job="wrendns-metrics",instance="node-b",pool="guest"}'
+        values: "0x15"
+      - series: 'wrendns_dhcp_serving_held_back{job="wrendns-metrics",instance="node-a",pool="lan"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_serving_held_back{job="wrendns-metrics",instance="node-b",pool="guest"}'
+        values: "0x15"
+    alert_rule_test:
+      # Quiet before `for:` elapses or before counter increase.
+      - eval_time: 0m
+        alertname: DHCPInLongWait
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: DHCPUnanswered
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: DHCPDiscoverDropped
+        exp_alerts: []
+      - eval_time: 0m
+        alertname: DHCPOtherServerSeen
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: DHCPServingHeldBack
+        exp_alerts: []
+      # Firing on node-a/lan only; node-b/guest stays quiet on all five.
+      - eval_time: 2m
+        alertname: DHCPInLongWait
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
+            exp_annotations:
+              summary: "DHCP pool lan on node-a is in a long safety wait (Wl): no new IPv4 addresses are handed out while existing clients continue renewing. See DHCP in the web UI."
+      - eval_time: 7m
+        alertname: DHCPUnanswered
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
+            exp_annotations:
+              summary: "DHCP pool lan on node-a has 3 unanswered address request(s); check whether serving is active or a safety wait is running."
+      - eval_time: 7m
+        alertname: DHCPDiscoverDropped
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a }
+            exp_annotations:
+              summary: "DHCP on node-a dropped DISCOVER requests because lease writes hit the per-second cap (renewals are prioritized)."
+      - eval_time: 2m
+        alertname: DHCPOtherServerSeen
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
+            exp_annotations:
+              summary: "Another DHCPv4 server was seen on pool lan's network from node-a; check Conflicts and other servers on the DHCP page."
+      - eval_time: 7m
+        alertname: DHCPServingHeldBack
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
+            exp_annotations:
+              summary: "DHCP serving on pool lan (node-a) is held back by the switch-on safety guard; check the DHCP page for the refusal reason."

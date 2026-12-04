@@ -326,6 +326,46 @@
       ],
       "summary": "Updates to your server are signed with a shared secret key, using HMAC-SHA256 only; a truncated MAC is refused. An answer is trusted only if its MAC verifies against the request.",
       "diagram": "rfc8945"
+    },
+    {
+      "rfc": "2131",
+      "title": "Dynamic Host Configuration Protocol (DHCPv4)",
+      "status": "supported",
+      "reqs": [
+        "OPS-008"
+      ],
+      "summary": "Opt-in single-node DHCPv4 server (UDP 67/68). Starts in listen-only mode on every boot, checks for foreign servers and overlapping router DHCP ranges before guarded switch-on, commits leases to SQLite WAL (synchronous=FULL) before replying, and always sources replies from the node's own address.",
+      "diagram": "rfc2131"
+    },
+    {
+      "rfc": "2132",
+      "title": "DHCP Options and BOOTP Vendor Extensions",
+      "status": "supported",
+      "reqs": [
+        "OPS-008"
+      ],
+      "summary": "Encodes and parses subnet mask (1), router (3), DNS servers (6), host name (12), domain name (15), NTP servers (42), requested IP (50), lease time (51), message type (53), server identifier (54), parameter request list (55), renewal/rebinding timers (58, 59), and client identifier (61).",
+      "diagram": "rfc2131"
+    },
+    {
+      "rfc": "3396",
+      "title": "Encoding Long Options in DHCPv4",
+      "status": "supported",
+      "reqs": [
+        "OPS-008"
+      ],
+      "summary": "Concatenates split occurrences of multi-part options on decode and splits options longer than 255 octets across consecutive option segments on encode.",
+      "diagram": "rfc2131"
+    },
+    {
+      "rfc": "3397",
+      "title": "Dynamic Host Configuration Protocol (DHCP) Domain Search Option",
+      "status": "supported",
+      "reqs": [
+        "OPS-008"
+      ],
+      "summary": "Encodes pool search domains in option 119 using RFC 1035 wire-format DNS labels when configured on a [[dhcp.pool]].",
+      "diagram": "rfc2131"
     }
   ]
 }

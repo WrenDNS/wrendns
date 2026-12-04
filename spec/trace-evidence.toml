@@ -39,5 +39,16 @@
   "`image.yml`: amd64, arm64, and arm/v7 built FROM scratch, the size gate, and `deploy/image/smoke.sh` on each platform under QEMU",
 ]
 "NFR-004" = [
-  "cargo-fuzz targets in `fuzz/fuzz_targets/`: `parse_query`, `parse_response`, `parse_list`, `cache_response`, `qlog_segment`, `differential`; run by the `fuzz` job in `.github/workflows/nightly.yml`",
+  "cargo-fuzz targets in `fuzz/fuzz_targets/`: `parse_query`, `parse_response`, `parse_list`, `cache_response`, `qlog_segment`, `differential`, `dhcp_packet`; run by the `fuzz` job in `.github/workflows/nightly.yml`",
+]
+"OPS-008" = [
+  "real-client e2e (`BusyBox udhcpc`, `dhcpcd`, `CAP_NET_BIND_SERVICE`-only, option 54 == reply source != VIP): `deploy/dhcp/e2e.sh` (`.github/workflows/_dhcp.yml`)",
+  "DHCP flood vs DNS latency (AC7) and /18 16,384-lease RSS/fsync/rewrite gate (AC8): `bench/dhcp_flood.py` and `bench/gate.py` (`dhcp_18_leased`)",
+]
+"OPS-905" = [
+  "foreign DHCP server (`kea-dhcp4`) detected by Check now and blocking guarded switch-on (AC3): `deploy/dhcp/e2e.sh`",
+  "five DHCP Prometheus alerts with firing and quiet promtool tests: `deploy/helm/wrendns/templates/monitoring.yaml` and `deploy/helm/tests/alerts.test.yml`",
+]
+"CLU-903" = [
+  "power-cut proof on `dm-flakey` loop ext4 dropping unsynced writes mid-flood with zero duplicate IPv4 addresses after restart (AC6): `deploy/dhcp/powercut.sh`",
 ]

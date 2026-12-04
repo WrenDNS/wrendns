@@ -4493,3 +4493,34 @@ Logs go to stderr. Set the level with `WRENDNS_LOG` (`error`, `warn`, `info` (de
 | Shorter than a DNS header, or a response (QR=1) | Silently dropped |
 
 Responses larger than the client's UDP limit are truncated (TC=1) so the client retries over TCP. TCP follows RFC 7766: pipelined queries, answers in completion order, a 10-second idle timeout, at most 64 outstanding queries per connection, and at most 1024 connections.
+
+## DHCPv4 server (opt-in)
+WrenDNS includes an opt-in single-node DHCPv4 server (`[dhcp]`, off by default). DNS never depends on DHCP: DHCP runs on its own thread and a bind failure, store error, or packet flood leaves DNS unaffected.
+
+```toml
+[dhcp]
+enabled = true
+
+[[dhcp.pool]]
+name = "lan"
+network = "192.0.2.0/24"
+range_start = "192.0.2.100"
+range_end = "192.0.2.199"
+router = "192.0.2.1"
+domain = "home.arpa"
+lease_time_secs = 86400
+mclt_secs = 900
+listen_only_min_secs = 600
+
+[[dhcp.reservation]]
+mac = "02:00:00:00:00:50"
+ip = "192.0.2.50"
+hostname = "printer"
+```
+
+- **Listen-only first.** Every start opens UDP port 67 in listen-only mode (no `SO_REUSEADDR`/`SO_REUSEPORT`, nothing sent) and passively watches for foreign DHCP servers, overlapping UniFi router DHCP ranges, neighbour-table / DNS-client / `DECLINE` conflicts, and client renewal claims.
+- **Guarded switch-on.** Switching serving on (`dhcp-serve`, on the **DHCP** page) is a guarded admin-only change (refused to agent tokens and refused in config files). The guard refuses until listen-only has run for at least `listen_only_min_secs` (default 10 minutes), no other DHCP server was observed, and no configured UniFi router reports an overlapping active DHCP range. Use **Check now** (`POST /api/v1/dhcp/check`, admin-only) before switch-on to send one active `DHCPDISCOVER` from port 68 with this node's locally administered probe MAC and find a quiet server.
+- **Durability and safety waits.** Leases are stored in `<data_dir>/dhcp.db` (`0600`, SQLite WAL, `synchronous=FULL`) with `<data_dir>/dhcp-record.json` committed before any reply is sent. Neither file is included in backups or support packages. After a lost, unreadable, or restored store (or a pool takeover), WrenDNS runs a long safety wait (`Wl`) during which no new addresses are handed out while existing clients continue renewing up to `MCLT`. Use **Mark lease store restored** (`dhcp-store-restored`) after restoring a host disk image outside WrenDNS, or **End long wait early** (`dhcp-wait-end`) only when certain the store is not an older copy.
+- **Capabilities and reply source.** Only `CAP_NET_BIND_SERVICE` is needed (already granted by the shipped systemd unit and Compose bundle). Replies always use this node's own interface IPv4 address (never a floating VIP) for both option 54 and the UDP source address (`IP_PKTINFO`).
+- **Privacy levels.** Level 0 stores and displays host names; level 1 hashes host names with the cluster privacy key; level 2+ stores no host names and hides per-lease and conflict rows from non-administrators.
+- **Full guide.** The full DHCP guide and project site page are tracked under T51.9; every `[dhcp]` setting is documented in `docs/config-schema.json`.
