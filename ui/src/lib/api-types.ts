@@ -20513,6 +20513,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Active probe completed; lists any DHCPv4 servers that answered and the probe MAC used. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -20582,6 +20583,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Lease(s) for the MAC moved to RESET; lists the affected IPv4 addresses. */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -714,10 +714,10 @@ mod tests {
                 tokio::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
                     .await
                     .unwrap();
-            let client_port = match client_sock.local_addr().unwrap() {
-                SocketAddr::V4(v4) => v4.port(),
-                SocketAddr::V6(_) => panic!("expected v4"),
+            let SocketAddr::V4(client_v4) = client_sock.local_addr().unwrap() else {
+                panic!("expected v4");
             };
+            let client_port = client_v4.port();
             let server_sock =
                 DhcpSocket::bind_for_test(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).unwrap();
             let server_port = server_sock.local_addr().unwrap().port();
@@ -770,10 +770,10 @@ mod tests {
 
             let mut rx = vec![0u8; 1500];
             let (n, src) = client_sock.recv_from(&mut rx).await.unwrap();
-            let src_ip = match src {
-                SocketAddr::V4(v4) => *v4.ip(),
-                SocketAddr::V6(_) => panic!("expected v4"),
+            let SocketAddr::V4(src_v4) = src else {
+                panic!("expected v4");
             };
+            let src_ip = *src_v4.ip();
             let opt54 = extract_option_54(&rx[..n]).expect("reply must carry option 54");
             assert_eq!(src_ip, opt54, "UDP source IP must equal DHCP option 54");
         });

@@ -638,14 +638,11 @@ pub(crate) fn recv_v4_pktinfo(
         return Err(io::Error::last_os_error());
     }
     let n = usize::try_from(rc).map_err(io::Error::other)?;
-    let peer = match sockaddr_to_std(&peer_storage, msg.msg_namelen) {
-        Some(SocketAddr::V4(v4)) => v4,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "expected IPv4 peer address on DHCPv4 socket",
-            ));
-        }
+    let Some(SocketAddr::V4(peer)) = sockaddr_to_std(&peer_storage, msg.msg_namelen) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected IPv4 peer address on DHCPv4 socket",
+        ));
     };
     let local = pktinfo_from_cmsgs(&msg);
     Ok((n, peer, local))
@@ -1404,9 +1401,8 @@ mod tests {
     fn ops_008_v4_pktinfo_loopback_roundtrip() {
         let rx = std::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
         enable_pktinfo(&rx, false).unwrap();
-        let rx_addr = match rx.local_addr().unwrap() {
-            SocketAddr::V4(v4) => v4,
-            SocketAddr::V6(_) => panic!("expected v4"),
+        let SocketAddr::V4(rx_addr) = rx.local_addr().unwrap() else {
+            panic!("expected v4");
         };
         let tx = std::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).unwrap();
         let sent = send_v4_pktinfo(&tx, b"dhcp-pktinfo", rx_addr, Ipv4Addr::LOCALHOST, 0).unwrap();

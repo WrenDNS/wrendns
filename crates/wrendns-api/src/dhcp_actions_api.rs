@@ -106,7 +106,7 @@ pub(crate) fn admin_routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router
     path = "/api/v1/dhcp/check",
     tag = "dhcp",
     responses(
-        (status = 200, body = DhcpCheckResponse),
+        (status = 200, body = DhcpCheckResponse, description = "Active probe completed; lists any DHCPv4 servers that answered and the probe MAC used."),
         (status = 403, body = Problem, description = "Not an admin session (`agent_not_allowed`, `reauth_required`, or `forbidden`)."),
         (status = 429, body = Problem, description = "Checked too recently (`rate_limited`)."),
         (status = 503, body = Problem, description = "DHCP listener not running or port 68 in use."),
@@ -178,7 +178,7 @@ pub async fn dhcp_check_now(
     tag = "dhcp",
     params(("mac" = String, Path, description = "Client MAC address (`aa:bb:cc:dd:ee:ff`).")),
     responses(
-        (status = 200, body = DhcpReleaseResponse),
+        (status = 200, body = DhcpReleaseResponse, description = "Lease(s) for the MAC moved to RESET; lists the affected IPv4 addresses."),
         (status = 400, body = Problem, description = "Invalid MAC address."),
         (status = 403, body = Problem, description = "Not an admin or agent token (`agent_not_allowed`)."),
         (status = 404, body = Problem, description = "No active DHCP lease for this MAC."),
