@@ -22,6 +22,7 @@ pub mod cmdb_api;
 pub mod cmdb_hint_api;
 pub mod compare;
 pub mod config_api;
+pub mod dhcp_actions_api;
 pub mod dhcp_api;
 pub mod dhcp_config_api;
 pub mod discovery_api;
@@ -708,6 +709,23 @@ pub trait Backend: Send + Sync + 'static {
     /// REQ: OPS-905 (T51.3 stage 2) - DHCP listen-only observations.
     fn dhcp_observations(&self) -> dhcp_api::DhcpObservationsResponse {
         dhcp_api::DhcpObservationsResponse::default()
+    }
+    /// REQ: OPS-905, ADR-907 (T51.3 stage 3) - active "Check now" single DHCPDISCOVER probe
+    /// (called ONLY from `POST /api/v1/dhcp/check`, admin session only).
+    fn dhcp_check_now(&self) -> BoxFuture<Result<dhcp_actions_api::DhcpCheckResponse, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "DHCP check is not available on this node",
+        ))))
+    }
+    /// REQ: OPS-008 (T51.3 stage 3) - admin lease release (RESET) for a MAC address.
+    fn dhcp_release_lease(
+        &self,
+        _mac: [u8; 6],
+        _mac_text: &str,
+    ) -> BoxFuture<Result<dhcp_actions_api::DhcpReleaseResponse, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "DHCP lease release is not available on this node",
+        ))))
     }
     /// REQ: ADR-102 (T51.3 stage 2) - active telemetry privacy level (0..=3).
     fn privacy_level(&self) -> u8 {
@@ -2093,6 +2111,12 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             guarded_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
                 .route_layer(from_fn(auth::routes::require_admin)),
         )
+        // REQ: OPS-905, OPS-008 (T51.3 stage 3) — active DHCP Check now probe (admin session only)
+        // and lease release (admin only; never agent tokens).
+        .merge(
+            dhcp_actions_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                .route_layer(from_fn(auth::routes::require_admin)),
+        )
         // REQ: API-910 (T43.6, ADR-1124 points 18 and 19) — the update plan: operators (agents:
         // config:read); start, Retry, Continue and Cancel: admin sessions only, with the proof made
         // at the click (never agents, never another token); the handlers refuse those again.
@@ -2182,7 +2206,7 @@ async fn fallback(
         auth::routes::audit_log, auth::routes::audit_verify, auth::routes::oidc_start,
         auth::routes::oidc_callback, config_api::get_client, config_api::put_client, config_api::delete_client,
         cmdb_hint_api::put_cmdb_hint,
-        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
+        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_release_lease, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
         config_api::put_qlog_settings, config_api::delete_qlog_settings, config_api::put_metrics_settings, config_api::delete_metrics_settings, config_api::put_dnstap_settings, config_api::delete_dnstap_settings,
@@ -2192,7 +2216,7 @@ async fn fallback(
     components(schemas(
         guarded::GuardedStatus, guarded::GuardedNodeApi, guarded::GuardedNodeStatus, guarded::GuardedSetting, guarded::GuardedPending, guarded::GuardedOutcome, guarded::Supervisor, guarded::GuardedPreviewRequest, guarded::GuardedPreview, guarded::GuardedCheck, guarded::GuardedApplyRequest, guarded::GuardedApplied, guarded::GuardedConfirmRequest, guarded::GuardedRelayRequest, guarded::GuardedResult, guarded::GuardedPendingView, guarded::GuardedProbeLine, guarded::GuardedListenerLine, guarded::ListenValue, guarded::ListenEntry, guarded::ListenTls,
         map::MapSnapshot, map::MapNode, map::MapEdge, map::MapHealth, map::MapNodeKind, map::MapReason, map::MapRecent, map::MapCounts, map::MapWorld, model::GeoipStatus, model::GeoipEditionStatus, map::WorldRegion, map::WorldCity, map::WorldOwner, map::WorldMarker, map::WorldUnlocated, map::NetworkHealth, map::HealthProblem, map::HealthFlow,
-        dhcp_config_api::DhcpPoolBody, dhcp_config_api::DhcpPoolEntry, dhcp_config_api::DhcpPoolList, dhcp_config_api::DhcpReservationBody, dhcp_config_api::DhcpReservationEntry, dhcp_config_api::DhcpReservationList, dhcp_api::DhcpWaitInfo, dhcp_api::DhcpServerSeenInfo, dhcp_api::DhcpPoolStatusInfo, dhcp_api::DhcpStatusResponse, dhcp_api::DhcpConflictInfo, dhcp_api::DhcpClaimInfo, dhcp_api::DhcpWouldHaveDoneInfo, dhcp_api::DhcpRouterOverlapInfo, dhcp_api::DhcpObservationsResponse, model::NetworkDhcpPool, model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
+        dhcp_config_api::DhcpPoolBody, dhcp_config_api::DhcpPoolEntry, dhcp_config_api::DhcpPoolList, dhcp_config_api::DhcpReservationBody, dhcp_config_api::DhcpReservationEntry, dhcp_config_api::DhcpReservationList, dhcp_api::DhcpWaitInfo, dhcp_api::DhcpServerSeenInfo, dhcp_api::DhcpPoolStatusInfo, dhcp_api::DhcpStatusResponse, dhcp_api::DhcpConflictInfo, dhcp_api::DhcpClaimInfo, dhcp_api::DhcpWouldHaveDoneInfo, dhcp_api::DhcpRouterOverlapInfo, dhcp_api::DhcpObservationsResponse, dhcp_actions_api::DhcpCheckResponse, dhcp_actions_api::DhcpReleaseResponse, model::NetworkDhcpPool, model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
         Problem, problem::Code, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow, model::QueryLocation,
         TailDropped, model::UpdateHelperStatus, model::UpdateHelperSwitches, model::UpdateHelperJob, updates_api::Secret, updates_api::UpdateStartRequest, updates_api::UpdateProofRequest, updates_api::UpdateTargetInfo, updates_api::UpdateNodeInfo, updates_api::UpdateStepInfo, updates_api::UpdateRolloutInfo, updates_api::UpdateOverview, updates_api::UpdatePlanStep, updates_api::UpdatePlanSkip, updates_api::UpdatePlan, updates_api::UpdateOidcBeginRequest, updates_api::UpdateOidcBegun, updates_api::UpdateCodeRequest,
         ScanStats, Explanation, ExplainClient, ExplainBlock, ExplainFilter, ExplainRule,

@@ -146,6 +146,7 @@ impl Runtime {
             "this-node".to_owned()
         };
 
+        super::probe::set_active_probe_mac(&node_name);
         let args = ThreadArgs {
             cfg: cfg.dhcp.clone(),
             data_dir: data_dir.to_owned(),
@@ -213,6 +214,13 @@ impl Runtime {
         let slot = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         slot.as_ref()
             .is_some_and(|r| r.handle.tx.try_send(ThreadMsg::Command(cmd)).is_ok())
+    }
+
+    /// Clones the thread message sender when the DHCP thread is running (used by
+    /// `ApiBackend::dhcp_check_now` to deliver `ThreadMsg::CheckNow`).
+    pub(crate) fn sender(&self) -> Option<tokio::sync::mpsc::Sender<ThreadMsg>> {
+        let slot = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.as_ref().map(|r| r.handle.tx.clone())
     }
 
     /// Name of the OS thread that performed the last DHCP store commit (tests only).

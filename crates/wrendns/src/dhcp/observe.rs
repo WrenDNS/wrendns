@@ -334,6 +334,20 @@ pub(crate) fn observe_packet(
     privacy_level: u8,
 ) -> Vec<StoreObservation> {
     let mut out = Vec::new();
+    // REQ: ADR-907 (T51.3 stage 3) — skip our own active Check now probe MAC.
+    if pkt.hlen >= 6 {
+        let mac = [
+            pkt.chaddr[0],
+            pkt.chaddr[1],
+            pkt.chaddr[2],
+            pkt.chaddr[3],
+            pkt.chaddr[4],
+            pkt.chaddr[5],
+        ];
+        if super::probe::is_probe_mac(mac) {
+            return out;
+        }
+    }
     let client_mac = pkt.mac_text();
 
     match pkt.msg_type {
@@ -503,7 +517,7 @@ pub(crate) fn observe_neighbors(
     const USABLE: [u16; 4] = [0x02, 0x04, 0x08, 0x10];
     let mut out = Vec::new();
     for n in neigh {
-        if !USABLE.contains(&n.state) || n.mac == [0; 6] {
+        if !USABLE.contains(&n.state) || n.mac == [0; 6] || super::probe::is_probe_mac(n.mac) {
             continue;
         }
         let IpAddr::V4(ip) = n.ip else {

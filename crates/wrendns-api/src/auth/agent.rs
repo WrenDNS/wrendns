@@ -473,8 +473,13 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // proof routes: an admin's click with a proof, never an agent's, whatever its scopes.
     let updates =
         p.starts_with("/api/v1/updates/rollout") || p.starts_with("/api/v1/updates/proof");
+    // REQ: OPS-905, OPS-008 (T51.3 stage 3) — active DHCP Check now probe and lease release:
+    // admin only, never agent tokens whatever their scopes.
+    let dhcp_actions = p == "/api/v1/dhcp/check"
+        || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"));
     ((secret || pihole || providers) && write)
         || updates
+        || dhcp_actions
         || provider_records
         || (guarded && *method != Method::GET && *method != Method::HEAD)
         // The read of one pending change (T27.14b) names the staged addresses and probe errors.

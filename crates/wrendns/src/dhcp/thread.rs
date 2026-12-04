@@ -731,10 +731,106 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
                         tracing::info!(pool, on, "DHCP serving flag ignored in listen-only stage");
                     }
                     ThreadMsg::Command(Command::Release { addr }) => {
-                        tracing::info!(%addr, "DHCP lease release ignored in listen-only stage");
+                        let now = boot_now();
+                        let mut book = wrendns_dhcp::rules::lease::LeaseBook::from_loaded(
+                            opened.rows.clone(),
+                            std::collections::BTreeMap::new(),
+                            0,
+                        );
+                        let fx = wrendns_dhcp::rules::lease::admin_reset(
+                            &mut opened.node_state,
+                            &mut book,
+                            addr,
+                            now,
+                        );
+                        if !fx.is_empty() {
+                            let mut batch = Batch::default();
+                            for e in &fx {
+                                match e {
+                                    wrendns_dhcp::rules::lease::LeaseEffect::CommitRow(row) => {
+                                        if let Some(rec) = opened.record.as_mut() {
+                                            let cur =
+                                                rec.heads.entry(row.stamp.g).or_insert(0);
+                                            *cur = (*cur).max(row.stamp.n);
+                                        }
+                                        batch.rows.push(row.clone());
+                                    }
+                                    wrendns_dhcp::rules::lease::LeaseEffect::SetReuse {
+                                        addr: a,
+                                        until,
+                                    } => {
+                                        batch.reuse.push((*a, Some(*until)));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if let Some(s) = opened.store.as_mut() {
+                                let rw = opened.record.as_ref().map(|r| {
+                                    wrendns_store::dhcp::RecordWrite {
+                                        file: &rec_file,
+                                        record: r,
+                                        now,
+                                    }
+                                });
+                                if let Err(err) = s.commit(&batch, rw) {
+                                    tracing::error!(error = %err, %addr, "DHCP admin release commit failed");
+                                }
+                            }
+                            opened.rows = book.rows.into_values().collect();
+                            args.leases.store(Arc::new(LeaseSnapshot {
+                                rows: opened.rows.clone(),
+                                names: opened.names.clone(),
+                                node_name: args.node_name.clone(),
+                            }));
+                            publish(
+                                &pools,
+                                &opened.rows,
+                                &opened.node_state,
+                                &obs,
+                                opened.store_unreadable,
+                                &args.observations,
+                                now,
+                            );
+                        }
                     }
                     ThreadMsg::CheckNow(press, reply) => {
-                        let res = probe::run(press).map_err(str::to_owned);
+                        let node_for_probe = args.node_name.clone();
+                        let res = match tokio::task::spawn_blocking(move || {
+                            probe::run(press, &node_for_probe)
+                        })
+                        .await
+                        {
+                            Ok(r) => r,
+                            Err(e) => Err(format!("Check now task failed: {e}")),
+                        };
+                        if let Ok(ref found) = res {
+                            let own = (args.feeds.own_ips)();
+                            let now = boot_now();
+                            for srv in &found.servers {
+                                if !own.contains(srv) {
+                                    let pool_name = pools
+                                        .iter()
+                                        .find(|p| p.in_network(*srv))
+                                        .or_else(|| pools.first())
+                                        .map_or_else(|| "*".to_owned(), |p| p.name.clone());
+                                    obs.insert_server(super::observe::ServerSeenRecord {
+                                        pool: pool_name,
+                                        server: *srv,
+                                        last_seen: now,
+                                        count: 1,
+                                    });
+                                }
+                            }
+                            publish(
+                                &pools,
+                                &opened.rows,
+                                &opened.node_state,
+                                &obs,
+                                opened.store_unreadable,
+                                &args.observations,
+                                now,
+                            );
+                        }
                         let _ = reply.send(res);
                     }
                 }

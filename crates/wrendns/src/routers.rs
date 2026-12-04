@@ -991,6 +991,10 @@ fn rebuild(order: &[String], parts: &HashMap<String, Polled>, view: &ArcSwap<Lea
     all.sort_by_key(|(rank, i, _, _)| (*rank, *i));
     let mut m = Leases::new();
     for (_, _, router, (mac, ip, name)) in all {
+        // REQ: ADR-907 (T51.3 stage 3) — skip this node's DHCP "Check now" probe MAC.
+        if crate::dhcp::probe::is_probe_mac_str(mac) {
+            continue;
+        }
         match m.get_mut(ip) {
             None => {
                 m.insert(

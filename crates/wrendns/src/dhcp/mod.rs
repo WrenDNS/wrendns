@@ -222,7 +222,9 @@ mod tests {
 
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
-            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            if path.extension().and_then(|e| e.to_str()) != Some("rs")
+                || path.file_name().and_then(|n| n.to_str()) == Some("probe.rs")
+            {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();

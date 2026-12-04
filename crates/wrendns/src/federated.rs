@@ -3230,6 +3230,22 @@ impl Backend for Federated {
     fn dhcp_observations(&self) -> wrendns_api::dhcp_api::DhcpObservationsResponse {
         self.local.dhcp_observations()
     }
+    fn dhcp_check_now(
+        &self,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpCheckResponse, wrendns_api::problem::Problem>,
+    > {
+        self.local.dhcp_check_now()
+    }
+    fn dhcp_release_lease(
+        &self,
+        mac: [u8; 6],
+        mac_text: &str,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpReleaseResponse, wrendns_api::problem::Problem>,
+    > {
+        self.local.dhcp_release_lease(mac, mac_text)
+    }
     fn privacy_level(&self) -> u8 {
         self.local.privacy_level()
     }
