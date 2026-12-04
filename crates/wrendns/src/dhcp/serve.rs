@@ -291,8 +291,8 @@ pub(crate) fn evaluate_listen_only(
     })
 }
 
-fn decision_to_reply(decision: LeaseDecision, is_ask: bool) -> (Option<Reply>, u32, bool, bool) {
-    match decision {
+fn decision_to_reply(decision: &LeaseDecision, is_ask: bool) -> (Option<Reply>, u32, bool, bool) {
+    match *decision {
         LeaseDecision::Offer {
             addr, lease_secs, ..
         } => (
@@ -393,7 +393,7 @@ pub(crate) fn process_serving_packet(
         gate.record_write(now);
     }
 
-    let (reply_opt, lease_secs, renewed_in_wait, unanswered) = decision_to_reply(decision, is_ask);
+    let (reply_opt, lease_secs, renewed_in_wait, unanswered) = decision_to_reply(&decision, is_ask);
 
     let built = reply_opt.map(|reply| {
         let rc = reply_config_for(pool_cfg, pool, server_ip, lease_secs);
@@ -788,6 +788,7 @@ mod tests {
         let pools = pool_defs(&cfg);
         let pool_cfg = &cfg.pool[0];
         let server_ip = Ipv4Addr::new(192, 0, 2, 2);
+        let leased_ip = Ipv4Addr::new(192, 0, 2, 100);
         let now = BootMs::new(10_000);
 
         let mut node = fresh_node(now);
@@ -814,7 +815,7 @@ mod tests {
             MessageType::Request,
             holder_mac,
             Ipv4Addr::UNSPECIFIED,
-            Some(Ipv4Addr::new(192, 0, 2, 100)),
+            Some(leased_ip),
             Some(server_ip),
         );
         let ack_out = process_serving_packet(
@@ -832,7 +833,7 @@ mod tests {
             MessageType::Decline,
             other_mac,
             Ipv4Addr::UNSPECIFIED,
-            Some(Ipv4Addr::new(192, 0, 2, 100)),
+            Some(leased_ip),
             Some(server_ip),
         );
         let forged_out = process_serving_packet(
@@ -850,18 +851,15 @@ mod tests {
             67,
             now.plus(1_000),
         );
-        assert!(forged_out.effects.is_empty());
-        assert_eq!(
-            book.rows[&Ipv4Addr::new(192, 0, 2, 100)].state,
-            LeaseState::Active
-        );
+        assert_eq!(forged_out.effects.len(), 0);
+        assert_eq!(book.rows[&leased_ip].state, LeaseState::Active);
 
         // Holder's DECLINE marks 192.0.2.100 ABANDONED with client = None.
         let decline = pkt(
             MessageType::Decline,
             holder_mac,
             Ipv4Addr::UNSPECIFIED,
-            Some(Ipv4Addr::new(192, 0, 2, 100)),
+            Some(leased_ip),
             Some(server_ip),
         );
         let dec_out = process_serving_packet(
@@ -885,15 +883,11 @@ mod tests {
             .flush(Some(&mut store), &rec_file, Some(&record), now.plus(2_000))
             .unwrap();
 
-        let row = &book.rows[&Ipv4Addr::new(192, 0, 2, 100)];
+        let row = &book.rows[&leased_ip];
         assert_eq!(row.state, LeaseState::Abandoned);
         assert!(row.client.is_none());
         let persisted = store.load().unwrap();
-        let p_row = persisted
-            .rows
-            .iter()
-            .find(|r| r.addr == Ipv4Addr::new(192, 0, 2, 100))
-            .unwrap();
+        let p_row = persisted.rows.iter().find(|r| r.addr == leased_ip).unwrap();
         assert_eq!(p_row.state, LeaseState::Abandoned);
         assert!(p_row.client.is_none());
     }
@@ -1001,7 +995,7 @@ mod tests {
 
         // Takeover starts Wl.
         let fx = begin_takeover(&mut node, t0);
-        assert!(!fx.is_empty());
+        assert_ne!(fx.len(), 0);
         assert!(node.book.any_running(t0));
 
         // While Wl runs: DISCOVER gets silence.

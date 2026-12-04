@@ -10,6 +10,13 @@
   import HelpButton from './HelpButton.svelte';
 
   type ResEntry = S['DhcpReservationEntry'];
+  type Form = Record<string, string>;
+  const FIELDS: [string, string, string, boolean?, number?][] = [
+    ['mac', 'MAC address', 'aa:bb:cc:dd:ee:01', true],
+    ['ip', 'IPv4 address', '192.0.2.50', true],
+    ['hostname', 'Host name (option 12, optional)', 'printer'],
+    ['note', 'Note (optional, up to 128 characters)', 'Office printer', false, 128],
+  ];
 
   let {
     items,
@@ -25,7 +32,7 @@
 
   let editing = $state<ResEntry | null>(null);
   let drawerOpen = $state(false);
-  let f = $state({ mac: '', ip: '', hostname: '', client: '', note: '' });
+  let f = $state<Form>({ mac: '', ip: '', hostname: '', client: '', note: '' });
   let clients = $state<{ id: string; name: string }[]>([]);
   let preview = $state<S['ConfigChange'] | null>(null);
   let previewedWith = $state<string | null>(null);
@@ -61,11 +68,6 @@
     }
   }
 
-  function closeEditor() {
-    drawerOpen = false;
-    editing = null;
-  }
-
   async function submit(dryRun: boolean) {
     const key = f.mac.trim();
     if (!key) {
@@ -76,14 +78,17 @@
     formError = null;
     const checked = snapshot();
     try {
-      const body: S['DhcpReservationBody'] = {
-        mac: key,
-        ip: f.ip.trim(),
-        hostname: f.hostname.trim() || null,
-        client: f.client.trim() || null,
-        note: f.note.trim() || null,
-      };
-      const res = await api.putDhcpReservation(key, body, dryRun);
+      const res = await api.putDhcpReservation(
+        key,
+        {
+          mac: key,
+          ip: f.ip.trim(),
+          hostname: f.hostname.trim() || null,
+          client: f.client.trim() || null,
+          note: f.note.trim() || null,
+        },
+        dryRun,
+      );
       if (dryRun) {
         preview = res;
         previewedWith = checked;
@@ -91,7 +96,8 @@
         preview = null;
         previewedWith = null;
         await onchanged();
-        closeEditor();
+        drawerOpen = false;
+        editing = null;
       }
     } catch (e) {
       if (dryRun) {
@@ -123,9 +129,7 @@
   <div class="dhcp-bar">
     <div>
       <h2>Reservations<HelpButton id="dhcp-reservations" /></h2>
-      <p class="muted small">
-        Fixed IPv4 addresses by MAC. Linking a client is display-only and never changes its group.
-      </p>
+      <p class="muted small">Fixed IPv4 addresses by MAC. Linking a client never changes its group.</p>
     </div>
     {#if admin}
       <button
@@ -143,21 +147,16 @@
 
   <ErrorNote error={deleteError} />
 
-  {#if !hasPools && items.length === 0}
+  {#if !hasPools && !items.length}
     <p class="muted small">Add at least one DHCP pool before creating reservations.</p>
-  {:else if items.length === 0}
+  {:else if !items.length}
     <p class="muted small">No DHCP reservations configured yet.</p>
   {:else}
     <div class="table-wrap">
       <table data-testid="dhcp-reservations-table">
         <thead>
           <tr>
-            <th>MAC</th>
-            <th>Address</th>
-            <th>Host name</th>
-            <th>Linked client</th>
-            <th>Note</th>
-            <th>Source</th>
+            {#each ['MAC', 'Address', 'Host name', 'Linked client', 'Note', 'Source'] as h (h)}<th>{h}</th>{/each}
             {#if admin}<th>Actions</th>{/if}
           </tr>
         </thead>
@@ -168,15 +167,7 @@
               <td class="mono small">{m}</td>
               <td class="mono small">{entry.reservation.ip}</td>
               <td class="mono small">{entry.reservation.hostname ?? '—'}</td>
-              <td class="small">
-                {#if entry.clientName}
-                  {entry.clientName}
-                {:else if entry.reservation.client}
-                  <span class="mono">{entry.reservation.client}</span>
-                {:else}
-                  —
-                {/if}
-              </td>
+              <td class="small">{entry.clientName ?? entry.reservation.client ?? '—'}</td>
               <td class="small">{entry.reservation.note ?? '—'}</td>
               <td class="small">
                 {#if entry.setByFile}
@@ -190,9 +181,7 @@
                   {#if entry.setByFile}
                     <span class="muted small">Read-only</span>
                   {:else if confirmDelete === m}
-                    <button type="button" class="danger" disabled={busy} onclick={() => void remove(m)}>
-                      Confirm delete
-                    </button>
+                    <button type="button" class="danger" disabled={busy} onclick={() => void remove(m)}>Confirm delete</button>
                     <button type="button" disabled={busy} onclick={() => (confirmDelete = null)}>Cancel</button>
                   {:else}
                     <button type="button" onclick={() => void openEditor(entry)}>Edit</button>
@@ -211,7 +200,10 @@
 {#if drawerOpen}
   <Drawer
     title={editing ? `Edit reservation ${editing.reservation.mac ?? ''}` : 'Add DHCP reservation'}
-    onclose={closeEditor}
+    onclose={() => {
+      drawerOpen = false;
+      editing = null;
+    }}
   >
     <ErrorNote error={formError} />
     <form
@@ -222,53 +214,46 @@
         void submit(true);
       }}
     >
-      <label class="dhcp-field">
-        <span>MAC address</span>
-        <input type="text" bind:value={f.mac} readonly={editing !== null} required placeholder="aa:bb:cc:dd:ee:01" />
-      </label>
-      <label class="dhcp-field">
-        <span>IPv4 address</span>
-        <input type="text" bind:value={f.ip} required placeholder="192.0.2.50" />
-      </label>
-      <label class="dhcp-field">
-        <span>Host name (option 12, optional)</span>
-        <input type="text" bind:value={f.hostname} placeholder="printer" />
-      </label>
+      {#each FIELDS.slice(0, 3) as [k, label, ph, req] (k)}
+        <label class="dhcp-field">
+          <span>{label}</span>
+          <input
+            type="text"
+            required={req}
+            readonly={k === 'mac' && editing !== null}
+            placeholder={ph}
+            value={f[k]}
+            oninput={(e) => (f[k] = e.currentTarget.value)}
+          />
+        </label>
+      {/each}
       <label class="dhcp-field">
         <span>Linked client (optional)</span>
-        <select bind:value={f.client}>
+        <select value={f.client} onchange={(e) => (f.client = e.currentTarget.value)}>
           <option value="">None</option>
-          {#each clients as c (c.id)}
-            <option value={c.id}>{c.name} ({c.id})</option>
-          {/each}
-          {#if f.client && !clients.some((c) => c.id === f.client)}
-            <option value={f.client}>{f.client}</option>
-          {/if}
+          {#each clients as c (c.id)}<option value={c.id}>{c.name} ({c.id})</option>{/each}
+          {#if f.client && !clients.some((c) => c.id === f.client)}<option value={f.client}>{f.client}</option>{/if}
         </select>
       </label>
       <label class="dhcp-field">
-        <span>Note (optional, up to 128 characters)</span>
-        <input type="text" maxlength="128" bind:value={f.note} placeholder="Office printer" />
+        <span>{FIELDS[3][1]}</span>
+        <input type="text" maxlength={128} placeholder={FIELDS[3][2]} value={f.note} oninput={(e) => (f.note = e.currentTarget.value)} />
       </label>
 
       {#if preview}
         <div class="notice small" data-testid="dhcp-reservation-preview">
           <strong>Check passed.</strong>
           <div>{preview.impact}</div>
-          {#if preview.warnings && preview.warnings.length > 0}
-            <ul class="dhcp-list">
-              {#each preview.warnings as w, i (i)}<li>{w}</li>{/each}
-            </ul>
+          {#if preview.warnings?.length}
+            <ul class="dhcp-list">{#each preview.warnings as w, i (i)}<li>{w}</li>{/each}</ul>
           {/if}
         </div>
       {/if}
 
       <div class="dhcp-actions">
         <button type="submit" disabled={busy}>Check</button>
-        <button type="button" class="primary" disabled={busy || !previewCurrent} onclick={() => void submit(false)}>
-          Apply
-        </button>
-        <button type="button" disabled={busy} onclick={closeEditor}>Cancel</button>
+        <button type="button" class="primary" disabled={busy || !previewCurrent} onclick={() => void submit(false)}>Apply</button>
+        <button type="button" disabled={busy} onclick={() => { drawerOpen = false; editing = null; }}>Cancel</button>
       </div>
     </form>
   </Drawer>
