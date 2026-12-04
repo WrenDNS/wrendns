@@ -91,6 +91,9 @@ config_version = 1
 name = "node-a"
 data_dir = "$MNT/data"
 
+[access]
+allowed_networks = ["127.0.0.0/8", "192.0.2.0/24", "::1/128"]
+
 [[listen]]
 addr = "127.0.0.1:5353"
 proto = "udp"

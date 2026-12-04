@@ -54,7 +54,8 @@ cleanup() {
   if [ "$BUILT_NODE_IMG" = 1 ]; then
     docker image rm "$NODE_IMG" >/dev/null 2>&1
   fi
-  rm -rf "$WORK"
+  docker run --rm -v "$WORK:/w" --entrypoint rm "$CLIENTS_IMG" -rf /w/data >/dev/null 2>&1 || true
+  rm -rf "$WORK" || true
   exit "$rc"
 }
 trap cleanup EXIT
@@ -95,6 +96,9 @@ config_version = 1
 [node]
 name = "node-a"
 data_dir = "/data"
+
+[access]
+allowed_networks = ["127.0.0.0/8", "192.0.2.0/24", "::1/128"]
 
 [[listen]]
 addr = "0.0.0.0:53"
