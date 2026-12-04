@@ -612,7 +612,10 @@ fn api_902_test_row_absent_in_release() {
             "listen-access",
             "listen",
             "dnstap-output",
-            "trusted-proxies"
+            "trusted-proxies",
+            "dhcp-serve",
+            "dhcp-store-restored",
+            "dhcp-wait-end",
         ],
         "only the real rows have appliers"
     );

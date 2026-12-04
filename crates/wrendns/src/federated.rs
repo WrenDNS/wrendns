@@ -3206,6 +3206,17 @@ impl Backend for Federated {
             None => local,
         }
     }
+    // REQ: OPS-905 (T51.3 stage 3) — routers whose `rest/networkconf` failed or had an unparsable
+    // DHCP range, merged with the primary's router view so a replica stays fail-closed.
+    fn router_networks_unreadable(&self) -> Vec<String> {
+        let mut out = self.local.router_networks_unreadable();
+        if let Some((_, v)) = self.primary_router_view() {
+            out.extend(v.networks_unreadable);
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
     // REQ: DSC-913 (T36.10a) — the locations are the shared configuration; the device names under
     // them are this node's table.
     fn locations(&self) -> wrendns_api::model::LocationList {
