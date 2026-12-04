@@ -62,8 +62,9 @@ fn ops_008_store_not_in_support_package() {
         check(&out.archive, &format!("offline {level}"));
     }
 
-    // The live path, through a backend over the same directory. One package runs at a time, so a
-    // busy answer from another test's package is waited out.
+    // The live path, through a backend over the same directory. Hold the same mutex as
+    // `support::tests` so two tests never race on the process-wide one-package-at-a-time guard.
+    let _s = super::tests::serial();
     let src = crate::http::tests::sources();
     src.config.store(Arc::new(cfg));
     let b = ApiBackend { src: Arc::new(src) };
