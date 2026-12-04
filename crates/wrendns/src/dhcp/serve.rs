@@ -777,6 +777,22 @@ mod tests {
 
     /// REQ: OPS-905 - a DECLINE from the lease holder marks the address ABANDONED (client = None)
     /// and persists it to the store so the next client skips it; a forged DECLINE from a
+    #[allow(clippy::too_many_arguments)]
+    fn serve_at(
+        node: &mut NodeState,
+        book: &mut LeaseBook,
+        gate: &mut WriteGate,
+        pool: &PoolDef,
+        pool_cfg: &DhcpPoolConfig,
+        server_ip: Ipv4Addr,
+        frame: &Packet,
+        at: BootMs,
+    ) -> ServeOutcome {
+        process_serving_packet(
+            node, book, gate, pool, pool_cfg, server_ip, 0, frame, None, 0, 68, 67, at,
+        )
+    }
+
     /// non-holder is ignored (rule 9).
     #[test]
     fn ops_905_decline_marks_abandoned() {
@@ -807,9 +823,8 @@ mod tests {
             None,
             None,
         );
-        let _ = process_serving_packet(
-            &mut node, &mut book, &mut gate, &pools[0], pool_cfg, server_ip, 0, &disc, None, 0, 68,
-            67, now,
+        let _ = serve_at(
+            &mut node, &mut book, &mut gate, &pools[0], pool_cfg, server_ip, &disc, now,
         );
         let sel = pkt(
             MessageType::Request,
@@ -818,9 +833,8 @@ mod tests {
             Some(leased_ip),
             Some(server_ip),
         );
-        let ack_out = process_serving_packet(
-            &mut node, &mut book, &mut gate, &pools[0], pool_cfg, server_ip, 0, &sel, None, 0, 68,
-            67, now,
+        let ack_out = serve_at(
+            &mut node, &mut book, &mut gate, &pools[0], pool_cfg, server_ip, &sel, now,
         );
         assert!(ack_out.queued_reply.is_some());
         pending.push_effects(&ack_out.effects, Some(&mut record), 0, now);
@@ -836,19 +850,14 @@ mod tests {
             Some(leased_ip),
             Some(server_ip),
         );
-        let forged_out = process_serving_packet(
+        let forged_out = serve_at(
             &mut node,
             &mut book,
             &mut gate,
             &pools[0],
             pool_cfg,
             server_ip,
-            0,
             &forged,
-            None,
-            0,
-            68,
-            67,
             now.plus(1_000),
         );
         assert_eq!(forged_out.effects.len(), 0);
@@ -862,19 +871,14 @@ mod tests {
             Some(leased_ip),
             Some(server_ip),
         );
-        let dec_out = process_serving_packet(
+        let dec_out = serve_at(
             &mut node,
             &mut book,
             &mut gate,
             &pools[0],
             pool_cfg,
             server_ip,
-            0,
             &decline,
-            None,
-            0,
-            68,
-            67,
             now.plus(2_000),
         );
         assert!(dec_out.immediate_reply.is_none() && dec_out.queued_reply.is_none());
