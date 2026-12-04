@@ -348,8 +348,9 @@ pass "udhcpc bound $udhcpc_ip, renewed, released; reply src == option 54 == $NOD
 
 step "AC2: dhcpcd (BSD-2-Clause) client DORA, API lease visibility, renew, and release"
 docker rm -f wrendns-dhcp-dhcpcd >/dev/null 2>&1 || true
-docker run -d --name wrendns-dhcp-dhcpcd --network "$NET" \
-  --cap-add NET_ADMIN --cap-add NET_RAW --security-opt seccomp=unconfined \
+# dhcpcd 10.x writes /proc/sys/net/ipv4/conf/eth0/promote_secondaries in if_init, which requires
+# writable /proc/sys inside the throwaway test client container (WrenDNS keeps NET_BIND_SERVICE only).
+docker run -d --name wrendns-dhcp-dhcpcd --network "$NET" --privileged \
   --entrypoint sh "$CLIENTS_IMG" -ec '
     ip addr flush dev eth0
     touch /tmp/flushed
