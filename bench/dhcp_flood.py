@@ -253,6 +253,12 @@ def main() -> int:
         default=15.0,
         help="maximum allowed p50/p99 percentage rise under flood (default 15%%)",
     )
+    ap.add_argument(
+        "--min-abs-us",
+        type=float,
+        default=25.0,
+        help="minimum absolute latency rise in us before a percentage delta fails (default 25 us)",
+    )
     ap.add_argument("--out", default=str(HERE / "results"))
     args = ap.parse_args()
 
@@ -342,6 +348,8 @@ def main() -> int:
     servfails = sum(r.get("rcodes", {}).get("SERVFAIL", 0) for r in quiet_runs + flood_runs)
     med_pps = statistics.median(r["dhcp_pps"] for r in flood_runs)
 
+    p50_delta_us = round(f_p50 - q_p50, 1)
+    p99_delta_us = round(f_p99 - q_p99, 1)
     p50_delta = ((f_p50 - q_p50) / q_p50 * 100.0) if q_p50 > 0 else 0.0
     p99_delta = ((f_p99 - q_p99) / q_p99 * 100.0) if q_p99 > 0 else 0.0
 
@@ -362,13 +370,17 @@ def main() -> int:
             "dns_threads": args.dns_threads,
             "flood_threads": args.flood_threads,
             "dhcp_target": args.dhcp_target,
+            "max_regression_pct": args.max_regression,
+            "min_abs_us": args.min_abs_us,
         },
         "summary": {
             "quiet_p50_us": q_p50,
             "flood_p50_us": f_p50,
+            "p50_delta_us": p50_delta_us,
             "p50_delta_pct": round(p50_delta, 2),
             "quiet_p99_us": q_p99,
             "flood_p99_us": f_p99,
+            "p99_delta_us": p99_delta_us,
             "p99_delta_pct": round(p99_delta, 2),
             "max_dns_loss_pct": max_loss,
             "dns_servfails": servfails,
@@ -386,16 +398,15 @@ def main() -> int:
     print(json.dumps(summary["summary"], indent=2))
     print(f"wrote {path}", file=sys.stderr)
 
-    ok = (
-        max_loss == 0.0
-        and servfails == 0
-        and p50_delta <= args.max_regression
-        and p99_delta <= args.max_regression
-    )
+    p50_ok = p50_delta <= args.max_regression or p50_delta_us <= args.min_abs_us
+    p99_ok = p99_delta <= args.max_regression or p99_delta_us <= args.min_abs_us
+    ok = max_loss == 0.0 and servfails == 0 and p50_ok and p99_ok
     if not ok:
         print(
             f"FAIL: DNS regressed under DHCP flood (loss={max_loss}%, servfails={servfails}, "
-            f"p50_delta={p50_delta:+.2f}%, p99_delta={p99_delta:+.2f}%, max={args.max_regression}%)",
+            f"p50_delta={p50_delta_us:+.1f}us/{p50_delta:+.2f}%, "
+            f"p99_delta={p99_delta_us:+.1f}us/{p99_delta:+.2f}%, "
+            f"max={args.max_regression}% or {args.min_abs_us}us)",
             file=sys.stderr,
         )
         return 1

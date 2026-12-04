@@ -295,7 +295,7 @@ mod tests {
             now.plus(500),
             0,
         );
-        assert!(repeat_obs.is_empty());
+        assert_eq!(repeat_obs.len(), 0);
         assert_eq!(obs.snapshot().servers_seen[0].count, 2);
 
         // After the 60 s cooldown, a new audit observation row is emitted.
