@@ -315,11 +315,6 @@ mod tests {
         // REQ: OPS-905 (T51.3 AC14) — grep test over `crates/` proving that
         // `AdminPress::from_admin_route` and `ThreadMsg::CheckNow(` construction appear ONLY in
         // `crates/wrendns/src/api_backend.rs` (plus the definition/match/test files).
-        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let crates_dir = manifest.parent().unwrap();
-        let mut from_admin_callers = Vec::new();
-        let mut check_now_senders = Vec::new();
-
         fn walk(
             dir: &Path,
             root: &Path,
@@ -359,6 +354,11 @@ mod tests {
                 }
             }
         }
+
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let crates_dir = manifest.parent().unwrap();
+        let mut from_admin_callers = Vec::new();
+        let mut check_now_senders = Vec::new();
 
         walk(
             crates_dir,

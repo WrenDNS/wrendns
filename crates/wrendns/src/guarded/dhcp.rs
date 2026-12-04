@@ -312,7 +312,7 @@ impl DhcpServe {
             unreadable_policy: self.unreadable_policy,
         };
 
-        let mut warnings = match switch_on_check(&input) {
+        let warnings = match switch_on_check(&input) {
             SwitchOnOutcome::Refused(reasons) => {
                 return Err(Problem::new(
                     Code::InvalidConfig,

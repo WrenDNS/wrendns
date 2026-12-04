@@ -31,18 +31,10 @@ use crate::routers::{Network, unifi_networks_checked};
 use crate::settings_kinds_tests::{call_as, token};
 
 /// Host wrapper around `StubHost` that also captures audit records for verification.
+#[derive(Default)]
 struct AuditStubHost {
     inner: StubHost,
     audits: Mutex<Vec<(String, String, Value)>>,
-}
-
-impl Default for AuditStubHost {
-    fn default() -> Self {
-        Self {
-            inner: StubHost::default(),
-            audits: Mutex::default(),
-        }
-    }
 }
 
 impl Host for AuditStubHost {
