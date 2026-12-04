@@ -427,6 +427,7 @@ mod tests {
         }
     }
 
+    /// Serializes DHCP runtime tests that publish to the process-wide `dhcp_handle()`.
     /// REQ: CLU-004 - DHCP store commits run on the dedicated `wrendns-dhcp` OS thread, off the
     /// caller / DNS runtime.
     #[test]

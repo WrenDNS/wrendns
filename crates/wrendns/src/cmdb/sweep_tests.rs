@@ -54,6 +54,10 @@ const NO_CMDB_DATA: &[(&str, &str)] = &[
         "/api/v1/cmdb-feed-settings/default",
         "the [cmdb_feed] section's built-in defaults, read and written: configuration, no inventory",
     ),
+    (
+        "/api/v1/dhcp/observations",
+        "DHCPv4 listen-only observations (servers seen, conflicts, claims): DHCP protocol data, no CMDB inventory or names (T51.3 AC9)",
+    ),
 ];
 
 /// The routes this test calls.
