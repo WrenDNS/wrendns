@@ -42,8 +42,6 @@ pub(crate) struct ServeOutcome {
     pub(crate) renewed_in_wait: bool,
     /// True when a client asked for an address (`DISCOVER` / `REQUEST`) and received no answer.
     pub(crate) unanswered: bool,
-    /// True when a lease row write occurred (recorded in [`WriteGate`]).
-    pub(crate) wrote_lease: bool,
 }
 
 /// Selects the node's own non-VIP IPv4 address and interface index for `pool`.
@@ -206,7 +204,7 @@ pub(crate) fn packet_to_client_request(
                 RequestKind::Selecting
             } else if pkt.ciaddr.is_unspecified() {
                 RequestKind::InitReboot
-            } else if incoming_dst.is_some_and(Ipv4Addr::is_broadcast) {
+            } else if incoming_dst.is_some_and(|ip| ip.is_broadcast()) {
                 RequestKind::Rebinding
             } else {
                 RequestKind::Renewing
@@ -293,72 +291,8 @@ pub(crate) fn evaluate_listen_only(
     })
 }
 
-/// Processes one client packet in serving mode through S2-D2's pure [`handle_request`], enforcing
-/// the 50 writes/s [`WriteGate`] (renewals prioritized over DISCOVERs) and pairing every wire
-/// reply with `server_ip` (both option 54 and `IP_PKTINFO` source).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn process_serving_packet(
-    node: &mut NodeState,
-    book: &mut LeaseBook,
-    gate: &mut WriteGate,
-    pool: &PoolDef,
-    pool_cfg: &DhcpPoolConfig,
-    server_ip: Ipv4Addr,
-    ifindex: u32,
-    pkt: &Packet,
-    incoming_dst: Option<Ipv4Addr>,
-    privacy_level: u8,
-    client_port: u16,
-    server_port: u16,
-    now: BootMs,
-) -> ServeOutcome {
-    let Some(req) = packet_to_client_request(pkt, incoming_dst, privacy_level) else {
-        return ServeOutcome::default();
-    };
-
-    match &req {
-        ClientRequest::Discover { .. } => {
-            if !gate.allow_discover(now) {
-                return ServeOutcome {
-                    unanswered: true,
-                    ..ServeOutcome::default()
-                };
-            }
-        }
-        ClientRequest::Request {
-            kind: RequestKind::Selecting | RequestKind::InitReboot,
-            ..
-        } => {
-            if !gate.allow_new_grant(now) {
-                return ServeOutcome {
-                    unanswered: true,
-                    ..ServeOutcome::default()
-                };
-            }
-        }
-        ClientRequest::Request {
-            kind: RequestKind::Renewing | RequestKind::Rebinding,
-            ..
-        }
-        | ClientRequest::Release { .. }
-        | ClientRequest::Decline { .. }
-        | ClientRequest::Inform { .. } => {}
-    }
-
-    let is_ask = matches!(
-        req,
-        ClientRequest::Discover { .. } | ClientRequest::Request { .. }
-    );
-    let (decision, effects) = handle_request(node, book, pool, server_ip, req, now);
-
-    let wrote_lease = effects
-        .iter()
-        .any(|e| matches!(e, LeaseEffect::CommitRow(_)));
-    if wrote_lease {
-        gate.record_write(now);
-    }
-
-    let (reply_opt, lease_secs, renewed_in_wait, unanswered) = match decision {
+fn decision_to_reply(decision: LeaseDecision, is_ask: bool) -> (Option<Reply>, u32, bool, bool) {
+    match decision {
         LeaseDecision::Offer {
             addr, lease_secs, ..
         } => (
@@ -405,7 +339,61 @@ pub(crate) fn process_serving_packet(
         LeaseDecision::Silent { reason } => {
             (None, 0, false, is_ask && reason != "other-server-selected")
         }
+    }
+}
+
+/// Processes one client packet in serving mode through S2-D2's pure [`handle_request`], enforcing
+/// the 50 writes/s [`WriteGate`] (renewals prioritized over DISCOVERs) and pairing every wire
+/// reply with `server_ip` (both option 54 and `IP_PKTINFO` source).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn process_serving_packet(
+    node: &mut NodeState,
+    book: &mut LeaseBook,
+    gate: &mut WriteGate,
+    pool: &PoolDef,
+    pool_cfg: &DhcpPoolConfig,
+    server_ip: Ipv4Addr,
+    ifindex: u32,
+    pkt: &Packet,
+    incoming_dst: Option<Ipv4Addr>,
+    privacy_level: u8,
+    client_port: u16,
+    server_port: u16,
+    now: BootMs,
+) -> ServeOutcome {
+    let Some(req) = packet_to_client_request(pkt, incoming_dst, privacy_level) else {
+        return ServeOutcome::default();
     };
+
+    let allowed = match &req {
+        ClientRequest::Discover { .. } => gate.allow_discover(now),
+        ClientRequest::Request {
+            kind: RequestKind::Selecting | RequestKind::InitReboot,
+            ..
+        } => gate.allow_new_grant(now),
+        _ => true,
+    };
+    if !allowed {
+        return ServeOutcome {
+            unanswered: true,
+            ..ServeOutcome::default()
+        };
+    }
+
+    let is_ask = matches!(
+        req,
+        ClientRequest::Discover { .. } | ClientRequest::Request { .. }
+    );
+    let (decision, effects) = handle_request(node, book, pool, server_ip, req, now);
+
+    if effects
+        .iter()
+        .any(|e| matches!(e, LeaseEffect::CommitRow(_)))
+    {
+        gate.record_write(now);
+    }
+
+    let (reply_opt, lease_secs, renewed_in_wait, unanswered) = decision_to_reply(decision, is_ask);
 
     let built = reply_opt.map(|reply| {
         let rc = reply_config_for(pool_cfg, pool, server_ip, lease_secs);
@@ -426,7 +414,6 @@ pub(crate) fn process_serving_packet(
             effects,
             renewed_in_wait,
             unanswered,
-            wrote_lease,
         }
     } else {
         ServeOutcome {
@@ -435,7 +422,6 @@ pub(crate) fn process_serving_packet(
             effects,
             renewed_in_wait,
             unanswered,
-            wrote_lease,
         }
     }
 }

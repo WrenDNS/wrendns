@@ -38,6 +38,7 @@ pub(crate) fn set_serving_held_back(pools: BTreeSet<String>) {
 }
 
 /// Whether `pool` is currently reported as held back by the guard re-check.
+#[cfg(test)]
 pub(crate) fn is_serving_held_back(pool: &str) -> bool {
     held_back_slot().load().contains(pool)
 }

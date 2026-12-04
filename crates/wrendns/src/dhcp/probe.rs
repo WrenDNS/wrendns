@@ -112,18 +112,27 @@ fn build_discover(mac: [u8; 6], xid: u32) -> Vec<u8> {
     buf
 }
 
-/// Parses a `BOOTREPLY` (`op = 2`) `DHCPOFFER` matching `expected_xid`, returning
-/// `Some(option_54_server_id)` when valid. Panic-free (`deny(clippy::indexing_slicing)`).
-fn parse_offer_server_id(buf: &[u8], expected_xid: u32) -> Option<Option<Ipv4Addr>> {
+/// Result of parsing a candidate `BOOTREPLY` `DHCPOFFER` for a `Check now` probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfferParse {
+    NotOffer,
+    Offer { server_id: Option<Ipv4Addr> },
+}
+
+/// Parses a `BOOTREPLY` (`op = 2`) `DHCPOFFER` matching `expected_xid`. Panic-free
+/// (`deny(clippy::indexing_slicing)`).
+fn parse_offer_server_id(buf: &[u8], expected_xid: u32) -> OfferParse {
     if buf.len() < 240 || buf.first() != Some(&2) {
-        return None;
+        return OfferParse::NotOffer;
     }
-    let xid_bytes: [u8; 4] = buf.get(4..8)?.try_into().ok()?;
+    let Ok(xid_bytes): Result<[u8; 4], _> = buf.get(4..8).unwrap_or_default().try_into() else {
+        return OfferParse::NotOffer;
+    };
     if u32::from_be_bytes(xid_bytes) != expected_xid {
-        return None;
+        return OfferParse::NotOffer;
     }
     if buf.get(236..240) != Some(MAGIC.as_slice()) {
-        return None;
+        return OfferParse::NotOffer;
     }
     let mut is_offer = false;
     let mut server_id = None;
@@ -136,10 +145,17 @@ fn parse_offer_server_id(buf: &[u8], expected_xid: u32) -> Option<Option<Ipv4Add
         if code == 0 {
             continue;
         }
-        let len = usize::from(*buf.get(i)?);
+        let Some(&len_b) = buf.get(i) else {
+            return OfferParse::NotOffer;
+        };
+        let len = usize::from(len_b);
         let start = i.saturating_add(1);
-        let end = start.checked_add(len)?;
-        let data = buf.get(start..end)?;
+        let Some(end) = start.checked_add(len) else {
+            return OfferParse::NotOffer;
+        };
+        let Some(data) = buf.get(start..end) else {
+            return OfferParse::NotOffer;
+        };
         if code == 53 && data == [2] {
             is_offer = true;
         } else if code == 54
@@ -149,7 +165,11 @@ fn parse_offer_server_id(buf: &[u8], expected_xid: u32) -> Option<Option<Ipv4Add
         }
         i = end;
     }
-    is_offer.then_some(server_id)
+    if is_offer {
+        OfferParse::Offer { server_id }
+    } else {
+        OfferParse::NotOffer
+    }
 }
 
 /// Runs one active `Check now` probe on UDP port 68 (`0.0.0.0:68` -> `255.255.255.255:67`).
@@ -167,6 +187,10 @@ pub(crate) fn run(press: AdminPress, node: &str) -> Result<ProbeReply, String> {
 }
 
 /// Parameterized probe runner (used by [`run`] and unit tests with loopback ephemeral ports).
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "AdminPress is a single-use capability token proving an admin route press"
+)]
 pub(crate) fn run_on(
     press: AdminPress,
     node: &str,
@@ -214,7 +238,9 @@ pub(crate) fn run_on(
         let _ = udp.set_read_timeout(Some(rem.min(Duration::from_millis(250))));
         match udp.recv_from(&mut buf) {
             Ok((n, src)) => {
-                if let Some(opt_sid) = buf.get(..n).and_then(|s| parse_offer_server_id(s, xid)) {
+                if let Some(OfferParse::Offer { server_id: opt_sid }) =
+                    buf.get(..n).map(|s| parse_offer_server_id(s, xid))
+                {
                     let srv = opt_sid.or(match src {
                         SocketAddr::V4(v4) => Some(*v4.ip()),
                         SocketAddr::V6(_) => None,
@@ -556,9 +582,14 @@ mod tests {
         offer[245..249].copy_from_slice(&server_ip.octets());
         offer[249] = 255;
 
-        assert_eq!(parse_offer_server_id(&offer, xid), Some(Some(server_ip)));
-        assert_eq!(parse_offer_server_id(&offer, xid ^ 1), None);
+        assert_eq!(
+            parse_offer_server_id(&offer, xid),
+            OfferParse::Offer {
+                server_id: Some(server_ip)
+            }
+        );
+        assert_eq!(parse_offer_server_id(&offer, xid ^ 1), OfferParse::NotOffer);
         offer[0] = 1; // BOOTREQUEST must not count as an OFFER
-        assert_eq!(parse_offer_server_id(&offer, xid), None);
+        assert_eq!(parse_offer_server_id(&offer, xid), OfferParse::NotOffer);
     }
 }

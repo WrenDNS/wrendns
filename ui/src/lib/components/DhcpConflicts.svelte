@@ -7,9 +7,7 @@
   import type { S } from '../api';
   import HelpButton from './HelpButton.svelte';
 
-  type Obs = S['DhcpObservationsResponse'];
-
-  let { observations }: { observations: Obs | null } = $props();
+  let { observations }: { observations: S['DhcpObservationsResponse'] | null } = $props();
 
   const serversSeen = $derived(observations?.serversSeen ?? []);
   const routerOverlaps = $derived(observations?.routerOverlaps ?? []);
@@ -25,13 +23,33 @@
         : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ago`;
 </script>
 
+{#snippet tbl(tid: string, rid: string, cols: string[], rows: { k: string; cells: [string, string?][] }[])}
+  <div class="table-wrap">
+    <table data-testid={tid}>
+      <thead><tr>{#each cols as c (c)}<th>{c}</th>{/each}</tr></thead>
+      <tbody>
+        {#each rows as r (r.k)}
+          <tr data-testid={rid}>
+            {#each r.cells as [val, cls], i (i)}
+              {#if cls?.startsWith('badge')}
+                <td><span class={cls}>{val}</span></td>
+              {:else}
+                <td class={cls ?? ''}>{val}</td>
+              {/if}
+            {/each}
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+{/snippet}
+
 <section class="dhcp-stack" data-testid="dhcp-conflicts-tab">
   <div class="dhcp-bar">
     <div>
       <h2>Conflicts and other servers<HelpButton id="dhcp-conflicts" /></h2>
       <p class="muted small">
-        Passive observations gathered while listening on port 67: other DHCP servers, overlapping
-        router DHCP ranges, address conflicts, and listen-only activity.
+        Passive port 67 observations: other DHCP servers, overlapping router ranges, address conflicts, and listen-only activity.
       </p>
     </div>
   </div>
@@ -55,155 +73,81 @@
 
     <div class="card dhcp-stack">
       <h3>Other DHCP servers seen ({observations.serversCount})</h3>
-      {#if serversSeen.length === 0}
+      {#if !serversSeen.length}
         <p class="muted small">No other DHCP server has been observed.</p>
       {:else}
-        <div class="table-wrap">
-          <table data-testid="dhcp-servers-table">
-            <thead>
-              <tr>
-                <th>Pool</th>
-                <th>Server IP</th>
-                <th>Observations</th>
-                <th>Last seen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each serversSeen as s (s.pool + ':' + s.addr)}
-                <tr data-testid="dhcp-server-row">
-                  <td class="mono">{s.pool}</td>
-                  <td class="mono">{s.addr}</td>
-                  <td class="mono">{s.count}</td>
-                  <td class="small muted">{ago(s.lastSeenSecsAgo)}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
+        {@render tbl(
+          'dhcp-servers-table',
+          'dhcp-server-row',
+          ['Pool', 'Server IP', 'Observations', 'Last seen'],
+          serversSeen.map((s) => ({
+            k: `${s.pool}:${s.addr}`,
+            cells: [[s.pool, 'mono'], [s.addr, 'mono'], [String(s.count), 'mono'], [ago(s.lastSeenSecsAgo), 'small muted']],
+          })),
+        )}
       {/if}
     </div>
 
-    {#if routerOverlaps.length > 0}
+    {#if routerOverlaps.length}
       <div class="card dhcp-stack">
         <h3>Router DHCP overlaps ({routerOverlaps.length})</h3>
-        <div class="table-wrap">
-          <table data-testid="dhcp-overlaps-table">
-            <thead>
-              <tr>
-                <th>Pool</th>
-                <th>Router</th>
-                <th>Network</th>
-                <th>Router DHCP range</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each routerOverlaps as o (o.pool + ':' + o.router + ':' + o.network)}
-                <tr data-testid="dhcp-overlap-row">
-                  <td class="mono">{o.pool}</td>
-                  <td>{o.router}</td>
-                  <td>{o.network}</td>
-                  <td class="mono">{o.rangeStart} – {o.rangeEnd}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
+        {@render tbl(
+          'dhcp-overlaps-table',
+          'dhcp-overlap-row',
+          ['Pool', 'Router', 'Network', 'Router DHCP range'],
+          routerOverlaps.map((o) => ({
+            k: `${o.pool}:${o.router}:${o.network}`,
+            cells: [[o.pool, 'mono'], [o.router], [o.network], [`${o.rangeStart} – ${o.rangeEnd}`, 'mono']],
+          })),
+        )}
       </div>
     {/if}
 
     {#if !observations.rowsHidden}
       <div class="card dhcp-stack">
         <h3>Address conflicts ({observations.conflictsCount})</h3>
-        {#if conflicts.length === 0}
+        {#if !conflicts.length}
           <p class="muted small">No address conflicts observed.</p>
         {:else}
-          <div class="table-wrap">
-            <table data-testid="dhcp-conflicts-table">
-              <thead>
-                <tr>
-                  <th>Pool</th>
-                  <th>Address</th>
-                  <th>Source</th>
-                  <th>MAC</th>
-                  <th>Last seen</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each conflicts as c (c.pool + ':' + c.ip + ':' + c.source)}
-                  <tr data-testid="dhcp-conflict-row">
-                    <td class="mono">{c.pool}</td>
-                    <td class="mono">{c.ip}</td>
-                    <td><span class="badge warn">{c.source}</span></td>
-                    <td class="mono">{c.mac ?? '–'}</td>
-                    <td class="small muted">{ago(c.lastSeenSecsAgo)}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
+          {@render tbl(
+            'dhcp-conflicts-table',
+            'dhcp-conflict-row',
+            ['Pool', 'Address', 'Source', 'MAC', 'Last seen'],
+            conflicts.map((c) => ({
+              k: `${c.pool}:${c.ip}:${c.source}`,
+              cells: [[c.pool, 'mono'], [c.ip, 'mono'], [c.source, 'badge warn'], [c.mac ?? '–', 'mono'], [ago(c.lastSeenSecsAgo), 'small muted']],
+            })),
+          )}
         {/if}
       </div>
 
       <div class="card dhcp-stack">
         <h3>Client claims and listen-only activity ({observations.claimsCount})</h3>
-        {#if claims.length === 0 && wouldHaveDone.length === 0}
+        {#if !claims.length && !wouldHaveDone.length}
           <p class="muted small">No listen-only claims or requests recorded yet.</p>
         {:else}
-          {#if claims.length > 0}
-            <div class="table-wrap">
-              <table data-testid="dhcp-claims-table">
-                <thead>
-                  <tr>
-                    <th>Pool</th>
-                    <th>Address</th>
-                    <th>Client</th>
-                    <th>Kind</th>
-                    <th>Last seen</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each claims as cl (cl.pool + ':' + cl.ip + ':' + cl.client)}
-                    <tr data-testid="dhcp-claim-row">
-                      <td class="mono">{cl.pool}</td>
-                      <td class="mono">{cl.ip}</td>
-                      <td class="mono">{cl.client}</td>
-                      <td><span class="badge">{cl.kind}</span></td>
-                      <td class="small muted">{ago(cl.lastSeenSecsAgo)}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
+          {#if claims.length}
+            {@render tbl(
+              'dhcp-claims-table',
+              'dhcp-claim-row',
+              ['Pool', 'Address', 'Client', 'Kind', 'Last seen'],
+              claims.map((cl) => ({
+                k: `${cl.pool}:${cl.ip}:${cl.client}`,
+                cells: [[cl.pool, 'mono'], [cl.ip, 'mono'], [cl.client, 'mono'], [cl.kind, 'badge'], [ago(cl.lastSeenSecsAgo), 'small muted']],
+              })),
+            )}
           {/if}
-
-          {#if wouldHaveDone.length > 0}
+          {#if wouldHaveDone.length}
             <h4>What WrenDNS would have done</h4>
-            <div class="table-wrap">
-              <table data-testid="dhcp-would-have-table">
-                <thead>
-                  <tr>
-                    <th>Pool</th>
-                    <th>Client</th>
-                    <th>Address</th>
-                    <th>Action</th>
-                    <th>Reason</th>
-                    <th>When</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each wouldHaveDone as w, idx (idx)}
-                    <tr data-testid="dhcp-would-have-row">
-                      <td class="mono">{w.pool}</td>
-                      <td class="mono">{w.client}</td>
-                      <td class="mono">{w.ip ?? '–'}</td>
-                      <td class="mono">{w.action}</td>
-                      <td class="small">{w.reason}</td>
-                      <td class="small muted">{ago(w.secsAgo)}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
+            {@render tbl(
+              'dhcp-would-have-table',
+              'dhcp-would-have-row',
+              ['Pool', 'Client', 'Address', 'Action', 'Reason', 'When'],
+              wouldHaveDone.map((w, idx) => ({
+                k: String(idx),
+                cells: [[w.pool, 'mono'], [w.client, 'mono'], [w.ip ?? '–', 'mono'], [w.action, 'mono'], [w.reason, 'small'], [ago(w.secsAgo), 'small muted']],
+              })),
+            )}
           {/if}
         {/if}
       </div>

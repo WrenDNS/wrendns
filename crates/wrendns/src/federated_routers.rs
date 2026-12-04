@@ -269,6 +269,7 @@ mod tests {
             networks: vec![net("LAN", "192.168.1.0/24", "router")],
             leases: vec![lease("192.168.1.2", "router", false)],
             statuses: vec![("udm".into(), status("this node", "ok"))],
+            networks_unreadable: Vec::new(),
         };
         let text = serde_json::to_string(&v).unwrap();
         assert!(

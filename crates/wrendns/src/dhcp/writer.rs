@@ -65,9 +65,9 @@ impl WriteGate {
     }
 
     fn prune(&mut self, now: BootMs) {
-        let cutoff = now.as_i64().saturating_sub(WRITE_WINDOW_MS);
+        let cutoff = now.0.saturating_sub(WRITE_WINDOW_MS);
         while let Some(front) = self.writes.front() {
-            if front.as_i64() <= cutoff {
+            if front.0 <= cutoff {
                 let _ = self.writes.pop_front();
             } else {
                 break;
@@ -76,6 +76,7 @@ impl WriteGate {
     }
 
     /// Number of lease writes recorded in the trailing 1-second window.
+    #[cfg(test)]
     pub(crate) fn writes_in_window(&mut self, now: BootMs) -> usize {
         self.prune(now);
         self.writes.len()
