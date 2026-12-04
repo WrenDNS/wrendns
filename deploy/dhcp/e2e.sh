@@ -90,6 +90,8 @@ write_node_config() {
   mkdir -p "$WORK/data"
   chmod 0777 "$WORK/data"
   cat >"$WORK/wrendns.toml" <<EOF
+config_version = 1
+
 [node]
 name = "node-a"
 data_dir = "/data"
@@ -100,11 +102,17 @@ proto = "udp"
 
 [api]
 listen = "0.0.0.0:8053"
-metrics_listen = "0.0.0.0:9153"
+
+[telemetry.metrics]
+listen = "0.0.0.0:9153"
 
 [[upstream]]
 name = "local-stub"
 url = "udp://192.0.2.1:53"
+
+[[upstream_group]]
+name = "default"
+members = ["local-stub"]
 
 [dhcp]
 enabled = true
@@ -228,7 +236,7 @@ write_kea_config
 
 step "Start foreign ISC Kea DHCPv4 server (MPL-2.0) on $KEA_IP"
 docker run -d --name "$KEA_CTR" --network "$NET" --ip "$KEA_IP" \
-  --cap-drop ALL --cap-add NET_BIND_SERVICE --cap-add NET_RAW \
+  --cap-add NET_BIND_SERVICE --cap-add NET_RAW \
   -v "$WORK/kea-dhcp4.conf:/etc/kea/kea-dhcp4.conf:ro" \
   --entrypoint kea-dhcp4 "$CLIENTS_IMG" -c /etc/kea/kea-dhcp4.conf >/dev/null
 sleep 2
@@ -256,11 +264,11 @@ check_body=$(head -n -1 <<<"$check_resp")
 grep -qF "$KEA_IP" <<<"$check_body" || bad "Check now did not find Kea ($KEA_IP): $check_body"
 pass "Check now found quiet Kea at $KEA_IP"
 
-# AC3: guarded switch-on preview refuses naming 192.0.2.254.
+# AC3: guarded switch-on preview refuses (HTTP 422 invalid_config) naming 192.0.2.254.
 prev_resp=$(admin_api POST /api/v1/guarded/dhcp-serve/preview '{"value":{"serve":true}}')
 prev_code=$(tail -n 1 <<<"$prev_resp")
 prev_body=$(head -n -1 <<<"$prev_resp")
-[ "$prev_code" = 400 ] || bad "Expected switch-on refusal (400), got HTTP $prev_code ($prev_body)"
+[ "$prev_code" = 422 ] || bad "Expected switch-on refusal (422), got HTTP $prev_code ($prev_body)"
 grep -qF "$KEA_IP" <<<"$prev_body" || bad "Refusal did not name foreign server $KEA_IP: $prev_body"
 pass "guarded switch-on refused foreign server $KEA_IP"
 
@@ -300,7 +308,7 @@ if [ "$1" = "bound" ] || [ "$1" = "renew" ]; then
 fi
 SCR
     chmod +x /tmp/udhcpc.script
-    tcpdump -i eth0 -n -l -c 4 "udp port 67 or udp port 68" >/tmp/cap.txt 2>&1 &
+    tcpdump -i eth0 -nn -l -c 6 "udp port 67 or udp port 68" >/tmp/cap.txt 2>&1 &
     CAP_PID=$!
     sleep 0.5
     udhcpc -i eth0 -f -n -t 5 -T 2 -R -s /tmp/udhcpc.script &
@@ -337,11 +345,12 @@ docker rm -f wrendns-dhcp-dhcpcd >/dev/null 2>&1 || true
 docker run -d --name wrendns-dhcp-dhcpcd --network "$NET" --cap-add NET_ADMIN --cap-add NET_RAW \
   --entrypoint sh "$CLIENTS_IMG" -ec '
     ip addr flush dev eth0
+    touch /tmp/flushed
     exec dhcpcd -4 -B --noipv4ll -t 15 eth0
   ' >/dev/null
 dhcpcd_ip=
 for _ in $(seq 1 40); do
-  dhcpcd_ip=$(docker exec wrendns-dhcp-dhcpcd ip -4 -o addr show dev eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1 || true)
+  dhcpcd_ip=$(docker exec wrendns-dhcp-dhcpcd sh -c '[ -f /tmp/flushed ] && ip -4 -o addr show dev eth0' 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1 || true)
   [ -n "$dhcpcd_ip" ] && break
   sleep 0.5
 done

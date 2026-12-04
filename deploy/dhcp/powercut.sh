@@ -69,21 +69,24 @@ sudo mkdir -p "$MNT/data"
 sudo chmod 0777 "$MNT/data"
 pass "$LOOP -> /dev/mapper/$DM_NAME"
 
-step "Create isolated network namespaces with veth pair (192.0.2.10 <-> 192.0.2.20)"
+step "Create isolated network namespaces with veth pair named eth0 (192.0.2.10 <-> 192.0.2.20)"
 sudo ip netns delete "$NS" >/dev/null 2>&1 || true
 sudo ip netns delete "$NS_CLI" >/dev/null 2>&1 || true
 sudo ip netns add "$NS"
 sudo ip netns add "$NS_CLI"
 sudo ip netns exec "$NS" ip link set lo up
 sudo ip netns exec "$NS_CLI" ip link set lo up
-sudo ip link add veth-srv netns "$NS" type veth peer name veth-cli netns "$NS_CLI"
-sudo ip netns exec "$NS" ip addr add 192.0.2.10/24 dev veth-srv
-sudo ip netns exec "$NS_CLI" ip addr add 192.0.2.20/24 dev veth-cli
-sudo ip netns exec "$NS" ip link set veth-srv up
-sudo ip netns exec "$NS_CLI" ip link set veth-cli up
+# Named eth0 inside each namespace (WrenDNS skips veth* container/overlay names).
+sudo ip link add eth0 netns "$NS" type veth peer name eth0 netns "$NS_CLI"
+sudo ip netns exec "$NS" ip addr add 192.0.2.10/24 dev eth0
+sudo ip netns exec "$NS_CLI" ip addr add 192.0.2.20/24 dev eth0
+sudo ip netns exec "$NS" ip link set eth0 up
+sudo ip netns exec "$NS_CLI" ip link set eth0 up
 pass
 
 cat >"$WORK/wrendns.toml" <<EOF
+config_version = 1
+
 [node]
 name = "node-a"
 data_dir = "$MNT/data"
@@ -94,11 +97,17 @@ proto = "udp"
 
 [api]
 listen = "127.0.0.1:8053"
-metrics_listen = "127.0.0.1:9153"
+
+[telemetry.metrics]
+listen = "127.0.0.1:9153"
 
 [[upstream]]
 name = "local-stub"
 url = "udp://127.0.0.1:5354"
+
+[[upstream_group]]
+name = "default"
+members = ["local-stub"]
 
 [dhcp]
 enabled = true
@@ -154,6 +163,25 @@ switch_serving_on() {
     http://127.0.0.1:8053/api/v1/guarded/dhcp-serve)
   [ "$apply_code" = 200 ] || bad "switch-on failed with HTTP $apply_code"
   sleep 0.5
+}
+
+wait_or_switch_serving_on() {
+  local out cookie csrf i st
+  out=$(sudo ip netns exec "$NS" curl -si -H 'Content-Type: application/json' \
+    -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" \
+    http://127.0.0.1:8053/api/v1/auth/login)
+  cookie=$(sed -n 's/^[Ss]et-[Cc]ookie: \(wrendns_session=[^;]*\).*/\1/p' <<<"$out" | tr -d '\r' | head -n 1)
+  csrf=$(sed -n 's/.*"csrfToken":"\([^"]*\)".*/\1/p' <<<"$out" | head -n 1)
+  # If dhcp_serve=true survived in settings.db, reconcile_serving auto-promotes after 1s listen-only.
+  for i in $(seq 1 20); do
+    st=$(sudo ip netns exec "$NS" curl -sf -H "Cookie: $cookie" http://127.0.0.1:8053/api/v1/dhcp/status \
+      | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("pools") or [{}])[0].get("state",""))' 2>/dev/null || true)
+    if [ "$st" = "serving" ]; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  switch_serving_on
 }
 
 cat >"$WORK/driver.py" <<'PY'
@@ -251,6 +279,8 @@ PY
 step "Start WrenDNS on dm-flakey mount and switch DHCP serving on"
 start_wrendns
 switch_serving_on
+# Flush settings.db (dhcp_serve=true) before the power-cut flood so only lease commits race dm-flakey.
+sudo sync
 pass
 
 step "Drive pre-crash DORA flood and trigger dm-flakey drop_writes + SIGKILL mid-flood"
@@ -283,7 +313,25 @@ sudo dmsetup resume "$DM_NAME"
 sudo mount "/dev/mapper/$DM_NAME" "$MNT"
 
 start_wrendns
-switch_serving_on
+wait_or_switch_serving_on
+# Verify every pre-crash ACKed lease survived the power cut in GET /api/v1/dhcp/leases.
+out=$(sudo ip netns exec "$NS" curl -si -H 'Content-Type: application/json' \
+  -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" \
+  http://127.0.0.1:8053/api/v1/auth/login)
+cookie=$(sed -n 's/^[Ss]et-[Cc]ookie: \(wrendns_session=[^;]*\).*/\1/p' <<<"$out" | tr -d '\r' | head -n 1)
+sudo ip netns exec "$NS" curl -sf -H "Cookie: $cookie" http://127.0.0.1:8053/api/v1/dhcp/leases >"$WORK/restored_leases.json"
+python3 - "$WORK/pre.json" "$WORK/restored_leases.json" <<'PY'
+import json, sys
+pre = json.load(open(sys.argv[1]))
+raw = json.load(open(sys.argv[2]))
+items = raw["items"] if isinstance(raw, dict) else raw
+restored = {r["mac"].lower(): r["ip"] for r in items}
+missing = [(m, ip) for m, ip in pre.items() if restored.get(m.lower()) != ip]
+print(f"restored leases matching pre-crash ACKs: {len(pre) - len(missing)}/{len(pre)}")
+if missing:
+    print(f"LOST ACKed LEASES AFTER POWER CUT: {missing}", file=sys.stderr)
+    sys.exit(1)
+PY
 sudo ip netns exec "$NS_CLI" python3 "$WORK/driver.py" post 101 30 "$WORK/post.json"
 
 python3 - "$WORK/pre.json" "$WORK/post.json" <<'PY'
@@ -297,7 +345,8 @@ if dups:
     for mac, ip, prev_mac in dups:
         print(f"DUPLICATE: {ip} given to {mac} after {prev_mac} held an ACK!", file=sys.stderr)
     sys.exit(1)
-if len(post) == 0:
-    print("Note: post-crash node entered Wl (0 new leases granted) — safety preserved.")
+if len(post) < 5:
+    print(f"expected at least 5 post-crash leases to prove allocator avoided pre-crash IPs, got {len(post)}", file=sys.stderr)
+    sys.exit(1)
 PY
 pass "AC6 power-cut proof passed: zero duplicate IPv4 addresses"
