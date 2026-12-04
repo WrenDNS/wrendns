@@ -18,8 +18,8 @@ use wrendns_config::guarded::{self, DHCP_SERVE, DHCP_STORE_RESTORED, DHCP_WAIT_E
 use wrendns_config::{Config, DhcpConfig, DhcpPoolConfig, RouterConfig, RouterKind, SafeString};
 use wrendns_dhcp::control::Command;
 use wrendns_dhcp::rules::guard::{GatewayReadStatus, RouterDhcpRange, UnreadablePolicy};
-use wrendns_dhcp::status::{PoolState, PoolStatus, PoolUse, ServerSeen, Status};
-use wrendns_dhcp::types::{BootMs, MIN, NodeId, Wait, WaitCause, WaitKind};
+use wrendns_dhcp::status::{PoolState, PoolStatus, PoolUse, ServerSeen, Status, WaitStatus};
+use wrendns_dhcp::types::{BootMs, MIN, WaitCause, WaitKind};
 use wrendns_store::state::State;
 
 use super::dhcp::{DhcpServe, DhcpStoreRestored, DhcpWaitEnd, build_router_view};
@@ -175,7 +175,7 @@ fn ready_pool_status(listen_since: BootMs) -> PoolStatus {
             active: 0,
             total: 100,
         },
-        active_node: Some(NodeId(1)),
+        active_node: Some(1),
         wait: None,
         asked_unanswered: 0,
         renewed_in_wait: 0,
@@ -248,9 +248,8 @@ async fn ops_905_switch_on_refused_other_server_seen() {
     *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
     let mut pool = ready_pool_status(BootMs::new(1_000));
     pool.servers_seen.push(ServerSeen {
-        server: Ipv4Addr::new(192, 0, 2, 1),
+        addr: Ipv4Addr::new(192, 0, 2, 1),
         last_seen: BootMs::new(5 * MIN),
-        count: 2,
     });
     *host.inner.dhcp_status.lock().unwrap() = Some(Status { pools: vec![pool] });
     *host.inner.dhcp_boot_now.lock().unwrap() = Some(BootMs::new(15 * MIN));
@@ -601,9 +600,9 @@ async fn clu_903_wait_end_audits_typed_text() {
     let host = Arc::new(AuditStubHost::default());
     *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
     let mut pool = ready_pool_status(BootMs::new(1_000));
-    pool.wait = Some(Wait {
+    pool.wait = Some(WaitStatus {
         kind: WaitKind::Wl,
-        cause: WaitCause::Restored,
+        cause: WaitCause::StoreRestored,
         ends: BootMs::new(86_400_000),
     });
     pool.renewed_in_wait = 4;

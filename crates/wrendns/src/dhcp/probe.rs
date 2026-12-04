@@ -20,7 +20,7 @@ use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, Socket, Type};
-use wrendns_dhcp::wire::{MAGIC, MessageType, parse};
+use wrendns_dhcp::wire::MAGIC;
 
 /// Default listen window while collecting `DHCPOFFER` replies to one `DHCPDISCOVER`.
 const DEFAULT_WINDOW: Duration = Duration::from_secs(2);
@@ -57,8 +57,8 @@ pub(crate) struct ProbeReply {
 pub(crate) fn probe_mac(node: &str) -> [u8; 6] {
     let input = format!("wrendns:dhcp-probe:{node}");
     let hash = blake3::hash(input.as_bytes());
-    let b = hash.as_bytes();
-    [0x02, b[0], b[1], b[2], b[3], b[4]]
+    let [b0, b1, b2, b3, b4, ..] = *hash.as_bytes();
+    [0x02, b0, b1, b2, b3, b4]
 }
 
 /// Formats a 6-byte MAC as lowercase colon-separated hex (`aa:bb:cc:dd:ee:ff`).
@@ -93,30 +93,63 @@ pub(crate) fn is_probe_mac_str(s: &str) -> bool {
     crate::discovery::sources::parse_mac(s).is_some_and(is_probe_mac)
 }
 
-/// Builds a minimal RFC 2131 `DHCPDISCOVER` frame for `mac` and `xid`.
+fn put(buf: &mut [u8], at: usize, bytes: &[u8]) {
+    if let Some(dst) = buf.get_mut(at..at.saturating_add(bytes.len())) {
+        dst.copy_from_slice(bytes);
+    }
+}
+
+/// Builds a minimal RFC 2131 `DHCPDISCOVER` frame for `mac` and `xid` (panic-free, no indexing).
 fn build_discover(mac: [u8; 6], xid: u32) -> Vec<u8> {
     let mut buf = vec![0u8; 300];
-    buf[0] = 1; // BOOTREQUEST
-    buf[1] = 1; // Ethernet
-    buf[2] = 6; // hlen
-    buf[4..8].copy_from_slice(&xid.to_be_bytes());
-    buf[10..12].copy_from_slice(&0x8000u16.to_be_bytes()); // broadcast flag
-    buf[28..34].copy_from_slice(&mac);
-    buf[236..240].copy_from_slice(&MAGIC);
-    // Option 53 (DHCP Message Type) = 1 (DISCOVER)
-    buf[240] = 53;
-    buf[241] = 1;
-    buf[242] = 1;
-    // Option 55 (Parameter Request List): mask, router, dns, server-id
-    buf[243] = 55;
-    buf[244] = 4;
-    buf[245] = 1;
-    buf[246] = 3;
-    buf[247] = 6;
-    buf[248] = 54;
-    // Option 255 (End)
-    buf[249] = 255;
+    put(&mut buf, 0, &[1, 1, 6]); // BOOTREQUEST, Ethernet, hlen=6
+    put(&mut buf, 4, &xid.to_be_bytes());
+    put(&mut buf, 10, &0x8000u16.to_be_bytes()); // broadcast flag
+    put(&mut buf, 28, &mac);
+    put(&mut buf, 236, &MAGIC);
+    // Option 53 = DISCOVER (1), Option 55 = PRL (mask, router, dns, server-id), Option 255 = End
+    put(&mut buf, 240, &[53, 1, 1, 55, 4, 1, 3, 6, 54, 255]);
     buf
+}
+
+/// Parses a `BOOTREPLY` (`op = 2`) `DHCPOFFER` matching `expected_xid`, returning
+/// `Some(option_54_server_id)` when valid. Panic-free (`deny(clippy::indexing_slicing)`).
+fn parse_offer_server_id(buf: &[u8], expected_xid: u32) -> Option<Option<Ipv4Addr>> {
+    if buf.len() < 240 || buf.first() != Some(&2) {
+        return None;
+    }
+    let xid_bytes: [u8; 4] = buf.get(4..8)?.try_into().ok()?;
+    if u32::from_be_bytes(xid_bytes) != expected_xid {
+        return None;
+    }
+    if buf.get(236..240) != Some(MAGIC.as_slice()) {
+        return None;
+    }
+    let mut is_offer = false;
+    let mut server_id = None;
+    let mut i = 240usize;
+    while let Some(&code) = buf.get(i) {
+        if code == 255 {
+            break;
+        }
+        i = i.saturating_add(1);
+        if code == 0 {
+            continue;
+        }
+        let len = usize::from(*buf.get(i)?);
+        let start = i.saturating_add(1);
+        let end = start.checked_add(len)?;
+        let data = buf.get(start..end)?;
+        if code == 53 && data == [2] {
+            is_offer = true;
+        } else if code == 54
+            && let Ok(octets) = <[u8; 4]>::try_from(data)
+        {
+            server_id = Some(Ipv4Addr::from(octets));
+        }
+        i = end;
+    }
+    is_offer.then_some(server_id)
 }
 
 /// Runs one active `Check now` probe on UDP port 68 (`0.0.0.0:68` -> `255.255.255.255:67`).
@@ -181,11 +214,8 @@ pub(crate) fn run_on(
         let _ = udp.set_read_timeout(Some(rem.min(Duration::from_millis(250))));
         match udp.recv_from(&mut buf) {
             Ok((n, src)) => {
-                if let Some(pkt) = buf.get(..n).and_then(|s| parse(s).ok())
-                    && pkt.xid == xid
-                    && pkt.msg_type == MessageType::Offer
-                {
-                    let srv = pkt.server_id.or(match src {
+                if let Some(opt_sid) = buf.get(..n).and_then(|s| parse_offer_server_id(s, xid)) {
+                    let srv = opt_sid.or(match src {
                         SocketAddr::V4(v4) => Some(*v4.ip()),
                         SocketAddr::V6(_) => None,
                     });
@@ -428,15 +458,14 @@ mod tests {
         use wrendns_dhcp::rules::node::{NodeState, Quantities};
         use wrendns_dhcp::rules::pick::PoolDef;
         use wrendns_dhcp::rules::wait::WaitBook;
-        use wrendns_dhcp::types::{ClientKey, Gen, HOUR, LeaseRow, LeaseState, MIN, NodeId, Stamp};
-
-        let gen1 = Gen {
-            owner: NodeId(1),
-            id: 1,
+        use wrendns_dhcp::types::{
+            ClientKey, Gen, HOUR, LeaseRow, LeaseState, MIN, Stamp, WriteOrder,
         };
+
+        let gen1 = Gen { owner: 1, id: 1 };
         let mut node = NodeState {
-            node: NodeId(1),
-            gens: r#gen::empty(NodeId(1), 1),
+            node: 1,
+            gens: r#gen::empty(1, 1),
             book: WaitBook::default(),
             quantities: Quantities {
                 lease: HOUR,
@@ -462,7 +491,12 @@ mod tests {
             conflict: None,
             h: 0,
             stamp: Stamp { g: gen1, n: 1 },
-            ord: 1,
+            ord: WriteOrder {
+                epoch: 1,
+                owner: 1,
+                seq: 1,
+                n: 1,
+            },
         };
         let mut book = LeaseBook::from_loaded(vec![row], BTreeMap::new(), 0);
         let fx = admin_reset(&mut node, &mut book, ip, BootMs::new(20 * MIN));
@@ -504,5 +538,27 @@ mod tests {
             matches!(decision, LeaseDecision::Nak { .. }),
             "next renewal after RESET must get DHCPNAK, got: {decision:?}"
         );
+    }
+
+    #[test]
+    fn ops_905_probe_parses_bootreply_dhcpoffer() {
+        let xid = 0x55aa_1234u32;
+        let server_ip = Ipv4Addr::new(192, 0, 2, 254);
+        let mut offer = vec![0u8; 300];
+        offer[0] = 2; // BOOTREPLY
+        offer[1] = 1;
+        offer[2] = 6;
+        offer[4..8].copy_from_slice(&xid.to_be_bytes());
+        offer[236..240].copy_from_slice(&MAGIC);
+        // Option 53 = OFFER (2), Option 54 = server_ip, End
+        offer[240..243].copy_from_slice(&[53, 1, 2]);
+        offer[243..245].copy_from_slice(&[54, 4]);
+        offer[245..249].copy_from_slice(&server_ip.octets());
+        offer[249] = 255;
+
+        assert_eq!(parse_offer_server_id(&offer, xid), Some(Some(server_ip)));
+        assert_eq!(parse_offer_server_id(&offer, xid ^ 1), None);
+        offer[0] = 1; // BOOTREQUEST must not count as an OFFER
+        assert_eq!(parse_offer_server_id(&offer, xid), None);
     }
 }

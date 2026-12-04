@@ -262,7 +262,7 @@ impl Applier for DhcpServe {
             .map(|p| u64::from(p.listen_only_min_secs))
             .max()
             .unwrap_or(600);
-        let minimum = DurMs::new(i64::try_from(min_secs.saturating_mul(1000)).unwrap_or(600_000));
+        let minimum: DurMs = i64::try_from(min_secs.saturating_mul(1000)).unwrap_or(600_000);
 
         // Use the most recent listen-only start across pools; if no pool has started listen-only
         // yet, treat listen_since as `now` so the minimum check refuses cleanly.
@@ -276,7 +276,7 @@ impl Applier for DhcpServe {
         let mut servers_set: BTreeSet<Ipv4Addr> = BTreeSet::new();
         for p in &status.pools {
             for s in &p.servers_seen {
-                servers_set.insert(s.server);
+                servers_set.insert(s.addr);
             }
         }
         for s in &obs.servers_seen {

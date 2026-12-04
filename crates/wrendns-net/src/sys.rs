@@ -609,6 +609,109 @@ fn write_pktinfo(buf: &mut CtrlBuf, local: LocalAddr) -> usize {
     }
 }
 
+/// REQ: OPS-008 (T51.3 stage 3) — receives one IPv4 UDP datagram together with its `IP_PKTINFO`
+/// local address and incoming interface index (`recvmsg` on a nonblocking or blocking socket).
+pub(crate) fn recv_v4_pktinfo(
+    sock: &impl AsRawFd,
+    buf: &mut [u8],
+) -> io::Result<(usize, SocketAddrV4, Option<LocalAddr>)> {
+    // SAFETY: all-zero is a valid sockaddr_storage, iovec, and msghdr.
+    let mut peer_storage: libc::sockaddr_storage = unsafe { mem::zeroed() };
+    let mut ctrl: CtrlBuf = [0; CTRL_WORDS];
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    // SAFETY: all-zero is a valid msghdr.
+    let mut msg: libc::msghdr = unsafe { mem::zeroed() };
+    msg.msg_name = ptr::from_mut(&mut peer_storage).cast();
+    msg.msg_namelen = mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    msg.msg_iov = ptr::from_mut(&mut iov);
+    msg.msg_iovlen = 1;
+    msg.msg_control = ctrl.as_mut_ptr().cast();
+    msg.msg_controllen = CTRL_LEN as _;
+
+    // SAFETY: `msg` points exclusively to stack locals that outlive the `recvmsg` call;
+    // `sock` is a valid open file descriptor.
+    let rc = unsafe { libc::recvmsg(sock.as_raw_fd(), &raw mut msg, 0) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let n = usize::try_from(rc).map_err(io::Error::other)?;
+    let peer = match sockaddr_to_std(&peer_storage, msg.msg_namelen) {
+        Some(SocketAddr::V4(v4)) => v4,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected IPv4 peer address on DHCPv4 socket",
+            ));
+        }
+    };
+    let local = pktinfo_from_cmsgs(&msg);
+    Ok((n, peer, local))
+}
+
+/// REQ: OPS-008 (T51.3 stage 3) — sends one IPv4 UDP datagram with explicit `IP_PKTINFO`
+/// (`ipi_spec_dst = src_ip`, `ipi_ifindex = ifindex`) so DHCP replies always carry the node's
+/// own non-VIP source address matching option 54, including broadcast replies via `SO_BROADCAST`.
+pub(crate) fn send_v4_pktinfo(
+    sock: &impl AsRawFd,
+    payload: &[u8],
+    dest: SocketAddrV4,
+    src_ip: Ipv4Addr,
+    ifindex: u32,
+) -> io::Result<usize> {
+    // SAFETY: all-zero is a valid sockaddr_storage and msghdr.
+    let mut dest_storage: libc::sockaddr_storage = unsafe { mem::zeroed() };
+    let dest_len = std_to_sockaddr(SocketAddr::V4(dest), &mut dest_storage);
+    let mut ctrl: CtrlBuf = [0; CTRL_WORDS];
+    let mut iov = libc::iovec {
+        iov_base: payload.as_ptr().cast_mut().cast(),
+        iov_len: payload.len(),
+    };
+    // SAFETY: all-zero is a valid msghdr.
+    let mut msg: libc::msghdr = unsafe { mem::zeroed() };
+    msg.msg_name = ptr::from_mut(&mut dest_storage).cast();
+    msg.msg_namelen = dest_len;
+    msg.msg_iov = ptr::from_mut(&mut iov);
+    msg.msg_iovlen = 1;
+
+    if !src_ip.is_unspecified() || ifindex != 0 {
+        msg.msg_control = ctrl.as_mut_ptr().cast();
+        msg.msg_controllen = CTRL_LEN as _;
+        // SAFETY: `ctrl` is 8-byte aligned and CTRL_LEN (64) >= CMSG_SPACE(sizeof(in_pktinfo)) (28).
+        let ctrl_len = unsafe {
+            let cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
+            if cmsg.is_null() {
+                0
+            } else {
+                let mut info: libc::in_pktinfo = mem::zeroed();
+                info.ipi_spec_dst.s_addr = u32::from(src_ip).to_be();
+                info.ipi_ifindex = libc::c_int::try_from(ifindex).unwrap_or(0);
+                (*cmsg).cmsg_level = libc::IPPROTO_IP;
+                (*cmsg).cmsg_type = libc::IP_PKTINFO;
+                (*cmsg).cmsg_len = libc::CMSG_LEN(mem::size_of::<libc::in_pktinfo>() as u32) as _;
+                ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast(), info);
+                libc::CMSG_SPACE(mem::size_of::<libc::in_pktinfo>() as u32) as usize
+            }
+        };
+        if ctrl_len > 0 {
+            msg.msg_controllen = ctrl_len as _;
+        } else {
+            msg.msg_control = ptr::null_mut();
+            msg.msg_controllen = 0;
+        }
+    }
+
+    // SAFETY: `msg` points exclusively to stack locals and `payload` that outlive the `sendmsg`
+    // call; `sock` is a valid open file descriptor.
+    let rc = unsafe { libc::sendmsg(sock.as_raw_fd(), &raw const msg, 0) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    usize::try_from(rc).map_err(io::Error::other)
+}
+
 /// `statvfs(2)`: `(total, available to unprivileged users)` in bytes (T6.11).
 #[allow(clippy::useless_conversion)] // the field widths differ between targets (armv7 is 32-bit)
 pub(crate) fn statvfs(path: &std::path::Path) -> io::Result<(u64, u64)> {
@@ -1293,5 +1396,25 @@ mod tests {
             let got = pktinfo_from_cmsgs(&msg);
             assert_eq!(got.map(|l| l.ip), Some(ip));
         }
+    }
+
+    /// REQ: OPS-008 (T51.3 stage 3) — `send_v4_pktinfo` pins source IP and `recv_v4_pktinfo`
+    /// reports peer and `IP_PKTINFO` local metadata over loopback.
+    #[test]
+    fn ops_008_v4_pktinfo_loopback_roundtrip() {
+        let rx = std::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        enable_pktinfo(&rx, false).unwrap();
+        let rx_addr = match rx.local_addr().unwrap() {
+            SocketAddr::V4(v4) => v4,
+            SocketAddr::V6(_) => panic!("expected v4"),
+        };
+        let tx = std::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let sent = send_v4_pktinfo(&tx, b"dhcp-pktinfo", rx_addr, Ipv4Addr::LOCALHOST, 0).unwrap();
+        assert_eq!(sent, 12);
+        let mut buf = [0u8; 64];
+        let (n, peer, local) = recv_v4_pktinfo(&rx, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"dhcp-pktinfo");
+        assert_eq!(*peer.ip(), Ipv4Addr::LOCALHOST);
+        assert_eq!(local.map(|l| l.ip), Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
     }
 }

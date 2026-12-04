@@ -6,7 +6,7 @@
 //! cleanly at shutdown. With DHCP off, no thread starts and no socket opens.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arc_swap::ArcSwap;
@@ -49,6 +49,7 @@ pub(crate) struct Runtime {
     running: Mutex<Option<Running>>,
     observations: Arc<ArcSwap<ObservationSnapshot>>,
     leases: Arc<ArcSwap<LeaseSnapshot>>,
+    bound_port: Arc<AtomicU16>,
     generation: AtomicU64,
     applied: Mutex<u64>,
     #[cfg(test)]
@@ -67,6 +68,7 @@ impl Default for Runtime {
             running: Mutex::new(None),
             observations: Arc::new(ArcSwap::from_pointee(ObservationSnapshot::default())),
             leases: Arc::new(ArcSwap::from_pointee(LeaseSnapshot::default())),
+            bound_port: Arc::new(AtomicU16::new(0)),
             generation: AtomicU64::new(0),
             applied: Mutex::new(0),
             #[cfg(test)]
@@ -147,14 +149,17 @@ impl Runtime {
         };
 
         super::probe::set_active_probe_mac(&node_name);
+        self.bound_port.store(0, Ordering::Release);
         let args = ThreadArgs {
             cfg: cfg.dhcp.clone(),
+            initial_serve: cfg.node.dhcp_serve,
             data_dir: data_dir.to_owned(),
             privacy_level: level,
             node_name,
             feeds,
             observations: Arc::clone(&self.observations),
             leases: Arc::clone(&self.leases),
+            bound_port: Arc::clone(&self.bound_port),
             #[cfg(test)]
             commit_thread: Arc::clone(&self.commit_thread),
         };
@@ -230,6 +235,12 @@ impl Runtime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Bound UDP port of the running DHCP thread (0 if not bound yet; used in tests).
+    #[cfg(test)]
+    pub(crate) fn bound_port(&self) -> u16 {
+        self.bound_port.load(Ordering::Acquire)
     }
 
     /// Builds the `GET /api/v1/dhcp/status` view from the handle's published status snapshot and

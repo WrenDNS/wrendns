@@ -17,8 +17,10 @@ pub(crate) mod metrics;
 pub(crate) mod observe;
 pub(crate) mod probe;
 pub(crate) mod runtime;
+pub(crate) mod serve;
 pub(crate) mod socket;
 pub(crate) mod thread;
+pub(crate) mod writer;
 
 use tokio::sync::oneshot;
 use wrendns_dhcp::control::Command;
@@ -68,24 +70,34 @@ mod tests {
     use std::collections::{BTreeMap, HashMap};
     use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
     use std::path::Path;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
     use wrendns_config::{Config, DhcpConfig, DhcpPoolConfig, SafeString};
-    use wrendns_dhcp::status::PoolState;
-    use wrendns_dhcp::types::{BootMs, ClientKey};
+    use wrendns_dhcp::control::Command;
+    use wrendns_dhcp::status::{HeldBack, PoolState};
+    use wrendns_dhcp::types::{BootMs, ClientKey, Gen, LeaseRow, LeaseState, Stamp, WriteOrder};
     use wrendns_dhcp::wire::{MAGIC, MessageType, Packet, parse};
     use wrendns_net::Neighbor;
 
     use crate::discovery::runtime::Own;
 
+    use super::metrics;
     use super::observe::{
         ObserveState, observe_dns_clients, observe_neighbors, observe_packet, pool_defs,
     };
     use super::runtime::Runtime;
     use super::socket::ListenSocket;
-    use super::thread::Feeds;
+    use super::thread::{Feeds, open_and_start};
+
+    /// Serializes tests that publish into the process-wide `dhcp_handle()`.
+    fn dhcp_handle_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     fn sample_cfg(enabled: bool) -> Config {
         Config {
@@ -204,20 +216,26 @@ mod tests {
         assert!(!dir.path().join("dhcp.db").exists());
     }
 
-    /// REQ: OPS-905 - stage 2 sends nothing: `ListenSocket` exposes no send method, and no
-    /// non-test source file in `crates/wrendns/src/dhcp/` calls a UDP transmit method.
+    /// REQ: OPS-905 - `ListenSocket` exposes no transmit method, and no non-test source file in
+    /// `crates/wrendns/src/dhcp/` outside `probe.rs` calls raw UDP transmit functions directly
+    /// (serving sends go exclusively through `DhcpSocket::send_reply` -> `wrendns_net::send_v4_pktinfo`).
     #[test]
     fn ops_905_listen_only_sends_nothing() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/dhcp");
         let socket_src = std::fs::read_to_string(dir.join("socket.rs")).unwrap();
-        let socket_code: String = socket_src
+        let listen_impl = socket_src
+            .split("impl ListenSocket {")
+            .nth(1)
+            .and_then(|s| s.split("/// Serving DHCPv4 UDP socket").next())
+            .unwrap_or("");
+        let listen_code: String = listen_impl
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            !socket_code.contains("send"),
-            "socket.rs must not contain any send call or method"
+            !listen_code.contains("send"),
+            "ListenSocket must not expose any send call or method"
         );
 
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -232,7 +250,7 @@ mod tests {
             for forbidden in ["send_to(", "try_send_to(", "sendmsg(", "sendto("] {
                 assert!(
                     !prod.contains(forbidden),
-                    "{} must not call {forbidden} in listen-only stage",
+                    "{} must not call {forbidden} directly",
                     path.display()
                 );
             }
@@ -413,6 +431,7 @@ mod tests {
     /// caller / DNS runtime.
     #[test]
     fn clu_004_dhcp_commit_off_dns_runtime() {
+        let _guard = dhcp_handle_lock();
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::default();
         let cfg = sample_cfg(true);
@@ -442,6 +461,7 @@ mod tests {
     /// status/observations, and never crashes DNS.
     #[test]
     fn ops_008_bind_failure_leaves_dns_up() {
+        let _guard = dhcp_handle_lock();
         let holder = std::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
         let occupied = match holder.local_addr().unwrap() {
             std::net::SocketAddr::V4(v4) => v4,
@@ -461,7 +481,13 @@ mod tests {
         );
 
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while rt.observations().bind_error.is_none() && std::time::Instant::now() < deadline {
+        while (rt.observations().bind_error.is_none()
+            || crate::api_backend::dhcp_handle()
+                .status()
+                .pool("lan")
+                .is_none())
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(
@@ -490,5 +516,159 @@ mod tests {
             assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
             drop(first);
         });
+    }
+
+    /// REQ: OPS-905 - `Command::SetServing` re-checks the pure switch-on guard inside the DHCP
+    /// thread: when a foreign server was observed, the pool stays `ListenOnly`, sets
+    /// `HeldBack::OtherServerSeen` and `wrendns_dhcp_serving_held_back = 1`, and sends nothing.
+    #[test]
+    fn ops_905_set_serving_rechecks_guard_foreign_server_stays_listen_only() {
+        let _guard = dhcp_handle_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::default();
+        let cfg = sample_cfg(true);
+        let generation = rt.next_generation();
+        rt.reconcile(
+            generation,
+            &cfg,
+            dir.path(),
+            &standalone_own(),
+            test_feeds(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while rt.bound_port() == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let port = rt.bound_port();
+        assert_ne!(port, 0, "DHCP thread must bind its loopback test socket");
+
+        // Send a SELECTING packet naming foreign server 192.0.2.254.
+        let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let raw = build_raw_selecting(
+            [0x02, 0x00, 0x00, 0x00, 0x00, 0x77],
+            Ipv4Addr::new(192, 0, 2, 115),
+            Ipv4Addr::new(192, 0, 2, 254),
+        );
+        sender
+            .send_to(&raw, SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+            .unwrap();
+
+        while rt.observations().servers_seen.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(rt.observations().servers_seen.len(), 1);
+
+        // Request serving via Command::SetServing — thread-side guard must refuse and stay listen-only.
+        assert!(rt.send_command(Command::SetServing {
+            pool: "lan".to_owned(),
+            on: true,
+        }));
+        let wait_until = std::time::Instant::now() + Duration::from_secs(5);
+        while !metrics::is_serving_held_back("lan") && std::time::Instant::now() < wait_until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            metrics::is_serving_held_back("lan"),
+            "wrendns_dhcp_serving_held_back must be 1 when guard re-check refuses"
+        );
+        let status = crate::api_backend::dhcp_handle().status();
+        let lan = status.pool("lan").expect("lan pool present");
+        assert_eq!(lan.state, PoolState::ListenOnly);
+        assert_eq!(lan.held_back, Some(HeldBack::OtherServerSeen));
+
+        // Verify nothing was sent back to the client socket.
+        sender
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut rx = [0u8; 512];
+        assert!(
+            sender.recv_from(&mut rx).is_err(),
+            "held-back pool must remain silent on the wire"
+        );
+
+        rt.stop();
+        assert!(!metrics::is_serving_held_back("lan"));
+    }
+
+    /// REQ: CLU-903 (AC4) - all lease and wait deadlines live on `CLOCK_BOOTTIME` (`BootMs`), so
+    /// a wall-clock jump does not shorten leases, and a reboot resetting the boot clock below the
+    /// persisted mark triggers `rewrite_boot_clock` preserving remaining lease lifetime.
+    #[test]
+    fn clu_903_wall_clock_step_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = sample_cfg(true);
+        let paths = wrendns_store::dhcp::DhcpPaths::in_dir(dir.path());
+        paths.marker_file().write().unwrap();
+
+        // Boot 1 at boot clock = 1_000_000 ms (1000 s): persist an active lease expiring in 900 s.
+        let t_boot1 = BootMs::new(1_000_000);
+        let mut opened1 = open_and_start(dir.path(), &cfg.dhcp, 0, t_boot1);
+        let lease_remaining_ms = 900_000;
+        let row = LeaseRow {
+            addr: Ipv4Addr::new(192, 0, 2, 108),
+            client: Some(ClientKey::Mac([0x02, 0, 0, 0, 0, 0x88])),
+            state: LeaseState::Active,
+            e: t_boot1.plus(lease_remaining_ms),
+            p: t_boot1.plus(lease_remaining_ms + 3_600_000),
+            mclt: 900_000,
+            lease: 86_400_000,
+            conflict: None,
+            h: 0,
+            stamp: Stamp {
+                g: opened1.node_state.gens.cur,
+                n: 1,
+            },
+            ord: WriteOrder {
+                epoch: 1,
+                owner: 0,
+                seq: 1,
+                n: 1,
+            },
+        };
+        if let Some(rec) = opened1.record.as_mut() {
+            rec.heads.insert(row.stamp.g, 1);
+        }
+        let batch = wrendns_store::dhcp::Batch {
+            rows: vec![row],
+            ..Default::default()
+        };
+        let rw = opened1
+            .record
+            .as_ref()
+            .map(|r| wrendns_store::dhcp::RecordWrite {
+                file: &paths.record_file(),
+                record: r,
+                now: t_boot1,
+            });
+        opened1.store.as_mut().unwrap().commit(&batch, rw).unwrap();
+        opened1
+            .store
+            .as_mut()
+            .unwrap()
+            .write_mark(
+                t_boot1,
+                Some(&paths.record_file()),
+                Some(&paths.settle_file()),
+            )
+            .unwrap();
+        drop(opened1);
+
+        // Boot 2 after a simulated reboot where boot clock restarted at 5_000 ms (5 s).
+        // `open_and_start` must rewrite every stored boot-clock deadline onto the new boot clock
+        // so the lease still has its full 900 s remaining (never expired by wall/boot step).
+        let t_boot2 = BootMs::new(5_000);
+        let opened2 = open_and_start(dir.path(), &cfg.dhcp, 0, t_boot2);
+        let loaded_row = opened2
+            .rows
+            .iter()
+            .find(|r| r.addr == Ipv4Addr::new(192, 0, 2, 108))
+            .expect("lease row survives boot-clock rewrite");
+        assert!(loaded_row.is_active(t_boot2));
+        assert_eq!(
+            loaded_row.e.since(t_boot2),
+            lease_remaining_ms,
+            "remaining lease duration must be preserved exactly across boot-clock rewrite"
+        );
     }
 }

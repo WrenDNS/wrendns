@@ -1,0 +1,1123 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: OPS-008, OPS-905, CLU-903 (T51.3 stage 3, ADR-1132) - DHCPv4 serving dispatch, reply
+//! source selection, listen-only "would-have-done" evaluation, and thread-side guard re-check.
+//!
+//! Pure-ish dispatch layer between the UDP socket / SQLite writer and the pure rules in
+//! `wrendns_dhcp::rules::{lease, guard, pick}`. Every wire reply built here pairs option 54 with
+//! the node's own non-VIP address (`select_server_ip`) and passes that exact address to
+//! `IP_PKTINFO` (`ipi_spec_dst`).
+
+use std::net::Ipv4Addr;
+
+use wrendns_config::{DhcpConfig, DhcpPoolConfig};
+use wrendns_dhcp::rules::guard::{
+    GatewayReadStatus, PoolRange, RouterDhcpRange, SwitchOnInput, SwitchOnOutcome, SwitchOnRefusal,
+    UnreadablePolicy, switch_on_check,
+};
+use wrendns_dhcp::rules::lease::{
+    ClientRequest, LeaseBook, LeaseDecision, LeaseEffect, RequestKind, handle_request,
+};
+use wrendns_dhcp::rules::node::NodeState;
+use wrendns_dhcp::rules::pick::PoolDef;
+use wrendns_dhcp::status::HeldBack;
+use wrendns_dhcp::types::{BootMs, DurMs};
+use wrendns_dhcp::wire::{MessageType, Packet, Reply, ReplyConfig, build, destination};
+use wrendns_net::Ipv4Interface;
+
+use super::observe::{ObserveState, WouldHaveDone};
+use super::writer::{QueuedReply, WriteGate};
+
+/// Result of dispatching one incoming packet while serving.
+#[derive(Debug, Default)]
+pub(crate) struct ServeOutcome {
+    /// Wire reply with NO store persistence effects (e.g., `OFFER`, `INFORM-ACK`, stateless `NAK`)
+    /// that can be transmitted immediately.
+    pub(crate) immediate_reply: Option<QueuedReply>,
+    /// Wire reply paired with store persistence effects (`ACK` or conflict `NAK`) that MUST wait
+    /// for `PendingCommit::flush` to succeed before sending.
+    pub(crate) queued_reply: Option<QueuedReply>,
+    /// Persistence effects to enqueue in [`super::writer::PendingCommit`].
+    pub(crate) effects: Vec<LeaseEffect>,
+    /// True when this packet was renewed during a safety wait (`Wl`).
+    pub(crate) renewed_in_wait: bool,
+    /// True when a client asked for an address (`DISCOVER` / `REQUEST`) and received no answer.
+    pub(crate) unanswered: bool,
+    /// True when a lease row write occurred (recorded in [`WriteGate`]).
+    pub(crate) wrote_lease: bool,
+}
+
+/// Selects the node's own non-VIP IPv4 address and interface index for `pool`.
+///
+/// REQ: OPS-008 - option 54 and `IP_PKTINFO`'s `ipi_spec_dst` must always be this node's own
+/// address on the pool subnet, never a keepalived VIP. On Linux, `getifaddrs` lists an
+/// interface's primary address first and secondary VIPs after (or as `/32`), so picking the
+/// first non-`/32` address on the matching non-container interface avoids VIPs cleanly.
+pub(crate) fn select_server_ip(
+    pool: &PoolDef,
+    ifaces: &[Ipv4Interface],
+    own_ips: &[Ipv4Addr],
+    incoming_ifindex: Option<u32>,
+) -> Option<(Ipv4Addr, u32)> {
+    let pick_on = |iface: &Ipv4Interface| -> Option<(Ipv4Addr, u32)> {
+        if crate::discovery::sources::is_container_or_overlay(&iface.name) {
+            return None;
+        }
+        // Prefer exact pool prefix (first/primary address), then any non-/32 address in network.
+        if let Some(a) = iface
+            .addrs
+            .iter()
+            .find(|a| a.prefix == pool.prefix && pool.in_network(a.addr))
+        {
+            return Some((a.addr, iface.ifindex));
+        }
+        iface
+            .addrs
+            .iter()
+            .find(|a| a.prefix < 32 && pool.in_network(a.addr))
+            .map(|a| (a.addr, iface.ifindex))
+    };
+
+    if let Some(idx) = incoming_ifindex.filter(|&i| i != 0)
+        && let Some(iface) = ifaces.iter().find(|i| i.ifindex == idx)
+        && let Some(found) = pick_on(iface)
+    {
+        return Some(found);
+    }
+
+    for iface in ifaces {
+        if let Some(found) = pick_on(iface) {
+            return Some(found);
+        }
+    }
+
+    // Fallback for synthetic/loopback test feeds where the pool subnet is not on a physical NIC.
+    own_ips
+        .iter()
+        .copied()
+        .find(|ip| pool.in_network(*ip))
+        .map(|ip| (ip, incoming_ifindex.unwrap_or(0)))
+}
+
+/// Chooses the pool matching `pkt` (returns index into `pools` / `cfg.pool` and reference).
+pub(crate) fn select_pool<'a>(
+    pkt: &Packet,
+    pools: &'a [PoolDef],
+    incoming_dst: Option<Ipv4Addr>,
+    ifaces: &[Ipv4Interface],
+    incoming_ifindex: Option<u32>,
+) -> Option<(usize, &'a PoolDef)> {
+    let by_addr = |addr: Ipv4Addr| -> Option<(usize, &'a PoolDef)> {
+        if addr.is_unspecified() || addr.is_broadcast() {
+            return None;
+        }
+        pools.iter().enumerate().find(|(_, p)| p.in_network(addr))
+    };
+
+    if let Some(found) = by_addr(pkt.ciaddr) {
+        return Some(found);
+    }
+    if let Some(req) = pkt.requested
+        && let Some(found) = by_addr(req)
+    {
+        return Some(found);
+    }
+    if let Some(sid) = pkt.server_id
+        && let Some(found) = by_addr(sid)
+    {
+        return Some(found);
+    }
+    if let Some(dst) = incoming_dst
+        && let Some(found) = by_addr(dst)
+    {
+        return Some(found);
+    }
+    if let Some(idx) = incoming_ifindex.filter(|&i| i != 0)
+        && let Some(iface) = ifaces.iter().find(|i| i.ifindex == idx)
+    {
+        for a in &iface.addrs {
+            if let Some(found) = by_addr(a.addr) {
+                return Some(found);
+            }
+        }
+    }
+    if pools.len() == 1 {
+        return pools.first().map(|p| (0, p));
+    }
+    None
+}
+
+/// Builds the wire [`ReplyConfig`] for `pool_cfg` and `server_ip`.
+pub(crate) fn reply_config_for(
+    pool_cfg: &DhcpPoolConfig,
+    pool_def: &PoolDef,
+    server_ip: Ipv4Addr,
+    lease_secs: u32,
+) -> ReplyConfig {
+    let mask = if (1..=32).contains(&pool_def.prefix) {
+        Ipv4Addr::from(u32::MAX << (32 - u32::from(pool_def.prefix)))
+    } else {
+        Ipv4Addr::new(255, 255, 255, 0)
+    };
+    ReplyConfig {
+        server_ip,
+        mask,
+        router: pool_cfg.router,
+        dns: pool_cfg.dns.clone(),
+        ntp: pool_cfg.ntp.clone(),
+        domain: pool_cfg.domain.as_ref().map(|d| d.as_str().to_owned()),
+        search: pool_cfg
+            .search
+            .iter()
+            .map(|s| s.as_str().to_owned())
+            .collect(),
+        lease_secs,
+    }
+}
+
+/// Normalizes a parsed wire [`Packet`] into a pure [`ClientRequest`].
+///
+/// Skips our own active Check now probe MAC (ADR-907) and strips host names at privacy level 2+
+/// (AC9).
+pub(crate) fn packet_to_client_request(
+    pkt: &Packet,
+    incoming_dst: Option<Ipv4Addr>,
+    privacy_level: u8,
+) -> Option<ClientRequest> {
+    if pkt.hlen >= 6 {
+        let [b0, b1, b2, b3, b4, b5, ..] = pkt.chaddr;
+        if super::probe::is_probe_mac([b0, b1, b2, b3, b4, b5]) {
+            return None;
+        }
+    }
+    let client = pkt.client_key();
+    let hostname = if privacy_level >= 2 {
+        None
+    } else {
+        pkt.hostname.clone()
+    };
+    match pkt.msg_type {
+        MessageType::Discover => Some(ClientRequest::Discover {
+            client,
+            requested: pkt.requested,
+            hostname,
+        }),
+        MessageType::Request => {
+            let kind = if pkt.server_id.is_some() {
+                RequestKind::Selecting
+            } else if pkt.ciaddr.is_unspecified() {
+                RequestKind::InitReboot
+            } else if incoming_dst.is_some_and(Ipv4Addr::is_broadcast) {
+                RequestKind::Rebinding
+            } else {
+                RequestKind::Renewing
+            };
+            Some(ClientRequest::Request {
+                client,
+                kind,
+                ciaddr: (!pkt.ciaddr.is_unspecified()).then_some(pkt.ciaddr),
+                requested: pkt.requested,
+                server_id: pkt.server_id,
+                hostname,
+            })
+        }
+        MessageType::Release => (!pkt.ciaddr.is_unspecified()).then_some(ClientRequest::Release {
+            client,
+            ciaddr: pkt.ciaddr,
+        }),
+        MessageType::Decline => pkt
+            .requested
+            .filter(|a| !a.is_unspecified())
+            .or_else(|| (!pkt.ciaddr.is_unspecified()).then_some(pkt.ciaddr))
+            .map(|addr| ClientRequest::Decline { client, addr }),
+        MessageType::Inform => (!pkt.ciaddr.is_unspecified()).then_some(ClientRequest::Inform {
+            client,
+            ciaddr: pkt.ciaddr,
+        }),
+        MessageType::Offer | MessageType::Ack | MessageType::Nak => None,
+    }
+}
+
+/// Evaluates `pkt` against a read-only clone of `node` and `book` so listen-only mode records
+/// accurately what WrenDNS *would* have answered without mutating state or sending anything.
+///
+/// REQ: OPS-905 (T51.3 stage 3).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_listen_only(
+    node: &NodeState,
+    book: &LeaseBook,
+    pool: &PoolDef,
+    server_ip: Ipv4Addr,
+    pkt: &Packet,
+    incoming_dst: Option<Ipv4Addr>,
+    privacy_level: u8,
+    now: BootMs,
+) -> Option<WouldHaveDone> {
+    let req = packet_to_client_request(pkt, incoming_dst, privacy_level)?;
+    let mut sim_node = node.clone();
+    let mut sim_book = book.clone();
+    let (decision, _fx) = handle_request(&mut sim_node, &mut sim_book, pool, server_ip, req, now);
+    let fallback_ip = pkt
+        .requested
+        .filter(|a| !a.is_unspecified())
+        .or_else(|| (!pkt.ciaddr.is_unspecified()).then_some(pkt.ciaddr));
+    let (action, ip, reason) = match decision {
+        LeaseDecision::Offer { addr, .. } => ("would-offer", Some(addr), "listen-only".to_owned()),
+        LeaseDecision::Ack {
+            addr,
+            renewed_in_wait,
+            ..
+        } => (
+            if renewed_in_wait {
+                "would-renew-in-wait"
+            } else {
+                "would-ack"
+            },
+            Some(addr),
+            "listen-only".to_owned(),
+        ),
+        LeaseDecision::Nak { reason } => ("would-nak", fallback_ip, reason.to_owned()),
+        LeaseDecision::InformAck => (
+            "would-inform-ack",
+            (!pkt.ciaddr.is_unspecified()).then_some(pkt.ciaddr),
+            "listen-only".to_owned(),
+        ),
+        LeaseDecision::Silent { reason } => ("silent", fallback_ip, reason.to_owned()),
+    };
+    Some(WouldHaveDone {
+        pool: pool.name.clone(),
+        client: pkt.mac_text(),
+        ip,
+        action: action.to_owned(),
+        reason,
+        at: now,
+    })
+}
+
+/// Processes one client packet in serving mode through S2-D2's pure [`handle_request`], enforcing
+/// the 50 writes/s [`WriteGate`] (renewals prioritized over DISCOVERs) and pairing every wire
+/// reply with `server_ip` (both option 54 and `IP_PKTINFO` source).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn process_serving_packet(
+    node: &mut NodeState,
+    book: &mut LeaseBook,
+    gate: &mut WriteGate,
+    pool: &PoolDef,
+    pool_cfg: &DhcpPoolConfig,
+    server_ip: Ipv4Addr,
+    ifindex: u32,
+    pkt: &Packet,
+    incoming_dst: Option<Ipv4Addr>,
+    privacy_level: u8,
+    client_port: u16,
+    server_port: u16,
+    now: BootMs,
+) -> ServeOutcome {
+    let Some(req) = packet_to_client_request(pkt, incoming_dst, privacy_level) else {
+        return ServeOutcome::default();
+    };
+
+    match &req {
+        ClientRequest::Discover { .. } => {
+            if !gate.allow_discover(now) {
+                return ServeOutcome {
+                    unanswered: true,
+                    ..ServeOutcome::default()
+                };
+            }
+        }
+        ClientRequest::Request {
+            kind: RequestKind::Selecting | RequestKind::InitReboot,
+            ..
+        } => {
+            if !gate.allow_new_grant(now) {
+                return ServeOutcome {
+                    unanswered: true,
+                    ..ServeOutcome::default()
+                };
+            }
+        }
+        ClientRequest::Request {
+            kind: RequestKind::Renewing | RequestKind::Rebinding,
+            ..
+        }
+        | ClientRequest::Release { .. }
+        | ClientRequest::Decline { .. }
+        | ClientRequest::Inform { .. } => {}
+    }
+
+    let is_ask = matches!(
+        req,
+        ClientRequest::Discover { .. } | ClientRequest::Request { .. }
+    );
+    let (decision, effects) = handle_request(node, book, pool, server_ip, req, now);
+
+    let wrote_lease = effects
+        .iter()
+        .any(|e| matches!(e, LeaseEffect::CommitRow(_)));
+    if wrote_lease {
+        gate.record_write(now);
+    }
+
+    let (reply_opt, lease_secs, renewed_in_wait, unanswered) = match decision {
+        LeaseDecision::Offer {
+            addr, lease_secs, ..
+        } => (
+            Some(Reply {
+                msg_type: MessageType::Offer,
+                yiaddr: addr,
+            }),
+            lease_secs,
+            false,
+            false,
+        ),
+        LeaseDecision::Ack {
+            addr,
+            lease_secs,
+            renewed_in_wait,
+            ..
+        } => (
+            Some(Reply {
+                msg_type: MessageType::Ack,
+                yiaddr: addr,
+            }),
+            lease_secs,
+            renewed_in_wait,
+            false,
+        ),
+        LeaseDecision::Nak { .. } => (
+            Some(Reply {
+                msg_type: MessageType::Nak,
+                yiaddr: Ipv4Addr::UNSPECIFIED,
+            }),
+            0,
+            false,
+            false,
+        ),
+        LeaseDecision::InformAck => (
+            Some(Reply {
+                msg_type: MessageType::Ack,
+                yiaddr: Ipv4Addr::UNSPECIFIED,
+            }),
+            0,
+            false,
+            false,
+        ),
+        LeaseDecision::Silent { reason } => {
+            (None, 0, false, is_ask && reason != "other-server-selected")
+        }
+    };
+
+    let built = reply_opt.map(|reply| {
+        let rc = reply_config_for(pool_cfg, pool, server_ip, lease_secs);
+        let payload = build(&rc, pkt, &reply);
+        let dest = destination(pkt, &reply, client_port, server_port);
+        QueuedReply {
+            payload,
+            dest,
+            src_ip: server_ip,
+            ifindex,
+        }
+    });
+
+    if effects.is_empty() {
+        ServeOutcome {
+            immediate_reply: built,
+            queued_reply: None,
+            effects,
+            renewed_in_wait,
+            unanswered,
+            wrote_lease,
+        }
+    } else {
+        ServeOutcome {
+            immediate_reply: None,
+            queued_reply: built,
+            effects,
+            renewed_in_wait,
+            unanswered,
+            wrote_lease,
+        }
+    }
+}
+
+/// Runs S2-D2's pure [`switch_on_check`] inside the DHCP thread for `pool_name` (or all pools),
+/// using what the thread itself observes (listen-only start at this boot, foreign servers seen,
+/// configured pools, router DHCP-on overlaps, and UniFi readability).
+///
+/// REQ: OPS-905 (T51.3 stage 3) - guarantees serving never activates when a blocker is present,
+/// regardless of what set the serving flag.
+pub(crate) fn recheck_serving_guard(
+    cfg: &DhcpConfig,
+    pool_name: &str,
+    node_state: &NodeState,
+    obs: &ObserveState,
+    router_nets: &[crate::routers::Network],
+    unifi_routers: &[String],
+    now: BootMs,
+) -> SwitchOnOutcome {
+    let matching_pools: Vec<&DhcpPoolConfig> = cfg
+        .pool
+        .iter()
+        .filter(|p| pool_name == "*" || p.name.as_str() == pool_name)
+        .collect();
+    let pool_ranges: Vec<PoolRange> = matching_pools
+        .iter()
+        .map(|p| PoolRange {
+            name: p.name.as_str().to_owned(),
+            start: p.range_start,
+            end: p.range_end,
+        })
+        .collect();
+    let min_ms: DurMs = matching_pools
+        .iter()
+        .map(|p| i64::from(p.listen_only_min_secs).saturating_mul(1000))
+        .max()
+        .unwrap_or(i64::from(wrendns_config::dhcp::LISTEN_ONLY_MIN_SECS) * 1000);
+
+    let mut servers_seen: Vec<Ipv4Addr> = Vec::new();
+    for p in &matching_pools {
+        for s in obs.servers_for(p.name.as_str()) {
+            if !servers_seen.contains(&s.addr) {
+                servers_seen.push(s.addr);
+            }
+        }
+    }
+
+    let router_ranges: Vec<RouterDhcpRange> = router_nets
+        .iter()
+        .filter_map(|n| {
+            let (start, end) = (n.dhcp_start?, n.dhcp_stop?);
+            Some(RouterDhcpRange {
+                router: n.router.clone(),
+                network_name: n.name.clone(),
+                start,
+                end,
+            })
+        })
+        .collect();
+
+    let gateway_status = if unifi_routers.is_empty() {
+        GatewayReadStatus::NoUniFiConfigured
+    } else if obs.unifi_unreadable() {
+        GatewayReadStatus::Unreadable {
+            routers: unifi_routers.to_vec(),
+        }
+    } else {
+        GatewayReadStatus::ReadOk
+    };
+
+    switch_on_check(&SwitchOnInput {
+        listen_since: node_state.listen.since,
+        now,
+        minimum: min_ms,
+        servers_seen: &servers_seen,
+        pools: &pool_ranges,
+        router_ranges: &router_ranges,
+        gateway_status: &gateway_status,
+        // Owner Q1 default: fail closed when a configured UniFi gateway cannot be read.
+        unreadable_policy: UnreadablePolicy::Refuse,
+    })
+}
+
+/// Maps the first refusal from [`switch_on_check`] into a [`HeldBack`] status value.
+pub(crate) fn refusal_to_held_back(reasons: &[SwitchOnRefusal]) -> HeldBack {
+    for r in reasons {
+        if matches!(r, SwitchOnRefusal::OtherServerSeen { .. }) {
+            return HeldBack::OtherServerSeen;
+        }
+    }
+    for r in reasons {
+        if matches!(r, SwitchOnRefusal::UnifiOverlap { .. }) {
+            return HeldBack::UnifiOverlap;
+        }
+    }
+    for r in reasons {
+        if matches!(r, SwitchOnRefusal::UnreadableGateway { .. }) {
+            return HeldBack::Unreadable;
+        }
+    }
+    for r in reasons {
+        if let SwitchOnRefusal::MinimumListenOnlyNotElapsed { until } = r {
+            return HeldBack::MinimumListenOnly { until: *until };
+        }
+    }
+    HeldBack::ListenOnlyAtStart
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+
+    use wrendns_config::{DhcpConfig, DhcpPoolConfig, SafeString};
+    use wrendns_dhcp::rules::lease::{LeaseBook, begin_takeover};
+    use wrendns_dhcp::rules::node::{Event, step};
+    use wrendns_dhcp::rules::start::{
+        Beside, RecordRead, StartConfig, StartInput, StoreRead, start,
+    };
+    use wrendns_dhcp::types::{BootMs, ClientKey, HOUR, LeaseState, MIN, NodeRecord};
+    use wrendns_dhcp::wire::{MAGIC, MessageType, Packet};
+    use wrendns_net::{IfaceAddr, Ipv4Interface};
+    use wrendns_store::dhcp::{DhcpPaths, DhcpStore};
+
+    use super::*;
+    use crate::dhcp::observe::{ObserveState, pool_defs};
+    use crate::dhcp::socket::DhcpSocket;
+    use crate::dhcp::thread::open_and_start;
+    use crate::dhcp::writer::{PendingCommit, WriteGate};
+
+    fn sample_pool_cfg() -> DhcpPoolConfig {
+        DhcpPoolConfig {
+            name: SafeString::new("lan").unwrap(),
+            network: SafeString::new("192.0.2.0/24").unwrap(),
+            range_start: Ipv4Addr::new(192, 0, 2, 100),
+            range_end: Ipv4Addr::new(192, 0, 2, 120),
+            router: Some(Ipv4Addr::new(192, 0, 2, 1)),
+            dns: Vec::new(),
+            domain: Some(SafeString::new("lan.test").unwrap()),
+            search: Vec::new(),
+            ntp: Vec::new(),
+            lease_time_secs: 86_400,
+            t1_secs: None,
+            t2_secs: None,
+            mclt_secs: 900,
+            previous_lease_time_secs: None,
+            previous_mclt_secs: None,
+            exclusions: Vec::new(),
+            listen_only_min_secs: 600,
+        }
+    }
+
+    fn sample_dhcp_cfg() -> DhcpConfig {
+        DhcpConfig {
+            enabled: true,
+            eligible_nodes: Vec::new(),
+            pool: vec![sample_pool_cfg()],
+            reservation: Vec::new(),
+        }
+    }
+
+    fn fresh_node(now: BootMs) -> NodeState {
+        start(StartInput {
+            node: 0,
+            now,
+            fresh_gen: 1,
+            store: StoreRead::Absent,
+            record: RecordRead::Absent,
+            beside: Beside {
+                marker: true,
+                ..Beside::default()
+            },
+            config: StartConfig {
+                lease: 24 * HOUR,
+                mclt: 15 * MIN,
+                prev_lease: None,
+                prev_mclt: None,
+            },
+        })
+        .state
+    }
+
+    fn pkt(
+        msg_type: MessageType,
+        mac: [u8; 6],
+        ciaddr: Ipv4Addr,
+        requested: Option<Ipv4Addr>,
+        server_id: Option<Ipv4Addr>,
+    ) -> Packet {
+        let mut hw = [0u8; 16];
+        hw[..6].copy_from_slice(&mac);
+        Packet {
+            xid: 0x2233_4455,
+            flags: 0,
+            ciaddr,
+            giaddr: Ipv4Addr::UNSPECIFIED,
+            chaddr: hw,
+            hlen: 6,
+            htype: 1,
+            msg_type,
+            requested,
+            server_id,
+            client_id: None,
+            hostname: Some("workstation-1".to_owned()),
+            param_list: vec![1, 3, 6],
+            max_size: None,
+        }
+    }
+
+    /// Reads option 54 (Server Identifier) out of a raw BOOTREPLY buffer.
+    fn extract_option_54(reply: &[u8]) -> Option<Ipv4Addr> {
+        if reply.len() < 240 || reply.get(236..240) != Some(MAGIC.as_slice()) {
+            return None;
+        }
+        let mut i = 240;
+        while i < reply.len() {
+            let code = reply[i];
+            if code == 255 {
+                break;
+            }
+            if code == 0 {
+                i += 1;
+                continue;
+            }
+            let len = usize::from(*reply.get(i + 1)?);
+            let data = reply.get(i + 2..i + 2 + len)?;
+            if code == 54 && len == 4 {
+                return Some(Ipv4Addr::new(data[0], data[1], data[2], data[3]));
+            }
+            i += 2 + len;
+        }
+        None
+    }
+
+    /// REQ: OPS-008 - reply source address equals option 54 (and never selects a VIP over the
+    /// interface's primary address). Verified end-to-end across a real UDP `IP_PKTINFO` send.
+    #[test]
+    fn ops_008_reply_source_equals_option_54() {
+        let cfg = sample_dhcp_cfg();
+        let pools = pool_defs(&cfg);
+        let pool = &pools[0];
+
+        // 1. With a keepalived VIP on the same interface (both secondary /24 and /32),
+        //    select_server_ip always chooses the interface's own primary IP, never the VIP.
+        let ifaces = vec![Ipv4Interface {
+            name: "eth0".to_owned(),
+            ifindex: 2,
+            addrs: vec![
+                IfaceAddr {
+                    addr: Ipv4Addr::new(192, 0, 2, 10),
+                    prefix: 24,
+                },
+                IfaceAddr {
+                    addr: Ipv4Addr::new(192, 0, 2, 250),
+                    prefix: 24,
+                },
+                IfaceAddr {
+                    addr: Ipv4Addr::new(192, 0, 2, 251),
+                    prefix: 32,
+                },
+            ],
+        }];
+        assert_eq!(
+            select_server_ip(pool, &ifaces, &[], Some(2)),
+            Some((Ipv4Addr::new(192, 0, 2, 10), 2))
+        );
+
+        // 2. End-to-end UDP reply via DhcpSocket::send_reply (IP_PKTINFO) over loopback:
+        //    observed UDP source IP == option 54 inside the received DHCP reply.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let client_sock =
+                tokio::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+                    .await
+                    .unwrap();
+            let client_port = match client_sock.local_addr().unwrap() {
+                SocketAddr::V4(v4) => v4.port(),
+                SocketAddr::V6(_) => panic!("expected v4"),
+            };
+            let server_sock =
+                DhcpSocket::bind_for_test(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+            let server_port = server_sock.local_addr().unwrap().port();
+
+            let mut lo_pool_cfg = sample_pool_cfg();
+            lo_pool_cfg.network = SafeString::new("127.0.0.0/8").unwrap();
+            lo_pool_cfg.range_start = Ipv4Addr::new(127, 0, 0, 10);
+            lo_pool_cfg.range_end = Ipv4Addr::new(127, 0, 0, 20);
+            lo_pool_cfg.router = Some(Ipv4Addr::LOCALHOST);
+            let lo_cfg = DhcpConfig {
+                enabled: true,
+                eligible_nodes: Vec::new(),
+                pool: vec![lo_pool_cfg.clone()],
+                reservation: Vec::new(),
+            };
+            let lo_pools = pool_defs(&lo_cfg);
+
+            let mut node = fresh_node(BootMs::new(1_000));
+            let mut book = LeaseBook::default();
+            let mut gate = WriteGate::default();
+            let req_pkt = pkt(
+                MessageType::Inform,
+                [0x02, 0, 0, 0, 0, 0x09],
+                Ipv4Addr::LOCALHOST,
+                None,
+                None,
+            );
+            let out = process_serving_packet(
+                &mut node,
+                &mut book,
+                &mut gate,
+                &lo_pools[0],
+                &lo_pool_cfg,
+                Ipv4Addr::LOCALHOST,
+                0,
+                &req_pkt,
+                Some(Ipv4Addr::LOCALHOST),
+                0,
+                client_port,
+                server_port,
+                BootMs::new(1_000),
+            );
+            let q = out.immediate_reply.expect("INFORM yields immediate ACK");
+            assert_eq!(q.src_ip, Ipv4Addr::LOCALHOST);
+            assert_eq!(q.dest, SocketAddrV4::new(Ipv4Addr::LOCALHOST, client_port));
+            server_sock
+                .send_reply(&q.payload, q.dest, q.src_ip, q.ifindex)
+                .await
+                .unwrap();
+
+            let mut rx = vec![0u8; 1500];
+            let (n, src) = client_sock.recv_from(&mut rx).await.unwrap();
+            let src_ip = match src {
+                SocketAddr::V4(v4) => *v4.ip(),
+                SocketAddr::V6(_) => panic!("expected v4"),
+            };
+            let opt54 = extract_option_54(&rx[..n]).expect("reply must carry option 54");
+            assert_eq!(src_ip, opt54, "UDP source IP must equal DHCP option 54");
+        });
+    }
+
+    /// REQ: OPS-905 - a DECLINE from the lease holder marks the address ABANDONED (client = None)
+    /// and persists it to the store so the next client skips it; a forged DECLINE from a
+    /// non-holder is ignored (rule 9).
+    #[test]
+    fn ops_905_decline_marks_abandoned() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DhcpPaths::in_dir(dir.path());
+        let rec_file = paths.record_file();
+        let (mut store, _) = DhcpStore::open(&paths.store, 0).unwrap();
+        let cfg = sample_dhcp_cfg();
+        let pools = pool_defs(&cfg);
+        let pool_cfg = &cfg.pool[0];
+        let server_ip = Ipv4Addr::new(192, 0, 2, 2);
+        let now = BootMs::new(10_000);
+
+        let mut node = fresh_node(now);
+        let mut book = LeaseBook::default();
+        let mut gate = WriteGate::default();
+        let mut pending = PendingCommit::default();
+        let mut record = NodeRecord::single(0, 1, 15 * MIN, 24 * HOUR);
+        let holder_mac = [0x02, 0, 0, 0, 0, 0x11];
+        let other_mac = [0x02, 0, 0, 0, 0, 0x22];
+
+        // Grant 192.0.2.100 to holder.
+        let disc = pkt(
+            MessageType::Discover,
+            holder_mac,
+            Ipv4Addr::UNSPECIFIED,
+            None,
+            None,
+        );
+        let _ = process_serving_packet(
+            &mut node, &mut book, &mut gate, &pools[0], pool_cfg, server_ip, 0, &disc, None, 0, 68,
+            67, now,
+        );
+        let sel = pkt(
+            MessageType::Request,
+            holder_mac,
+            Ipv4Addr::UNSPECIFIED,
+            Some(Ipv4Addr::new(192, 0, 2, 100)),
+            Some(server_ip),
+        );
+        let ack_out = process_serving_packet(
+            &mut node, &mut book, &mut gate, &pools[0], pool_cfg, server_ip, 0, &sel, None, 0, 68,
+            67, now,
+        );
+        assert!(ack_out.queued_reply.is_some());
+        pending.push_effects(&ack_out.effects, Some(&mut record), 0, now);
+        let _ = pending
+            .flush(Some(&mut store), &rec_file, Some(&record), now)
+            .unwrap();
+
+        // Forged DECLINE from a different MAC is ignored.
+        let forged = pkt(
+            MessageType::Decline,
+            other_mac,
+            Ipv4Addr::UNSPECIFIED,
+            Some(Ipv4Addr::new(192, 0, 2, 100)),
+            Some(server_ip),
+        );
+        let forged_out = process_serving_packet(
+            &mut node,
+            &mut book,
+            &mut gate,
+            &pools[0],
+            pool_cfg,
+            server_ip,
+            0,
+            &forged,
+            None,
+            0,
+            68,
+            67,
+            now.plus(1_000),
+        );
+        assert!(forged_out.effects.is_empty());
+        assert_eq!(
+            book.rows[&Ipv4Addr::new(192, 0, 2, 100)].state,
+            LeaseState::Active
+        );
+
+        // Holder's DECLINE marks 192.0.2.100 ABANDONED with client = None.
+        let decline = pkt(
+            MessageType::Decline,
+            holder_mac,
+            Ipv4Addr::UNSPECIFIED,
+            Some(Ipv4Addr::new(192, 0, 2, 100)),
+            Some(server_ip),
+        );
+        let dec_out = process_serving_packet(
+            &mut node,
+            &mut book,
+            &mut gate,
+            &pools[0],
+            pool_cfg,
+            server_ip,
+            0,
+            &decline,
+            None,
+            0,
+            68,
+            67,
+            now.plus(2_000),
+        );
+        assert!(dec_out.immediate_reply.is_none() && dec_out.queued_reply.is_none());
+        pending.push_effects(&dec_out.effects, Some(&mut record), 0, now.plus(2_000));
+        let _ = pending
+            .flush(Some(&mut store), &rec_file, Some(&record), now.plus(2_000))
+            .unwrap();
+
+        let row = &book.rows[&Ipv4Addr::new(192, 0, 2, 100)];
+        assert_eq!(row.state, LeaseState::Abandoned);
+        assert!(row.client.is_none());
+        let persisted = store.load().unwrap();
+        let p_row = persisted
+            .rows
+            .iter()
+            .find(|r| r.addr == Ipv4Addr::new(192, 0, 2, 100))
+            .unwrap();
+        assert_eq!(p_row.state, LeaseState::Abandoned);
+        assert!(p_row.client.is_none());
+    }
+
+    /// REQ: CLU-903 (AC5) - an emptied/lost lease store starts `Wl`, stops new grants
+    /// (DISCOVER/SELECTING get silence), and still renews REBINDING clients up to MCLT.
+    #[test]
+    fn clu_903_emptied_store_stops_new_still_renews_rebinding() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DhcpPaths::in_dir(dir.path());
+        let cfg = sample_dhcp_cfg();
+        let pools = pool_defs(&cfg);
+        let pool_cfg = &cfg.pool[0];
+        let server_ip = Ipv4Addr::new(192, 0, 2, 2);
+        let now = BootMs::new(50_000);
+
+        // Existing record file from a previous serving run, but dhcp.db is absent (emptied/lost).
+        let rec = NodeRecord::single(0, 1, 15 * MIN, 24 * HOUR);
+        paths
+            .record_file()
+            .write(&rec, BootMs::new(40_000))
+            .unwrap();
+
+        let mut opened = open_and_start(dir.path(), &cfg, 0, now);
+        assert!(
+            opened.node_state.book.any_running(now),
+            "emptied store beside an existing record must start Wl"
+        );
+        let mut book = LeaseBook::from_loaded(opened.rows.clone(), opened.reuse.clone(), 1);
+        let mut gate = WriteGate::default();
+
+        // New DISCOVER gets silence during Wl.
+        let disc = pkt(
+            MessageType::Discover,
+            [0x02, 0, 0, 0, 0, 0x31],
+            Ipv4Addr::UNSPECIFIED,
+            None,
+            None,
+        );
+        let d_out = process_serving_packet(
+            &mut opened.node_state,
+            &mut book,
+            &mut gate,
+            &pools[0],
+            pool_cfg,
+            server_ip,
+            0,
+            &disc,
+            None,
+            0,
+            68,
+            67,
+            now,
+        );
+        assert!(d_out.immediate_reply.is_none() && d_out.queued_reply.is_none());
+        assert!(d_out.unanswered);
+
+        // REBINDING client with ciaddr and no option 50 STILL renews up to MCLT.
+        let rebind = pkt(
+            MessageType::Request,
+            [0x02, 0, 0, 0, 0, 0x32],
+            Ipv4Addr::new(192, 0, 2, 105),
+            None,
+            None,
+        );
+        let r_out = process_serving_packet(
+            &mut opened.node_state,
+            &mut book,
+            &mut gate,
+            &pools[0],
+            pool_cfg,
+            server_ip,
+            0,
+            &rebind,
+            Some(Ipv4Addr::BROADCAST),
+            0,
+            68,
+            67,
+            now,
+        );
+        assert!(
+            r_out.queued_reply.is_some(),
+            "REBINDING must receive DHCPACK during Wl"
+        );
+        assert!(r_out.renewed_in_wait);
+        assert_eq!(
+            book.rows[&Ipv4Addr::new(192, 0, 2, 105)].client,
+            Some(ClientKey::Mac([0x02, 0, 0, 0, 0, 0x32]))
+        );
+    }
+
+    /// REQ: CLU-903 (AC11) - taking over another server's pool starts `Wl` and grants no new
+    /// address until `Wl` ends (while continuing to renew REBINDING clients).
+    #[test]
+    fn clu_903_takeover_no_new_address_until_wl_end() {
+        let cfg = sample_dhcp_cfg();
+        let pools = pool_defs(&cfg);
+        let pool_cfg = &cfg.pool[0];
+        let server_ip = Ipv4Addr::new(192, 0, 2, 2);
+        let t0 = BootMs::new(10_000);
+
+        let mut node = fresh_node(t0);
+        let mut book = LeaseBook::default();
+        let mut gate = WriteGate::default();
+
+        // Takeover starts Wl.
+        let fx = begin_takeover(&mut node, t0);
+        assert!(!fx.is_empty());
+        assert!(node.book.any_running(t0));
+
+        // While Wl runs: DISCOVER gets silence.
+        let disc = pkt(
+            MessageType::Discover,
+            [0x02, 0, 0, 0, 0, 0x41],
+            Ipv4Addr::UNSPECIFIED,
+            None,
+            None,
+        );
+        let during = process_serving_packet(
+            &mut node,
+            &mut book,
+            &mut gate,
+            &pools[0],
+            pool_cfg,
+            server_ip,
+            0,
+            &disc,
+            None,
+            0,
+            68,
+            67,
+            t0.plus(5_000),
+        );
+        assert!(during.immediate_reply.is_none() && during.queued_reply.is_none());
+
+        // Advance past Wl end and tick.
+        let wl_end = node.book.longest(t0).unwrap().until;
+        let after = wl_end.plus(1_000);
+        let (next_node, _tick_fx) = step(node, Event::Tick, after);
+        node = next_node;
+        assert!(!node.book.any_running(after));
+
+        // Now DISCOVER yields DHCPOFFER.
+        let offered = process_serving_packet(
+            &mut node, &mut book, &mut gate, &pools[0], pool_cfg, server_ip, 0, &disc, None, 0, 68,
+            67, after,
+        );
+        assert!(
+            offered.immediate_reply.is_some(),
+            "DISCOVER must receive OFFER once Wl ends"
+        );
+    }
+
+    /// REQ: OPS-905 - listen-only mode evaluates packets read-only through the pure rules and
+    /// records exact `WouldHaveDone` entries without mutating leases or transmitting anything.
+    #[test]
+    fn ops_905_listen_only_records_would_have_done() {
+        let cfg = sample_dhcp_cfg();
+        let pools = pool_defs(&cfg);
+        let server_ip = Ipv4Addr::new(192, 0, 2, 2);
+        let now = BootMs::new(10_000);
+        let node = fresh_node(now);
+        let book = LeaseBook::default();
+        let mut obs = ObserveState::default();
+
+        let disc = pkt(
+            MessageType::Discover,
+            [0x02, 0, 0, 0, 0, 0x51],
+            Ipv4Addr::UNSPECIFIED,
+            None,
+            None,
+        );
+        let whd = evaluate_listen_only(&node, &book, &pools[0], server_ip, &disc, None, 0, now)
+            .expect("DISCOVER produces WouldHaveDone");
+        assert_eq!(whd.action, "would-offer");
+        assert_eq!(whd.ip, Some(Ipv4Addr::new(192, 0, 2, 100)));
+        assert_eq!(whd.reason, "listen-only");
+        obs.push_would_have_done(whd);
+
+        // Book and node were NOT mutated.
+        assert!(book.rows.is_empty());
+        assert!(book.offers.is_empty());
+        assert_eq!(obs.snapshot().would_have_done.len(), 1);
+    }
+
+    /// REQ: OPS-905 - `recheck_serving_guard` uses `switch_on_check` and maps refusals cleanly.
+    #[test]
+    fn ops_905_recheck_serving_guard_maps_refusals() {
+        let cfg = sample_dhcp_cfg();
+        let t0 = BootMs::new(1_000);
+        let node = fresh_node(t0);
+        let mut obs = ObserveState::default();
+
+        // Under 10-minute minimum -> refused with MinimumListenOnly.
+        let r1 = recheck_serving_guard(&cfg, "lan", &node, &obs, &[], &[], t0.plus(60_000));
+        let SwitchOnOutcome::Refused(reasons1) = r1 else {
+            panic!("expected refusal under minimum");
+        };
+        assert!(matches!(
+            refusal_to_held_back(&reasons1),
+            HeldBack::MinimumListenOnly { .. }
+        ));
+
+        // Past minimum with foreign server seen -> refused with OtherServerSeen.
+        obs.insert_server(crate::dhcp::observe::ServerSeenRecord {
+            pool: "lan".to_owned(),
+            server: Ipv4Addr::new(192, 0, 2, 254),
+            last_seen: t0.plus(5_000),
+            count: 1,
+        });
+        let r2 = recheck_serving_guard(&cfg, "lan", &node, &obs, &[], &[], t0.plus(700_000));
+        let SwitchOnOutcome::Refused(reasons2) = r2 else {
+            panic!("expected refusal with foreign server");
+        };
+        assert_eq!(refusal_to_held_back(&reasons2), HeldBack::OtherServerSeen);
+
+        // Past minimum with no blockers -> Allowed.
+        let clean_obs = ObserveState::default();
+        let r3 = recheck_serving_guard(&cfg, "lan", &node, &clean_obs, &[], &[], t0.plus(700_000));
+        assert!(matches!(r3, SwitchOnOutcome::Allowed { .. }));
+        let _ = BTreeMap::<Ipv4Addr, BootMs>::new();
+    }
+}
