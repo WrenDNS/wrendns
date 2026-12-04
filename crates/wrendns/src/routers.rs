@@ -467,6 +467,7 @@ pub(crate) fn unifi_networks_checked(v: &Value, router: &str) -> (Vec<Network>, 
 /// REQ: API-013 (T22.2) — UniFi's networks in a `rest/networkconf` answer: the ones with a
 /// subnet (not WAN or VPN); `ip_subnet` is the gateway's address with the prefix
 /// (`192.0.2.1/24`).
+#[cfg(test)]
 pub(crate) fn unifi_networks(v: &Value, router: &str) -> Vec<Network> {
     unifi_networks_checked(v, router).0
 }
@@ -1175,7 +1176,8 @@ impl Board {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter_map(|(k, v)| (*v).then(|| k.clone()))
+            .filter(|&(_, v)| *v)
+            .map(|(k, _)| k.clone())
             .collect();
         out.sort();
         out

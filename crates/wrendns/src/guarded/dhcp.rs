@@ -237,6 +237,25 @@ impl Applier for DhcpServe {
             ));
         }
 
+        let (warnings, checks, pool_count) = self.build_enable_preview(cx)?;
+        Ok(Checked {
+            effect: format!(
+                "Enables DHCPv4 serving on {} for {pool_count} pool(s). Single-node mode (section 1.1): no failover standby.",
+                cx.node
+            ),
+            warnings,
+            checks,
+            weakening: true,
+            ..Checked::default()
+        })
+    }
+}
+
+impl DhcpServe {
+    fn build_enable_preview(
+        &self,
+        cx: &CheckCx<'_>,
+    ) -> Result<(Vec<String>, Vec<GuardedCheck>, usize), Problem> {
         let status = cx.host.dhcp_status();
         let obs = cx.host.dhcp_observations();
         let router_view = cx.host.dhcp_router_view();
@@ -264,8 +283,6 @@ impl Applier for DhcpServe {
             .unwrap_or(600);
         let minimum: DurMs = i64::try_from(min_secs.saturating_mul(1000)).unwrap_or(600_000);
 
-        // Use the most recent listen-only start across pools; if no pool has started listen-only
-        // yet, treat listen_since as `now` so the minimum check refuses cleanly.
         let listen_since = status
             .pools
             .iter()
@@ -305,76 +322,72 @@ impl Applier for DhcpServe {
             SwitchOnOutcome::Allowed { warnings } => warnings,
         };
 
-        // Preview lists pool addresses already seen during listen-only, warns about static
-        // devices outside the pool, and states the single-node section 1.1 row.
-        let mut seen_ips: BTreeSet<Ipv4Addr> = BTreeSet::new();
-        for c in &obs.claims {
-            seen_ips.insert(c.ip);
-        }
-        for c in &obs.conflicts {
-            seen_ips.insert(c.ip);
-        }
-        if seen_ips.is_empty() {
-            warnings.push(
-                "Pool addresses already seen during listen-only: none observed yet.".to_owned(),
-            );
-        } else {
-            let list: Vec<String> = seen_ips.iter().map(ToString::to_string).collect();
-            warnings.push(format!(
-                "Pool addresses already seen during listen-only: {}.",
-                list.join(", ")
-            ));
-        }
-        warnings.push(
-            "Static devices must be outside the configured pool range (or given a reservation); listen-only cannot observe a static device that stayed silent."
-                .to_owned(),
-        );
-        warnings.push(
-            "Single-node mode (section 1.1): if this node stops, leased devices keep their addresses until expiry and no new addresses are handed out until this node returns."
-                .to_owned(),
-        );
+        let warnings = build_enable_warnings(warnings, &obs);
+        let checks = build_enable_checks(min_secs, &router_view.gateway_status);
 
-        let checks = vec![
-            GuardedCheck {
-                name: "listen_only_minimum".to_owned(),
-                ok: true,
-                detail: format!("Listen-only ran for at least {min_secs}s."),
-            },
-            GuardedCheck {
-                name: "other_servers".to_owned(),
-                ok: true,
-                detail: "No other DHCP server observed.".to_owned(),
-            },
-            GuardedCheck {
-                name: "unifi_overlap".to_owned(),
-                ok: true,
-                detail: match &router_view.gateway_status {
-                    GatewayReadStatus::NoUniFiConfigured => {
-                        "No UniFi router configured.".to_owned()
-                    }
-                    GatewayReadStatus::ReadOk => {
-                        "No configured pool overlaps an active router DHCP range.".to_owned()
-                    }
-                    GatewayReadStatus::Unreadable { routers } => format!(
-                        "Router overlap check skipped (unreadable: {}).",
-                        routers.join(", ")
-                    ),
-                },
-            },
-        ];
-
-        Ok(Checked {
-            effect: format!(
-                "Enables DHCPv4 serving on {} for {} pool(s). Single-node mode (section 1.1): no failover standby.",
-                cx.node,
-                pools.len()
-            ),
-            warnings,
-            checks,
-            weakening: true,
-            ..Checked::default()
-        })
+        Ok((warnings, checks, pools.len()))
     }
+}
+
+fn build_enable_warnings(
+    mut warnings: Vec<String>,
+    obs: &crate::dhcp::observe::ObservationSnapshot,
+) -> Vec<String> {
+    let mut seen_ips: BTreeSet<Ipv4Addr> = BTreeSet::new();
+    for c in &obs.claims {
+        seen_ips.insert(c.ip);
+    }
+    for c in &obs.conflicts {
+        seen_ips.insert(c.ip);
+    }
+    if seen_ips.is_empty() {
+        warnings
+            .push("Pool addresses already seen during listen-only: none observed yet.".to_owned());
+    } else {
+        let list: Vec<String> = seen_ips.iter().map(ToString::to_string).collect();
+        warnings.push(format!(
+            "Pool addresses already seen during listen-only: {}.",
+            list.join(", ")
+        ));
+    }
+    warnings.push(
+        "Static devices must be outside the configured pool range (or given a reservation); listen-only cannot observe a static device that stayed silent."
+            .to_owned(),
+    );
+    warnings.push(
+        "Single-node mode (section 1.1): if this node stops, leased devices keep their addresses until expiry and no new addresses are handed out until this node returns."
+            .to_owned(),
+    );
+    warnings
+}
+
+fn build_enable_checks(min_secs: u64, gateway_status: &GatewayReadStatus) -> Vec<GuardedCheck> {
+    vec![
+        GuardedCheck {
+            name: "listen_only_minimum".to_owned(),
+            ok: true,
+            detail: format!("Listen-only ran for at least {min_secs}s."),
+        },
+        GuardedCheck {
+            name: "other_servers".to_owned(),
+            ok: true,
+            detail: "No other DHCP server observed.".to_owned(),
+        },
+        GuardedCheck {
+            name: "unifi_overlap".to_owned(),
+            ok: true,
+            detail: match gateway_status {
+                GatewayReadStatus::NoUniFiConfigured => "No UniFi router configured.".to_owned(),
+                GatewayReadStatus::ReadOk => {
+                    "No configured pool overlaps an active router DHCP range.".to_owned()
+                }
+                GatewayReadStatus::Unreadable { routers } => format!(
+                    "Router overlap check skipped (unreadable: {}).",
+                    routers.join(", ")
+                ),
+            },
+        },
+    ]
 }
 
 /// REQ: CLU-903, API-902 (T51.3 stage 3) — guarded `dhcp-store-restored` action.

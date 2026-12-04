@@ -6,9 +6,6 @@
   // servers seen.
   import type { S } from '../api';
 
-  type PoolEntry = S['DhcpPoolEntry'];
-  type PoolStatus = S['DhcpPoolStatusInfo'];
-
   let {
     entry,
     status = null,
@@ -20,8 +17,8 @@
     onconfirmdelete,
     oncanceldelete,
   }: {
-    entry: PoolEntry;
-    status?: PoolStatus | null;
+    entry: S['DhcpPoolEntry'];
+    status?: S['DhcpPoolStatusInfo'] | null;
     admin?: boolean;
     confirmDelete?: boolean;
     busy?: boolean;
@@ -32,8 +29,6 @@
   } = $props();
 
   const p = $derived(entry.pool);
-  const pname = $derived(p.name ?? '');
-
   const STATE_LABEL: Record<string, string> = { serving: 'serving', listen_only: 'listen-only', off: 'off' };
   const STATE_CLASS: Record<string, string> = { serving: 'ok', listen_only: 'info' };
   const HELD_BACK: Record<string, string> = {
@@ -48,23 +43,51 @@
   };
   const fmtDur = (s: number) =>
     s <= 0 ? '0s' : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+
+  const rows = $derived.by(() => {
+    const out: [string, string, string?][] = [['Range', `${p.range_start} – ${p.range_end}`]];
+    if (status) {
+      out.push(['Use', `${status.active} / ${status.total}`, 'dhcp-pool-usage']);
+      if (status.activeNode) out.push(['Active node', status.activeNode, 'dhcp-pool-active-node']);
+      if (status.wait) {
+        out.push([
+          `Wait (${status.wait.kind})`,
+          `${status.wait.cause} — ends in ${fmtDur(status.wait.endsInSecs)}`,
+          'dhcp-pool-wait',
+        ]);
+      }
+      out.push(['Asked unanswered', String(status.askedUnanswered), 'dhcp-pool-unanswered']);
+      out.push(['Renewed in wait', String(status.renewedInWait), 'dhcp-pool-renewed']);
+      if (status.serversSeen?.length) {
+        out.push(['Other servers seen', status.serversSeen.map((s) => s.addr).join(', '), 'dhcp-pool-servers']);
+      }
+      if (status.conflicts > 0) out.push(['Conflicts', String(status.conflicts), 'dhcp-pool-conflicts']);
+    }
+    const prevL = p.previous_lease_time_secs ? ` (prev ${p.previous_lease_time_secs} s)` : '';
+    const prevM = p.previous_mclt_secs ? ` (prev ${p.previous_mclt_secs} s)` : '';
+    out.push(['Lease time', `${p.lease_time_secs ?? 86400} s${prevL}`]);
+    out.push(['MCLT', `${p.mclt_secs ?? 900} s${prevM}`]);
+    if (p.router) out.push(['Router', p.router]);
+    if (p.domain) out.push(['Domain', p.domain]);
+    if (p.dns?.length) out.push(['DNS', p.dns.join(', ')]);
+    if (p.exclusions?.length) out.push(['Exclusions', p.exclusions.join(', ')]);
+    return out;
+  });
 </script>
 
 <article class="card dhcp-stack" data-testid="dhcp-pool-card">
   <div class="card-head">
     <div>
-      <h3 class="mono">{pname}</h3>
+      <h3 class="mono">{p.name ?? ''}</h3>
       <div class="muted small mono">{p.network}</div>
     </div>
     <div class="row">
       <span class="badge {STATE_CLASS[status?.state ?? ''] ?? ''}" data-testid="dhcp-pool-state">
         {STATE_LABEL[status?.state ?? ''] ?? 'off'}
       </span>
-      {#if entry.setByFile}
-        <span class="badge" data-testid="dhcp-pool-set-by-file">set by file</span>
-      {:else}
-        <span class="badge">API</span>
-      {/if}
+      <span class="badge" data-testid={entry.setByFile ? 'dhcp-pool-set-by-file' : undefined}>
+        {entry.setByFile ? 'set by file' : 'API'}
+      </span>
     </div>
   </div>
 
@@ -81,74 +104,9 @@
   {/if}
 
   <dl class="dhcp-meta small">
-    <div>
-      <dt>Range</dt>
-      <dd class="mono">{p.range_start} – {p.range_end}</dd>
-    </div>
-    {#if status}
-      <div>
-        <dt>Use</dt>
-        <dd class="mono" data-testid="dhcp-pool-usage">{status.active} / {status.total}</dd>
-      </div>
-      {#if status.activeNode}
-        <div>
-          <dt>Active node</dt>
-          <dd class="mono" data-testid="dhcp-pool-active-node">{status.activeNode}</dd>
-        </div>
-      {/if}
-      {#if status.wait}
-        <div>
-          <dt>Wait ({status.wait.kind})</dt>
-          <dd data-testid="dhcp-pool-wait">
-            {status.wait.cause} — ends in <span class="mono">{fmtDur(status.wait.endsInSecs)}</span>
-          </dd>
-        </div>
-      {/if}
-      <div>
-        <dt>Asked unanswered</dt>
-        <dd class="mono" data-testid="dhcp-pool-unanswered">{status.askedUnanswered}</dd>
-      </div>
-      <div>
-        <dt>Renewed in wait</dt>
-        <dd class="mono" data-testid="dhcp-pool-renewed">{status.renewedInWait}</dd>
-      </div>
-      {#if status.serversSeen && status.serversSeen.length > 0}
-        <div>
-          <dt>Other servers seen</dt>
-          <dd class="mono" data-testid="dhcp-pool-servers">
-            {status.serversSeen.map((s) => s.addr).join(', ')}
-          </dd>
-        </div>
-      {/if}
-      {#if status.conflicts > 0}
-        <div>
-          <dt>Conflicts</dt>
-          <dd class="mono" data-testid="dhcp-pool-conflicts">{status.conflicts}</dd>
-        </div>
-      {/if}
-    {/if}
-    <div>
-      <dt>Lease time</dt>
-      <dd class="mono">
-        {p.lease_time_secs ?? 86400} s
-        {#if p.previous_lease_time_secs}
-          <span class="muted">(prev {p.previous_lease_time_secs} s)</span>
-        {/if}
-      </dd>
-    </div>
-    <div>
-      <dt>MCLT</dt>
-      <dd class="mono">
-        {p.mclt_secs ?? 900} s
-        {#if p.previous_mclt_secs}
-          <span class="muted">(prev {p.previous_mclt_secs} s)</span>
-        {/if}
-      </dd>
-    </div>
-    {#if p.router}<div><dt>Router</dt><dd class="mono">{p.router}</dd></div>{/if}
-    {#if p.domain}<div><dt>Domain</dt><dd class="mono">{p.domain}</dd></div>{/if}
-    {#if p.dns && p.dns.length > 0}<div><dt>DNS</dt><dd class="mono">{p.dns.join(', ')}</dd></div>{/if}
-    {#if p.exclusions && p.exclusions.length > 0}<div><dt>Exclusions</dt><dd class="mono">{p.exclusions.join(', ')}</dd></div>{/if}
+    {#each rows as [k, v, tid] (k)}
+      <div><dt>{k}</dt><dd class="mono" data-testid={tid}>{v}</dd></div>
+    {/each}
   </dl>
 
   {#if admin}
@@ -156,9 +114,7 @@
       {#if entry.setByFile}
         <span class="muted small">Defined in configuration files (read-only here).</span>
       {:else if confirmDelete}
-        <button type="button" class="danger" disabled={busy} onclick={onconfirmdelete}>
-          Confirm delete
-        </button>
+        <button type="button" class="danger" disabled={busy} onclick={onconfirmdelete}>Confirm delete</button>
         <button type="button" disabled={busy} onclick={oncanceldelete}>Cancel</button>
       {:else}
         <button type="button" onclick={onedit}>Edit</button>

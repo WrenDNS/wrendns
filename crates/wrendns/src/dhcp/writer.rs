@@ -76,6 +76,7 @@ impl WriteGate {
     }
 
     /// Number of lease writes recorded in the trailing 1-second window.
+    #[cfg(test)]
     pub(crate) fn writes_in_window(&mut self, now: BootMs) -> usize {
         self.prune(now);
         self.writes.len()

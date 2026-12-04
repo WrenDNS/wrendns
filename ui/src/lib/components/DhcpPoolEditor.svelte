@@ -8,23 +8,28 @@
   import HelpButton from './HelpButton.svelte';
 
   type PoolEntry = S['DhcpPoolEntry'];
-  type Form = {
-    name: string;
-    network: string;
-    rangeStart: string;
-    rangeEnd: string;
-    router: string;
-    dns: string;
-    domain: string;
-    search: string;
-    ntp: string;
-    leaseTime: string | number;
-    t1: string | number | null;
-    t2: string | number | null;
-    mclt: string | number;
-    listenOnlyMin: string | number;
-    exclusions: string;
-  };
+  type Form = Record<string, string>;
+  type Field = [string, string, string, string?, number?, number?, boolean?];
+
+  const G1: Field[] = [
+    ['name', 'Pool name', 'lan', 'text', undefined, undefined, true],
+    ['network', 'Network CIDR', '192.0.2.0/24', 'text', undefined, undefined, true],
+    ['rangeStart', 'Range start', '192.0.2.100', 'text', undefined, undefined, true],
+    ['rangeEnd', 'Range end', '192.0.2.199', 'text', undefined, undefined, true],
+    ['router', 'Router (option 3)', '192.0.2.1'],
+    ['domain', 'Domain (option 15)', 'home.arpa'],
+  ];
+  const G2: Field[] = [
+    ['search', 'Search domains (option 119)', 'home.arpa, lab.arpa'],
+    ['ntp', 'NTP servers (option 42)', '192.0.2.1'],
+    ['leaseTime', 'Lease time (seconds)', '', 'number', 60, 2592000, true],
+    ['mclt', 'MCLT (seconds)', '', 'number', 300, 86400, true],
+  ];
+  const G3: Field[] = [
+    ['t1', 'T1 renewal (seconds, optional)', 'half lease', 'number', 1],
+    ['t2', 'T2 rebind (seconds, optional)', '7/8 lease', 'number', 1],
+    ['listenOnlyMin', 'Listen-only minimum (seconds)', '', 'number', 600, 86400, true],
+  ];
 
   let {
     entry,
@@ -77,9 +82,10 @@
   });
 
   const splitList = (raw: string): string[] => raw.split(/[\s,]+/).filter(Boolean);
-  const optNum = (raw: string | number | null | undefined): number | null => {
-    if (raw == null || raw === '') return null;
-    const n = typeof raw === 'number' ? raw : Number(raw.trim());
+  const optNum = (raw: string): number | null => {
+    const t = raw.trim();
+    if (!t) return null;
+    const n = Number(t);
     return Number.isFinite(n) ? Math.trunc(n) : null;
   };
 
@@ -96,24 +102,27 @@
     formError = null;
     const checked = snapshot();
     try {
-      const body: S['DhcpPoolBody'] = {
-        name: slug,
-        network: f.network.trim(),
-        range_start: f.rangeStart.trim(),
-        range_end: f.rangeEnd.trim(),
-        router: f.router.trim() || null,
-        dns: splitList(f.dns),
-        domain: f.domain.trim() || null,
-        search: splitList(f.search),
-        ntp: splitList(f.ntp),
-        lease_time_secs: optNum(f.leaseTime),
-        t1_secs: optNum(f.t1),
-        t2_secs: optNum(f.t2),
-        mclt_secs: optNum(f.mclt),
-        exclusions: splitList(f.exclusions),
-        listen_only_min_secs: optNum(f.listenOnlyMin),
-      };
-      const res = await api.putDhcpPool(slug, body, dryRun);
+      const res = await api.putDhcpPool(
+        slug,
+        {
+          name: slug,
+          network: f.network.trim(),
+          range_start: f.rangeStart.trim(),
+          range_end: f.rangeEnd.trim(),
+          router: f.router.trim() || null,
+          dns: splitList(f.dns),
+          domain: f.domain.trim() || null,
+          search: splitList(f.search),
+          ntp: splitList(f.ntp),
+          lease_time_secs: optNum(f.leaseTime),
+          t1_secs: optNum(f.t1),
+          t2_secs: optNum(f.t2),
+          mclt_secs: optNum(f.mclt),
+          exclusions: splitList(f.exclusions),
+          listen_only_min_secs: optNum(f.listenOnlyMin),
+        },
+        dryRun,
+      );
       if (dryRun) {
         preview = res;
         previewedWith = checked;
@@ -135,6 +144,23 @@
   }
 </script>
 
+{#snippet field(spec: Field)}
+  {@const [k, label, ph, type = 'text', min, max, req = false] = spec}
+  <label class="dhcp-field">
+    <span>{label}</span>
+    <input
+      {type}
+      {min}
+      {max}
+      required={req}
+      readonly={k === 'name' && !isNew}
+      placeholder={ph}
+      value={f[k]}
+      oninput={(e) => (f[k] = e.currentTarget.value)}
+    />
+  </label>
+{/snippet}
+
 <Drawer title={isNew ? 'Add DHCP pool' : `Edit DHCP pool ${entry?.pool.name ?? ''}`} {onclose}>
   <p class="muted small">
     Configure subnet, dynamic range, options and timers. Run Check before Apply.
@@ -145,7 +171,7 @@
 
   {#if entry && (entry.pool.previous_lease_time_secs || entry.pool.previous_mclt_secs)}
     <p class="notice small" data-testid="dhcp-pool-previous-note">
-      Previous values kept for existing leases:
+      Previous values kept:
       {[
         entry.pool.previous_lease_time_secs && `lease time ${entry.pool.previous_lease_time_secs} s`,
         entry.pool.previous_mclt_secs && `MCLT ${entry.pool.previous_mclt_secs} s`,
@@ -163,94 +189,29 @@
       void submit(true);
     }}
   >
-    <div class="dhcp-grid2">
-      <label class="dhcp-field">
-        <span>Pool name</span>
-        <input type="text" bind:value={f.name} readonly={!isNew} required placeholder="lan" />
-      </label>
-      <label class="dhcp-field">
-        <span>Network CIDR</span>
-        <input type="text" bind:value={f.network} required placeholder="192.0.2.0/24" />
-      </label>
-      <label class="dhcp-field">
-        <span>Range start</span>
-        <input type="text" bind:value={f.rangeStart} required placeholder="192.0.2.100" />
-      </label>
-      <label class="dhcp-field">
-        <span>Range end</span>
-        <input type="text" bind:value={f.rangeEnd} required placeholder="192.0.2.199" />
-      </label>
-      <label class="dhcp-field">
-        <span>Router (option 3)</span>
-        <input type="text" bind:value={f.router} placeholder="192.0.2.1" />
-      </label>
-      <label class="dhcp-field">
-        <span>Domain (option 15)</span>
-        <input type="text" bind:value={f.domain} placeholder="home.arpa" />
-      </label>
-    </div>
-
-    <label class="dhcp-field">
-      <span>DNS servers (option 6, comma-separated; blank uses serving nodes)</span>
-      <input type="text" bind:value={f.dns} placeholder="192.0.2.2, 192.0.2.3" />
-    </label>
-
-    <div class="dhcp-grid2">
-      <label class="dhcp-field">
-        <span>Search domains (option 119)</span>
-        <input type="text" bind:value={f.search} placeholder="home.arpa, lab.arpa" />
-      </label>
-      <label class="dhcp-field">
-        <span>NTP servers (option 42)</span>
-        <input type="text" bind:value={f.ntp} placeholder="192.0.2.1" />
-      </label>
-      <label class="dhcp-field">
-        <span>Lease time (seconds)</span>
-        <input type="number" min="60" max="2592000" bind:value={f.leaseTime} required />
-      </label>
-      <label class="dhcp-field">
-        <span>MCLT (seconds)</span>
-        <input type="number" min="300" max="86400" bind:value={f.mclt} required />
-      </label>
-    </div>
-
-    <div class="dhcp-grid3">
-      <label class="dhcp-field">
-        <span>T1 renewal (seconds, optional)</span>
-        <input type="number" min="1" bind:value={f.t1} placeholder="half lease" />
-      </label>
-      <label class="dhcp-field">
-        <span>T2 rebind (seconds, optional)</span>
-        <input type="number" min="1" bind:value={f.t2} placeholder="7/8 lease" />
-      </label>
-      <label class="dhcp-field">
-        <span>Listen-only minimum (seconds)</span>
-        <input type="number" min="600" max="86400" bind:value={f.listenOnlyMin} required />
-      </label>
-    </div>
+    <div class="dhcp-grid2">{#each G1 as s (s[0])}{@render field(s)}{/each}</div>
+    {@render field(['dns', 'DNS servers (option 6, comma-separated; blank uses serving nodes)', '192.0.2.2, 192.0.2.3'])}
+    <div class="dhcp-grid2">{#each G2 as s (s[0])}{@render field(s)}{/each}</div>
+    <div class="dhcp-grid3">{#each G3 as s (s[0])}{@render field(s)}{/each}</div>
 
     <label class="dhcp-field">
       <span>Exclusions (one IP or start-end range per line)</span>
-      <textarea rows="3" bind:value={f.exclusions} placeholder="192.0.2.110-192.0.2.120"></textarea>
+      <textarea rows="3" value={f.exclusions} oninput={(e) => (f.exclusions = e.currentTarget.value)} placeholder="192.0.2.110-192.0.2.120"></textarea>
     </label>
 
     {#if preview}
       <div class="notice small" data-testid="dhcp-pool-preview">
         <strong>Check passed.</strong>
         <div>{preview.impact}</div>
-        {#if preview.warnings && preview.warnings.length > 0}
-          <ul class="dhcp-list">
-            {#each preview.warnings as w, i (i)}<li>{w}</li>{/each}
-          </ul>
+        {#if preview.warnings?.length}
+          <ul class="dhcp-list">{#each preview.warnings as w, i (i)}<li>{w}</li>{/each}</ul>
         {/if}
       </div>
     {/if}
 
     <div class="dhcp-actions">
       <button type="submit" disabled={busy}>Check</button>
-      <button type="button" class="primary" disabled={busy || !previewCurrent} onclick={() => void submit(false)}>
-        Apply
-      </button>
+      <button type="button" class="primary" disabled={busy || !previewCurrent} onclick={() => void submit(false)}>Apply</button>
       <button type="button" disabled={busy} onclick={onclose}>Cancel</button>
     </div>
   </form>

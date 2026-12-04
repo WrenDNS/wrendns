@@ -559,11 +559,16 @@ impl ThreadCtx {
         }
     }
 
+    #[cfg(test)]
     fn record_commit_thread(&self) {
-        #[cfg(test)]
         if let Ok(mut g) = self.args.commit_thread.lock() {
             *g = std::thread::current().name().map(str::to_owned);
         }
+    }
+
+    #[cfg(not(test))]
+    fn record_commit_thread(&self) {
+        let _ = self;
     }
 
     async fn flush_pending(&mut self, now: BootMs) {
