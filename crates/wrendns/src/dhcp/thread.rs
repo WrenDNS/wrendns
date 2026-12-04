@@ -805,7 +805,9 @@ async fn run_passive_scan(
     if let Some(c) = feeds.cluster.as_deref()
         && !c.is_primary()
     {
-        if let Some((primary_nets, statuses)) = crate::federated::primary_router_networks(c).await {
+        if let Some((primary_nets, statuses, net_unreadable)) =
+            crate::federated::primary_router_networks(c).await
+        {
             for net in primary_nets {
                 if !router_nets
                     .iter()
@@ -816,10 +818,13 @@ async fn run_passive_scan(
             }
             if !feeds.unifi_routers.is_empty() {
                 unifi_unreadable = feeds.unifi_routers.iter().any(|name| {
-                    statuses
-                        .iter()
-                        .find(|(n, _)| n == name)
-                        .is_none_or(|(_, st)| st.state == "failing" || st.error.is_some())
+                    net_unreadable.iter().any(|u| u == name)
+                        || statuses
+                            .iter()
+                            .find(|(n, _)| n == name)
+                            .is_none_or(|(_, st)| {
+                                st.state == "failing" || st.state == "waiting" || st.error.is_some()
+                            })
                 });
             }
         } else if !feeds.unifi_routers.is_empty() {

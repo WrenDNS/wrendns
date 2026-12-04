@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: OPS-905, CLU-903, API-902 (T51.3 stage 3; ADR-1132, ADR-956, ADR-978) — guarded appliers
+//! for DHCPv4 serving switch-on (`dhcp-serve`), lease store restored (`dhcp-store-restored`), and
+//! early end of the long safety wait (`dhcp-wait-end`).
+
+use std::collections::{BTreeSet, HashMap};
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use wrendns_api::BoxFuture;
+use wrendns_api::guarded::GuardedCheck;
+use wrendns_api::model::RouterStatus;
+use wrendns_api::problem::{Code, Problem};
+use wrendns_config::guarded::{DHCP_SERVE, DHCP_STORE_RESTORED, DHCP_WAIT_END};
+use wrendns_config::{Config, RouterConfig, RouterKind};
+use wrendns_dhcp::control::Command;
+use wrendns_dhcp::rules::guard::{
+    GatewayReadStatus, PoolRange, RouterDhcpRange, SwitchOnInput, SwitchOnOutcome, SwitchOnRefusal,
+    UnreadablePolicy, switch_on_check,
+};
+use wrendns_dhcp::types::{DurMs, WaitKind};
+
+use super::engine::{Applier, CheckCx, Checked};
+use super::host::{DhcpRouterView, Host};
+use crate::routers::Network;
+
+/// Primary router view payload tuple `(networks, statuses, networks_unreadable)`.
+pub(crate) type PrimaryRouterPayload = (Vec<Network>, Vec<(String, RouterStatus)>, Vec<String>);
+
+/// Domain audit action name for the three DHCP guarded rows (kept alongside `settings.guarded`).
+pub(crate) fn domain_audit_action(id: &str, value: &Value) -> Option<&'static str> {
+    match id {
+        DHCP_SERVE => {
+            if parse_serve(value).unwrap_or(false) {
+                Some("dhcp.serving.enable")
+            } else {
+                Some("dhcp.serving.disable")
+            }
+        }
+        DHCP_STORE_RESTORED => Some("dhcp.store.restored"),
+        DHCP_WAIT_END => Some("dhcp.wait.end"),
+        _ => None,
+    }
+}
+
+/// Parses `{"serve": true|false}` (or a bare boolean) for `dhcp-serve`.
+fn parse_serve(value: &Value) -> Result<bool, Problem> {
+    match value {
+        Value::Bool(b) => Ok(*b),
+        Value::Object(m) => match m.get("serve") {
+            Some(Value::Bool(b)) => Ok(*b),
+            _ => Err(Problem::new(
+                Code::InvalidConfig,
+                "`serve` must be true or false",
+            )),
+        },
+        _ => Err(Problem::new(
+            Code::InvalidConfig,
+            "expected `{\"serve\": true}` or `{\"serve\": false}`",
+        )),
+    }
+}
+
+/// Builds the merged [`DhcpRouterView`] from configured routers, local poll results, local
+/// `rest/networkconf` readability, and (on a non-primary eligible node) the primary's router view.
+///
+/// REQ: OPS-905 (T51.3 stage 3) — a `rest/networkconf` failure counts as unreadable, not empty.
+pub(crate) fn build_router_view(
+    configured: &[RouterConfig],
+    local_nets: &[Network],
+    local_statuses: &HashMap<String, RouterStatus>,
+    local_unreadable: &[String],
+    primary: Option<&PrimaryRouterPayload>,
+) -> DhcpRouterView {
+    let mut nets: Vec<Network> = local_nets.to_vec();
+    if let Some((primary_nets, _, _)) = primary {
+        for n in primary_nets {
+            if !nets
+                .iter()
+                .any(|x| x.subnet == n.subnet && x.prefix == n.prefix && x.router == n.router)
+            {
+                nets.push(n.clone());
+            }
+        }
+    }
+
+    let ranges: Vec<RouterDhcpRange> = nets
+        .iter()
+        .filter_map(|n| {
+            let (start, end) = (n.dhcp_start?, n.dhcp_stop?);
+            Some(RouterDhcpRange {
+                router: n.router.clone(),
+                network_name: n.name.clone(),
+                start,
+                end,
+            })
+        })
+        .collect();
+
+    let unifi_names: Vec<&str> = configured
+        .iter()
+        .filter(|r| r.kind == RouterKind::Unifi)
+        .map(|r| r.name.as_str())
+        .collect();
+
+    let gateway_status = if unifi_names.is_empty() {
+        GatewayReadStatus::NoUniFiConfigured
+    } else {
+        let mut unreadable: Vec<String> = Vec::new();
+        for name in unifi_names {
+            let local_st = local_statuses.get(name);
+            let local_skipped = local_st.is_some_and(|st| st.state == "skipped");
+            let ok = if local_skipped {
+                primary.is_some_and(|(_, p_statuses, p_unreadable)| {
+                    !p_unreadable.iter().any(|u| u == name)
+                        && p_statuses
+                            .iter()
+                            .find(|(n, _)| n == name)
+                            .is_some_and(|(_, st)| st.state == "ok" && st.error.is_none())
+                })
+            } else {
+                !local_unreadable.iter().any(|u| u == name)
+                    && local_st.is_some_and(|st| st.state == "ok" && st.error.is_none())
+            };
+            if !ok {
+                unreadable.push(name.to_owned());
+            }
+        }
+        if unreadable.is_empty() {
+            GatewayReadStatus::ReadOk
+        } else {
+            GatewayReadStatus::Unreadable {
+                routers: unreadable,
+            }
+        }
+    };
+
+    DhcpRouterView {
+        ranges,
+        gateway_status,
+    }
+}
+
+/// Formats every refusal reason from [`switch_on_check`] into one operator-readable refusal.
+fn format_refusals(reasons: &[SwitchOnRefusal], now_ms: i64) -> String {
+    let parts: Vec<String> = reasons
+        .iter()
+        .map(|r| match r {
+            SwitchOnRefusal::MinimumListenOnlyNotElapsed { until } => {
+                let rem_secs = (until.as_i64().saturating_sub(now_ms)).max(0) / 1000;
+                format!(
+                    "listen-only has not run for the required minimum yet ({rem_secs}s remaining)"
+                )
+            }
+            SwitchOnRefusal::OtherServerSeen { servers } => {
+                let list: Vec<String> = servers.iter().map(ToString::to_string).collect();
+                format!(
+                    "another DHCP server was observed on the network ({})",
+                    list.join(", ")
+                )
+            }
+            SwitchOnRefusal::UnifiOverlap {
+                pool,
+                router,
+                network_name,
+                range_start,
+                range_end,
+            } => format!(
+                "pool `{pool}` overlaps UniFi router `{router}` network `{network_name}` DHCP range ({range_start}–{range_end})"
+            ),
+            SwitchOnRefusal::UnreadableGateway { routers } => format!(
+                "configured UniFi gateway(s) could not be read so router DHCP overlap cannot be verified ({})",
+                routers.join(", ")
+            ),
+        })
+        .collect();
+    format!("DHCP serving refused: {}", parts.join("; "))
+}
+
+/// REQ: OPS-905, API-902 (T51.3 stage 3) — guarded switch-on (`dhcp-serve`, `Immediate`).
+pub(crate) struct DhcpServe {
+    /// Policy when a configured UniFi gateway cannot be read (owner Q1 default: `Refuse`).
+    pub(crate) unreadable_policy: UnreadablePolicy,
+}
+
+impl Default for DhcpServe {
+    fn default() -> Self {
+        Self {
+            unreadable_policy: UnreadablePolicy::Refuse,
+        }
+    }
+}
+
+impl DhcpServe {
+    #[cfg(test)]
+    pub(crate) const fn with_policy(policy: UnreadablePolicy) -> Self {
+        Self {
+            unreadable_policy: policy,
+        }
+    }
+}
+
+impl Applier for DhcpServe {
+    fn current(&self, cfg: &Config) -> Value {
+        json!({"serve": cfg.node.dhcp_serve})
+    }
+
+    fn overlay(&self, cfg: &mut Config, value: &Value) {
+        if let Ok(serve) = parse_serve(value) {
+            cfg.node.dhcp_serve = serve;
+        }
+    }
+
+    fn check(&self, cx: &CheckCx<'_>) -> Result<Checked, Problem> {
+        let serve = parse_serve(cx.value)?;
+        if !serve {
+            return Ok(Checked {
+                effect: format!(
+                    "Stops DHCPv4 serving on {} and returns every pool to listen-only. Existing leases stay in the lease store.",
+                    cx.node
+                ),
+                ..Checked::default()
+            });
+        }
+
+        if !cx.cfg.dhcp.enabled {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                "cannot switch DHCP serving on while `[dhcp] enabled` is false",
+            ));
+        }
+        if cx.cfg.dhcp.pool.is_empty() {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                "cannot switch DHCP serving on with no configured pools",
+            ));
+        }
+
+        let status = cx.host.dhcp_status();
+        let obs = cx.host.dhcp_observations();
+        let router_view = cx.host.dhcp_router_view();
+        let now = cx.host.dhcp_boot_now();
+
+        let pools: Vec<PoolRange> = cx
+            .cfg
+            .dhcp
+            .pool
+            .iter()
+            .map(|p| PoolRange {
+                name: p.name.as_str().to_owned(),
+                start: p.range_start,
+                end: p.range_end,
+            })
+            .collect();
+
+        let min_secs = cx
+            .cfg
+            .dhcp
+            .pool
+            .iter()
+            .map(|p| u64::from(p.listen_only_min_secs))
+            .max()
+            .unwrap_or(600);
+        let minimum = DurMs::new(i64::try_from(min_secs.saturating_mul(1000)).unwrap_or(600_000));
+
+        // Use the most recent listen-only start across pools; if no pool has started listen-only
+        // yet, treat listen_since as `now` so the minimum check refuses cleanly.
+        let listen_since = status
+            .pools
+            .iter()
+            .filter_map(|p| p.listen_only_since)
+            .max()
+            .unwrap_or(now);
+
+        let mut servers_set: BTreeSet<Ipv4Addr> = BTreeSet::new();
+        for p in &status.pools {
+            for s in &p.servers_seen {
+                servers_set.insert(s.server);
+            }
+        }
+        for s in &obs.servers_seen {
+            servers_set.insert(s.server);
+        }
+        let servers_seen: Vec<Ipv4Addr> = servers_set.into_iter().collect();
+
+        let input = SwitchOnInput {
+            listen_since,
+            now,
+            minimum,
+            servers_seen: &servers_seen,
+            pools: &pools,
+            router_ranges: &router_view.ranges,
+            gateway_status: &router_view.gateway_status,
+            unreadable_policy: self.unreadable_policy,
+        };
+
+        let mut warnings = match switch_on_check(&input) {
+            SwitchOnOutcome::Refused(reasons) => {
+                return Err(Problem::new(
+                    Code::InvalidConfig,
+                    format_refusals(&reasons, now.as_i64()),
+                ));
+            }
+            SwitchOnOutcome::Allowed { warnings } => warnings,
+        };
+
+        // Preview lists pool addresses already seen during listen-only, warns about static
+        // devices outside the pool, and states the single-node section 1.1 row.
+        let mut seen_ips: BTreeSet<Ipv4Addr> = BTreeSet::new();
+        for c in &obs.claims {
+            seen_ips.insert(c.ip);
+        }
+        for c in &obs.conflicts {
+            seen_ips.insert(c.ip);
+        }
+        if seen_ips.is_empty() {
+            warnings.push(
+                "Pool addresses already seen during listen-only: none observed yet.".to_owned(),
+            );
+        } else {
+            let list: Vec<String> = seen_ips.iter().map(ToString::to_string).collect();
+            warnings.push(format!(
+                "Pool addresses already seen during listen-only: {}.",
+                list.join(", ")
+            ));
+        }
+        warnings.push(
+            "Static devices must be outside the configured pool range (or given a reservation); listen-only cannot observe a static device that stayed silent."
+                .to_owned(),
+        );
+        warnings.push(
+            "Single-node mode (section 1.1): if this node stops, leased devices keep their addresses until expiry and no new addresses are handed out until this node returns."
+                .to_owned(),
+        );
+
+        let checks = vec![
+            GuardedCheck {
+                name: "listen_only_minimum".to_owned(),
+                ok: true,
+                detail: format!("Listen-only ran for at least {min_secs}s."),
+            },
+            GuardedCheck {
+                name: "other_servers".to_owned(),
+                ok: true,
+                detail: "No other DHCP server observed.".to_owned(),
+            },
+            GuardedCheck {
+                name: "unifi_overlap".to_owned(),
+                ok: true,
+                detail: match &router_view.gateway_status {
+                    GatewayReadStatus::NoUniFiConfigured => {
+                        "No UniFi router configured.".to_owned()
+                    }
+                    GatewayReadStatus::ReadOk => {
+                        "No configured pool overlaps an active router DHCP range.".to_owned()
+                    }
+                    GatewayReadStatus::Unreadable { routers } => format!(
+                        "Router overlap check skipped (unreadable: {}).",
+                        routers.join(", ")
+                    ),
+                },
+            },
+        ];
+
+        Ok(Checked {
+            effect: format!(
+                "Enables DHCPv4 serving on {} for {} pool(s). Single-node mode (section 1.1): no failover standby.",
+                cx.node,
+                pools.len()
+            ),
+            warnings,
+            checks,
+            weakening: true,
+            ..Checked::default()
+        })
+    }
+}
+
+/// REQ: CLU-903, API-902 (T51.3 stage 3) — guarded `dhcp-store-restored` action.
+/// Starts the long safety wait (`Wl`) through `Command::StoreRestored`.
+pub(crate) struct DhcpStoreRestored;
+
+impl Applier for DhcpStoreRestored {
+    fn current(&self, _cfg: &Config) -> Value {
+        Value::Null
+    }
+
+    fn check(&self, cx: &CheckCx<'_>) -> Result<Checked, Problem> {
+        if !cx.cfg.dhcp.enabled {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                "DHCP is not enabled on this node",
+            ));
+        }
+        Ok(Checked {
+            effect: format!(
+                "Marks {}'s DHCP lease store as restored from a backup and starts the long safety wait (Wl): no new addresses are handed out until Wl ends, while existing clients can still renew.",
+                cx.node
+            ),
+            warnings: vec![
+                "Use this after restoring a disk image or backup so WrenDNS waits out any leases handed out after the backup was taken."
+                    .to_owned(),
+            ],
+            ..Checked::default()
+        })
+    }
+
+    fn act(
+        &self,
+        host: Arc<dyn Host>,
+        node: String,
+        _value: Value,
+        _options: Value,
+    ) -> BoxFuture<Result<String, Problem>> {
+        Box::pin(async move {
+            host.dhcp_command(Command::StoreRestored)?;
+            Ok(format!(
+                "Marked DHCP lease store restored on {node}; long safety wait (Wl) started."
+            ))
+        })
+    }
+}
+
+/// REQ: CLU-903, API-902 (T51.3 stage 3) — guarded `dhcp-wait-end` action.
+/// Ends the long safety wait (`Wl`) early through `Command::EndWait`, after showing seen and
+/// renewed addresses in the preview and auditing the typed text under `dhcp.wait.end`.
+pub(crate) struct DhcpWaitEnd;
+
+impl Applier for DhcpWaitEnd {
+    fn current(&self, _cfg: &Config) -> Value {
+        Value::Null
+    }
+
+    fn check(&self, cx: &CheckCx<'_>) -> Result<Checked, Problem> {
+        if !cx.cfg.dhcp.enabled {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                "DHCP is not enabled on this node",
+            ));
+        }
+        let status = cx.host.dhcp_status();
+        let obs = cx.host.dhcp_observations();
+        let waiting_pools: Vec<&str> = status
+            .pools
+            .iter()
+            .filter(|p| p.wait.is_some_and(|w| w.kind == WaitKind::Wl))
+            .map(|p| p.pool.as_str())
+            .collect();
+        if waiting_pools.is_empty() {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                "no DHCP pool on this node is currently in a long safety wait (Wl)",
+            ));
+        }
+
+        let renewed_total: u32 = status
+            .pools
+            .iter()
+            .map(|p| p.renewed_in_wait)
+            .fold(0u32, u32::saturating_add);
+        let mut seen_ips: BTreeSet<Ipv4Addr> = BTreeSet::new();
+        for c in &obs.claims {
+            seen_ips.insert(c.ip);
+        }
+        for c in &obs.conflicts {
+            seen_ips.insert(c.ip);
+        }
+        let seen_summary = if seen_ips.is_empty() {
+            "none".to_owned()
+        } else {
+            seen_ips
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+
+        Ok(Checked {
+            effect: format!(
+                "Ends the long safety wait (Wl) early on {} for pool(s): {}. Addresses seen during wait: {}. Clients renewed during wait: {}.",
+                cx.node,
+                waiting_pools.join(", "),
+                seen_summary,
+                renewed_total
+            ),
+            warnings: vec![
+                "Confirming this action states that this node's lease store was not restored from an older copy; if older leases are still active on the network, ending Wl early can hand out a duplicate address."
+                    .to_owned(),
+            ],
+            weakening: true,
+            ..Checked::default()
+        })
+    }
+
+    fn act(
+        &self,
+        host: Arc<dyn Host>,
+        node: String,
+        _value: Value,
+        _options: Value,
+    ) -> BoxFuture<Result<String, Problem>> {
+        Box::pin(async move {
+            host.dhcp_command(Command::EndWait)?;
+            Ok(format!("Ended DHCP long safety wait (Wl) early on {node}."))
+        })
+    }
+}

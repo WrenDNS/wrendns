@@ -3224,6 +3224,33 @@ fn ops_905_serving_flag_rejected_before_switch_on_exists() {
 }
 
 #[test]
+fn ops_905_file_set_serving_flag_policy() {
+    use wrendns_config::dhcp::{FileServeFlagPolicy, file_serve_flag_error};
+
+    // File-set true is rejected under the conservative default (owner Q2 option B).
+    let mut from_file = load_str("[node]\ndhcp_serve = false\n").unwrap().config;
+    assert!(from_file.file_set.iter().any(|k| k == "node.dhcp_serve"));
+    from_file.node.dhcp_serve = true;
+    assert!(file_serve_flag_error(&from_file, FileServeFlagPolicy::RejectInFile).is_some());
+    assert!(
+        file_serve_flag_error(&from_file, FileServeFlagPolicy::AllowWithGuardRecheck).is_none()
+    );
+
+    // Guarded overlay sets `node.dhcp_serve = true` without adding `node.dhcp_serve` to `file_set`:
+    // passes validation under both policies.
+    let mut guarded_overlay = load_str(DHCP_TOML).unwrap().config;
+    assert!(
+        !guarded_overlay
+            .file_set
+            .iter()
+            .any(|k| k == "node.dhcp_serve")
+    );
+    guarded_overlay.node.dhcp_serve = true;
+    assert!(file_serve_flag_error(&guarded_overlay, FileServeFlagPolicy::RejectInFile).is_none());
+    wrendns_config::validate_config(&guarded_overlay).unwrap();
+}
+
+#[test]
 fn dsc_919_unknown_client_link_is_a_warning_not_an_error() {
     let t = DHCP_TOML.replace(
         "hostname = \"printer\"",

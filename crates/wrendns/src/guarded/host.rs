@@ -48,6 +48,24 @@ pub(crate) trait ProofSocket: Send + Sync {
     fn close(&self);
 }
 
+/// REQ: OPS-905 (T51.3 stage 3, ADR-1132) — merged router DHCP ranges and UniFi gateway
+/// readability as seen by the guarded switch-on check (combining local router reads and, on a
+/// non-primary eligible node, the primary's router view).
+#[derive(Debug, Clone)]
+pub(crate) struct DhcpRouterView {
+    pub(crate) ranges: Vec<wrendns_dhcp::rules::guard::RouterDhcpRange>,
+    pub(crate) gateway_status: wrendns_dhcp::rules::guard::GatewayReadStatus,
+}
+
+impl Default for DhcpRouterView {
+    fn default() -> Self {
+        Self {
+            ranges: Vec::new(),
+            gateway_status: wrendns_dhcp::rules::guard::GatewayReadStatus::NoUniFiConfigured,
+        }
+    }
+}
+
 /// The node around the engine.
 pub(crate) trait Host: Send + Sync + 'static {
     /// The configuration the node runs (files plus what the UI stored).
@@ -213,6 +231,30 @@ pub(crate) trait Host: Send + Sync + 'static {
             sig,
         })
     }
+    /// REQ: OPS-905 (T51.3 stage 3) — merged router DHCP ranges and UniFi gateway readability
+    /// status for the DHCP switch-on guard. A `rest/networkconf` read failure counts as
+    /// unreadable, not as an empty list.
+    fn dhcp_router_view(&self) -> DhcpRouterView {
+        DhcpRouterView::default()
+    }
+    /// REQ: OPS-905, CLU-903 (T51.3 stage 3) — current DHCP runtime status snapshot.
+    fn dhcp_status(&self) -> wrendns_dhcp::status::Status {
+        wrendns_dhcp::status::Status::default()
+    }
+    /// REQ: OPS-905, CLU-903 (T51.3 stage 3) — current DHCP observations snapshot (pool addresses
+    /// already seen, conflicts, claims) for guarded previews.
+    fn dhcp_observations(&self) -> crate::dhcp::observe::ObservationSnapshot {
+        crate::dhcp::observe::ObservationSnapshot::default()
+    }
+    /// REQ: CLU-903 (T51.3 stage 3) — current boot-clock reading in ms for switch-on minimum check.
+    fn dhcp_boot_now(&self) -> wrendns_dhcp::types::BootMs {
+        crate::dhcp::boot_now()
+    }
+    /// REQ: CLU-903 (T51.3 stage 3) — sends a DHCP control command (`StoreRestored`, `EndWait`,
+    /// `SetServing`) to the running DHCP thread.
+    fn dhcp_command(&self, _cmd: wrendns_dhcp::control::Command) -> Result<(), Problem> {
+        Ok(())
+    }
 }
 
 /// What a test's node does on a reload, told the value of the entry now written.
@@ -233,6 +275,13 @@ pub(crate) struct StubHost {
     pub(crate) on_reload: Option<ReloadHook>,
     /// The value of the entry the engine wrote last.
     pub(crate) entry: std::sync::Mutex<Option<Value>>,
+    /// REQ: OPS-905 (T51.3 stage 3) — optional DHCP test fixtures for `CheckCx` unit tests.
+    pub(crate) dhcp_routers: std::sync::Mutex<Option<DhcpRouterView>>,
+    pub(crate) dhcp_status: std::sync::Mutex<Option<wrendns_dhcp::status::Status>>,
+    pub(crate) dhcp_observations:
+        std::sync::Mutex<Option<crate::dhcp::observe::ObservationSnapshot>>,
+    pub(crate) dhcp_boot_now: std::sync::Mutex<Option<wrendns_dhcp::types::BootMs>>,
+    pub(crate) dhcp_commands: std::sync::Mutex<Vec<wrendns_dhcp::control::Command>>,
 }
 
 #[cfg(test)]
@@ -327,5 +376,39 @@ impl Host for StubHost {
     }
     fn proof_socket(&self, _addr: SocketAddr) -> BoxFuture<Result<Arc<dyn ProofSocket>, String>> {
         Box::pin(std::future::ready(Err("stub".to_owned())))
+    }
+    fn dhcp_router_view(&self) -> DhcpRouterView {
+        self.dhcp_routers
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_default()
+    }
+    fn dhcp_status(&self) -> wrendns_dhcp::status::Status {
+        self.dhcp_status
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_default()
+    }
+    fn dhcp_observations(&self) -> crate::dhcp::observe::ObservationSnapshot {
+        self.dhcp_observations
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_default()
+    }
+    fn dhcp_boot_now(&self) -> wrendns_dhcp::types::BootMs {
+        self.dhcp_boot_now
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or_else(crate::dhcp::boot_now)
+    }
+    fn dhcp_command(&self, cmd: wrendns_dhcp::control::Command) -> Result<(), Problem> {
+        if let Ok(mut g) = self.dhcp_commands.lock() {
+            g.push(cmd);
+        }
+        Ok(())
     }
 }

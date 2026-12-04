@@ -20,6 +20,10 @@ pub(super) struct RouterView {
     pub(super) leases: Vec<DhcpLease>,
     /// Each router's status, by name.
     pub(super) statuses: Vec<(String, RouterStatus)>,
+    /// REQ: OPS-905 (T51.3 stage 3) — routers whose `rest/networkconf` read failed or returned
+    /// an unparsable DHCP range.
+    #[serde(default)]
+    pub(super) networks_unreadable: Vec<String>,
 }
 
 /// This node's part: what its own reads found (rows from `[[router]]`, not interfaces, groups
@@ -41,6 +45,7 @@ pub(super) fn own_view(b: &dyn Backend) -> RouterView {
             .into_iter()
             .map(|e| (e.name, e.status))
             .collect(),
+        networks_unreadable: b.router_networks_unreadable(),
     }
 }
 

@@ -41,6 +41,9 @@ fn applier_for(id: &str) -> Option<Arc<dyn Applier>> {
         guarded::DNSTAP => Some(Arc::new(super::dnstap::Dnstap)),
         guarded::API_PUBLIC_URL => Some(Arc::new(ApiPublicUrl)),
         guarded::TRUSTED_PROXIES => Some(Arc::new(super::trusted_proxies::TrustedProxies)),
+        guarded::DHCP_SERVE => Some(Arc::new(super::dhcp::DhcpServe::default())),
+        guarded::DHCP_STORE_RESTORED => Some(Arc::new(super::dhcp::DhcpStoreRestored)),
+        guarded::DHCP_WAIT_END => Some(Arc::new(super::dhcp::DhcpWaitEnd)),
         #[cfg(feature = "e2e")]
         "e2e-immediate" | "e2e-file" => Some(Arc::new(test::Immediate)),
         #[cfg(feature = "e2e")]

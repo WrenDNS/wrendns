@@ -285,6 +285,36 @@ pub fn parse_exclusion(s: &str) -> Result<(Ipv4Addr, Ipv4Addr), String> {
     Ok((a, b))
 }
 
+/// Policy for a config-file `[node] dhcp_serve = true` (owner Q2 of the T51.3 plan).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileServeFlagPolicy {
+    /// Option B (conservative default): file-set `node.dhcp_serve = true` is a validation error;
+    /// DHCP serving is enabled only through the guarded `dhcp-serve` entry.
+    RejectInFile,
+    /// Option A: file-set `node.dhcp_serve = true` is accepted and re-checked by the DHCP thread's
+    /// switch-on guard on every start.
+    AllowWithGuardRecheck,
+}
+
+/// Active policy for file-set `[node] dhcp_serve = true` (owner Q2 default: Option B).
+pub const FILE_SERVE_FLAG_POLICY: FileServeFlagPolicy = FileServeFlagPolicy::RejectInFile;
+
+/// Checks whether `cfg.node.dhcp_serve` is permitted under `policy`.
+#[must_use]
+pub fn file_serve_flag_error(cfg: &Config, policy: FileServeFlagPolicy) -> Option<&'static str> {
+    if !cfg.node.dhcp_serve {
+        return None;
+    }
+    let from_file = cfg.file_set.iter().any(|k| k == "node.dhcp_serve");
+    match (policy, from_file) {
+        (FileServeFlagPolicy::RejectInFile, true) => Some(
+            "DHCP serving cannot be enabled from the config file: use the guarded DHCP switch-on instead (a node always starts listen-only)",
+        ),
+        (FileServeFlagPolicy::RejectInFile, false)
+        | (FileServeFlagPolicy::AllowWithGuardRecheck, _) => None,
+    }
+}
+
 /// Every problem in `[dhcp]` and the `dhcp_serve` flag, as `(path, message)` pairs, and the
 /// warnings. Each names the bad field.
 #[allow(clippy::too_many_lines)] // one pass, one check per field
@@ -293,14 +323,11 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
     let mut warnings: Vec<String> = Vec::new();
     let mut err = |p: String, m: String| out.push((p, m));
     let dhcp = &cfg.dhcp;
-    // REQ: OPS-905 (T51.3 stage 1) - the switch-on does not exist yet: a node that serves is a
-    // later stage's. The flag is the node-local intent; it is refused until the guarded switch-on
-    // (ADR-956) ships, so no file can ask for what nothing can do.
-    if cfg.node.dhcp_serve {
-        err(
-            "node.dhcp_serve".into(),
-            "this build cannot serve DHCP yet: the guarded switch-on is not part of it (a node always starts listen-only)".into(),
-        );
+    // REQ: OPS-905 (T51.3 stage 3, owner Q2 option B default) - a file-set `node.dhcp_serve = true`
+    // is rejected; the guarded `dhcp-serve` entry overlays `cfg.node.dhcp_serve = true` without
+    // adding `node.dhcp_serve` to `file_set`, so guarded switch-on passes validation.
+    if let Some(msg) = file_serve_flag_error(cfg, FILE_SERVE_FLAG_POLICY) {
+        err("node.dhcp_serve".into(), msg.into());
     }
     if dhcp.eligible_nodes.len() > 1 {
         err(

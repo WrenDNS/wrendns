@@ -291,6 +291,19 @@ fn defs(key_fallback: bool) -> Vec<RowDef> {
                     .unwrap(),
                 applier: Arc::new(super::trusted_proxies::TrustedProxies),
             },
+            RowDef {
+                row: *wrendns_config::guarded::row(wrendns_config::guarded::DHCP_SERVE).unwrap(),
+                applier: Arc::new(super::dhcp::DhcpServe::default()),
+            },
+            RowDef {
+                row: *wrendns_config::guarded::row(wrendns_config::guarded::DHCP_STORE_RESTORED)
+                    .unwrap(),
+                applier: Arc::new(super::dhcp::DhcpStoreRestored),
+            },
+            RowDef {
+                row: *wrendns_config::guarded::row(wrendns_config::guarded::DHCP_WAIT_END).unwrap(),
+                applier: Arc::new(super::dhcp::DhcpWaitEnd),
+            },
         ])
         .collect()
 }
@@ -363,6 +376,13 @@ struct Fake {
     /// Once a commit has failed, writing an entry fails too (the primary went away).
     writes_down: AtomicBool,
     writes_down_after_commit_error: AtomicBool,
+    /// REQ: OPS-905, CLU-903 (T51.3 stage 3) — DHCP router view, status, observations, boot clock
+    /// and recorded commands for guarded DHCP tests.
+    pub(super) dhcp_routers: Mutex<super::host::DhcpRouterView>,
+    pub(super) dhcp_status: Mutex<wrendns_dhcp::status::Status>,
+    pub(super) dhcp_observations: Mutex<crate::dhcp::observe::ObservationSnapshot>,
+    pub(super) dhcp_boot_now: Mutex<wrendns_dhcp::types::BootMs>,
+    pub(super) dhcp_commands: Mutex<Vec<wrendns_dhcp::control::Command>>,
 }
 
 fn key_of(node: &str) -> [u8; 32] {
@@ -636,6 +656,22 @@ impl Host for Fake {
         self.sockets.lock().unwrap().push(Arc::clone(&s));
         Box::pin(std::future::ready(Ok(s as Arc<dyn ProofSocket>)))
     }
+    fn dhcp_router_view(&self) -> super::host::DhcpRouterView {
+        self.dhcp_routers.lock().unwrap().clone()
+    }
+    fn dhcp_status(&self) -> wrendns_dhcp::status::Status {
+        self.dhcp_status.lock().unwrap().clone()
+    }
+    fn dhcp_observations(&self) -> crate::dhcp::observe::ObservationSnapshot {
+        self.dhcp_observations.lock().unwrap().clone()
+    }
+    fn dhcp_boot_now(&self) -> wrendns_dhcp::types::BootMs {
+        *self.dhcp_boot_now.lock().unwrap()
+    }
+    fn dhcp_command(&self, cmd: wrendns_dhcp::control::Command) -> Result<(), Problem> {
+        self.dhcp_commands.lock().unwrap().push(cmd);
+        Ok(())
+    }
 }
 
 pub(super) struct Node {
@@ -704,6 +740,11 @@ fn node_on(
         aborts: AtomicUsize::new(0),
         writes_down: AtomicBool::new(false),
         writes_down_after_commit_error: AtomicBool::new(false),
+        dhcp_routers: Mutex::default(),
+        dhcp_status: Mutex::default(),
+        dhcp_observations: Mutex::default(),
+        dhcp_boot_now: Mutex::new(wrendns_dhcp::types::BootMs::new(1_000_000)),
+        dhcp_commands: Mutex::default(),
     });
     let engine = Engine::new(
         name.to_owned(),

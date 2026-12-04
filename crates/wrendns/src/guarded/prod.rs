@@ -614,6 +614,57 @@ impl Host for ProdHost {
             bind_proof(app, addr, setup).await
         })
     }
+
+    fn dhcp_router_view(&self) -> super::host::DhcpRouterView {
+        let cfg = self.src.config.load_full();
+        let local_nets = self.src.pipeline.router_networks.load_full();
+        let local_statuses = self.src.routers.snapshot();
+        let local_unreadable = self.src.routers.networks_unreadable();
+        let primary = self.cluster().filter(|c| !c.is_primary()).and_then(|c| {
+            let c = Arc::clone(c);
+            tokio::runtime::Handle::try_current().ok().and_then(|h| {
+                if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                    tokio::task::block_in_place(|| {
+                        h.block_on(crate::federated::primary_router_networks(&c))
+                    })
+                } else {
+                    None
+                }
+            })
+        });
+        super::dhcp::build_router_view(
+            &cfg.router,
+            local_nets.as_ref(),
+            &local_statuses,
+            &local_unreadable,
+            primary.as_ref(),
+        )
+    }
+
+    fn dhcp_status(&self) -> wrendns_dhcp::status::Status {
+        crate::api_backend::dhcp_handle().status().as_ref().clone()
+    }
+
+    fn dhcp_observations(&self) -> crate::dhcp::observe::ObservationSnapshot {
+        crate::dhcp::runtime::global()
+            .observations()
+            .as_ref()
+            .clone()
+    }
+
+    fn dhcp_boot_now(&self) -> wrendns_dhcp::types::BootMs {
+        crate::dhcp::boot_now()
+    }
+
+    fn dhcp_command(&self, cmd: wrendns_dhcp::control::Command) -> Result<(), Problem> {
+        if crate::dhcp::runtime::global().try_send_command(cmd) {
+            Ok(())
+        } else {
+            Err(Problem::unavailable(
+                "the DHCP runtime is not running on this node",
+            ))
+        }
+    }
 }
 
 /// The primary's side of [`KIND_ENTRY`]: a replica writes its own entry through here.

@@ -729,6 +729,11 @@ pub trait Backend: Send + Sync + 'static {
     fn router_entries(&self) -> Vec<model::RouterEntry> {
         Vec::new()
     }
+    /// REQ: OPS-905 (T51.3 stage 3) — routers whose `rest/networkconf` read failed or had an
+    /// unparsable DHCP range on this node (used by the primary's `RouterView` for DHCP guards).
+    fn router_networks_unreadable(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// REQ: API-016 (T23.8) — one read of a router draft (`POST /checks/router`).
     fn check_router(
         &self,

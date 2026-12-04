@@ -37,6 +37,7 @@ pub(crate) async fn primary_router_networks(
 ) -> Option<(
     Vec<crate::routers::Network>,
     Vec<(String, wrendns_api::model::RouterStatus)>,
+    Vec<String>,
 )> {
     if cluster.is_primary() {
         return None;
@@ -65,7 +66,7 @@ pub(crate) async fn primary_router_networks(
             })
         })
         .collect();
-    Some((nets, view.statuses))
+    Some((nets, view.statuses, view.networks_unreadable))
 }
 
 #[path = "federated_routers.rs"]

@@ -41,6 +41,7 @@ struct Running {
     section: DhcpConfig,
     data_dir: PathBuf,
     privacy_level: u8,
+    dhcp_serve: bool,
 }
 
 /// Process-wide DHCP runtime controller.
@@ -117,6 +118,20 @@ impl Runtime {
             r.section == cfg.dhcp && r.data_dir == data_dir && r.privacy_level == level
         });
         if unchanged {
+            if let Some(r) = slot.as_mut()
+                && r.dhcp_serve != cfg.node.dhcp_serve
+            {
+                r.dhcp_serve = cfg.node.dhcp_serve;
+                for p in &cfg.dhcp.pool {
+                    let _ = r
+                        .handle
+                        .tx
+                        .try_send(ThreadMsg::Command(Command::SetServing {
+                            pool: p.name.as_str().to_owned(),
+                            on: cfg.node.dhcp_serve,
+                        }));
+                }
+            }
             return;
         }
 
@@ -149,6 +164,7 @@ impl Runtime {
                     section: cfg.dhcp.clone(),
                     data_dir: data_dir.to_owned(),
                     privacy_level: level,
+                    dhcp_serve: cfg.node.dhcp_serve,
                 });
             }
             Err(e) => {
@@ -190,6 +206,13 @@ impl Runtime {
         let slot = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         slot.as_ref()
             .is_some_and(|r| r.handle.tx.blocking_send(ThreadMsg::Command(cmd)).is_ok())
+    }
+
+    /// Non-blocking command send safe to call from async Tokio handlers (guarded actions).
+    pub(crate) fn try_send_command(&self, cmd: Command) -> bool {
+        let slot = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.as_ref()
+            .is_some_and(|r| r.handle.tx.try_send(ThreadMsg::Command(cmd)).is_ok())
     }
 
     /// Name of the OS thread that performed the last DHCP store commit (tests only).

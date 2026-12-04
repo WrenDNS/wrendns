@@ -3640,6 +3640,10 @@ impl Backend for ApiBackend {
 
     // REQ: API-013 (T22.2) — the routers' networks, then the groups' networks no router
     // reported, each with its group and how many known devices are in it.
+    // REQ: OPS-905 (T51.3 stage 3) — routers whose `rest/networkconf` failed or had an unparsable range.
+    fn router_networks_unreadable(&self) -> Vec<String> {
+        self.src.routers.networks_unreadable()
+    }
     // REQ: API-016 (T23.7, T23.8) — the routers in the configuration, with this node's status.
     fn router_entries(&self) -> Vec<wrendns_api::model::RouterEntry> {
         let cfg = self.src.config.load_full();
