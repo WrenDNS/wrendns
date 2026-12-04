@@ -183,6 +183,7 @@ async fn api_902_bad_listener_rolls_back_and_dns_keeps_answering() {
         cfg: Mutex::new(Some(Arc::new(cfg.clone()))),
         on_reload: Some(hook),
         entry: Mutex::default(),
+        ..StubHost::default()
     });
     let engine = Engine::new(
         "pi-a".to_owned(),

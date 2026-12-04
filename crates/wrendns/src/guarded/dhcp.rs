@@ -148,7 +148,7 @@ fn format_refusals(reasons: &[SwitchOnRefusal], now_ms: i64) -> String {
         .iter()
         .map(|r| match r {
             SwitchOnRefusal::MinimumListenOnlyNotElapsed { until } => {
-                let rem_secs = (until.as_i64().saturating_sub(now_ms)).max(0) / 1000;
+                let rem_secs = (until.0.saturating_sub(now_ms)).max(0) / 1000;
                 format!(
                     "listen-only has not run for the required minimum yet ({rem_secs}s remaining)"
                 )
@@ -299,7 +299,7 @@ impl Applier for DhcpServe {
             SwitchOnOutcome::Refused(reasons) => {
                 return Err(Problem::new(
                     Code::InvalidConfig,
-                    format_refusals(&reasons, now.as_i64()),
+                    format_refusals(&reasons, now.0),
                 ));
             }
             SwitchOnOutcome::Allowed { warnings } => warnings,

@@ -206,7 +206,7 @@ pub(crate) fn packet_to_client_request(
                 RequestKind::Selecting
             } else if pkt.ciaddr.is_unspecified() {
                 RequestKind::InitReboot
-            } else if incoming_dst.is_some_and(Ipv4Addr::is_broadcast) {
+            } else if incoming_dst.is_some_and(|ip| ip.is_broadcast()) {
                 RequestKind::Rebinding
             } else {
                 RequestKind::Renewing

@@ -77,7 +77,7 @@ mod tests {
     use wrendns_config::{Config, DhcpConfig, DhcpPoolConfig, SafeString};
     use wrendns_dhcp::control::Command;
     use wrendns_dhcp::status::{HeldBack, PoolState};
-    use wrendns_dhcp::types::{BootMs, ClientKey, Gen, LeaseRow, LeaseState, Stamp, WriteOrder};
+    use wrendns_dhcp::types::{BootMs, ClientKey, LeaseRow, LeaseState, Stamp, WriteOrder};
     use wrendns_dhcp::wire::{MAGIC, MessageType, Packet, parse};
     use wrendns_net::Neighbor;
 
@@ -634,11 +634,12 @@ mod tests {
             rows: vec![row],
             ..Default::default()
         };
+        let record_file = paths.record_file();
         let rw = opened1
             .record
             .as_ref()
             .map(|r| wrendns_store::dhcp::RecordWrite {
-                file: &paths.record_file(),
+                file: &record_file,
                 record: r,
                 now: t_boot1,
             });

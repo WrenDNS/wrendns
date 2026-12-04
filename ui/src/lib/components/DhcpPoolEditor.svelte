@@ -8,6 +8,23 @@
   import HelpButton from './HelpButton.svelte';
 
   type PoolEntry = S['DhcpPoolEntry'];
+  type Form = {
+    name: string;
+    network: string;
+    rangeStart: string;
+    rangeEnd: string;
+    router: string;
+    dns: string;
+    domain: string;
+    search: string;
+    ntp: string;
+    leaseTime: string | number;
+    t1: string | number | null;
+    t2: string | number | null;
+    mclt: string | number;
+    listenOnlyMin: string | number;
+    exclusions: string;
+  };
 
   let {
     entry,
@@ -21,129 +38,56 @@
 
   const isNew = $derived(entry === null);
 
-  let name = $state('');
-  let network = $state('');
-  let rangeStart = $state('');
-  let rangeEnd = $state('');
-  let router = $state('');
-  let dns = $state('');
-  let domain = $state('');
-  let search = $state('');
-  let ntp = $state('');
-  let leaseTime = $state<string | number>('86400');
-  let t1 = $state<string | number | null>('');
-  let t2 = $state<string | number | null>('');
-  let mclt = $state<string | number>('900');
-  let listenOnlyMin = $state<string | number>('600');
-  let exclusions = $state('');
+  function fromEntry(e: PoolEntry | null): Form {
+    const p = e?.pool;
+    return {
+      name: p?.name ?? '',
+      network: p?.network ?? '',
+      rangeStart: p?.range_start ?? '',
+      rangeEnd: p?.range_end ?? '',
+      router: p?.router ?? '',
+      dns: (p?.dns ?? []).join(', '),
+      domain: p?.domain ?? '',
+      search: (p?.search ?? []).join(', '),
+      ntp: (p?.ntp ?? []).join(', '),
+      leaseTime: String(p?.lease_time_secs ?? 86400),
+      t1: p?.t1_secs != null ? String(p.t1_secs) : '',
+      t2: p?.t2_secs != null ? String(p.t2_secs) : '',
+      mclt: String(p?.mclt_secs ?? 900),
+      listenOnlyMin: String(p?.listen_only_min_secs ?? 600),
+      exclusions: (p?.exclusions ?? []).join('\n'),
+    };
+  }
 
+  let f = $state<Form>(fromEntry(null));
   let initializedFor = $state<string | null>(null);
-  $effect(() => {
-    const key = entry ? `edit:${entry.pool.name ?? ''}` : 'new';
-    if (initializedFor === key) return;
-    initializedFor = key;
-    if (entry) {
-      const p = entry.pool;
-      name = p.name ?? '';
-      network = p.network;
-      rangeStart = p.range_start;
-      rangeEnd = p.range_end;
-      router = p.router ?? '';
-      dns = (p.dns ?? []).join(', ');
-      domain = p.domain ?? '';
-      search = (p.search ?? []).join(', ');
-      ntp = (p.ntp ?? []).join(', ');
-      leaseTime = String(p.lease_time_secs ?? 86400);
-      t1 = p.t1_secs != null ? String(p.t1_secs) : '';
-      t2 = p.t2_secs != null ? String(p.t2_secs) : '';
-      mclt = String(p.mclt_secs ?? 900);
-      listenOnlyMin = String(p.listen_only_min_secs ?? 600);
-      exclusions = (p.exclusions ?? []).join('\n');
-    } else {
-      name = '';
-      network = '';
-      rangeStart = '';
-      rangeEnd = '';
-      router = '';
-      dns = '';
-      domain = '';
-      search = '';
-      ntp = '';
-      leaseTime = '86400';
-      t1 = '';
-      t2 = '';
-      mclt = '900';
-      listenOnlyMin = '600';
-      exclusions = '';
-    }
-    preview = null;
-    previewedWith = null;
-    formError = null;
-  });
-
   let preview = $state<S['ConfigChange'] | null>(null);
   let previewedWith = $state<string | null>(null);
   let formError = $state<unknown>(null);
   let busy = $state(false);
 
-  const splitList = (raw: string): string[] =>
-    raw
-      .split(/[\s,]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+  $effect(() => {
+    const key = entry ? `edit:${entry.pool.name ?? ''}` : 'new';
+    if (initializedFor === key) return;
+    initializedFor = key;
+    f = fromEntry(entry);
+    preview = null;
+    previewedWith = null;
+    formError = null;
+  });
 
+  const splitList = (raw: string): string[] => raw.split(/[\s,]+/).filter(Boolean);
   const optNum = (raw: string | number | null | undefined): number | null => {
-    if (raw === null || raw === undefined) return null;
-    if (typeof raw === 'number') return Number.isFinite(raw) ? Math.trunc(raw) : null;
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const n = Number(trimmed);
+    if (raw == null || raw === '') return null;
+    const n = typeof raw === 'number' ? raw : Number(raw.trim());
     return Number.isFinite(n) ? Math.trunc(n) : null;
   };
 
-  function buildBody(): S['DhcpPoolBody'] {
-    const body: S['DhcpPoolBody'] = {
-      name: name.trim().toLowerCase(),
-      network: network.trim(),
-      range_start: rangeStart.trim(),
-      range_end: rangeEnd.trim(),
-      router: router.trim() || null,
-      dns: splitList(dns),
-      domain: domain.trim() || null,
-      search: splitList(search),
-      ntp: splitList(ntp),
-      lease_time_secs: optNum(leaseTime),
-      t1_secs: optNum(t1),
-      t2_secs: optNum(t2),
-      mclt_secs: optNum(mclt),
-      exclusions: splitList(exclusions),
-      listen_only_min_secs: optNum(listenOnlyMin),
-    };
-    return body;
-  }
-
-  const snapshot = () =>
-    JSON.stringify([
-      name,
-      network,
-      rangeStart,
-      rangeEnd,
-      router,
-      dns,
-      domain,
-      search,
-      ntp,
-      leaseTime,
-      t1,
-      t2,
-      mclt,
-      listenOnlyMin,
-      exclusions,
-    ]);
+  const snapshot = () => JSON.stringify(f);
   const previewCurrent = $derived(preview !== null && previewedWith === snapshot());
 
   async function submit(dryRun: boolean) {
-    const slug = name.trim().toLowerCase();
+    const slug = f.name.trim().toLowerCase();
     if (!slug) {
       formError = new Error('Enter a pool name (lowercase letters, digits and hyphens).');
       return;
@@ -152,7 +96,24 @@
     formError = null;
     const checked = snapshot();
     try {
-      const res = await api.putDhcpPool(slug, buildBody(), dryRun);
+      const body: S['DhcpPoolBody'] = {
+        name: slug,
+        network: f.network.trim(),
+        range_start: f.rangeStart.trim(),
+        range_end: f.rangeEnd.trim(),
+        router: f.router.trim() || null,
+        dns: splitList(f.dns),
+        domain: f.domain.trim() || null,
+        search: splitList(f.search),
+        ntp: splitList(f.ntp),
+        lease_time_secs: optNum(f.leaseTime),
+        t1_secs: optNum(f.t1),
+        t2_secs: optNum(f.t2),
+        mclt_secs: optNum(f.mclt),
+        exclusions: splitList(f.exclusions),
+        listen_only_min_secs: optNum(f.listenOnlyMin),
+      };
+      const res = await api.putDhcpPool(slug, body, dryRun);
       if (dryRun) {
         preview = res;
         previewedWith = checked;
@@ -175,123 +136,102 @@
 </script>
 
 <Drawer title={isNew ? 'Add DHCP pool' : `Edit DHCP pool ${entry?.pool.name ?? ''}`} {onclose}>
-  <div class="editor-head">
-    <p class="muted small">
-      Configure the subnet, dynamic range, options and timers. Run Check to validate before Apply.
-      <HelpButton id="dhcp-pool-editor" />
-    </p>
-  </div>
+  <p class="muted small">
+    Configure subnet, dynamic range, options and timers. Run Check before Apply.
+    <HelpButton id="dhcp-pool-editor" />
+  </p>
 
   <ErrorNote error={formError} />
 
   {#if entry && (entry.pool.previous_lease_time_secs || entry.pool.previous_mclt_secs)}
     <p class="notice small" data-testid="dhcp-pool-previous-note">
-      Recorded previous values kept for existing leases:
-      {#if entry.pool.previous_lease_time_secs}
-        lease time {entry.pool.previous_lease_time_secs} s
-      {/if}
-      {#if entry.pool.previous_lease_time_secs && entry.pool.previous_mclt_secs}
-        ,
-      {/if}
-      {#if entry.pool.previous_mclt_secs}
-        MCLT {entry.pool.previous_mclt_secs} s
-      {/if}
-      .
+      Previous values kept for existing leases:
+      {[
+        entry.pool.previous_lease_time_secs && `lease time ${entry.pool.previous_lease_time_secs} s`,
+        entry.pool.previous_mclt_secs && `MCLT ${entry.pool.previous_mclt_secs} s`,
+      ]
+        .filter(Boolean)
+        .join(', ')}.
     </p>
   {/if}
 
   <form
-    class="pool-form"
+    class="dhcp-stack"
     data-testid="dhcp-pool-form"
     onsubmit={(e) => {
       e.preventDefault();
       void submit(true);
     }}
   >
-    <div class="grid2">
-      <label class="field">
+    <div class="dhcp-grid2">
+      <label class="dhcp-field">
         <span>Pool name</span>
-        <input
-          type="text"
-          bind:value={name}
-          readonly={!isNew}
-          required
-          placeholder="lan"
-        />
+        <input type="text" bind:value={f.name} readonly={!isNew} required placeholder="lan" />
       </label>
-      <label class="field">
+      <label class="dhcp-field">
         <span>Network CIDR</span>
-        <input type="text" bind:value={network} required placeholder="192.0.2.0/24" />
+        <input type="text" bind:value={f.network} required placeholder="192.0.2.0/24" />
       </label>
-    </div>
-
-    <div class="grid2">
-      <label class="field">
+      <label class="dhcp-field">
         <span>Range start</span>
-        <input type="text" bind:value={rangeStart} required placeholder="192.0.2.100" />
+        <input type="text" bind:value={f.rangeStart} required placeholder="192.0.2.100" />
       </label>
-      <label class="field">
+      <label class="dhcp-field">
         <span>Range end</span>
-        <input type="text" bind:value={rangeEnd} required placeholder="192.0.2.199" />
+        <input type="text" bind:value={f.rangeEnd} required placeholder="192.0.2.199" />
       </label>
-    </div>
-
-    <div class="grid2">
-      <label class="field">
+      <label class="dhcp-field">
         <span>Router (option 3)</span>
-        <input type="text" bind:value={router} placeholder="192.0.2.1" />
+        <input type="text" bind:value={f.router} placeholder="192.0.2.1" />
       </label>
-      <label class="field">
+      <label class="dhcp-field">
         <span>Domain (option 15)</span>
-        <input type="text" bind:value={domain} placeholder="home.arpa" />
+        <input type="text" bind:value={f.domain} placeholder="home.arpa" />
       </label>
     </div>
 
-    <label class="field">
+    <label class="dhcp-field">
       <span>DNS servers (option 6, comma-separated; blank uses serving nodes)</span>
-      <input type="text" bind:value={dns} placeholder="192.0.2.2, 192.0.2.3" />
+      <input type="text" bind:value={f.dns} placeholder="192.0.2.2, 192.0.2.3" />
     </label>
 
-    <div class="grid2">
-      <label class="field">
+    <div class="dhcp-grid2">
+      <label class="dhcp-field">
         <span>Search domains (option 119)</span>
-        <input type="text" bind:value={search} placeholder="home.arpa, lab.arpa" />
+        <input type="text" bind:value={f.search} placeholder="home.arpa, lab.arpa" />
       </label>
-      <label class="field">
+      <label class="dhcp-field">
         <span>NTP servers (option 42)</span>
-        <input type="text" bind:value={ntp} placeholder="192.0.2.1" />
+        <input type="text" bind:value={f.ntp} placeholder="192.0.2.1" />
       </label>
-    </div>
-
-    <div class="grid2">
-      <label class="field">
+      <label class="dhcp-field">
         <span>Lease time (seconds)</span>
-        <input type="number" min="60" max="2592000" bind:value={leaseTime} required />
+        <input type="number" min="60" max="2592000" bind:value={f.leaseTime} required />
       </label>
-      <label class="field">
+      <label class="dhcp-field">
         <span>MCLT (seconds)</span>
-        <input type="number" min="300" max="86400" bind:value={mclt} required />
+        <input type="number" min="300" max="86400" bind:value={f.mclt} required />
       </label>
     </div>
 
-    <div class="grid3">
-      <label class="field">
+    <div class="dhcp-grid3">
+      <label class="dhcp-field">
         <span>T1 renewal (seconds, optional)</span>
-        <input type="number" min="1" bind:value={t1} placeholder="half lease" />
+        <input type="number" min="1" bind:value={f.t1} placeholder="half lease" />
       </label>
-      <label class="field">
+      <label class="dhcp-field">
         <span>T2 rebind (seconds, optional)</span>
-        <input type="number" min="1" bind:value={t2} placeholder="7/8 lease" />
+        <input type="number" min="1" bind:value={f.t2} placeholder="7/8 lease" />
       </label>
-      <label class="field">
+      <label class="dhcp-field">
         <span>Listen-only minimum (seconds)</span>
-        <input type="number" min="600" max="86400" bind:value={listenOnlyMin} required />
+        <input type="number" min="600" max="86400" bind:value={f.listenOnlyMin} required />
       </label>
     </div>
 
-    <label class="field">
+    <label class="dhcp-field">
       <span>Exclusions (one IP or start-end range per line)</span>
-      <textarea rows="3" bind:value={exclusions} placeholder="192.0.2.110-192.0.2.120"></textarea>
+      <textarea rows="3" bind:value={f.exclusions} placeholder="192.0.2.110-192.0.2.120"></textarea>
     </label>
 
     {#if preview}
@@ -299,66 +239,19 @@
         <strong>Check passed.</strong>
         <div>{preview.impact}</div>
         {#if preview.warnings && preview.warnings.length > 0}
-          <ul class="warn-list">
-            {#each preview.warnings as w, i (i)}
-              <li>{w}</li>
-            {/each}
+          <ul class="dhcp-list">
+            {#each preview.warnings as w, i (i)}<li>{w}</li>{/each}
           </ul>
         {/if}
       </div>
     {/if}
 
-    <div class="actions">
+    <div class="dhcp-actions">
       <button type="submit" disabled={busy}>Check</button>
-      <button
-        type="button"
-        class="primary"
-        disabled={busy || !previewCurrent}
-        onclick={() => void submit(false)}
-      >
+      <button type="button" class="primary" disabled={busy || !previewCurrent} onclick={() => void submit(false)}>
         Apply
       </button>
       <button type="button" disabled={busy} onclick={onclose}>Cancel</button>
     </div>
   </form>
 </Drawer>
-
-<style>
-  .editor-head p {
-    margin: 0;
-  }
-  .pool-form {
-    display: grid;
-    gap: var(--space-3);
-  }
-  .grid2 {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-3);
-  }
-  .grid3 {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--space-3);
-  }
-  .field {
-    display: grid;
-    gap: var(--space-1);
-    font-size: var(--type-body-sm-size);
-  }
-  .field input,
-  .field textarea {
-    width: 100%;
-  }
-  .warn-list {
-    margin: var(--space-2) 0 0;
-    padding-left: var(--space-4);
-  }
-  .actions {
-    display: flex;
-    gap: var(--space-2);
-    justify-content: flex-end;
-    padding-top: var(--space-2);
-    border-top: 1px solid var(--border);
-  }
-</style>
