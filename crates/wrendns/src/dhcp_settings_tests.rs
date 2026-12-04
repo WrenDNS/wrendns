@@ -163,7 +163,7 @@ async fn dsc_919_reservation_link_never_changes_group() {
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["name"], "aa:bb:cc:dd:ee:01", "{v}");
+    assert_eq!(v["after"]["mac"], "aa:bb:cc:dd:ee:01", "{v}");
     let cfg = h.src.config.load();
     assert_eq!(cfg.dhcp.reservation.len(), 1);
     assert_eq!(cfg.client, before_clients, "the client entry is untouched");
@@ -171,7 +171,7 @@ async fn dsc_919_reservation_link_never_changes_group() {
         cfg.client[0]
             .groups
             .iter()
-            .map(|g| g.as_str())
+            .map(wrendns_config::SafeString::as_str)
             .collect::<Vec<_>>(),
         ["kids"]
     );

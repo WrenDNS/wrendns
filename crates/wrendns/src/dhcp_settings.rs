@@ -136,7 +136,7 @@ pub(crate) fn first_write_gate(members: &[(String, String)]) -> Option<Problem> 
 /// Whether the cluster, if there is one, lets the first DHCP row be written. `none_stored` is true
 /// when no pool or reservation is stored yet.
 fn gate(src: &Sources, entries: &Entries, writing: bool) -> Result<(), Problem> {
-    if !writing || !(entries.dhcp_pools.is_empty() && entries.dhcp_reservations.is_empty()) {
+    if !(writing && entries.dhcp_pools.is_empty() && entries.dhcp_reservations.is_empty()) {
         return Ok(());
     }
     let Some(c) = &src.cluster else {

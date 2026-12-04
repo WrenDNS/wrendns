@@ -3176,6 +3176,14 @@ impl Backend for Federated {
     fn dns_providers(&self) -> wrendns_api::model::DnsProviderList {
         self.local.dns_providers()
     }
+    // REQ: OPS-008, DSC-919 (T51.3) — the DHCP pools and reservations are the shared configuration;
+    // whether the files define an entry is this node's.
+    fn dhcp_pools(&self) -> wrendns_api::dhcp_config_api::DhcpPoolList {
+        self.local.dhcp_pools()
+    }
+    fn dhcp_reservations(&self) -> wrendns_api::dhcp_config_api::DhcpReservationList {
+        self.local.dhcp_reservations()
+    }
     // REQ: UPS-004 (T24.36) — the catalog is the same everywhere; the IPv6 route is this node's.
     fn upstream_presets(&self) -> wrendns_api::model::UpstreamPresets {
         self.local.upstream_presets()

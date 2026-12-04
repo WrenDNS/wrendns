@@ -68,6 +68,7 @@ test.describe('ops_008 DHCP config UI', () => {
       await poolForm.getByLabel('Range start').fill('198.51.100.100');
       await poolForm.getByLabel('Range end').fill('198.51.100.199');
       await poolForm.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByTestId('dhcp-pool-preview')).toContainText('Check passed.');
       await poolForm.getByRole('button', { name: 'Apply' }).click();
 
       await page.getByTestId('dhcp-tab-reservations').click();

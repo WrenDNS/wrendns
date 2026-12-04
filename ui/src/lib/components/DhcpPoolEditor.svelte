@@ -30,11 +30,11 @@
   let domain = $state('');
   let search = $state('');
   let ntp = $state('');
-  let leaseTime = $state('86400');
-  let t1 = $state('');
-  let t2 = $state('');
-  let mclt = $state('900');
-  let listenOnlyMin = $state('600');
+  let leaseTime = $state<string | number>('86400');
+  let t1 = $state<string | number | null>('');
+  let t2 = $state<string | number | null>('');
+  let mclt = $state<string | number>('900');
+  let listenOnlyMin = $state<string | number>('600');
   let exclusions = $state('');
 
   let initializedFor = $state<string | null>(null);
@@ -92,7 +92,9 @@
       .map((s) => s.trim())
       .filter(Boolean);
 
-  const optNum = (raw: string): number | null => {
+  const optNum = (raw: string | number | null | undefined): number | null => {
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw === 'number') return Number.isFinite(raw) ? Math.trunc(raw) : null;
     const trimmed = raw.trim();
     if (!trimmed) return null;
     const n = Number(trimmed);
