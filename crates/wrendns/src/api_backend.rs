@@ -3640,6 +3640,10 @@ impl Backend for ApiBackend {
 
     // REQ: API-013 (T22.2) — the routers' networks, then the groups' networks no router
     // reported, each with its group and how many known devices are in it.
+    // REQ: OPS-905 (T51.3 stage 3) — routers whose `rest/networkconf` failed or had an unparsable range.
+    fn router_networks_unreadable(&self) -> Vec<String> {
+        self.src.routers.networks_unreadable()
+    }
     // REQ: API-016 (T23.7, T23.8) — the routers in the configuration, with this node's status.
     fn router_entries(&self) -> Vec<wrendns_api::model::RouterEntry> {
         let cfg = self.src.config.load_full();
@@ -3679,6 +3683,86 @@ impl Backend for ApiBackend {
     fn dhcp_observations(&self) -> wrendns_api::dhcp_api::DhcpObservationsResponse {
         let level = self.src.config.load().telemetry.qlog.privacy_level;
         crate::dhcp::runtime::global().observations_response(level)
+    }
+    // REQ: OPS-905, ADR-907 (T51.3 stage 3, AC14) — the ONLY caller of
+    // `AdminPress::from_admin_route()` and the ONLY sender of `ThreadMsg::CheckNow`.
+    fn dhcp_check_now(
+        &self,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpCheckResponse, wrendns_api::problem::Problem>,
+    > {
+        let Some(tx) = crate::dhcp::runtime::global().sender() else {
+            return Box::pin(std::future::ready(Err(
+                wrendns_api::problem::Problem::unavailable(
+                    "the DHCP listener is not running on this node",
+                ),
+            )));
+        };
+        let press = crate::dhcp::probe::AdminPress::from_admin_route();
+        Box::pin(async move {
+            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+            tx.send(crate::dhcp::ThreadMsg::CheckNow(press, reply_tx))
+                .await
+                .map_err(|_| {
+                    wrendns_api::problem::Problem::unavailable(
+                        "the DHCP listener stopped before handling Check now",
+                    )
+                })?;
+            let reply = reply_rx
+                .await
+                .map_err(|_| {
+                    wrendns_api::problem::Problem::unavailable(
+                        "the DHCP listener closed before answering Check now",
+                    )
+                })?
+                .map_err(wrendns_api::problem::Problem::unavailable)?;
+            Ok(wrendns_api::dhcp_actions_api::DhcpCheckResponse {
+                servers: reply.servers.into_iter().map(|s| s.to_string()).collect(),
+                probe_mac: reply.probe_mac,
+            })
+        })
+    }
+    // REQ: OPS-008 (T51.3 stage 3) — admin lease release (RESET) by MAC address.
+    fn dhcp_release_lease(
+        &self,
+        mac: [u8; 6],
+        mac_text: &str,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpReleaseResponse, wrendns_api::problem::Problem>,
+    > {
+        let mac_text = mac_text.to_owned();
+        Box::pin(async move {
+            let rt = crate::dhcp::runtime::global();
+            if !rt.is_running() {
+                return Err(wrendns_api::problem::Problem::unavailable(
+                    "the DHCP listener is not running on this node",
+                ));
+            }
+            let key = wrendns_dhcp::types::ClientKey::Mac(mac);
+            let snap = rt.leases();
+            let addrs: Vec<std::net::Ipv4Addr> = snap
+                .rows
+                .iter()
+                .filter(|r| r.client.as_ref() == Some(&key))
+                .map(|r| r.addr)
+                .collect();
+            if addrs.is_empty() {
+                return Err(wrendns_api::problem::Problem::not_found(format!(
+                    "no DHCP lease held for `{mac_text}`"
+                )));
+            }
+            for addr in &addrs {
+                if !rt.try_send_command(wrendns_dhcp::control::Command::Release { addr: *addr }) {
+                    return Err(wrendns_api::problem::Problem::unavailable(
+                        "the DHCP listener could not accept the release command",
+                    ));
+                }
+            }
+            Ok(wrendns_api::dhcp_actions_api::DhcpReleaseResponse {
+                mac: mac_text,
+                addresses: addrs.into_iter().map(|a| a.to_string()).collect(),
+            })
+        })
     }
     fn privacy_level(&self) -> u8 {
         self.src.config.load().telemetry.qlog.privacy_level

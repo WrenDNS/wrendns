@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: OPS-008, OPS-905, CLU-903, CLU-004 (T51.3 stage 2, ADR-1132) - the DHCP listen-only thread.
+//! REQ: OPS-008, OPS-905, CLU-903, CLU-004 (T51.3 stages 2–3, ADR-1132) - the DHCPv4 thread.
 //!
 //! Runs on its own OS thread (`wrendns-dhcp`) with a current-thread Tokio runtime and
 //! `wrendns_net::background_thread()` priority, so slow fsyncs or UDP bursts never touch the DNS
-//! query or cluster runtimes.
+//! query or cluster runtimes. Starts listen-only at every start, re-checks the pure switch-on
+//! guard before ever promoting the socket to serving mode, commits every lease mutation before
+//! sending its reply (grouping fsyncs up to 10 ms), and caps lease writes at 50/s (renewals
+//! prioritized over DISCOVERs).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -18,6 +22,10 @@ use tokio::sync::mpsc;
 use wrendns_config::DhcpConfig;
 use wrendns_dhcp::control::Command;
 use wrendns_dhcp::rules::r#gen::GenState;
+use wrendns_dhcp::rules::guard::SwitchOnOutcome;
+use wrendns_dhcp::rules::lease::{
+    LeaseBook, LeaseEffect, admin_reset, begin_takeover, observe_conflict,
+};
 use wrendns_dhcp::rules::node::{Effect, Event, NodeState, step};
 use wrendns_dhcp::rules::pick::PoolDef;
 use wrendns_dhcp::rules::start::{
@@ -25,18 +33,21 @@ use wrendns_dhcp::rules::start::{
 };
 use wrendns_dhcp::status::{HeldBack, PoolState, PoolStatus, PoolUse, Status, WaitStatus};
 use wrendns_dhcp::types::{BootMs, DurMs, Gen, LeaseRow, NodeRecord};
-use wrendns_dhcp::wire::{MAX_PACKET_LEN, parse};
+use wrendns_dhcp::wire::{MAX_PACKET_LEN, MessageType, parse};
+use wrendns_net::LocalAddr;
 use wrendns_store::dhcp::{
     Batch, DhcpPaths, DhcpStore, DhcpStoreError, Observation as StoreObservation, Opened,
     RecordFile, SettleFile,
 };
 
 use super::observe::{
-    ObservationSnapshot, ObserveState, active_lease_holders, observe_dns_clients,
-    observe_neighbors, observe_packet, observe_router_overlaps, pool_defs, pool_total_addresses,
+    ConflictRecord, ObservationSnapshot, ObserveState, ServerSeenRecord, active_lease_holders,
+    observe_dns_clients, observe_neighbors, observe_packet, observe_router_overlaps, pool_defs,
+    pool_total_addresses,
 };
-use super::socket::ListenSocket;
-use super::{ThreadMsg, boot_now, probe};
+use super::socket::{DHCP_CLIENT_PORT, DHCP_SERVER_PORT, ModeSocket};
+use super::writer::{PendingCommit, WriteGate};
+use super::{ThreadMsg, boot_now, metrics, probe, serve};
 
 /// Interval between passive conflict & router-overlap scans.
 const SCAN_EVERY: Duration = Duration::from_secs(30);
@@ -82,12 +93,14 @@ pub(crate) struct Feeds {
 /// Inputs required to spawn the DHCP thread.
 pub(crate) struct ThreadArgs {
     pub(crate) cfg: DhcpConfig,
+    pub(crate) initial_serve: bool,
     pub(crate) data_dir: PathBuf,
     pub(crate) privacy_level: u8,
     pub(crate) node_name: String,
     pub(crate) feeds: Feeds,
     pub(crate) observations: Arc<ArcSwap<ObservationSnapshot>>,
     pub(crate) leases: Arc<ArcSwap<LeaseSnapshot>>,
+    pub(crate) bound_port: Arc<AtomicU16>,
     /// Records the OS thread name that performed the last store commit (test observability).
     #[cfg(test)]
     pub(crate) commit_thread: Arc<std::sync::Mutex<Option<String>>>,
@@ -160,17 +173,19 @@ fn start_config_of(cfg: &DhcpConfig) -> StartConfig {
     }
 }
 
-struct OpenedState {
-    store: Option<DhcpStore>,
-    node_state: NodeState,
-    rows: Vec<LeaseRow>,
-    names: BTreeMap<Ipv4Addr, String>,
-    record: Option<NodeRecord>,
-    store_unreadable: bool,
+/// Opened DHCP persistence and initial pure [`NodeState`] returned by [`open_and_start`].
+pub(crate) struct OpenedState {
+    pub(crate) store: Option<DhcpStore>,
+    pub(crate) node_state: NodeState,
+    pub(crate) rows: Vec<LeaseRow>,
+    pub(crate) reuse: BTreeMap<Ipv4Addr, BootMs>,
+    pub(crate) names: BTreeMap<Ipv4Addr, String>,
+    pub(crate) record: Option<NodeRecord>,
+    pub(crate) store_unreadable: bool,
 }
 
 #[allow(clippy::too_many_lines)] // ordered start-up sequence: store, record, boot-clock rewrite, initial publish
-fn open_and_start(
+pub(crate) fn open_and_start(
     data_dir: &Path,
     cfg: &DhcpConfig,
     privacy_level: u8,
@@ -182,68 +197,77 @@ fn open_and_start(
     let settle_file = paths.settle_file();
     let marker_file = paths.marker_file();
 
-    let (mut store, store_read, mut rows, mut names, mut store_unreadable) = match DhcpStore::open(
-        &paths.store,
-        privacy_level,
-    ) {
-        Ok((s, Opened::Created)) => (
-            Some(s),
-            StoreRead::Absent,
-            Vec::new(),
-            BTreeMap::new(),
-            false,
-        ),
-        Ok((s, Opened::Existing)) => match s.load() {
-            Ok(loaded) => {
-                let cur = loaded.chain.last().map_or(Gen { owner: 0, id: 0 }, |c| c.g);
-                let cur_n = loaded.chain.last().map_or(0, |c| c.end_n);
-                let starts = u32::try_from(loaded.chain.len()).unwrap_or(u32::MAX);
-                let gens = GenState {
-                    cur,
-                    cur_n,
-                    starts,
-                    chain: loaded.chain,
-                };
-                let mark = loaded.mark.unwrap_or(now);
-                let read = StoreRead::Present(StoredStore {
-                    gens,
-                    waits: loaded.waits,
-                    mark,
-                });
-                (Some(s), read, loaded.rows, loaded.names, false)
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "DHCP lease store load failed; treating as unreadable");
+    let (mut store, store_read, mut rows, mut reuse, mut names, mut store_unreadable) =
+        match DhcpStore::open(&paths.store, privacy_level) {
+            Ok((s, Opened::Created)) => (
+                Some(s),
+                StoreRead::Absent,
+                Vec::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                false,
+            ),
+            Ok((s, Opened::Existing)) => match s.load() {
+                Ok(loaded) => {
+                    let cur = loaded.chain.last().map_or(Gen { owner: 0, id: 0 }, |c| c.g);
+                    let cur_n = loaded.chain.last().map_or(0, |c| c.end_n);
+                    let starts = u32::try_from(loaded.chain.len()).unwrap_or(u32::MAX);
+                    let gens = GenState {
+                        cur,
+                        cur_n,
+                        starts,
+                        chain: loaded.chain,
+                    };
+                    let mark = loaded.mark.unwrap_or(now);
+                    let read = StoreRead::Present(StoredStore {
+                        gens,
+                        waits: loaded.waits,
+                        mark,
+                    });
+                    (
+                        Some(s),
+                        read,
+                        loaded.rows,
+                        loaded.reuse,
+                        loaded.names,
+                        false,
+                    )
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "DHCP lease store load failed; treating as unreadable");
+                    (
+                        None,
+                        StoreRead::Unreadable,
+                        Vec::new(),
+                        BTreeMap::new(),
+                        BTreeMap::new(),
+                        true,
+                    )
+                }
+            },
+            Err(DhcpStoreError::Unreadable(msg)) => {
+                tracing::warn!(error = %msg, "DHCP lease store unreadable; waiting Wl");
                 (
                     None,
                     StoreRead::Unreadable,
                     Vec::new(),
                     BTreeMap::new(),
+                    BTreeMap::new(),
                     true,
                 )
             }
-        },
-        Err(DhcpStoreError::Unreadable(msg)) => {
-            tracing::warn!(error = %msg, "DHCP lease store unreadable; waiting Wl");
-            (
-                None,
-                StoreRead::Unreadable,
-                Vec::new(),
-                BTreeMap::new(),
-                true,
-            )
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "DHCP lease store open failed; running without store");
-            (
-                None,
-                StoreRead::Unreadable,
-                Vec::new(),
-                BTreeMap::new(),
-                true,
-            )
-        }
-    };
+            Err(e) => {
+                tracing::warn!(error = %e, "DHCP lease store open failed; running without store");
+                (
+                    None,
+                    StoreRead::Unreadable,
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                    true,
+                )
+            }
+        };
 
     let (record_read, rec_mark, rec_lease_win, rec_mclt_win, mut record_opt) = match rec_file.read()
     {
@@ -322,6 +346,7 @@ fn open_and_start(
         if let Ok((s, _)) = DhcpStore::open(&paths.store, privacy_level) {
             store = Some(s);
             rows.clear();
+            reuse.clear();
             names.clear();
             store_unreadable = false;
         }
@@ -348,6 +373,7 @@ fn open_and_start(
         );
         if let Ok(loaded) = s.load() {
             rows = loaded.rows;
+            reuse = loaded.reuse;
             names = loaded.names;
         }
     } else {
@@ -368,6 +394,7 @@ fn open_and_start(
         store,
         node_state: started.state,
         rows,
+        reuse,
         names,
         record: record_opt,
         store_unreadable,
@@ -459,11 +486,602 @@ fn apply_effects(
     }
 }
 
+/// Per-pool serving and guard-recheck state owned by the DHCP thread.
+#[derive(Default)]
+struct ServingState {
+    requested: BTreeSet<String>,
+    active: BTreeSet<String>,
+    held_back: BTreeMap<String, HeldBack>,
+    renewed_in_wait: BTreeMap<String, u32>,
+    router_nets: Vec<crate::routers::Network>,
+    takeover_checked: BTreeSet<String>,
+}
+
+/// Mutable state owned exclusively by the `wrendns-dhcp` thread.
+struct ThreadCtx {
+    args: ThreadArgs,
+    paths: DhcpPaths,
+    rec_file: RecordFile,
+    settle_file: SettleFile,
+    marker_file: wrendns_store::dhcp::Marker,
+    pools: Vec<PoolDef>,
+    opened: OpenedState,
+    book: LeaseBook,
+    obs: ObserveState,
+    serving: ServingState,
+    gate: WriteGate,
+    pending: PendingCommit,
+    sock: Option<ModeSocket>,
+}
+
+impl ThreadCtx {
+    fn publish_leases(&mut self) {
+        self.opened.rows = self.book.rows.values().cloned().collect();
+        self.args.leases.store(Arc::new(LeaseSnapshot {
+            rows: self.opened.rows.clone(),
+            names: self.opened.names.clone(),
+            node_name: self.args.node_name.clone(),
+        }));
+    }
+
+    fn publish(&self, now: BootMs) {
+        let sock_serving = self.sock.as_ref().is_some_and(ModeSocket::is_serving);
+        let status = build_status(
+            &self.pools,
+            &self.opened.rows,
+            &self.opened.node_state,
+            &self.obs,
+            &self.serving,
+            sock_serving,
+            self.opened.store_unreadable,
+            now,
+        );
+        crate::api_backend::dhcp_handle().set_status(status);
+        self.args.observations.store(Arc::new(self.obs.snapshot()));
+        metrics::set_serving_held_back(self.serving.held_back.keys().cloned().collect());
+    }
+
+    fn apply_hostname_effects(&mut self, effects: &[LeaseEffect]) {
+        if self.args.privacy_level >= 2 {
+            return;
+        }
+        for fx in effects {
+            if let LeaseEffect::SetHostname { addr, name } = fx {
+                match name {
+                    Some(n) => {
+                        self.opened.names.insert(*addr, n.clone());
+                    }
+                    None => {
+                        self.opened.names.remove(addr);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn record_commit_thread(&self) {
+        if let Ok(mut g) = self.args.commit_thread.lock() {
+            *g = std::thread::current().name().map(str::to_owned);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn record_commit_thread(&self) {
+        let _ = self;
+    }
+
+    async fn flush_pending(&mut self, now: BootMs) {
+        if self.pending.is_empty() {
+            return;
+        }
+        match self.pending.flush(
+            self.opened.store.as_mut(),
+            &self.rec_file,
+            self.opened.record.as_ref(),
+            now,
+        ) {
+            Ok(replies) => {
+                self.record_commit_thread();
+                self.publish_leases();
+                if let Some(ref s) = self.sock
+                    && s.is_serving()
+                {
+                    for rep in replies {
+                        if let Err(e) = s
+                            .send_reply(&rep.payload, rep.dest, rep.src_ip, rep.ifindex)
+                            .await
+                        {
+                            tracing::warn!(
+                                error = %e,
+                                dest = %rep.dest,
+                                src = %rep.src_ip,
+                                "DHCP reply send failed"
+                            );
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "DHCP store commit failed; dropped uncommitted replies");
+            }
+        }
+    }
+
+    /// Re-runs S2-D2's pure `switch_on_check` inside the thread for every pool with serving
+    /// requested. Promotes the socket ONLY if the guard allows it; otherwise keeps listen-only
+    /// with `serving.held_back` populated (driving `wrendns_dhcp_serving_held_back`).
+    fn reconcile_serving(&mut self, now: BootMs) {
+        self.serving.held_back.clear();
+        if self.obs.bind_error().is_some() || self.opened.store_unreadable {
+            for pool_name in &self.serving.requested {
+                self.serving
+                    .held_back
+                    .insert(pool_name.clone(), HeldBack::Unreadable);
+            }
+            self.serving.active.clear();
+            if let Some(s) = self.sock.take() {
+                self.sock = Some(s.switch_to_listen());
+            }
+            return;
+        }
+
+        let pool_names: Vec<String> = self.pools.iter().map(|p| p.name.clone()).collect();
+        for name in pool_names {
+            if !self.serving.requested.contains(&name) {
+                self.serving.active.remove(&name);
+                continue;
+            }
+            if self.serving.active.contains(&name) {
+                continue;
+            }
+            match serve::recheck_serving_guard(
+                &self.args.cfg,
+                &name,
+                &self.opened.node_state,
+                &self.obs,
+                &self.serving.router_nets,
+                &self.args.feeds.unifi_routers,
+                now,
+            ) {
+                SwitchOnOutcome::Allowed { .. } => {
+                    self.serving.active.insert(name.clone());
+                    // REQ: CLU-903 (AC11) - taking over a pool with observed foreign leases
+                    // starts Wl so no new address is handed out until existing clients rebind.
+                    if self.serving.takeover_checked.insert(name.clone())
+                        && self.obs.has_claims_for(&name)
+                    {
+                        let fx = begin_takeover(&mut self.opened.node_state, now);
+                        if let Some(s) = self.opened.store.as_mut() {
+                            apply_effects(
+                                s,
+                                &self.opened.node_state,
+                                &fx,
+                                &self.paths,
+                                &self.rec_file,
+                                &self.settle_file,
+                                &self.marker_file,
+                                now,
+                            );
+                        }
+                    }
+                }
+                SwitchOnOutcome::Refused(reasons) => {
+                    self.serving.active.remove(&name);
+                    self.serving
+                        .held_back
+                        .insert(name, serve::refusal_to_held_back(&reasons));
+                }
+            }
+        }
+
+        if !self.serving.active.is_empty() {
+            if let Some(s) = self.sock.take() {
+                match s.switch_to_serving() {
+                    Ok(promoted) => self.sock = Some(promoted),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "DHCP socket broadcast enable failed; staying listen-only");
+                        self.serving.active.clear();
+                        for pool_name in &self.serving.requested {
+                            self.serving
+                                .held_back
+                                .insert(pool_name.clone(), HeldBack::Unreadable);
+                        }
+                    }
+                }
+            }
+        } else if let Some(s) = self.sock.take() {
+            self.sock = Some(s.switch_to_listen());
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn handle_packet(&mut self, slice: &[u8], local: Option<LocalAddr>, now: BootMs) {
+        let Ok(pkt) = parse(slice) else {
+            return;
+        };
+        let incoming_dst = local.and_then(|l| match l.ip {
+            IpAddr::V4(v4) => Some(v4),
+            IpAddr::V6(_) => None,
+        });
+        let incoming_ifindex = local.map(|l| l.ifindex);
+        let ifaces = wrendns_net::ipv4_interfaces().unwrap_or_default();
+        let own_ips = (self.args.feeds.own_ips)();
+
+        let matched =
+            serve::select_pool(&pkt, &self.pools, incoming_dst, &ifaces, incoming_ifindex)
+                .map(|(idx, p)| (idx, p.clone()));
+        let sock_serving = self.sock.as_ref().is_some_and(ModeSocket::is_serving);
+
+        if let Some((pool_idx, pool_def)) = matched
+            && sock_serving
+            && self.serving.active.contains(&pool_def.name)
+        {
+            // REQ: OPS-905 - foreign servers observed while serving keep raising
+            // `wrendns_dhcp_other_server_seen` (`DHCPOtherServerSeen`).
+            if pkt.msg_type == MessageType::Request
+                && let Some(sid) = pkt.server_id
+                && !sid.is_unspecified()
+                && !own_ips.contains(&sid)
+            {
+                self.obs.insert_server(ServerSeenRecord {
+                    pool: pool_def.name.clone(),
+                    server: sid,
+                    last_seen: now,
+                    count: 1,
+                });
+                let detail = if self.args.privacy_level >= 2 {
+                    String::new()
+                } else {
+                    format!("pool={} server={sid}", pool_def.name)
+                };
+                self.pending.push_observations(vec![StoreObservation {
+                    at: now,
+                    kind: "other_server".to_owned(),
+                    detail,
+                }]);
+            }
+            if pkt.msg_type == MessageType::Decline
+                && let Some(ip) = pkt.requested.filter(|a| !a.is_unspecified())
+            {
+                self.obs.insert_conflict(ConflictRecord {
+                    pool: pool_def.name.clone(),
+                    ip,
+                    source: "decline".to_owned(),
+                    mac: Some(pkt.mac_text()),
+                    last_seen: now,
+                });
+            }
+
+            if let Some((server_ip, out_ifindex)) =
+                serve::select_server_ip(&pool_def, &ifaces, &own_ips, incoming_ifindex)
+                && let Some(pool_cfg) = self.args.cfg.pool.get(pool_idx)
+            {
+                let outcome = serve::process_serving_packet(
+                    &mut self.opened.node_state,
+                    &mut self.book,
+                    &mut self.gate,
+                    &pool_def,
+                    pool_cfg,
+                    server_ip,
+                    out_ifindex,
+                    &pkt,
+                    incoming_dst,
+                    self.args.privacy_level,
+                    DHCP_CLIENT_PORT,
+                    DHCP_SERVER_PORT,
+                    now,
+                );
+                if outcome.unanswered {
+                    self.obs.bump_unanswered(&pool_def.name);
+                }
+                if outcome.renewed_in_wait {
+                    let c = self
+                        .serving
+                        .renewed_in_wait
+                        .entry(pool_def.name.clone())
+                        .or_insert(0);
+                    *c = c.saturating_add(1);
+                }
+                if let Some(rep) = outcome.immediate_reply
+                    && let Some(ref s) = self.sock
+                    && let Err(e) = s
+                        .send_reply(&rep.payload, rep.dest, rep.src_ip, rep.ifindex)
+                        .await
+                {
+                    tracing::warn!(
+                        error = %e,
+                        dest = %rep.dest,
+                        src = %rep.src_ip,
+                        "DHCP immediate reply send failed"
+                    );
+                }
+                if !outcome.effects.is_empty() || outcome.queued_reply.is_some() {
+                    self.apply_hostname_effects(&outcome.effects);
+                    self.pending.push_effects(
+                        &outcome.effects,
+                        self.opened.record.as_mut(),
+                        self.args.privacy_level,
+                        now,
+                    );
+                    if let Some(rep) = outcome.queued_reply {
+                        self.pending.push_reply(rep);
+                    }
+                    if self.pending.should_flush_now() {
+                        self.flush_pending(now).await;
+                    }
+                }
+            }
+            self.publish(now);
+            return;
+        }
+
+        // Listen-only path: never transmits; observes foreign servers/claims/declines and records
+        // exact "what WrenDNS would have done" through read-only rule evaluation.
+        let new_obs = observe_packet(
+            &pkt,
+            &own_ips,
+            &self.pools,
+            &mut self.obs,
+            now,
+            self.args.privacy_level,
+        );
+        if let Some((_, pool_def)) =
+            serve::select_pool(&pkt, &self.pools, incoming_dst, &ifaces, incoming_ifindex)
+        {
+            let eval_ip = serve::select_server_ip(pool_def, &ifaces, &own_ips, incoming_ifindex)
+                .map_or(Ipv4Addr::UNSPECIFIED, |(ip, _)| ip);
+            if let Some(whd) = serve::evaluate_listen_only(
+                &self.opened.node_state,
+                &self.book,
+                pool_def,
+                eval_ip,
+                &pkt,
+                incoming_dst,
+                self.args.privacy_level,
+                now,
+            ) {
+                self.obs.refine_would_have_done(whd);
+            }
+        }
+        commit_observations(
+            self.opened.store.as_mut(),
+            new_obs,
+            #[cfg(test)]
+            &self.args.commit_thread,
+        );
+        self.publish(now);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn run_passive_scan(&mut self, now: BootMs) {
+        const USABLE_NEIGH: [u16; 4] = [0x02, 0x04, 0x08, 0x10];
+        let active = active_lease_holders(&self.opened.rows, now);
+        let mut new_obs = Vec::new();
+        let mut conflicts: Vec<(String, Ipv4Addr, Option<[u8; 6]>, &'static str)> = Vec::new();
+
+        if let Ok(neigh) = wrendns_net::neighbors() {
+            let ifnames = crate::discovery::sources::ifindex_names(Path::new("/sys/class/net"));
+            new_obs.extend(observe_neighbors(
+                &neigh,
+                &ifnames,
+                &self.pools,
+                &active,
+                &mut self.obs,
+                now,
+                self.args.privacy_level,
+            ));
+            for n in &neigh {
+                if USABLE_NEIGH.contains(&n.state)
+                    && let IpAddr::V4(ip) = n.ip
+                    && n.mac != [0; 6]
+                    && !probe::is_probe_mac(n.mac)
+                    && let Some(ifname) = ifnames.get(&n.ifindex)
+                    && !crate::discovery::sources::is_container_or_overlay(ifname)
+                    && let Some(p) = self.pools.iter().find(|p| p.in_dynamic_range(ip))
+                {
+                    conflicts.push((p.name.clone(), ip, Some(n.mac), "neighbour"));
+                }
+            }
+        }
+
+        let now_unix = unix_now();
+        let fetch_dns = || (self.args.feeds.dns_clients)(now_unix);
+        let dns_obs = observe_dns_clients(
+            self.args.privacy_level,
+            &fetch_dns,
+            &self.pools,
+            &active,
+            &mut self.obs,
+            now,
+        );
+        if !dns_obs.is_empty() && self.args.privacy_level < 2 {
+            for c in &self.obs.snapshot().conflicts {
+                if c.source == "dns_client" {
+                    conflicts.push((c.pool.clone(), c.ip, None, "dns-client"));
+                }
+            }
+        }
+        new_obs.extend(dns_obs);
+
+        // Feed passive conflicts into S2-D2's pure `observe_conflict` -> ABANDONED transition.
+        let mut conflict_fx = Vec::new();
+        for (pool_name, ip, seen_mac, source) in conflicts {
+            if let Some(pool) = self.pools.iter().find(|p| p.name == pool_name) {
+                conflict_fx.extend(observe_conflict(
+                    &mut self.opened.node_state,
+                    &mut self.book,
+                    pool,
+                    ip,
+                    seen_mac,
+                    source,
+                    now,
+                ));
+            }
+        }
+        if !conflict_fx.is_empty() {
+            self.apply_hostname_effects(&conflict_fx);
+            self.pending.push_effects(
+                &conflict_fx,
+                self.opened.record.as_mut(),
+                self.args.privacy_level,
+                now,
+            );
+        }
+        if !new_obs.is_empty() {
+            self.pending.push_observations(new_obs);
+        }
+        if !self.pending.is_empty() {
+            self.flush_pending(now).await;
+        }
+
+        let (mut router_nets, mut unifi_unreadable) = (self.args.feeds.router_networks)();
+        if let Some(c) = self.args.feeds.cluster.as_deref()
+            && !c.is_primary()
+        {
+            if let Some((primary_nets, statuses, net_unreadable)) =
+                crate::federated::primary_router_networks(c).await
+            {
+                for net in primary_nets {
+                    if !router_nets
+                        .iter()
+                        .any(|r| r.subnet == net.subnet && r.prefix == net.prefix)
+                    {
+                        router_nets.push(net);
+                    }
+                }
+                if !self.args.feeds.unifi_routers.is_empty() {
+                    unifi_unreadable = self.args.feeds.unifi_routers.iter().any(|name| {
+                        net_unreadable.iter().any(|u| u == name)
+                            || statuses
+                                .iter()
+                                .find(|(n, _)| n == name)
+                                .is_none_or(|(_, st)| {
+                                    st.state == "failing"
+                                        || st.state == "waiting"
+                                        || st.error.is_some()
+                                })
+                    });
+                }
+            } else if !self.args.feeds.unifi_routers.is_empty() {
+                unifi_unreadable = true;
+            }
+        }
+        self.obs.set_unifi_unreadable(unifi_unreadable);
+        self.obs
+            .set_router_overlaps(observe_router_overlaps(&self.pools, &router_nets));
+        self.serving.router_nets = router_nets;
+    }
+
+    async fn handle_command(&mut self, cmd: Command) -> bool {
+        let now = boot_now();
+        match cmd {
+            Command::Stop => {
+                self.flush_pending(now).await;
+                return false;
+            }
+            Command::StoreRestored => {
+                self.flush_pending(now).await;
+                let state = std::mem::replace(&mut self.opened.node_state, dummy_node_state(now));
+                let (next_state, fx) = step(state, Event::StoreRestored, now);
+                self.opened.node_state = next_state;
+                if let Some(s) = self.opened.store.as_mut() {
+                    apply_effects(
+                        s,
+                        &self.opened.node_state,
+                        &fx,
+                        &self.paths,
+                        &self.rec_file,
+                        &self.settle_file,
+                        &self.marker_file,
+                        now,
+                    );
+                }
+                self.publish(now);
+            }
+            Command::EndWait => {
+                self.flush_pending(now).await;
+                let state = std::mem::replace(&mut self.opened.node_state, dummy_node_state(now));
+                let (next_state, fx) = step(state, Event::EndWaitEarly, now);
+                self.opened.node_state = next_state;
+                if let Some(s) = self.opened.store.as_mut() {
+                    apply_effects(
+                        s,
+                        &self.opened.node_state,
+                        &fx,
+                        &self.paths,
+                        &self.rec_file,
+                        &self.settle_file,
+                        &self.marker_file,
+                        now,
+                    );
+                }
+                if !self.opened.node_state.book.any_running(now) {
+                    self.serving.renewed_in_wait.clear();
+                }
+                self.publish(now);
+            }
+            Command::SetServing { pool, on } => {
+                self.flush_pending(now).await;
+                let targets: Vec<String> = if pool == "*" {
+                    self.pools.iter().map(|p| p.name.clone()).collect()
+                } else {
+                    vec![pool]
+                };
+                if on {
+                    for name in targets {
+                        self.serving.requested.insert(name);
+                    }
+                } else {
+                    for name in targets {
+                        self.serving.requested.remove(&name);
+                        self.serving.active.remove(&name);
+                        self.serving.held_back.remove(&name);
+                    }
+                }
+                self.reconcile_serving(now);
+                self.publish(now);
+            }
+            Command::Release { addr } => {
+                self.flush_pending(now).await;
+                let fx = admin_reset(&mut self.opened.node_state, &mut self.book, addr, now);
+                if !fx.is_empty() {
+                    self.pending.push_effects(
+                        &fx,
+                        self.opened.record.as_mut(),
+                        self.args.privacy_level,
+                        now,
+                    );
+                    self.flush_pending(now).await;
+                    self.publish(now);
+                }
+            }
+        }
+        true
+    }
+}
+
+fn dummy_node_state(now: BootMs) -> NodeState {
+    NodeState {
+        node: 0,
+        gens: wrendns_dhcp::rules::r#gen::empty(0, 0),
+        book: wrendns_dhcp::rules::wait::WaitBook::default(),
+        quantities: wrendns_dhcp::rules::node::Quantities::default(),
+        last_mark: now,
+        listen: wrendns_dhcp::rules::listen::ListenState::begin(now, 0),
+        checked: false,
+        startup_done: false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_status(
     pools: &[PoolDef],
     rows: &[LeaseRow],
     node_state: &NodeState,
     obs: &ObserveState,
+    serving: &ServingState,
+    sock_serving: bool,
     store_unreadable: bool,
     now: BootMs,
 ) -> Status {
@@ -476,12 +1094,19 @@ fn build_status(
             .count();
         let servers_seen = obs.servers_for(&p.name);
         let conflicts = obs.conflicts_for(&p.name);
+        let is_serving = sock_serving && serving.active.contains(&p.name);
         let state = if obs.bind_error().is_some() {
             PoolState::Off
+        } else if is_serving {
+            PoolState::Serving
         } else {
             PoolState::ListenOnly
         };
-        let held_back = if obs.bind_error().is_some() || store_unreadable {
+        let held_back = if is_serving {
+            None
+        } else if let Some(reason) = serving.held_back.get(&p.name) {
+            Some(*reason)
+        } else if obs.bind_error().is_some() || store_unreadable {
             Some(HeldBack::Unreadable)
         } else if !servers_seen.is_empty() {
             Some(HeldBack::OtherServerSeen)
@@ -508,10 +1133,10 @@ fn build_status(
             active_node: Some(node_state.node),
             wait,
             asked_unanswered: obs.unanswered_for(&p.name),
-            renewed_in_wait: 0,
+            renewed_in_wait: serving.renewed_in_wait.get(&p.name).copied().unwrap_or(0),
             servers_seen,
             conflicts,
-            listen_only_since: Some(node_state.listen.since),
+            listen_only_since: (!is_serving).then_some(node_state.listen.since),
             held_back,
             unifi_unreadable: obs.unifi_unreadable(),
         });
@@ -552,7 +1177,8 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
 
     let pools = pool_defs(&args.cfg);
     let start_now = boot_now();
-    let mut opened = open_and_start(&args.data_dir, &args.cfg, args.privacy_level, start_now);
+    let opened = open_and_start(&args.data_dir, &args.cfg, args.privacy_level, start_now);
+    let book = LeaseBook::from_loaded(opened.rows.clone(), opened.reuse.clone(), 1);
 
     args.leases.store(Arc::new(LeaseSnapshot {
         rows: opened.rows.clone(),
@@ -567,8 +1193,16 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
     #[cfg(feature = "e2e")]
     super::e2e_fixture::apply_env(&mut obs, start_now);
 
-    let sock = match ListenSocket::bind(args.feeds.bind_addr) {
-        Ok(s) => Some(s),
+    let sock = match ModeSocket::bind_listen(args.feeds.bind_addr) {
+        Ok(s) => {
+            if let Ok(local) = match &s {
+                ModeSocket::Listen(ls) => ls.local_addr(),
+                ModeSocket::Serving(ds) => ds.local_addr(),
+            } {
+                args.bound_port.store(local.port(), Ordering::Release);
+            }
+            Some(s)
+        }
         Err(e) => {
             tracing::warn!(
                 addr = %args.feeds.bind_addr,
@@ -583,158 +1217,151 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
         }
     };
 
-    // Initial passive conflict & router overlap scan.
-    run_passive_scan(
-        &pools,
-        &opened.rows,
-        args.privacy_level,
-        &args.feeds,
-        &mut obs,
-        opened.store.as_mut(),
-        start_now,
-        #[cfg(test)]
-        &args.commit_thread,
-    )
-    .await;
+    let mut serving = ServingState::default();
+    if args.initial_serve {
+        for p in &pools {
+            serving.requested.insert(p.name.clone());
+        }
+    }
 
-    publish(
-        &pools,
-        &opened.rows,
-        &opened.node_state,
-        &obs,
-        opened.store_unreadable,
-        &args.observations,
-        start_now,
-    );
+    let mut ctx = ThreadCtx {
+        args,
+        paths,
+        rec_file,
+        settle_file,
+        marker_file,
+        pools,
+        opened,
+        book,
+        obs,
+        serving,
+        gate: WriteGate::default(),
+        pending: PendingCommit::default(),
+        sock,
+    };
+
+    // Initial passive conflict & router overlap scan, followed by startup guard re-check if
+    // serving was requested.
+    ctx.run_passive_scan(start_now).await;
+    if !ctx.serving.requested.is_empty() {
+        ctx.reconcile_serving(start_now);
+    }
+    ctx.publish(start_now);
 
     let mut tick_iv = tokio::time::interval(Duration::from_secs(1));
     tick_iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut scan_iv = tokio::time::interval(SCAN_EVERY);
     scan_iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    // Skip the immediate first tick so we don't duplicate startup work.
     let _ = tick_iv.tick().await;
     let _ = scan_iv.tick().await;
 
     let mut buf = vec![0u8; MAX_PACKET_LEN];
     loop {
+        let flush_deadline = ctx.pending.flush_deadline();
         tokio::select! {
-            recv = recv_opt(sock.as_ref(), &mut buf) => {
-                if let Some(Ok((n, _src))) = recv {
+            recv = recv_opt(ctx.sock.as_ref(), &mut buf) => {
+                if let Some(Ok((n, _src, local))) = recv {
                     let now = boot_now();
-                    if let Some(slice) = buf.get(..n)
-                        && let Ok(pkt) = parse(slice)
-                    {
-                        let own_ips = (args.feeds.own_ips)();
-                        let new_obs = observe_packet(
-                            &pkt,
-                            &own_ips,
-                            &pools,
-                            &mut obs,
-                            now,
-                            args.privacy_level,
-                        );
-                        commit_observations(
-                            opened.store.as_mut(),
-                            new_obs,
-                            #[cfg(test)]
-                            &args.commit_thread,
-                        );
-                        publish(
-                            &pools,
-                            &opened.rows,
-                            &opened.node_state,
-                            &obs,
-                            opened.store_unreadable,
-                            &args.observations,
-                            now,
-                        );
+                    if let Some(slice) = buf.get(..n) {
+                        ctx.handle_packet(slice, local, now).await;
                     }
                 }
+            }
+            () = flush_sleep(flush_deadline) => {
+                let now = boot_now();
+                ctx.flush_pending(now).await;
+                ctx.publish(now);
             }
             _ = tick_iv.tick() => {
                 let now = boot_now();
-                let (next_state, fx) = step(opened.node_state, Event::Tick, now);
-                opened.node_state = next_state;
-                if !fx.is_empty()
-                    && let Some(s) = opened.store.as_mut()
-                {
-                    apply_effects(s, &opened.node_state, &fx, &paths, &rec_file, &settle_file, &marker_file, now);
-                    #[cfg(test)]
-                    if let Ok(mut g) = args.commit_thread.lock() {
-                        *g = std::thread::current().name().map(str::to_owned);
-                    }
-                }
-                publish(
-                    &pools,
-                    &opened.rows,
-                    &opened.node_state,
-                    &obs,
-                    opened.store_unreadable,
-                    &args.observations,
-                    now,
+                ctx.flush_pending(now).await;
+                let state = std::mem::replace(
+                    &mut ctx.opened.node_state,
+                    dummy_node_state(now),
                 );
+                let (next_state, fx) = step(state, Event::Tick, now);
+                ctx.opened.node_state = next_state;
+                if !fx.is_empty()
+                    && let Some(s) = ctx.opened.store.as_mut()
+                {
+                    apply_effects(
+                        s,
+                        &ctx.opened.node_state,
+                        &fx,
+                        &ctx.paths,
+                        &ctx.rec_file,
+                        &ctx.settle_file,
+                        &ctx.marker_file,
+                        now,
+                    );
+                    ctx.record_commit_thread();
+                }
+                if !ctx.opened.node_state.book.any_running(now) {
+                    ctx.serving.renewed_in_wait.clear();
+                }
+                if !ctx.serving.requested.is_empty()
+                    && ctx.serving.active.len() < ctx.serving.requested.len()
+                {
+                    ctx.reconcile_serving(now);
+                }
+                ctx.publish(now);
             }
             _ = scan_iv.tick() => {
                 let now = boot_now();
-                run_passive_scan(
-                    &pools,
-                    &opened.rows,
-                    args.privacy_level,
-                    &args.feeds,
-                    &mut obs,
-                    opened.store.as_mut(),
-                    now,
-                    #[cfg(test)]
-                    &args.commit_thread,
-                )
-                .await;
-                if let Some(s) = opened.store.as_mut()
+                ctx.run_passive_scan(now).await;
+                if let Some(s) = ctx.opened.store.as_mut()
                     && let Err(e) = s.prune(now)
                 {
                     tracing::warn!(error = %e, "DHCP store prune failed");
                 }
-                publish(
-                    &pools,
-                    &opened.rows,
-                    &opened.node_state,
-                    &obs,
-                    opened.store_unreadable,
-                    &args.observations,
-                    now,
-                );
+                if !ctx.serving.requested.is_empty()
+                    && ctx.serving.active.len() < ctx.serving.requested.len()
+                {
+                    ctx.reconcile_serving(now);
+                }
+                ctx.publish(now);
             }
             msg = rx.recv() => {
                 let Some(msg) = msg else {
                     break;
                 };
                 match msg {
-                    ThreadMsg::Command(Command::Stop) => break,
-                    ThreadMsg::Command(Command::StoreRestored) => {
-                        let now = boot_now();
-                        let (next_state, fx) = step(opened.node_state, Event::StoreRestored, now);
-                        opened.node_state = next_state;
-                        if let Some(s) = opened.store.as_mut() {
-                            apply_effects(s, &opened.node_state, &fx, &paths, &rec_file, &settle_file, &marker_file, now);
+                    ThreadMsg::Command(cmd) => {
+                        if !ctx.handle_command(cmd).await {
+                            break;
                         }
-                        publish(&pools, &opened.rows, &opened.node_state, &obs, opened.store_unreadable, &args.observations, now);
-                    }
-                    ThreadMsg::Command(Command::EndWait) => {
-                        let now = boot_now();
-                        let (next_state, fx) = step(opened.node_state, Event::EndWaitEarly, now);
-                        opened.node_state = next_state;
-                        if let Some(s) = opened.store.as_mut() {
-                            apply_effects(s, &opened.node_state, &fx, &paths, &rec_file, &settle_file, &marker_file, now);
-                        }
-                        publish(&pools, &opened.rows, &opened.node_state, &obs, opened.store_unreadable, &args.observations, now);
-                    }
-                    ThreadMsg::Command(Command::SetServing { pool, on }) => {
-                        tracing::info!(pool, on, "DHCP serving flag ignored in listen-only stage");
-                    }
-                    ThreadMsg::Command(Command::Release { addr }) => {
-                        tracing::info!(%addr, "DHCP lease release ignored in listen-only stage");
                     }
                     ThreadMsg::CheckNow(press, reply) => {
-                        let res = probe::run(press).map_err(str::to_owned);
+                        let node_for_probe = ctx.args.node_name.clone();
+                        let res = match tokio::task::spawn_blocking(move || {
+                            probe::run(press, &node_for_probe)
+                        })
+                        .await
+                        {
+                            Ok(r) => r,
+                            Err(e) => Err(format!("Check now task failed: {e}")),
+                        };
+                        if let Ok(ref found) = res {
+                            let own = (ctx.args.feeds.own_ips)();
+                            let now = boot_now();
+                            for srv in &found.servers {
+                                if !own.contains(srv) {
+                                    let pool_name = ctx
+                                        .pools
+                                        .iter()
+                                        .find(|p| p.in_network(*srv))
+                                        .or_else(|| ctx.pools.first())
+                                        .map_or_else(|| "*".to_owned(), |p| p.name.clone());
+                                    ctx.obs.insert_server(ServerSeenRecord {
+                                        pool: pool_name,
+                                        server: *srv,
+                                        last_seen: now,
+                                        count: 1,
+                                    });
+                                }
+                            }
+                            ctx.publish(now);
+                        }
                         let _ = reply.send(res);
                     }
                 }
@@ -742,111 +1369,30 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
         }
     }
 
-    // Keep `opened.record` used cleanly (stage 3 updates heads on lease commits).
-    let _ = opened.record;
-
-    // Clean shutdown: clear published status and store reader.
+    // Clean shutdown: clear published status, metrics, and store reader.
+    ctx.args.bound_port.store(0, Ordering::Release);
+    metrics::set_serving_held_back(BTreeSet::new());
     crate::api_backend::dhcp_handle().set_store(None);
     crate::api_backend::dhcp_handle().set_status(Status::default());
-    args.observations
+    ctx.args
+        .observations
         .store(Arc::new(ObservationSnapshot::default()));
-    args.leases.store(Arc::new(LeaseSnapshot::default()));
+    ctx.args.leases.store(Arc::new(LeaseSnapshot::default()));
 }
 
 async fn recv_opt(
-    sock: Option<&ListenSocket>,
+    sock: Option<&ModeSocket>,
     buf: &mut [u8],
-) -> Option<io::Result<(usize, std::net::SocketAddr)>> {
+) -> Option<io::Result<(usize, SocketAddrV4, Option<LocalAddr>)>> {
     match sock {
-        Some(s) => Some(s.recv_from(buf).await),
+        Some(s) => Some(s.recv_pktinfo(buf).await),
         None => std::future::pending().await,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_passive_scan(
-    pools: &[PoolDef],
-    rows: &[LeaseRow],
-    privacy_level: u8,
-    feeds: &Feeds,
-    obs: &mut ObserveState,
-    store: Option<&mut DhcpStore>,
-    now: BootMs,
-    #[cfg(test)] commit_thread: &std::sync::Mutex<Option<String>>,
-) {
-    let active = active_lease_holders(rows, now);
-    let mut new_obs = Vec::new();
-
-    if let Ok(neigh) = wrendns_net::neighbors() {
-        let ifnames = crate::discovery::sources::ifindex_names(Path::new("/sys/class/net"));
-        new_obs.extend(observe_neighbors(
-            &neigh,
-            &ifnames,
-            pools,
-            &active,
-            obs,
-            now,
-            privacy_level,
-        ));
+async fn flush_sleep(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
-
-    let now_unix = unix_now();
-    let fetch_dns = || (feeds.dns_clients)(now_unix);
-    new_obs.extend(observe_dns_clients(
-        privacy_level,
-        &fetch_dns,
-        pools,
-        &active,
-        obs,
-        now,
-    ));
-
-    let (mut router_nets, mut unifi_unreadable) = (feeds.router_networks)();
-    if let Some(c) = feeds.cluster.as_deref()
-        && !c.is_primary()
-    {
-        if let Some((primary_nets, statuses)) = crate::federated::primary_router_networks(c).await {
-            for net in primary_nets {
-                if !router_nets
-                    .iter()
-                    .any(|r| r.subnet == net.subnet && r.prefix == net.prefix)
-                {
-                    router_nets.push(net);
-                }
-            }
-            if !feeds.unifi_routers.is_empty() {
-                unifi_unreadable = feeds.unifi_routers.iter().any(|name| {
-                    statuses
-                        .iter()
-                        .find(|(n, _)| n == name)
-                        .is_none_or(|(_, st)| st.state == "failing" || st.error.is_some())
-                });
-            }
-        } else if !feeds.unifi_routers.is_empty() {
-            unifi_unreadable = true;
-        }
-    }
-    obs.set_unifi_unreadable(unifi_unreadable);
-    obs.set_router_overlaps(observe_router_overlaps(pools, &router_nets));
-
-    commit_observations(
-        store,
-        new_obs,
-        #[cfg(test)]
-        commit_thread,
-    );
-}
-
-fn publish(
-    pools: &[PoolDef],
-    rows: &[LeaseRow],
-    node_state: &NodeState,
-    obs: &ObserveState,
-    store_unreadable: bool,
-    obs_slot: &ArcSwap<ObservationSnapshot>,
-    now: BootMs,
-) {
-    let status = build_status(pools, rows, node_state, obs, store_unreadable, now);
-    crate::api_backend::dhcp_handle().set_status(status);
-    obs_slot.store(Arc::new(obs.snapshot()));
 }

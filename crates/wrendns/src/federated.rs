@@ -37,6 +37,7 @@ pub(crate) async fn primary_router_networks(
 ) -> Option<(
     Vec<crate::routers::Network>,
     Vec<(String, wrendns_api::model::RouterStatus)>,
+    Vec<String>,
 )> {
     if cluster.is_primary() {
         return None;
@@ -65,7 +66,7 @@ pub(crate) async fn primary_router_networks(
             })
         })
         .collect();
-    Some((nets, view.statuses))
+    Some((nets, view.statuses, view.networks_unreadable))
 }
 
 #[path = "federated_routers.rs"]
@@ -3205,6 +3206,17 @@ impl Backend for Federated {
             None => local,
         }
     }
+    // REQ: OPS-905 (T51.3 stage 3) — routers whose `rest/networkconf` failed or had an unparsable
+    // DHCP range, merged with the primary's router view so a replica stays fail-closed.
+    fn router_networks_unreadable(&self) -> Vec<String> {
+        let mut out = self.local.router_networks_unreadable();
+        if let Some((_, v)) = self.primary_router_view() {
+            out.extend(v.networks_unreadable);
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
     // REQ: DSC-913 (T36.10a) — the locations are the shared configuration; the device names under
     // them are this node's table.
     fn locations(&self) -> wrendns_api::model::LocationList {
@@ -3228,6 +3240,22 @@ impl Backend for Federated {
     }
     fn dhcp_observations(&self) -> wrendns_api::dhcp_api::DhcpObservationsResponse {
         self.local.dhcp_observations()
+    }
+    fn dhcp_check_now(
+        &self,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpCheckResponse, wrendns_api::problem::Problem>,
+    > {
+        self.local.dhcp_check_now()
+    }
+    fn dhcp_release_lease(
+        &self,
+        mac: [u8; 6],
+        mac_text: &str,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpReleaseResponse, wrendns_api::problem::Problem>,
+    > {
+        self.local.dhcp_release_lease(mac, mac_text)
     }
     fn privacy_level(&self) -> u8 {
         self.local.privacy_level()

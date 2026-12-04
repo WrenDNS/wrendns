@@ -1,13 +1,49 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: OPS-008, OPS-905, CLU-903 (T51.3 stage 2, ADR-1132) - DHCP Prometheus metrics.
+//! REQ: OPS-008, OPS-905, CLU-903 (T51.3 stages 2–3, ADR-1132) - DHCP Prometheus metrics.
 //!
 //! Emits series only while DHCP has pools reported in [`crate::api_backend::dhcp_handle`], so a
 //! node with DHCP off exports no DHCP series.
 
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use arc_swap::ArcSwap;
 use wrendns_dhcp::types::WaitKind;
 use wrendns_telemetry::prom::PromWriter;
 
-/// Renders the DHCP gauges into `/metrics`.
+/// Total DISCOVER packets dropped because lease writes reached the 50 writes/s cap.
+static DISCOVER_DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Pool names where serving was requested (`dhcp_serve = true` or `Command::SetServing`) but held
+/// back by the thread-side switch-on guard re-check.
+fn held_back_slot() -> &'static ArcSwap<BTreeSet<String>> {
+    static SLOT: OnceLock<ArcSwap<BTreeSet<String>>> = OnceLock::new();
+    SLOT.get_or_init(|| ArcSwap::from_pointee(BTreeSet::new()))
+}
+
+/// Increments `wrendns_dhcp_discover_dropped_total` by 1.
+pub(crate) fn record_discover_dropped() {
+    DISCOVER_DROPPED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Current value of `wrendns_dhcp_discover_dropped_total`.
+pub(crate) fn discover_dropped_total() -> u64 {
+    DISCOVER_DROPPED.load(Ordering::Relaxed)
+}
+
+/// Publishes the set of pools whose serving flag is currently held back by the guard re-check.
+pub(crate) fn set_serving_held_back(pools: BTreeSet<String>) {
+    held_back_slot().store(std::sync::Arc::new(pools));
+}
+
+/// Whether `pool` is currently reported as held back by the guard re-check.
+#[cfg(test)]
+pub(crate) fn is_serving_held_back(pool: &str) -> bool {
+    held_back_slot().load().contains(pool)
+}
+
+/// Renders the DHCP metrics into `/metrics`.
 pub(crate) fn render(w: &mut PromWriter) {
     let status = crate::api_backend::dhcp_handle().status();
     if status.pools.is_empty() {
@@ -64,6 +100,32 @@ pub(crate) fn render(w: &mut PromWriter) {
             "wrendns_dhcp_in_long_wait",
             &[("pool", p.pool.as_str())],
             in_wl,
+        );
+    }
+
+    w.family(
+        "wrendns_dhcp_discover_dropped_total",
+        "counter",
+        "DHCPDISCOVER packets dropped because lease writes reached the per-second write cap.",
+    );
+    w.sample(
+        "wrendns_dhcp_discover_dropped_total",
+        &[],
+        discover_dropped_total(),
+    );
+
+    let held = held_back_slot().load();
+    w.family(
+        "wrendns_dhcp_serving_held_back",
+        "gauge",
+        "Whether a DHCPv4 pool requested serving but is held back by the switch-on guard re-check (1 = held back, 0 = not).",
+    );
+    for p in &status.pools {
+        let flag = u64::from(held.contains(p.pool.as_str()));
+        w.sample(
+            "wrendns_dhcp_serving_held_back",
+            &[("pool", p.pool.as_str())],
+            flag,
         );
     }
 }

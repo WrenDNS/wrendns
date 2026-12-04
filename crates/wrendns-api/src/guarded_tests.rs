@@ -31,6 +31,9 @@ const GUARDED_IDS: &[&str] = &[
     "cluster-leave",
     "cluster-git",
     "restart-now",
+    "dhcp-serve",
+    "dhcp-store-restored",
+    "dhcp-wait-end",
 ];
 
 fn sample_args() -> Value {

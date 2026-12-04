@@ -6,7 +6,7 @@
 //! cleanly at shutdown. With DHCP off, no thread starts and no socket opens.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arc_swap::ArcSwap;
@@ -41,6 +41,7 @@ struct Running {
     section: DhcpConfig,
     data_dir: PathBuf,
     privacy_level: u8,
+    dhcp_serve: bool,
 }
 
 /// Process-wide DHCP runtime controller.
@@ -48,6 +49,7 @@ pub(crate) struct Runtime {
     running: Mutex<Option<Running>>,
     observations: Arc<ArcSwap<ObservationSnapshot>>,
     leases: Arc<ArcSwap<LeaseSnapshot>>,
+    bound_port: Arc<AtomicU16>,
     generation: AtomicU64,
     applied: Mutex<u64>,
     #[cfg(test)]
@@ -66,6 +68,7 @@ impl Default for Runtime {
             running: Mutex::new(None),
             observations: Arc::new(ArcSwap::from_pointee(ObservationSnapshot::default())),
             leases: Arc::new(ArcSwap::from_pointee(LeaseSnapshot::default())),
+            bound_port: Arc::new(AtomicU16::new(0)),
             generation: AtomicU64::new(0),
             applied: Mutex::new(0),
             #[cfg(test)]
@@ -117,6 +120,20 @@ impl Runtime {
             r.section == cfg.dhcp && r.data_dir == data_dir && r.privacy_level == level
         });
         if unchanged {
+            if let Some(r) = slot.as_mut()
+                && r.dhcp_serve != cfg.node.dhcp_serve
+            {
+                r.dhcp_serve = cfg.node.dhcp_serve;
+                for p in &cfg.dhcp.pool {
+                    let _ = r
+                        .handle
+                        .tx
+                        .try_send(ThreadMsg::Command(Command::SetServing {
+                            pool: p.name.as_str().to_owned(),
+                            on: cfg.node.dhcp_serve,
+                        }));
+                }
+            }
             return;
         }
 
@@ -131,14 +148,18 @@ impl Runtime {
             "this-node".to_owned()
         };
 
+        super::probe::set_active_probe_mac(&node_name);
+        self.bound_port.store(0, Ordering::Release);
         let args = ThreadArgs {
             cfg: cfg.dhcp.clone(),
+            initial_serve: cfg.node.dhcp_serve,
             data_dir: data_dir.to_owned(),
             privacy_level: level,
             node_name,
             feeds,
             observations: Arc::clone(&self.observations),
             leases: Arc::clone(&self.leases),
+            bound_port: Arc::clone(&self.bound_port),
             #[cfg(test)]
             commit_thread: Arc::clone(&self.commit_thread),
         };
@@ -149,6 +170,7 @@ impl Runtime {
                     section: cfg.dhcp.clone(),
                     data_dir: data_dir.to_owned(),
                     privacy_level: level,
+                    dhcp_serve: cfg.node.dhcp_serve,
                 });
             }
             Err(e) => {
@@ -192,6 +214,20 @@ impl Runtime {
             .is_some_and(|r| r.handle.tx.blocking_send(ThreadMsg::Command(cmd)).is_ok())
     }
 
+    /// Non-blocking command send safe to call from async Tokio handlers (guarded actions).
+    pub(crate) fn try_send_command(&self, cmd: Command) -> bool {
+        let slot = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.as_ref()
+            .is_some_and(|r| r.handle.tx.try_send(ThreadMsg::Command(cmd)).is_ok())
+    }
+
+    /// Clones the thread message sender when the DHCP thread is running (used by
+    /// `ApiBackend::dhcp_check_now` to deliver `ThreadMsg::CheckNow`).
+    pub(crate) fn sender(&self) -> Option<tokio::sync::mpsc::Sender<ThreadMsg>> {
+        let slot = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.as_ref().map(|r| r.handle.tx.clone())
+    }
+
     /// Name of the OS thread that performed the last DHCP store commit (tests only).
     #[cfg(test)]
     pub(crate) fn last_commit_thread(&self) -> Option<String> {
@@ -199,6 +235,12 @@ impl Runtime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Bound UDP port of the running DHCP thread (0 if not bound yet; used in tests).
+    #[cfg(test)]
+    pub(crate) fn bound_port(&self) -> u16 {
+        self.bound_port.load(Ordering::Acquire)
     }
 
     /// Builds the `GET /api/v1/dhcp/status` view from the handle's published status snapshot and

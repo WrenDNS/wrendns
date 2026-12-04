@@ -5712,6 +5712,58 @@
         }
       }
     },
+    "/api/v1/dhcp/check": {
+      "post": {
+        "tags": [
+          "dhcp"
+        ],
+        "summary": "Active DHCP server check (\"Check now\").",
+        "description": "Sends one DHCPDISCOVER from a short-lived UDP port 68 socket using the node's deterministic\nlocally administered probe MAC to detect a silent foreign DHCPv4 server (OPS-905, ADR-907).\nAdmin interactive session only, rate-limited (1 per 10s), audited as `dhcp.check_now`; never\nreachable by agent tokens.",
+        "operationId": "dhcp_check_now",
+        "responses": {
+          "200": {
+            "description": "Active probe completed; lists any DHCPv4 servers that answered and the probe MAC used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DhcpCheckResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin session (`agent_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Checked too recently (`rate_limited`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DHCP listener not running or port 68 in use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/dhcp/leases": {
       "get": {
         "tags": [
@@ -5727,6 +5779,79 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Items_DhcpLease"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dhcp/leases/{mac}/release": {
+      "post": {
+        "tags": [
+          "dhcp"
+        ],
+        "summary": "Releases (resets) active DHCPv4 lease(s) for `{mac}`.",
+        "description": "Moves the client's lease(s) to `RESET` (OPS-008, rule 5) so the client's next renewal gets a\n`DHCPNAK` while keeping the reuse safety wait. Admin only, audited as `dhcp.lease.release`;\nnever reachable by agent tokens.",
+        "operationId": "dhcp_release_lease",
+        "parameters": [
+          {
+            "name": "mac",
+            "in": "path",
+            "description": "Client MAC address (`aa:bb:cc:dd:ee:ff`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lease(s) for the MAC moved to RESET; lists the affected IPv4 addresses.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DhcpReleaseResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid MAC address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin or agent token (`agent_not_allowed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No active DHCP lease for this MAC.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DHCP listener not running.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -24282,6 +24407,27 @@
           }
         }
       },
+      "DhcpCheckResponse": {
+        "type": "object",
+        "description": "Result of `POST /api/v1/dhcp/check`.",
+        "required": [
+          "servers",
+          "probeMac"
+        ],
+        "properties": {
+          "probeMac": {
+            "type": "string",
+            "description": "Deterministic locally administered probe MAC used (`aa:bb:cc:dd:ee:ff`)."
+          },
+          "servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "IPv4 server identifiers of DHCPv4 servers that answered the single DISCOVER."
+          }
+        }
+      },
       "DhcpClaimInfo": {
         "type": "object",
         "description": "An address a client claimed in REBINDING or INIT-REBOOT while listening only.",
@@ -24820,6 +24966,27 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "DhcpReleaseResponse": {
+        "type": "object",
+        "description": "Result of `POST /api/v1/dhcp/leases/{mac}/release`.",
+        "required": [
+          "mac",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "IPv4 addresses moved to `RESET` (their next renewal receives `DHCPNAK`)."
+          },
+          "mac": {
+            "type": "string",
+            "description": "Normalized lowercase MAC address whose lease(s) were reset."
           }
         }
       },

@@ -1,0 +1,655 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: OPS-905, CLU-903, API-902 (T51.3 stage 3; ADR-1132, ADR-956) — tests for the three DHCP
+//! guarded rows: switch-on (`dhcp-serve`), lease store restored (`dhcp-store-restored`), and
+//! early end of `Wl` (`dhcp-wait-end`).
+
+#![allow(clippy::too_many_lines)]
+
+use std::collections::HashMap;
+use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex};
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use wrendns_api::auth::{Actor, Role};
+use wrendns_api::guarded::{GuardedApplyRequest, GuardedCaller, GuardedPreviewRequest, Supervisor};
+use wrendns_api::model::RouterStatus;
+use wrendns_config::guarded::{self, DHCP_SERVE, DHCP_STORE_RESTORED, DHCP_WAIT_END};
+use wrendns_config::{Config, DhcpConfig, DhcpPoolConfig, RouterConfig, RouterKind, SafeString};
+use wrendns_dhcp::control::Command;
+use wrendns_dhcp::rules::guard::{GatewayReadStatus, RouterDhcpRange, UnreadablePolicy};
+use wrendns_dhcp::status::{PoolState, PoolStatus, PoolUse, ServerSeen, Status, WaitStatus};
+use wrendns_dhcp::types::{BootMs, MIN, WaitCause, WaitKind};
+use wrendns_store::state::State;
+
+use super::dhcp::{DhcpServe, DhcpStoreRestored, DhcpWaitEnd, build_router_view};
+use super::engine::{Engine, RowDef};
+use super::host::{DhcpRouterView, Host, StubHost};
+use crate::credential_tests::harness;
+use crate::dhcp::observe::{ClaimRecord, ObservationSnapshot};
+use crate::routers::{Network, unifi_networks_checked};
+use crate::settings_kinds_tests::{call_as, token};
+
+/// Host wrapper around `StubHost` that also captures audit records for verification.
+#[derive(Default)]
+struct AuditStubHost {
+    inner: StubHost,
+    audits: Mutex<Vec<(String, String, Value)>>,
+}
+
+impl Host for AuditStubHost {
+    fn running_config(&self) -> Arc<Config> {
+        self.inner.running_config()
+    }
+    fn file_config(&self) -> Arc<Config> {
+        self.inner.file_config()
+    }
+    fn reload(&self) -> wrendns_api::BoxFuture<bool> {
+        self.inner.reload()
+    }
+    fn write_entry(
+        &self,
+        node: &str,
+        id: &str,
+        entry: Option<super::store::Stored>,
+        by: &str,
+    ) -> wrendns_api::BoxFuture<Result<(), wrendns_api::problem::Problem>> {
+        self.inner.write_entry(node, id, entry, by)
+    }
+    fn is_primary(&self) -> bool {
+        true
+    }
+    fn clustered(&self) -> bool {
+        false
+    }
+    fn members(&self) -> Vec<super::host::Member> {
+        Vec::new()
+    }
+    fn primary_name(&self) -> Option<String> {
+        None
+    }
+    fn primary_url(&self) -> Option<String> {
+        None
+    }
+    fn sign(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    fn verify(&self, _node: &str, _bytes: &[u8], _sig: &[u8]) -> bool {
+        false
+    }
+    fn forward(
+        &self,
+        _node: &str,
+        _req: super::assertion::Forwarded,
+    ) -> wrendns_api::BoxFuture<
+        Result<super::assertion::ForwardedAnswer, wrendns_api::problem::Problem>,
+    > {
+        Box::pin(std::future::ready(Err(
+            wrendns_api::problem::Problem::unavailable("stub"),
+        )))
+    }
+    fn audit(
+        &self,
+        _actor: &Actor,
+        action: &str,
+        target: &str,
+        detail: &Value,
+    ) -> Result<(), String> {
+        self.audits
+            .lock()
+            .unwrap()
+            .push((action.to_owned(), target.to_owned(), detail.clone()));
+        Ok(())
+    }
+    fn restart(&self) -> wrendns_api::BoxFuture<()> {
+        Box::pin(std::future::ready(()))
+    }
+    fn proof_socket(
+        &self,
+        addr: std::net::SocketAddr,
+    ) -> wrendns_api::BoxFuture<Result<Arc<dyn super::host::ProofSocket>, String>> {
+        self.inner.proof_socket(addr)
+    }
+    fn dhcp_router_view(&self) -> DhcpRouterView {
+        self.inner.dhcp_router_view()
+    }
+    fn dhcp_status(&self) -> Status {
+        self.inner.dhcp_status()
+    }
+    fn dhcp_observations(&self) -> ObservationSnapshot {
+        self.inner.dhcp_observations()
+    }
+    fn dhcp_boot_now(&self) -> BootMs {
+        self.inner.dhcp_boot_now()
+    }
+    fn dhcp_command(&self, cmd: Command) -> Result<(), wrendns_api::problem::Problem> {
+        self.inner.dhcp_command(cmd)
+    }
+}
+
+fn dhcp_config() -> Arc<Config> {
+    Arc::new(Config {
+        dhcp: DhcpConfig {
+            enabled: true,
+            eligible_nodes: Vec::new(),
+            pool: vec![DhcpPoolConfig {
+                name: SafeString::new("lan").unwrap(),
+                network: SafeString::new("192.0.2.0/24").unwrap(),
+                range_start: Ipv4Addr::new(192, 0, 2, 100),
+                range_end: Ipv4Addr::new(192, 0, 2, 199),
+                router: Some(Ipv4Addr::new(192, 0, 2, 1)),
+                dns: Vec::new(),
+                domain: None,
+                search: Vec::new(),
+                ntp: Vec::new(),
+                lease_time_secs: 86_400,
+                t1_secs: None,
+                t2_secs: None,
+                mclt_secs: 900,
+                previous_lease_time_secs: None,
+                previous_mclt_secs: None,
+                exclusions: Vec::new(),
+                listen_only_min_secs: 600,
+            }],
+            reservation: Vec::new(),
+        },
+        ..Default::default()
+    })
+}
+
+fn ready_pool_status(listen_since: BootMs) -> PoolStatus {
+    PoolStatus {
+        pool: "lan".to_owned(),
+        state: PoolState::ListenOnly,
+        range_start: Ipv4Addr::new(192, 0, 2, 100),
+        range_end: Ipv4Addr::new(192, 0, 2, 199),
+        usage: PoolUse {
+            active: 0,
+            total: 100,
+        },
+        active_node: Some(1),
+        wait: None,
+        asked_unanswered: 0,
+        renewed_in_wait: 0,
+        servers_seen: Vec::new(),
+        conflicts: 0,
+        listen_only_since: Some(listen_since),
+        held_back: None,
+        unifi_unreadable: false,
+    }
+}
+
+fn admin_caller() -> GuardedCaller {
+    GuardedCaller {
+        actor: Actor {
+            name: "admin".to_owned(),
+            kind: "session",
+            remote: Some("192.0.2.10".to_owned()),
+            reason: None,
+        },
+        username: "admin".to_owned(),
+        session: Some("sess-admin".to_owned()),
+        signed_in_at: Some(super::now_secs()),
+        arrived_on: None,
+        remote: Some("192.0.2.10".parse().unwrap()),
+        remote_under_pending: None,
+        peer: None,
+        tls: false,
+    }
+}
+
+fn dhcp_engine(host: Arc<AuditStubHost>, policy: UnreadablePolicy) -> Arc<Engine> {
+    let state = Arc::new(State::in_memory().unwrap());
+    let defs = vec![
+        RowDef {
+            row: *guarded::row(DHCP_SERVE).unwrap(),
+            applier: Arc::new(DhcpServe::with_policy(policy)),
+        },
+        RowDef {
+            row: *guarded::row(DHCP_STORE_RESTORED).unwrap(),
+            applier: Arc::new(DhcpStoreRestored),
+        },
+        RowDef {
+            row: *guarded::row(DHCP_WAIT_END).unwrap(),
+            applier: Arc::new(DhcpWaitEnd),
+        },
+    ];
+    Engine::new(
+        "node-a".to_owned(),
+        state,
+        host as Arc<dyn Host>,
+        defs,
+        Supervisor {
+            kind: "systemd".to_owned(),
+            how: "test".to_owned(),
+        },
+    )
+}
+
+fn preview_req(value: Value) -> GuardedPreviewRequest {
+    GuardedPreviewRequest {
+        node: None,
+        value,
+        options: Value::Null,
+    }
+}
+
+#[tokio::test]
+async fn ops_905_switch_on_refused_other_server_seen() {
+    let host = Arc::new(AuditStubHost::default());
+    *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
+    let mut pool = ready_pool_status(BootMs::new(1_000));
+    pool.servers_seen.push(ServerSeen {
+        addr: Ipv4Addr::new(192, 0, 2, 1),
+        last_seen: BootMs::new(5 * MIN),
+    });
+    *host.inner.dhcp_status.lock().unwrap() = Some(Status { pools: vec![pool] });
+    *host.inner.dhcp_boot_now.lock().unwrap() = Some(BootMs::new(15 * MIN));
+
+    let eng = dhcp_engine(Arc::clone(&host), UnreadablePolicy::Refuse);
+    let err = eng
+        .preview(
+            &admin_caller(),
+            DHCP_SERVE,
+            preview_req(json!({"serve": true})),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.detail.contains("192.0.2.1"),
+        "expected foreign server IP in refusal, got: {}",
+        err.detail
+    );
+}
+
+#[tokio::test]
+async fn ops_905_switch_on_refused_unifi_overlap_names_network() {
+    let host = Arc::new(AuditStubHost::default());
+    *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
+    *host.inner.dhcp_status.lock().unwrap() = Some(Status {
+        pools: vec![ready_pool_status(BootMs::new(1_000))],
+    });
+    *host.inner.dhcp_boot_now.lock().unwrap() = Some(BootMs::new(15 * MIN));
+    *host.inner.dhcp_routers.lock().unwrap() = Some(DhcpRouterView {
+        ranges: vec![RouterDhcpRange {
+            router: "udm".to_owned(),
+            network_name: "Default".to_owned(),
+            start: Ipv4Addr::new(192, 0, 2, 150),
+            end: Ipv4Addr::new(192, 0, 2, 250),
+        }],
+        gateway_status: GatewayReadStatus::ReadOk,
+    });
+
+    let eng = dhcp_engine(Arc::clone(&host), UnreadablePolicy::Refuse);
+    let err = eng
+        .preview(
+            &admin_caller(),
+            DHCP_SERVE,
+            preview_req(json!({"serve": true})),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.detail.contains("Default") && err.detail.contains("udm"),
+        "expected UniFi network name and router in refusal, got: {}",
+        err.detail
+    );
+}
+
+#[tokio::test]
+async fn ops_905_switch_on_allowed_unifi_no_overlap() {
+    let host = Arc::new(AuditStubHost::default());
+    *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
+    *host.inner.dhcp_status.lock().unwrap() = Some(Status {
+        pools: vec![ready_pool_status(BootMs::new(1_000))],
+    });
+    *host.inner.dhcp_boot_now.lock().unwrap() = Some(BootMs::new(15 * MIN));
+    *host.inner.dhcp_observations.lock().unwrap() = Some(ObservationSnapshot {
+        claims: vec![ClaimRecord {
+            pool: "lan".to_owned(),
+            ip: Ipv4Addr::new(192, 0, 2, 120),
+            client: "aa:bb:cc:dd:ee:01".to_owned(),
+            kind: "rebinding".to_owned(),
+            last_seen: BootMs::new(10 * MIN),
+        }],
+        ..Default::default()
+    });
+    *host.inner.dhcp_routers.lock().unwrap() = Some(DhcpRouterView {
+        ranges: vec![RouterDhcpRange {
+            router: "udm".to_owned(),
+            network_name: "Guest".to_owned(),
+            start: Ipv4Addr::new(198, 51, 100, 50),
+            end: Ipv4Addr::new(198, 51, 100, 200),
+        }],
+        gateway_status: GatewayReadStatus::ReadOk,
+    });
+
+    let eng = dhcp_engine(Arc::clone(&host), UnreadablePolicy::Refuse);
+    let caller = admin_caller();
+    let prev = eng
+        .preview(&caller, DHCP_SERVE, preview_req(json!({"serve": true})))
+        .await
+        .expect("non-overlapping UniFi network must allow switch-on");
+    let joined = prev.warnings.join("\n");
+    assert!(
+        joined.contains("192.0.2.120"),
+        "preview must list seen pool IP: {joined}"
+    );
+    assert!(
+        joined.contains("Static devices"),
+        "preview must include static-device warning: {joined}"
+    );
+    assert!(
+        joined.contains("section 1.1"),
+        "preview must state single-node section 1.1 row: {joined}"
+    );
+
+    let applied = eng
+        .apply(
+            &caller,
+            DHCP_SERVE,
+            GuardedApplyRequest {
+                preview_id: prev.preview_id,
+                confirm: prev.phrase.clone(),
+                reason: Some("enable lan dhcp".to_owned()),
+                value: json!({"serve": true}),
+                options: Value::Null,
+                node: None,
+                acknowledge: prev.acknowledgements,
+            },
+        )
+        .await
+        .expect("apply should succeed");
+    assert_eq!(applied.status, "applied");
+    let audits = host.audits.lock().unwrap();
+    assert!(
+        audits
+            .iter()
+            .any(|(action, _, detail)| action == "dhcp.serving.enable"
+                && detail["typedPhrase"] == prev.phrase),
+        "expected dhcp.serving.enable audit with typedPhrase: {audits:?}"
+    );
+}
+
+#[tokio::test]
+async fn ops_905_switch_on_refused_under_listen_minimum() {
+    let host = Arc::new(AuditStubHost::default());
+    *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
+    *host.inner.dhcp_status.lock().unwrap() = Some(Status {
+        pools: vec![ready_pool_status(BootMs::new(1_000))],
+    });
+    // Only 5 minutes elapsed (< 10-minute default minimum).
+    *host.inner.dhcp_boot_now.lock().unwrap() = Some(BootMs::new(5 * MIN));
+
+    let eng = dhcp_engine(Arc::clone(&host), UnreadablePolicy::Refuse);
+    let err = eng
+        .preview(
+            &admin_caller(),
+            DHCP_SERVE,
+            preview_req(json!({"serve": true})),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.detail.contains("listen-only"),
+        "expected listen-only minimum refusal, got: {}",
+        err.detail
+    );
+}
+
+#[tokio::test]
+async fn ops_905_unreadable_gateway_policy() {
+    // Part 1: rest/networkconf failure / unparsable DHCP range counts as unreadable, not empty.
+    let (nets, bad) = unifi_networks_checked(
+        &json!({
+            "data": [{
+                "name": "LAN",
+                "ip_subnet": "192.0.2.1/24",
+                "dhcpd_enabled": true,
+                "dhcpd_start": "not-an-ip",
+                "dhcpd_stop": "192.0.2.200"
+            }]
+        }),
+        "udm",
+    );
+    assert_eq!(nets.len(), 1);
+    assert!(bad, "unparsable dhcpd_start must mark router unreadable");
+
+    let unifi_cfg = vec![RouterConfig {
+        name: SafeString::new("udm").unwrap(),
+        kind: RouterKind::Unifi,
+        url: SafeString::new("https://192.0.2.1").unwrap(),
+        site: None,
+        api_key_file: None,
+        api_key_ref: None,
+        api_secret_file: None,
+        api_secret_ref: None,
+        username: None,
+        password_file: None,
+        password_ref: None,
+        tls_ca: None,
+        tls_ca_pem: None,
+        tls_server_name: None,
+        tls_insecure_skip_verify: false,
+        interval_secs: 60,
+        offline_days: 0,
+    }];
+    let mut statuses = HashMap::new();
+    statuses.insert(
+        "udm".to_owned(),
+        RouterStatus {
+            polled_by: "this node".to_owned(),
+            state: "ok".to_owned(),
+            last_poll: Some(1),
+            error: None,
+            devices: 3,
+            networks: 0,
+            interval_secs: 60,
+            read_by: None,
+        },
+    );
+    // Even with state == "ok", a rest/networkconf failure marks the gateway Unreadable.
+    let rv = build_router_view(
+        &unifi_cfg,
+        &[Network {
+            router: "udm".to_owned(),
+            name: "LAN".to_owned(),
+            vlan: None,
+            subnet: Ipv4Addr::new(192, 0, 2, 0),
+            prefix: 24,
+            gateway: Some(Ipv4Addr::new(192, 0, 2, 1)),
+            dhcp_start: None,
+            dhcp_stop: None,
+            domain: None,
+            purpose: Some("corporate".to_owned()),
+        }],
+        &statuses,
+        &["udm".to_owned()],
+        None,
+    );
+    assert_eq!(
+        rv.gateway_status,
+        GatewayReadStatus::Unreadable {
+            routers: vec!["udm".to_owned()]
+        }
+    );
+
+    // Part 2: Conservative Q1 default (`Refuse`) rejects switch-on and names the router.
+    let host = Arc::new(AuditStubHost::default());
+    *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
+    *host.inner.dhcp_status.lock().unwrap() = Some(Status {
+        pools: vec![ready_pool_status(BootMs::new(1_000))],
+    });
+    *host.inner.dhcp_boot_now.lock().unwrap() = Some(BootMs::new(15 * MIN));
+    *host.inner.dhcp_routers.lock().unwrap() = Some(rv);
+
+    let eng_refuse = dhcp_engine(Arc::clone(&host), UnreadablePolicy::Refuse);
+    let err = eng_refuse
+        .preview(
+            &admin_caller(),
+            DHCP_SERVE,
+            preview_req(json!({"serve": true})),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.detail.contains("udm"),
+        "expected unreadable gateway name in refusal, got: {}",
+        err.detail
+    );
+
+    // Part 3: WarnAndAudit policy allows with a warning naming the unreadable gateway.
+    let eng_warn = dhcp_engine(Arc::clone(&host), UnreadablePolicy::WarnAndAudit);
+    let prev = eng_warn
+        .preview(
+            &admin_caller(),
+            DHCP_SERVE,
+            preview_req(json!({"serve": true})),
+        )
+        .await
+        .expect("WarnAndAudit should allow preview with warning");
+    assert!(
+        prev.warnings.iter().any(|w| w.contains("udm")),
+        "expected warning naming udm: {:?}",
+        prev.warnings
+    );
+}
+
+#[tokio::test]
+async fn api_902_dhcp_rows_refuse_agent_tokens() {
+    let h = harness("");
+    let _node = super::tests::install(&h);
+    let agent = token(
+        &h,
+        "dhcp-agent",
+        Role::Admin,
+        Some("config:read,config:write,cluster:admin"),
+    );
+    for id in [DHCP_SERVE, DHCP_STORE_RESTORED, DHCP_WAIT_END] {
+        for (method, path, body) in [
+            (
+                "POST",
+                format!("/api/v1/guarded/{id}/preview"),
+                json!({"value": {"serve": true}}),
+            ),
+            (
+                "POST",
+                format!("/api/v1/guarded/{id}"),
+                json!({"previewId": "p", "confirm": "x", "value": {"serve": true}}),
+            ),
+        ] {
+            let (status, _, val) = call_as(&h, &agent, method, &path, Some(&body), &[]).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {val}");
+            assert_eq!(val["code"], "agent_not_allowed", "{path}: {val}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn clu_903_restored_action_starts_wl() {
+    let host = Arc::new(AuditStubHost::default());
+    *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
+    let eng = dhcp_engine(Arc::clone(&host), UnreadablePolicy::Refuse);
+    let caller = admin_caller();
+
+    let prev = eng
+        .preview(&caller, DHCP_STORE_RESTORED, preview_req(Value::Null))
+        .await
+        .expect("restored preview should succeed");
+    let applied = eng
+        .apply(
+            &caller,
+            DHCP_STORE_RESTORED,
+            GuardedApplyRequest {
+                preview_id: prev.preview_id,
+                confirm: prev.phrase.clone(),
+                reason: Some("restored disk image".to_owned()),
+                value: Value::Null,
+                options: Value::Null,
+                node: None,
+                acknowledge: prev.acknowledgements,
+            },
+        )
+        .await
+        .expect("restored apply should succeed");
+    assert_eq!(applied.status, "applied");
+    assert_eq!(
+        *host.inner.dhcp_commands.lock().unwrap(),
+        vec![Command::StoreRestored]
+    );
+    let audits = host.audits.lock().unwrap();
+    assert!(
+        audits
+            .iter()
+            .any(|(action, _, detail)| action == "dhcp.store.restored"
+                && detail["typedPhrase"] == prev.phrase),
+        "expected dhcp.store.restored audit with typedPhrase: {audits:?}"
+    );
+}
+
+#[tokio::test]
+async fn clu_903_wait_end_audits_typed_text() {
+    let host = Arc::new(AuditStubHost::default());
+    *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
+    let mut pool = ready_pool_status(BootMs::new(1_000));
+    pool.wait = Some(WaitStatus {
+        kind: WaitKind::Wl,
+        cause: WaitCause::StoreRestored,
+        ends: BootMs::new(86_400_000),
+    });
+    pool.renewed_in_wait = 4;
+    *host.inner.dhcp_status.lock().unwrap() = Some(Status { pools: vec![pool] });
+    *host.inner.dhcp_observations.lock().unwrap() = Some(ObservationSnapshot {
+        claims: vec![ClaimRecord {
+            pool: "lan".to_owned(),
+            ip: Ipv4Addr::new(192, 0, 2, 130),
+            client: "aa:bb:cc:dd:ee:02".to_owned(),
+            kind: "rebinding".to_owned(),
+            last_seen: BootMs::new(20_000),
+        }],
+        ..Default::default()
+    });
+
+    let eng = dhcp_engine(Arc::clone(&host), UnreadablePolicy::Refuse);
+    let caller = admin_caller();
+
+    let prev = eng
+        .preview(&caller, DHCP_WAIT_END, preview_req(Value::Null))
+        .await
+        .expect("wait-end preview should succeed");
+    assert!(
+        prev.effect.contains("192.0.2.130") && prev.effect.contains('4'),
+        "preview must list seen addresses and renewed count: {}",
+        prev.effect
+    );
+
+    let applied = eng
+        .apply(
+            &caller,
+            DHCP_WAIT_END,
+            GuardedApplyRequest {
+                preview_id: prev.preview_id,
+                confirm: prev.phrase.clone(),
+                reason: Some("fresh install verified".to_owned()),
+                value: Value::Null,
+                options: Value::Null,
+                node: None,
+                acknowledge: prev.acknowledgements,
+            },
+        )
+        .await
+        .expect("wait-end apply should succeed");
+    assert_eq!(applied.status, "applied");
+    assert_eq!(
+        *host.inner.dhcp_commands.lock().unwrap(),
+        vec![Command::EndWait]
+    );
+    let audits = host.audits.lock().unwrap();
+    assert!(
+        audits
+            .iter()
+            .any(|(action, _, detail)| action == "dhcp.wait.end"
+                && detail["typedPhrase"] == prev.phrase),
+        "expected dhcp.wait.end audit with typedPhrase: {audits:?}"
+    );
+}

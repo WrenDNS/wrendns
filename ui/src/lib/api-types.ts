@@ -2175,6 +2175,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dhcp/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Active DHCP server check ("Check now").
+         * @description Sends one DHCPDISCOVER from a short-lived UDP port 68 socket using the node's deterministic
+         *     locally administered probe MAC to detect a silent foreign DHCPv4 server (OPS-905, ADR-907).
+         *     Admin interactive session only, rate-limited (1 per 10s), audited as `dhcp.check_now`; never
+         *     reachable by agent tokens.
+         */
+        post: operations["dhcp_check_now"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dhcp/leases": {
         parameters: {
             query?: never;
@@ -2193,6 +2216,28 @@ export interface paths {
         get: operations["dhcp_leases"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/leases/{mac}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Releases (resets) active DHCPv4 lease(s) for `{mac}`.
+         * @description Moves the client's lease(s) to `RESET` (OPS-008, rule 5) so the client's next renewal gets a
+         *     `DHCPNAK` while keeping the reuse safety wait. Admin only, audited as `dhcp.lease.release`;
+         *     never reachable by agent tokens.
+         */
+        post: operations["dhcp_release_lease"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8415,6 +8460,13 @@ export interface components {
             truncated: boolean;
             truncatedReason?: string | null;
         };
+        /** @description Result of `POST /api/v1/dhcp/check`. */
+        DhcpCheckResponse: {
+            /** @description Deterministic locally administered probe MAC used (`aa:bb:cc:dd:ee:ff`). */
+            probeMac: string;
+            /** @description IPv4 server identifiers of DHCPv4 servers that answered the single DISCOVER. */
+            servers: string[];
+        };
         /** @description An address a client claimed in REBINDING or INIT-REBOOT while listening only. */
         DhcpClaimInfo: {
             /** @description Client hardware address. */
@@ -8665,6 +8717,13 @@ export interface components {
             /** @description True when a configured UniFi gateway could not be read. */
             unifiUnreadable: boolean;
             wait?: components["schemas"]["DhcpWaitInfo"] | null;
+        };
+        /** @description Result of `POST /api/v1/dhcp/leases/{mac}/release`. */
+        DhcpReleaseResponse: {
+            /** @description IPv4 addresses moved to `RESET` (their next renewal receives `DHCPNAK`). */
+            addresses: string[];
+            /** @description Normalized lowercase MAC address whose lease(s) were reset. */
+            mac: string;
         };
         /**
          * @description The fields of one `[[dhcp.reservation]]` (also the body of `PUT /api/v1/dhcp/reservations/{mac}`:
@@ -20445,6 +20504,53 @@ export interface operations {
             };
         };
     };
+    dhcp_check_now: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active probe completed; lists any DHCPv4 servers that answered and the probe MAC used. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpCheckResponse"];
+                };
+            };
+            /** @description Not an admin session (`agent_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Checked too recently (`rate_limited`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description DHCP listener not running or port 68 in use. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     dhcp_leases: {
         parameters: {
             query?: never;
@@ -20461,6 +20567,65 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Items_DhcpLease"];
+                };
+            };
+        };
+    };
+    dhcp_release_lease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Client MAC address (`aa:bb:cc:dd:ee:ff`). */
+                mac: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lease(s) for the MAC moved to RESET; lists the affected IPv4 addresses. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpReleaseResponse"];
+                };
+            };
+            /** @description Invalid MAC address. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not an admin or agent token (`agent_not_allowed`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No active DHCP lease for this MAC. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description DHCP listener not running. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };

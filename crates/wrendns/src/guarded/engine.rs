@@ -1358,6 +1358,7 @@ impl Engine {
         outcome: &str,
         weakening: bool,
     ) {
+        let reason = req.reason.clone().or_else(|| c.actor.reason.clone());
         self.audit_best_effort(
             &c.actor,
             "settings.guarded",
@@ -1369,12 +1370,31 @@ impl Engine {
                 "outcome": outcome,
                 "before": redact(before),
                 "after": redact(&req.value),
-                "reason": req.reason.clone().or_else(|| c.actor.reason.clone()),
+                "typedPhrase": req.confirm,
+                "reason": reason,
                 "weakening": weakening,
                 "sessionKey": c.session,
                 "remote": c.remote.map(|r| r.to_string()),
             }),
         );
+        // REQ: OPS-905, CLU-903 (T51.3 stage 3) — DHCP guarded rows also emit their domain audit
+        // actions (`dhcp.serving.enable`, `dhcp.store.restored`, `dhcp.wait.end`) carrying the
+        // exact typed confirmation phrase.
+        if outcome == "applied"
+            && let Some(action) = super::dhcp::domain_audit_action(row.id, &req.value)
+        {
+            self.audit_best_effort(
+                &c.actor,
+                action,
+                &self.target_name(row.id),
+                &json!({
+                    "node": self.node,
+                    "typedPhrase": req.confirm,
+                    "reason": reason,
+                    "after": redact(&req.value),
+                }),
+            );
+        }
         store::record_outcome(
             &self.state,
             GuardedOutcome {

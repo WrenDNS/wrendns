@@ -142,6 +142,25 @@ impl ObserveState {
         self.would_have.push_back(rec);
     }
 
+    /// Replaces the most recent `WouldHaveDone` entry if it shares the same `(pool, client, at)`,
+    /// otherwise pushes `rec` (lets stage 3's exact rule evaluation refine passive observation).
+    pub(crate) fn refine_would_have_done(&mut self, rec: WouldHaveDone) {
+        if let Some(last) = self.would_have.back_mut()
+            && last.pool == rec.pool
+            && last.client == rec.client
+            && last.at == rec.at
+        {
+            *last = rec;
+            return;
+        }
+        self.push_would_have_done(rec);
+    }
+
+    /// Whether any foreign client claims (REBINDING/INIT-REBOOT) were observed on `pool`.
+    pub(crate) fn has_claims_for(&self, pool: &str) -> bool {
+        self.claims.values().any(|c| c.pool == pool)
+    }
+
     /// Replaces the observed router DHCP-on overlaps.
     pub(crate) fn set_router_overlaps(&mut self, overlaps: Vec<RouterOverlap>) {
         self.router_overlaps = overlaps;
@@ -334,6 +353,13 @@ pub(crate) fn observe_packet(
     privacy_level: u8,
 ) -> Vec<StoreObservation> {
     let mut out = Vec::new();
+    // REQ: ADR-907 (T51.3 stage 3) — skip our own active Check now probe MAC.
+    if pkt.hlen >= 6 {
+        let [b0, b1, b2, b3, b4, b5, ..] = pkt.chaddr;
+        if super::probe::is_probe_mac([b0, b1, b2, b3, b4, b5]) {
+            return out;
+        }
+    }
     let client_mac = pkt.mac_text();
 
     match pkt.msg_type {
@@ -503,7 +529,7 @@ pub(crate) fn observe_neighbors(
     const USABLE: [u16; 4] = [0x02, 0x04, 0x08, 0x10];
     let mut out = Vec::new();
     for n in neigh {
-        if !USABLE.contains(&n.state) || n.mac == [0; 6] {
+        if !USABLE.contains(&n.state) || n.mac == [0; 6] || super::probe::is_probe_mac(n.mac) {
             continue;
         }
         let IpAddr::V4(ip) = n.ip else {

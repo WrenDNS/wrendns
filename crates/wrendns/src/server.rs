@@ -2489,12 +2489,15 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
         router_networks: Arc::new(move || {
             let nets = router_networks.load_full().as_ref().clone();
             let snap = routers_board.snapshot();
+            let net_unreadable = routers_board.networks_unreadable();
             let unifi_unreadable = configured_routers
                 .iter()
                 .filter(|r| r.kind == wrendns_config::RouterKind::Unifi)
                 .any(|r| {
-                    snap.get(r.name.as_str())
-                        .is_none_or(|st| st.state == "failing" || st.error.is_some())
+                    net_unreadable.iter().any(|u| u == r.name.as_str())
+                        || snap.get(r.name.as_str()).is_none_or(|st| {
+                            st.state == "failing" || st.state == "waiting" || st.error.is_some()
+                        })
                 });
             (nets, unifi_unreadable)
         }),

@@ -88,6 +88,23 @@ pub fn never(_old: &Value, _new: &Value) -> bool {
     false
 }
 
+/// A setting or action that always weakens safety (requires a recent sign-in).
+pub fn always(_old: &Value, _new: &Value) -> bool {
+    true
+}
+
+/// REQ: OPS-905 (T51.3 stage 3) - turning DHCP serving on (`{"serve": true}`) weakens safety and
+/// requires a recent sign-in; turning it off (`{"serve": false}`) does not.
+pub fn dhcp_serve_enabled(old: &Value, new: &Value) -> bool {
+    let on = |v: &Value| {
+        v.get("serve")
+            .and_then(Value::as_bool)
+            .or_else(|| v.as_bool())
+            == Some(true)
+    };
+    !on(old) && on(new)
+}
+
 /// The ID of the restart action (ADR-956 §4a).
 pub const RESTART_NOW: &str = "restart-now";
 
@@ -214,7 +231,51 @@ static REAL: &[Row] = &[
         weakens: proxies_added,
         test_only: false,
     },
+    // REQ: OPS-905, API-902 (T51.3 stage 3, ADR-1132, ADR-956, ADR-978) - `[node] dhcp_serve`,
+    // `{"serve": true|false}`. `immediate`: switching serving on is guarded (10-minute listen-only
+    // minimum, no other DHCP server seen, no UniFi overlap), marked weakening (requires recent
+    // sign-in). Switching serving off is non-weakening and keeps the lease store intact.
+    Row {
+        id: DHCP_SERVE,
+        label: "DHCP serving",
+        paths: &["node.dhcp_serve"],
+        mode: Mode::Immediate,
+        proof: None,
+        weakens: dhcp_serve_enabled,
+        test_only: false,
+    },
+    // REQ: CLU-903, API-902 (T51.3 stage 3, ADR-1132, ADR-956, ADR-978) - admin statement that
+    // this node's DHCP lease store was restored from a backup; starts the long safety wait (Wl).
+    Row {
+        id: DHCP_STORE_RESTORED,
+        label: "DHCP lease store restored",
+        paths: &[],
+        mode: Mode::Action,
+        proof: None,
+        weakens: never,
+        test_only: false,
+    },
+    // REQ: CLU-903, API-902 (T51.3 stage 3, ADR-1132, ADR-956, ADR-978) - admin early end of the
+    // long safety wait (Wl) after reviewing the addresses seen and renewed during the wait.
+    Row {
+        id: DHCP_WAIT_END,
+        label: "End DHCP safety wait early",
+        paths: &[],
+        mode: Mode::Action,
+        proof: None,
+        weakens: always,
+        test_only: false,
+    },
 ];
+
+/// The ID of the DHCP serving switch-on row (T51.3 stage 3, OPS-905).
+pub const DHCP_SERVE: &str = "dhcp-serve";
+
+/// The ID of the DHCP lease store restored action (T51.3 stage 3, CLU-903).
+pub const DHCP_STORE_RESTORED: &str = "dhcp-store-restored";
+
+/// The ID of the DHCP early end-of-Wl action (T51.3 stage 3, CLU-903).
+pub const DHCP_WAIT_END: &str = "dhcp-wait-end";
 
 /// The ID of the public web UI address row (T27.14g, ADR-1116).
 pub const API_PUBLIC_URL: &str = "api-public-url";

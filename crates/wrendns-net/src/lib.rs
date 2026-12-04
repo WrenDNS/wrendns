@@ -182,3 +182,66 @@ pub fn filesystem_space(path: &std::path::Path) -> Option<(u64, u64)> {
         None
     }
 }
+
+/// REQ: OPS-008 (T51.3 stage 3) — enables `IP_PKTINFO` on an IPv4 UDP socket so incoming packets
+/// report their local interface/address and outgoing DHCP replies pin their source address.
+pub fn enable_v4_pktinfo(sock: &std::net::UdpSocket) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        sys::enable_pktinfo(sock, false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = sock;
+        Ok(())
+    }
+}
+
+/// REQ: OPS-008 (T51.3 stage 3) — receives one IPv4 UDP datagram and its `IP_PKTINFO` local
+/// address/ifindex (`None` off Linux) asynchronously on a Tokio UDP socket.
+pub async fn recv_v4_pktinfo(
+    sock: &tokio::net::UdpSocket,
+    buf: &mut [u8],
+) -> std::io::Result<(usize, std::net::SocketAddrV4, Option<LocalAddr>)> {
+    #[cfg(target_os = "linux")]
+    {
+        sock.async_io(tokio::io::Interest::READABLE, || {
+            sys::recv_v4_pktinfo(sock, buf)
+        })
+        .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (n, peer) = sock.recv_from(buf).await?;
+        match peer {
+            std::net::SocketAddr::V4(v4) => Ok((n, v4, None)),
+            std::net::SocketAddr::V6(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "expected IPv4 peer address",
+            )),
+        }
+    }
+}
+
+/// REQ: OPS-008 (T51.3 stage 3) — sends one IPv4 UDP datagram with explicit `IP_PKTINFO`
+/// (`ipi_spec_dst = src_ip`, `ipi_ifindex = ifindex`) on Linux; falls back to `send_to` elsewhere.
+pub async fn send_v4_pktinfo(
+    sock: &tokio::net::UdpSocket,
+    payload: &[u8],
+    dest: std::net::SocketAddrV4,
+    src_ip: std::net::Ipv4Addr,
+    ifindex: u32,
+) -> std::io::Result<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        sock.async_io(tokio::io::Interest::WRITABLE, || {
+            sys::send_v4_pktinfo(sock, payload, dest, src_ip, ifindex)
+        })
+        .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (src_ip, ifindex);
+        sock.send_to(payload, dest).await
+    }
+}
