@@ -262,7 +262,18 @@ impl Applier for DhcpServe {
             .map(|p| u64::from(p.listen_only_min_secs))
             .max()
             .unwrap_or(600);
-        let minimum: DurMs = i64::try_from(min_secs.saturating_mul(1000)).unwrap_or(600_000);
+        let minimum: DurMs = {
+            #[cfg(feature = "e2e")]
+            {
+                crate::dhcp::e2e_fixture::listen_min_override_ms().unwrap_or_else(|| {
+                    i64::try_from(min_secs.saturating_mul(1000)).unwrap_or(600_000)
+                })
+            }
+            #[cfg(not(feature = "e2e"))]
+            {
+                i64::try_from(min_secs.saturating_mul(1000)).unwrap_or(600_000)
+            }
+        };
 
         // Use the most recent listen-only start across pools; if no pool has started listen-only
         // yet, treat listen_since as `now` so the minimum check refuses cleanly.

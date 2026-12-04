@@ -468,11 +468,21 @@ pub(crate) fn recheck_serving_guard(
             end: p.range_end,
         })
         .collect();
-    let min_ms: DurMs = matching_pools
+    let cfg_min_ms: DurMs = matching_pools
         .iter()
         .map(|p| i64::from(p.listen_only_min_secs).saturating_mul(1000))
         .max()
         .unwrap_or(i64::from(wrendns_config::dhcp::LISTEN_ONLY_MIN_SECS) * 1000);
+    let min_ms: DurMs = {
+        #[cfg(feature = "e2e")]
+        {
+            super::e2e_fixture::listen_min_override_ms().unwrap_or(cfg_min_ms)
+        }
+        #[cfg(not(feature = "e2e"))]
+        {
+            cfg_min_ms
+        }
+    };
 
     let mut servers_seen: Vec<Ipv4Addr> = Vec::new();
     for p in &matching_pools {
