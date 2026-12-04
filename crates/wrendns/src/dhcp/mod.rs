@@ -407,10 +407,16 @@ mod tests {
         }
     }
 
+    /// Serializes DHCP runtime tests that publish to the process-wide `dhcp_handle()`.
+    static DHCP_HANDLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// REQ: CLU-004 - DHCP store commits run on the dedicated `wrendns-dhcp` OS thread, off the
     /// caller / DNS runtime.
     #[test]
     fn clu_004_dhcp_commit_off_dns_runtime() {
+        let _guard = DHCP_HANDLE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::default();
         let cfg = sample_cfg(true);
@@ -440,6 +446,9 @@ mod tests {
     /// status/observations, and never crashes DNS.
     #[test]
     fn ops_008_bind_failure_leaves_dns_up() {
+        let _guard = DHCP_HANDLE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let holder = std::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
         let occupied = match holder.local_addr().unwrap() {
             std::net::SocketAddr::V4(v4) => v4,
@@ -459,7 +468,13 @@ mod tests {
         );
 
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while rt.observations().bind_error.is_none() && std::time::Instant::now() < deadline {
+        while (rt.observations().bind_error.is_none()
+            || crate::api_backend::dhcp_handle()
+                .status()
+                .pool("lan")
+                .is_none())
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(
