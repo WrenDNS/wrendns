@@ -325,6 +325,17 @@ pub(crate) fn pool_defs(cfg: &DhcpConfig) -> Vec<PoolDef> {
                 }
             }
         }
+        let mclt_ms = {
+            let cfg_ms = i64::from(p.mclt_secs).saturating_mul(1000);
+            #[cfg(feature = "e2e")]
+            {
+                super::e2e_fixture::mclt_override_ms().unwrap_or(cfg_ms)
+            }
+            #[cfg(not(feature = "e2e"))]
+            {
+                cfg_ms
+            }
+        };
         defs.push(PoolDef {
             name: p.name.as_str().to_owned(),
             network,
@@ -334,7 +345,7 @@ pub(crate) fn pool_defs(cfg: &DhcpConfig) -> Vec<PoolDef> {
             exclusions,
             reservations,
             lease_ms: i64::from(p.lease_time_secs).saturating_mul(1000),
-            mclt_ms: i64::from(p.mclt_secs).saturating_mul(1000),
+            mclt_ms,
             t1_ms: p.t1_secs.map(|s| i64::from(s).saturating_mul(1000)),
             t2_ms: p.t2_secs.map(|s| i64::from(s).saturating_mul(1000)),
         });

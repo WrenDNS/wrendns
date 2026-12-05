@@ -8481,6 +8481,16 @@ export interface components {
             truncated: boolean;
             truncatedReason?: string | null;
         };
+        /**
+         * @description REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §10) — DHCP impact preview text shown
+         *     before promoting a node, removing a member, switching failover mode, or joining a witness.
+         */
+        DhcpActionPreviews: {
+            failoverMode: string;
+            promote: string;
+            remove: string;
+            witnessJoin: string;
+        };
         /** @description Result of `POST /api/v1/dhcp/check`. */
         DhcpCheckResponse: {
             /** @description Deterministic locally administered probe MAC used (`aa:bb:cc:dd:ee:ff`). */
@@ -8511,8 +8521,12 @@ export interface components {
         DhcpClusterNodeView: {
             /** @description Whether this node's lease store has been confirmed by every eligible member (`checked`). */
             checked: boolean;
+            /** @description Which contact form currently holds (`"a"`, `"b"`, or `"none"`). */
+            contactKind?: string;
             /** @description Whether this node holds every write announced to it (`current`). */
             current: boolean;
+            /** @description Whether this node currently holds rule 3 contact (`(a)` peer acks or `(b)` election lease). */
+            hasContact?: boolean;
             /** @description Whether this node currently holds the right to grant new addresses. */
             hasRight: boolean;
             /**
@@ -8543,15 +8557,27 @@ export interface components {
             wait?: components["schemas"]["DhcpWaitInfo"] | null;
         };
         /**
-         * @description REQ: CLU-903, OPS-905, API-901 (T51.6) — cluster DHCP replication, serving record, roles, and
-         *     waits (`GET /api/v1/dhcp/cluster`).
+         * @description REQ: CLU-903, OPS-905, API-901 (T51.6, T51.7) — cluster DHCP replication, serving record,
+         *     roles, waits, and section 1.1 service impact (`GET /api/v1/dhcp/cluster`).
          */
         DhcpClusterResponse: {
+            /** @description True when cluster failover mode is automatic (`auto`). */
+            automatic?: boolean;
             /** @description Whether this node is part of a cluster. */
             clustered: boolean;
             electAskRtt?: components["schemas"]["DhcpElectAskRttView"] | null;
+            /**
+             * Format: int32
+             * @description Eligible non-witness serving members registered in the cluster.
+             */
+            eligibleCount?: number;
             /** @description Whether `[dhcp] enabled` is true. */
             enabled: boolean;
+            /**
+             * @description True when clustered DHCP serving is enabled & eligible, and no node currently holds the
+             *     serving right (`DHCPNoRight`).
+             */
+            noRight?: boolean;
             /** @description Per-node DHCP cluster state (self + cluster peers). */
             nodes?: components["schemas"]["DhcpClusterNodeView"][];
             /** @description Cluster members missing `Feature::DhcpReplication` (`CLU-010`). */
@@ -8559,11 +8585,22 @@ export interface components {
             /** @description This node's cluster ID (empty when standalone). */
             ownNodeId: string;
             record?: components["schemas"]["DhcpRecordView"] | null;
+            serviceImpact?: components["schemas"]["DhcpServiceImpactView"] | null;
             /**
-             * @description Why cluster serving is currently refused, if any (e.g., >1 eligible node until T51.7, or an
-             *     old member missing `dhcp_replication`).
+             * @description Why cluster serving is currently refused, if any (e.g., manual pair with `< 3` voters, or
+             *     an old member missing `dhcp_replication`).
              */
             servingRefusedReason?: string | null;
+            /**
+             * Format: int32
+             * @description Total voters (eligible members + witnesses).
+             */
+            voterCount?: number;
+            /**
+             * Format: int32
+             * @description Witness voters registered in the cluster.
+             */
+            witnessCount?: number;
         };
         /**
          * @description REQ: CLU-903 (T51.6; rule 2 F5) — a removed member's confirm-by deadline kept in the serving
@@ -8963,6 +9000,47 @@ export interface components {
             /** @description Pool name (`*` when not mapped to a single pool). */
             pool: string;
         };
+        /**
+         * @description REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §1.1) — one row of the service-impact
+         *     table describing what devices see for an event under this cluster's failover mode and timers.
+         */
+        DhcpServiceImpactRow: {
+            /** @description True when this row describes the cluster's current condition. */
+            active: boolean;
+            /** @description Section 1.1 event label (e.g. `"The primary dies"`). */
+            event: string;
+            /** @description Service impact tailored to this cluster's mode, lease time, and MCLT. */
+            impact: string;
+        };
+        /**
+         * @description REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §1.1) — section 1.1 service-impact
+         *     summary, `W`/`Wl` durations, rows, and cluster action previews.
+         */
+        DhcpServiceImpactView: {
+            /** @description One-line summary of the row that applies right now. */
+            currentSummary: string;
+            /**
+             * @description Machine mode key (`single_node`, `manual_pair_refused`, `pair_witness`, `three_auto`,
+             *     `three_manual`).
+             */
+            modeKey: string;
+            /** @description Human-readable failover mode title. */
+            modeLabel: string;
+            /** @description Preview descriptions for promotion, removal, failover mode change, and witness join. */
+            previews: components["schemas"]["DhcpActionPreviews"];
+            /** @description Section 1.1 rows tailored to this topology. */
+            rows?: components["schemas"]["DhcpServiceImpactRow"][];
+            /**
+             * Format: int64
+             * @description Short activation wait `W` in seconds.
+             */
+            wSecs: number;
+            /**
+             * Format: int64
+             * @description Long lease-time wait `Wl` in seconds.
+             */
+            wlSecs: number;
+        };
         /** @description Overall DHCPv4 runtime status (`GET /api/v1/dhcp/status`). */
         DhcpStatusResponse: {
             /** @description Socket bind error on port 67, if any (DNS stays up). */
@@ -8976,6 +9054,12 @@ export interface components {
              * @description Active telemetry privacy level (0, 1, 2 or 3).
              */
             privacyLevel: number;
+            serviceImpact?: components["schemas"]["DhcpServiceImpactView"] | null;
+            /**
+             * @description Why cluster DHCP serving is currently refused (e.g., manual pair with `< 3` voters or an
+             *     older member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`).
+             */
+            servingRefusedReason?: string | null;
         };
         /** @description A running DHCPv4 safety wait (W or Wl). */
         DhcpWaitInfo: {

@@ -17,7 +17,10 @@ use crate::discovery::gate::Me;
 use crate::discovery::runtime::Own;
 
 use super::ThreadMsg;
-use super::cluster::{DhcpClusterSnapshot, eligible_serving_count, missing_replication_capability};
+use super::cluster::{
+    DhcpClusterSnapshot, eligible_serving_count, impact_to_api, missing_replication_capability,
+    serving_refusal_reason, voter_and_witness_counts,
+};
 use super::observe::ObservationSnapshot;
 use super::thread::{self, Feeds, LeaseSnapshot, ThreadArgs, ThreadHandle};
 
@@ -333,23 +336,51 @@ impl Runtime {
         };
         let old_nodes = missing_replication_capability(c);
         let elig_count = eligible_serving_count(c);
-        let serving_refused_reason = if !old_nodes.is_empty() {
-            Some(format!(
-                "cluster member(s) {} do not support DHCP lease replication; upgrade them first",
-                old_nodes.join(", ")
-            ))
-        } else if elig_count > 1 {
-            Some(
-                "serving DHCP on a cluster with more than one eligible node is refused until T51.7 (replication is active)".to_owned(),
-            )
-        } else {
-            None
-        };
+        let (voter_count, witness_count) = voter_and_witness_counts(c);
+        let automatic = c.identity.reload().meta.failover == "auto";
+        let serving_refused_reason = serving_refusal_reason(c);
+        let lease_ms = cfg
+            .dhcp
+            .pool
+            .iter()
+            .map(|p| i64::from(p.lease_time_secs).saturating_mul(1000))
+            .max()
+            .unwrap_or(i64::from(wrendns_config::dhcp::LEASE_DEFAULT_SECS) * 1000);
+        let mclt_ms = cfg
+            .dhcp
+            .pool
+            .iter()
+            .map(|p| i64::from(p.mclt_secs).saturating_mul(1000))
+            .max()
+            .unwrap_or(i64::from(wrendns_config::dhcp::MCLT_DEFAULT_SECS) * 1000);
+        let impact = wrendns_dhcp::rules::impact::evaluate_service_impact(
+            &wrendns_dhcp::rules::impact::ClusterTopology {
+                clustered: true,
+                eligible_count: elig_count,
+                voter_count,
+                witness_count,
+                automatic,
+                active_has_contact: c.is_primary(),
+                active_has_right: false,
+                active_checked: true,
+                in_wl: false,
+                in_w: false,
+                replicas_down: 0,
+                primary_up: c.is_primary(),
+                mclt_ms,
+                lease_ms,
+            },
+        );
         let rtt = c.elect_ask_rtt();
         DhcpClusterResponse {
             enabled: cfg.dhcp.enabled,
             clustered: true,
             own_node_id: c.identity.meta.node_id.clone(),
+            eligible_count: u32::try_from(elig_count).unwrap_or(u32::MAX),
+            voter_count: u32::try_from(voter_count).unwrap_or(u32::MAX),
+            witness_count: u32::try_from(witness_count).unwrap_or(u32::MAX),
+            automatic,
+            no_right: false,
             serving_refused_reason,
             old_nodes,
             record: None,
@@ -362,6 +393,7 @@ impl Runtime {
                 avg_ms: rtt.sum_ms.checked_div(rtt.count),
                 lease_lapses: c.lease_lapses(),
             }),
+            service_impact: Some(impact_to_api(&impact)),
         }
     }
 
@@ -479,10 +511,59 @@ impl Runtime {
             })
             .collect();
 
+        let cluster_snap = self.cluster_snap.load_full();
+        let (serving_refused_reason, service_impact) = if cluster_snap.response.clustered {
+            (
+                cluster_snap.response.serving_refused_reason.clone(),
+                cluster_snap.response.service_impact.clone(),
+            )
+        } else if cfg.dhcp.enabled {
+            let lease_ms = cfg
+                .dhcp
+                .pool
+                .iter()
+                .map(|p| i64::from(p.lease_time_secs).saturating_mul(1000))
+                .max()
+                .unwrap_or(i64::from(wrendns_config::dhcp::LEASE_DEFAULT_SECS) * 1000);
+            let mclt_ms = cfg
+                .dhcp
+                .pool
+                .iter()
+                .map(|p| i64::from(p.mclt_secs).saturating_mul(1000))
+                .max()
+                .unwrap_or(i64::from(wrendns_config::dhcp::MCLT_DEFAULT_SECS) * 1000);
+            let in_wl = pools
+                .iter()
+                .any(|p| p.wait.as_ref().is_some_and(|w| w.kind == "Wl"));
+            let impact = wrendns_dhcp::rules::impact::evaluate_service_impact(
+                &wrendns_dhcp::rules::impact::ClusterTopology {
+                    clustered: false,
+                    eligible_count: 1,
+                    voter_count: 1,
+                    witness_count: 0,
+                    automatic: false,
+                    active_has_contact: true,
+                    active_has_right: !in_wl,
+                    active_checked: !in_wl,
+                    in_wl,
+                    in_w: false,
+                    replicas_down: 0,
+                    primary_up: true,
+                    mclt_ms,
+                    lease_ms,
+                },
+            );
+            (None, Some(impact_to_api(&impact)))
+        } else {
+            (None, None)
+        };
+
         DhcpStatusResponse {
             enabled: cfg.dhcp.enabled,
             privacy_level: level,
             bind_error: obs.bind_error.clone(),
+            serving_refused_reason,
+            service_impact,
             pools,
         }
     }

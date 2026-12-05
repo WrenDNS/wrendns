@@ -106,6 +106,13 @@ pub struct DhcpStatusResponse {
     /// Socket bind error on port 67, if any (DNS stays up).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bind_error: Option<String>,
+    /// Why cluster DHCP serving is currently refused (e.g., manual pair with `< 3` voters or an
+    /// older member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_refused_reason: Option<String>,
+    /// Section 1.1 service-impact summary and rows for the current topology (`T51.7 AC5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_impact: Option<DhcpServiceImpactView>,
     /// Per-pool status cards in configuration order.
     #[serde(default)]
     pub pools: Vec<DhcpPoolStatusInfo>,
@@ -295,6 +302,12 @@ pub struct DhcpClusterNodeView {
     pub site: Option<String>,
     /// `active`, `standby`, `non_serving`, `witness`, or `removed`.
     pub role: String,
+    /// Whether this node currently holds rule 3 contact (`(a)` peer acks or `(b)` election lease).
+    #[serde(default)]
+    pub has_contact: bool,
+    /// Which contact form currently holds (`"a"`, `"b"`, or `"none"`).
+    #[serde(default)]
+    pub contact_kind: String,
     /// Whether this node currently holds the right to grant new addresses.
     pub has_right: bool,
     /// Whether this node is currently silent (not answering clients).
@@ -335,10 +348,58 @@ pub struct DhcpElectAskRttView {
     pub lease_lapses: u64,
 }
 
-/// REQ: CLU-903, OPS-905, API-901 (T51.6) — cluster DHCP replication, serving record, roles, and
-/// waits (`GET /api/v1/dhcp/cluster`).
+/// REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §1.1) — one row of the service-impact
+/// table describing what devices see for an event under this cluster's failover mode and timers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct DhcpServiceImpactRow {
+    /// Section 1.1 event label (e.g. `"The primary dies"`).
+    pub event: String,
+    /// Service impact tailored to this cluster's mode, lease time, and MCLT.
+    pub impact: String,
+    /// True when this row describes the cluster's current condition.
+    pub active: bool,
+}
+
+/// REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §10) — DHCP impact preview text shown
+/// before promoting a node, removing a member, switching failover mode, or joining a witness.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpActionPreviews {
+    pub promote: String,
+    pub remove: String,
+    pub failover_mode: String,
+    pub witness_join: String,
+}
+
+/// REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §1.1) — section 1.1 service-impact
+/// summary, `W`/`Wl` durations, rows, and cluster action previews.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpServiceImpactView {
+    /// Machine mode key (`single_node`, `manual_pair_refused`, `pair_witness`, `three_auto`,
+    /// `three_manual`).
+    pub mode_key: String,
+    /// Human-readable failover mode title.
+    pub mode_label: String,
+    /// Short activation wait `W` in seconds.
+    pub w_secs: u64,
+    /// Long lease-time wait `Wl` in seconds.
+    pub wl_secs: u64,
+    /// One-line summary of the row that applies right now.
+    pub current_summary: String,
+    /// Section 1.1 rows tailored to this topology.
+    #[serde(default)]
+    pub rows: Vec<DhcpServiceImpactRow>,
+    /// Preview descriptions for promotion, removal, failover mode change, and witness join.
+    pub previews: DhcpActionPreviews,
+}
+
+/// REQ: CLU-903, OPS-905, API-901 (T51.6, T51.7) — cluster DHCP replication, serving record,
+/// roles, waits, and section 1.1 service impact (`GET /api/v1/dhcp/cluster`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // flat JSON API view of independent cluster DHCP flags
 pub struct DhcpClusterResponse {
     /// Whether `[dhcp] enabled` is true.
     pub enabled: bool,
@@ -346,8 +407,24 @@ pub struct DhcpClusterResponse {
     pub clustered: bool,
     /// This node's cluster ID (empty when standalone).
     pub own_node_id: String,
-    /// Why cluster serving is currently refused, if any (e.g., >1 eligible node until T51.7, or an
-    /// old member missing `dhcp_replication`).
+    /// Eligible non-witness serving members registered in the cluster.
+    #[serde(default)]
+    pub eligible_count: u32,
+    /// Total voters (eligible members + witnesses).
+    #[serde(default)]
+    pub voter_count: u32,
+    /// Witness voters registered in the cluster.
+    #[serde(default)]
+    pub witness_count: u32,
+    /// True when cluster failover mode is automatic (`auto`).
+    #[serde(default)]
+    pub automatic: bool,
+    /// True when clustered DHCP serving is enabled & eligible, and no node currently holds the
+    /// serving right (`DHCPNoRight`).
+    #[serde(default)]
+    pub no_right: bool,
+    /// Why cluster serving is currently refused, if any (e.g., manual pair with `< 3` voters, or
+    /// an old member missing `dhcp_replication`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serving_refused_reason: Option<String>,
     /// Cluster members missing `Feature::DhcpReplication` (`CLU-010`).
@@ -362,6 +439,9 @@ pub struct DhcpClusterResponse {
     /// `elect.ask` round-trip timings and lease-lapse counter (when clustered).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elect_ask_rtt: Option<DhcpElectAskRttView>,
+    /// Section 1.1 service-impact summary, rows, and action previews (`T51.7 AC5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_impact: Option<DhcpServiceImpactView>,
 }
 
 /// Hashes a host name with the cluster's privacy key (`wrendns_telemetry::event::hidden_name`).

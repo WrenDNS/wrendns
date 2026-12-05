@@ -15,12 +15,13 @@ use wrendns_dhcp::rules::guard::{
     UnreadablePolicy, switch_on_check,
 };
 use wrendns_dhcp::rules::lease::{
-    ClientRequest, LeaseBook, LeaseDecision, LeaseEffect, RequestKind, handle_request,
+    ClientRequest, ClusterLeaseContext, LeaseBook, LeaseDecision, LeaseEffect, RequestKind,
+    handle_cluster_request, handle_request,
 };
 use wrendns_dhcp::rules::node::NodeState;
 use wrendns_dhcp::rules::pick::PoolDef;
 use wrendns_dhcp::status::HeldBack;
-use wrendns_dhcp::types::{BootMs, DurMs};
+use wrendns_dhcp::types::{BootMs, DurMs, LeaseRow};
 use wrendns_dhcp::wire::{MessageType, Packet, Reply, ReplyConfig, build, destination};
 use wrendns_net::Ipv4Interface;
 
@@ -342,11 +343,12 @@ fn decision_to_reply(decision: &LeaseDecision, is_ask: bool) -> (Option<Reply>, 
     }
 }
 
-/// Processes one client packet in serving mode through S2-D2's pure [`handle_request`], enforcing
-/// the 50 writes/s [`WriteGate`] (renewals prioritized over DISCOVERs) and pairing every wire
-/// reply with `server_ip` (both option 54 and `IP_PKTINFO` source).
+/// Processes one client packet in serving mode through the pure lease rules (`handle_cluster_request`
+/// when clustered, `handle_request` when standalone), enforcing the 50 writes/s [`WriteGate`]
+/// (renewals prioritized over DISCOVERs) and pairing every wire reply with `server_ip` (both
+/// option 54 and `IP_PKTINFO` source).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn process_serving_packet(
+pub(crate) fn process_serving_packet<F>(
     node: &mut NodeState,
     book: &mut LeaseBook,
     gate: &mut WriteGate,
@@ -359,8 +361,13 @@ pub(crate) fn process_serving_packet(
     privacy_level: u8,
     client_port: u16,
     server_port: u16,
+    cluster_ctx: Option<ClusterLeaseContext>,
+    back_bound_for: F,
     now: BootMs,
-) -> ServeOutcome {
+) -> ServeOutcome
+where
+    F: FnOnce(Option<&LeaseRow>) -> Option<Option<BootMs>>,
+{
     let Some(req) = packet_to_client_request(pkt, incoming_dst, privacy_level) else {
         return ServeOutcome::default();
     };
@@ -384,7 +391,20 @@ pub(crate) fn process_serving_packet(
         req,
         ClientRequest::Discover { .. } | ClientRequest::Request { .. }
     );
-    let (decision, effects) = handle_request(node, book, pool, server_ip, req, now);
+    let is_first_grant_req = matches!(
+        req,
+        ClientRequest::Discover { .. }
+            | ClientRequest::Request {
+                kind: RequestKind::Selecting | RequestKind::InitReboot,
+                ..
+            }
+    );
+    let (decision, effects) = match cluster_ctx {
+        Some(ctx) => {
+            handle_cluster_request(node, book, pool, server_ip, req, ctx, back_bound_for, now)
+        }
+        None => handle_request(node, book, pool, server_ip, req, now),
+    };
 
     if effects
         .iter()
@@ -393,6 +413,11 @@ pub(crate) fn process_serving_packet(
         gate.record_write(now);
     }
 
+    let requires_right = is_first_grant_req
+        && matches!(
+            decision,
+            LeaseDecision::Offer { .. } | LeaseDecision::Ack { .. }
+        );
     let (reply_opt, lease_secs, renewed_in_wait, unanswered) = decision_to_reply(&decision, is_ask);
 
     let built = reply_opt.map(|reply| {
@@ -404,6 +429,7 @@ pub(crate) fn process_serving_packet(
             dest,
             src_ip: server_ip,
             ifindex,
+            requires_right,
         }
     });
 
@@ -755,6 +781,8 @@ mod tests {
                 0,
                 client_port,
                 server_port,
+                None,
+                |_| None,
                 BootMs::new(1_000),
             );
             let q = out.immediate_reply.expect("INFORM yields immediate ACK");
@@ -790,7 +818,21 @@ mod tests {
         at: BootMs,
     ) -> ServeOutcome {
         process_serving_packet(
-            node, book, gate, pool, pool_cfg, server_ip, 0, frame, None, 0, 68, 67, at,
+            node,
+            book,
+            gate,
+            pool,
+            pool_cfg,
+            server_ip,
+            0,
+            frame,
+            None,
+            0,
+            68,
+            67,
+            None,
+            |_| None,
+            at,
         )
     }
 
@@ -945,6 +987,8 @@ mod tests {
             0,
             68,
             67,
+            None,
+            |_| None,
             now,
         );
         assert!(d_out.immediate_reply.is_none() && d_out.queued_reply.is_none());
@@ -971,6 +1015,8 @@ mod tests {
             0,
             68,
             67,
+            None,
+            |_| None,
             now,
         );
         assert!(
@@ -1024,6 +1070,8 @@ mod tests {
             0,
             68,
             67,
+            None,
+            |_| None,
             t0.plus(5_000),
         );
         assert!(during.immediate_reply.is_none() && during.queued_reply.is_none());
@@ -1037,8 +1085,21 @@ mod tests {
 
         // Now DISCOVER yields DHCPOFFER.
         let offered = process_serving_packet(
-            &mut node, &mut book, &mut gate, &pools[0], pool_cfg, server_ip, 0, &disc, None, 0, 68,
-            67, after,
+            &mut node,
+            &mut book,
+            &mut gate,
+            &pools[0],
+            pool_cfg,
+            server_ip,
+            0,
+            &disc,
+            None,
+            0,
+            68,
+            67,
+            None,
+            |_| None,
+            after,
         );
         assert!(
             offered.immediate_reply.is_some(),

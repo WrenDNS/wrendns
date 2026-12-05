@@ -81,6 +81,18 @@ pub(crate) fn listen_min_override_ms() -> Option<wrendns_dhcp::types::DurMs> {
     i64::try_from(secs.saturating_mul(1000)).ok()
 }
 
+/// Optional e2e-only override for MCLT (`WRENDNS_E2E_DHCP_MCLT_SECS`), compiled out of all release
+/// builds so Docker cluster kill tests can exercise real `W` and `Wl` waits in seconds rather than
+/// waiting 16 minutes.
+pub(crate) fn mclt_override_ms() -> Option<wrendns_dhcp::types::DurMs> {
+    let raw = std::env::var("WRENDNS_E2E_DHCP_MCLT_SECS").ok()?;
+    let secs: u64 = raw.trim().parse().ok()?;
+    if secs == 0 {
+        return None;
+    }
+    i64::try_from(secs.saturating_mul(1000)).ok()
+}
+
 /// Loads fixture observations from `WRENDNS_E2E_DHCP_FIXTURE` into `state`, if the env var is set.
 /// Passing `"default"` seeds a standard stage-3 fixture containing a foreign DHCP server
 /// (`192.0.2.254`) and an overlapping UniFi network (`Default`, `192.0.2.100`–`192.0.2.250`).

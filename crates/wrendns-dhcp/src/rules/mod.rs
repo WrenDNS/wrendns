@@ -15,6 +15,7 @@ pub mod clock;
 pub mod contact;
 pub mod r#gen;
 pub mod guard;
+pub mod impact;
 pub mod lease;
 pub mod listen;
 pub mod node;

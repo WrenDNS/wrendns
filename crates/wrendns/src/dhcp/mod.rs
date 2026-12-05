@@ -76,27 +76,11 @@ pub(crate) enum ThreadMsg {
     },
 }
 
-/// Reads the node's monotonic boot clock (`CLOCK_BOOTTIME` on Linux/Unix) in milliseconds.
-///
-/// REQ: CLU-903 (rule 7) - every stored DHCP deadline is on this clock so wall-clock jumps never
-/// shorten a lease or wait.
+/// Reads the node's monotonic boot clock (`CLOCK_BOOTTIME` on Linux) in milliseconds, sharing the
+/// exact clock source used by `wrendns-cluster`'s election lease snapshots (`CLU-903`, rule 3(b)
+/// and rule 7).
 pub(crate) fn boot_now() -> BootMs {
-    #[cfg(target_os = "linux")]
-    #[allow(clippy::useless_conversion)]
-    // tv_sec/tv_nsec are i32 on 32-bit targets and i64 on 64-bit
-    {
-        let ts = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
-        let ms = i64::from(ts.tv_sec)
-            .saturating_mul(1000)
-            .saturating_add(i64::from(ts.tv_nsec) / 1_000_000);
-        BootMs::new(ms)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        let elapsed = ORIGIN.get_or_init(std::time::Instant::now).elapsed();
-        BootMs::new(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
-    }
+    BootMs::new(i64::try_from(wrendns_cluster::clock::now_ms()).unwrap_or(i64::MAX))
 }
 
 /// Extracts a 6-byte Ethernet MAC from a [`ClientKey`]: either a bare hardware address or a

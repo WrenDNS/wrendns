@@ -333,6 +333,10 @@ tests:
         values: "15x15"
       - series: 'wrendns_dhcp_replication_lag_seconds{job="wrendns-metrics",instance="node-b",peer="node-a"}'
         values: "0x15"
+      - series: 'wrendns_dhcp_no_right{job="wrendns-metrics",instance="node-a"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_no_right{job="wrendns-metrics",instance="node-b"}'
+        values: "0x15"
     alert_rule_test:
       # Quiet before `for:` elapses or before counter increase.
       - eval_time: 0m
@@ -358,6 +362,9 @@ tests:
         exp_alerts: []
       - eval_time: 0m
         alertname: DHCPReplicationLag
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: DHCPNoRight
         exp_alerts: []
       # Firing on node-a/lan only; node-b/guest stays quiet on all five.
       - eval_time: 2m
@@ -408,3 +415,9 @@ tests:
           - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, peer: node-b }
             exp_annotations:
               summary: "DHCP lease replication from node-a to serving peer node-b has lagged for 15 s; check the peer and cluster link."
+      - eval_time: 3m
+        alertname: DHCPNoRight
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a }
+            exp_annotations:
+              summary: "No cluster node holds the DHCPv4 serving right as seen by node-a: new IPv4 addresses are held back until contact, store confirmation, and safety waits complete. See Cluster and DHCP in the web UI."
