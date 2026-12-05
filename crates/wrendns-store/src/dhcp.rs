@@ -37,7 +37,7 @@ pub use files::{
 };
 
 /// The schema this build writes (`meta.schema`).
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 /// How long a freed address keeps its previous client (design section 9.1, level 0): 30 days.
 pub const LAST_CLIENT_KEEP_MS: DurMs = 30 * 24 * 60 * 60 * 1000;
 /// How long listen-only observations are kept (design section 9.1): 7 days.
@@ -135,6 +135,9 @@ pub struct Batch {
     pub chain: Vec<ChainEntry>,
     /// Observations to add.
     pub observations: Vec<Observation>,
+    /// REQ: CLU-903 (T51.6; rule 6) — contiguous held heads per generation to persist atomically
+    /// alongside lease writes.
+    pub held_heads: Vec<(Gen, u64)>,
 }
 
 /// The record to write after the store commit, with the boot clock at the commit.
@@ -167,6 +170,8 @@ pub struct Loaded {
     pub observations: Vec<Observation>,
     /// The boot-clock mark.
     pub mark: Option<BootMs>,
+    /// REQ: CLU-903 (T51.6; rule 6) — persisted contiguous held heads per generation.
+    pub held_heads: BTreeMap<Gen, u64>,
 }
 
 /// What a prune removed.
@@ -240,6 +245,13 @@ CREATE TABLE chain (
 CREATE TABLE observations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
     detail TEXT NOT NULL
+);
+";
+
+const MIGRATION_2: &str = "
+CREATE TABLE IF NOT EXISTS held_heads (
+    owner INTEGER NOT NULL, id INTEGER NOT NULL, held_n INTEGER NOT NULL,
+    PRIMARY KEY (owner, id)
 );
 ";
 
@@ -423,7 +435,12 @@ impl DhcpStore {
         }
         if have < SCHEMA {
             let tx = self.tx()?;
-            tx.execute_batch(MIGRATION_1)?;
+            if have < 1 {
+                tx.execute_batch(MIGRATION_1)?;
+            }
+            if have < 2 {
+                tx.execute_batch(MIGRATION_2)?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?1)",
                 [SCHEMA.to_string()],
@@ -565,6 +582,24 @@ impl DhcpStore {
         }
         drop(st);
         out.mark = self.read_mark()?;
+        let mut st = conn.prepare("SELECT owner, id, held_n FROM held_heads")?;
+        for r in st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })? {
+            let (owner, id, held_n) = r?;
+            out.held_heads.insert(
+                Gen {
+                    owner: from_u32(owner, "held_head")?,
+                    id: from_u32(id, "held_head")?,
+                },
+                from_u64(held_n, "held_head")?,
+            );
+        }
+        drop(st);
         Ok(out)
     }
 
@@ -838,6 +873,13 @@ fn apply(tx: &Transaction<'_>, b: &Batch, level: u8) -> Result<()> {
         tx.execute(
             "INSERT INTO observations (at, kind, detail) VALUES (?1, ?2, ?3)",
             params![o.at.get(), o.kind, detail],
+        )?;
+    }
+    for (g, held_n) in &b.held_heads {
+        tx.execute(
+            "INSERT INTO held_heads (owner, id, held_n) VALUES (?1, ?2, ?3)
+             ON CONFLICT (owner, id) DO UPDATE SET held_n = MAX(held_heads.held_n, excluded.held_n)",
+            params![i64::from(g.owner), i64::from(g.id), to_i64(*held_n)],
         )?;
     }
     Ok(())

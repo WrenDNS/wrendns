@@ -12,7 +12,9 @@ use wrendns_api::BoxFuture;
 use wrendns_api::guarded::GuardedCheck;
 use wrendns_api::model::RouterStatus;
 use wrendns_api::problem::{Code, Problem};
-use wrendns_config::guarded::{DHCP_SERVE, DHCP_STORE_RESTORED, DHCP_WAIT_END};
+use wrendns_config::guarded::{
+    DHCP_MEMBER_REMOVE_STATEMENT, DHCP_RECORD_NEW, DHCP_SERVE, DHCP_STORE_RESTORED, DHCP_WAIT_END,
+};
 use wrendns_config::{Config, RouterConfig, RouterKind};
 use wrendns_dhcp::control::Command;
 use wrendns_dhcp::rules::guard::{
@@ -40,6 +42,8 @@ pub(crate) fn domain_audit_action(id: &str, value: &Value) -> Option<&'static st
         }
         DHCP_STORE_RESTORED => Some("dhcp.store.restored"),
         DHCP_WAIT_END => Some("dhcp.wait.end"),
+        DHCP_MEMBER_REMOVE_STATEMENT => Some("dhcp.member.remove_statement"),
+        DHCP_RECORD_NEW => Some("dhcp.record.new"),
         _ => None,
     }
 }
@@ -244,6 +248,22 @@ impl Applier for DhcpServe {
                 Code::InvalidConfig,
                 "cannot switch DHCP serving on with no configured pools",
             ));
+        }
+
+        // REQ: CLU-010, CLU-903 (T51.6 AC4) — refuse cluster serving when any member lacks
+        // `Feature::DhcpReplication`, and keep cluster serving (>1 eligible node) refused until T51.7.
+        let cluster_info = cx.host.dhcp_cluster_info();
+        if !cluster_info.old_nodes.is_empty() {
+            return Err(Problem::new(
+                Code::MembersTooOld,
+                format!(
+                    "cluster member(s) {} do not support DHCP lease replication; upgrade them first",
+                    cluster_info.old_nodes.join(", ")
+                ),
+            ));
+        }
+        if let Some(reason) = cluster_info.serving_refused_reason {
+            return Err(Problem::new(Code::InvalidConfig, reason));
         }
 
         let preview = self.build_enable_preview(cx)?;
@@ -548,6 +568,196 @@ impl Applier for DhcpWaitEnd {
         Box::pin(async move {
             host.dhcp_command(Command::EndWait)?;
             Ok(format!("Ended DHCP long safety wait (Wl) early on {node}."))
+        })
+    }
+}
+
+/// Parses `{"node": "<cluster-node-id>", "statement": "<typed text>"}` for removal by statement.
+fn parse_remove_statement(value: &Value) -> Result<(String, String), Problem> {
+    let obj = value.as_object().ok_or_else(|| {
+        Problem::new(
+            Code::InvalidConfig,
+            "expected `{\"node\": \"<node-id>\", \"statement\": \"<statement>\"}`",
+        )
+    })?;
+    let node = obj
+        .get("node")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+        .ok_or_else(|| Problem::new(Code::InvalidConfig, "`node` must name a cluster member ID"))?;
+    let statement = obj
+        .get("statement")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.len() >= 10 && s.len() <= 512 && !s.chars().any(char::is_control))
+        .ok_or_else(|| {
+            Problem::new(
+                Code::InvalidConfig,
+                "`statement` must state that the node is off and will not serve again (at least 10 characters)",
+            )
+        })?;
+    Ok((node.to_owned(), statement.to_owned()))
+}
+
+/// REQ: CLU-903, API-902 (T51.6 AC3; ADR-1132 point 14) — guarded `dhcp-member-remove-statement`
+/// action (admin-only, no agent token). Removes an unreachable member from the DHCP serving set,
+/// starts `Wl`, records its confirm-by time on every node that stores the new version, and audits
+/// under `dhcp.member.remove_statement` keeping the typed statement and preview.
+pub(crate) struct DhcpMemberRemoveStatement;
+
+impl Applier for DhcpMemberRemoveStatement {
+    fn current(&self, _cfg: &Config) -> Value {
+        Value::Null
+    }
+
+    fn check(&self, cx: &CheckCx<'_>) -> Result<Checked, Problem> {
+        if !cx.cfg.dhcp.enabled {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                "DHCP is not enabled on this node",
+            ));
+        }
+        let (target, statement) = parse_remove_statement(cx.value)?;
+        let info = cx.host.dhcp_cluster_info();
+        if !info.clustered {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                "removal by statement requires a clustered DHCP deployment",
+            ));
+        }
+        let Some(rec) = info.record.as_ref() else {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                "no DHCP serving record exists on this node yet",
+            ));
+        };
+        if !rec.set.iter().any(|id| id == &target) {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                format!("member `{target}` is not in the DHCP serving set"),
+            ));
+        }
+        let wl_secs = rec.lease_secs.saturating_add(rec.mclt_secs);
+        Ok(Checked {
+            effect: format!(
+                "Removes `{target}` from DHCP serving record (e={}, v={}) by administrator statement (\"{}\"), starts the long safety wait Wl (~{} s), and records a confirm-by deadline on every serving node. After this completes, cluster removal (`DELETE /api/v1/cluster/nodes/{target}`) can proceed.",
+                rec.epoch, rec.version, statement, wl_secs
+            ),
+            warnings: vec![format!(
+                "Only confirm if `{target}` is permanently powered off and will never serve DHCP again (returning only with a fresh join token, empty data directory, and new node ID). A false statement while `{target}` still runs can hand one IPv4 address to two devices."
+            )],
+            weakening: true,
+            ..Checked::default()
+        })
+    }
+
+    fn act(
+        &self,
+        host: Arc<dyn Host>,
+        node: String,
+        value: Value,
+        _options: Value,
+    ) -> BoxFuture<Result<String, Problem>> {
+        Box::pin(async move {
+            let (target, _) = parse_remove_statement(&value)?;
+            host.dhcp_remove_by_statement(target.clone()).await?;
+            Ok(format!(
+                "Removed `{target}` from the DHCP serving set by statement on {node}; long safety wait (Wl) started."
+            ))
+        })
+    }
+}
+
+/// REQ: CLU-903, CLU-010, API-902 (T51.6; rule 2, ADR-1132 point 12) — guarded `dhcp-record-new`
+/// action (admin-only, no agent token). Starts a new DHCP serving record naming this primary
+/// active with all reachable eligible members in `set`, starts `Wl`, and audits under
+/// `dhcp.record.new`.
+pub(crate) struct DhcpRecordNew;
+
+impl Applier for DhcpRecordNew {
+    fn current(&self, _cfg: &Config) -> Value {
+        Value::Null
+    }
+
+    fn check(&self, cx: &CheckCx<'_>) -> Result<Checked, Problem> {
+        if !cx.cfg.dhcp.enabled {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                "DHCP is not enabled on this node",
+            ));
+        }
+        let info = cx.host.dhcp_cluster_info();
+        if !info.clustered {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                "starting a new serving record requires a clustered DHCP deployment",
+            ));
+        }
+        if !info.old_nodes.is_empty() {
+            return Err(Problem::new(
+                Code::MembersTooOld,
+                format!(
+                    "cluster member(s) {} do not support DHCP lease replication; upgrade them first",
+                    info.old_nodes.join(", ")
+                ),
+            ));
+        }
+        let members: Vec<&str> = info
+            .nodes
+            .iter()
+            .filter(|n| n.role != "witness")
+            .map(|n| n.node_id.as_str())
+            .collect();
+        let member_list = if members.is_empty() {
+            cx.node.to_owned()
+        } else {
+            members.join(", ")
+        };
+        let max_lease = cx
+            .cfg
+            .dhcp
+            .pool
+            .iter()
+            .map(|p| u64::from(p.lease_time_secs))
+            .max()
+            .unwrap_or(u64::from(wrendns_config::dhcp::LEASE_DEFAULT_SECS));
+        let max_mclt = cx
+            .cfg
+            .dhcp
+            .pool
+            .iter()
+            .map(|p| u64::from(p.mclt_secs))
+            .max()
+            .unwrap_or(u64::from(wrendns_config::dhcp::MCLT_DEFAULT_SECS));
+        Ok(Checked {
+            effect: format!(
+                "Starts a brand-new DHCP serving record on {} covering serving member(s): {}. Unreachable serving members are marked removed with confirm-by Wl (~{} s), and Wl starts immediately (existing clients can still renew).",
+                cx.node,
+                member_list,
+                max_lease.saturating_add(max_mclt)
+            ),
+            warnings: vec![
+                "Only switch on a new serving record after verifying no other cluster node is still actively handing out DHCP leases under a previous record; otherwise two devices can receive the same IPv4 address."
+                    .to_owned(),
+            ],
+            weakening: true,
+            ..Checked::default()
+        })
+    }
+
+    fn act(
+        &self,
+        host: Arc<dyn Host>,
+        node: String,
+        _value: Value,
+        _options: Value,
+    ) -> BoxFuture<Result<String, Problem>> {
+        Box::pin(async move {
+            host.dhcp_new_record().await?;
+            Ok(format!(
+                "Started a new DHCP serving record on {node}; long safety wait (Wl) started."
+            ))
         })
     }
 }

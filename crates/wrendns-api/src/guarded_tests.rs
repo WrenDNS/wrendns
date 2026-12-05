@@ -34,6 +34,8 @@ const GUARDED_IDS: &[&str] = &[
     "dhcp-serve",
     "dhcp-store-restored",
     "dhcp-wait-end",
+    "dhcp-member-remove-statement",
+    "dhcp-record-new",
 ];
 
 fn sample_args() -> Value {

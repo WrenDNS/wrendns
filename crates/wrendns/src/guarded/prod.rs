@@ -665,6 +665,29 @@ impl Host for ProdHost {
             ))
         }
     }
+
+    fn dhcp_cluster_info(&self) -> wrendns_api::dhcp_api::DhcpClusterResponse {
+        let cfg = self.src.config.load_full();
+        crate::dhcp::runtime::global().cluster_response(&cfg, self.src.cluster.as_deref())
+    }
+
+    fn dhcp_remove_by_statement(&self, node: String) -> BoxFuture<Result<(), Problem>> {
+        Box::pin(async move {
+            crate::dhcp::runtime::global()
+                .remove_by_statement(node)
+                .await
+                .map_err(|e| Problem::new(wrendns_api::problem::Code::Conflict, e))
+        })
+    }
+
+    fn dhcp_new_record(&self) -> BoxFuture<Result<(), Problem>> {
+        Box::pin(async move {
+            crate::dhcp::runtime::global()
+                .switch_on_new_record()
+                .await
+                .map_err(|e| Problem::new(wrendns_api::problem::Code::Conflict, e))
+        })
+    }
 }
 
 /// The primary's side of [`KIND_ENTRY`]: a replica writes its own entry through here.

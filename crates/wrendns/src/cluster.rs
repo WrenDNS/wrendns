@@ -226,14 +226,23 @@ async fn bootstrap_join(
         version: VERSION.to_owned(),
     };
     let resp = net::join(&token, &req).await?;
-    Identity::save_joined(
+    let id = Identity::save_joined(
         data_dir(cfg),
         &key.key_pem,
         &resp,
         c.site.as_str(),
         eligible,
         Vec::new(),
-    )
+    )?;
+    // REQ: CLU-903 (rule 6) — write the DHCP first-start marker on join so the node's first start
+    // with an empty store is recognized as a real first start rather than a lost store.
+    if eligible {
+        let paths = wrendns_store::dhcp::DhcpPaths::in_dir(data_dir(cfg));
+        if !wrendns_store::dhcp::store_present(&paths.store) {
+            let _ = paths.marker_file().write();
+        }
+    }
+    Ok(id)
 }
 
 /// The API's view of the cluster.
@@ -1394,11 +1403,24 @@ pub(crate) fn join(
             if witness && let Err(e) = id.mark_witness() {
                 return fail(&e);
             }
+            // REQ: CLU-903 (rule 6) — write the DHCP first-start marker on join for eligible nodes.
+            if eligible {
+                let paths = wrendns_store::dhcp::DhcpPaths::in_dir(dir);
+                if !wrendns_store::dhcp::store_present(&paths.store) {
+                    let _ = paths.marker_file().write();
+                }
+            }
             let _ = writeln!(
                 out,
                 "Joined cluster `{}` as node {} (site {site}).",
                 id.meta.cluster_name, id.meta.node_id
             );
+            if witness && cfg.dhcp.enabled {
+                let _ = writeln!(
+                    out,
+                    "DHCP: a witness holds no DHCP leases or serving state; it votes in elections so a two-node DHCP pair can fail over automatically."
+                );
+            }
             let _ = writeln!(out, "Restart wrendns to connect.");
             ExitCode::SUCCESS
         }
@@ -1575,6 +1597,14 @@ pub(crate) fn set_failover(
             "Note: the cluster has {voters} voter(s); elections need 3 or more. Add a witness \
              (`wrendns cluster join <token> --witness --advertise <url>`, then `wrendns cluster witness`)."
         );
+    }
+    if cfg.dhcp.enabled {
+        let note = if mode == "auto" {
+            "DHCP: automatic failover allows the elected primary to keep serving with its election lease once every serving node stores the updated record version."
+        } else {
+            "DHCP: manual failover requires direct acknowledgements from every node in the serving set (a down standby stops renewals until it returns or is removed by statement)."
+        };
+        let _ = writeln!(out, "{note}");
     }
     ExitCode::SUCCESS
 }

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use tokio::sync::mpsc;
+use wrendns_cluster::net::InboundDhcp;
 use wrendns_config::DhcpConfig;
 use wrendns_dhcp::control::Command;
 use wrendns_dhcp::rules::r#gen::GenState;
@@ -32,7 +33,7 @@ use wrendns_dhcp::rules::start::{
     Beside, RecordRead as RulesRecordRead, StartConfig, StartInput, StoreRead, StoredStore, start,
 };
 use wrendns_dhcp::status::{HeldBack, PoolState, PoolStatus, PoolUse, Status, WaitStatus};
-use wrendns_dhcp::types::{BootMs, DurMs, Gen, LeaseRow, NodeRecord};
+use wrendns_dhcp::types::{BootMs, DurMs, Gen, LeaseRow, NodeId, NodeRecord};
 use wrendns_dhcp::wire::{MAX_PACKET_LEN, MessageType, parse};
 use wrendns_net::{Ipv4Interface, LocalAddr};
 use wrendns_store::dhcp::{
@@ -40,6 +41,10 @@ use wrendns_store::dhcp::{
     RecordFile, SettleFile,
 };
 
+use super::cluster::{
+    ApplyCtx, ClusterDhcp, DhcpClusterSnapshot, INBOX_CAP, dhcp_node_id, eligible_serving_count,
+    missing_replication_capability,
+};
 use super::observe::{
     ConflictRecord, ObservationSnapshot, ObserveState, ServerSeenRecord, active_lease_holders,
     observe_dns_clients, observe_neighbors, observe_packet_with_preview, observe_router_overlaps,
@@ -112,6 +117,7 @@ pub(crate) struct ThreadArgs {
     pub(crate) feeds: Feeds,
     pub(crate) observations: Arc<ArcSwap<ObservationSnapshot>>,
     pub(crate) leases: Arc<ArcSwap<LeaseSnapshot>>,
+    pub(crate) cluster_snap: Arc<ArcSwap<DhcpClusterSnapshot>>,
     pub(crate) bound_port: Arc<AtomicU16>,
     /// Records the OS thread name that performed the last store commit (test observability).
     #[cfg(test)]
@@ -192,94 +198,137 @@ pub(crate) struct OpenedState {
     pub(crate) rows: Vec<LeaseRow>,
     pub(crate) reuse: BTreeMap<Ipv4Addr, BootMs>,
     pub(crate) names: BTreeMap<Ipv4Addr, String>,
+    pub(crate) held_heads: BTreeMap<Gen, u64>,
     pub(crate) record: Option<NodeRecord>,
     pub(crate) store_unreadable: bool,
+    pub(crate) store_intact: bool,
 }
 
-#[allow(clippy::too_many_lines)] // ordered start-up sequence: store, record, boot-clock rewrite, initial publish
+#[cfg(test)]
 pub(crate) fn open_and_start(
     data_dir: &Path,
     cfg: &DhcpConfig,
     privacy_level: u8,
     now: BootMs,
 ) -> OpenedState {
-    let paths = DhcpPaths::in_dir(data_dir);
+    open_and_start_in(data_dir, None, 0, cfg, privacy_level, now)
+}
+
+#[allow(clippy::too_many_lines)] // ordered start-up sequence: store, record, boot-clock rewrite, initial publish
+pub(crate) fn open_and_start_in(
+    data_dir: &Path,
+    cluster_dir: Option<&Path>,
+    node_id: NodeId,
+    cfg: &DhcpConfig,
+    privacy_level: u8,
+    now: BootMs,
+) -> OpenedState {
+    let paths = DhcpPaths::in_dirs(data_dir, cluster_dir);
     let evidence = paths.evidence();
     let rec_file = paths.record_file();
     let settle_file = paths.settle_file();
     let marker_file = paths.marker_file();
 
-    let (mut store, store_read, mut rows, mut reuse, mut names, mut store_unreadable) =
-        match DhcpStore::open(&paths.store, privacy_level) {
-            Ok((s, Opened::Created)) => (
-                Some(s),
-                StoreRead::Absent,
-                Vec::new(),
-                BTreeMap::new(),
-                BTreeMap::new(),
-                false,
-            ),
-            Ok((s, Opened::Existing)) => match s.load() {
-                Ok(loaded) => {
-                    let cur = loaded.chain.last().map_or(Gen { owner: 0, id: 0 }, |c| c.g);
-                    let cur_n = loaded.chain.last().map_or(0, |c| c.end_n);
-                    let starts = u32::try_from(loaded.chain.len()).unwrap_or(u32::MAX);
-                    let gens = GenState {
-                        cur,
-                        cur_n,
-                        starts,
-                        chain: loaded.chain,
-                    };
-                    let mark = loaded.mark.unwrap_or(now);
-                    let read = StoreRead::Present(StoredStore {
-                        gens,
-                        waits: loaded.waits,
-                        mark,
-                    });
-                    (
-                        Some(s),
-                        read,
-                        loaded.rows,
-                        loaded.reuse,
-                        loaded.names,
-                        false,
-                    )
+    let (
+        mut store,
+        store_read,
+        mut rows,
+        mut reuse,
+        mut names,
+        mut held_heads,
+        mut store_unreadable,
+    ) = match DhcpStore::open(&paths.store, privacy_level) {
+        Ok((s, Opened::Created)) => (
+            Some(s),
+            StoreRead::Absent,
+            Vec::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+        ),
+        Ok((s, Opened::Existing)) => match s.load() {
+            Ok(loaded) => {
+                let mut chain = loaded.chain;
+                let (cur, mut cur_n) = match chain.pop() {
+                    Some(last) => (last.g, last.end_n),
+                    None => (
+                        Gen {
+                            owner: node_id,
+                            id: 0,
+                        },
+                        0,
+                    ),
+                };
+                if let Some(&h) = loaded.held_heads.get(&cur) {
+                    cur_n = cur_n.max(h);
                 }
-                Err(e) => {
-                    tracing::warn!(error = %e, "DHCP lease store load failed; treating as unreadable");
-                    (
-                        None,
-                        StoreRead::Unreadable,
-                        Vec::new(),
-                        BTreeMap::new(),
-                        BTreeMap::new(),
-                        true,
-                    )
+                for row in &loaded.rows {
+                    if row.stamp.g == cur {
+                        cur_n = cur_n.max(row.stamp.n);
+                    }
                 }
-            },
-            Err(DhcpStoreError::Unreadable(msg)) => {
-                tracing::warn!(error = %msg, "DHCP lease store unreadable; waiting Wl");
+                let starts = u32::try_from(chain.len().saturating_add(1)).unwrap_or(u32::MAX);
+                let gens = GenState {
+                    cur,
+                    cur_n,
+                    starts,
+                    chain,
+                };
+                let mark = loaded.mark.unwrap_or(now);
+                let read = StoreRead::Present(StoredStore {
+                    gens,
+                    waits: loaded.waits,
+                    mark,
+                });
                 (
-                    None,
-                    StoreRead::Unreadable,
-                    Vec::new(),
-                    BTreeMap::new(),
-                    BTreeMap::new(),
-                    true,
+                    Some(s),
+                    read,
+                    loaded.rows,
+                    loaded.reuse,
+                    loaded.names,
+                    loaded.held_heads,
+                    false,
                 )
             }
             Err(e) => {
-                tracing::warn!(error = %e, "DHCP lease store open failed; running without store");
+                tracing::warn!(error = %e, "DHCP lease store load failed; treating as unreadable");
                 (
                     None,
                     StoreRead::Unreadable,
                     Vec::new(),
                     BTreeMap::new(),
                     BTreeMap::new(),
+                    BTreeMap::new(),
                     true,
                 )
             }
-        };
+        },
+        Err(DhcpStoreError::Unreadable(msg)) => {
+            tracing::warn!(error = %msg, "DHCP lease store unreadable; waiting Wl");
+            (
+                None,
+                StoreRead::Unreadable,
+                Vec::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                true,
+            )
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "DHCP lease store open failed; running without store");
+            (
+                None,
+                StoreRead::Unreadable,
+                Vec::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                true,
+            )
+        }
+    };
 
     let (record_read, rec_mark, rec_lease_win, rec_mclt_win, mut record_opt) = match rec_file.read()
     {
@@ -335,8 +384,8 @@ pub(crate) fn open_and_start(
 
     let fresh_gen: u32 = rand::random();
     let cfg_start = start_config_of(cfg);
-    let started = start(StartInput {
-        node: 0,
+    let mut started = start(StartInput {
+        node: node_id,
         now,
         fresh_gen,
         store: store_read,
@@ -351,6 +400,23 @@ pub(crate) fn open_and_start(
         },
         config: cfg_start,
     });
+    let store_intact = !store_unreadable
+        && !started.effects.iter().any(|e| {
+            matches!(
+                e,
+                Effect::StartWait {
+                    cause: wrendns_dhcp::types::WaitCause::StoreLost
+                        | wrendns_dhcp::types::WaitCause::StoreUnreadable
+                        | wrendns_dhcp::types::WaitCause::StoreRestored
+                        | wrendns_dhcp::types::WaitCause::Older(_),
+                    ..
+                }
+            )
+        });
+    if cluster_dir.is_some() {
+        // REQ: CLU-903 (rule 6) — in a cluster, `checked` starts false until settled peers confirm.
+        started.state.checked = false;
+    }
 
     if store.is_none() && started.effects.contains(&Effect::CreateStore) {
         // Recreate an unreadable store cleanly so waits and chain can be persisted.
@@ -387,6 +453,7 @@ pub(crate) fn open_and_start(
             rows = loaded.rows;
             reuse = loaded.reuse;
             names = loaded.names;
+            held_heads = loaded.held_heads;
         }
     } else {
         for fx in &started.effects {
@@ -398,8 +465,13 @@ pub(crate) fn open_and_start(
         }
     }
 
-    if record_opt.is_none() {
-        record_opt = Some(NodeRecord::single(0, 1, cfg_start.mclt, cfg_start.lease));
+    if record_opt.is_none() && cluster_dir.is_none() {
+        record_opt = Some(NodeRecord::single(
+            node_id,
+            1,
+            cfg_start.mclt,
+            cfg_start.lease,
+        ));
     }
 
     OpenedState {
@@ -408,9 +480,25 @@ pub(crate) fn open_and_start(
         rows,
         reuse,
         names,
+        held_heads,
         record: record_opt,
         store_unreadable,
+        store_intact,
     }
+}
+
+/// Encodes `gens.chain` followed by `gens.cur` as the final entry so restart loads the prior
+/// run's current generation and pushes it onto the chain without losing `cur`.
+pub(crate) fn chain_to_store(gens: &GenState) -> Vec<wrendns_dhcp::types::ChainEntry> {
+    let mut out = Vec::with_capacity(gens.chain.len().saturating_add(1));
+    out.extend(gens.chain.iter().copied());
+    out.push(wrendns_dhcp::types::ChainEntry {
+        g: gens.cur,
+        end_n: gens.cur_n,
+        superseded: false,
+        placeholder: false,
+    });
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -457,7 +545,7 @@ fn apply_effects(
                 }
             }
             Effect::WriteGenerations => {
-                batch.chain.clone_from(&state.gens.chain);
+                batch.chain = chain_to_store(&state.gens);
                 need_commit = true;
             }
             Effect::StoreFoundOlder { g, n } => {
@@ -530,6 +618,8 @@ struct ThreadCtx {
     last_preview: BootMs,
     /// Earliest boot-clock expiry among currently published active leases (for 1 s expiry eviction).
     next_expiry: Option<BootMs>,
+    /// Cluster DHCP replication engine (present only when running in a cluster).
+    cluster_dhcp: Option<ClusterDhcp>,
 }
 
 impl ThreadCtx {
@@ -579,7 +669,27 @@ impl ThreadCtx {
         crate::api_backend::dhcp_handle().set_status(status);
         self.args.observations.store(Arc::new(self.obs.snapshot()));
         metrics::set_serving_held_back(self.serving.held_back.keys().cloned().collect());
+        self.publish_cluster(now);
         self.last_publish = now;
+    }
+
+    fn publish_cluster(&self, now: BootMs) {
+        let Some(cd) = self.cluster_dhcp.as_ref() else {
+            return;
+        };
+        let serving_active = self.sock.as_ref().is_some_and(ModeSocket::is_serving)
+            && !self.serving.active.is_empty();
+        let unix = u64::try_from(unix_now()).unwrap_or(0);
+        let snap = cd.snapshot(
+            &self.args.cfg,
+            &self.opened.node_state,
+            !self.opened.store_unreadable && self.opened.store.is_some(),
+            serving_active,
+            now,
+            unix,
+        );
+        metrics::set_cluster_metrics(true, snap.store_unchecked, snap.peer_lag_secs.clone());
+        self.args.cluster_snap.store(Arc::new(snap));
     }
 
     fn publish_throttled(&mut self, now: BootMs) {
@@ -623,6 +733,7 @@ impl ThreadCtx {
             return;
         }
         let lease_changes = self.pending.has_lease_changes();
+        let committed_rows = self.pending.pending_rows().to_vec();
         match self.pending.flush(
             self.opened.store.as_mut(),
             &self.rec_file,
@@ -633,6 +744,19 @@ impl ThreadCtx {
                 self.record_commit_thread();
                 if lease_changes {
                     self.publish_leases(now);
+                }
+                if !committed_rows.is_empty()
+                    && let Some(cd) = self.cluster_dhcp.as_mut()
+                {
+                    cd.on_local_commit(
+                        &committed_rows,
+                        &self.book,
+                        &self.opened.names,
+                        &self.opened.node_state,
+                        self.args.privacy_level,
+                        !self.opened.store_unreadable && self.opened.store.is_some(),
+                        now,
+                    );
                 }
                 if let Some(ref s) = self.sock
                     && s.is_serving()
@@ -663,6 +787,23 @@ impl ThreadCtx {
     /// with `serving.held_back` populated (driving `wrendns_dhcp_serving_held_back`).
     fn reconcile_serving(&mut self, now: BootMs) {
         self.serving.held_back.clear();
+        // REQ: CLU-903, CLU-010 (T51.6) — serving DHCP on a cluster with >1 eligible node (or
+        // any member missing `Feature::DhcpReplication`) stays refused until T51.7 while
+        // replication runs in listen-only mode.
+        if let Some(c) = self.args.feeds.cluster.as_deref()
+            && (eligible_serving_count(c) > 1 || !missing_replication_capability(c).is_empty())
+        {
+            for pool_name in &self.serving.requested {
+                self.serving
+                    .held_back
+                    .insert(pool_name.clone(), HeldBack::NotActive);
+            }
+            self.serving.active.clear();
+            if let Some(s) = self.sock.take() {
+                self.sock = Some(s.switch_to_listen());
+            }
+            return;
+        }
         if self.obs.bind_error().is_some() || self.opened.store_unreadable {
             for pool_name in &self.serving.requested {
                 self.serving
@@ -1131,6 +1272,222 @@ impl ThreadCtx {
         }
         true
     }
+
+    fn apply_cluster_event(&mut self, ev: InboundDhcp, now: BootMs) {
+        let Some(mut cd) = self.cluster_dhcp.take() else {
+            return;
+        };
+        let store_ok = !self.opened.store_unreadable && self.opened.store.is_some();
+        let leases_changed = match ev {
+            InboundDhcp::PeerConnected { peer } => {
+                cd.on_peer_connected(&peer, &self.opened.node_state, store_ok, now);
+                false
+            }
+            InboundDhcp::Frame { peer, frame } => {
+                let mut acx = ApplyCtx {
+                    store: self.opened.store.as_mut(),
+                    rec_file: &self.rec_file,
+                    settle_file: &self.settle_file,
+                    node_state: &mut self.opened.node_state,
+                    book: &mut self.book,
+                    names: &mut self.opened.names,
+                    record_opt: &mut self.opened.record,
+                    cfg: &self.args.cfg,
+                    privacy_level: self.args.privacy_level,
+                    store_ok,
+                    leases_changed: false,
+                };
+                cd.on_frame(&peer, &frame, &mut acx, now);
+                acx.leases_changed
+            }
+        };
+        self.cluster_dhcp = Some(cd);
+        if leases_changed {
+            self.publish_leases(now);
+        }
+        self.publish(now);
+        if let Some(cd) = self.cluster_dhcp.as_mut() {
+            cd.notify_completed_removals();
+        }
+    }
+
+    fn tick_cluster(&mut self, now: BootMs) {
+        let Some(mut cd) = self.cluster_dhcp.take() else {
+            return;
+        };
+        let store_ok = !self.opened.store_unreadable && self.opened.store.is_some();
+        let mut acx = ApplyCtx {
+            store: self.opened.store.as_mut(),
+            rec_file: &self.rec_file,
+            settle_file: &self.settle_file,
+            node_state: &mut self.opened.node_state,
+            book: &mut self.book,
+            names: &mut self.opened.names,
+            record_opt: &mut self.opened.record,
+            cfg: &self.args.cfg,
+            privacy_level: self.args.privacy_level,
+            store_ok,
+            leases_changed: false,
+        };
+        cd.on_tick(&mut acx, now);
+        let changed = acx.leases_changed;
+        self.cluster_dhcp = Some(cd);
+        if changed {
+            self.publish_leases(now);
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn handle_thread_msg(&mut self, msg: ThreadMsg) -> bool {
+        let now = boot_now();
+        match msg {
+            ThreadMsg::Command(cmd) => return self.handle_command(cmd).await,
+            ThreadMsg::CheckNow(press, reply) => {
+                self.refresh_net_info();
+                let res = probe::run(press, &self.args.node_name, &self.pools).await;
+                if let Ok(ref found) = res {
+                    let now = boot_now();
+                    for srv in &found.servers {
+                        if !self.cached_own_ips.contains(srv) {
+                            let pool_name = self
+                                .pools
+                                .iter()
+                                .find(|p| p.in_network(*srv))
+                                .or_else(|| self.pools.first())
+                                .map_or_else(|| "*".to_owned(), |p| p.name.clone());
+                            let _ = self.obs.insert_server(ServerSeenRecord {
+                                pool: pool_name,
+                                server: *srv,
+                                last_seen: now,
+                                count: 1,
+                            });
+                        }
+                    }
+                    self.publish(now);
+                }
+                let _ = reply.send(res);
+            }
+            ThreadMsg::RequestMemberRemoval { node_id, reply } => {
+                let Some(mut cd) = self.cluster_dhcp.take() else {
+                    let _ = reply.send(Ok(None));
+                    return true;
+                };
+                let store_ok = !self.opened.store_unreadable && self.opened.store.is_some();
+                let mut acx = ApplyCtx {
+                    store: self.opened.store.as_mut(),
+                    rec_file: &self.rec_file,
+                    settle_file: &self.settle_file,
+                    node_state: &mut self.opened.node_state,
+                    book: &mut self.book,
+                    names: &mut self.opened.names,
+                    record_opt: &mut self.opened.record,
+                    cfg: &self.args.cfg,
+                    privacy_level: self.args.privacy_level,
+                    store_ok,
+                    leases_changed: false,
+                };
+                let res = cd.request_member_removal(&node_id, &mut acx, now);
+                self.cluster_dhcp = Some(cd);
+                self.publish(now);
+                let _ = reply.send(res);
+            }
+            ThreadMsg::RemoveByStatement { node_id, reply } => {
+                let Some(mut cd) = self.cluster_dhcp.take() else {
+                    let _ = reply.send(Err("DHCP is not clustered on this node".to_owned()));
+                    return true;
+                };
+                let store_ok = !self.opened.store_unreadable && self.opened.store.is_some();
+                let mut acx = ApplyCtx {
+                    store: self.opened.store.as_mut(),
+                    rec_file: &self.rec_file,
+                    settle_file: &self.settle_file,
+                    node_state: &mut self.opened.node_state,
+                    book: &mut self.book,
+                    names: &mut self.opened.names,
+                    record_opt: &mut self.opened.record,
+                    cfg: &self.args.cfg,
+                    privacy_level: self.args.privacy_level,
+                    store_ok,
+                    leases_changed: false,
+                };
+                let res = cd.remove_by_statement(&node_id, &mut acx, now);
+                self.cluster_dhcp = Some(cd);
+                self.publish(now);
+                let _ = reply.send(res);
+            }
+            ThreadMsg::NewRecord { reply } => {
+                let Some(mut cd) = self.cluster_dhcp.take() else {
+                    let _ = reply.send(Err("DHCP is not clustered on this node".to_owned()));
+                    return true;
+                };
+                let store_ok = !self.opened.store_unreadable && self.opened.store.is_some();
+                let mut acx = ApplyCtx {
+                    store: self.opened.store.as_mut(),
+                    rec_file: &self.rec_file,
+                    settle_file: &self.settle_file,
+                    node_state: &mut self.opened.node_state,
+                    book: &mut self.book,
+                    names: &mut self.opened.names,
+                    record_opt: &mut self.opened.record,
+                    cfg: &self.args.cfg,
+                    privacy_level: self.args.privacy_level,
+                    store_ok,
+                    leases_changed: false,
+                };
+                let res = cd.switch_on_new_record(&mut acx, now);
+                self.cluster_dhcp = Some(cd);
+                self.publish(now);
+                let _ = reply.send(res);
+            }
+            #[cfg(test)]
+            ThreadMsg::CommitSyntheticLease {
+                mut row,
+                hostname,
+                reply,
+            } => {
+                self.opened.node_state.gens.cur_n =
+                    self.opened.node_state.gens.cur_n.saturating_add(1);
+                let n = self.opened.node_state.gens.cur_n;
+                row.stamp = wrendns_dhcp::types::Stamp {
+                    g: self.opened.node_state.gens.cur,
+                    n,
+                };
+                row.ord = wrendns_dhcp::types::WriteOrder {
+                    epoch: self.book.epoch.max(1),
+                    owner: self.opened.node_state.node,
+                    seq: self.opened.node_state.gens.starts,
+                    n,
+                };
+                let until = wrendns_dhcp::rules::pull::cluster_reuse_deadline(&row, now);
+                self.book.rows.insert(row.addr, row.clone());
+                self.book.reuse.insert(row.addr, until);
+                let mut fx = vec![
+                    LeaseEffect::CommitRow(row.clone()),
+                    LeaseEffect::SetReuse {
+                        addr: row.addr,
+                        until,
+                    },
+                ];
+                if let Some(h) = hostname {
+                    fx.push(LeaseEffect::SetHostname {
+                        addr: row.addr,
+                        name: Some(h),
+                    });
+                }
+                self.apply_hostname_effects(&fx);
+                self.pending.push_effects(
+                    &fx,
+                    self.opened.record.as_mut(),
+                    self.args.privacy_level,
+                    now,
+                );
+                self.flush_pending(now).await;
+                self.publish(now);
+                let _ = reply.send(Ok(()));
+            }
+        }
+        true
+    }
 }
 
 fn dummy_node_state(now: BootMs) -> NodeState {
@@ -1218,15 +1575,56 @@ fn build_status(
 
 #[allow(clippy::too_many_lines)]
 async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
-    let paths = DhcpPaths::in_dir(&args.data_dir);
+    let cluster_dir = args.feeds.cluster.as_ref().map(|c| c.identity.dir.clone());
+    let own_node_id = args
+        .feeds
+        .cluster
+        .as_ref()
+        .map_or(0, |c| dhcp_node_id(&c.identity.meta.node_id));
+    let paths = DhcpPaths::in_dirs(&args.data_dir, cluster_dir.as_deref());
     let rec_file = paths.record_file();
     let settle_file = paths.settle_file();
     let marker_file = paths.marker_file();
 
     let pools = pool_defs(&args.cfg);
     let start_now = boot_now();
-    let opened = open_and_start(&args.data_dir, &args.cfg, args.privacy_level, start_now);
-    let book = LeaseBook::from_loaded(opened.rows.clone(), opened.reuse.clone(), 1);
+    let mut opened = open_and_start_in(
+        &args.data_dir,
+        cluster_dir.as_deref(),
+        own_node_id,
+        &args.cfg,
+        args.privacy_level,
+        start_now,
+    );
+    let epoch_for_book = args.feeds.cluster.as_ref().map_or(1, |c| c.role().1.max(1));
+    let book = LeaseBook::from_loaded(opened.rows.clone(), opened.reuse.clone(), epoch_for_book);
+
+    let (cluster_dhcp, mut cluster_in_rx) = if let Some(c) = args.feeds.cluster.clone() {
+        let (mut cd, initial_rec) = ClusterDhcp::new(
+            Arc::clone(&c),
+            &args.cfg,
+            &opened.node_state,
+            opened.record.clone(),
+            opened.held_heads.clone(),
+            opened.store_intact,
+            start_now,
+        );
+        if let Some(rec) = initial_rec {
+            if let Err(e) = rec_file.write(&rec, start_now) {
+                tracing::warn!(error = %e, "DHCP initial serving record write failed");
+            }
+            opened.record = Some(rec);
+        }
+        let (in_tx, in_rx) = mpsc::channel(INBOX_CAP);
+        c.set_dhcp_inbox(Some(in_tx));
+        let store_ok = !opened.store_unreadable && opened.store.is_some();
+        for peer_str in c.reachable_peers() {
+            cd.on_peer_connected(&peer_str, &opened.node_state, store_ok, start_now);
+        }
+        (Some(cd), Some(in_rx))
+    } else {
+        (None, None)
+    };
 
     args.leases.store(Arc::new(LeaseSnapshot {
         rows: opened.rows.clone(),
@@ -1293,6 +1691,7 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
         last_publish: BootMs::new(start_now.0.saturating_sub(PUBLISH_MIN_INTERVAL_MS)),
         last_preview: BootMs::new(start_now.0.saturating_sub(PREVIEW_MIN_INTERVAL_MS)),
         next_expiry: None,
+        cluster_dhcp,
     };
 
     // Publish any active leases recovered from disk into `Pipeline::dhcp_leases` before serving.
@@ -1333,6 +1732,12 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
                 ctx.flush_pending(now).await;
                 ctx.publish(now);
             }
+            ev = recv_cluster_opt(cluster_in_rx.as_mut()) => {
+                if let Some(ev) = ev {
+                    let now = boot_now();
+                    ctx.apply_cluster_event(ev, now);
+                }
+            }
             _ = tick_iv.tick() => {
                 let now = boot_now();
                 ctx.refresh_net_info();
@@ -1358,6 +1763,7 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
                     );
                     ctx.record_commit_thread();
                 }
+                ctx.tick_cluster(now);
                 if !ctx.opened.node_state.book.any_running(now) {
                     ctx.serving.renewed_in_wait.clear();
                 }
@@ -1388,45 +1794,24 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
             }
             msg = rx.recv() => {
                 let Some(msg) = msg else {
+                    ctx.flush_pending(boot_now()).await;
                     break;
                 };
-                match msg {
-                    ThreadMsg::Command(cmd) => {
-                        if !ctx.handle_command(cmd).await {
-                            break;
-                        }
-                    }
-                    ThreadMsg::CheckNow(press, reply) => {
-                        ctx.refresh_net_info();
-                        let res = probe::run(press, &ctx.args.node_name, &ctx.pools).await;
-                        if let Ok(ref found) = res {
-                            let now = boot_now();
-                            for srv in &found.servers {
-                                if !ctx.cached_own_ips.contains(srv) {
-                                    let pool_name = ctx
-                                        .pools
-                                        .iter()
-                                        .find(|p| p.in_network(*srv))
-                                        .or_else(|| ctx.pools.first())
-                                        .map_or_else(|| "*".to_owned(), |p| p.name.clone());
-                                    let _ = ctx.obs.insert_server(ServerSeenRecord {
-                                        pool: pool_name,
-                                        server: *srv,
-                                        last_seen: now,
-                                        count: 1,
-                                    });
-                                }
-                            }
-                            ctx.publish(now);
-                        }
-                        let _ = reply.send(res);
-                    }
+                if !ctx.handle_thread_msg(msg).await {
+                    break;
                 }
             }
         }
     }
 
-    // Clean shutdown: clear published status, metrics, and store reader.
+    // Clean shutdown: clear published status, metrics, cluster inbox, and store reader.
+    if let Some(cd) = ctx.cluster_dhcp.as_ref() {
+        cd.shutdown();
+    }
+    ctx.args
+        .cluster_snap
+        .store(Arc::new(DhcpClusterSnapshot::default()));
+    metrics::set_cluster_metrics(false, false, BTreeMap::new());
     ctx.args.bound_port.store(0, Ordering::Release);
     metrics::set_serving_held_back(BTreeSet::new());
     crate::api_backend::dhcp_handle().set_store(None);
@@ -1449,6 +1834,13 @@ async fn recv_opt(
 ) -> Option<io::Result<(usize, SocketAddrV4, Option<LocalAddr>)>> {
     match sock {
         Some(s) => Some(s.recv_pktinfo(buf).await),
+        None => std::future::pending().await,
+    }
+}
+
+async fn recv_cluster_opt(rx: Option<&mut mpsc::Receiver<InboundDhcp>>) -> Option<InboundDhcp> {
+    match rx {
+        Some(r) => r.recv().await,
         None => std::future::pending().await,
     }
 }

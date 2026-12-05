@@ -44,11 +44,25 @@ impl HeadTracker {
     }
 
     /// Rebuilds the tracker from a loaded generation state and persisted contiguous heads.
+    ///
+    /// Also seeds closed non-superseded, non-placeholder entries from `gens.chain` so a restarted
+    /// node (or a schema-v1 store migrated from single-node DHCP) still announces and serves pulls
+    /// for its prior generations.
     pub fn from_loaded(gens: &GenState, persisted_heads: BTreeMap<Gen, u64>) -> Self {
         let mut t = Self::default();
+        for c in &gens.chain {
+            if !c.superseded && !c.placeholder && c.end_n > 0 {
+                let h = t.head.entry(c.g).or_insert(0);
+                *h = (*h).max(c.end_n);
+                let a = t.announced.entry(c.g).or_insert(0);
+                *a = (*a).max(c.end_n);
+            }
+        }
         for (g, h) in persisted_heads {
-            t.head.insert(g, h);
-            t.announced.insert(g, h);
+            let cur_h = t.head.entry(g).or_insert(0);
+            *cur_h = (*cur_h).max(h);
+            let cur_a = t.announced.entry(g).or_insert(0);
+            *cur_a = (*cur_a).max(h);
         }
         let own_a = t.announced.entry(gens.cur).or_insert(0);
         *own_a = (*own_a).max(gens.cur_n);
@@ -111,6 +125,16 @@ impl HeadTracker {
         }
         self.head.insert(g, h);
         self.note_announced(g, n);
+    }
+
+    /// Advances the contiguous held head for `g` up to `covered_to` after a compact state-based
+    /// pull page (or consecutive live push) covers every write through `covered_to`.
+    pub fn advance_held_to(&mut self, g: Gen, covered_to: u64) {
+        let cur = self.head.entry(g).or_insert(0);
+        if covered_to > *cur {
+            *cur = covered_to;
+        }
+        self.note_announced(g, covered_to);
     }
 
     /// Rule 6: "**Current**: for every *G* it has heard of, the store holds every *n* announced
@@ -505,5 +529,40 @@ mod tests {
             &removed_until,
             BootMs::new(50_000)
         ));
+    }
+
+    #[test]
+    fn clu_903_from_loaded_seeds_closed_chain_generations_for_v1_upgrade() {
+        let gens = GenState {
+            cur: g(1, 2),
+            cur_n: 0,
+            starts: 2,
+            chain: vec![
+                ChainEntry {
+                    g: g(99, 1),
+                    end_n: 16_434,
+                    superseded: false,
+                    placeholder: false,
+                },
+                ChainEntry {
+                    g: g(1, 9),
+                    end_n: 50,
+                    superseded: true,
+                    placeholder: false,
+                },
+                ChainEntry {
+                    g: g(1, 10),
+                    end_n: 7,
+                    superseded: false,
+                    placeholder: true,
+                },
+            ],
+        };
+        let t = HeadTracker::from_loaded(&gens, BTreeMap::new());
+        assert_eq!(t.head.get(&g(99, 1)), Some(&16_434));
+        assert_eq!(t.announced.get(&g(99, 1)), Some(&16_434));
+        assert!(!t.head.contains_key(&g(1, 9)));
+        assert!(!t.head.contains_key(&g(1, 10)));
+        assert_eq!(t.announced.get(&g(1, 2)), Some(&0));
     }
 }

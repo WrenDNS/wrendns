@@ -616,6 +616,8 @@ fn api_902_test_row_absent_in_release() {
             "dhcp-serve",
             "dhcp-store-restored",
             "dhcp-wait-end",
+            "dhcp-member-remove-statement",
+            "dhcp-record-new",
         ],
         "only the real rows have appliers"
     );

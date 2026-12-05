@@ -2198,6 +2198,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dhcp/cluster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cluster DHCPv4 replication state: serving record, per-node roles, waits, checked/current flags,
+         *     pending removals, replication lag, and `elect.ask` RTT metrics.
+         * @description CLU-903, OPS-905, API-901 (T51.6).
+         */
+        get: operations["dhcp_cluster"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dhcp/leases": {
         parameters: {
             query?: never;
@@ -8483,6 +8504,85 @@ export interface components {
             /** @description Pool name. */
             pool: string;
         };
+        /**
+         * @description REQ: CLU-903, API-901 (T51.6) — per-node DHCP replication and safety summary for the Cluster
+         *     page's DHCP column (`GET /api/v1/dhcp/cluster`).
+         */
+        DhcpClusterNodeView: {
+            /** @description Whether this node's lease store has been confirmed by every eligible member (`checked`). */
+            checked: boolean;
+            /** @description Whether this node holds every write announced to it (`current`). */
+            current: boolean;
+            /** @description Whether this node currently holds the right to grant new addresses. */
+            hasRight: boolean;
+            /**
+             * Format: int32
+             * @description Number of lease-generation heads held by this node.
+             */
+            headsCount: number;
+            /** @description True if this peer's build does not announce `dhcp_replication` (`CLU-010`). */
+            missingCapability: boolean;
+            /** @description Cluster node ID. */
+            nodeId: string;
+            /** @description True if a removal of this member is currently waiting for its acknowledgement. */
+            removalWaitingAck: boolean;
+            /**
+             * Format: int64
+             * @description Time since this peer last acknowledged a write or keep-alive, in milliseconds (`None` if
+             *     never acknowledged since start or for self).
+             */
+            replicationLagMs?: number | null;
+            /** @description `active`, `standby`, `non_serving`, `witness`, or `removed`. */
+            role: string;
+            /** @description Whether this node is settled (store readable and settle deadline elapsed). */
+            settled: boolean;
+            /** @description Whether this node is currently silent (not answering clients). */
+            silent: boolean;
+            /** @description Human site/node label when known. */
+            site?: string | null;
+            wait?: components["schemas"]["DhcpWaitInfo"] | null;
+        };
+        /**
+         * @description REQ: CLU-903, OPS-905, API-901 (T51.6) — cluster DHCP replication, serving record, roles, and
+         *     waits (`GET /api/v1/dhcp/cluster`).
+         */
+        DhcpClusterResponse: {
+            /** @description Whether this node is part of a cluster. */
+            clustered: boolean;
+            electAskRtt?: components["schemas"]["DhcpElectAskRttView"] | null;
+            /** @description Whether `[dhcp] enabled` is true. */
+            enabled: boolean;
+            /** @description Per-node DHCP cluster state (self + cluster peers). */
+            nodes?: components["schemas"]["DhcpClusterNodeView"][];
+            /** @description Cluster members missing `Feature::DhcpReplication` (`CLU-010`). */
+            oldNodes?: string[];
+            /** @description This node's cluster ID (empty when standalone). */
+            ownNodeId: string;
+            record?: components["schemas"]["DhcpRecordView"] | null;
+            /**
+             * @description Why cluster serving is currently refused, if any (e.g., >1 eligible node until T51.7, or an
+             *     old member missing `dhcp_replication`).
+             */
+            servingRefusedReason?: string | null;
+        };
+        /**
+         * @description REQ: CLU-903 (T51.6; rule 2 F5) — a removed member's confirm-by deadline kept in the serving
+         *     record until every node's `checked` predicate can safely stop counting that member.
+         */
+        DhcpConfirmByView: {
+            /**
+             * Format: int64
+             * @description Seconds remaining until the confirm-by time passes (`0` once elapsed).
+             */
+            endsInSecs: number;
+            /**
+             * Format: int64
+             * @description Approximate wall-clock end (Unix seconds) for display only.
+             */
+            endsUnixSeconds: number;
+            /** @description Removed member's cluster node ID. */
+            nodeId: string;
+        };
         /** @description One conflict observation (neighbour table, DNS client, or DECLINE). */
         DhcpConflictInfo: {
             /** @description Conflicting IPv4 address. */
@@ -8498,6 +8598,24 @@ export interface components {
             pool: string;
             /** @description Detection source (`neighbour`, `dns_client`, or `decline`). */
             source: string;
+        };
+        /**
+         * @description REQ: CLU-903, CLU-005 (T51.6 AC5) — measured `elect.ask` round-trip latency and lease-lapse
+         *     count on this node.
+         */
+        DhcpElectAskRttView: {
+            /** Format: int64 */
+            avgMs?: number | null;
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            lastMs?: number | null;
+            /** Format: int64 */
+            leaseLapses: number;
+            /** Format: int64 */
+            maxMs: number;
         };
         /** @description A device named by a router's DHCP or by mDNS (REQ: API-010; T8.2, T8.3). */
         DhcpLease: {
@@ -8581,6 +8699,21 @@ export interface components {
             unifiUnreadable: boolean;
             /** @description Recent listen-only "what WrenDNS would have done" entries (hidden for non-admins at level 2+). */
             wouldHaveDone?: components["schemas"]["DhcpWouldHaveDoneInfo"][];
+        };
+        /**
+         * @description REQ: CLU-903 (T51.6) — an in-progress serving-record removal waiting for the removed node's
+         *     acknowledgement before taking effect.
+         */
+        DhcpPendingRemovalView: {
+            /** @description Target member's cluster node ID being removed from the DHCP serving set. */
+            nodeId: string;
+            /**
+             * Format: int64
+             * @description Pending serving-record version number `v`.
+             */
+            version: number;
+            /** @description Nodes still needed to acknowledge this pending version. */
+            waitingFor?: string[];
         };
         /**
          * @description The fields of one `[[dhcp.pool]]` (also the body of `PUT /api/v1/dhcp/pools/{name}`: the name
@@ -8717,6 +8850,49 @@ export interface components {
             /** @description True when a configured UniFi gateway could not be read. */
             unifiUnreadable: boolean;
             wait?: components["schemas"]["DhcpWaitInfo"] | null;
+        };
+        /**
+         * @description REQ: CLU-903 (T51.6; rule 2) — the node's durable DHCP serving record as shown on the Cluster
+         *     page and read via `GET /api/v1/dhcp/cluster`.
+         */
+        DhcpRecordView: {
+            /** @description Cluster node ID currently named active. */
+            active: string;
+            /** @description True when automatic failover (rule 3b) governs this record version. */
+            automatic: boolean;
+            /** @description Active confirm-by deadlines for removed members. */
+            confirmBy?: components["schemas"]["DhcpConfirmByView"][];
+            /**
+             * Format: int64
+             * @description Cluster epoch `e` of this record.
+             */
+            epoch: number;
+            /**
+             * Format: int64
+             * @description Maximum pool lease time recorded (seconds).
+             */
+            leaseSecs: number;
+            /**
+             * Format: int64
+             * @description Maximum client lead time (seconds).
+             */
+            mcltSecs: number;
+            /** @description Eligible cluster members explicitly listed as non-serving. */
+            nonserving?: string[];
+            pendingRemoval?: components["schemas"]["DhcpPendingRemovalView"] | null;
+            /** @description Members removed from the serving set (by acknowledgement or statement). */
+            removed?: string[];
+            /** @description Cluster node IDs in the serving set (peers besides `active` whose acks count). */
+            set?: string[];
+            /**
+             * Format: int64
+             * @description Monotonic version counter `v` within `epoch`.
+             */
+            version: number;
+            /** @description Voter cluster node IDs recorded in this version. */
+            voters?: string[];
+            /** @description Cluster node ID that wrote this version. */
+            writer: string;
         };
         /** @description Result of `POST /api/v1/dhcp/leases/{mac}/release`. */
         DhcpReleaseResponse: {
@@ -20547,6 +20723,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dhcp_cluster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The DHCP cluster record, roles, waits, and replication state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpClusterResponse"];
                 };
             };
         };

@@ -1361,6 +1361,14 @@ impl Backend for ApiBackend {
             Some(advice) => format!("{impact} {advice}"),
             None => impact,
         };
+        // REQ: CLU-903, API-901 (T51.6) — promotion preview states DHCP impact when enabled.
+        let impact = if cfg.dhcp.enabled {
+            format!(
+                "{impact} DHCP: promoting this node makes it the active DHCP allocator after the short safety wait (W); if its lease store is not checked, new devices wait up to Wl while existing clients keep renewing."
+            )
+        } else {
+            impact
+        };
         Ok(wrendns_api::model::PromotePlan {
             applied: false,
             epoch,
@@ -3765,6 +3773,10 @@ impl Backend for ApiBackend {
     fn dhcp_observations(&self) -> wrendns_api::dhcp_api::DhcpObservationsResponse {
         let level = self.src.config.load().telemetry.qlog.privacy_level;
         crate::dhcp::runtime::global().observations_response(level)
+    }
+    fn dhcp_cluster(&self) -> wrendns_api::dhcp_api::DhcpClusterResponse {
+        let cfg = self.src.config.load_full();
+        crate::dhcp::runtime::global().cluster_response(&cfg, self.src.cluster.as_deref())
     }
     // REQ: OPS-905, ADR-907 (T51.3 stage 3, AC14) — the ONLY caller of
     // `AdminPress::from_admin_route()` and the ONLY sender of `ThreadMsg::CheckNow`.

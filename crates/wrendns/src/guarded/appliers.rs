@@ -44,6 +44,10 @@ fn applier_for(id: &str) -> Option<Arc<dyn Applier>> {
         guarded::DHCP_SERVE => Some(Arc::new(super::dhcp::DhcpServe::default())),
         guarded::DHCP_STORE_RESTORED => Some(Arc::new(super::dhcp::DhcpStoreRestored)),
         guarded::DHCP_WAIT_END => Some(Arc::new(super::dhcp::DhcpWaitEnd)),
+        guarded::DHCP_MEMBER_REMOVE_STATEMENT => {
+            Some(Arc::new(super::dhcp::DhcpMemberRemoveStatement))
+        }
+        guarded::DHCP_RECORD_NEW => Some(Arc::new(super::dhcp::DhcpRecordNew)),
         #[cfg(feature = "e2e")]
         "e2e-immediate" | "e2e-file" => Some(Arc::new(test::Immediate)),
         #[cfg(feature = "e2e")]

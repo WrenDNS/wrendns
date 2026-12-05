@@ -266,6 +266,29 @@ static REAL: &[Row] = &[
         weakens: always,
         test_only: false,
     },
+    // REQ: CLU-903, API-902 (T51.6, ADR-1132 point 14, ADR-956) - admin typed statement removing
+    // an unreachable serving node from the DHCP serving set; starts Wl and records a confirm-by
+    // deadline on every node that stores the new serving-record version.
+    Row {
+        id: DHCP_MEMBER_REMOVE_STATEMENT,
+        label: "Remove DHCP member by statement",
+        paths: &[],
+        mode: Mode::Action,
+        proof: None,
+        weakens: always,
+        test_only: false,
+    },
+    // REQ: CLU-903, API-902 (T51.6, ADR-1132 point 12, ADR-956) - guarded switch-on of a new
+    // DHCP serving record after recovery or replacement; starts Wl across the new serving set.
+    Row {
+        id: DHCP_RECORD_NEW,
+        label: "Start new DHCP serving record",
+        paths: &[],
+        mode: Mode::Action,
+        proof: None,
+        weakens: always,
+        test_only: false,
+    },
 ];
 
 /// The ID of the DHCP serving switch-on row (T51.3 stage 3, OPS-905).
@@ -276,6 +299,12 @@ pub const DHCP_STORE_RESTORED: &str = "dhcp-store-restored";
 
 /// The ID of the DHCP early end-of-Wl action (T51.3 stage 3, CLU-903).
 pub const DHCP_WAIT_END: &str = "dhcp-wait-end";
+
+/// The ID of the DHCP removal-by-statement action (T51.6, CLU-903).
+pub const DHCP_MEMBER_REMOVE_STATEMENT: &str = "dhcp-member-remove-statement";
+
+/// The ID of the DHCP new-serving-record guarded switch-on action (T51.6, CLU-903).
+pub const DHCP_RECORD_NEW: &str = "dhcp-record-new";
 
 /// The ID of the public web UI address row (T27.14g, ADR-1116).
 pub const API_PUBLIC_URL: &str = "api-public-url";

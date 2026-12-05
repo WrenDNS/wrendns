@@ -3241,6 +3241,9 @@ impl Backend for Federated {
     fn dhcp_observations(&self) -> wrendns_api::dhcp_api::DhcpObservationsResponse {
         self.local.dhcp_observations()
     }
+    fn dhcp_cluster(&self) -> wrendns_api::dhcp_api::DhcpClusterResponse {
+        self.local.dhcp_cluster()
+    }
     fn dhcp_check_now(
         &self,
     ) -> wrendns_api::BoxFuture<

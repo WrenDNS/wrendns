@@ -255,6 +255,20 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn dhcp_command(&self, _cmd: wrendns_dhcp::control::Command) -> Result<(), Problem> {
         Ok(())
     }
+    /// REQ: CLU-903, CLU-010 (T51.6) — current cluster DHCP serving-record & capability snapshot
+    /// for guarded previews (`dhcp-serve`, `dhcp-member-remove-statement`, `dhcp-record-new`).
+    fn dhcp_cluster_info(&self) -> wrendns_api::dhcp_api::DhcpClusterResponse {
+        wrendns_api::dhcp_api::DhcpClusterResponse::default()
+    }
+    /// REQ: CLU-903 (T51.6 AC3; ADR-1132 point 14) — executes `dhcp.member.remove_statement` on
+    /// the running DHCP thread.
+    fn dhcp_remove_by_statement(&self, _node: String) -> BoxFuture<Result<(), Problem>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    /// REQ: CLU-903 (T51.6; rule 2) — executes `dhcp.record.new` on the running DHCP thread.
+    fn dhcp_new_record(&self) -> BoxFuture<Result<(), Problem>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 }
 
 /// What a test's node does on a reload, told the value of the entry now written.
@@ -282,6 +296,9 @@ pub(crate) struct StubHost {
         std::sync::Mutex<Option<crate::dhcp::observe::ObservationSnapshot>>,
     pub(crate) dhcp_boot_now: std::sync::Mutex<Option<wrendns_dhcp::types::BootMs>>,
     pub(crate) dhcp_commands: std::sync::Mutex<Vec<wrendns_dhcp::control::Command>>,
+    pub(crate) dhcp_cluster: std::sync::Mutex<Option<wrendns_api::dhcp_api::DhcpClusterResponse>>,
+    pub(crate) dhcp_removed_by_statement: std::sync::Mutex<Vec<String>>,
+    pub(crate) dhcp_new_record_calls: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -410,5 +427,23 @@ impl Host for StubHost {
             g.push(cmd);
         }
         Ok(())
+    }
+    fn dhcp_cluster_info(&self) -> wrendns_api::dhcp_api::DhcpClusterResponse {
+        self.dhcp_cluster
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_default()
+    }
+    fn dhcp_remove_by_statement(&self, node: String) -> BoxFuture<Result<(), Problem>> {
+        if let Ok(mut g) = self.dhcp_removed_by_statement.lock() {
+            g.push(node);
+        }
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn dhcp_new_record(&self) -> BoxFuture<Result<(), Problem>> {
+        self.dhcp_new_record_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(std::future::ready(Ok(())))
     }
 }

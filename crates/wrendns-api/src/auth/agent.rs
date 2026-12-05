@@ -223,6 +223,8 @@ pub fn required(method: &Method, path: &str) -> Need {
             | "/api/v1/system/health"
             | "/api/v1/system/probes"
             | "/api/v1/cluster"
+            // REQ: CLU-903, API-901, AGT-001 (T51.6) — cluster DHCP serving record and replication state.
+            | "/api/v1/dhcp/cluster"
             | "/api/v1/explain"
             // REQ: DNS-904 — the recursor's lookup trace.
             | "/api/v1/recursor/trace"

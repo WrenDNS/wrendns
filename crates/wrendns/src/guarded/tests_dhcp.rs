@@ -12,9 +12,14 @@ use std::sync::{Arc, Mutex};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use wrendns_api::auth::{Actor, Role};
+use wrendns_api::dhcp_api::{DhcpClusterResponse, DhcpRecordView};
 use wrendns_api::guarded::{GuardedApplyRequest, GuardedCaller, GuardedPreviewRequest, Supervisor};
 use wrendns_api::model::RouterStatus;
-use wrendns_config::guarded::{self, DHCP_SERVE, DHCP_STORE_RESTORED, DHCP_WAIT_END};
+use wrendns_api::problem::Code;
+use wrendns_config::guarded::{
+    self, DHCP_MEMBER_REMOVE_STATEMENT, DHCP_RECORD_NEW, DHCP_SERVE, DHCP_STORE_RESTORED,
+    DHCP_WAIT_END,
+};
 use wrendns_config::{Config, DhcpConfig, DhcpPoolConfig, RouterConfig, RouterKind, SafeString};
 use wrendns_dhcp::control::Command;
 use wrendns_dhcp::rules::guard::{GatewayReadStatus, RouterDhcpRange, UnreadablePolicy};
@@ -22,7 +27,10 @@ use wrendns_dhcp::status::{PoolState, PoolStatus, PoolUse, ServerSeen, Status, W
 use wrendns_dhcp::types::{BootMs, MIN, WaitCause, WaitKind};
 use wrendns_store::state::State;
 
-use super::dhcp::{DhcpServe, DhcpStoreRestored, DhcpWaitEnd, build_router_view};
+use super::dhcp::{
+    DhcpMemberRemoveStatement, DhcpRecordNew, DhcpServe, DhcpStoreRestored, DhcpWaitEnd,
+    build_router_view,
+};
 use super::engine::{Engine, RowDef};
 use super::host::{DhcpRouterView, Host, StubHost};
 use crate::credential_tests::harness;
@@ -125,6 +133,18 @@ impl Host for AuditStubHost {
     fn dhcp_command(&self, cmd: Command) -> Result<(), wrendns_api::problem::Problem> {
         self.inner.dhcp_command(cmd)
     }
+    fn dhcp_cluster_info(&self) -> DhcpClusterResponse {
+        self.inner.dhcp_cluster_info()
+    }
+    fn dhcp_remove_by_statement(
+        &self,
+        node: String,
+    ) -> wrendns_api::BoxFuture<Result<(), wrendns_api::problem::Problem>> {
+        self.inner.dhcp_remove_by_statement(node)
+    }
+    fn dhcp_new_record(&self) -> wrendns_api::BoxFuture<Result<(), wrendns_api::problem::Problem>> {
+        self.inner.dhcp_new_record()
+    }
 }
 
 fn dhcp_config() -> Arc<Config> {
@@ -212,6 +232,14 @@ fn dhcp_engine(host: Arc<AuditStubHost>, policy: UnreadablePolicy) -> Arc<Engine
         RowDef {
             row: *guarded::row(DHCP_WAIT_END).unwrap(),
             applier: Arc::new(DhcpWaitEnd),
+        },
+        RowDef {
+            row: *guarded::row(DHCP_MEMBER_REMOVE_STATEMENT).unwrap(),
+            applier: Arc::new(DhcpMemberRemoveStatement),
+        },
+        RowDef {
+            row: *guarded::row(DHCP_RECORD_NEW).unwrap(),
+            applier: Arc::new(DhcpRecordNew),
         },
     ];
     Engine::new(
@@ -578,7 +606,13 @@ async fn api_902_dhcp_rows_refuse_agent_tokens() {
         Role::Admin,
         Some("config:read,config:write,cluster:admin"),
     );
-    for id in [DHCP_SERVE, DHCP_STORE_RESTORED, DHCP_WAIT_END] {
+    for id in [
+        DHCP_SERVE,
+        DHCP_STORE_RESTORED,
+        DHCP_WAIT_END,
+        DHCP_MEMBER_REMOVE_STATEMENT,
+        DHCP_RECORD_NEW,
+    ] {
         for (method, path, body) in [
             (
                 "POST",
@@ -704,5 +738,240 @@ async fn clu_903_wait_end_audits_typed_text() {
             .any(|(action, _, detail)| action == "dhcp.wait.end"
                 && detail["typedPhrase"] == prev.phrase),
         "expected dhcp.wait.end audit with typedPhrase: {audits:?}"
+    );
+}
+
+#[tokio::test]
+async fn clu_010_dhcp_serve_refused_when_member_missing_replication_capability() {
+    let host = Arc::new(AuditStubHost::default());
+    *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
+    *host.inner.dhcp_status.lock().unwrap() = Some(Status {
+        pools: vec![ready_pool_status(BootMs::new(1_000))],
+    });
+    *host.inner.dhcp_boot_now.lock().unwrap() = Some(BootMs::new(15 * MIN));
+    *host.inner.dhcp_cluster.lock().unwrap() = Some(DhcpClusterResponse {
+        enabled: true,
+        clustered: true,
+        own_node_id: "node-a".to_owned(),
+        old_nodes: vec!["node-old".to_owned()],
+        serving_refused_reason: Some("upgrade node-old first".to_owned()),
+        ..DhcpClusterResponse::default()
+    });
+
+    let eng = dhcp_engine(Arc::clone(&host), UnreadablePolicy::Refuse);
+    let err = eng
+        .preview(
+            &admin_caller(),
+            DHCP_SERVE,
+            preview_req(json!({"serve": true})),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, Code::MembersTooOld);
+    assert!(
+        err.detail.contains("node-old"),
+        "expected old member name in refusal, got: {}",
+        err.detail
+    );
+}
+
+#[tokio::test]
+async fn clu_903_dhcp_serve_refused_when_cluster_has_multiple_eligible_nodes() {
+    let host = Arc::new(AuditStubHost::default());
+    *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
+    *host.inner.dhcp_status.lock().unwrap() = Some(Status {
+        pools: vec![ready_pool_status(BootMs::new(1_000))],
+    });
+    *host.inner.dhcp_boot_now.lock().unwrap() = Some(BootMs::new(15 * MIN));
+    *host.inner.dhcp_cluster.lock().unwrap() = Some(DhcpClusterResponse {
+        enabled: true,
+        clustered: true,
+        own_node_id: "node-a".to_owned(),
+        serving_refused_reason: Some(
+            "serving DHCP on a cluster with more than one eligible node is refused until T51.7"
+                .to_owned(),
+        ),
+        ..DhcpClusterResponse::default()
+    });
+
+    let eng = dhcp_engine(Arc::clone(&host), UnreadablePolicy::Refuse);
+    let err = eng
+        .preview(
+            &admin_caller(),
+            DHCP_SERVE,
+            preview_req(json!({"serve": true})),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, Code::InvalidConfig);
+    assert!(
+        err.detail.contains("T51.7"),
+        "expected T51.7 cluster serving refusal, got: {}",
+        err.detail
+    );
+}
+
+#[tokio::test]
+async fn clu_903_member_remove_statement_previews_applies_and_audits() {
+    let host = Arc::new(AuditStubHost::default());
+    *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
+    *host.inner.dhcp_cluster.lock().unwrap() = Some(DhcpClusterResponse {
+        enabled: true,
+        clustered: true,
+        own_node_id: "node-a".to_owned(),
+        record: Some(DhcpRecordView {
+            epoch: 2,
+            version: 3,
+            writer: "node-a".to_owned(),
+            active: "node-a".to_owned(),
+            set: vec!["node-b".to_owned()],
+            nonserving: Vec::new(),
+            removed: Vec::new(),
+            automatic: false,
+            voters: vec!["node-a".to_owned(), "node-b".to_owned()],
+            mclt_secs: 900,
+            lease_secs: 86_400,
+            pending_removal: None,
+            confirm_by: Vec::new(),
+        }),
+        ..DhcpClusterResponse::default()
+    });
+
+    let eng = dhcp_engine(Arc::clone(&host), UnreadablePolicy::Refuse);
+    let caller = admin_caller();
+
+    // Too-short statement is rejected.
+    let bad = eng
+        .preview(
+            &caller,
+            DHCP_MEMBER_REMOVE_STATEMENT,
+            preview_req(json!({"node": "node-b", "statement": "off"})),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code, Code::InvalidConfig);
+
+    // Non-member is rejected.
+    let missing = eng
+        .preview(
+            &caller,
+            DHCP_MEMBER_REMOVE_STATEMENT,
+            preview_req(json!({
+                "node": "node-ghost",
+                "statement": "node-ghost is permanently powered off and will not serve again"
+            })),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, Code::InvalidConfig);
+
+    let val = json!({
+        "node": "node-b",
+        "statement": "node-b is powered off permanently and will not serve DHCP again"
+    });
+    let prev = eng
+        .preview(
+            &caller,
+            DHCP_MEMBER_REMOVE_STATEMENT,
+            preview_req(val.clone()),
+        )
+        .await
+        .expect("removal-by-statement preview should succeed");
+    assert!(prev.effect.contains("node-b") && prev.effect.contains("Wl"));
+
+    let applied = eng
+        .apply(
+            &caller,
+            DHCP_MEMBER_REMOVE_STATEMENT,
+            GuardedApplyRequest {
+                preview_id: prev.preview_id,
+                confirm: prev.phrase.clone(),
+                reason: Some("hardware retired".to_owned()),
+                value: val,
+                options: Value::Null,
+                node: None,
+                acknowledge: prev.acknowledgements,
+            },
+        )
+        .await
+        .expect("removal-by-statement apply should succeed");
+    assert_eq!(applied.status, "applied");
+    assert_eq!(
+        *host.inner.dhcp_removed_by_statement.lock().unwrap(),
+        vec!["node-b".to_owned()]
+    );
+    let audits = host.audits.lock().unwrap();
+    assert!(
+        audits.iter().any(|(action, _, detail)| {
+            action == "dhcp.member.remove_statement" && detail["typedPhrase"] == prev.phrase
+        }),
+        "expected dhcp.member.remove_statement audit with typedPhrase: {audits:?}"
+    );
+}
+
+#[tokio::test]
+async fn clu_903_record_new_previews_applies_and_audits() {
+    let host = Arc::new(AuditStubHost::default());
+    *host.inner.cfg.lock().unwrap() = Some(dhcp_config());
+    *host.inner.dhcp_cluster.lock().unwrap() = Some(DhcpClusterResponse {
+        enabled: true,
+        clustered: true,
+        own_node_id: "node-a".to_owned(),
+        old_nodes: vec!["node-old".to_owned()],
+        ..DhcpClusterResponse::default()
+    });
+
+    let eng = dhcp_engine(Arc::clone(&host), UnreadablePolicy::Refuse);
+    let caller = admin_caller();
+
+    // Old node without replication capability refuses new record (`CLU-010`).
+    let err = eng
+        .preview(&caller, DHCP_RECORD_NEW, preview_req(Value::Null))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, Code::MembersTooOld);
+
+    // Clear old_nodes -> preview & apply succeed and audit under `dhcp.record.new`.
+    *host.inner.dhcp_cluster.lock().unwrap() = Some(DhcpClusterResponse {
+        enabled: true,
+        clustered: true,
+        own_node_id: "node-a".to_owned(),
+        ..DhcpClusterResponse::default()
+    });
+    let prev = eng
+        .preview(&caller, DHCP_RECORD_NEW, preview_req(Value::Null))
+        .await
+        .expect("new-record preview should succeed");
+    assert!(prev.effect.contains("Wl"));
+
+    let applied = eng
+        .apply(
+            &caller,
+            DHCP_RECORD_NEW,
+            GuardedApplyRequest {
+                preview_id: prev.preview_id,
+                confirm: prev.phrase.clone(),
+                reason: Some("recover cluster serving record".to_owned()),
+                value: Value::Null,
+                options: Value::Null,
+                node: None,
+                acknowledge: prev.acknowledgements,
+            },
+        )
+        .await
+        .expect("new-record apply should succeed");
+    assert_eq!(applied.status, "applied");
+    assert_eq!(
+        host.inner
+            .dhcp_new_record_calls
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    let audits = host.audits.lock().unwrap();
+    assert!(
+        audits.iter().any(|(action, _, detail)| {
+            action == "dhcp.record.new" && detail["typedPhrase"] == prev.phrase
+        }),
+        "expected dhcp.record.new audit with typedPhrase: {audits:?}"
     );
 }

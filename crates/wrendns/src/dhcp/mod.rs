@@ -11,6 +11,7 @@
     allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)
 )]
 
+pub(crate) mod cluster;
 #[cfg(feature = "e2e")]
 pub(crate) mod e2e_fixture;
 pub(crate) mod metrics;
@@ -30,6 +31,12 @@ use wrendns_config::DhcpReservation;
 use wrendns_dhcp::control::Command;
 use wrendns_dhcp::types::{BootMs, ClientKey, LeaseRow};
 
+/// Receiver resolved once a pending DHCP serving-record removal is acknowledged by every member.
+pub(crate) type RemovalWaitRx = oneshot::Receiver<Result<(), String>>;
+
+/// Reply channel for [`ThreadMsg::RequestMemberRemoval`].
+pub(crate) type RemovalStartReply = oneshot::Sender<Result<Option<RemovalWaitRx>, String>>;
+
 /// Messages delivered to the DHCP OS thread.
 ///
 /// `CheckNow` carries [`probe::AdminPress`] beside the rules' [`Command`], so no holder of a
@@ -44,6 +51,29 @@ pub(crate) enum ThreadMsg {
         probe::AdminPress,
         oneshot::Sender<Result<probe::ProbeReply, String>>,
     ),
+    /// REQ: CLU-903 (T51.6 AC3) — ADR-155 member removal asks the DHCP thread to remove `node_id`
+    /// from the serving set first and wait for its acknowledgement.
+    RequestMemberRemoval {
+        node_id: String,
+        reply: RemovalStartReply,
+    },
+    /// REQ: CLU-903 (T51.6 AC3; ADR-1132 point 14) — guarded removal-by-statement action.
+    RemoveByStatement {
+        node_id: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// REQ: CLU-903 (T51.6; rule 2) — guarded switch-on of a new serving record.
+    NewRecord {
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Test-only hook to commit a lease row onto the DHCP thread's SQLite store and replicate it
+    /// while cluster UDP serving stays refused until T51.7 (proves AC1/AC2/AC3 end-to-end).
+    #[cfg(test)]
+    CommitSyntheticLease {
+        row: LeaseRow,
+        hostname: Option<String>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
 }
 
 /// Reads the node's monotonic boot clock (`CLOCK_BOOTTIME` on Linux/Unix) in milliseconds.
@@ -196,7 +226,7 @@ mod tests {
     use super::thread::{Feeds, open_and_start};
 
     /// Serializes tests that publish into the process-wide `dhcp_handle()`.
-    fn dhcp_handle_lock() -> std::sync::MutexGuard<'static, ()> {
+    pub(super) fn dhcp_handle_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
             .lock()

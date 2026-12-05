@@ -216,6 +216,154 @@ pub struct DhcpObservationsResponse {
     pub unifi_unreadable: bool,
 }
 
+/// REQ: CLU-903 (T51.6) — an in-progress serving-record removal waiting for the removed node's
+/// acknowledgement before taking effect.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpPendingRemovalView {
+    /// Target member's cluster node ID being removed from the DHCP serving set.
+    pub node_id: String,
+    /// Pending serving-record version number `v`.
+    pub version: u64,
+    /// Nodes still needed to acknowledge this pending version.
+    #[serde(default)]
+    pub waiting_for: Vec<String>,
+}
+
+/// REQ: CLU-903 (T51.6; rule 2 F5) — a removed member's confirm-by deadline kept in the serving
+/// record until every node's `checked` predicate can safely stop counting that member.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpConfirmByView {
+    /// Removed member's cluster node ID.
+    pub node_id: String,
+    /// Seconds remaining until the confirm-by time passes (`0` once elapsed).
+    pub ends_in_secs: u64,
+    /// Approximate wall-clock end (Unix seconds) for display only.
+    pub ends_unix_seconds: u64,
+}
+
+/// REQ: CLU-903 (T51.6; rule 2) — the node's durable DHCP serving record as shown on the Cluster
+/// page and read via `GET /api/v1/dhcp/cluster`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpRecordView {
+    /// Cluster epoch `e` of this record.
+    pub epoch: u64,
+    /// Monotonic version counter `v` within `epoch`.
+    pub version: u64,
+    /// Cluster node ID that wrote this version.
+    pub writer: String,
+    /// Cluster node ID currently named active.
+    pub active: String,
+    /// Cluster node IDs in the serving set (peers besides `active` whose acks count).
+    #[serde(default)]
+    pub set: Vec<String>,
+    /// Eligible cluster members explicitly listed as non-serving.
+    #[serde(default)]
+    pub nonserving: Vec<String>,
+    /// Members removed from the serving set (by acknowledgement or statement).
+    #[serde(default)]
+    pub removed: Vec<String>,
+    /// True when automatic failover (rule 3b) governs this record version.
+    pub automatic: bool,
+    /// Voter cluster node IDs recorded in this version.
+    #[serde(default)]
+    pub voters: Vec<String>,
+    /// Maximum client lead time (seconds).
+    pub mclt_secs: u64,
+    /// Maximum pool lease time recorded (seconds).
+    pub lease_secs: u64,
+    /// Pending removal awaiting acknowledgement, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_removal: Option<DhcpPendingRemovalView>,
+    /// Active confirm-by deadlines for removed members.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirm_by: Vec<DhcpConfirmByView>,
+}
+
+/// REQ: CLU-903, API-901 (T51.6) — per-node DHCP replication and safety summary for the Cluster
+/// page's DHCP column (`GET /api/v1/dhcp/cluster`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // flat JSON API view of independent node DHCP states
+pub struct DhcpClusterNodeView {
+    /// Cluster node ID.
+    pub node_id: String,
+    /// Human site/node label when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// `active`, `standby`, `non_serving`, `witness`, or `removed`.
+    pub role: String,
+    /// Whether this node currently holds the right to grant new addresses.
+    pub has_right: bool,
+    /// Whether this node is currently silent (not answering clients).
+    pub silent: bool,
+    /// Whether this node's lease store has been confirmed by every eligible member (`checked`).
+    pub checked: bool,
+    /// Whether this node holds every write announced to it (`current`).
+    pub current: bool,
+    /// Whether this node is settled (store readable and settle deadline elapsed).
+    pub settled: bool,
+    /// Longest running wait (`W` or `Wl`) on this node, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<DhcpWaitInfo>,
+    /// Time since this peer last acknowledged a write or keep-alive, in milliseconds (`None` if
+    /// never acknowledged since start or for self).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replication_lag_ms: Option<u64>,
+    /// True if a removal of this member is currently waiting for its acknowledgement.
+    pub removal_waiting_ack: bool,
+    /// True if this peer's build does not announce `dhcp_replication` (`CLU-010`).
+    pub missing_capability: bool,
+    /// Number of lease-generation heads held by this node.
+    pub heads_count: u32,
+}
+
+/// REQ: CLU-903, CLU-005 (T51.6 AC5) — measured `elect.ask` round-trip latency and lease-lapse
+/// count on this node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpElectAskRttView {
+    pub count: u64,
+    pub errors: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ms: Option<u64>,
+    pub max_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_ms: Option<u64>,
+    pub lease_lapses: u64,
+}
+
+/// REQ: CLU-903, OPS-905, API-901 (T51.6) — cluster DHCP replication, serving record, roles, and
+/// waits (`GET /api/v1/dhcp/cluster`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpClusterResponse {
+    /// Whether `[dhcp] enabled` is true.
+    pub enabled: bool,
+    /// Whether this node is part of a cluster.
+    pub clustered: bool,
+    /// This node's cluster ID (empty when standalone).
+    pub own_node_id: String,
+    /// Why cluster serving is currently refused, if any (e.g., >1 eligible node until T51.7, or an
+    /// old member missing `dhcp_replication`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_refused_reason: Option<String>,
+    /// Cluster members missing `Feature::DhcpReplication` (`CLU-010`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub old_nodes: Vec<String>,
+    /// Current durable serving record, if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<DhcpRecordView>,
+    /// Per-node DHCP cluster state (self + cluster peers).
+    #[serde(default)]
+    pub nodes: Vec<DhcpClusterNodeView>,
+    /// `elect.ask` round-trip timings and lease-lapse counter (when clustered).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elect_ask_rtt: Option<DhcpElectAskRttView>,
+}
+
 /// Hashes a host name with the cluster's privacy key (`wrendns_telemetry::event::hidden_name`).
 ///
 /// REQ: OPS-008, ADR-102 - matches the CMDB/telemetry level-1 keyed hash.
@@ -293,11 +441,12 @@ fn caller_is_admin(ext: &axum::http::Extensions) -> bool {
         .is_some_and(|p| p.role == auth::Role::Admin && p.agent.is_none() && p.display.is_none())
 }
 
-/// Read routes for DHCP runtime status and listen-only observations (viewer role).
+/// Read routes for DHCP runtime status, cluster state, and listen-only observations (viewer role).
 pub(crate) fn read_routes(backend: Shared) -> axum::Router {
     axum::Router::new()
         .route("/api/v1/dhcp/status", get(dhcp_status))
         .route("/api/v1/dhcp/observations", get(dhcp_observations))
+        .route("/api/v1/dhcp/cluster", get(dhcp_cluster))
         .with_state(backend)
 }
 
@@ -335,6 +484,21 @@ pub(crate) async fn dhcp_observations(
     .await
     .unwrap_or_default();
     Json(shaped)
+}
+
+/// Cluster DHCPv4 replication state: serving record, per-node roles, waits, checked/current flags,
+/// pending removals, replication lag, and `elect.ask` RTT metrics.
+///
+/// CLU-903, OPS-905, API-901 (T51.6).
+#[utoipa::path(get, path = "/api/v1/dhcp/cluster", tag = "dhcp",
+    responses((status = 200, body = DhcpClusterResponse, description = "The DHCP cluster record, roles, waits, and replication state.")))]
+pub(crate) async fn dhcp_cluster(State(b): State<Shared>) -> Json<DhcpClusterResponse> {
+    let b = crate::request_backend(&b);
+    Json(
+        tokio::task::spawn_blocking(move || b.dhcp_cluster())
+            .await
+            .unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]
