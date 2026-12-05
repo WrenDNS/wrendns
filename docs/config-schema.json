@@ -1843,7 +1843,7 @@
       "type": "object",
       "properties": {
         "eligible_nodes": {
-          "description": "The nodes that may serve DHCP, by node name. Empty: this node (a single node). More than one\nis a validation error until replication ships (T51.7).",
+          "description": "The nodes that may serve DHCP, by node name or cluster node ID. Empty means every eligible\nnon-witness cluster member (or this node when standalone). Serving on a cluster with more\nthan one eligible node requires at least three voters (ADR-1132 decision 2a, T51.7).",
           "type": "array",
           "default": [],
           "items": {
