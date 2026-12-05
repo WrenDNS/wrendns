@@ -10,6 +10,7 @@
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import GuardedChange from '../lib/components/GuardedChange.svelte';
   import DhcpRestoreNote from '../lib/components/DhcpRestoreNote.svelte';
+  import DhcpImpactPanel from '../lib/components/DhcpImpactPanel.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
 
   type PoolEntry = S['DhcpPoolEntry'];
@@ -326,6 +327,12 @@
     </p>
   {/if}
 
+  {#if status?.servingRefusedReason}
+    <p class="notice warn small" role="status" data-testid="dhcp-page-serving-refused">
+      {status.servingRefusedReason}
+    </p>
+  {/if}
+
   {#if waitingPools.length}
     <section class="notice warn" role="status" data-testid="dhcp-wait-banner">
       <div class="row"><strong>DHCP safety wait active</strong><HelpButton id="dhcp-wait-banner" /></div>
@@ -472,6 +479,11 @@
             {/if}
           </article>
         </div>
+      {/if}
+      {#if status?.serviceImpact}
+        <section class="card">
+          <DhcpImpactPanel impact={status.serviceImpact} testId="dhcp-page-service-impact" />
+        </section>
       {/if}
     </section>
   {:else if tab === 'leases'}

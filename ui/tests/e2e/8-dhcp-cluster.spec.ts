@@ -156,6 +156,8 @@ async function mockClusterPage(
             nodeId: 'node-primary-01',
             site: 'site-a',
             role: 'active',
+            hasContact: true,
+            contactKind: 'a',
             hasRight: true,
             silent: false,
             checked: true,
@@ -450,6 +452,207 @@ test.describe('clu_903 Cluster DHCP replication UI', () => {
       await expect(viewerPage.getByTestId('dhcp-cluster-actions')).toHaveCount(0);
     } finally {
       await viewerPage.context().close();
+    }
+  });
+
+  // REQ: CLU-903, OPS-905, API-901 (T51.7 AC5) — section 1.1 service-impact rows on both Cluster
+  // and DHCP pages, manual-pair (< 3 voters) refusal on DHCP page, contact/no-right indicators,
+  // W/Wl/statement previews, and dhcp-service-impact help topic.
+  test('clu_903_t51_7_ac5_service_impact_rows_previews_and_manual_pair_refusal', async ({
+    browser,
+  }) => {
+    const sampleImpact = {
+      modeKey: 'three_manual',
+      modeLabel: 'Manual failover (3 voters)',
+      wSecs: 930,
+      wlSecs: 87_300,
+      currentSummary:
+        'Replica down, manual: no renewals; devices drop from 12h until the replica returns or is removed by statement (Wl 24h 15m).',
+      rows: [
+        {
+          event: 'The primary dies',
+          impact:
+            'Nothing answers until an operator promotes; devices drop from 12h. After promotion: renewals at once, new devices after W (15m 30s).',
+          active: false,
+        },
+        {
+          event: 'A replica dies',
+          impact:
+            'Renewals stop and devices drop from 12h until the replica returns or is removed by statement (then renewals at once, new devices after Wl 24h 15m).',
+          active: true,
+        },
+      ],
+      previews: {
+        promote:
+          'DHCP: promoting this node makes it the active allocator after W (15m 30s) while existing clients renew immediately; if its lease store is not checked, new devices wait up to Wl (24h 15m) unless an admin ends Wl early with a typed statement.',
+        remove:
+          'DHCP: an online member leaves the serving set only after acknowledging the new serving record. If the member is permanently off, use Remove by statement (DHCP) first (Wl 24h 15m).',
+        failoverMode:
+          'DHCP: switching to automatic failover enables rule 3(b) election-lease contact once every serving member stores the new version; new devices wait W (~15m 30s).',
+        witnessJoin:
+          'DHCP: a witness votes in elections only (holds no leases). Adding a witness to a two-node pair reaches 3 voters, enabling automatic DHCP failover.',
+      },
+    };
+
+    const clusterPage = await openCluster(browser, ADMIN, async (p) => {
+      await mockClusterPage(p);
+      await p.unroute('**/api/v1/dhcp/cluster');
+      await p.route('**/api/v1/dhcp/cluster', (route) =>
+        route.fulfill({
+          json: {
+            enabled: true,
+            clustered: true,
+            ownNodeId: 'node-primary-01',
+            eligibleCount: 3,
+            voterCount: 3,
+            witnessCount: 0,
+            automatic: false,
+            noRight: true,
+            servingRefusedReason: null,
+            oldNodes: [],
+            record: {
+              epoch: 3,
+              version: 4,
+              writer: 'node-primary-01',
+              active: 'node-primary-01',
+              set: ['node-standby-02', 'node-offline-03'],
+              nonserving: [],
+              removed: [],
+              automatic: false,
+              voters: ['node-primary-01', 'node-standby-02', 'node-offline-03'],
+              mcltSecs: 900,
+              leaseSecs: 86_400,
+              pendingRemoval: null,
+              confirmBy: [],
+            },
+            nodes: [
+              {
+                nodeId: 'node-primary-01',
+                site: 'site-a',
+                role: 'active',
+                hasContact: false,
+                contactKind: 'none',
+                hasRight: false,
+                silent: true,
+                checked: true,
+                current: true,
+                settled: true,
+                wait: null,
+                replicationLagMs: 0,
+                removalWaitingAck: false,
+                missingCapability: false,
+                headsCount: 2,
+              },
+            ],
+            electAskRtt: { count: 12, errors: 0, lastMs: 2, maxMs: 5, avgMs: 2, leaseLapses: 0 },
+            serviceImpact: sampleImpact,
+          },
+        }),
+      );
+    });
+
+    try {
+      await expect(clusterPage.getByTestId('cluster-node-dhcp-contact')).toContainText('no contact');
+      await expect(clusterPage.getByTestId('dhcp-no-right-banner')).toBeVisible();
+      const impact = clusterPage.getByTestId('dhcp-service-impact');
+      await expect(impact).toBeVisible();
+      await expect(clusterPage.getByTestId('dhcp-service-impact-mode')).toContainText(
+        'Manual failover (3 voters)',
+      );
+      await expect(clusterPage.getByTestId('dhcp-service-impact-current')).toContainText(
+        'Replica down, manual',
+      );
+      await expect(
+        clusterPage.locator('[data-testid="dhcp-service-impact-table"] tr[data-active="true"]'),
+      ).toContainText('A replica dies');
+
+      // Cluster change previews (failover mode, witness join) show W/Wl and 3-voter guidance.
+      const details = clusterPage.getByTestId('dhcp-action-previews');
+      await details.locator('summary').click();
+      await expect(clusterPage.getByTestId('dhcp-preview-failover-mode')).toContainText('rule 3(b)');
+      await expect(clusterPage.getByTestId('dhcp-preview-witness-join')).toContainText('3 voters');
+
+      // Help button for dhcp-service-impact opens its help topic dialog.
+      await impact.getByRole('button', { name: /help/i }).click();
+      await expect(clusterPage.getByRole('dialog')).toContainText('DHCP service impact');
+    } finally {
+      await clusterPage.context().close();
+    }
+
+    // DHCP page shows manual-pair (< 3 voters) refusal reason AND section 1.1 service-impact rows.
+    const dhcpPage = await browser.newPage();
+    await dhcpPage.route('**/api/v1/dhcp/status', (route) =>
+      route.fulfill({
+        json: {
+          enabled: true,
+          privacyLevel: 0,
+          bindError: null,
+          servingRefusedReason:
+            'DHCP serving on a cluster requires at least three voters (three eligible nodes, or two serving nodes plus a witness); this cluster has 2 eligible node(s) and 0 witness(es) (2 voters total), so a manual pair cannot serve DHCP (ADR-1132 decision 2a).',
+          serviceImpact: {
+            modeKey: 'manual_pair_refused',
+            modeLabel: 'Manual pair (2 voters — DHCP serving refused)',
+            wSecs: 930,
+            wlSecs: 87_300,
+            currentSummary:
+              'DHCP serving refused (manual pair, 2 voters): add a witness or third voter to reach 3 voters before serving DHCP.',
+            rows: [
+              {
+                event: 'Manual pair (< 3 voters)',
+                impact:
+                  'Cluster DHCP serving is refused (ADR-1132 decision 2a). Add a witness or third eligible node so elections or manual failover have 3 voters.',
+                active: true,
+              },
+            ],
+            previews: sampleImpact.previews,
+          },
+          pools: [],
+        },
+      }),
+    );
+    await dhcpPage.route('**/api/v1/dhcp/pools', (route) =>
+      route.fulfill({ json: { enabled: true, switchesSetByFile: false, items: [] } }),
+    );
+    await dhcpPage.route('**/api/v1/dhcp/reservations', (route) =>
+      route.fulfill({ json: { items: [] } }),
+    );
+    await dhcpPage.route('**/api/v1/dhcp/observations', (route) =>
+      route.fulfill({
+        json: {
+          privacyLevel: 0,
+          rowsHidden: false,
+          serversCount: 0,
+          conflictsCount: 0,
+          claimsCount: 0,
+          serversSeen: [],
+          conflicts: [],
+          claims: [],
+          wouldHaveDone: [],
+          routerOverlaps: [],
+          unifiUnreadable: false,
+        },
+      }),
+    );
+    await dhcpPage.route('**/api/v1/dhcp/leases', (route) => route.fulfill({ json: [] }));
+
+    try {
+      await dhcpPage.goto('/#/dhcp');
+      await dhcpPage.getByLabel('Username', { exact: true }).fill(ADMIN.user);
+      await dhcpPage.getByLabel('Password', { exact: true }).fill(ADMIN.pass);
+      await dhcpPage.getByRole('button', { name: 'Sign in' }).click();
+      await expect(dhcpPage.getByTestId('dhcp-page')).toBeVisible({ timeout: 30_000 });
+      await expect(dhcpPage.getByTestId('dhcp-page-serving-refused')).toContainText(
+        'manual pair cannot serve DHCP',
+      );
+      await expect(dhcpPage.getByTestId('dhcp-page-service-impact')).toBeVisible();
+      await expect(dhcpPage.getByTestId('dhcp-page-service-impact-mode')).toContainText(
+        'Manual pair (2 voters',
+      );
+      await expect(dhcpPage.getByTestId('dhcp-page-service-impact-table')).toContainText(
+        'ADR-1132 decision 2a',
+      );
+    } finally {
+      await dhcpPage.context().close();
     }
   });
 });
