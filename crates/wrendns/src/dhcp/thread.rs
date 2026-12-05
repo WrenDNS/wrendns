@@ -1377,8 +1377,8 @@ impl ThreadCtx {
             leases_changed: false,
         };
         cd.on_tick(&mut acx, now);
-        self.book.epoch = cd.current_epoch();
         let changed = acx.leases_changed;
+        self.book.epoch = cd.current_epoch();
         self.cluster_dhcp = Some(cd);
         if changed {
             self.publish_leases(now);

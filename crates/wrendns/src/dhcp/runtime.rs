@@ -434,7 +434,7 @@ impl Runtime {
         let obs = self.observations();
         let level = cfg.telemetry.qlog.privacy_level;
 
-        let pools = status
+        let pools: Vec<DhcpPoolStatusInfo> = status
             .pools
             .iter()
             .map(|p| {

@@ -1968,8 +1968,11 @@ impl ClusterDhcp {
                 self.broadcast_records(ctx.node_state, ctx.store_ok, now);
             }
         }
-        if self.record_state.prev_ready(now) {
+        let (clear_lease, clear_mclt) = self.record_state.prev_ready(self.own_id, now);
+        if clear_lease {
             self.record_state.prev_lease = None;
+        }
+        if clear_mclt {
             self.record_state.prev_mclt = None;
         }
     }
