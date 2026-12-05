@@ -77,6 +77,14 @@ async function mockClientsWorld(page: Page, opts: MockOpts) {
         return;
       }
       const url = route.request().url();
+      if (url.endsWith('/identities') || url.includes('/identities?')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ items: [] }),
+        });
+        return;
+      }
       if (url.includes('/rhythm')) {
         await route.fulfill({
           status: 200,
@@ -131,7 +139,7 @@ async function mockClientsWorld(page: Page, opts: MockOpts) {
         }),
       });
     }),
-    page.route('**/api/v1/top**', async (route) => {
+    page.route('**/api/v1/stats/top**', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -293,7 +301,8 @@ test.describe('T51.5 Clients DHCP leases, reservations, and privacy levels', () 
 
       // Help topic opens and documents the reservation action.
       await page.locator('[data-help="client-dhcp-reservation"]').first().click();
-      await expect(page.getByTestId('help-panel')).toContainText('Client DHCP lease and reservation');
+      await expect(page.getByRole('dialog')).toContainText('Client DHCP lease and reservation');
+      await expect(page.getByTestId('help-panel')).toContainText("never changes the client's group");
       await page.keyboard.press('Escape');
 
       // Reserve this address sends reservation linked by client ID and never writes /api/v1/clients.

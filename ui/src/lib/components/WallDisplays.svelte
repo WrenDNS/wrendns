@@ -80,7 +80,7 @@
   {#if made}
     <div class="notice ok" data-testid="display-link">
       <p><strong>{made.info.name}</strong>: open this on the wall's browser. It's shown only now.</p>
-      <p class="mono small break-all">{link(made)}</p>
+      <p class="mono small break-all link">{link(made)}</p>
       <button type="button" class="small" onclick={() => made && copy(made)}>{copied ? 'Copied' : 'Copy the link'}</button>
     </div>
   {/if}
