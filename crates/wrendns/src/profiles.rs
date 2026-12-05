@@ -184,7 +184,11 @@ pub(crate) fn picker(
             defined_in: defined_in(c.name.as_str()),
         });
     }
-    for l in leases.iter().filter(|l| !l.offline && l.source == "router") {
+    for l in leases.iter().filter(|l| {
+        !l.offline
+            && (l.source == "router"
+                || (l.source == "dhcp" && l.state.as_deref().is_none_or(|s| s == "active")))
+    }) {
         let mac = l.mac.to_ascii_lowercase().replace('-', ":");
         if seen_macs.contains(&mac) || seen_ips.contains(&l.ip) {
             continue;
@@ -204,7 +208,12 @@ pub(crate) fn picker(
             .or_else(|| l.hostname.clone())
             .unwrap_or_else(|| l.ip.clone());
         let label_key = label.to_ascii_lowercase().replace([' ', '_'], "-");
+        let is_hashed = l.source == "dhcp"
+            && label.len() == 17
+            && label.starts_with('h')
+            && label[1..].bytes().all(|b| b.is_ascii_hexdigit());
         if !l.ip.is_empty()
+            && !is_hashed
             && l.hostname.is_some()
             && key_of(&format!("hostname:{label_key}")).is_some()
         {

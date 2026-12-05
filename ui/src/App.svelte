@@ -33,12 +33,12 @@
   import Clients from './pages/Clients.svelte';
   import Routers from './pages/Routers.svelte';
   import Networks from './pages/Networks.svelte';
-  // REQ: OPS-008 (T51.3, ADR-1132) — DHCPv4 pools and reservations, a lazy chunk.
-  import DhcpRoute from './pages/DhcpRoute.svelte';
-  // REQ: DSC-001 (T25.2) — the network inventory's settings and status, a lazy chunk.
-  import NetworkInventoryRoute from './pages/NetworkInventoryRoute.svelte';
-  import CmdbRoute from './pages/CmdbRoute.svelte';
-  import LocationsRoute from './pages/LocationsRoute.svelte';
+  // REQ: OPS-008 (T51.3, ADR-1132) — DHCPv4 pools and reservations.
+  import Dhcp from './pages/Dhcp.svelte';
+  // REQ: DSC-001 (T25.2) — the network inventory's settings and status.
+  import NetworkInventory from './pages/NetworkInventory.svelte';
+  import Cmdb from './pages/Cmdb.svelte';
+  import Locations from './pages/Locations.svelte';
   // REQ: OBS-901 (T26.3, ADR-958) — the live network map, a lazy chunk.
   import MapRoute from './pages/MapRoute.svelte';
   // REQ: OBS-902 (T26.5, ADR-958) — the world view, a lazy chunk with its map data.
@@ -70,14 +70,14 @@
     // REQ: API-013 (T24.15) — the networks the routers report, beside Clients.
     { path: '/networks', label: 'Networks', page: Networks, icon: 'networks', section: 'Devices' },
     // REQ: OPS-008 (T51.3, ADR-1132) — DHCPv4 address pools and reservations.
-    { path: '/dhcp', label: 'DHCP', page: DhcpRoute, icon: 'networks', section: 'Devices' },
+    { path: '/dhcp', label: 'DHCP', page: Dhcp, icon: 'networks', section: 'Devices' },
     // REQ: DSC-001 (T25.2, ADR-907) — the network inventory: its settings (admins) and status.
-    { path: '/network-inventory', label: 'Network inventory', page: NetworkInventoryRoute, icon: 'inventory', section: 'Devices' },
+    { path: '/network-inventory', label: 'Network inventory', page: NetworkInventory, icon: 'inventory', section: 'Devices' },
     // REQ: DSC-901, DSC-902, DSC-903 (T31.2) — the CMDB: one record for each thing on the network, its sources
     // side by side, and the link, unlink, merge and split that fix a wrong one.
-    { path: '/cmdb', label: 'CMDB', page: CmdbRoute, icon: 'cmdb', section: 'Devices' },
+    { path: '/cmdb', label: 'CMDB', page: Cmdb, icon: 'cmdb', section: 'Devices' },
     // REQ: DSC-914 (T36.10c) — the locations and the device names each composes.
-    { path: '/locations', label: 'Locations', page: LocationsRoute, icon: 'map', section: 'Devices' },
+    { path: '/locations', label: 'Locations', page: Locations, icon: 'map', section: 'Devices' },
     { path: '/groups', label: 'Groups', page: Groups, icon: 'groups', section: 'Devices' },
     // REQ: API-016 (T23.8) — router integrations: the devices' names come from them.
     { path: '/routers', label: 'Routers', page: Routers, icon: 'router', section: 'Devices' },

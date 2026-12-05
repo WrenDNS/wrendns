@@ -257,9 +257,27 @@ pub(crate) fn list(
     } else {
         Resolved::resolve(&plan, &[], &[])
     };
+    let level = cfg.telemetry.qlog.privacy_level;
+    // REQ: OPS-008, ADR-102 (T51.5 AC2) — at privacy level 1+, a DNS name composed from an own
+    // DHCPv4 lease hashes its device label in API views so clear lease hostnames never leak.
+    let hide_dhcp_label = |fqdn: &str| -> String {
+        if level == 0 {
+            return fqdn.to_owned();
+        }
+        match fqdn.split_once('.') {
+            Some((label, rest)) => {
+                format!("{}.{rest}", wrendns_api::dhcp_api::hash_hostname(label))
+            }
+            None => wrendns_api::dhcp_api::hash_hostname(fqdn),
+        }
+    };
     let slug_of = |i: Option<usize>| i.and_then(|i| plan.locs.get(i)).map(|l| l.slug.clone());
     let collision = |c: &crate::device_dns::Collision| LocationCollision {
-        name: c.name.clone(),
+        name: if c.from_dhcp {
+            hide_dhcp_label(&c.name)
+        } else {
+            c.name.clone()
+        },
         flat: c.flat,
         kept_address: c.kept.map(|a| a.to_string()),
         lost_address: c.lost.to_string(),
@@ -311,10 +329,20 @@ pub(crate) fn list(
                     .iter()
                     .filter(|n| n.loc == Some(at))
                     .map(|n| LocationDevice {
-                        name: n.name.clone(),
+                        name: if n.from_dhcp {
+                            hide_dhcp_label(&n.name)
+                        } else {
+                            n.name.clone()
+                        },
                         address: n.ip.to_string(),
                         addresses_v6: n.v6.iter().map(ToString::to_string).collect(),
-                        flat_name: n.flat.clone(),
+                        flat_name: n.flat.as_deref().map(|f| {
+                            if n.from_dhcp {
+                                hide_dhcp_label(f)
+                            } else {
+                                f.to_owned()
+                            }
+                        }),
                         pinned: n.pinned,
                     })
                     .collect()

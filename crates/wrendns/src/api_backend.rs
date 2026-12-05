@@ -177,7 +177,13 @@ fn local_node(src: &Sources, node: &str) -> Result<(), Problem> {
     .hint("Use `local` for this node."))
 }
 
-pub(crate) fn device_name(src: &Sources, ip: [u8; 16]) -> Option<String> {
+/// Resolves the best display name for `ip`, returning `(name, from_dhcp)` where `from_dhcp` is
+/// true only when the winning name came from an own/peer DHCPv4 lease (not a configured
+/// `[[client]]`, router, workload, or mDNS).
+///
+/// REQ: OPS-008, DNS-023, ADR-902 (T51.5) — own DHCPv4 leases rank with routers (a configured
+/// `[[client]]` matched by IP or lease MAC still wins).
+pub(crate) fn device_name_raw(src: &Sources, ip: [u8; 16]) -> Option<(String, bool)> {
     // REQ: FLT-017 — a workload's analytics key, or a pod address, is named by the workload.
     if wrendns_telemetry::workload::is_key(&ip) {
         return src
@@ -185,7 +191,7 @@ pub(crate) fn device_name(src: &Sources, ip: [u8; 16]) -> Option<String> {
             .workloads
             .load()
             .key_name(&ip)
-            .map(str::to_owned);
+            .map(|n| (n.to_owned(), false));
     }
     let v6 = std::net::Ipv6Addr::from(ip);
     let ip = v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4);
@@ -204,32 +210,69 @@ pub(crate) fn device_name(src: &Sources, ip: [u8; 16]) -> Option<String> {
             .workloads
             .load()
             .get(ip)
-            .map(|h| h.workload.text.to_string());
+            .map(|h| (h.workload.text.to_string(), false));
     }
-    clients.client(id).map(|c| c.name.to_string()).or_else(|| {
-        // REQ: T8.2 — an unnamed device is called by the name its router's DHCP knows.
-        let IpAddr::V4(v4) = ip else { return None };
-        src.pipeline
-            .router_leases
-            .load()
-            .get(&v4)
-            .and_then(|l| l.hostname.clone())
-            // REQ: T8.3 — then what the device announces over mDNS.
-            .or_else(|| {
-                src.pipeline
-                    .mdns_names
-                    .load()
-                    .get(&v4)
-                    .and_then(|l| l.hostname.clone())
-            })
-            // REQ: CLU-002 (ADR-125) — then what the other nodes' routers and mDNS know.
-            .or_else(|| {
-                let peers = src.pipeline.peer_names.load();
-                [&peers.routers, &peers.mdns]
-                    .into_iter()
-                    .find_map(|t| t.get(&v4).and_then(|l| l.hostname.clone()))
-            })
-    })
+    if let Some(c) = clients.client(id) {
+        return Some((c.name.to_string(), false));
+    }
+    let IpAddr::V4(v4) = ip else { return None };
+    let dhcp = src.pipeline.dhcp_leases.load();
+    // A configured `[[client]]` matched by the lease's MAC wins over the lease hostname.
+    if let Some(mac) = dhcp
+        .get(&v4)
+        .and_then(|l| crate::discovery::sources::parse_mac(&l.mac))
+        && let Some(c) = clients.by_exact_mac(mac)
+    {
+        return Some((c.name.to_string(), false));
+    }
+    // REQ: T8.2 — routers' DHCP, then own DHCPv4 leases at the same rank, then mDNS, then peers.
+    if let Some(h) = src
+        .pipeline
+        .router_leases
+        .load()
+        .get(&v4)
+        .and_then(|l| l.hostname.clone())
+    {
+        return Some((h, false));
+    }
+    if let Some(h) = dhcp.get(&v4).and_then(|l| l.hostname.clone()) {
+        return Some((h, true));
+    }
+    if let Some(h) = src
+        .pipeline
+        .mdns_names
+        .load()
+        .get(&v4)
+        .and_then(|l| l.hostname.clone())
+    {
+        return Some((h, false));
+    }
+    let peers = src.pipeline.peer_names.load();
+    if let Some(h) = peers.routers.get(&v4).and_then(|l| l.hostname.clone()) {
+        return Some((h, false));
+    }
+    if let Some(h) = peers.dhcp.get(&v4).and_then(|l| l.hostname.clone()) {
+        return Some((h, true));
+    }
+    peers
+        .mdns
+        .get(&v4)
+        .and_then(|l| l.hostname.clone())
+        .map(|h| (h, false))
+}
+
+pub(crate) fn device_name(src: &Sources, ip: [u8; 16]) -> Option<String> {
+    let (name, from_dhcp) = device_name_raw(src, ip)?;
+    if !from_dhcp {
+        return Some(name);
+    }
+    // REQ: OPS-008, ADR-102 (T51.5 AC2, AC3, §9.1) — hash DHCP lease host names at level 1 and
+    // omit them at level 2 and above everywhere they are shown.
+    match src.config.load().telemetry.qlog.privacy_level {
+        0 => Some(name),
+        1 => Some(wrendns_api::dhcp_api::hash_hostname(&name)),
+        _ => None,
+    }
 }
 
 /// The API backend over the server's shared state.
@@ -3572,11 +3615,20 @@ impl Backend for ApiBackend {
         Box::pin(async move { crate::rollout::surface::command(&src, version, w).await })
     }
 
-    // REQ: OPS-008 (T7.19) — this node's DHCP leases.
+    // REQ: OPS-008 (T7.19, T51.5) — this node's DHCP leases.
     fn dhcp_leases(&self) -> Vec<wrendns_api::model::DhcpLease> {
-        // REQ: DNS-023 (T22.1) — the name each address answers as.
+        let cfg = self.src.config.load_full();
+        let level = cfg.telemetry.qlog.privacy_level;
+        // REQ: DNS-023 (T22.1), OPS-008 (T51.5 AC2/AC3) — the name each address answers as; when
+        // the DNS name came from a DHCP lease, never leak it in clear at privacy level 1+.
         let dns = self.src.pipeline.device_names.load();
-        let dns_name = |ip: &std::net::Ipv4Addr| dns.by_ip.get(ip).cloned();
+        let dns_name = |ip: &std::net::Ipv4Addr| {
+            if level >= 1 && dns.from_dhcp_ips.contains(ip) {
+                None
+            } else {
+                dns.by_ip.get(ip).cloned()
+            }
+        };
         // REQ: T8.2 — the routers' DHCP clients.
         let mut v: Vec<wrendns_api::model::DhcpLease> = self
             .src
@@ -3631,9 +3683,39 @@ impl Backend for ApiBackend {
                 state: None,
             });
         }
-        // REQ: OPS-008 (T51.3 stage 2) — merge own DHCP leases (`source = "dhcp"`).
-        let cfg = self.src.config.load_full();
-        v.extend(crate::dhcp::runtime::global().own_lease_rows(&cfg));
+        // REQ: OPS-008, DNS-023 (T51.3, T51.5) — merge own DHCP leases (`source = "dhcp"`),
+        // enriching active rows with raw `client_name` and `dns_name` before `shape_leases`
+        // applies per-level privacy shaping (level 1 hashes once; level 2+ strips).
+        let res_client_by_mac: std::collections::HashMap<String, String> = cfg
+            .dhcp
+            .reservation
+            .iter()
+            .filter_map(|r| {
+                let id = r.client.as_ref()?.as_str();
+                let name = cfg
+                    .client
+                    .iter()
+                    .find(|c| c.id.as_ref().is_some_and(|cid| cid.as_str() == id))
+                    .map(|c| c.name.to_string())?;
+                Some((r.name(), name))
+            })
+            .collect();
+        let mut own = crate::dhcp::runtime::global().own_lease_rows(&cfg);
+        for l in &mut own {
+            if level >= 2 {
+                continue;
+            }
+            if let Ok(ip) = l.ip.parse::<std::net::Ipv4Addr>() {
+                let is_active = l.state.as_deref() == Some("active");
+                l.client_name = res_client_by_mac.get(&l.mac).cloned().or_else(|| {
+                    device_name_raw(&self.src, ip.to_ipv6_mapped().octets()).map(|(n, _)| n)
+                });
+                if is_active {
+                    l.dns_name = dns.by_ip.get(&ip).cloned();
+                }
+            }
+        }
+        v.extend(own);
         v.sort_by_key(|l| l.ip.parse::<std::net::Ipv4Addr>().map_or(0, u32::from));
         v
     }
@@ -3861,13 +3943,16 @@ impl Backend for ApiBackend {
         self.profile_devices_with(&self.networks(), &self.dhcp_leases())
     }
 
-    // REQ: API-010, API-013 (T24.41) - the picker over the rows the caller read.
+    // REQ: API-010, API-013 (T24.41), OPS-008 (T51.5 AC2/AC3) - the picker over the rows the caller
+    // read, shaped for privacy (level 1 hashes DHCP lease names; level 2+ omits own DHCP rows).
     fn profile_devices_with(
         &self,
         networks: &[wrendns_api::model::NetworkInfo],
         leases: &[wrendns_api::model::DhcpLease],
     ) -> wrendns_api::categories_api::ProfileDevices {
         let cfg = self.src.config.load();
+        let level = cfg.telemetry.qlog.privacy_level;
+        let shaped = wrendns_api::dhcp_api::shape_leases(leases.to_vec(), level, false);
         let managed = managed_names(&self.src);
         let identities: std::collections::HashMap<String, wrendns_api::model::DeviceIdentity> =
             self.src
@@ -3876,7 +3961,7 @@ impl Backend for ApiBackend {
                 .into_iter()
                 .map(|i| (i.client.clone(), i))
                 .collect();
-        crate::profiles::picker(&cfg, networks, leases, &identities, &|n: &str| {
+        crate::profiles::picker(&cfg, networks, &shaped, &identities, &|n: &str| {
             Some(
                 if managed.iter().any(|m| m == n) {
                     "api"
@@ -3894,13 +3979,15 @@ impl Backend for ApiBackend {
         let state = self.src.pipeline.current();
         let clients = &state.policy.clients;
         let routers = self.src.pipeline.router_leases.load();
+        let dhcp = self.src.pipeline.dhcp_leases.load();
         let mdns = self.src.pipeline.mdns_names.load();
         let known: Vec<Ipv4Addr> = {
-            // REQ: T8.2 (ADR-166) — an offline client isn't a device on the network now.
+            // REQ: T8.2 (ADR-166), OPS-008 (T51.5) — active router, own DHCP, and mDNS devices.
             let mut a: Vec<Ipv4Addr> = routers
                 .iter()
                 .filter(|(_, l)| !l.offline)
                 .map(|(ip, _)| *ip)
+                .chain(dhcp.keys().copied())
                 .chain(mdns.keys().copied())
                 .collect();
             a.sort_unstable();

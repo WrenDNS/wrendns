@@ -12,6 +12,7 @@
   import Picker from './Picker.svelte';
   import { groupFromText, loadWorkloads, podAt, workloadOf } from '../workloads.svelte';
   import { routerKey, routerLabel } from '../router-name';
+  import { isHashed } from '../icons/map';
   import { labelOf, loadLocations, locationFromNetworks, locs } from '../locations.svelte';
 
   let {
@@ -64,9 +65,10 @@
   // at privacy level 1 the stored one is hashed, so the field starts empty and only a typed owner replaces it.
   let owner = $state('');
   let ownerWas = $state('');
-  // REQ: FLT-006 (T24.9, ADR-973) — the name the router gave this address, as a label, and whether
-  // the device is also recognized by it (a `hostname:` key beside its address).
+  // REQ: FLT-006, OPS-008 (T24.9, T51.5, ADR-973) — the name the router or DHCP lease gave this
+  // address, as a label, and whether the device is also recognized by it (`hostname:` key).
   let routerName = $state<string | null>(null);
+  let routerSource = $state<string>('router');
   let routerMatch = $state(false);
   const article = (p: string) => (/^[aeiou]/i.test(p) ? 'an' : 'a');
   const kinds = ['phone', 'tablet', 'laptop', 'desktop', 'tv', 'streaming', 'speaker', 'console', 'camera', 'doorbell', 'plug', 'bulb', 'thermostat', 'hub', 'vacuum', 'printer', 'nas', 'network', 'appliance', 'wearable', 'car', 'other', 'unknown'];
@@ -155,15 +157,20 @@
       groups = g.items;
       existing = c.items.find((x) => x.match.includes(ip)) ?? null;
       identity = id;
-      // A live row's name first: an offline row's address may have been reused since.
-      const suggested =
-        leases?.items.find((l) => l.ip === ip && !l.offline)?.hostname ??
-        leases?.items.find((l) => l.ip === ip)?.hostname;
+      // A live row's clear name first: an offline row's address may have been reused since, and a
+      // privacy-level-1 hashed lease name (`h<16hex>`) is never prefilled as a device name or matcher.
+      const clearName = (l: S['DhcpLease']) => (l.hostname && !isHashed(l.hostname) ? l.hostname : null);
+      const leaseMatch =
+        leases?.items.find((l) => l.ip === ip && !l.offline && clearName(l)) ??
+        leases?.items.find((l) => l.ip === ip && clearName(l));
+      const suggested = leaseMatch ? clearName(leaseMatch) ?? undefined : undefined;
+      const clearPropName = name && !isHashed(name) ? name : undefined;
       // A guess only pre-fills the form (owner, 2026-10-09): it never becomes a name by itself.
       const guess = id?.available && id.level !== 'unknown' ? (id.product ?? undefined) : undefined;
-      newName = existing?.name ?? name ?? suggested ?? guess ?? '';
+      newName = existing?.name ?? clearPropName ?? suggested ?? guess ?? '';
       const label = suggested ? routerLabel(suggested) : '';
       routerName = label || null;
+      routerSource = leaseMatch?.source ?? 'router';
       routerMatch = !!label && !!existing?.match.some((m) => m.toLowerCase() === routerKey(label));
       chosen = existing ? [...existing.groups] : ['default'];
       if (mode === 'groups' && id?.suggestedGroup && !chosen.includes(id.suggestedGroup)) {
@@ -380,9 +387,9 @@
         {/if}
         {#if routerName}
           <label class="check" data-testid="router-name-match">
-            <input type="checkbox" bind:checked={routerMatch} /> Also recognize it by its router name (<code>{routerName}</code>)
+            <input type="checkbox" bind:checked={routerMatch} /> Also recognize it by its {routerSource === 'dhcp' ? 'DHCP' : 'router'} name (<code>{routerName}</code>)
           </label>
-          <p class="muted small">The router gave it that name. A device keeps its name when it gets a new address.</p>
+          <p class="muted small">{routerSource === 'dhcp' ? 'The DHCP lease gave it that name.' : 'The router gave it that name.'} A device keeps its name when it gets a new address.</p>
         {/if}
         <fieldset>
           <legend>Groups <span class="muted small">(first one's settings apply)</span><HelpButton id="device-groups" /></legend>

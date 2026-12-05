@@ -183,8 +183,12 @@ def gate_size(tag):
     return (proc.stdout + proc.stderr).strip()
 
 
-# REQ: OPS-008, CLU-903 (T51.3 AC8) — /18-equivalent (16,384 active leases) DHCP gate case.
+# REQ: OPS-008, DNS-023, CLU-903 (T51.3 AC8, T51.5 AC6) — /18-equivalent (16,384 active named
+# leases with `[local] device_domain`) DHCP gate case.
 DHCP_18_EXTRA_TOML = """
+[local]
+device_domain = "home.arpa"
+
 [dhcp]
 enabled = true
 

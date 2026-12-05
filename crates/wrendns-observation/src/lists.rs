@@ -55,6 +55,7 @@ pub const SOURCE_SYSTEMS: &[&str] = &[
     "snmp",
     "neighbor",
     "lease",
+    "dhcp",
     "mdns",
     "queries",
     "import",

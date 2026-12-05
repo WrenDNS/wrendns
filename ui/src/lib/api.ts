@@ -249,8 +249,36 @@ async function callFile(method: string, path: string, body: unknown): Promise<Re
   return res;
 }
 
+const enc = encodeURIComponent;
 const get = <T>(path: string, query?: Query) => call<T>('GET', path, { query });
 const post = <T>(path: string, body?: unknown) => call<T>('POST', path, { body: body ?? {} });
+const del = <T>(path: string, query?: Query) => call<T>('DELETE', path, { query });
+const idem = (dry?: boolean, extra?: Record<string, string>) => ({
+  ...(dry ? {} : { 'idempotency-key': newKey() }),
+  ...extra,
+});
+const putCfg = <T = S['ConfigChange']>(
+  path: string,
+  body: unknown,
+  dryRun = false,
+  simulate?: string,
+  extra?: Record<string, string>,
+) =>
+  call<T>('PUT', path, {
+    body,
+    query: { dryRun: dryRun || undefined, simulate: dryRun ? simulate : undefined },
+    headers: idem(dryRun, extra),
+  });
+const delCfg = <T = S['ConfigChange']>(
+  path: string,
+  dryRun = false,
+  query?: Query,
+  extra?: Record<string, string>,
+) =>
+  call<T>('DELETE', path, {
+    query: { dryRun: dryRun || undefined, ...query },
+    headers: idem(dryRun, extra),
+  });
 
 /** REQ: API-007 (T24.18, ADR-940) — one Pi-hole import item: what it would do, and why not. */
 export type PiholeItem = { kind: string; name: string; action: 'add' | 'change' | 'skip'; reason: string; detail: string };
@@ -295,13 +323,13 @@ export const api = {
   piholeApi: () => get<S['PiholeApiStatus']>('/pihole-api'),
   setPiholeApi: (b: S['PiholeApiSettings']) => call<S['PiholeApiStatus']>('PUT', '/pihole-api', { body: b }),
   newPiholeToken: () => post<S['PiholeApiToken']>('/pihole-api/token'),
-  revokePiholeToken: () => call<S['PiholeApiStatus']>('DELETE', '/pihole-api/token'),
+  revokePiholeToken: () => del<S['PiholeApiStatus']>('/pihole-api/token'),
   // REQ: API-007 (T24.18, ADR-940) — importing a Pi-hole export: admins only. The file is the body;
   // nothing changes until its plan is applied.
   piholePreview: (file: Blob, q: { compare?: string; wrendns?: string; samples?: string } = {}) =>
     call<PiholePreview>('POST', '/import/pihole', { raw: file, query: q }),
-  piholeApply: (planId: string) => post<PiholeApplied>(`/import/pihole/plans/${encodeURIComponent(planId)}/apply`),
-  piholeDiscard: (planId: string) => call<{ discarded: boolean }>('DELETE', `/import/pihole/plans/${encodeURIComponent(planId)}`),
+  piholeApply: (planId: string) => post<PiholeApplied>(`/import/pihole/plans/${enc(planId)}/apply`),
+  piholeDiscard: (planId: string) => del<{ discarded: boolean }>(`/import/pihole/plans/${enc(planId)}`),
   // Sign-in (API-003)
   status: () => get<S['AuthStatus']>('/auth/status'),
   setup: (b: S['SetupRequest']) => post<S['LoginResponse']>('/auth/setup', b),
@@ -316,51 +344,49 @@ export const api = {
   // REQ: API-016 (T23.8) — router integrations: the list with each router's status, an admin's
   // writes, and the admin's checks of a draft (one read, nothing saved).
   routers: () => get<S['RouterList']>('/routers'),
-  putRouter: (name: string, b: Record<string, unknown>) => call<unknown>('PUT', `/routers/${encodeURIComponent(name)}`, { body: b }),
-  deleteRouter: (name: string) => call<unknown>('DELETE', `/routers/${encodeURIComponent(name)}`),
+  putRouter: (name: string, b: Record<string, unknown>) => call<unknown>('PUT', `/routers/${enc(name)}`, { body: b }),
+  deleteRouter: (name: string) => del<unknown>(`/routers/${enc(name)}`),
   checkRouter: (b: Record<string, unknown>) => post<S['RouterCheck']>('/checks/router', b),
   routerCertificate: (url: string) => post<S['RouterCertificate']>('/checks/router-certificate', { url }),
   // REQ: API-016 (T23.10) — OIDC sign-in providers (admins): the list with each one's status on this
   // node, and the writes (the client secret is a stored name, never a value).
   oidcProviders: () => get<S['OidcProviderList']>('/oidc-providers'),
-  putOidcProvider: (id: string, b: Record<string, unknown>) => call<unknown>('PUT', `/oidc-providers/${encodeURIComponent(id)}`, { body: b }),
-  deleteOidcProvider: (id: string) => call<unknown>('DELETE', `/oidc-providers/${encodeURIComponent(id)}`),
+  putOidcProvider: (id: string, b: Record<string, unknown>) => call<unknown>('PUT', `/oidc-providers/${enc(id)}`, { body: b }),
+  deleteOidcProvider: (id: string) => del<unknown>(`/oidc-providers/${enc(id)}`),
   // REQ: DNS-006, OPS-011, OPS-012 (T27.2, T27.11, ADR-1006) — a node's own sections (cache, support,
   // updates) with the fields the files set and whether a restart is pending. No node: this node.
   nodeSettings: (node?: string | null) =>
-    get<S['NodeSettings']>(node ? `/node-settings/${encodeURIComponent(node)}` : '/node-settings'),
+    get<S['NodeSettings']>(node ? `/node-settings/${enc(node)}` : '/node-settings'),
   // REQ: API-016, OBS-010, OBS-006 (T23.11) — event sinks (written through `putEntry`/`deleteEntry` on
   // `sinks`) and the OTLP export: what this node runs, and the admin's write of the one OTLP entry.
   sinks: () => get<S['SinkList']>('/sinks'),
   otlp: () => get<S['OtlpEntry']>('/otlp'),
-  putOtlp: (b: Record<string, unknown>, dryRun = false) =>
-    call<S['ConfigChange']>('PUT', '/otlp/default', { body: b, query: { dryRun: dryRun || undefined }, headers: dryRun ? {} : { 'idempotency-key': newKey() } }),
-  deleteOtlp: () => call<S['ConfigChange']>('DELETE', '/otlp/default', { headers: { 'idempotency-key': newKey() } }),
+  putOtlp: (b: Record<string, unknown>, dryRun = false) => putCfg('/otlp/default', b, dryRun),
+  deleteOtlp: () => delCfg('/otlp/default'),
   // REQ: OBS-035 (T14.13) — wall displays.
   displays: () => get<S['Listed_DisplayInfo']>('/displays'),
   createDisplay: (b: S['CreateDisplay']) => post<S['NewDisplay']>('/displays', b),
-  revokeDisplay: (id: string) => call<void>('DELETE', `/displays/${encodeURIComponent(id)}`),
+  revokeDisplay: (id: string) => del<void>(`/displays/${enc(id)}`),
   openDisplay: (b: S['OpenDisplay']) => post<S['DisplayOpened']>('/auth/display', b),
   createToken: (b: S['CreateToken']) => post<S['NewToken']>('/tokens', b),
-  deleteToken: (id: string) => call<void>('DELETE', `/tokens/${encodeURIComponent(id)}`),
+  deleteToken: (id: string) => del<void>(`/tokens/${enc(id)}`),
   users: () => get<S['Listed_UserInfo']>('/users'),
   createUser: (b: S['CreateUser']) => post<S['UserInfo']>('/users', b),
   updateUser: (id: number, b: S['UpdateUser']) => call<S['UserInfo']>('PATCH', `/users/${id}`, { body: b }),
-  deleteUser: (id: number) => call<void>('DELETE', `/users/${id}`),
+  deleteUser: (id: number) => del<void>(`/users/${id}`),
   userTokens: (id: number) => get<S['Listed_TokenInfo']>(`/users/${id}/tokens`),
-  revokeUserToken: (id: number, token: string) =>
-    call<void>('DELETE', `/users/${id}/tokens/${encodeURIComponent(token)}`),
+  revokeUserToken: (id: number, token: string) => del<void>(`/users/${id}/tokens/${enc(token)}`),
   audit: (q: { action?: string; cursor?: string; limit?: number }) => get<S['AuditPage']>('/audit', q),
   auditVerify: () => get<S['AuditVerify']>('/audit/verify'),
 
   // Data (API-001)
   info: () => get<S['SystemInfo']>('/system/info'),
   // REQ: OBS-902 (T26.7) — an admin dismisses a one-time notice (kept on the node, for that admin).
-  dismissNotice: (id: string) => call<void>('POST', `/system/notices/${encodeURIComponent(id)}/dismiss`),
+  dismissNotice: (id: string) => call<void>('POST', `/system/notices/${enc(id)}/dismiss`),
   // REQ: AGT-007 (T7.1) — agents' plans; operators approve or reject them.
   plans: () => get<S['Items_Plan']>('/plans'),
-  approvePlan: (id: string) => post<S['Plan']>(`/plans/${encodeURIComponent(id)}/approve`),
-  rejectPlan: (id: string) => post<S['Plan']>(`/plans/${encodeURIComponent(id)}/reject`),
+  approvePlan: (id: string) => post<S['Plan']>(`/plans/${enc(id)}/approve`),
+  rejectPlan: (id: string) => post<S['Plan']>(`/plans/${enc(id)}/reject`),
   // REQ: OPS-011 (ADR-156) — a support package (admin): what it would hold, the archive, its map.
   supportPreview: (b: S['SupportPackageRequest']) =>
     call<SupportManifest>('POST', '/system/support-package', { body: b, query: { dryRun: true } }),
@@ -370,7 +396,7 @@ export const api = {
     const blob = await res.blob();
     return { blob, name, id: res.headers.get('x-support-package-id') ?? undefined, manifest: await manifestOf(blob) };
   },
-  supportMap: async (id: string) => (await callFile('GET', `/system/support-package/${encodeURIComponent(id)}/map`, undefined)).blob(),
+  supportMap: async (id: string) => (await callFile('GET', `/system/support-package/${enc(id)}/map`, undefined)).blob(),
   // REQ: API-007 (T23.9, ADR-903 §8) — a backup. With a passphrase the stored secrets are in it,
   // encrypted; the answer says how many went in, or were left out, and what to know.
   backup: async (b: { includeQlog?: boolean; passphrase?: string }): Promise<BackupResult> => {
@@ -384,21 +410,21 @@ export const api = {
   // the dry run, the change, and the two ends of a confirmation window. Admin sessions only.
   guarded: () => get<S['GuardedStatus']>('/guarded'),
   guardedPreview: (id: string, b: { node?: string; value?: unknown; options?: unknown }) =>
-    post<S['GuardedPreview']>(`/guarded/${encodeURIComponent(id)}/preview`, b),
+    post<S['GuardedPreview']>(`/guarded/${enc(id)}/preview`, b),
   guardedApply: (
     id: string,
     b: { previewId: string; confirm: string; reason?: string; value?: unknown; options?: unknown; node?: string; acknowledge?: string[] },
-  ) => post<S['GuardedApplied']>(`/guarded/${encodeURIComponent(id)}`, b),
+  ) => post<S['GuardedApplied']>(`/guarded/${enc(id)}`, b),
   guardedConfirm: (pending: string, confirmToken?: string) =>
-    post<S['GuardedResult']>(`/guarded/pending/${encodeURIComponent(pending)}/confirm`, confirmToken ? { confirmToken } : {}),
+    post<S['GuardedResult']>(`/guarded/pending/${enc(pending)}/confirm`, confirmToken ? { confirmToken } : {}),
   // The window's seconds left and the node's own probe of each staged DNS socket (T27.14b).
-  guardedPending: (pending: string) => get<S['GuardedPendingView']>(`/guarded/pending/${encodeURIComponent(pending)}`),
+  guardedPending: (pending: string) => get<S['GuardedPendingView']>(`/guarded/pending/${enc(pending)}`),
   // REQ: API-902, API-901 (T27.14g0) - another node's own web UI and API settings and listeners (admin).
-  guardedNodeApi: (node: string) => get<S['GuardedNodeApi']>(`/guarded/nodes/${encodeURIComponent(node)}/api`),
+  guardedNodeApi: (node: string) => get<S['GuardedNodeApi']>(`/guarded/nodes/${enc(node)}/api`),
   // REQ: API-904 (T27.14g) - the primary passes the admin's confirm of a `listen` change on another node on to it.
   guardedConfirmRelay: (pending: string, b: { confirmToken: string }) =>
-    post<S['GuardedResult']>(`/guarded/pending/${encodeURIComponent(pending)}/confirm-relay`, b),
-  guardedCancel: (pending: string) => post<S['GuardedResult']>(`/guarded/pending/${encodeURIComponent(pending)}/cancel`),
+    post<S['GuardedResult']>(`/guarded/pending/${enc(pending)}/confirm-relay`, b),
+  guardedCancel: (pending: string) => post<S['GuardedResult']>(`/guarded/pending/${enc(pending)}/cancel`),
   // REQ: OPS-004 — "Check now" (admin).
   checkUpdates: () => post<S['UpdateStatus']>('/system/update-check'),
   // REQ: API-910 (T43.6, T43.7) — updates from the UI: the status (viewers), the plan (operators), and
@@ -408,9 +434,9 @@ export const api = {
   updateStart: (b: S['UpdateStartRequest']) => post<S['UpdateRolloutInfo']>('/updates/rollout', b),
   updateCancel: () => post<S['UpdateRolloutInfo']>('/updates/rollout/cancel'),
   updateRetry: (node: string, b: S['UpdateProofRequest']) =>
-    post<S['UpdateRolloutInfo']>(`/updates/rollout/nodes/${encodeURIComponent(node)}/retry`, b),
+    post<S['UpdateRolloutInfo']>(`/updates/rollout/nodes/${enc(node)}/retry`, b),
   updateSkip: (node: string, b: S['UpdateProofRequest']) =>
-    post<S['UpdateRolloutInfo']>(`/updates/rollout/nodes/${encodeURIComponent(node)}/skip`, b),
+    post<S['UpdateRolloutInfo']>(`/updates/rollout/nodes/${enc(node)}/skip`, b),
   // REQ: API-910 (design 8.1, D5) — an OIDC admin's fresh sign-in at the provider, and the code when the
   // provider gave no sign-in time. The design's routes; the server's side is T43.6 criterion 4 (ADR-1125 point 25).
   updateProofOidc: (b: UpdateOidcBegin) => post<{ authorizeUrl: string }>('/updates/proof/oidc', b),
@@ -463,18 +489,15 @@ export const api = {
   categories: () => get<S['CategoriesView']>('/categories'),
   categoryBudget: (q: { group?: string; level?: string; categories?: string; tiers?: string; ads?: boolean }) =>
     get<S['BudgetView']>('/categories/budget', q),
-  groupContent: (name: string) => get<S['GroupContentView']>(`/groups/${encodeURIComponent(name)}/content`),
+  groupContent: (name: string) => get<S['GroupContentView']>(`/groups/${enc(name)}/content`),
   putGroupContent: (name: string, body: S['ContentInput'], opts: { dryRun?: boolean; confirm?: boolean } = {}) =>
     call<S['ConfigChange'] & { budget?: unknown; confirmationRequired?: boolean; heavyDailyDownloadBytes?: number }>(
       'PUT',
-      `/groups/${encodeURIComponent(name)}/content`,
+      `/groups/${enc(name)}/content`,
       { body, query: { dryRun: opts.dryRun || undefined, confirm: opts.confirm || undefined } },
     ),
   putGroupSources: (name: string, body: Record<string, unknown>, dryRun = false) =>
-    call<S['ConfigChange']>('PUT', `/groups/${encodeURIComponent(name)}/sources`, {
-      body,
-      query: { dryRun: dryRun || undefined },
-    }),
+    call<S['ConfigChange']>('PUT', `/groups/${enc(name)}/sources`, { body, query: { dryRun: dryRun || undefined } }),
   profileDevices: () => get<S['ProfileDevices']>('/profiles/devices'),
   // REQ: OBS-901 (T26.3), the live network map; the filters narrow it on the server.
   map: (q: { network?: string; group?: string; device?: string; node?: string } = {}) => get<S['MapSnapshot']>('/map', q),
@@ -485,11 +508,10 @@ export const api = {
   geoipUpdate: (edition?: GeoipEdition) => call<S['GeoipStatus']>('POST', '/map/geoip/update', { body: {}, query: { edition } }),
   // REQ: OBS-902, API-901 (T26.9) - asks the source for the size and reports the space: nothing is written.
   geoipCheck: (edition?: GeoipEdition) => call<S['GeoipCheck']>('POST', '/map/geoip/check', { body: {}, query: { edition } }),
-  geoipDelete: (edition?: GeoipEdition) => call<S['GeoipStatus']>('DELETE', '/map/geoip', { query: { edition } }),
+  geoipDelete: (edition?: GeoipEdition) => del<S['GeoipStatus']>('/map/geoip', { edition }),
   // `[map]` as a whole: the GeoIP card reads it and writes it back with its own `geoip` part (an admin's).
   geoipSettings: () => get<S['ConfigEntry']>('/map-settings/default'),
-  putGeoipSettings: (body: Record<string, unknown>) =>
-    call<S['ConfigChange']>('PUT', '/map-settings/default', { body, headers: { 'idempotency-key': newKey() } }),
+  putGeoipSettings: (body: Record<string, unknown>) => putCfg('/map-settings/default', body),
   // REQ: FLT-012 (T7.9) — the blockable services.
   services: () => get<S['Items_ServiceInfo']>('/services'),
   clients: () => get<S['Items_ClientInfo']>('/clients'),
@@ -527,29 +549,25 @@ export const api = {
   zones: () => get<S['Items_ZoneInfo']>('/zones'),
   // REQ: OBS-010 (T9.6)
   alertsStatus: () => get<S['AlertsStatus']>('/alerts'),
-  alertTest: (name: string) => post<S['AlertTest']>(`/alerts/destinations/${encodeURIComponent(name)}/test`),
+  alertTest: (name: string) => post<S['AlertTest']>(`/alerts/destinations/${enc(name)}/test`),
   // REQ: API-002 (T9.12) — pre-save checks of a draft.
   checkUpstream: (body: Record<string, unknown>) => post<S['CheckResult']>('/checks/upstream', body),
   checkList: (body: Record<string, unknown>) => post<S['CheckResult']>('/checks/list', body),
   // REQ: OBS-025 (T13.3) — what each device looks like.
   identities: () => get<S['Items_DeviceIdentity']>('/clients/identities'),
-  identity: (id: string) => get<S['DeviceIdentity']>(`/clients/${encodeURIComponent(id)}/identity`),
-  rhythm: (id: string) => get<S['ClientRhythm']>(`/clients/${encodeURIComponent(id)}/rhythm`),
+  identity: (id: string) => get<S['DeviceIdentity']>(`/clients/${enc(id)}/identity`),
+  rhythm: (id: string) => get<S['ClientRhythm']>(`/clients/${enc(id)}/rhythm`),
   // REQ: FLT-006, API-010 (T24.30, ADR-996) — a device's effective policy.
-  clientPolicy: (id: string) => get<S['ClientPolicy']>(`/clients/${encodeURIComponent(id)}/policy`),
+  clientPolicy: (id: string) => get<S['ClientPolicy']>(`/clients/${enc(id)}/policy`),
   timeline: (id: string, q: { from?: string; to?: string; bins?: number; lanes?: number } = {}) =>
-    get<S['DeviceTimeline']>(`/clients/${encodeURIComponent(id)}/timeline`, q),
+    get<S['DeviceTimeline']>(`/clients/${enc(id)}/timeline`, q),
   // REQ: FLT-017 (T15.1) — Kubernetes workloads as devices.
   kubernetesStatus: () => get<S['KubernetesStatus']>('/kubernetes/status'),
   workloads: (q: { namespace?: string; group?: string; cursor?: string } = {}) =>
     get<S['WorkloadPage']>('/kubernetes/workloads', q),
   // The key keeps its slashes: `namespace/kind/name`.
   putWorkloadGroup: (key: string, group: string, dryRun = false) =>
-    call<S['ConfigChange']>('PUT', `/kubernetes/map/${key.split('/').map(encodeURIComponent).join('/')}`, {
-      body: { group },
-      query: { dryRun: dryRun || undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
+    putCfg(`/kubernetes/map/${key.split('/').map(enc).join('/')}`, { group }, dryRun),
   // REQ: OBS-024 (T13.1) — what a whole shared configuration would have done.
   simulate: (body: S['SimulateRequest']) => post<S['Simulation']>('/simulate', body),
   cluster: () => get<S['ClusterView']>('/cluster'),
@@ -557,20 +575,18 @@ export const api = {
     post<S['ClusterView']>('/cluster/promote', { emergency, password, ...(totp ? { totp } : {}) }),
   // REQ: CLU-001 (ADR-155) — remove a node from the cluster (admin); a node that is up needs `force`.
   removeNode: (id: string, o: { dryRun?: boolean; force?: boolean } = {}) =>
-    call<S['NodeRemoval']>('DELETE', `/cluster/nodes/${encodeURIComponent(id)}`, {
-      query: { dryRun: o.dryRun || undefined, force: o.force || undefined },
-    }),
+    del<S['NodeRemoval']>(`/cluster/nodes/${enc(id)}`, { dryRun: o.dryRun || undefined, force: o.force || undefined }),
   // REQ: OPS-010 — maintenance on a node (`local` or a node ID): not ready, still answering.
   startMaintenance: (node: string, body: S['MaintenanceRequest']) =>
-    post<S['MaintenanceResult']>(`/nodes/${encodeURIComponent(node)}/maintenance`, body),
-  endMaintenance: (node: string) => call<S['MaintenanceResult']>('DELETE', `/nodes/${encodeURIComponent(node)}/maintenance`),
+    post<S['MaintenanceResult']>(`/nodes/${enc(node)}/maintenance`, body),
+  endMaintenance: (node: string) => del<S['MaintenanceResult']>(`/nodes/${enc(node)}/maintenance`),
   // REQ: CLU-014 (T15.2) — failover drills (operators start and end them).
   startDrill: (node: string, body: S['DrillRequest'], dryRun = false) =>
-    call<S['DrillStart']>('POST', `/nodes/${encodeURIComponent(node)}/drill`, { body, query: { dryRun: dryRun || undefined } }),
-  endDrill: (node: string) => call<S['DrillStart']>('DELETE', `/nodes/${encodeURIComponent(node)}/drill`),
-  activeDrill: (node: string) => get<S['ActiveDrill']>(`/nodes/${encodeURIComponent(node)}/drill`),
+    call<S['DrillStart']>('POST', `/nodes/${enc(node)}/drill`, { body, query: { dryRun: dryRun || undefined } }),
+  endDrill: (node: string) => del<S['DrillStart']>(`/nodes/${enc(node)}/drill`),
+  activeDrill: (node: string) => get<S['ActiveDrill']>(`/nodes/${enc(node)}/drill`),
   drills: (limit = 20) => get<S['DrillPage']>('/drills', { limit }),
-  drillReport: (id: string) => get<S['DrillReport']>(`/drills/${encodeURIComponent(id)}`),
+  drillReport: (id: string) => get<S['DrillReport']>(`/drills/${enc(id)}`),
   affinity: (window = '7d') => get<S['AffinityPage']>('/clients/affinity', { window }),
   // REQ: CLU-013 (T13.2) — staged rollouts and pins (commands need an admin).
   rolloutStatus: () => get<S['RolloutStatus']>('/cluster/rollout'),
@@ -578,11 +594,8 @@ export const api = {
   promoteRollout: () => post<S['RolloutAction']>('/cluster/rollout/promote'),
   abortRollout: () => post<S['RolloutAction']>('/cluster/rollout/abort'),
   pinVersion: (version: string, reason: string, dryRun = false) =>
-    call<S['RolloutAction']>('POST', `/cluster/versions/${encodeURIComponent(version)}/pin`, {
-      body: { reason },
-      query: { dryRun: dryRun || undefined },
-    }),
-  unpin: (dryRun = false) => call<S['RolloutAction']>('DELETE', '/cluster/pin', { query: { dryRun: dryRun || undefined } }),
+    call<S['RolloutAction']>('POST', `/cluster/versions/${enc(version)}/pin`, { body: { reason }, query: { dryRun: dryRun || undefined } }),
+  unpin: (dryRun = false) => del<S['RolloutAction']>('/cluster/pin', { dryRun: dryRun || undefined }),
   localNames: () => get<S['Items_LocalName']>('/records'),
   forwards: () => get<S['Items_ForwardInfo']>('/forwards'),
   rules: () => get<S['Items_RuleInfo']>('/rules'),
@@ -606,65 +619,35 @@ export const api = {
   // REQ: DSC-919 (review of T31.10a) — `ifMatch` is the configuration version the device was read
   // at (`client`'s ETag): a change made since is refused (412) instead of being undone.
   putClient: (name: string, body: S['ClientInput'], dryRun = false, simulate?: string, ifMatch?: string) =>
-    call<S['ClientChange']>('PUT', `/clients/${encodeURIComponent(name)}`, {
-      body,
-      query: { dryRun: dryRun || undefined, simulate: dryRun ? simulate : undefined },
-      headers: { ...(dryRun ? {} : { 'idempotency-key': newKey() }), ...(ifMatch ? { 'if-match': ifMatch } : {}) },
-    }),
+    putCfg<S['ClientChange']>(`/clients/${enc(name)}`, body, dryRun, simulate, ifMatch ? { 'if-match': ifMatch } : undefined),
   /** One device as it is now, with the configuration version it was read at (its ETag, quoted). */
   client: async (id: string): Promise<{ device: S['ClientInfo']; etag: string | null }> => {
     let etag: string | null = null;
-    const device = await call<S['ClientInfo']>('GET', `/clients/${encodeURIComponent(id)}`, { onHeaders: (h) => (etag = h.get('etag')) });
+    const device = await call<S['ClientInfo']>('GET', `/clients/${enc(id)}`, { onHeaders: (h) => (etag = h.get('etag')) });
     return { device, etag };
   },
   putRecords: (name: string, body: S['RecordsInput'], dryRun = false, simulate?: string) =>
-    call<S['ConfigChange']>('PUT', `/records/${encodeURIComponent(name)}`, {
-      body,
-      query: { dryRun: dryRun || undefined, simulate: dryRun ? simulate : undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
-  deleteRecords: (name: string) =>
-    call<S['ConfigChange']>('DELETE', `/records/${encodeURIComponent(name)}`, { headers: { 'idempotency-key': newKey() } }),
+    putCfg(`/records/${enc(name)}`, body, dryRun, simulate),
+  deleteRecords: (name: string) => delCfg(`/records/${enc(name)}`),
   putForward: (domain: string, body: S['ForwardInput'], dryRun = false, simulate?: string) =>
-    call<S['ConfigChange']>('PUT', `/forwards/${encodeURIComponent(domain)}`, {
-      body,
-      query: { dryRun: dryRun || undefined, simulate: dryRun ? simulate : undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
-  deleteForward: (domain: string) =>
-    call<S['ConfigChange']>('DELETE', `/forwards/${encodeURIComponent(domain)}`, { headers: { 'idempotency-key': newKey() } }),
+    putCfg(`/forwards/${enc(domain)}`, body, dryRun, simulate),
+  deleteForward: (domain: string) => delCfg(`/forwards/${enc(domain)}`),
   // REQ: DNS-010 (T27.7) — an authoritative zone made in the UI or API.
   putZone: (name: string, body: S['ZoneInput'], dryRun = false, simulate?: string) =>
-    call<S['ConfigChange']>('PUT', `/zones/${encodeURIComponent(name)}`, {
-      body,
-      query: { dryRun: dryRun || undefined, simulate: dryRun ? simulate : undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
-  deleteZone: (name: string) =>
-    call<S['ConfigChange']>('DELETE', `/zones/${encodeURIComponent(name)}`, { headers: { 'idempotency-key': newKey() } }),
+    putCfg(`/zones/${enc(name)}`, body, dryRun, simulate),
+  deleteZone: (name: string) => delCfg(`/zones/${enc(name)}`),
   // REQ: FLT-005 (T6.12) — quick rules.
   putRule: (id: string, body: S['RuleInput'], dryRun = false, simulate?: string) =>
-    call<S['ConfigChange']>('PUT', `/rules/${encodeURIComponent(id)}`, {
-      body,
-      query: { dryRun: dryRun || undefined, simulate: dryRun ? simulate : undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
+    putCfg(`/rules/${enc(id)}`, body, dryRun, simulate),
   // REQ: API-015 (T23.6, ADR-903 §4) — stored secrets: metadata and the node's store only. A value
   // goes in once (PUT) and is never read back; the answers carry none.
   secrets: () => get<S['SecretsStatus']>('/secrets'),
   // REQ: API-015 (ADR-903 §2) — `ifMatch` is the secrets head's etag as the page last read it:
   // a write after another admin's change is refused (412) rather than overwriting it.
   putSecret: (name: string, value: string, kind = 'text', dryRun = false, ifMatch?: string) =>
-    call<S['SecretChange']>('PUT', `/secrets/${encodeURIComponent(name)}`, {
-      body: { value, kind },
-      query: { dryRun: dryRun || undefined },
-      headers: { ...(dryRun ? {} : { 'idempotency-key': newKey() }), ...(ifMatch ? { 'if-match': `"${ifMatch}"` } : {}) },
-    }),
+    putCfg<S['SecretChange']>(`/secrets/${enc(name)}`, { value, kind }, dryRun, undefined, ifMatch ? { 'if-match': `"${ifMatch}"` } : undefined),
   deleteSecret: (name: string, force = false, ifMatch?: string) =>
-    call<S['SecretChange']>('DELETE', `/secrets/${encodeURIComponent(name)}`, {
-      query: { force: force || undefined },
-      headers: { 'idempotency-key': newKey(), ...(ifMatch ? { 'if-match': `"${ifMatch}"` } : {}) },
-    }),
+    delCfg<S['SecretChange']>(`/secrets/${enc(name)}`, false, { force: force || undefined }, ifMatch ? { 'if-match': `"${ifMatch}"` } : undefined),
   // REQ: API-002 (T7.5, ADR-069) — upstreams, upstream groups, lists, and groups.
   configEntries: (kind?: string) => get<S['Items_ConfigEntry']>('/config/entries', { kind }),
   // REQ: DSC-014 (T25.3) — the network inventory's status and its discovery workers.
@@ -676,13 +659,13 @@ export const api = {
   // REQ: DSC-918 (T31.9b) — the observation feed's status (operators; the companion pulls the rest).
   observationsStatus: () => get<S['ObservationStatus']>('/observations/status'),
   cmdbCis: (q: { type?: string; q?: string; after?: string; limit?: number } = {}) => get<S['CmdbCiPage']>('/cmdb/cis', q),
-  cmdbCi: (id: string) => get<S['CmdbCiDetail']>(`/cmdb/cis/${encodeURIComponent(id)}`),
+  cmdbCi: (id: string) => get<S['CmdbCiDetail']>(`/cmdb/cis/${enc(id)}`),
   cmdbProposals: () => get<S['CmdbProposal'][]>('/cmdb/proposals'),
   cmdbChange: (op: 'link' | 'unlink' | 'merge' | 'split', id: string, body: Record<string, unknown>, dryRun: boolean, reason?: string) =>
-    call<S['CmdbChange']>('POST', `/cmdb/cis/${encodeURIComponent(id)}/${op}`, {
+    call<S['CmdbChange']>('POST', `/cmdb/cis/${enc(id)}/${op}`, {
       body,
       query: { dryRun: dryRun || undefined },
-      headers: { ...(reason ? { 'x-wrendns-reason': reason } : {}), ...(dryRun ? {} : { 'idempotency-key': newKey() }) },
+      headers: idem(dryRun, reason ? { 'x-wrendns-reason': reason } : undefined),
     }),
   // REQ: DSC-004 (T25.6, ADR-1002) — Test one configured SNMP agent (by name, never an address). A dry
   // run lists the OIDs and sends nothing; a test waits 60 s after the last one.
@@ -690,86 +673,44 @@ export const api = {
     call<S['SnmpTestResult']>('POST', '/discovery/snmp/test', {
       body: { agent },
       query: { dryRun: dryRun || undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
+      headers: idem(dryRun),
     }),
   // REQ: CLD-904 (T36.10b) — the DNS providers (the credential as a stored secret's name), and an admin's
   // create, replace and delete.
   dnsProviders: () => get<S['DnsProviderList']>('/dns-providers'),
-  putDnsProvider: (name: string, b: Record<string, unknown>) =>
-    call<S['ConfigChange']>('PUT', `/dns-providers/${encodeURIComponent(name)}`, { body: b, headers: { 'idempotency-key': newKey() } }),
-  deleteDnsProvider: (name: string) =>
-    call<S['ConfigChange']>('DELETE', `/dns-providers/${encodeURIComponent(name)}`, { headers: { 'idempotency-key': newKey() } }),
+  putDnsProvider: (name: string, b: Record<string, unknown>) => putCfg(`/dns-providers/${enc(name)}`, b),
+  deleteDnsProvider: (name: string) => delCfg(`/dns-providers/${enc(name)}`),
   // REQ: CLD-904, CLD-919 (T36.10b step b3) — Test a provider (the scope its credential has; the first success
   // ends dry run), read its record sets with who owns each, and adopt one (admins; never an agent).
-  testDnsProvider: (name: string) =>
-    call<S['DnsProviderTestResult']>('POST', `/dns-providers/${encodeURIComponent(name)}/test`),
+  testDnsProvider: (name: string) => call<S['DnsProviderTestResult']>('POST', `/dns-providers/${enc(name)}/test`),
   // REQ: CLD-904 (T36.10b step b5) — verify a delegated provider's CNAME at the zone's authoritative servers.
-  verifyDnsProvider: (name: string) =>
-    call<S['DnsProviderVerifyResult']>('POST', `/dns-providers/${encodeURIComponent(name)}/verify`),
-  dnsProviderRecords: (name: string) =>
-    get<S['DnsProviderRecords']>(`/dns-providers/${encodeURIComponent(name)}/records`),
+  verifyDnsProvider: (name: string) => call<S['DnsProviderVerifyResult']>('POST', `/dns-providers/${enc(name)}/verify`),
+  dnsProviderRecords: (name: string) => get<S['DnsProviderRecords']>(`/dns-providers/${enc(name)}/records`),
   adoptDnsRecord: (name: string, record: { name: string; recordType: string }) =>
-    call<S['DnsProviderAdopted']>('POST', `/dns-providers/${encodeURIComponent(name)}/records/adopt`, { body: record }),
+    post<S['DnsProviderAdopted']>(`/dns-providers/${enc(name)}/records/adopt`, record),
   // REQ: DSC-914 (T36.10c) — the locations with the names each composes, and a location's create, replace and
   // delete (the writes with a dry run; a reason goes in the audit record).
   locations: () => get<S['LocationList']>('/locations'),
   putLocation: (slug: string, body: S['LocationInput'], dryRun = false, reason?: string) =>
-    call<S['ConfigChange']>('PUT', `/locations/${encodeURIComponent(slug)}`, {
-      body,
-      query: { dryRun: dryRun || undefined },
-      headers: { ...(reason ? { 'x-wrendns-reason': reason } : {}), ...(dryRun ? {} : { 'idempotency-key': newKey() }) },
-    }),
+    putCfg(`/locations/${enc(slug)}`, body, dryRun, undefined, reason ? { 'x-wrendns-reason': reason } : undefined),
   deleteLocation: (slug: string, reason?: string) =>
-    call<S['ConfigChange']>('DELETE', `/locations/${encodeURIComponent(slug)}`, {
-      headers: { ...(reason ? { 'x-wrendns-reason': reason } : {}), 'idempotency-key': newKey() },
-    }),
+    delCfg(`/locations/${enc(slug)}`, false, undefined, reason ? { 'x-wrendns-reason': reason } : undefined),
   // REQ: OPS-008, DSC-919 (T51.3 stage 1, ADR-1132) — DHCP pools and reservations: stored and validated
   // only in this stage (admin writes, dry-run preview).
   dhcpPools: () => get<S['DhcpPoolList']>('/dhcp/pools'),
   dhcpStatus: () => get<S['DhcpStatusResponse']>('/dhcp/status'),
   dhcpObservations: () => get<S['DhcpObservationsResponse']>('/dhcp/observations'),
-  putDhcpPool: (name: string, body: S['DhcpPoolBody'], dryRun = false) =>
-    call<S['ConfigChange']>('PUT', `/dhcp/pools/${encodeURIComponent(name)}`, {
-      body,
-      query: { dryRun: dryRun || undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
-  deleteDhcpPool: (name: string, dryRun = false) =>
-    call<S['ConfigChange']>('DELETE', `/dhcp/pools/${encodeURIComponent(name)}`, {
-      query: { dryRun: dryRun || undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
+  putDhcpPool: (name: string, body: S['DhcpPoolBody'], dryRun = false) => putCfg(`/dhcp/pools/${enc(name)}`, body, dryRun),
+  deleteDhcpPool: (name: string, dryRun = false) => delCfg(`/dhcp/pools/${enc(name)}`, dryRun),
   dhcpReservations: () => get<S['DhcpReservationList']>('/dhcp/reservations'),
-  putDhcpReservation: (mac: string, body: S['DhcpReservationBody'], dryRun = false) =>
-    call<S['ConfigChange']>('PUT', `/dhcp/reservations/${encodeURIComponent(mac)}`, {
-      body,
-      query: { dryRun: dryRun || undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
-  deleteDhcpReservation: (mac: string, dryRun = false) =>
-    call<S['ConfigChange']>('DELETE', `/dhcp/reservations/${encodeURIComponent(mac)}`, {
-      query: { dryRun: dryRun || undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
+  putDhcpReservation: (mac: string, body: S['DhcpReservationBody'], dryRun = false) => putCfg(`/dhcp/reservations/${enc(mac)}`, body, dryRun),
+  deleteDhcpReservation: (mac: string, dryRun = false) => delCfg(`/dhcp/reservations/${enc(mac)}`, dryRun),
   // REQ: OPS-905, OPS-008, ADR-907 (T51.3 stage 3) — admin Check now probe and lease release (RESET).
   dhcpCheckNow: () => post<S['DhcpCheckResponse']>('/dhcp/check'),
-  dhcpReleaseLease: (mac: string) =>
-    post<S['DhcpReleaseResponse']>(`/dhcp/leases/${encodeURIComponent(mac)}/release`),
+  dhcpReleaseLease: (mac: string) => post<S['DhcpReleaseResponse']>(`/dhcp/leases/${enc(mac)}/release`),
   putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string) =>
-    call<S['ConfigChange']>('PUT', `/${path}/${encodeURIComponent(name)}`, {
-      body,
-      query: { dryRun: dryRun || undefined, simulate: dryRun ? simulate : undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
-  deleteEntry: (path: EntryPath, name: string, dryRun = false) =>
-    call<S['ConfigChange']>('DELETE', `/${path}/${encodeURIComponent(name)}`, {
-      query: { dryRun: dryRun || undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
-  deleteRule: (id: string) =>
-    call<S['ConfigChange']>('DELETE', `/rules/${encodeURIComponent(id)}`, { headers: { 'idempotency-key': newKey() } }),
-  deleteClient: (name: string) =>
-    call<S['ClientChange']>('DELETE', `/clients/${encodeURIComponent(name)}`, {
-      headers: { 'idempotency-key': newKey() },
-    }),
+    putCfg(`/${path}/${enc(name)}`, body, dryRun, simulate),
+  deleteEntry: (path: EntryPath, name: string, dryRun = false) => delCfg(`/${path}/${enc(name)}`, dryRun),
+  deleteRule: (id: string) => delCfg(`/rules/${enc(id)}`),
+  deleteClient: (name: string) => delCfg<S['ClientChange']>(`/clients/${enc(name)}`),
 };

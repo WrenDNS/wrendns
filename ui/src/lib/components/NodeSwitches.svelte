@@ -166,7 +166,7 @@
       {#if fileSet(updates, 'check')}<span class="muted small" data-testid="set-by-file">Set by the configuration file: change it there.</span>{/if}
       {#if updates.pendingRestart}<span class="badge warn">pending restart</span>{/if}
     </label>
-    <div class="switch" data-testid="updates-from-ui-row">
+    <div class="mt2" data-testid="updates-from-ui-row">
       <label class="check">
         <input
           type="checkbox"
@@ -222,9 +222,3 @@
     </div>
   {/if}
 </section>
-
-<style>
-  .switch {
-    margin-top: 6px;
-  }
-</style>

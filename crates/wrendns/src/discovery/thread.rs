@@ -47,6 +47,8 @@ pub(crate) struct SnmpSetup {
 pub(crate) struct Providers {
     /// The routers' lease view (`devices::Leases`, written by the router poller).
     pub(crate) routers: Option<Arc<ArcSwap<Leases>>>,
+    /// REQ: OPS-008, DSC-001 (T51.5) — active own DHCPv4 leases (class 1 source, privacy levels 0–1).
+    pub(crate) dhcp: Option<Arc<ArcSwap<Leases>>>,
     /// The passive mDNS lease view.
     pub(crate) mdns: Option<Arc<ArcSwap<Leases>>>,
     /// The subnets whose neighbours count (ADR-910).
@@ -270,6 +272,12 @@ pub(crate) fn tick(inv: &mut Inventory, providers: &Providers, now: u64) {
         let leases = view.load();
         inv.apply(&lease_observations(&leases, Source::Router, now), now);
         inv.expire_source(Source::Router, now, ROUTER_MAX_AGE_SECS);
+    }
+    // REQ: OPS-008, DSC-001 (T51.5) — own DHCPv4 leases as a class 1 inventory source.
+    if let Some(view) = &providers.dhcp {
+        let leases = view.load();
+        inv.apply(&lease_observations(&leases, Source::Dhcp, now), now);
+        inv.expire_source(Source::Dhcp, now, ROUTER_MAX_AGE_SECS);
     }
     if let Some(view) = &providers.mdns {
         let leases = view.load();

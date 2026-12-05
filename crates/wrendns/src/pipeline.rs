@@ -85,6 +85,9 @@ pub(crate) struct Policy {
     pub(crate) device_dns: Option<crate::device_dns::Settings>,
     /// REQ: DSC-908, DSC-912 (T36.10a) - the `[[location]]` table, compiled; empty without locations.
     pub(crate) locations: Arc<crate::locations::Plan>,
+    /// REQ: OPS-008, ADR-102 (T51.5) — telemetry privacy level in force (`device_dns` uses it to
+    /// omit DHCP lease names at level 2 and above; never read on the DNS query path).
+    pub(crate) privacy_level: u8,
 }
 
 /// REQ: DNS-018 (T7.22) — one authoritative zone.
@@ -131,6 +134,7 @@ impl Policy {
                 .filter(|n| !n.is_empty() && n.len() <= 255),
             device_dns: crate::device_dns::Settings::from_config(cfg),
             locations: Arc::new(crate::locations::Plan::from_config(cfg)),
+            privacy_level: cfg.telemetry.qlog.privacy_level,
         }
     }
 
@@ -631,6 +635,13 @@ pub(crate) struct Pipeline {
     pub(crate) schedules: arc_swap::ArcSwap<ScheduleNow>,
     /// REQ: T8.2 — the routers' DHCP clients by address (names for devices; the API).
     pub(crate) router_leases: Arc<arc_swap::ArcSwap<crate::devices::Leases>>,
+    /// REQ: OPS-008, DNS-023 (T51.5) — active own DHCPv4 leases (privacy levels 0–1 only; empty
+    /// at level 2+ and when DHCP is off). Read off the query path by `device_dns`, `discovery`,
+    /// `cmdb`, `api_backend`, and peer sync; never read on the DNS hot path.
+    pub(crate) dhcp_leases: Arc<arc_swap::ArcSwap<crate::devices::Leases>>,
+    /// REQ: OPS-008, DNS-023 (T51.5 AC1) — wakes `device_dns::run` immediately after a DHCP lease
+    /// ACK commits so A and PTR answer within a second.
+    pub(crate) dhcp_leases_changed: Arc<tokio::sync::Notify>,
     /// REQ: T8.3 — the names devices announce over mDNS, by address.
     pub(crate) mdns_names: Arc<arc_swap::ArcSwap<crate::devices::Leases>>,
     /// REQ: API-013 (T22.2) — the networks (LANs, VLANs) the routers reported.
@@ -758,6 +769,8 @@ impl Pipeline {
             schedules: arc_swap::ArcSwap::from_pointee(ScheduleNow::default()),
             dnstap: std::sync::OnceLock::new(),
             router_leases: Arc::default(),
+            dhcp_leases: Arc::default(),
+            dhcp_leases_changed: Arc::new(tokio::sync::Notify::new()),
             mdns_names: Arc::default(),
             router_networks: Arc::default(),
             device_names: arc_swap::ArcSwap::default(),
@@ -7036,6 +7049,7 @@ members = [\"u\"]
         let inputs = crate::device_dns::Inputs {
             clients: &policy.clients,
             routers: [&table, &empty],
+            dhcp: [&empty, &empty],
             mdns: [&empty, &empty],
         };
         let settings = policy.device_dns.clone().unwrap();

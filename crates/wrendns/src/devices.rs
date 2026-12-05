@@ -61,6 +61,10 @@ pub(crate) type Leases = HashMap<Ipv4Addr, Lease>;
 pub(crate) struct Names {
     pub(crate) routers: Leases,
     pub(crate) mdns: Leases,
+    /// REQ: OPS-008, DNS-023 (T51.5) — own DHCPv4 leases at privacy levels 0 and 1 (absent from
+    /// older peers and omitted when empty so the wire form stays backward-compatible).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) dhcp: Leases,
 }
 
 /// The cluster call that asks a peer for its own device names.
@@ -76,6 +80,7 @@ pub(crate) fn own(pipeline: &crate::pipeline::Pipeline) -> Result<Vec<u8>, Strin
     let names = Names {
         routers: (**pipeline.router_leases.load()).clone(),
         mdns: (**pipeline.mdns_names.load()).clone(),
+        dhcp: (**pipeline.dhcp_leases.load()).clone(),
     };
     serde_json::to_vec(&names).map_err(|e| e.to_string())
 }
@@ -95,6 +100,9 @@ fn merge(mut answers: Vec<(String, Names)>, primary: Option<&str>) -> Names {
         }
         for (ip, l) in n.mdns {
             out.mdns.entry(ip).or_insert(l);
+        }
+        for (ip, l) in n.dhcp {
+            out.dhcp.entry(ip).or_insert(l);
         }
     }
     out
@@ -160,6 +168,7 @@ mod tests {
         Names {
             routers: routers.iter().map(|l| (l.ip, l.clone())).collect(),
             mdns: mdns.iter().map(|l| (l.ip, l.clone())).collect(),
+            dhcp: HashMap::new(),
         }
     }
 

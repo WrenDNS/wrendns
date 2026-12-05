@@ -373,7 +373,24 @@ fn spawn_neighbor_refresh(pipeline: Arc<Pipeline>, every: Duration) -> JoinHandl
                     Err(_) => last_kernel.clone(),
                 };
                 let leases = pipeline.router_leases.load();
-                pipeline.neighbors.replace(merged_macs(&kernel, &leases));
+                let dhcp = pipeline.dhcp_leases.load();
+                let mut combined = merged_macs(&kernel, &leases);
+                if !dhcp.is_empty() {
+                    let have: std::collections::HashSet<std::net::IpAddr> =
+                        combined.iter().map(|(ip, _)| ip.to_canonical()).collect();
+                    for l in dhcp.values().filter(|l| !l.offline) {
+                        let Some(mac) =
+                            crate::discovery::sources::parse_mac(&l.mac).filter(|m| *m != [0; 6])
+                        else {
+                            continue;
+                        };
+                        let ip = std::net::IpAddr::V4(l.ip);
+                        if !have.contains(&ip.to_canonical()) {
+                            combined.push((ip, mac));
+                        }
+                    }
+                }
+                pipeline.neighbors.replace(combined);
             }
             tokio::time::sleep(every).await;
         }
@@ -1624,6 +1641,9 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     // on and this node is the designated one (ephemeral pods and witnesses never are).
     // REQ: DSC-902 (T31.2) — the inventory pushes what it reads to the CMDB sink, when one runs.
     sources.discovery.set_cmdb_sink(sources.cmdb.sink());
+    sources
+        .discovery
+        .set_dhcp_leases(Arc::clone(&pipeline.dhcp_leases));
     reconcile_discovery(&sources, &pipeline, &cfg);
     // REQ: DSC-901 (T31.2, ADR-1005 section 1) — the CMDB starts here only if `[cmdb]` is on and this
     // node is the one `[discovery]` designates (even when discovery itself is off).
@@ -2400,6 +2420,7 @@ fn reconcile_cmdb(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
     let prefix = cluster.as_ref().map(|c| c.identity.meta.cluster_id.clone());
     let feeds = crate::cmdb::thread::Feeds {
         routers: Some(Arc::clone(&pipeline.router_leases)),
+        dhcp: Some(Arc::clone(&pipeline.dhcp_leases)),
         mdns: Some(Arc::clone(&pipeline.mdns_names)),
         networks: Some(Arc::clone(&pipeline.router_networks)),
         clients: Some(Arc::new(move |now| {
@@ -2517,6 +2538,8 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
             std::net::Ipv4Addr::UNSPECIFIED,
             crate::dhcp::socket::DHCP_SERVER_PORT,
         ),
+        lease_sink: Some(Arc::clone(&pipeline.dhcp_leases)),
+        lease_notify: Some(Arc::clone(&pipeline.dhcp_leases_changed)),
     };
     let rt = crate::dhcp::runtime::global();
     let generation = rt.next_generation();

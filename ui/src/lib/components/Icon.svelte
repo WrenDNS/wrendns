@@ -78,9 +78,3 @@
   stroke-linejoin="round"
   aria-hidden="true"
   class="icon"><path d={paths[name] ?? ''} /></svg>
-
-<style>
-  .icon {
-    flex: none;
-  }
-</style>

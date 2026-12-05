@@ -210,9 +210,15 @@ pub(crate) fn class(k: &str, top: bool) -> AttrClass {
 }
 
 /// The source kinds that are one of several, each named in the configuration: a router's
-/// (`unifi`, `opnsense`, `home_assistant`), an SNMP agent's and an import's.
-pub(crate) const INSTANCE_KINDS: &[&str] =
-    &["unifi", "opnsense", "home_assistant", "snmp", "import"];
+/// (`unifi`, `opnsense`, `home_assistant`), an SNMP agent's, an import's, and a DHCP node's.
+pub(crate) const INSTANCE_KINDS: &[&str] = &[
+    "unifi",
+    "opnsense",
+    "home_assistant",
+    "snmp",
+    "import",
+    "dhcp",
+];
 
 /// The feeds of one router, each a source of its own (`unifi:<router>#devices`).
 pub(crate) const FEEDS: &[&str] = &["devices", "fields", "history", "networks"];
@@ -232,7 +238,11 @@ pub(crate) fn source_label(s: &SourceId, level: u8) -> String {
     let mut out = s.kind.clone();
     if let Some(i) = &s.instance {
         out.push(':');
-        out.push_str(&super::view::shown(i, level));
+        if s.kind == "dhcp" {
+            out.push_str(&node_label(i, level));
+        } else {
+            out.push_str(&super::view::shown(i, level));
+        }
     }
     if let Some(f) = &s.feed {
         out.push('#');
@@ -246,6 +256,7 @@ pub(crate) fn source_label(s: &SourceId, level: u8) -> String {
 /// that is not one of several (`config`).
 pub(crate) fn instance_label(s: &SourceId, level: u8) -> String {
     let mut out = match &s.instance {
+        Some(i) if s.kind == "dhcp" => node_label(i, level),
         Some(i) => super::view::shown(i, level),
         None => s.kind.clone(),
     };
@@ -432,6 +443,14 @@ impl Sources {
         }
         for a in &cfg.discovery.snmp_agents {
             list.push(SourceId::named("snmp", a.name.as_str()));
+        }
+        if cfg.dhcp.enabled {
+            for n in &cfg.dhcp.eligible_nodes {
+                list.push(SourceId::named("dhcp", n.as_str()));
+            }
+            if !cfg.node.name.as_str().is_empty() {
+                list.push(SourceId::named("dhcp", cfg.node.name.as_str()));
+            }
         }
         Self::new(list)
     }

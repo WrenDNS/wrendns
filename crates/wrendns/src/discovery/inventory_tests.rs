@@ -1286,3 +1286,66 @@ fn dsc_011_default_community_finding_is_muteable() {
         Vec::<FindingKind>::new()
     );
 }
+
+/// REQ: DSC-001, OPS-008, ADR-907 (T51.5) — own DHCPv4 leases are a class 1 inventory source
+/// (`Source::Dhcp`), SNMP-eligible, at router-alias name rank, expire cleanly when gone, and
+/// skip the node's probe MAC.
+#[test]
+fn dsc_001_ops_008_dhcp_source_is_class_1_and_skips_probe_mac() {
+    assert_eq!(Source::Dhcp.class(), Some(1));
+    assert!(Source::Dhcp.is_current());
+    assert_eq!(Source::Dhcp.bit(), 0x400);
+
+    crate::dhcp::probe::set_active_probe_mac("inv-probe-node");
+    let p_mac_str = crate::dhcp::probe::format_mac(crate::dhcp::probe::probe_mac("inv-probe-node"));
+    let mut leases: Leases = HashMap::new();
+    let live_ip = Ipv4Addr::new(192, 0, 2, 120);
+    leases.insert(
+        live_ip,
+        Lease {
+            mac: "aa:bb:cc:dd:ee:01".into(),
+            ip: live_ip,
+            hostname: Some("desk-printer".into()),
+            expires: 500,
+            router: Some("node-a".into()),
+            offline: false,
+            ipv6: Vec::new(),
+        },
+    );
+    let probe_ip = Ipv4Addr::new(192, 0, 2, 121);
+    leases.insert(
+        probe_ip,
+        Lease {
+            mac: p_mac_str,
+            ip: probe_ip,
+            hostname: Some("probe".into()),
+            expires: 500,
+            router: Some("node-a".into()),
+            offline: false,
+            ipv6: Vec::new(),
+        },
+    );
+
+    let providers = thread::Providers {
+        dhcp: Some(Arc::new(ArcSwap::from_pointee(leases))),
+        ..Default::default()
+    };
+    let mut inv = Inventory::new(0);
+    thread::tick(&mut inv, &providers, 100);
+    assert_eq!(inv.len(), 1, "probe MAC must not create an inventory entry");
+    let m = parse_mac("aa:bb:cc:dd:ee:01").unwrap();
+    let e = inv.get(&key_mac(m)).unwrap();
+    assert_eq!(e.current().unwrap().source, Source::Dhcp);
+    assert_eq!(e.current().unwrap().ip, IpAddr::V4(live_ip));
+    assert!(inv.snmp_eligible_address(IpAddr::V4(live_ip)));
+    assert_eq!(e.display_name().unwrap().kind, NameKind::RouterAlias);
+    assert_eq!(e.display_name().unwrap().label, "desk-printer");
+
+    // Once the lease disappears and exceeds ROUTER_MAX_AGE_SECS, the class 1 binding expires.
+    let empty_providers = thread::Providers {
+        dhcp: Some(Arc::new(ArcSwap::from_pointee(HashMap::new()))),
+        ..Default::default()
+    };
+    thread::tick(&mut inv, &empty_providers, 100 + 300);
+    assert!(!inv.snmp_eligible_address(IpAddr::V4(live_ip)));
+}

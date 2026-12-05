@@ -563,6 +563,7 @@ fn clu_002_device_names_fall_back_to_the_peers() {
     assert_eq!(name(), None);
     src.pipeline.peer_names.store(Arc::new(Names {
         routers: [(ip, lease("k8s"))].into(),
+        dhcp: std::collections::HashMap::new(),
         mdns: std::collections::HashMap::new(),
     }));
     assert_eq!(name().as_deref(), Some("k8s"));

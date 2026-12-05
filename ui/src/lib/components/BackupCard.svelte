@@ -122,12 +122,12 @@
   </p>
   <DhcpRestoreNote linkToDhcp testid="backup-dhcp-restore-pointer" />
 
-  <label class="check">
+  <label class="check-top">
     <input type="checkbox" bind:checked={withSecrets} data-testid="backup-with-secrets" />
     Include the stored secrets, encrypted with a passphrase
   </label>
   {#if withSecrets}
-    <div class="fields" data-testid="backup-passphrase-fields">
+    <div class="field-stack" data-testid="backup-passphrase-fields">
       <label class="small">Passphrase (at least {MIN} characters)
         <input type="password" autocomplete="new-password" bind:value={passphrase} aria-label="Backup passphrase" />
       </label>
@@ -142,7 +142,7 @@
       </p>
     </div>
   {/if}
-  <label class="check">
+  <label class="check-top">
     <input type="checkbox" bind:checked={includeQlog} data-testid="backup-qlog" />
     Include the query history (can be large; over 256 MiB, run <code>wrendns backup create --include-qlog</code> on the server) <HelpButton id="backup-query-history" />
   </label>
@@ -150,7 +150,7 @@
   {#if reauth}
     <div class="notice warn" role="alert" data-testid="backup-reauth">
       <strong>Confirm it's you.</strong> A backup with secrets needs a sign-in from the last 10 minutes.
-      <div class="fields">
+      <div class="field-stack">
         <label class="small">Password for {session.user?.username}
           <input type="password" autocomplete="current-password" bind:value={password} aria-label="Your password" />
         </label>
@@ -160,7 +160,7 @@
           </label>
         {/if}
       </div>
-      <div class="row">
+      <div class="row mt2">
         <button class="primary" disabled={busy || !password} onclick={signInAgain} data-testid="backup-reauth-go">
           {busy ? 'Working…' : 'Sign in again and make the backup'}
         </button>
@@ -203,24 +203,3 @@
     the <code>secrets_exported</code> alert.
   </p>
 </section>
-
-<style>
-  .check {
-    display: flex;
-    gap: 8px;
-    align-items: flex-start;
-    margin: 6px 0;
-  }
-  .fields {
-    display: grid;
-    gap: 8px;
-    max-width: 420px;
-    margin: 8px 0;
-  }
-  .row {
-    display: flex;
-    gap: 8px;
-    margin-top: 8px;
-    flex-wrap: wrap;
-  }
-</style>

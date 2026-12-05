@@ -49,6 +49,8 @@ pub(crate) const TEXT_MAX: usize = 255;
 pub(crate) enum Source {
     /// UniFi clients and reservations, OPNsense leases, and the `[[router]]` answers.
     Router,
+    /// REQ: OPS-008, DSC-001 (T51.5) — WrenDNS's own DHCPv4 leases (class 1 current binding).
+    Dhcp,
     /// Home Assistant's device registry and trackers (ADR-923: an address is a claim).
     HomeAssistant,
     /// The local kernel neighbour table, filtered (ADR-910).
@@ -78,7 +80,7 @@ impl Source {
     /// name carry no address of their own.
     pub(crate) const fn class(self) -> Option<u8> {
         match self {
-            Self::Router => Some(1),
+            Self::Router | Self::Dhcp => Some(1),
             Self::Neighbor => Some(2),
             Self::SnmpArp => Some(3),
             Self::Import => Some(4),
@@ -114,6 +116,7 @@ impl Source {
             Self::History => 0x080,
             Self::Config => 0x100,
             Self::Dns => 0x200,
+            Self::Dhcp => 0x400,
         }
     }
 }

@@ -184,10 +184,14 @@ class Flooder:
         return sum(self._counts)
 
 
-def dhcp_server_config(workers: int, data_dir: pathlib.Path, upstream_url: str) -> str:
+def dhcp_server_config(
+    workers: int, data_dir: pathlib.Path, upstream_url: str, device_domain: str | None = None
+) -> str:
     base = bench.server_config(workers, str(data_dir), upstream_url, [])
+    local = f'\n[local]\ndevice_domain = "{device_domain}"\n' if device_domain else ""
     return (
         base
+        + local
         + "\n[dhcp]\nenabled = true\n\n"
         + "[[dhcp.pool]]\n"
         + 'name = "bench"\n'
@@ -199,6 +203,140 @@ def dhcp_server_config(workers: int, data_dir: pathlib.Path, upstream_url: str) 
         + "mclt_secs = 900\n"
         + "listen_only_min_secs = 600\n"
     )
+
+
+def verify_lease_dns(dns_target: tuple[str, int], host: str, want_ip: str, timeout_s: float = 5.0) -> None:
+    """REQ: OPS-008, DNS-023 (T51.5 AC5) — confirms a seeded named DHCP lease answers A and PTR."""
+    def encode(name: str) -> bytes:
+        return b"".join(bytes([len(p)]) + p.encode() for p in name.strip(".").split(".")) + b"\x00"
+
+    def ask(name: str, qtype: int) -> bytes:
+        pkt = struct.pack("!HHHHHH", 0x5155, 0x0100, 1, 0, 0, 0) + encode(name) + struct.pack("!HH", qtype, 1)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.5)
+        try:
+            s.sendto(pkt, dns_target)
+            return s.recvfrom(512)[0]
+        except OSError:
+            return b""
+        finally:
+            s.close()
+
+    want_a = socket.inet_aton(want_ip)
+    want_ptr = encode(host)
+    rev = ".".join(reversed(want_ip.split("."))) + ".in-addr.arpa"
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        ra = ask(host, 1)
+        rp = ask(rev, 12)
+        a_ok = len(ra) >= 12 and (ra[3] & 0x0F) == 0 and struct.unpack("!H", ra[6:8])[0] >= 1 and want_a in ra
+        p_ok = len(rp) >= 12 and (rp[3] & 0x0F) == 0 and struct.unpack("!H", rp[6:8])[0] >= 1 and want_ptr in rp
+        if a_ok and p_ok:
+            return
+        time.sleep(0.05)
+    raise RuntimeError(f"seeded DHCP lease {host} ({want_ip}) did not answer A+PTR within {timeout_s}s")
+
+
+def run_10k_names_ab(args: argparse.Namespace, hot: pathlib.Path) -> int:
+    """REQ: OPS-008, DNS-023 (T51.5 AC5) — compares DNS cache-hot p50/p99 latency with 0 vs 10,000
+    active named DHCP leases loaded under `[local] device_domain = "home.arpa"`."""
+    import gate  # noqa: E402
+
+    def measure_case(label: str, leases: int) -> dict:
+        tmp = tempfile.TemporaryDirectory(prefix=f"wrendns-dhcp-{label}-")
+        d = pathlib.Path(tmp.name)
+        if args.dns_cpus:
+            pinned_dnsperf(args.dns_cpus, d)
+        if leases > 0:
+            gate.seed_dhcp_18_store(d, count=leases)
+        cfg = d / "wrendns.toml"
+        cfg.write_text(
+            dhcp_server_config(args.workers, d, f"udp://127.0.0.1:{bench.STUB_PORT}", device_domain="home.arpa")
+        )
+        stub = subprocess.Popen(
+            pin_cmd([sys.executable, str(HERE / "stub_upstream.py"), "--port", str(bench.STUB_PORT)], args.dns_cpus),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        server = None
+        try:
+            bench.wait_port(bench.STUB_PORT)
+            log = open(d / "server.log", "w")
+            server = subprocess.Popen(
+                pin_cmd([args.bin, "run", "-c", str(cfg)], args.server_cpus),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=dict(os.environ, RUST_LOG="warn"),
+            )
+            bench.wait_ready(f"http://127.0.0.1:{bench.METRICS_PORT}/readyz", server)
+            dns_target = ("127.0.0.1", bench.DNS_PORT)
+            if leases >= 5000:
+                # 5000th seeded row: 198.18.0.0 + 5000 = 198.18.19.136 -> host-05000.home.arpa
+                verify_lease_dns(dns_target, "host-05000.home.arpa", "198.18.19.136")
+            if args.settle > 0:
+                time.sleep(args.settle)
+            bench.measure(dns_target, str(hot), 3, threads=args.dns_threads, clients=args.clients, outstanding=args.outstanding)
+            runs = []
+            for _ in range(args.rounds):
+                runs.append(
+                    bench.measure(
+                        dns_target,
+                        str(hot),
+                        args.duration,
+                        threads=args.dns_threads,
+                        clients=args.clients,
+                        outstanding=args.outstanding,
+                        max_qps=args.rate or None,
+                    )
+                )
+            rss = bench.proc_stats(server.pid)
+            return {
+                "leases": leases,
+                "p50_us": statistics.median(r["latency_us"]["p50"] for r in runs),
+                "p99_us": statistics.median(r["latency_us"]["p99"] for r in runs),
+                "max_loss_pct": max(r["loss_pct"] for r in runs),
+                "servfails": sum(r.get("rcodes", {}).get("SERVFAIL", 0) for r in runs),
+                "rss": rss,
+            }
+        finally:
+            bench.stop(server, "wrendns")
+            bench.stop(stub, "stub upstream")
+            tmp.cleanup()
+
+    base = measure_case("0leases", 0)
+    tenk = measure_case("10kleases", 10_000)
+    p50_delta_us = round(tenk["p50_us"] - base["p50_us"], 1)
+    p99_delta_us = round(tenk["p99_us"] - base["p99_us"], 1)
+    p50_delta_pct = round((p50_delta_us / base["p50_us"] * 100.0) if base["p50_us"] > 0 else 0.0, 2)
+    p99_delta_pct = round((p99_delta_us / base["p99_us"] * 100.0) if base["p99_us"] > 0 else 0.0, 2)
+    summary = {
+        "mode": "dhcp-10k-names",
+        "zero_leases": base,
+        "tenk_leases": tenk,
+        "p50_delta_us": p50_delta_us,
+        "p50_delta_pct": p50_delta_pct,
+        "p99_delta_us": p99_delta_us,
+        "p99_delta_pct": p99_delta_pct,
+    }
+    print(json.dumps(summary, indent=2))
+    p50_ok = p50_delta_pct <= args.max_regression or p50_delta_us <= args.min_abs_us
+    p99_ok = p99_delta_pct <= args.max_regression or p99_delta_us <= args.min_abs_us
+    ok = (
+        base["max_loss_pct"] == 0.0
+        and tenk["max_loss_pct"] == 0.0
+        and base["servfails"] == 0
+        and tenk["servfails"] == 0
+        and p50_ok
+        and p99_ok
+    )
+    if not ok:
+        print(
+            f"FAIL: DNS regressed with 10,000 named DHCP leases (p50={p50_delta_us:+.1f}us/{p50_delta_pct:+.2f}%, "
+            f"p99={p99_delta_us:+.1f}us/{p99_delta_pct:+.2f}%)",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 def run_window(
@@ -265,14 +403,22 @@ def main() -> int:
         default=16.0,
         help="seconds to let a locally launched server finish its 15s start-up trim before measuring (default 16)",
     )
+    ap.add_argument(
+        "--check-10k-names",
+        action="store_true",
+        help="compare DNS p50/p99 latency with 0 vs 10,000 active named DHCP leases (T51.5 AC5)",
+    )
     ap.add_argument("--out", default=str(HERE / "results"))
     args = ap.parse_args()
+
+    corpora = HERE / "corpora"
+    hot, _ = corpus.generate("cache-hot", corpora)
+    if args.check_10k_names:
+        return run_10k_names_ab(args, hot)
 
     dh_host, dh_port_s = args.dhcp_target.rsplit(":", 1)
     dhcp_target = (dh_host, int(dh_port_s))
 
-    corpora = HERE / "corpora"
-    hot, _ = corpus.generate("cache-hot", corpora)
     frames = prebuild_frames()
 
     stub = None

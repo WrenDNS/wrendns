@@ -437,9 +437,10 @@ impl Runtime {
     }
 
     /// Builds own DHCP lease rows (`source = "dhcp"`) from the store reader handle and lease
-    /// snapshot, with `reserved`, `node`, and `state`. Never sets `dns_name` (AC9 by absence).
+    /// snapshot, with `reserved`, `node`, and `state`. Callers enrich active rows with `client_name`
+    /// and `dns_name` before privacy shaping (`dhcp_api::shape_leases`).
     pub(crate) fn own_lease_rows(&self, cfg: &Config) -> Vec<wrendns_api::model::DhcpLease> {
-        use wrendns_dhcp::types::{ClientKey, LeaseState};
+        use wrendns_dhcp::types::LeaseState;
 
         let Some(reader) = crate::api_backend::dhcp_handle().store() else {
             return Vec::new();
@@ -453,6 +454,7 @@ impl Runtime {
         let unix_now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
+        let level = cfg.telemetry.qlog.privacy_level;
 
         let reserved_macs: std::collections::HashSet<String> = cfg
             .dhcp
@@ -460,32 +462,32 @@ impl Runtime {
             .iter()
             .map(wrendns_config::DhcpReservation::name)
             .collect();
+        let res_host_by_mac: std::collections::HashMap<String, &str> = cfg
+            .dhcp
+            .reservation
+            .iter()
+            .filter_map(|r| Some((r.name(), r.hostname.as_ref()?.as_str())))
+            .collect();
 
         rows.into_iter()
             .filter(|r| r.state != LeaseState::Free && r.state != LeaseState::Offered)
             .map(|r| {
-                let mac = match &r.client {
-                    Some(ClientKey::Mac(m)) => {
-                        let [b0, b1, b2, b3, b4, b5] = *m;
-                        format!("{b0:02x}:{b1:02x}:{b2:02x}:{b3:02x}:{b4:02x}:{b5:02x}")
-                    }
-                    Some(ClientKey::Id(bytes)) => bytes
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<Vec<_>>()
-                        .join(":"),
-                    None => String::new(),
-                };
+                let mac = r
+                    .client
+                    .as_ref()
+                    .map(super::client_key_text)
+                    .unwrap_or_default();
                 let reserved = !mac.is_empty() && reserved_macs.contains(&mac);
+                let active = r.is_active(now);
                 let rem_secs = u64::try_from(r.e.since(now).max(0) / 1000).unwrap_or(0);
-                let expires_unix_seconds = if r.is_active(now) {
+                let expires_unix_seconds = if active {
                     unix_now.saturating_add(rem_secs)
                 } else {
                     0
                 };
                 let state = match r.state {
                     LeaseState::Active => {
-                        if r.is_active(now) {
+                        if active {
                             "active"
                         } else {
                             "expired"
@@ -499,15 +501,23 @@ impl Runtime {
                     LeaseState::Offered => "offered",
                 }
                 .to_owned();
+                let hostname = if level >= 2 {
+                    None
+                } else {
+                    (!mac.is_empty())
+                        .then(|| res_host_by_mac.get(&mac).copied())
+                        .flatten()
+                        .map(str::to_owned)
+                        .or_else(|| snap.names.get(&r.addr).cloned())
+                };
                 wrendns_api::model::DhcpLease {
                     mac,
                     ip: r.addr.to_string(),
-                    hostname: snap.names.get(&r.addr).cloned(),
+                    hostname,
                     client_name: None,
                     expires_unix_seconds,
                     source: "dhcp".to_owned(),
                     router: None,
-                    // REQ: OPS-008 (T51.3 AC9) - no DNS name source until T51.5.
                     dns_name: None,
                     offline: false,
                     ipv6: Vec::new(),

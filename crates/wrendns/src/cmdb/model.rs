@@ -273,7 +273,7 @@ pub(crate) fn kind_of(source: &str) -> &str {
 /// (the routers, the neighbour table, an SNMP agent's ARP), 4 and 5 claims, 9 none.
 pub(crate) fn class_of(source: &str) -> u8 {
     match kind_of(source) {
-        "unifi" | "opnsense" | "lease" => 1,
+        "unifi" | "opnsense" | "lease" | "dhcp" => 1,
         "neighbor" => 2,
         "snmp" => 3,
         "import" => 4,
@@ -294,7 +294,7 @@ pub(crate) fn name_rank(source: &str) -> u8 {
         "config" => 1,
         "cluster" | "k8s" => 2,
         "home_assistant" => 3,
-        "unifi" | "opnsense" | "lease" => 4,
+        "unifi" | "opnsense" | "lease" | "dhcp" => 4,
         "mdns" => 5,
         "snmp" => 6,
         "import" => 7,

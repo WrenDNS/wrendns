@@ -574,6 +574,79 @@ td.name {
   text-align: center;
 }
 
+/* Shared utilities used across multiple pages and cards so components do not each emit scoped CSS. */
+.nowrap {
+  white-space: nowrap;
+}
+.break-all {
+  word-break: break-all;
+}
+.copy-btn {
+  min-height: 32px;
+  padding: 6px 8px;
+}
+.bad-text {
+  color: var(--bad);
+}
+.warn-text {
+  color: var(--warn-strong);
+}
+.icon {
+  flex: none;
+}
+.row-end {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: end;
+}
+.mt2 {
+  margin-top: var(--space-2);
+}
+.my2 {
+  margin: var(--space-2) 0;
+}
+.my3 {
+  margin: var(--space-3) 0;
+}
+.mb3 {
+  margin-bottom: var(--space-3);
+}
+.ml2 {
+  margin-left: 6px;
+}
+.grow {
+  flex: 1 1 220px;
+}
+.plain-list {
+  list-style: none;
+  padding: 0;
+  margin: var(--space-2) 0;
+}
+.check-line {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  font-weight: normal;
+}
+.check-top {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  margin: 6px 0;
+}
+.field-stack {
+  display: grid;
+  gap: var(--space-2);
+  max-width: 420px;
+  margin: var(--space-2) 0;
+}
+@media (max-width: 720px) {
+  .hide-sm {
+    display: none;
+  }
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

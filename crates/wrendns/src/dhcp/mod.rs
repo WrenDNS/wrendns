@@ -22,9 +22,13 @@ pub(crate) mod socket;
 pub(crate) mod thread;
 pub(crate) mod writer;
 
+use std::collections::{BTreeMap, HashMap};
+use std::net::Ipv4Addr;
+
 use tokio::sync::oneshot;
+use wrendns_config::DhcpReservation;
 use wrendns_dhcp::control::Command;
-use wrendns_dhcp::types::BootMs;
+use wrendns_dhcp::types::{BootMs, ClientKey, LeaseRow};
 
 /// Messages delivered to the DHCP OS thread.
 ///
@@ -63,6 +67,106 @@ pub(crate) fn boot_now() -> BootMs {
         let elapsed = ORIGIN.get_or_init(std::time::Instant::now).elapsed();
         BootMs::new(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
     }
+}
+
+/// Extracts a 6-byte Ethernet MAC from a [`ClientKey`]: either a bare hardware address or a
+/// standard RFC 2132 option 61 Ethernet client identifier (`[0x01, m0..m5]`).
+pub(crate) fn client_key_mac(key: &ClientKey) -> Option<[u8; 6]> {
+    match key {
+        ClientKey::Mac(m) => Some(*m),
+        ClientKey::Id(bytes) => match bytes.as_slice() {
+            [1, b0, b1, b2, b3, b4, b5] => Some([*b0, *b1, *b2, *b3, *b4, *b5]),
+            _ => None,
+        },
+    }
+}
+
+/// Formats a 6-byte Ethernet MAC as lowercase `aa:bb:cc:dd:ee:ff`.
+pub(crate) fn format_mac(mac: [u8; 6]) -> String {
+    probe::format_mac(mac)
+}
+
+/// Formats a [`ClientKey`] for API display and reservation matching: Ethernet option 61 normalizes
+/// to the 6-byte MAC; any non-Ethernet client identifier renders as colon-separated hex bytes.
+pub(crate) fn client_key_text(key: &ClientKey) -> String {
+    if let Some(m) = client_key_mac(key) {
+        return format_mac(m);
+    }
+    match key {
+        ClientKey::Mac(m) => format_mac(*m),
+        ClientKey::Id(bytes) => bytes
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(":"),
+    }
+}
+
+/// REQ: OPS-008, DNS-023, DSC-918, ADR-102 (T51.5) — projects active own DHCPv4 leases into the
+/// shared [`crate::devices::Leases`] view consumed off the query path by `device_dns`, `discovery`,
+/// `cmdb`, and `api_backend`.
+///
+/// Privacy levels (`docs/design/dhcp.md` §9.1):
+/// - Levels 0 and 1: active non-probe leases with MAC, IP, hostname (reservation override if set,
+///   else client option 12), expiry, and serving node name. Views and feeds hash names at level 1.
+/// - Level 2 and above: returns an empty table (no host name, no lease name in DNS, no inventory
+///   or observation feed source).
+pub(crate) fn active_devices_leases(
+    rows: &[LeaseRow],
+    names: &BTreeMap<Ipv4Addr, String>,
+    reservations: &[DhcpReservation],
+    node_name: &str,
+    privacy_level: u8,
+    now: BootMs,
+    unix_now: u64,
+) -> (crate::devices::Leases, Option<BootMs>) {
+    if privacy_level >= 2 {
+        return (HashMap::new(), None);
+    }
+    let mut res_by_mac: HashMap<String, &str> = HashMap::new();
+    let mut res_by_ip: HashMap<Ipv4Addr, &str> = HashMap::new();
+    for r in reservations {
+        if let Some(h) = r.hostname.as_ref() {
+            res_by_mac.insert(r.name(), h.as_str());
+            res_by_ip.insert(r.ip, h.as_str());
+        }
+    }
+    let mut out = HashMap::new();
+    let mut next_expiry: Option<BootMs> = None;
+    for row in rows {
+        if !row.is_active(now) {
+            continue;
+        }
+        next_expiry = Some(match next_expiry {
+            Some(prev) => prev.min(row.e),
+            None => row.e,
+        });
+        let mac_bytes = row.client.as_ref().and_then(client_key_mac);
+        if mac_bytes.is_some_and(probe::is_probe_mac) {
+            continue;
+        }
+        let mac = mac_bytes.map(format_mac).unwrap_or_default();
+        let hostname = (!mac.is_empty())
+            .then(|| res_by_mac.get(&mac).copied())
+            .flatten()
+            .or_else(|| res_by_ip.get(&row.addr).copied())
+            .map(str::to_owned)
+            .or_else(|| names.get(&row.addr).cloned());
+        let rem_secs = u64::try_from(row.e.since(now).max(0) / 1000).unwrap_or(0);
+        out.insert(
+            row.addr,
+            crate::devices::Lease {
+                mac,
+                ip: row.addr,
+                hostname,
+                expires: unix_now.saturating_add(rem_secs),
+                router: Some(node_name.to_owned()),
+                offline: false,
+                ipv6: Vec::new(),
+            },
+        );
+    }
+    (out, next_expiry)
 }
 
 #[cfg(test)]
@@ -147,6 +251,8 @@ mod tests {
             unifi_routers: Vec::new(),
             own_ips: Arc::new(|| vec![Ipv4Addr::new(192, 0, 2, 2)]),
             bind_addr,
+            lease_sink: None,
+            lease_notify: None,
         }
     }
 
@@ -469,6 +575,8 @@ mod tests {
             unifi_routers: Vec::new(),
             own_ips: Arc::new(|| vec![Ipv4Addr::new(192, 0, 2, 2)]),
             bind_addr: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            lease_sink: None,
+            lease_notify: None,
         };
         let generation = rt.next_generation();
         rt.reconcile(generation, &cfg, dir.path(), &standalone_own(), feeds);
@@ -697,5 +805,117 @@ mod tests {
             lease_remaining_ms,
             "remaining lease duration must be preserved exactly across boot-clock rewrite"
         );
+    }
+
+    /// REQ: OPS-008, DNS-023, ADR-102 (T51.5 AC2, AC3) — `active_devices_leases` projects active
+    /// non-probe leases (both bare MAC and Ethernet Option 61), applies reservation hostname
+    /// overrides, excludes expired/released/probe leases, tracks earliest expiry, and returns
+    /// empty at privacy level 2+.
+    #[test]
+    fn ops_008_active_devices_leases_privacy_probe_and_reservation_override() {
+        let now = BootMs::new(100_000);
+        let unix_now = 1_800_000_000u64;
+        probe::set_active_probe_mac("t515-probe-node");
+        let p_mac = probe::probe_mac("t515-probe-node");
+
+        let mk_row = |ip: [u8; 4], client: ClientKey, state: LeaseState, e_ms: i64| LeaseRow {
+            addr: Ipv4Addr::from(ip),
+            client: Some(client),
+            state,
+            e: BootMs::new(e_ms),
+            p: BootMs::new(e_ms + 60_000),
+            mclt: 900_000,
+            lease: 3_600_000,
+            conflict: None,
+            h: 0,
+            stamp: Stamp {
+                g: wrendns_dhcp::types::Gen { owner: 0, id: 1 },
+                n: 1,
+            },
+            ord: WriteOrder {
+                epoch: 1,
+                owner: 0,
+                seq: 1,
+                n: 1,
+            },
+        };
+        let rows = vec![
+            // Active bare MAC, client option 12 hostname.
+            mk_row(
+                [192, 0, 2, 100],
+                ClientKey::Mac([0x02, 0, 0, 0, 0, 0x10]),
+                LeaseState::Active,
+                200_000,
+            ),
+            // Active Ethernet Option 61 (`[1, mac...]`), overridden by reservation hostname.
+            mk_row(
+                [192, 0, 2, 101],
+                ClientKey::Id(vec![1, 0x02, 0, 0, 0, 0, 0x11]),
+                LeaseState::Active,
+                150_000,
+            ),
+            // Expired lease: must be excluded.
+            mk_row(
+                [192, 0, 2, 102],
+                ClientKey::Mac([0x02, 0, 0, 0, 0, 0x12]),
+                LeaseState::Active,
+                99_000,
+            ),
+            // Released lease: must be excluded.
+            mk_row(
+                [192, 0, 2, 103],
+                ClientKey::Mac([0x02, 0, 0, 0, 0, 0x13]),
+                LeaseState::Released,
+                250_000,
+            ),
+            // Probe MAC: must be excluded.
+            mk_row(
+                [192, 0, 2, 104],
+                ClientKey::Mac(p_mac),
+                LeaseState::Active,
+                250_000,
+            ),
+        ];
+        let mut names = BTreeMap::new();
+        names.insert(Ipv4Addr::new(192, 0, 2, 100), "laptop".to_owned());
+        names.insert(Ipv4Addr::new(192, 0, 2, 101), "client-sent".to_owned());
+        names.insert(Ipv4Addr::new(192, 0, 2, 102), "expired-box".to_owned());
+        names.insert(Ipv4Addr::new(192, 0, 2, 104), "probe".to_owned());
+
+        let reservations = vec![wrendns_config::DhcpReservation {
+            mac: SafeString::new("02:00:00:00:00:11").unwrap(),
+            ip: Ipv4Addr::new(192, 0, 2, 101),
+            hostname: Some(SafeString::new("nas-reserved").unwrap()),
+            client: None,
+            note: None,
+        }];
+
+        let (active0, next0) =
+            active_devices_leases(&rows, &names, &reservations, "node-a", 0, now, unix_now);
+        assert_eq!(active0.len(), 2);
+        assert_eq!(next0, Some(BootMs::new(150_000)));
+        let l0 = &active0[&Ipv4Addr::new(192, 0, 2, 100)];
+        assert_eq!(l0.mac, "02:00:00:00:00:10");
+        assert_eq!(l0.hostname.as_deref(), Some("laptop"));
+        assert_eq!(l0.router.as_deref(), Some("node-a"));
+        assert_eq!(l0.expires, unix_now + 100);
+        let l1 = &active0[&Ipv4Addr::new(192, 0, 2, 101)];
+        assert_eq!(l1.mac, "02:00:00:00:00:11");
+        assert_eq!(
+            l1.hostname.as_deref(),
+            Some("nas-reserved"),
+            "reservation hostname overrides client option 12"
+        );
+
+        // Level 1 still populates DNS/inventory/feed source (views and feeds hash at display).
+        let (active1, _) =
+            active_devices_leases(&rows, &names, &reservations, "node-a", 1, now, unix_now);
+        assert_eq!(active1.len(), 2);
+
+        // Level 2+: empty table (no lease names in DNS, inventory, or feed).
+        let (active2, next2) =
+            active_devices_leases(&rows, &names, &reservations, "node-a", 2, now, unix_now);
+        assert!(active2.is_empty());
+        assert_eq!(next2, None);
     }
 }
