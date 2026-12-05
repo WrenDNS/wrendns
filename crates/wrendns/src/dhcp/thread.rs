@@ -623,6 +623,9 @@ struct ThreadCtx {
     sock: Option<ModeSocket>,
     cached_ifaces: Vec<Ipv4Interface>,
     cached_own_ips: Vec<Ipv4Addr>,
+    /// Own IPv4 addresses plus eligible cluster members' advertised IPv4 addresses (excluded from
+    /// foreign-server detection so cluster peers never flag each other as rogue DHCP servers).
+    cached_known_server_ips: Vec<Ipv4Addr>,
     last_publish: BootMs,
     last_preview: BootMs,
     /// Earliest boot-clock expiry among currently published active leases (for 1 s expiry eviction).
@@ -635,6 +638,8 @@ impl ThreadCtx {
     fn refresh_net_info(&mut self) {
         self.cached_ifaces = wrendns_net::ipv4_interfaces().unwrap_or_default();
         self.cached_own_ips = (self.args.feeds.own_ips)();
+        self.cached_known_server_ips =
+            known_cluster_server_ips(&self.cached_own_ips, self.args.feeds.cluster.as_deref());
     }
 
     fn publish_leases(&mut self, now: BootMs) {
@@ -953,7 +958,7 @@ impl ThreadCtx {
                 if pkt.msg_type == MessageType::Request
                     && let Some(sid) = pkt.server_id
                     && !sid.is_unspecified()
-                    && !self.cached_own_ips.contains(&sid)
+                    && !self.cached_known_server_ips.contains(&sid)
                     && self.obs.note_server(&pool_def.name, sid, now)
                 {
                     let detail = if self.args.privacy_level >= 2 {
@@ -1073,7 +1078,7 @@ impl ThreadCtx {
         let want_preview = now.since(self.last_preview) >= PREVIEW_MIN_INTERVAL_MS;
         let new_obs = observe_packet_with_preview(
             &pkt,
-            &self.cached_own_ips,
+            &self.cached_known_server_ips,
             &self.pools,
             &mut self.obs,
             now,
@@ -1380,6 +1385,8 @@ impl ThreadCtx {
         let changed = acx.leases_changed;
         self.book.epoch = cd.current_epoch();
         self.cluster_dhcp = Some(cd);
+        self.cached_known_server_ips =
+            known_cluster_server_ips(&self.cached_own_ips, self.args.feeds.cluster.as_deref());
         if changed {
             self.publish_leases(now);
         }
@@ -1396,7 +1403,7 @@ impl ThreadCtx {
                 if let Ok(ref found) = res {
                     let now = boot_now();
                     for srv in &found.servers {
-                        if !self.cached_own_ips.contains(srv) {
+                        if !self.cached_known_server_ips.contains(srv) {
                             let pool_name = self
                                 .pools
                                 .iter()
@@ -1538,6 +1545,46 @@ impl ThreadCtx {
     }
 }
 
+/// Extracts an IPv4 address from a cluster advertise URL (e.g. `https://192.0.2.10:8443`).
+fn parse_advertise_ipv4(url: &str) -> Option<Ipv4Addr> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let authority = rest.split('/').next()?;
+    if authority.starts_with('[') {
+        return None;
+    }
+    let host = authority.split(':').next()?;
+    host.parse::<Ipv4Addr>().ok()
+}
+
+/// Combines this node's own IPv4 addresses with every eligible cluster member's advertised IPv4
+/// addresses so peers sharing a LAN never treat each other as foreign DHCP servers.
+fn known_cluster_server_ips(
+    own_ips: &[Ipv4Addr],
+    cluster: Option<&wrendns_cluster::net::Cluster>,
+) -> Vec<Ipv4Addr> {
+    let mut out = own_ips.to_vec();
+    let Some(c) = cluster else {
+        return out;
+    };
+    let removed = c.identity.removed();
+    for n in c.identity.registry() {
+        if n.witness || n.ephemeral || !n.eligible || removed.contains(&n.node_id) {
+            continue;
+        }
+        for url in &n.advertise {
+            if let Some(ip) = parse_advertise_ipv4(url)
+                && !out.contains(&ip)
+            {
+                out.push(ip);
+            }
+        }
+    }
+    out
+}
+
 fn dummy_node_state(now: BootMs) -> NodeState {
     NodeState {
         node: 0,
@@ -1648,10 +1695,10 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
     let book = LeaseBook::from_loaded(opened.rows.clone(), opened.reuse.clone(), epoch_for_book);
 
     let (cluster_dhcp, mut cluster_in_rx) = if let Some(c) = args.feeds.cluster.clone() {
-        let (mut cd, initial_rec) = ClusterDhcp::new(
+        let (mut cd, initial_rec, waits_dirty) = ClusterDhcp::new(
             Arc::clone(&c),
             &args.cfg,
-            &opened.node_state,
+            &mut opened.node_state,
             opened.record.clone(),
             opened.held_heads.clone(),
             opened.store_intact,
@@ -1662,6 +1709,11 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
                 tracing::warn!(error = %e, "DHCP initial serving record write failed");
             }
             opened.record = Some(rec);
+        }
+        if waits_dirty && let Some(s) = opened.store.as_mut() {
+            let mut b = Batch::default();
+            b.waits.clone_from(&opened.node_state.book.waits);
+            let _ = s.commit(&b, None);
         }
         let (in_tx, in_rx) = mpsc::channel(INBOX_CAP);
         c.set_dhcp_inbox(Some(in_tx));
@@ -1720,6 +1772,8 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
 
     let cached_ifaces = wrendns_net::ipv4_interfaces().unwrap_or_default();
     let cached_own_ips = (args.feeds.own_ips)();
+    let cached_known_server_ips =
+        known_cluster_server_ips(&cached_own_ips, args.feeds.cluster.as_deref());
     let mut ctx = ThreadCtx {
         args,
         paths,
@@ -1736,6 +1790,7 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
         sock,
         cached_ifaces,
         cached_own_ips,
+        cached_known_server_ips,
         last_publish: BootMs::new(start_now.0.saturating_sub(PUBLISH_MIN_INTERVAL_MS)),
         last_preview: BootMs::new(start_now.0.saturating_sub(PREVIEW_MIN_INTERVAL_MS)),
         next_expiry: None,

@@ -337,9 +337,12 @@ fn decision_to_reply(decision: &LeaseDecision, is_ask: bool) -> (Option<Reply>, 
             false,
             false,
         ),
-        LeaseDecision::Silent { reason } => {
-            (None, 0, false, is_ask && reason != "other-server-selected")
-        }
+        LeaseDecision::Silent { reason } => (
+            None,
+            0,
+            false,
+            is_ask && reason != "other-server-selected" && reason != "not-active",
+        ),
     }
 }
 

@@ -529,6 +529,7 @@ pub(crate) struct ClusterDhcp {
     own_str: String,
     own_id: NodeId,
     clock_id: u64,
+    started_at: BootMs,
     id_to_str: BTreeMap<NodeId, String>,
     str_to_id: BTreeMap<String, NodeId>,
     id_to_site: BTreeMap<NodeId, String>,
@@ -551,26 +552,36 @@ pub(crate) struct ClusterDhcp {
 
 impl ClusterDhcp {
     /// Initializes cluster DHCP state from disk + cluster registry and enables DHCP meshing.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(crate) fn new(
         cluster: Arc<Cluster>,
         cfg: &DhcpConfig,
-        node_state: &NodeState,
+        node_state: &mut NodeState,
         persisted_record: Option<NodeRecord>,
         persisted_heads: BTreeMap<Gen, u64>,
         store_intact: bool,
         now: BootMs,
-    ) -> (Self, Option<NodeRecord>) {
+    ) -> (Self, Option<NodeRecord>, bool) {
         let own_str = cluster.identity.meta.node_id.clone();
         let own_id = dhcp_node_id(&own_str);
         // Share the process election clock ID so rule 3(b) `LeaseSnapshot.clock_id` matches directly.
         let clock_id = wrendns_cluster::clock::id();
+
+        // REQ: CLU-903 (T51.7; Decision 13(a)) — an expired `NotChecked` wait belongs to an
+        // earlier process and must not carry across restarts.
+        let prev_waits_len = node_state.book.waits.len();
+        node_state
+            .book
+            .waits
+            .retain(|w| !(w.cause == WaitCause::NotChecked && w.until.reached(now)));
+        let mut waits_dirty = node_state.book.waits.len() != prev_waits_len;
 
         let mut engine = Self {
             cluster,
             own_str,
             own_id,
             clock_id,
+            started_at: now,
             id_to_str: BTreeMap::new(),
             str_to_id: BTreeMap::new(),
             id_to_site: BTreeMap::new(),
@@ -639,11 +650,28 @@ impl ClusterDhcp {
             engine.record_state.effective = Some(rec);
         }
 
+        // REQ: CLU-903 (T51.7; rule 5) — any restart as the active in manual mode starts `W`.
+        if initial_to_persist.is_none()
+            && engine.cluster.is_primary()
+            && engine
+                .record_state
+                .effective
+                .as_ref()
+                .is_some_and(|r| !r.automatic && r.active == own_id)
+        {
+            let epoch = engine.cluster.role().1.max(1);
+            let w_len = engine.w_len_now(node_state, now);
+            let _ = node_state
+                .book
+                .start(WaitCause::Activation { epoch }, now, w_len, now);
+            waits_dirty = true;
+        }
+
         engine
             .checked
             .on_start(own_id, engine.record_state.effective.as_ref(), store_intact);
         engine.cluster.set_dhcp_mesh(true);
-        (engine, initial_to_persist)
+        (engine, initial_to_persist, waits_dirty)
     }
 
     /// Re-reads the cluster registry to keep node-ID and site mappings fresh.
@@ -1219,6 +1247,18 @@ impl ClusterDhcp {
         let mut need_commit = false;
         let mut raise_settle = false;
 
+        if self.checked.checked {
+            let prev = ctx.node_state.book.waits.len();
+            ctx.node_state
+                .book
+                .waits
+                .retain(|w| w.cause != WaitCause::NotChecked);
+            if ctx.node_state.book.waits.len() != prev {
+                batch.waits.clone_from(&ctx.node_state.book.waits);
+                need_commit = true;
+            }
+        }
+
         if !outcome.older_findings.is_empty() {
             let wl = self.wl_len_now(ctx.node_state, now);
             for finding in &outcome.older_findings {
@@ -1318,6 +1358,18 @@ impl ClusterDhcp {
                 now,
             ) {
                 ctx.node_state.checked = true;
+                let prev = ctx.node_state.book.waits.len();
+                ctx.node_state
+                    .book
+                    .waits
+                    .retain(|w| w.cause != WaitCause::NotChecked);
+                if ctx.node_state.book.waits.len() != prev
+                    && let Some(store) = ctx.store.as_deref_mut()
+                {
+                    let mut b = Batch::default();
+                    b.waits.clone_from(&ctx.node_state.book.waits);
+                    let _ = store.commit(&b, None);
+                }
             }
         }
     }
@@ -1836,6 +1888,37 @@ impl ClusterDhcp {
             now,
         ) {
             ctx.node_state.checked = true;
+        }
+        // REQ: CLU-903 (T51.7; Decision 13(a), rule 6) — "no new address until every member
+        // confirms, at most Wl": start `NotChecked` anchored at startup while unchecked, and clear
+        // it immediately once every settled member confirms (`checked == true`).
+        let mut waits_changed = false;
+        if self.checked.checked {
+            let prev = ctx.node_state.book.waits.len();
+            ctx.node_state
+                .book
+                .waits
+                .retain(|w| w.cause != WaitCause::NotChecked);
+            waits_changed = ctx.node_state.book.waits.len() != prev;
+        } else if self.record_state.effective.is_some()
+            && !ctx
+                .node_state
+                .book
+                .waits
+                .iter()
+                .any(|w| w.cause == WaitCause::NotChecked)
+        {
+            let wl = self.wl_len_now(ctx.node_state, now);
+            let _ = ctx
+                .node_state
+                .book
+                .start(WaitCause::NotChecked, self.started_at, wl, now);
+            waits_changed = true;
+        }
+        if waits_changed && let Some(store) = ctx.store.as_deref_mut() {
+            let mut b = Batch::default();
+            b.waits.clone_from(&ctx.node_state.book.waits);
+            let _ = store.commit(&b, None);
         }
 
         // Retry pulls if behind.
