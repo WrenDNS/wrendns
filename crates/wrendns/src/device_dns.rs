@@ -1369,14 +1369,14 @@ location = \"lab\"
         let mut out = [0u8; 512];
         let qn = wrendns_proto::NameBuf::from_presentation("kitchen-printer.home.arpa").unwrap();
         let qlen = wrendns_proto::build_query(&mut qbuf, 1, &qn, rtype::A, 1, true, None).unwrap();
-        let q = Query::parse(&qbuf[..qlen]).unwrap();
+        let q = wrendns_proto::parse_query(&qbuf[..qlen]).unwrap();
         let alen = built.answer(&q, None, &mut out, None).expect("A answers");
         assert!(out[..alen].windows(4).any(|w| w == [192, 0, 2, 7]));
 
         let ptrn = wrendns_proto::NameBuf::from_presentation("7.2.0.192.in-addr.arpa").unwrap();
         let plen =
             wrendns_proto::build_query(&mut qbuf, 2, &ptrn, rtype::PTR, 1, true, None).unwrap();
-        let pq = Query::parse(&qbuf[..plen]).unwrap();
+        let pq = wrendns_proto::parse_query(&qbuf[..plen]).unwrap();
         let rlen = built
             .answer(&pq, None, &mut out, None)
             .expect("PTR answers");

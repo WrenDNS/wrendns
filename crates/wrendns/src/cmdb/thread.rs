@@ -522,6 +522,7 @@ fn snapshot(engine: &Engine, inbox: &Inbox, db: &CmdbDb, last_error: Option<Stri
 /// The batches of the feeds this process holds, once a minute (ADR-1005 section 4). Every one is
 /// read from memory the other tasks keep, apart from the neighbour table (the kernel's, as the
 /// inventory reads it) and the interface list: no packet goes out.
+#[allow(clippy::too_many_lines)] // one tick collecting every configured observation feed source
 pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBatch> {
     let cfg = args.cfg.load_full();
     let feeds = &args.feeds;

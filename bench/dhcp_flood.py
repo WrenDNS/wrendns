@@ -242,11 +242,13 @@ def run_10k_names_ab(args: argparse.Namespace, hot: pathlib.Path) -> int:
     active named DHCP leases loaded under `[local] device_domain = "home.arpa"`."""
     import gate  # noqa: E402
 
+    shim_tmp = tempfile.TemporaryDirectory(prefix="wrendns-dhcp-shim-")
+    if args.dns_cpus:
+        pinned_dnsperf(args.dns_cpus, pathlib.Path(shim_tmp.name))
+
     def measure_case(label: str, leases: int) -> dict:
         tmp = tempfile.TemporaryDirectory(prefix=f"wrendns-dhcp-{label}-")
         d = pathlib.Path(tmp.name)
-        if args.dns_cpus:
-            pinned_dnsperf(args.dns_cpus, d)
         if leases > 0:
             gate.seed_dhcp_18_store(d, count=leases)
         cfg = d / "wrendns.toml"
@@ -303,8 +305,11 @@ def run_10k_names_ab(args: argparse.Namespace, hot: pathlib.Path) -> int:
             bench.stop(stub, "stub upstream")
             tmp.cleanup()
 
-    base = measure_case("0leases", 0)
-    tenk = measure_case("10kleases", 10_000)
+    try:
+        base = measure_case("0leases", 0)
+        tenk = measure_case("10kleases", 10_000)
+    finally:
+        shim_tmp.cleanup()
     p50_delta_us = round(tenk["p50_us"] - base["p50_us"], 1)
     p99_delta_us = round(tenk["p99_us"] - base["p99_us"], 1)
     p50_delta_pct = round((p50_delta_us / base["p50_us"] * 100.0) if base["p50_us"] > 0 else 0.0, 2)

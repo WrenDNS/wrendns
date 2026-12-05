@@ -1193,24 +1193,36 @@ fn dsc_918_ops_008_dhcp_feed_source_privacy_levels() {
     );
     let batches = from_dhcp_leases(&leases, "pi-primary", AT);
     assert_eq!(batches.len(), 1);
-    assert_eq!(batches[0].source, SourceId::named("dhcp", "pi-primary"));
+    assert_eq!(batches[0].source, "dhcp:pi-primary");
+    assert_eq!(batches[0].origin, SourceId::named("dhcp", "pi-primary"));
     assert_eq!(batches[0].records.len(), 1);
 
     // Level 0: clear source label and clear hostname.
-    let s0 = source_label(&batches[0].source, 0);
+    let s0 = source_label(&batches[0].origin, 0);
     assert_eq!(s0, "dhcp:pi-primary");
     let rec = &batches[0].records[0];
-    let p0 = payload(rec, 0);
-    assert!(p0.to_string().contains("printer-study"), "{p0}");
+    let mut a0: Map<String, Value> = rec
+        .attrs
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    hide(&mut a0, &batches[0].origin, &rec.key, 0);
+    let p0 = Value::Object(a0).to_string();
+    assert!(p0.contains("printer-study"), "{p0}");
 
     // Level 1: human node name and lease hostname hashed; 16-hex cluster node ID kept clear.
-    let s1 = source_label(&batches[0].source, 1);
+    let s1 = source_label(&batches[0].origin, 1);
     assert!(s1.starts_with("dhcp:h"), "{s1}");
     assert!(!s1.contains("pi-primary"), "{s1}");
     let hex_id = SourceId::named("dhcp", "0123456789abcdef");
     assert_eq!(source_label(&hex_id, 1), "dhcp:0123456789abcdef");
-    let p1 = payload(rec, 1);
-    let p1_text = p1.to_string();
+    let mut a1: Map<String, Value> = rec
+        .attrs
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    hide(&mut a1, &batches[0].origin, &rec.key, 1);
+    let p1_text = Value::Object(a1).to_string();
     assert!(!p1_text.contains("printer-study"), "{p1_text}");
     assert!(
         p1_text.contains(&crate::cmdb::view::shown("printer-study", 1)),

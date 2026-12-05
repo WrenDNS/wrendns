@@ -331,7 +331,7 @@ async fn dns_023_ops_008_dhcp_ack_answers_a_and_ptr_within_one_second() {
     use std::net::Ipv4Addr;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
-    use wrendns_proto::{NameBuf, Query, build_query, rtype};
+    use wrendns_proto::{NameBuf, build_query, parse_query, rtype};
 
     let h = harness(
         r#"
@@ -369,21 +369,21 @@ device_domain = "lan.test"
 
     let a_name = NameBuf::from_presentation("fast-client.lan.test").unwrap();
     let ptr_name = NameBuf::from_presentation("77.2.0.192.in-addr.arpa").unwrap();
-    let mut q_a = [0u8; 256];
-    let q_a_len = build_query(&mut q_a, 1, &a_name, rtype::A, 1, true, None).unwrap();
-    let mut q_p = [0u8; 256];
-    let q_p_len = build_query(&mut q_p, 2, &ptr_name, rtype::PTR, 1, true, None).unwrap();
+    let mut a_buf = [0u8; 256];
+    let a_qlen = build_query(&mut a_buf, 1, &a_name, rtype::A, 1, true, None).unwrap();
+    let mut ptr_buf = [0u8; 256];
+    let ptr_qlen = build_query(&mut ptr_buf, 2, &ptr_name, rtype::PTR, 1, true, None).unwrap();
     let mut out = [0u8; 512];
 
     let mut answered = false;
     while started.elapsed() < Duration::from_secs(1) {
         let tbl = h.src.pipeline.device_names.load();
-        let qa = Query::parse(&q_a[..q_a_len]).unwrap();
-        let qp = Query::parse(&q_p[..q_p_len]).unwrap();
-        if let Some(alen) = tbl.answer(&qa, None, &mut out, None)
-            && out[..alen].windows(4).any(|w| w == [192, 0, 2, 77])
-            && let Some(plen) = tbl.answer(&qp, None, &mut out, None)
-            && out[..plen]
+        let a_query = parse_query(&a_buf[..a_qlen]).unwrap();
+        let ptr_query = parse_query(&ptr_buf[..ptr_qlen]).unwrap();
+        if let Some(a_len) = tbl.answer(&a_query, None, &mut out, None)
+            && out[..a_len].windows(4).any(|w| w == [192, 0, 2, 77])
+            && let Some(ptr_len) = tbl.answer(&ptr_query, None, &mut out, None)
+            && out[..ptr_len]
                 .windows(a_name.as_wire().len())
                 .any(|w| w == a_name.as_wire())
         {
@@ -407,7 +407,7 @@ async fn dns_023_ops_008_privacy_level_2_omits_dhcp_names_from_dns() {
     use std::net::Ipv4Addr;
     use std::sync::Arc;
     use std::time::Duration;
-    use wrendns_proto::{NameBuf, Query, build_query, rtype};
+    use wrendns_proto::{NameBuf, build_query, parse_query, rtype};
 
     let h = harness(
         r#"
@@ -451,7 +451,7 @@ match = ["192.0.2.80"]
     let cfg_name = NameBuf::from_presentation("configured-box.lan.test").unwrap();
     let qlen = build_query(&mut qbuf, 1, &cfg_name, rtype::A, 1, true, None).unwrap();
     assert!(
-        tbl.answer(&Query::parse(&qbuf[..qlen]).unwrap(), None, &mut out, None)
+        tbl.answer(&parse_query(&qbuf[..qlen]).unwrap(), None, &mut out, None)
             .is_some(),
         "configured client still answers at privacy level 2"
     );
@@ -459,14 +459,14 @@ match = ["192.0.2.80"]
     let dhcp_name = NameBuf::from_presentation("hidden-lease.lan.test").unwrap();
     let dlen = build_query(&mut qbuf, 2, &dhcp_name, rtype::A, 1, true, None).unwrap();
     assert!(
-        tbl.answer(&Query::parse(&qbuf[..dlen]).unwrap(), None, &mut out, None)
+        tbl.answer(&parse_query(&qbuf[..dlen]).unwrap(), None, &mut out, None)
             .is_none(),
         "DHCP lease name must not enter DNS at privacy level 2"
     );
     let ptr_name = NameBuf::from_presentation("81.2.0.192.in-addr.arpa").unwrap();
     let plen = build_query(&mut qbuf, 3, &ptr_name, rtype::PTR, 1, true, None).unwrap();
     assert!(
-        tbl.answer(&Query::parse(&qbuf[..plen]).unwrap(), None, &mut out, None)
+        tbl.answer(&parse_query(&qbuf[..plen]).unwrap(), None, &mut out, None)
             .is_none(),
         "DHCP lease PTR must not enter DNS at privacy level 2"
     );

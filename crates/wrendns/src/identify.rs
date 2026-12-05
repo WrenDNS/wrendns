@@ -506,7 +506,7 @@ impl Identifier {
                 s.domains_s = now;
             }
         }
-        for ip in announced(&routers, &mdns).into_iter().chain(dhcp.keys()) {
+        for ip in announced(&routers, &mdns).chain(dhcp.keys()) {
             let key = wrendns_telemetry::agg::client_text(octets(IpAddr::V4(*ip)));
             seen.entry(key).or_default().last_s = now;
         }

@@ -815,8 +815,8 @@ mod tests {
     fn ops_008_active_devices_leases_privacy_probe_and_reservation_override() {
         let now = BootMs::new(100_000);
         let unix_now = 1_800_000_000u64;
-        probe::set_active_probe_mac("t515-probe-node");
-        let p_mac = probe::probe_mac("t515-probe-node");
+        super::probe::set_active_probe_mac("t515-probe-node");
+        let p_mac = super::probe::probe_mac("t515-probe-node");
 
         let mk_row = |ip: [u8; 4], client: ClientKey, state: LeaseState, e_ms: i64| LeaseRow {
             addr: Ipv4Addr::from(ip),
@@ -891,7 +891,7 @@ mod tests {
         }];
 
         let (active0, next0) =
-            active_devices_leases(&rows, &names, &reservations, "node-a", 0, now, unix_now);
+            super::active_devices_leases(&rows, &names, &reservations, "node-a", 0, now, unix_now);
         assert_eq!(active0.len(), 2);
         assert_eq!(next0, Some(BootMs::new(150_000)));
         let l0 = &active0[&Ipv4Addr::new(192, 0, 2, 100)];
@@ -909,12 +909,12 @@ mod tests {
 
         // Level 1 still populates DNS/inventory/feed source (views and feeds hash at display).
         let (active1, _) =
-            active_devices_leases(&rows, &names, &reservations, "node-a", 1, now, unix_now);
+            super::active_devices_leases(&rows, &names, &reservations, "node-a", 1, now, unix_now);
         assert_eq!(active1.len(), 2);
 
         // Level 2+: empty table (no lease names in DNS, inventory, or feed).
         let (active2, next2) =
-            active_devices_leases(&rows, &names, &reservations, "node-a", 2, now, unix_now);
+            super::active_devices_leases(&rows, &names, &reservations, "node-a", 2, now, unix_now);
         assert!(active2.is_empty());
         assert_eq!(next2, None);
     }
