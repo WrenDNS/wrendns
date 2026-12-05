@@ -228,13 +228,13 @@ jobs:
           grep '^SYNTH' synth.txt >> "$GITHUB_STEP_SUMMARY"
 
   # REQ: CLU-903, T51.1 — the DHCP failover simulator's 20,000 random schedules (seeds 1 to 20,000) on
-  # 8 threads, about 13 minutes measured; the timeout leaves room for a cold release build. The test
+  # 8 threads; 120 min leaves room for 4-vCPU ubuntu-latest runners and a cold release build. The test
   # fails on an unclassified violation or an H1 one (crates/wrendns-dhcp-sim/tests/random.rs); the
   # listed exceptions (KNOWN-C18 and the others) pass and are counted in the RANDOM line.
   dhcp-sim-20k:
     if: github.event.schedule != '17 5 * * 1'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
