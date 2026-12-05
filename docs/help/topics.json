@@ -2778,10 +2778,20 @@
       "title": "Mark DHCP lease store restored",
       "term": "dhcp-store-restored",
       "summary": "Guarded action marking the lease store restored from backup and starting a long safety wait (Wl) so no new address is handed out while existing leases expire.",
-      "when": "After restoring a host disk image or backup outside WrenDNS.",
-      "example": "Mark restored after restoring an SD card backup.",
+      "when": "After restoring a host disk image, data directory, or configuration backup taken before a lease-time raise on a single-node DHCP server.",
+      "example": "Mark restored after restoring an SD card image or older configuration backup.",
       "caution": "Admin sessions only; typed confirmation is audited.",
-      "docs": "running"
+      "docs": "restoring-a-single-node-dhcp-server"
+    },
+    {
+      "id": "dhcp-restore-exception",
+      "title": "Restoring a single-node DHCP server",
+      "term": "Single-node DHCP restore exception",
+      "summary": "Two single-node DHCP restore cases are documented exceptions with no extra automatic wait: restoring from an old disk image (or data directory copy) and rebuilding from a configuration backup taken before a lease-time raise. Without running the typed \"Mark lease store restored\" action on the DHCP page, one IPv4 address can be handed to two devices at once.",
+      "when": "Before or immediately after restoring a configuration backup, disk image, or data directory on a single node that serves DHCP.",
+      "example": "Restore an SD card image or older backup, verify lease_time_secs, then run DHCP -> Safety wait actions -> Mark lease store restored before handing out new addresses.",
+      "caution": "DHCP lease files stay out of configuration backups and support packages; always use the typed action after an image or pre-raise restore.",
+      "docs": "restoring-a-single-node-dhcp-server"
     },
     {
       "id": "dhcp-wait-end",

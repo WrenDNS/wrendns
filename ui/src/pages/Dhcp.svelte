@@ -9,6 +9,7 @@
   import Drawer from '../lib/components/Drawer.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import GuardedChange from '../lib/components/GuardedChange.svelte';
+  import DhcpRestoreNote from '../lib/components/DhcpRestoreNote.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
 
   type PoolEntry = S['DhcpPoolEntry'];
@@ -453,7 +454,7 @@
             <h3>Safety wait actions</h3>
             <div data-testid="dhcp-action-restored">
               <h4>Lease store restored<HelpButton id="dhcp-store-restored" /></h4>
-              <p class="muted small">Start the long safety wait (Wl) after restoring a backup.</p>
+              <DhcpRestoreNote always testid="dhcp-restore-exception-pointer" />
               <GuardedChange id="dhcp-store-restored" label="Lease store restored" startLabel="Mark lease store restored" disabled={!enabled} onDone={load} />
             </div>
             {#if waitingWl.length}

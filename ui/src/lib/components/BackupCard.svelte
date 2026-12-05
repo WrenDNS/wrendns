@@ -7,6 +7,7 @@
   import { api, ApiError, type BackupResult } from '../api';
   import { session, signedIn } from '../session.svelte';
   import ErrorNote from './ErrorNote.svelte';
+  import DhcpRestoreNote from './DhcpRestoreNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
   const MIN = 12;
@@ -119,6 +120,7 @@
     One file with your settings, users and API tokens, the devices and names you added here, the audit log, and
     statistics history. Restore it on a new machine with <code>wrendns backup restore FILE</code>.
   </p>
+  <DhcpRestoreNote linkToDhcp testid="backup-dhcp-restore-pointer" />
 
   <label class="check">
     <input type="checkbox" bind:checked={withSecrets} data-testid="backup-with-secrets" />
