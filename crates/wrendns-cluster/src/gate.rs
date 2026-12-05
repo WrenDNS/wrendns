@@ -83,11 +83,16 @@ pub enum Feature {
     /// Until every member announces this, the primary publishes the devices without it and the API
     /// refuses to set one.
     ClientOwners,
+    /// REQ: CLU-903, CLU-010 (T51.6; ADR-1132) — DHCP lease replication (`Body::Dhcp` frames,
+    /// serving record, generations, and the DHCP-first member removal gate). An older member skips
+    /// tag 8 frames and cannot acknowledge leases or removals, so a cluster with any member that
+    /// does not announce this refuses DHCP replication / serving.
+    DhcpReplication,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 19] = [
+    pub const ALL: [Feature; 20] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -107,6 +112,7 @@ impl Feature {
         Self::UiUpdates,
         Self::RegistryIds,
         Self::ClientOwners,
+        Self::DhcpReplication,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -131,6 +137,7 @@ impl Feature {
             Self::UiUpdates => "ui_updates",
             Self::RegistryIds => "registry_ids",
             Self::ClientOwners => "client_owners",
+            Self::DhcpReplication => "dhcp_replication",
         }
     }
 
@@ -158,6 +165,7 @@ impl Feature {
             Self::UiUpdates => "updates from the web UI",
             Self::RegistryIds => "the device IDs of configured devices",
             Self::ClientOwners => "the owners of configured devices",
+            Self::DhcpReplication => "DHCP lease replication",
         }
     }
 }
@@ -172,7 +180,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 19] = [
+const ANNOUNCED: [Feature; 20] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -192,6 +200,7 @@ const ANNOUNCED: [Feature; 19] = [
     Feature::UiUpdates,
     Feature::RegistryIds,
     Feature::ClientOwners,
+    Feature::DhcpReplication,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -337,7 +346,8 @@ mod tests {
                 "geoip_databases".to_owned(),
                 "ui_updates".to_owned(),
                 "registry_ids".to_owned(),
-                "client_owners".to_owned()
+                "client_owners".to_owned(),
+                "dhcp_replication".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -463,5 +473,27 @@ mod tests {
         assert_eq!(r.blockers[0].node, "node-c");
         assert!(r.to_string().contains("unknown version"), "{r}");
         assert!(check_members(&[], &[], Feature::PemSecrets).is_ok());
+    }
+
+    // REQ: CLU-010, CLU-903 (T51.6 AC4) — this build announces `dhcp_replication`, and a member
+    // whose build does not (or a registered member that has never reported) is refused.
+    #[test]
+    fn clu_010_the_gate_lists_a_member_without_dhcp_replication() {
+        assert!(knows(&own_features(), Feature::DhcpReplication));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::Locations, Feature::ClientOwners]);
+        let ms = [
+            ("pi-a", "1.6.0", all.as_slice()),
+            ("pi-b", "1.5.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::DhcpReplication).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.5.0, which does not know DHCP lease replication; upgrade it first"
+        );
+        let r = check_members(&[], &["pi-c".to_owned()], Feature::DhcpReplication).unwrap_err();
+        assert_eq!(r.blockers[0].node, "pi-c");
     }
 }
