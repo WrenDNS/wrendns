@@ -178,16 +178,18 @@ fn format_refusals(reasons: &[SwitchOnRefusal], now_ms: i64) -> String {
     format!("DHCP serving refused: {}", parts.join("; "))
 }
 
-/// REQ: OPS-905, API-902 (T51.3 stage 3) — guarded switch-on (`dhcp-serve`, `Immediate`).
+/// REQ: OPS-905, API-902 (T51.3 stage 3; owner Q1 Option B decided 2026-12-05) — guarded
+/// switch-on (`dhcp-serve`, `Immediate`).
 pub(crate) struct DhcpServe {
-    /// Policy when a configured UniFi gateway cannot be read (owner Q1 default: `Refuse`).
+    /// Policy when a configured UniFi gateway cannot be read (owner decision 2026-12-05:
+    /// `WarnAndAudit`).
     pub(crate) unreadable_policy: UnreadablePolicy,
 }
 
 impl Default for DhcpServe {
     fn default() -> Self {
         Self {
-            unreadable_policy: UnreadablePolicy::Refuse,
+            unreadable_policy: UnreadablePolicy::WarnAndAudit,
         }
     }
 }
@@ -199,6 +201,13 @@ impl DhcpServe {
             unreadable_policy: policy,
         }
     }
+}
+
+struct EnablePreview {
+    warnings: Vec<String>,
+    checks: Vec<GuardedCheck>,
+    acknowledgements: Vec<String>,
+    pool_count: usize,
 }
 
 impl Applier for DhcpServe {
@@ -237,14 +246,15 @@ impl Applier for DhcpServe {
             ));
         }
 
-        let (warnings, checks, pool_count) = self.build_enable_preview(cx)?;
+        let preview = self.build_enable_preview(cx)?;
         Ok(Checked {
             effect: format!(
-                "Enables DHCPv4 serving on {} for {pool_count} pool(s). Single-node mode (section 1.1): no failover standby.",
-                cx.node
+                "Enables DHCPv4 serving on {} for {} pool(s). Single-node mode (section 1.1): no failover standby.",
+                cx.node, preview.pool_count
             ),
-            warnings,
-            checks,
+            warnings: preview.warnings,
+            checks: preview.checks,
+            acknowledgements: preview.acknowledgements,
             weakening: true,
             ..Checked::default()
         })
@@ -252,10 +262,7 @@ impl Applier for DhcpServe {
 }
 
 impl DhcpServe {
-    fn build_enable_preview(
-        &self,
-        cx: &CheckCx<'_>,
-    ) -> Result<(Vec<String>, Vec<GuardedCheck>, usize), Problem> {
+    fn build_enable_preview(&self, cx: &CheckCx<'_>) -> Result<EnablePreview, Problem> {
         let status = cx.host.dhcp_status();
         let obs = cx.host.dhcp_observations();
         let router_view = cx.host.dhcp_router_view();
@@ -335,8 +342,22 @@ impl DhcpServe {
 
         let warnings = build_enable_warnings(warnings, &obs);
         let checks = build_enable_checks(min_secs, &router_view.gateway_status);
+        let mut acknowledgements = Vec::new();
+        if self.unreadable_policy == UnreadablePolicy::WarnAndAudit
+            && let GatewayReadStatus::Unreadable { routers } = &router_view.gateway_status
+        {
+            acknowledgements.push(format!(
+                "I verified that DHCP is off or non-overlapping on unreadable UniFi router(s): {}",
+                routers.join(", ")
+            ));
+        }
 
-        Ok((warnings, checks, pools.len()))
+        Ok(EnablePreview {
+            warnings,
+            checks,
+            acknowledgements,
+            pool_count: pools.len(),
+        })
     }
 }
 

@@ -128,4 +128,17 @@ pub(crate) fn render(w: &mut PromWriter) {
             flag,
         );
     }
+
+    w.family(
+        "wrendns_dhcp_unifi_unreadable",
+        "gauge",
+        "Whether a configured UniFi gateway could not be read for DHCP router-overlap checks (1 = unreadable, 0 = readable or none configured).",
+    );
+    for p in &status.pools {
+        w.sample(
+            "wrendns_dhcp_unifi_unreadable",
+            &[("pool", p.pool.as_str())],
+            u64::from(p.unifi_unreadable),
+        );
+    }
 }

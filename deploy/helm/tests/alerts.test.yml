@@ -321,6 +321,10 @@ tests:
         values: "1x15"
       - series: 'wrendns_dhcp_serving_held_back{job="wrendns-metrics",instance="node-b",pool="guest"}'
         values: "0x15"
+      - series: 'wrendns_dhcp_unifi_unreadable{job="wrendns-metrics",instance="node-a",pool="lan"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_unifi_unreadable{job="wrendns-metrics",instance="node-b",pool="guest"}'
+        values: "0x15"
     alert_rule_test:
       # Quiet before `for:` elapses or before counter increase.
       - eval_time: 0m
@@ -337,6 +341,9 @@ tests:
         exp_alerts: []
       - eval_time: 2m
         alertname: DHCPServingHeldBack
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: DHCPUnifiUnreadable
         exp_alerts: []
       # Firing on node-a/lan only; node-b/guest stays quiet on all five.
       - eval_time: 2m
@@ -369,3 +376,9 @@ tests:
           - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
             exp_annotations:
               summary: "DHCP serving on pool lan (node-a) is held back by the switch-on safety guard; check the DHCP page for the refusal reason."
+      - eval_time: 7m
+        alertname: DHCPUnifiUnreadable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
+            exp_annotations:
+              summary: "DHCP pool lan on node-a cannot read a configured UniFi gateway to verify router DHCP overlap; check the router integration."

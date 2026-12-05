@@ -3809,7 +3809,7 @@
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
         "dhcp_serve": {
-          "description": "REQ: OPS-905 (T51.3 stage 1, ADR-1132) - this node's own intent to serve DHCP. Node-local,\nnever shared. A validation error while true in this build: the guarded switch-on does not\nexist yet, and a node always starts listen-only.",
+          "description": "REQ: OPS-905, API-901 (T51.3, ADR-1132; owner Q2 Option A) - this node's own intent to\nserve DHCP. Node-local, never shared. May be set in the config file or via the guarded\n`dhcp-serve` entry; the node still starts listen-only at every start and serves only after\nits switch-on guard passes (minimum listen-only elapsed, no foreign server, no known UniFi\noverlap), raising `DHCPServingHeldBack` until clear.",
           "type": "boolean",
           "default": false
         },

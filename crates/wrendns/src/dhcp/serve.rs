@@ -510,8 +510,9 @@ pub(crate) fn recheck_serving_guard(
         pools: &pool_ranges,
         router_ranges: &router_ranges,
         gateway_status: &gateway_status,
-        // Owner Q1 default: fail closed when a configured UniFi gateway cannot be read.
-        unreadable_policy: UnreadablePolicy::Refuse,
+        // Owner Q1 Option B (decided 2026-12-05): allow with preview warning, extra ack, audit
+        // note, and DHCPUnifiUnreadable alert until the gateway reads cleanly.
+        unreadable_policy: UnreadablePolicy::WarnAndAudit,
     })
 }
 
@@ -1112,6 +1113,29 @@ mod tests {
         let clean_obs = ObserveState::default();
         let r3 = recheck_serving_guard(&cfg, "lan", &node, &clean_obs, &[], &[], t0.plus(700_000));
         assert!(matches!(r3, SwitchOnOutcome::Allowed { .. }));
+
+        // Unreadable UniFi gateway under owner Q1 Option B (`WarnAndAudit`): allowed with warning
+        // naming the gateway (while DHCPUnifiUnreadable alert fires until a read succeeds).
+        let mut unreadable_obs = ObserveState::default();
+        unreadable_obs.set_unifi_unreadable(true);
+        let routers = vec!["udm".to_owned()];
+        let r4 = recheck_serving_guard(
+            &cfg,
+            "lan",
+            &node,
+            &unreadable_obs,
+            &[],
+            &routers,
+            t0.plus(700_000),
+        );
+        match r4 {
+            SwitchOnOutcome::Allowed { warnings } => {
+                assert!(warnings.iter().any(|w| w.contains("udm")));
+            }
+            SwitchOnOutcome::Refused(r) => {
+                panic!("expected WarnAndAudit to allow with warning, got {r:?}")
+            }
+        }
         let _ = BTreeMap::<Ipv4Addr, BootMs>::new();
     }
 }
