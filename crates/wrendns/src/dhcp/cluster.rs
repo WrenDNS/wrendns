@@ -857,6 +857,7 @@ impl ClusterDhcp {
     }
 
     /// Computes rule 4's `*B*ack` bound for `row` across every peer in `record.set`.
+    #[allow(clippy::option_option)]
     pub(crate) fn back_bound_for(&self, row: Option<&LeaseRow>) -> Option<Option<BootMs>> {
         let rec = self.record_state.effective.as_ref()?;
         back_bound_with_iter_mut(
@@ -1863,6 +1864,7 @@ impl ClusterDhcp {
         self.removal_waiters.retain(|w| !w.reply.is_closed());
     }
 
+    #[allow(clippy::too_many_lines)]
     fn tick_primary(&mut self, ctx: &mut ApplyCtx<'_>, now: BootMs) {
         let epoch = self.cluster.role().1.max(1);
         let own_heads = self.heads.record_heads(&ctx.node_state.gens);
