@@ -584,10 +584,25 @@ pub struct ManifestMsg {
 #[derive(Clone, PartialEq, Message)]
 pub struct Leaving {}
 
+/// REQ: CLU-903 (T51.6; ADR-1132) — a DHCP lease-replication or serving-record message carried on
+/// its own bounded per-peer lane of the cluster stream so lease traffic never starves election
+/// RPCs (`elect.ask`, 2 s deadline). `epoch` is the sender's cluster epoch so the receiver fences
+/// a stale primary (`Cluster::observe_peer_epoch`) before delivering or acknowledging the message.
+/// An older peer skips unknown tag 8 (prost ignores unknown fields).
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct DhcpFrame {
+    #[prost(uint64, tag = "1")]
+    pub epoch: u64,
+    #[prost(string, tag = "2")]
+    pub kind: String,
+    #[prost(bytes = "vec", tag = "3")]
+    pub payload: Vec<u8>,
+}
+
 /// One message on a stream.
 #[derive(Clone, PartialEq, Message)]
 pub struct Frame {
-    #[prost(oneof = "Body", tags = "1, 2, 3, 4, 5, 6, 7")]
+    #[prost(oneof = "Body", tags = "1, 2, 3, 4, 5, 6, 7, 8")]
     pub body: Option<Body>,
 }
 
@@ -609,6 +624,8 @@ pub enum Body {
     RpcResponse(RpcResponse),
     #[prost(message, tag = "7")]
     Leaving(Leaving),
+    #[prost(message, tag = "8")]
+    Dhcp(DhcpFrame),
 }
 
 /// A frame with its length prefix.
@@ -1200,5 +1217,39 @@ mod tests {
         .encode_to_vec();
         body.extend_from_slice(&[0x98, 0x06, 0x07]); // field 99, varint 7
         assert_eq!(Heartbeat::decode(&body[..]).unwrap().qps, 3);
+    }
+
+    // REQ: CLU-903, CLU-010 (T51.6) — `Body::Dhcp` round-trips at tag 8 and an older N-1 frame
+    // decoder (tags 1..=7 only) ignores it cleanly instead of failing the stream.
+    #[test]
+    fn clu_903_dhcp_frame_round_trips_and_n1_skips_tag_8() {
+        #[derive(Clone, PartialEq, Message)]
+        struct FrameN1 {
+            #[prost(oneof = "BodyN1", tags = "1, 7")]
+            body: Option<BodyN1>,
+        }
+        #[derive(Clone, PartialEq, prost::Oneof)]
+        enum BodyN1 {
+            #[prost(message, tag = "1")]
+            Hello(Box<Hello>),
+            #[prost(message, tag = "7")]
+            Leaving(Leaving),
+        }
+
+        let dhcp = DhcpFrame {
+            epoch: 7,
+            kind: "dhcp.lease".into(),
+            payload: b"{\"ip\":\"10.0.0.10\"}".to_vec(),
+        };
+        let frame = Frame {
+            body: Some(Body::Dhcp(dhcp.clone())),
+        };
+        let mut wire = encode(&frame);
+        let decoded = decode_all(&mut wire).unwrap();
+        assert_eq!(decoded, vec![frame.clone()]);
+        assert_eq!(wire.len(), 0);
+
+        let old = FrameN1::decode(&frame.encode_to_vec()[..]).unwrap();
+        assert_eq!(old.body, None);
     }
 }

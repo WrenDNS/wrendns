@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -40,8 +40,40 @@ use crate::pki::{CLUSTER_NAME, CLUSTER_NAME_NEXT};
 use crate::sync::{BlobRef, BlobStore, ClusterManifest, Signed};
 use crate::token::Token;
 use crate::wire::{
-    self, Body, Frame, Heartbeat, Hello, KeyShare, ManifestMsg, PROTOCOL, RpcRequest, RpcResponse,
+    self, Body, DhcpFrame, Frame, Heartbeat, Hello, KeyShare, ManifestMsg, PROTOCOL, RpcRequest,
+    RpcResponse,
 };
+
+/// REQ: CLU-903 (T51.6; ADR-1132) — per-peer outbound queue cap for the dedicated DHCP lane.
+/// Kept separate from the 64-slot RPC outbox so DHCP lease floods never starve `elect.ask`.
+pub const DHCP_LANE_CAP: usize = 64;
+
+/// REQ: CLU-903 (T51.6) — largest payload accepted on [`Cluster::send_dhcp`], leaving headroom
+/// below [`wire::MAX_FRAME`].
+pub const MAX_DHCP_FRAME_PAYLOAD: usize = 512 * 1024;
+
+/// REQ: CLU-903 (T51.6; ADR-1132) — an inbound event on the cluster DHCP lane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboundDhcp {
+    /// A peer finished its `Hello` on a new stream (triggers rule 6 head comparison on every
+    /// connection).
+    PeerConnected { peer: String },
+    /// A DHCP replication or serving-record frame received from `peer` after fencing
+    /// ([`Cluster::observe_peer_epoch`]) has already run on `frame.epoch`.
+    Frame { peer: String, frame: DhcpFrame },
+}
+
+/// REQ: CLU-903, CLU-005 (T51.6 AC5) — measured round-trip times of `elect.ask` vote/renewal RPCs
+/// sent by this node, so flood benchmarks and monitoring can confirm DHCP replication never
+/// starves election traffic.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ElectAskRtt {
+    pub count: u64,
+    pub errors: u64,
+    pub last_ms: Option<u64>,
+    pub max_ms: u64,
+    pub sum_ms: u64,
+}
 
 /// Heartbeat interval; a peer silent for three intervals is down.
 pub const HEARTBEAT: Duration = Duration::from_secs(5);
@@ -929,6 +961,18 @@ pub struct Cluster {
     /// dials as its main link, the one the voter mesh keeps, the one the peer dialed): each is
     /// listed, newest last, and leaves the list only when it ends.
     outbox: Mutex<HashMap<String, Vec<tokio::sync::mpsc::Sender<Frame>>>>,
+    /// REQ: CLU-903 (T51.6; ADR-1132) — dedicated per-peer bounded DHCP replication lane
+    /// (`DHCP_LANE_CAP`), separate from `outbox` so lease floods never starve `elect.ask`.
+    dhcp_outbox: Mutex<HashMap<String, Vec<tokio::sync::mpsc::Sender<DhcpFrame>>>>,
+    /// REQ: CLU-903 (T51.6) — bounded inbox delivering fenced [`InboundDhcp`] events to the DHCP
+    /// thread without blocking stream readers.
+    dhcp_inbox: Mutex<Option<tokio::sync::mpsc::Sender<InboundDhcp>>>,
+    dhcp_outbox_dropped: AtomicU64,
+    dhcp_inbox_dropped: AtomicU64,
+    /// REQ: CLU-903 (T51.6; rule 6) — when enabled on an eligible non-witness node, [`mesh`]
+    /// keeps a stream to every other eligible non-witness member in every failover mode.
+    dhcp_mesh: AtomicBool,
+    mesh_wake: Notify,
     /// REQ: CLU-001, CLU-005 (T24.38, ADR-1018) — how many streams are open to each peer (counted
     /// from its Hello to the end of the stream): a peer is `connected` while there is one.
     live_streams: Mutex<HashMap<String, u32>>,
@@ -957,6 +1001,10 @@ pub struct Cluster {
     lease_ok: std::sync::atomic::AtomicBool,
     /// REQ: CLU-005 (T24.26) — when this primary's lease lapsed, until a majority renews it.
     lease_lapsed_at: Mutex<Option<std::time::Instant>>,
+    /// REQ: CLU-903, CLU-005 (T51.6 AC5) — count of unexpected primary election lease lapses.
+    lease_lapses: AtomicU64,
+    /// REQ: CLU-903, CLU-005 (T51.6 AC5) — `elect.ask` round-trip timings.
+    elect_ask_rtt: Mutex<ElectAskRtt>,
     failover_view: Mutex<crate::failover::FailoverView>,
     /// REQ: CLU-009 (T24.33) — the last vote reply each voter gave this node (the Cluster page's
     /// view of a witness).
@@ -1191,6 +1239,12 @@ impl Cluster {
             fence: Mutex::new(()),
             config_source: Mutex::new("file".into()),
             outbox: Mutex::new(HashMap::new()),
+            dhcp_outbox: Mutex::new(HashMap::new()),
+            dhcp_inbox: Mutex::new(None),
+            dhcp_outbox_dropped: AtomicU64::new(0),
+            dhcp_inbox_dropped: AtomicU64::new(0),
+            dhcp_mesh: AtomicBool::new(false),
+            mesh_wake: Notify::new(),
             live_streams: Mutex::new(HashMap::new()),
             link_drops: Mutex::new(LinkLog::default()),
             instance: format!("{:016x}", rand::random::<u64>()),
@@ -1211,6 +1265,8 @@ impl Cluster {
             // ADR-056 — a primary in automatic failover waits for its first renewal.
             lease_ok: std::sync::atomic::AtomicBool::new(!wait_for_lease),
             lease_lapsed_at: Mutex::new(None),
+            lease_lapses: AtomicU64::new(0),
+            elect_ask_rtt: Mutex::new(ElectAskRtt::default()),
             failover_view: Mutex::new(crate::failover::FailoverView::default()),
             voter_replies: Mutex::new(std::collections::BTreeMap::new()),
             cert_gen: AtomicU64::new(0),
@@ -1456,6 +1512,7 @@ impl Cluster {
                 format!("handing over for {why}"),
             );
         } else if was && !ok && self.is_primary() {
+            self.lease_lapses.fetch_add(1, Ordering::Relaxed);
             *self
                 .lease_lapsed_at
                 .lock()
@@ -1558,6 +1615,113 @@ impl Cluster {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.6 AC5) — how many unexpected primary election lease lapses
+    /// occurred in this process.
+    pub fn lease_lapses(&self) -> u64 {
+        self.lease_lapses.load(Ordering::Relaxed)
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.6 AC5) — records one completed or failed `elect.ask` call.
+    pub(crate) fn record_elect_ask_rtt(&self, took_ms: u64, ok: bool) {
+        let mut r = self
+            .elect_ask_rtt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if ok {
+            r.count = r.count.saturating_add(1);
+            r.last_ms = Some(took_ms);
+            r.max_ms = r.max_ms.max(took_ms);
+            r.sum_ms = r.sum_ms.saturating_add(took_ms);
+        } else {
+            r.errors = r.errors.saturating_add(1);
+        }
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.6 AC5) — snapshot of `elect.ask` round-trip measurements.
+    pub fn elect_ask_rtt(&self) -> ElectAskRtt {
+        self.elect_ask_rtt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// REQ: CLU-903 (T51.6) — attaches (or detaches with `None`) the bounded queue that receives
+    /// fenced [`InboundDhcp`] events for the DHCP thread.
+    pub fn set_dhcp_inbox(&self, tx: Option<tokio::sync::mpsc::Sender<InboundDhcp>>) {
+        *self
+            .dhcp_inbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = tx;
+    }
+
+    /// REQ: CLU-903 (T51.6; rule 6) — enables or disables full-mesh dialing between eligible
+    /// non-witness nodes in [`mesh`], including in manual failover mode.
+    pub fn set_dhcp_mesh(&self, on: bool) {
+        let was = self.dhcp_mesh.swap(on, Ordering::AcqRel);
+        if on && !was {
+            self.mesh_wake.notify_one();
+        }
+    }
+
+    /// REQ: CLU-903 (T51.6; rule 6) — whether DHCP serving-node meshing is enabled.
+    pub fn dhcp_mesh_enabled(&self) -> bool {
+        self.dhcp_mesh.load(Ordering::Acquire)
+    }
+
+    /// REQ: CLU-903 (T51.6; ADR-1132) — queues a DHCP replication frame on `peer`'s dedicated
+    /// bounded lane ([`DHCP_LANE_CAP`]). Never blocks; drops and counts overflow or oversized
+    /// frames so lease bursts never stall or starve `elect.ask` RPCs.
+    pub fn send_dhcp(&self, peer: &str, frame: DhcpFrame) -> bool {
+        if frame.payload.len() > MAX_DHCP_FRAME_PAYLOAD {
+            self.dhcp_outbox_dropped.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        let Some(tx) = self.dhcp_sender(peer) else {
+            return false;
+        };
+        match tx.try_send(frame) {
+            Ok(()) => true,
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                self.dhcp_outbox_dropped.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    }
+
+    /// REQ: CLU-903 (T51.6) — count of outbound DHCP frames dropped due to per-peer lane cap or
+    /// oversize payload.
+    pub fn dhcp_outbox_dropped(&self) -> u64 {
+        self.dhcp_outbox_dropped.load(Ordering::Relaxed)
+    }
+
+    /// REQ: CLU-903 (T51.6) — count of inbound DHCP events dropped because the DHCP inbox was full.
+    pub fn dhcp_inbox_dropped(&self) -> u64 {
+        self.dhcp_inbox_dropped.load(Ordering::Relaxed)
+    }
+
+    fn deliver_dhcp(&self, ev: InboundDhcp) {
+        let tx = self
+            .dhcp_inbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(tx) = tx else {
+            return;
+        };
+        if let Err(tokio::sync::mpsc::error::TrySendError::Full(_)) = tx.try_send(ev) {
+            self.dhcp_inbox_dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn dhcp_sender(&self, peer: &str) -> Option<tokio::sync::mpsc::Sender<DhcpFrame>> {
+        self.dhcp_outbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(peer)
+            .and_then(|v| v.iter().rev().find(|tx| !tx.is_closed()).cloned())
     }
 
     /// Records a vote this node granted, in the event log.
@@ -1769,6 +1933,10 @@ impl Cluster {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(node);
         self.outbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(node);
+        self.dhcp_outbox
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(node);
@@ -2169,30 +2337,47 @@ impl Cluster {
     }
 
     /// Fencing (ADR-051): a primary that hears of a higher epoch steps down at once.
-    fn observe_epoch(&self, epoch: u64, from: &str) {
+    ///
+    /// REQ: CLU-903 (T51.6; ADR-1132) — public fencing entry so DHCP lease-replication messages
+    /// (and other epoch-bearing protocols) demote a stale primary before processing or
+    /// acknowledging the message. Ignores non-voters (`may_announce_epoch`). Returns `true` when
+    /// `epoch` raised this node's epoch.
+    pub fn observe_peer_epoch(&self, peer: &str, epoch: u64) -> bool {
         let (role, mine) = self.role();
-        if epoch > mine && !self.may_announce_epoch(from) {
+        if epoch <= mine {
+            return false;
+        }
+        if !self.may_announce_epoch(peer) {
             // Hellos and heartbeats aren't signed: a member that can't vote (a resolver pod)
             // could otherwise fence the primary and freeze the cluster with one frame.
             debug!(
                 epoch,
-                from, "ignoring a newer epoch from a member that can't vote"
+                from = peer,
+                "ignoring a newer epoch from a member that can't vote"
             );
-            return;
+            return false;
         }
-        if epoch > mine {
-            if role == Role::Primary {
-                warn!(epoch, mine, from, "a newer primary exists: stepping down");
-                self.event(
-                    "fenced",
-                    &self.identity.meta.node_id,
-                    format!("epoch {epoch} from {from} is newer than ours ({mine}); now a replica"),
-                );
-            }
-            if let Err(e) = self.set_role(Role::Replica, epoch) {
-                warn!("cluster: can't record the newer epoch: {e}");
-            }
+        if matches!(role, Role::Primary | Role::Emergency) {
+            warn!(
+                epoch,
+                mine,
+                from = peer,
+                "a newer primary exists: stepping down"
+            );
+            self.event(
+                "fenced",
+                &self.identity.meta.node_id,
+                format!("epoch {epoch} from {peer} is newer than ours ({mine}); now a replica"),
+            );
         }
+        if let Err(e) = self.set_role(Role::Replica, epoch) {
+            warn!("cluster: can't record the newer epoch: {e}");
+        }
+        true
+    }
+
+    fn observe_epoch(&self, epoch: u64, from: &str) {
+        let _ = self.observe_peer_epoch(from, epoch);
     }
 
     /// Records an event (newest last; the oldest are dropped past [`MAX_EVENTS`]).
@@ -2903,6 +3088,7 @@ impl Cluster {
                 if self.is_primary() {
                     self.record_member(&h.node_id);
                 }
+                self.deliver_dhcp(InboundDhcp::PeerConnected { peer: h.node_id });
                 return Ok(());
             }
             Some(Body::Heartbeat(mut hb)) => {
@@ -3135,6 +3321,15 @@ impl Cluster {
                     sig: m.sig,
                 })));
             }
+            Some(Body::Dhcp(d)) => {
+                let id = peer.as_ref().ok_or("dhcp frame before Hello")?.clone();
+                drop(members);
+                // REQ: CLU-903 (T51.6; ADR-1132) — fence before delivering so a stale primary
+                // steps down before the DHCP thread can process or acknowledge the frame.
+                let _ = self.observe_peer_epoch(&id, d.epoch);
+                self.deliver_dhcp(InboundDhcp::Frame { peer: id, frame: d });
+                return Ok(());
+            }
             // `Leaving` is taken by the stream reader before a frame gets here.
             None | Some(Body::Leaving(_)) => {}
         }
@@ -3324,11 +3519,12 @@ fn handle_frames(
     Ok(false)
 }
 
-/// A stream's entry in the outbox, removed when the stream ends (or its task is dropped).
+/// A stream's entry in the outboxes, removed when the stream ends (or its task is dropped).
 struct Listed {
     cluster: Arc<Cluster>,
     peer: String,
     tx: tokio::sync::mpsc::Sender<Frame>,
+    dhcp_tx: tokio::sync::mpsc::Sender<DhcpFrame>,
 }
 
 impl Drop for Listed {
@@ -3344,7 +3540,61 @@ impl Drop for Listed {
                 outbox.remove(&self.peer);
             }
         }
+        drop(outbox);
+        let mut dhcp_outbox = self
+            .cluster
+            .dhcp_outbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(v) = dhcp_outbox.get_mut(&self.peer) {
+            v.retain(|t| !t.same_channel(&self.dhcp_tx));
+            if v.is_empty() {
+                dhcp_outbox.remove(&self.peer);
+            }
+        }
     }
+}
+
+/// Creates the per-stream RPC and DHCP outbound channels and registers them for `peer` until the
+/// returned [`Listed`] guard drops.
+fn register_stream_lanes(
+    cluster: &Arc<Cluster>,
+    peer: Option<&str>,
+) -> (
+    Option<Listed>,
+    tokio::sync::mpsc::Receiver<Frame>,
+    tokio::sync::mpsc::Receiver<DhcpFrame>,
+) {
+    // RPC frames for this peer go out on this stream (CLU-002).
+    let (out_tx, outbox) = tokio::sync::mpsc::channel::<Frame>(64);
+    // REQ: CLU-903 (T51.6; ADR-1132) — DHCP replication frames use their own bounded lane so
+    // bursts never fill the RPC outbox or delay `elect.ask`.
+    let (dhcp_tx, dhcp_rx) = tokio::sync::mpsc::channel::<DhcpFrame>(DHCP_LANE_CAP);
+    // REQ: CLU-001, CLU-005 (T24.38, ADR-1018) — listed next to the peer's other streams, and
+    // taken off again when this one ends: it never replaces another stream's entry.
+    let listed = peer.map(|p| {
+        cluster
+            .outbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(p.to_owned())
+            .or_default()
+            .push(out_tx.clone());
+        cluster
+            .dhcp_outbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(p.to_owned())
+            .or_default()
+            .push(dhcp_tx.clone());
+        Listed {
+            cluster: Arc::clone(cluster),
+            peer: p.to_owned(),
+            tx: out_tx,
+            dhcp_tx,
+        }
+    });
+    (listed, outbox, dhcp_rx)
 }
 
 /// Sends our Hello, then heartbeats, until the receiver goes away.
@@ -3366,24 +3616,7 @@ async fn write_frames(
     // REQ: CLU-013 — the canary head reaches only its peers (`head_for`).
     let mut canaries = cluster.canary.subscribe();
     let mut changed = cluster.local_changed.subscribe();
-    // RPC frames for this peer go out on this stream (CLU-002).
-    let (out_tx, mut outbox) = tokio::sync::mpsc::channel::<Frame>(64);
-    // REQ: CLU-001, CLU-005 (T24.38, ADR-1018) — listed next to the peer's other streams, and
-    // taken off again when this one ends: it never replaces another stream's entry.
-    let _listed = peer.as_ref().map(|p| {
-        cluster
-            .outbox
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(p.clone())
-            .or_default()
-            .push(out_tx.clone());
-        Listed {
-            cluster: Arc::clone(&cluster),
-            peer: p.clone(),
-            tx: out_tx,
-        }
-    });
+    let (_listed, mut outbox, mut dhcp_rx) = register_stream_lanes(&cluster, peer.as_deref());
     let mut tick = tokio::time::interval(HEARTBEAT);
     tick.tick().await;
     // A heartbeat right away, so the peer can echo it and both sides know the round-trip
@@ -3427,6 +3660,12 @@ async fn write_frames(
             f
         } else {
             tokio::select! {
+                biased;
+                // REQ: CLU-005 (T24.38, ADR-1018) — the stream ends on purpose: say so, last.
+                () = bye.notified() => {
+                    let _ = tx.send_data(Bytes::from(wire::encode(&leaving_frame()))).await;
+                    return;
+                }
                 _ = tick.tick() => cluster.heartbeat(&echo),
                 r = changed.changed() => {
                     if r.is_err() { return; }
@@ -3444,12 +3683,12 @@ async fn write_frames(
                     pending = cluster.head_for(peer.as_deref());
                     continue;
                 }
+                // REQ: CLU-903 (T51.6; ADR-1132) — control RPCs (including `elect.ask`) always
+                // preempt the dedicated DHCP lane below.
                 Some(f) = outbox.recv() => f,
-                // REQ: CLU-005 (T24.38, ADR-1018) — the stream ends on purpose: say so, last.
-                () = bye.notified() => {
-                    let _ = tx.send_data(Bytes::from(wire::encode(&leaving_frame()))).await;
-                    return;
-                }
+                Some(d) = dhcp_rx.recv() => Frame {
+                    body: Some(Body::Dhcp(d)),
+                },
             }
         };
         if tx
@@ -3874,26 +4113,53 @@ async fn join_one(
     serde_json::from_slice(&bytes).map_err(|e| format!("{url}: bad join response: {e}"))
 }
 
-/// In automatic failover, keeps a stream to every other voter (ADR-056): votes need one.
-/// Of each pair, the node with the lower ID dials; the other side gets an inbound stream.
+/// REQ: CLU-005, CLU-903 (ADR-056, T51.6 rule 6) — whether this node should dial `n` in [`mesh`]:
+/// of each pair, the lower node ID dials. Under automatic failover, every voter pair connects;
+/// when `dhcp_mesh` is on and this node is an eligible non-witness node, every eligible non-witness
+/// pair connects in manual mode too so DHCP serving nodes can always compare heads and replicate.
+pub(crate) fn should_mesh_peer(
+    id: &Identity,
+    n: &crate::node::NodeRecord,
+    auto: bool,
+    dhcp_mesh: bool,
+) -> bool {
+    if n.node_id <= id.meta.node_id {
+        return false;
+    }
+    let for_auto = auto && n.voter();
+    let for_dhcp = dhcp_mesh
+        && id.meta.eligible
+        && !id.meta.witness
+        && n.eligible
+        && !n.witness
+        && !n.ephemeral;
+    for_auto || for_dhcp
+}
+
+/// Keeps a stream to every other voter in automatic failover (ADR-056) and, when DHCP meshing is
+/// enabled (REQ: CLU-903, T51.6 rule 6), to every other eligible non-witness member in every
+/// failover mode. Of each pair, the node with the lower ID dials; the other side gets an inbound
+/// stream.
 pub async fn mesh(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>) {
     let dialing: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
     loop {
         tokio::select! {
             _ = stop.changed() => return,
+            () = cluster.mesh_wake.notified() => {}
             () = tokio::time::sleep(Duration::from_secs(3)) => {}
         }
         let id = cluster.identity.reload();
         let Ok(cfg) = client_config(&id) else {
             continue;
         };
-        if !crate::failover::active(&id) {
+        let auto = crate::failover::active(&id);
+        let dhcp_mesh = cluster.dhcp_mesh_enabled() && id.meta.eligible && !id.meta.witness;
+        if !auto && !dhcp_mesh {
             continue;
         }
-        let me = id.meta.node_id.clone();
         let reachable = cluster.reachable_peers();
         for n in id.registry() {
-            if !n.voter() || n.node_id <= me || reachable.contains(&n.node_id) {
+            if !should_mesh_peer(&id, &n, auto, dhcp_mesh) || reachable.contains(&n.node_id) {
                 continue;
             }
             if !dialing
@@ -3916,7 +4182,7 @@ pub async fn mesh(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>) {
                         _ = stop.changed() => break,
                         r = stream_once(Arc::clone(&c), url, Arc::clone(&cfg), false, Arc::new(Switch::default())) => {
                             if let Err(e) = r {
-                                debug!(%url, "voter stream: {e}");
+                                debug!(%url, "mesh stream: {e}");
                             }
                         }
                     }

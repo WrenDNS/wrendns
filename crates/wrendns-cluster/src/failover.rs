@@ -527,25 +527,38 @@ fn dispatch(
                     match c.call(&to, KIND, body, ASK_DEADLINE).await {
                         Ok(b) => match serde_json::from_slice::<Reply>(&b) {
                             Ok(r) => {
+                                let took_ms =
+                                    u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX);
+                                c.record_elect_ask_rtt(took_ms, true);
                                 debug!(
                                     voter = %to,
                                     round = ask.round,
                                     pre = ask.pre,
                                     granted = r.granted,
-                                    took_ms = u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX),
+                                    took_ms,
                                     "cluster: vote answer"
                                 );
                                 let _ = tx.send((to, r)).await;
                             }
-                            Err(e) => debug!(voter = %to, "cluster: vote answer unreadable: {e}"),
+                            Err(e) => {
+                                let took_ms =
+                                    u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX);
+                                c.record_elect_ask_rtt(took_ms, false);
+                                debug!(voter = %to, "cluster: vote answer unreadable: {e}");
+                            }
                         },
-                        Err(e) => debug!(
-                            voter = %to,
-                            round = ask.round,
-                            pre = ask.pre,
-                            took_ms = u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX),
-                            "cluster: no vote answer: {e}"
-                        ),
+                        Err(e) => {
+                            let took_ms =
+                                u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            c.record_elect_ask_rtt(took_ms, false);
+                            debug!(
+                                voter = %to,
+                                round = ask.round,
+                                pre = ask.pre,
+                                took_ms,
+                                "cluster: no vote answer: {e}"
+                            );
+                        }
                     }
                 });
             }
