@@ -2994,11 +2994,16 @@ mod tests {
             std::fs::copy(&rec_src, &rec_bak).unwrap();
 
             // Restart primary, write 2 more leases in a new generation, replicate to standby.
+            // Rule 5 runs `W` (not `Wl`) on a normal restart of a manual active.
             start_rt(&p_rt, &cfg, cl.pdir.path(), &cl.primary, "primary", true);
             wait_until(
                 "primary normal restart checked without Wl",
                 Duration::from_secs(10),
-                || own_node_view(&p_rt).is_some_and(|n| n.checked && n.current && n.wait.is_none()),
+                || {
+                    own_node_view(&p_rt).is_some_and(|n| {
+                        n.checked && n.current && n.wait.as_ref().is_none_or(|w| w.kind != "Wl")
+                    })
+                },
             )
             .await;
             let ip_new_1 = Ipv4Addr::new(192, 0, 2, 130);

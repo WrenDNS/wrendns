@@ -151,7 +151,8 @@ EOF
 }
 
 start_serving_ctr() { # tag ip
-  local tag=$1 ip=$2 ctr="dhcp-clu-$tag"
+  local tag=$1 ip=$2
+  local ctr="dhcp-clu-$tag"
   docker rm -f "$ctr" >/dev/null 2>&1 || true
   docker run -d --name "$ctr" \
     --network "$NET" --ip "$ip" \
@@ -447,6 +448,18 @@ done
 [ "$rep_ok" = 1 ] || bad "leases ($c1_ip, $c2_ip) did not replicate to standby node-b"
 pass "pair+witness active; udhcpc=$c1_ip dhcpcd=$c2_ip replicated to standby"
 
+# Ensure ADR-960 preconditions hold before killing primary: primary holds a majority lease,
+# standby holds cluster ca.key, and standby has observed at least one primary lease renewal.
+for _ in $(seq 1 60); do
+  lh=$(docker run --rm --network "$NET" --entrypoint curl "$CLIENTS_IMG" -sf "http://192.0.2.10:9153/metrics" 2>/dev/null | awk '$1 == "wrendns_cluster_lease_held" {print $2}' || true)
+  if [ "$lh" = "1" ] && [ -f "$WORK/data-b/cluster/ca.key" ] && grep -q '"candidate":"[0-9a-f]' "$WORK/data-b/cluster/ballot.json" 2>/dev/null; then
+    break
+  fi
+  sleep 0.5
+done
+[ -f "$WORK/data-b/cluster/ca.key" ] || bad "standby node-b did not receive cluster ca.key before kill"
+grep -q '"candidate":"[0-9a-f]' "$WORK/data-b/cluster/ballot.json" 2>/dev/null || bad "standby node-b did not observe primary election lease before kill (ADR-960)"
+
 # KILL primary node-a!
 step "Kill primary node-a (automatic mode with witness)"
 docker kill dhcp-clu-a >/dev/null
@@ -513,6 +526,13 @@ for _ in $(seq 1 15); do
   grep -qF "\"ip\":\"$m1_ip\"" <<<"$lb" && break
   sleep 0.5
 done
+
+# Ensure standby node-b holds cluster ca.key before killing manual primary node-a.
+for _ in $(seq 1 40); do
+  [ -f "$WORK/data-b/cluster/ca.key" ] && break
+  sleep 0.5
+done
+[ -f "$WORK/data-b/cluster/ca.key" ] || bad "manual standby node-b did not receive cluster ca.key before kill"
 
 # Kill manual primary node-a and promote node-b via API.
 docker kill dhcp-clu-a >/dev/null
