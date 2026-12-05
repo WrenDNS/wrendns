@@ -344,6 +344,185 @@ def run_10k_names_ab(args: argparse.Namespace, hot: pathlib.Path) -> int:
     return 0
 
 
+def run_cluster_flood(args: argparse.Namespace) -> int:
+    """REQ: CLU-903, CLU-005 (T51.6 AC5) — 3-node automatic-failover cluster (primary + standby +
+    witness) under DHCP replication catch-up + line-rate UDP flood. Verifies zero election lease
+    lapses (`leaseLapses == 0`) and reports measured `elect.ask` round-trip latency."""
+    import secrets
+    import urllib.request
+    import gate  # noqa: E402
+
+    tmp = tempfile.TemporaryDirectory(prefix="wrendns-dhcp-cluster-flood-")
+    root = pathlib.Path(tmp.name)
+    d_p, d_r, d_w = root / "p", root / "r", root / "w"
+    for d in (d_p, d_r, d_w):
+        d.mkdir()
+    p_cfg, r_cfg, w_cfg = root / "p.toml", root / "r.toml", root / "w.toml"
+    p_cfg.write_text(gate._cluster_dhcp_toml("primary", d_p, 25431, 28131, 29131, 28571, args.workers))
+    r_cfg.write_text(gate._cluster_dhcp_toml("standby", d_r, 25432, 28132, 29132, 28572, args.workers))
+    w_cfg.write_text(
+        f'config_version = 1\n[node]\nname = "witness"\ndata_dir = "{d_w}"\n'
+        f'[cluster]\nlisten = "127.0.0.1:28573"\n'
+    )
+
+    subprocess.run(
+        [args.bin, "cluster", "init", "--name", "dhcpflood", "--advertise", "https://127.0.0.1:28571", "-c", str(p_cfg)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    subprocess.run(
+        [args.bin, "cluster", "set-failover", "auto", "-c", str(p_cfg)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    tok = subprocess.run(
+        [args.bin, "cluster", "token", "create", "--ttl", "10m", "--eligible", "--witness", "-c", str(p_cfg)],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ).stdout.strip().splitlines()[-1].strip()
+
+    # Seed 4,096 leases on primary so replication catch-up runs live across the cluster channel.
+    gate.seed_dhcp_18_store(d_p, 4_096, owner_id=9999)
+
+    p_proc = r_proc = w_proc = None
+    p_log = open(root / "p.log", "w")
+    r_log = open(root / "r.log", "w")
+    w_log = open(root / "w.log", "w")
+    try:
+        p_proc = subprocess.Popen(
+            pin_cmd([args.bin, "run", "-c", str(p_cfg)], args.server_cpus),
+            stdout=p_log, stderr=subprocess.STDOUT, env=dict(os.environ, RUST_LOG="warn"),
+        )
+        bench.wait_ready("http://127.0.0.1:29131/readyz", p_proc)
+
+        for extra in (
+            ["--site", "standby", "--eligible", "--advertise", "https://127.0.0.1:28572", "-c", str(r_cfg)],
+            ["--site", "witness", "--witness", "--advertise", "https://127.0.0.1:28573", "-c", str(w_cfg)],
+        ):
+            ok_join = False
+            for _ in range(40):
+                res = subprocess.run(
+                    [args.bin, "cluster", "join", tok, *extra],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                )
+                if res.returncode == 0:
+                    ok_join = True
+                    break
+                time.sleep(0.25)
+            if not ok_join:
+                raise RuntimeError(f"cluster join failed: {extra}")
+
+        (d_r / "dhcp-first-start").write_text("first-start\n")
+        r_proc = subprocess.Popen(
+            pin_cmd([args.bin, "run", "-c", str(r_cfg)], args.server_cpus),
+            stdout=r_log, stderr=subprocess.STDOUT, env=dict(os.environ, RUST_LOG="warn"),
+        )
+        w_proc = subprocess.Popen(
+            [args.bin, "cluster", "witness", "-c", str(w_cfg)],
+            stdout=w_log, stderr=subprocess.STDOUT, env=dict(os.environ, RUST_LOG="warn"),
+        )
+        bench.wait_ready("http://127.0.0.1:29132/readyz", r_proc)
+
+        # Wait for automatic failover primary lease AND 4,096-lease replication catch-up.
+        deadline = time.monotonic() + 45.0
+        while time.monotonic() < deadline:
+            auto = bench.metric("http://127.0.0.1:29131/metrics", "wrendns_cluster_failover_auto")
+            held = bench.metric("http://127.0.0.1:29131/metrics", "wrendns_cluster_lease_held")
+            replicated = gate._sqlite_lease_count(d_r / "dhcp.db")
+            if auto == 1.0 and held == 1.0 and replicated >= 4_096:
+                break
+            time.sleep(0.25)
+        else:
+            p_log.flush()
+            r_log.flush()
+            w_log.flush()
+            raise RuntimeError(
+                f"cluster failed to reach auto lease + 4096 replicated leases "
+                f"(replicated={gate._sqlite_lease_count(d_r / 'dhcp.db')})\n"
+                f"--- p.log ---\n{(root / 'p.log').read_text(errors='replace')[-1000:]}\n"
+                f"--- r.log ---\n{(root / 'r.log').read_text(errors='replace')[-1000:]}"
+            )
+
+        # Sign into primary's API to read `GET /api/v1/dhcp/cluster` (`electAskRtt`).
+        # Send cookies manually as name=value pairs so the Secure attribute on plain HTTP
+        # localhost is never dropped by http.cookiejar (same pattern as deploy/cluster3/probe.py).
+        setup_tok = (d_p / "setup-token").read_text().strip()
+        admin_pw = "Flood-" + secrets.token_urlsafe(12)
+        cookies: dict[str, str] = {}
+
+        def api_json(method: str, path: str, body: dict | None = None) -> dict:
+            data = json.dumps(body).encode() if body is not None else None
+            headers: dict[str, str] = {}
+            if cookies:
+                headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            req = urllib.request.Request(
+                f"http://127.0.0.1:28131{path}",
+                data=data,
+                method=method,
+                headers=headers,
+            )
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                for sc in resp.headers.get_all("Set-Cookie") or []:
+                    pair = sc.split(";", 1)[0]
+                    if "=" in pair:
+                        ck, cv = pair.split("=", 1)
+                        cookies[ck] = cv
+                return json.loads(resp.read().decode())
+
+        api_json("POST", "/api/v1/auth/setup", {"setupToken": setup_tok, "username": "admin", "password": admin_pw})
+
+        before = api_json("GET", "/api/v1/dhcp/cluster").get("electAskRtt") or {}
+        dh_host, dh_port_s = args.dhcp_target.rsplit(":", 1)
+        flood_secs = max(int(args.duration), 16)
+        flooder = Flooder((dh_host, int(dh_port_s)), args.flood_threads, prebuild_frames(), cpus=args.flood_cpus)
+        t0 = time.monotonic()
+        flooder.start()
+        min_lease_held = 1.0
+        try:
+            while time.monotonic() - t0 < flood_secs:
+                h = bench.metric("http://127.0.0.1:29131/metrics", "wrendns_cluster_lease_held")
+                if h is not None:
+                    min_lease_held = min(min_lease_held, h)
+                time.sleep(0.5)
+        finally:
+            sent = flooder.stop()
+        elapsed = max(0.001, time.monotonic() - t0)
+        after = api_json("GET", "/api/v1/dhcp/cluster").get("electAskRtt") or {}
+
+        delta_count = int(after.get("count", 0)) - int(before.get("count", 0))
+        lapses = int(after.get("leaseLapses", 0))
+        summary = {
+            "mode": "dhcp-cluster-flood",
+            "duration_s": round(elapsed, 2),
+            "dhcp_packets_sent": sent,
+            "dhcp_pps": round(sent / elapsed, 1),
+            "replicated_leases": gate._sqlite_lease_count(d_r / "dhcp.db"),
+            "min_lease_held": min_lease_held,
+            "elect_ask_before": before,
+            "elect_ask_after": after,
+            "elect_ask_delta_count": delta_count,
+            "lease_lapses": lapses,
+            "elect_ask_avg_ms": after.get("avgMs"),
+            "elect_ask_max_ms": after.get("maxMs"),
+        }
+        print(json.dumps(summary, indent=2))
+        if lapses != 0 or min_lease_held < 1.0 or delta_count < 1:
+            print(
+                f"FAIL: cluster flood violated AC5 (lease_lapses={lapses}, "
+                f"min_lease_held={min_lease_held}, elect_ask_delta={delta_count})",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+    finally:
+        bench.stop(w_proc, "witness")
+        bench.stop(r_proc, "standby")
+        bench.stop(p_proc, "primary")
+        p_log.close()
+        r_log.close()
+        w_log.close()
+        tmp.cleanup()
+
+
 def run_window(
     dns_target: tuple[str, int],
     datafile: pathlib.Path,
@@ -413,6 +592,11 @@ def main() -> int:
         action="store_true",
         help="compare DNS p50/p99 latency with 0 vs 10,000 active named DHCP leases (T51.5 AC5)",
     )
+    ap.add_argument(
+        "--cluster-flood",
+        action="store_true",
+        help="3-node auto-failover DHCP flood bench verifying 0 election lease lapses and elect.ask RTT (T51.6 AC5)",
+    )
     ap.add_argument("--out", default=str(HERE / "results"))
     args = ap.parse_args()
 
@@ -420,6 +604,8 @@ def main() -> int:
     hot, _ = corpus.generate("cache-hot", corpora)
     if args.check_10k_names:
         return run_10k_names_ab(args, hot)
+    if args.cluster_flood:
+        return run_cluster_flood(args)
 
     dh_host, dh_port_s = args.dhcp_target.rsplit(":", 1)
     dhcp_target = (dh_host, int(dh_port_s))

@@ -700,6 +700,7 @@ export const api = {
   dhcpPools: () => get<S['DhcpPoolList']>('/dhcp/pools'),
   dhcpStatus: () => get<S['DhcpStatusResponse']>('/dhcp/status'),
   dhcpObservations: () => get<S['DhcpObservationsResponse']>('/dhcp/observations'),
+  dhcpCluster: () => get<S['DhcpClusterResponse']>('/dhcp/cluster'),
   putDhcpPool: (name: string, body: S['DhcpPoolBody'], dryRun = false) => putCfg(`/dhcp/pools/${enc(name)}`, body, dryRun),
   deleteDhcpPool: (name: string, dryRun = false) => delCfg(`/dhcp/pools/${enc(name)}`, dryRun),
   dhcpReservations: () => get<S['DhcpReservationList']>('/dhcp/reservations'),

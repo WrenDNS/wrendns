@@ -204,7 +204,7 @@ listen_only_min_secs = 600
 """
 
 
-def seed_dhcp_18_store(data_dir, count=16_384):
+def seed_dhcp_18_store(data_dir, count=16_384, owner_id=0):
     """Creates `data_dir/dhcp.db` with `count` active rows matching `wrendns-store/src/dhcp.rs`
     MIGRATION_1 (WAL, synchronous=FULL, secure_delete=ON), measures single-tx fsync latency and
     single-tx 16,384-row boot-clock rewrite latency."""
@@ -257,7 +257,7 @@ def seed_dhcp_18_store(data_dir, count=16_384):
             mac = bytes([0x02, 0x18, 0x00, (i >> 16) & 0xFF, (i >> 8) & 0xFF, i & 0xFF])
             leases.append(
                 (addr, 1, mac, 1, boot_ms + 86_400_000, boot_ms + 900_000, 900_000, 86_400_000,
-                 None, None, 0, 0, 1, i, 1, 0, 1, i)
+                 None, None, 0, owner_id, 1, i, 1, owner_id, 1, i)
             )
             hosts.append((addr, f"host-{i:05d}"))
         with conn:
@@ -265,17 +265,29 @@ def seed_dhcp_18_store(data_dir, count=16_384):
                 "INSERT INTO leases VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", leases
             )
             conn.executemany("INSERT INTO hostnames VALUES (?,?)", hosts)
-            conn.execute("INSERT INTO chain (owner, id, end_n, superseded, placeholder) VALUES (0, 1, ?, 0, 0)", (count,))
+            conn.execute(
+                "INSERT INTO chain (owner, id, end_n, superseded, placeholder) VALUES (?, 1, ?, 0, 0)",
+                (owner_id, count),
+            )
             conn.execute("INSERT OR REPLACE INTO meta VALUES ('schema', '1')")
             conn.execute("INSERT OR REPLACE INTO meta VALUES ('mark', ?)", (str(boot_ms),))
 
         # Measure single-transaction synchronous=FULL commit latency (50 updates).
         fsync_ms = []
         for k in range(50):
+            next_n = count + 1 + k
             t0 = time.monotonic()
             with conn:
-                conn.execute("UPDATE leases SET e = e + 1000, n = n + 1 WHERE addr = ?", (base_ip + 1 + k,))
+                conn.execute(
+                    "UPDATE leases SET e = e + 1000, n = ?, o_n = ? WHERE addr = ?",
+                    (next_n, next_n, base_ip + 1 + k),
+                )
             fsync_ms.append((time.monotonic() - t0) * 1000.0)
+        with conn:
+            conn.execute(
+                "UPDATE chain SET end_n = ? WHERE owner = ? AND id = 1",
+                (count + 50, owner_id),
+            )
         fsync_ms.sort()
 
         # Measure single-transaction boot-clock rewrite of all 16,384 rows.
@@ -298,11 +310,148 @@ def seed_dhcp_18_store(data_dir, count=16_384):
     }
 
 
+def _cluster_dhcp_toml(name, data_dir, dns_port, api_port, metrics_port, cluster_port, workers):
+    return (
+        f'config_version = 1\n'
+        f'[node]\nname = "{name}"\ndata_dir = "{data_dir}"\nworkers = {workers}\n'
+        f'[access]\nallowed_networks = ["127.0.0.0/8", "::1/128"]\n'
+        f'[[listen]]\naddr = "127.0.0.1:{dns_port}"\nproto = "udp"\n'
+        f'[api]\nlisten = "127.0.0.1:{api_port}"\n'
+        f'[telemetry.metrics]\nlisten = "127.0.0.1:{metrics_port}"\n'
+        f'[cluster]\nlisten = "127.0.0.1:{cluster_port}"\n'
+        f'[[upstream]]\nname = "stub"\nurl = "udp://127.0.0.1:25429"\n'
+        f'[[upstream_group]]\nname = "default"\nmembers = ["stub"]\n'
+        + DHCP_18_EXTRA_TOML
+    )
+
+
+def _sqlite_lease_count(db_path):
+    if not db_path.exists():
+        return 0
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=2.0)
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM leases").fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return 0
+
+
+def run_dhcp_18_replication_case(args, tmp_root, settle_secs=20):
+    """REQ: CLU-903 (T51.6 AC8) — 2-node clustered full /18 (16,384 active leases) live pull
+    replication over mTLS, measuring catch-up duration and settled RSS on both primary and standby
+    against ADR-1031's <= 128 MiB budget."""
+    root = pathlib.Path(tmp_root) / "dhcp_18_replicated"
+    d_p = root / "primary"
+    d_s = root / "standby"
+    d_p.mkdir(parents=True)
+    d_s.mkdir(parents=True)
+    p_cfg = root / "primary.toml"
+    s_cfg = root / "standby.toml"
+    p_cfg.write_text(_cluster_dhcp_toml("primary", d_p, 25421, 28121, 29121, 28561, args.workers))
+    s_cfg.write_text(_cluster_dhcp_toml("standby", d_s, 25422, 28122, 29122, 28562, args.workers))
+
+    subprocess.run(
+        [args.bin, "cluster", "init", "--name", "repl18", "--advertise", "https://127.0.0.1:28561", "-c", str(p_cfg)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    tok = subprocess.run(
+        [args.bin, "cluster", "token", "create", "--ttl", "10m", "--eligible", "-c", str(p_cfg)],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ).stdout.strip().splitlines()[-1].strip()
+
+    # Seed primary with 16,384 leases (generation owner 9999 so standby pulls all 16,384 rows).
+    seed_dhcp_18_store(d_p, 16_384, owner_id=9999)
+
+    p_proc = s_proc = None
+    p_log = open(root / "primary.log", "w")
+    s_log = open(root / "standby.log", "w")
+    try:
+        p_proc = subprocess.Popen(
+            [args.bin, "run", "-c", str(p_cfg)],
+            stdout=p_log, stderr=subprocess.STDOUT, env=dict(os.environ, RUST_LOG="warn"),
+        )
+        bench.wait_ready("http://127.0.0.1:29121/readyz", p_proc)
+
+        joined = False
+        for _ in range(40):
+            r = subprocess.run(
+                [args.bin, "cluster", "join", tok, "--site", "standby", "--eligible",
+                 "--advertise", "https://127.0.0.1:28562", "-c", str(s_cfg)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            )
+            if r.returncode == 0:
+                joined = True
+                break
+            time.sleep(0.25)
+        if not joined:
+            raise RuntimeError("standby failed to join /18 replication cluster")
+
+        # Mark standby as a clean first start so both primary and standby settle and latch `checked`.
+        (d_s / "dhcp-first-start").write_text("first-start\n")
+        t0 = time.monotonic()
+        s_proc = subprocess.Popen(
+            [args.bin, "run", "-c", str(s_cfg)],
+            stdout=s_log, stderr=subprocess.STDOUT, env=dict(os.environ, RUST_LOG="warn"),
+        )
+        bench.wait_ready("http://127.0.0.1:29122/readyz", s_proc)
+
+        s_db = d_s / "dhcp.db"
+        deadline = time.monotonic() + 90.0
+        replicated = 0
+        while time.monotonic() < deadline:
+            if s_proc.poll() is not None:
+                raise RuntimeError(f"standby exited early ({s_proc.returncode})")
+            replicated = _sqlite_lease_count(s_db)
+            if replicated >= 16_384:
+                break
+            time.sleep(0.25)
+        if replicated < 16_384:
+            p_log.flush()
+            s_log.flush()
+            p_tail = (root / "primary.log").read_text(errors="replace")[-1500:]
+            s_tail = (root / "standby.log").read_text(errors="replace")[-1500:]
+            raise RuntimeError(
+                f"standby replicated only {replicated}/16384 leases in 90s\n"
+                f"--- primary.log ---\n{p_tail}\n--- standby.log ---\n{s_tail}"
+            )
+        catchup_ms = round((time.monotonic() - t0) * 1000.0, 1)
+
+        # Confirm standby's DHCP store latched checked (wrendns_dhcp_store_unchecked == 0).
+        checked_deadline = time.monotonic() + 20.0
+        unchecked = 1.0
+        while time.monotonic() < checked_deadline:
+            v = bench.metric("http://127.0.0.1:29122/metrics", "wrendns_dhcp_store_unchecked")
+            if v is not None and v == 0.0:
+                unchecked = v
+                break
+            time.sleep(0.25)
+
+        time.sleep(settle_secs)
+        p_st = bench.proc_stats(p_proc.pid) or {}
+        s_st = bench.proc_stats(s_proc.pid) or {}
+        return {
+            "repl_leases": replicated,
+            "repl_catchup_ms": catchup_ms,
+            "repl_standby_checked": unchecked == 0.0,
+            "repl_primary_rss_mib": round((p_st.get("rss_kib") or 0) / MIB, 1),
+            "repl_primary_peak_mib": round((p_st.get("hwm_kib") or 0) / MIB, 1),
+            "repl_standby_rss_mib": round((s_st.get("rss_kib") or 0) / MIB, 1),
+            "repl_standby_peak_mib": round((s_st.get("hwm_kib") or 0) / MIB, 1),
+        }
+    finally:
+        bench.stop(s_proc, "standby")
+        bench.stop(p_proc, "primary")
+        p_log.close()
+        s_log.close()
+
+
 def run_dhcp_18_case(args, tmp_root):
-    """REQ: OPS-008 (T51.3 AC8) — measures DHCP-off baseline idle RSS, DHCP-on idle RSS (<= 32 MiB
-    unchanged), and DHCP-on full /18 leased (16,384 active rows) RSS (<= 128 MiB unchanged), plus
-    fsync and rewrite. Waits 20 s after ready so server.rs's 15 s start-up code-page trim
-    (T10.2, matching bench/memprobe.py) has completed."""
+    """REQ: OPS-008, CLU-903 (T51.3 AC8, T51.6 AC8) — measures DHCP-off baseline idle RSS, DHCP-on
+    idle RSS (<= 32 MiB unchanged), standalone full /18 leased (16,384 active rows) RSS (<= 128 MiB),
+    and 2-node clustered /18 replication RSS (<= 128 MiB), plus fsync and rewrite."""
     settle_secs = 20
 
     d_off = pathlib.Path(tmp_root) / "dhcp_off_idle"
@@ -338,6 +487,8 @@ def run_dhcp_18_case(args, tmp_root):
     finally:
         st_18.close()
 
+    repl_stats = run_dhcp_18_replication_case(args, tmp_root, settle_secs=settle_secs)
+
     res = {
         "baseline_idle_rss_mib": baseline_idle_rss,
         "baseline_idle_peak_mib": baseline_idle_hwm,
@@ -350,12 +501,16 @@ def run_dhcp_18_case(args, tmp_root):
         "dhcp_16k_delta_mib": round(loaded_rss - idle_rss, 1),
         "loaded_ready_ms": loaded_ready_ms,
         **store_stats,
+        **repl_stats,
     }
     print(
         f"dhcp_18_leased (settled {settle_secs}s): baseline off idle {baseline_idle_rss} MiB, "
         f"DHCP-on idle {idle_rss} MiB (delta {res['dhcp_idle_delta_mib']:+.1f} MiB, gate <= 32), "
         f"16,384-row RSS {loaded_rss} MiB (delta {res['dhcp_16k_delta_mib']:+.1f} MiB, peak {loaded_hwm}, "
-        f"gate <= 128), fsync p50={store_stats['fsync_p50_ms']} ms p99={store_stats['fsync_p99_ms']} ms, "
+        f"gate <= 128), cluster /18 repl primary={repl_stats['repl_primary_rss_mib']} MiB "
+        f"standby={repl_stats['repl_standby_rss_mib']} MiB (catchup={repl_stats['repl_catchup_ms']} ms, "
+        f"checked={repl_stats['repl_standby_checked']}, gate <= 128), "
+        f"fsync p50={store_stats['fsync_p50_ms']} ms p99={store_stats['fsync_p99_ms']} ms, "
         f"16k rewrite={store_stats['rewrite_16384_ms']} ms",
         file=sys.stderr,
     )
@@ -384,10 +539,19 @@ def main():
         finally:
             tmp.cleanup()
         print(json.dumps({"dhcp_18_leased": d18}, indent=2))
-        if d18["idle_rss_mib"] > 32 or d18["loaded_rss_mib"] > 128:
+        if (
+            d18["idle_rss_mib"] > 32
+            or d18["loaded_rss_mib"] > 128
+            or d18["repl_primary_rss_mib"] > 128
+            or d18["repl_standby_rss_mib"] > 128
+            or not d18["repl_standby_checked"]
+        ):
             sys.exit(
-                f"DHCP memory gate exceeded (idle={d18['idle_rss_mib']} MiB <= 32, "
-                f"loaded={d18['loaded_rss_mib']} MiB <= 128)"
+                f"DHCP memory/replication gate exceeded (idle={d18['idle_rss_mib']} MiB <= 32, "
+                f"loaded={d18['loaded_rss_mib']} MiB <= 128, "
+                f"repl_primary={d18['repl_primary_rss_mib']} MiB <= 128, "
+                f"repl_standby={d18['repl_standby_rss_mib']} MiB <= 128, "
+                f"checked={d18['repl_standby_checked']})"
             )
         return
     pinned_dnsperf(args.client_cpus, tmp.name)
@@ -521,6 +685,15 @@ def report(r):
             f"fsync p50 {d18['fsync_p50_ms']} ms, 16k rewrite {d18['rewrite_16384_ms']} ms)",
             d18["loaded_rss_mib"] <= 128,
         ))
+        if "repl_standby_rss_mib" in d18:
+            rows.append((
+                "DHCP on, 16,384 leases (/18) cluster replication RSS", "≤ 128 MiB",
+                f"primary {d18['repl_primary_rss_mib']} MiB, standby {d18['repl_standby_rss_mib']} MiB "
+                f"(catch-up {d18['repl_catchup_ms']} ms, checked={d18['repl_standby_checked']})",
+                d18["repl_primary_rss_mib"] <= 128
+                and d18["repl_standby_rss_mib"] <= 128
+                and d18["repl_standby_checked"],
+            ))
     lines = ["| Gate | Target | Measured | Status |", "|---|---|---|---|"]
     for name, target, got, ok in rows:
         status = "info" if ok is None else ("pass" if ok else "**fail**")

@@ -27,10 +27,14 @@
   // its views are a lazy chunk (`UpdateHost` in App) opened from here.
   import UpdateBanner from '../lib/components/UpdateBanner.svelte';
   import CopyBox from '../lib/components/CopyBox.svelte';
+  import GuardedChange from '../lib/components/GuardedChange.svelte';
   import { activeRollout, howFor, nodeWord, openUpdate, refreshUpdates, stepTone, stepWord, updateReturn, updates } from '../lib/updates.svelte';
 
   let view = $state<S['ClusterView'] | null>(null);
   let info = $state<S['SystemInfo'] | null>(null);
+  let dhcpCluster = $state<S['DhcpClusterResponse'] | null>(null);
+  let stmtNode = $state('');
+  let stmtText = $state('');
   let error = $state<unknown>(null);
 
   let nowS = $state(Math.floor(Date.now() / 1000));
@@ -38,7 +42,10 @@
     nowS = Math.floor(Date.now() / 1000);
     void refreshUpdates();
     try {
-      view = await api.cluster();
+      const [v, dc] = await Promise.all([api.cluster(), api.dhcpCluster().catch(() => null)]);
+      view = v;
+      dhcpCluster = dc;
+      if (dc?.record?.set?.length && !dc.record.set.includes(stmtNode)) stmtNode = dc.record.set[0] ?? '';
       // A standalone node's own maintenance window comes from its system information.
       if (!view.enabled) info = await api.info();
       error = null;
@@ -46,6 +53,9 @@
       error = e;
     }
   }
+  const dhcpOn = $derived(!!dhcpCluster?.enabled && !!dhcpCluster?.clustered);
+  const dhcpCols = $derived(dhcpOn ? 9 : 8);
+  const dhcpNode = (id: string) => dhcpCluster?.nodes?.find((x) => x.nodeId === id) ?? null;
   $effect(() => poll(load, 5000));
   // REQ: API-910 (design 8.1, D5) — the return from the identity provider after "Sign in again to
   // update" lands here with the outcome, which the main bundle already took out of the address
@@ -438,6 +448,11 @@ wrendns cluster join tt_join_…</pre>
                   node isn't managed from Git, so it can't publish changes)</label
                 >
               {/if}
+              {#if dhcpOn}
+                <p class="small muted" data-testid="promote-dhcp-note">
+                  DHCP: promoting this node makes it the active DHCP allocator after the short safety wait (W); if its lease store is not checked, new devices wait up to Wl while existing clients keep renewing.
+                </p>
+              {/if}
               <label class="field"
                 >Your password <input type="password" autocomplete="current-password" bind:value={password} /></label
               >
@@ -488,6 +503,10 @@ wrendns cluster join tt_join_…</pre>
                 <!-- REQ: CLU-015 (ADR-903 §6) — each member's stored secrets: its head, what it has applied, and what it can't read. -->
                 <th>Secrets<HelpButton id="cluster-secrets" /></th>
                 <th>Serving DNS</th>
+                {#if dhcpOn}
+                  <!-- REQ: CLU-903, API-901 (T51.6) — per-member DHCP role, right, store check, lag, and waits. -->
+                  <th>DHCP<HelpButton id="cluster-dhcp" /></th>
+                {/if}
                 <th>Version</th>
                 <!-- REQ: API-910 (T43.7, design 8.4) — each node's update state, the step by hand where it needs one. -->
                 <th>Update<HelpButton id="update-rollout" /></th>
@@ -604,6 +623,30 @@ wrendns cluster join tt_join_…</pre>
                     {/if}
                     {/if}
                   </td>
+                  {#if dhcpOn}
+                    {@const dn = dhcpNode(n.nodeId)}
+                    <td class="small" data-testid="cluster-node-dhcp">
+                      {#if n.witness}
+                        <span class="muted">votes only</span>
+                      {:else if dn}
+                        <span class="badge {dn.role === 'active' ? 'ok' : dn.role === 'removed' ? 'warn' : ''}">{dn.role.replace('_', ' ')}</span>
+                        {#if dn.hasRight}<span class="badge ok">right</span>{:else if dn.silent}<span class="muted">silent</span>{/if}
+                        <div class="muted">
+                          <span class={dn.checked ? '' : 'warn-text'}>{dn.checked ? 'checked' : 'unchecked'}</span> · {dn.current ? 'current' : 'behind'}
+                        </div>
+                        {#if dn.wait}
+                          <div class="warn-text">{dn.wait.kind}: {dn.wait.cause} ({duration(dn.wait.endsInSecs)})</div>
+                        {/if}
+                        {#if dn.replicationLagMs != null && dn.role !== 'active'}
+                          <div class="muted">lag {ms(dn.replicationLagMs)}</div>
+                        {/if}
+                        {#if dn.removalWaitingAck}<div class="warn-text">waiting removal ack</div>{/if}
+                        {#if dn.missingCapability}<div class="badge bad">upgrade needed</div>{/if}
+                      {:else}
+                        <span class="muted">–</span>
+                      {/if}
+                    </td>
+                  {/if}
                   <td class="small">{n.version}</td>
                   <td class="small" data-testid="cluster-node-update">
                     {#if updates.overview?.nodes.find((x) => x.node === n.nodeId)}
@@ -635,7 +678,7 @@ wrendns cluster join tt_join_…</pre>
                 </tr>
                 {#if maintFor === n.nodeId}
                   <tr class="maint-row">
-                    <td colspan="8">
+                    <td colspan={dhcpCols}>
                       <MaintenanceForm
                         node={apiNode(n)}
                         label={n.thisNode ? 'this node' : (n.pod ?? n.site)}
@@ -649,12 +692,13 @@ wrendns cluster join tt_join_…</pre>
                 {/if}
                 {#if removeFor === n.nodeId}
                   <tr class="maint-row">
-                    <td colspan="8">
+                    <td colspan={dhcpCols}>
                       <NodeRemoveForm
                         nodeId={n.nodeId}
                         site={n.site}
                         up={n.up}
                         failoverActive={!!view?.failover?.active}
+                        dhcpInSet={!!dhcpCluster?.record?.set?.includes(n.nodeId)}
                         onclose={() => (removeFor = null)}
                         ondone={removed}
                       />
@@ -663,7 +707,7 @@ wrendns cluster join tt_join_…</pre>
                 {/if}
                 {#if drillFor === n.nodeId}
                   <tr class="maint-row">
-                    <td colspan="8">
+                    <td colspan={dhcpCols}>
                       <DrillForm
                         node={apiNode(n)}
                         label={n.thisNode ? 'this node' : (n.pod ?? n.site)}
@@ -677,7 +721,7 @@ wrendns cluster join tt_join_…</pre>
               {#each fixed as n (n.nodeId)}{@render row(n)}{/each}
               {#each podSites as [site, pods] (site)}
                 <tr class="pods" data-testid="cluster-pods">
-                  <td colspan="8">
+                  <td colspan={dhcpCols}>
                     <button class="link" onclick={() => toggleSite(site)} aria-expanded={openSites.includes(site)}>
                       <Icon name={openSites.includes(site) ? 'chevron-down' : 'chevron-right'} size={16} /> <strong>{site}</strong>: {pods.length} resolver pod{pods.length === 1 ? '' : 's'}
                     </button>
@@ -697,6 +741,94 @@ wrendns cluster join tt_join_…</pre>
           <p class="muted small">No other node has connected yet. On another node: <span class="mono">wrendns cluster join</span> with a token from <span class="mono">wrendns cluster token create</span>.</p>
         {/if}
       </section>
+
+      {#if dhcpOn && dhcpCluster}
+        {@const dc = dhcpCluster}
+        <!-- REQ: CLU-903, CLU-010, API-901 (T51.6) — DHCP serving record, confirm-by deadlines, and guarded admin actions. -->
+        <section class="card" data-testid="cluster-dhcp-record">
+          <h2>DHCP serving record<HelpButton id="dhcp-serving-record" /></h2>
+          {#if dc.oldNodes?.length}
+            <div class="notice bad small" role="alert" data-testid="dhcp-old-nodes">
+              Upgrade needed for DHCP replication: {dc.oldNodes.map(siteOf).join(', ')}.
+            </div>
+          {/if}
+          {#if dc.servingRefusedReason}
+            <div class="notice warn small" role="status" data-testid="dhcp-serving-refused">
+              {dc.servingRefusedReason}
+            </div>
+          {/if}
+          {#if dc.record}
+            {@const r = dc.record}
+            <dl class="facts small">
+              <dt>Version</dt><dd>epoch {r.epoch}, v{r.version} <span class="muted">(writer {siteOf(r.writer)})</span></dd>
+              <dt>Active</dt><dd>{siteOf(r.active)}</dd>
+              <dt>Serving set</dt><dd>{r.set?.length ? r.set.map(siteOf).join(', ') : 'none'}</dd>
+              {#if r.nonserving?.length}<dt>Non-serving</dt><dd>{r.nonserving.map(siteOf).join(', ')}</dd>{/if}
+              {#if r.removed?.length}<dt>Removed</dt><dd>{r.removed.map(siteOf).join(', ')}</dd>{/if}
+              <dt>Mode</dt><dd>{r.automatic ? 'automatic' : 'manual'} · MCLT {duration(r.mcltSecs)} · lease {duration(r.leaseSecs)}</dd>
+              {#if r.pendingRemoval}
+                <dt>Pending removal</dt>
+                <dd class="warn-text" data-testid="dhcp-pending-removal">
+                  {siteOf(r.pendingRemoval.nodeId)} (v{r.pendingRemoval.version}) — waiting for {(r.pendingRemoval.waitingFor ?? []).map(siteOf).join(', ')}
+                </dd>
+              {/if}
+              {#if r.confirmBy?.length}
+                <dt>Confirm-by</dt>
+                <dd data-testid="dhcp-confirm-by">
+                  {#each r.confirmBy as cb (cb.nodeId)}
+                    <div>{siteOf(cb.nodeId)}: {duration(cb.endsInSecs)} remaining</div>
+                  {/each}
+                </dd>
+              {/if}
+              {#if dc.electAskRtt && dc.electAskRtt.count > 0}
+                <dt>Election RTT</dt>
+                <dd class="muted">
+                  avg {dc.electAskRtt.avgMs ?? 0} ms · max {dc.electAskRtt.maxMs} ms ({dc.electAskRtt.count} asks, {dc.electAskRtt.leaseLapses} lapses)
+                </dd>
+              {/if}
+            </dl>
+          {:else}
+            <p class="muted small">No DHCP serving record yet.</p>
+          {/if}
+          {#if can('admin')}
+            <div class="dhcp-actions" data-testid="dhcp-cluster-actions">
+              {#if dc.record?.set?.length}
+                <div class="dhcp-action" data-testid="dhcp-action-remove-statement">
+                  <h3>Remove from DHCP by statement<HelpButton id="dhcp-member-remove-statement" /></h3>
+                  <div class="row">
+                    <label class="small">Member
+                      <select bind:value={stmtNode} data-testid="dhcp-stmt-node">
+                        {#each dc.record.set as id (id)}<option value={id}>{siteOf(id)} ({shortId(id)})</option>{/each}
+                      </select>
+                    </label>
+                    <label class="small">Statement
+                      <input type="text" placeholder="Node is powered off permanently and will not serve again" bind:value={stmtText} data-testid="dhcp-stmt-text" />
+                    </label>
+                  </div>
+                  <GuardedChange
+                    id="dhcp-member-remove-statement"
+                    label="Remove from DHCP by statement"
+                    startLabel="Remove by statement"
+                    value={{ node: stmtNode, statement: stmtText.trim() }}
+                    disabled={!stmtNode || stmtText.trim().length < 10}
+                    onDone={() => { stmtText = ''; void load(); }}
+                  />
+                </div>
+              {/if}
+              <div class="dhcp-action" data-testid="dhcp-action-new-record">
+                <h3>Start new DHCP serving record<HelpButton id="dhcp-record-new" /></h3>
+                <GuardedChange
+                  id="dhcp-record-new"
+                  label="Start new DHCP serving record"
+                  startLabel="Start new serving record"
+                  disabled={!!dc.oldNodes?.length}
+                  onDone={load}
+                />
+              </div>
+            </div>
+          {/if}
+        </section>
+      {/if}
     {:else if tab === 'health'}
       <section class="card">
         <h2>Checks</h2>
@@ -880,6 +1012,26 @@ wrendns cluster join tt_join_…</pre>
   }
   .maint-row td {
     background: color-mix(in srgb, var(--warn) 6%, transparent);
+  }
+  .dhcp-actions {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    display: grid;
+    gap: 12px;
+  }
+  .dhcp-action h3 {
+    margin: 0 0 6px;
+    font-size: 0.95rem;
+  }
+  .dhcp-action .row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .dhcp-action input {
+    min-width: 260px;
   }
   pre {
     overflow-x: auto;
