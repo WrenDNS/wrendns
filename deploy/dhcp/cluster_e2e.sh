@@ -539,20 +539,28 @@ for _ in $(seq 1 40); do
 done
 [ -f "$WORK/data-b/cluster/ca.key" ] || bad "manual standby node-b did not receive cluster ca.key before kill"
 
-# Kill manual primary node-a and promote node-b via API.
+# Kill manual primary node-a and promote node-b via API once node-b marks node-a down.
 docker kill dhcp-clu-a >/dev/null
-sleep 2
 login_node 192.0.2.21
-prom_resp=$(api_call 192.0.2.21 POST /api/v1/cluster/promote "{\"password\":\"$ADMIN_PASSWORD\"}")
-prom_code=$(tail -n 1 <<<"$prom_resp")
-[ "$prom_code" = 200 ] || bad "manual promotion on node-b failed: HTTP $prom_code ($(head -n -1 <<<"$prom_resp"))"
+prom_code=
+prom_resp=
+for _ in $(seq 1 35); do
+  prom_resp=$(api_call 192.0.2.21 POST /api/v1/cluster/promote "{\"password\":\"$ADMIN_PASSWORD\"}")
+  prom_code=$(tail -n 1 <<<"$prom_resp")
+  if [ "$prom_code" = 200 ]; then
+    break
+  fi
+  [ "$prom_code" = 409 ] || bad "manual promotion on node-b failed: HTTP $prom_code ($(head -n -1 <<<"$prom_resp"))"
+  sleep 1
+done
+[ "$prom_code" = 200 ] || bad "manual promotion on node-b timed out with HTTP $prom_code ($(head -n -1 <<<"$prom_resp"))"
 
 wait_dhcp_cond 192.0.2.21 "promoted node-b becomes active in W" 20 \
   '.ownNodeId as $me | (.nodes[] | select(.nodeId == $me) | .role == "active")'
 
+trigger_udhcpc_renew_and_verify dhcp-clu-m1 "$m1_ip" 192.0.2.21
 m_during_w=$(try_udhcpc_once manual-during-w)
 [ -z "$m_during_w" ] || bad "manual promoted node-b granted $m_during_w during W!"
-trigger_udhcpc_renew_and_verify dhcp-clu-m1 "$m1_ip" 192.0.2.21
 
 wait_dhcp_cond 192.0.2.21 "promoted node-b holds right after W" 60 \
   '.ownNodeId as $me | (.nodes[] | select(.nodeId == $me) | (.hasRight == true and .hasContact == true))'
