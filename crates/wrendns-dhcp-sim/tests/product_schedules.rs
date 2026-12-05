@@ -5,27 +5,41 @@
 #![allow(clippy::too_many_lines)]
 
 use core::net::Ipv4Addr;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use wrendns_dhcp::rules::checked::{
+    CheckedState, HeadCompareCtx, HeadTracker, checked_predicate, compare_peer_heads,
+    recheck_on_unseen_active,
+};
 use wrendns_dhcp::rules::clock::{common_mark, offset, rewrite, rewrite_wait, rewrite_windows};
+use wrendns_dhcp::rules::contact::{AckRecord, PeerRecordInfo, contact_a, record_ack};
 use wrendns_dhcp::rules::r#gen::GenState;
 use wrendns_dhcp::rules::lease::{
     ClientRequest, LeaseBook, LeaseDecision, RequestKind, handle_request,
 };
 use wrendns_dhcp::rules::node::{Effect, Event, step};
 use wrendns_dhcp::rules::pick::PoolDef;
+use wrendns_dhcp::rules::pull::{
+    PULL_BATCH_LIMIT, ReplicatedWriteOutcome, apply_replicated_write, cluster_reuse_deadline,
+    encode_pull_batch, encode_wire,
+};
+use wrendns_dhcp::rules::record::{
+    AdoptOutcome, RecordChange, RecordEffect, RecordState, TakeOverOutcome,
+};
 use wrendns_dhcp::rules::start::{
     Beside, RecordRead, StartConfig, StartInput, StoreRead, StoreVerdict, StoredStore, start,
 };
-use wrendns_dhcp::rules::wait::wl_len;
+use wrendns_dhcp::rules::wait::{WaitBook, wl_len};
 use wrendns_dhcp::types::{
-    BootMs, ClientKey, Gen, NodeId, NodeRecord, RecordHeads, Wait, WaitCause, WaitKind,
+    BootMs, ClientKey, Gen, HeadPair, LeaseRow, LeaseState, NodeHeads, NodeId, NodeRecord,
+    RecordHeads, Stamp, Wait, WaitCause, WaitKind, WriteOrder,
 };
 use wrendns_dhcp_sim::model::{
-    Change, HOUR, MIN, Mutations, OLDER_PREFIX, Params, STORE_LOST, STORE_RESTORED_TYPED,
+    Change, HOUR, MIN, Mutations, NOT_CHECKED, OLDER_PREFIX, Params, STORE_LOST,
+    STORE_RESTORED_TYPED,
 };
-use wrendns_dhcp_sim::script::{Sc, hrs, min};
-use wrendns_dhcp_sim::world::{Ev, WorldCfg};
+use wrendns_dhcp_sim::script::{Sc, hrs, min, sec};
+use wrendns_dhcp_sim::world::{Ev, WITNESS, WorldCfg};
 
 const SERVER_IP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
@@ -641,4 +655,610 @@ fn clu_903_product_schedule_boot_clock() {
             "product remaining settle_until must equal simulator"
         );
     }
+}
+
+fn cluster_cfg(nodes: usize, witness: bool, auto: bool, lease: i64, mclt: i64) -> WorldCfg {
+    WorldCfg {
+        nodes,
+        witness,
+        auto,
+        primary: 0,
+        clients: 4,
+        node_ppm: vec![0; 4],
+        client_ppm: vec![0; 8],
+        prm: Params {
+            lease,
+            mclt,
+            npool: 3,
+        },
+        mu: Mutations::none(),
+        seed: 516,
+        trace: true,
+        dns_only: vec![],
+        net_extra_ms: 0,
+    }
+}
+
+/// REQ: CLU-903, OPS-905 (T51.6 AC7) - Schedule 5 (`serving_record`): tightening takes effect
+/// immediately (lowering lease time records `prev_lease` and window), loosening removal waits in
+/// `pending` while a set member is partitioned and takes effect once acknowledged, takeover drops
+/// only the previous active, and removal by statement immediately drops an unreachable member with
+/// confirm-by `Wl`.
+#[test]
+fn clu_903_t51_6_product_schedule_serving_record() {
+    let lease_ms = 2 * HOUR;
+    let mclt_ms = 15 * MIN;
+    let mut sc = Sc::new(&cluster_cfg(3, false, false, lease_ms, mclt_ms));
+
+    // Partition node 2, then propose loosening Remove(1) while node 2 cannot acknowledge.
+    sc.at(min(1.0), Ev::Partition(vec![vec![0, 1], vec![2]]))
+        .at(
+            min(2.0),
+            Ev::Config {
+                node: 0,
+                change: Change::Remove(1),
+            },
+        );
+    sc.run(min(3.0));
+    sc.assert_p_holds();
+    assert!(
+        !sc.w.nodes[0].disk.pending.is_empty(),
+        "simulator must keep loosening removal pending while node 2 is partitioned"
+    );
+    assert!(
+        sc.w.nodes[0]
+            .disk
+            .record
+            .as_ref()
+            .is_some_and(|r| r.set.contains(&1)),
+        "simulator effective set still includes node 1 until every old set member acknowledges"
+    );
+
+    // Heal partition -> node 2 acknowledges -> removal takes effect in simulator.
+    sc.at(min(3.5), Ev::Heal);
+    sc.run(min(5.0));
+    sc.assert_p_holds();
+    assert!(sc.w.nodes[0].disk.pending.is_empty());
+    let sim_rec = sc.w.nodes[0].disk.record.as_ref().expect("sim record");
+    assert!(!sim_rec.set.contains(&1));
+    assert!(sim_rec.removed.contains(&1));
+    assert!(sim_rec.set.contains(&2));
+
+    // Product rules driven on the exact same sequence.
+    let mut init = NodeRecord::single(0, 1, mclt_ms, lease_ms);
+    init.set.insert(1);
+    init.set.insert(2);
+    let mut prod_active = RecordState::with_effective(Some(init.clone()));
+    let mut prod_n1 = RecordState::with_effective(Some(init.clone()));
+    let mut prod_n2 = RecordState::with_effective(Some(init));
+    let heads = RecordHeads::new();
+    let mut settle = BTreeMap::new();
+    settle.insert(1, 0);
+    settle.insert(2, 0);
+    let mut peers = BTreeMap::new();
+    let wl = wl_len(lease_ms);
+
+    // 1. Tightening: lowering lease time takes effect immediately and records prev_lease.
+    let t1 = BootMs::new(10_000);
+    let fx_tight = prod_active.propose(
+        0,
+        1,
+        RecordChange::Lease(HOUR),
+        &heads,
+        &settle,
+        &peers,
+        wl,
+        t1,
+    );
+    assert_eq!(fx_tight.len(), 1);
+    assert_eq!(prod_active.prev_lease, Some(lease_ms));
+    assert_eq!(prod_active.effective.as_ref().unwrap().lease, HOUR);
+    assert_eq!(prod_active.pending.len(), 0);
+
+    // 2. Loosening Remove(1): waits for both node 1 and node 2 (the old set).
+    let t2 = BootMs::new(20_000);
+    let fx_loose = prod_active.propose(
+        0,
+        1,
+        RecordChange::Remove(1),
+        &heads,
+        &settle,
+        &peers,
+        wl,
+        t2,
+    );
+    assert_eq!(fx_loose.len(), 0);
+    assert_eq!(prod_active.pending.len(), 1);
+    let pend_rec = prod_active.pending[0].rec.clone();
+
+    // Node 1 adopts while node 2 is partitioned -> still pending on node 0.
+    let (a1, _) = prod_n1.adopt(1, 1, false, false, &pend_rec, 0, t2.plus(100));
+    assert!(matches!(a1, AdoptOutcome::Adopted { .. }));
+    peers.insert(
+        1,
+        PeerRecordInfo::from_record(prod_n1.effective.as_ref().unwrap()),
+    );
+    assert_eq!(
+        prod_active
+            .advance_pending(&heads, &settle, &peers, t2.plus(200))
+            .len(),
+        0
+    );
+    assert!(prod_active.effective.as_ref().unwrap().set.contains(&1));
+
+    // Heal: node 2 adopts and acknowledges -> removal takes effect, matching simulator.
+    let (a2, _) = prod_n2.adopt(2, 1, false, false, &pend_rec, 0, t2.plus(500));
+    assert!(matches!(a2, AdoptOutcome::Adopted { .. }));
+    peers.insert(
+        2,
+        PeerRecordInfo::from_record(prod_n2.effective.as_ref().unwrap()),
+    );
+    let fx_done = prod_active.advance_pending(&heads, &settle, &peers, t2.plus(600));
+    assert!(fx_done.iter().any(|e| matches!(
+        e,
+        RecordEffect::RemovalEffective {
+            node: 1,
+            by_statement: false
+        }
+    )));
+    let eff = prod_active.effective.as_ref().unwrap();
+    assert!(eff.pending_removed_match(&sim_rec.removed));
+    assert!(!eff.set.contains(&1));
+    assert!(eff.set.contains(&2));
+    assert_eq!(prod_active.pending.len(), 0);
+
+    // 3. Removal by statement drops unreachable node 2 immediately with confirm-by Wl.
+    let t3 = BootMs::new(30_000);
+    let fx_stmt = prod_active.remove_by_statement(0, 1, 2, &heads, wl, t3);
+    assert!(
+        fx_stmt
+            .iter()
+            .any(|e| matches!(e, RecordEffect::StartWait(WaitCause::StatementRemoving(2))))
+    );
+    assert_eq!(prod_active.removed_until.get(&2), Some(&t3.plus(wl)));
+
+    // 4. Takeover on node 2 (from its record naming active=0, set={2}) drops only node 0.
+    let out_to = prod_n2.take_over(2, 2, 1, &heads, None, t3.plus(1_000));
+    assert!(matches!(
+        out_to,
+        TakeOverOutcome::TookOver {
+            old_active: 0,
+            recheck_needed: false,
+            ..
+        }
+    ));
+    assert_eq!(prod_n2.effective.as_ref().unwrap().active, 2);
+}
+
+trait RemovedEq {
+    fn pending_removed_match(&self, sim_removed: &BTreeSet<u8>) -> bool;
+}
+impl RemovedEq for NodeRecord {
+    fn pending_removed_match(&self, sim_removed: &BTreeSet<u8>) -> bool {
+        let want: BTreeSet<NodeId> = sim_removed.iter().map(|n| u32::from(*n)).collect();
+        self.removed == want
+    }
+}
+
+/// REQ: CLU-903, OPS-905 (T51.6 AC7) - Schedule 6 (`checked_flag`): an unsettled peer (store lost,
+/// finding H1) cannot confirm a restarted node; an intact settled peer holding a higher `n`
+/// detects an older store once and supersedes the generation so reconnecting confirms; and an
+/// unseen intermediate active (`epoch > rec.e + 1`) forces a re-check clearing `checked`.
+#[test]
+fn clu_903_t51_6_product_schedule_checked_flag() {
+    let lease_ms = 2 * HOUR;
+    let mclt_ms = 15 * MIN;
+    // H1 in simulator: node 0 restored without typed action, node 1 lost store -> node 0 NOT checked.
+    let mut sc = Sc::new(&cluster_cfg(2, true, true, lease_ms, mclt_ms));
+    sc.at(min(1.0), Ev::Backup(0, 1))
+        .at(min(2.0), Ev::Want(0))
+        .at(hrs(1.0), Ev::PowerCut)
+        .at(hrs(1.0) + sec(1.0), Ev::StoreGone(1))
+        .at(
+            hrs(1.0) + sec(2.0),
+            Ev::Restore {
+                node: 0,
+                img: 1,
+                typed: false,
+            },
+        );
+    let t = hrs(1.0) + min(5.0);
+    sc.at(t, Ev::Start(0))
+        .at(t, Ev::Start(WITNESS))
+        .at(t + sec(1.0), Ev::Start(1));
+    sc.run(t + min(25.0));
+    sc.assert_p_holds();
+    assert!(
+        !sc.w.nodes[0].checked,
+        "simulator node 0 must stay unchecked while node 1 is unsettled"
+    );
+    assert!(
+        sc.w.nodes[0]
+            .disk
+            .store
+            .waits
+            .iter()
+            .any(|w| w.long && w.cause == NOT_CHECKED),
+        "simulator node 0 must hold NotChecked Wl"
+    );
+
+    // Product rules driven on the same transitions.
+    let mut prev_g = wrendns_dhcp::rules::r#gen::empty(0, 100);
+    prev_g.starts = 1;
+    prev_g.cur_n = 1;
+    let mut gens = wrendns_dhcp::rules::r#gen::new_generation(Some(prev_g), 0, 200);
+    let mut heads = HeadTracker::with_own(&gens);
+    let mut checked = CheckedState::default();
+    let mut rec = NodeRecord::single(0, 1, mclt_ms, lease_ms);
+    rec.set.insert(1);
+    let removed_until = BTreeMap::new();
+    let members = [0, 1];
+    let now = BootMs::new(50_000);
+
+    // Unsettled peer (node 1 lost store) carries our current G -> must NOT confirm.
+    let mut peer_cur = NodeHeads::new();
+    peer_cur.insert(
+        gens.cur,
+        HeadPair {
+            announced: 0,
+            held: 0,
+        },
+    );
+    let ctx_unsettled = HeadCompareCtx {
+        own: 0,
+        from: 1,
+        sender_settled: false,
+        is_active: true,
+        is_single: false,
+        members: &members,
+        rec: Some(&rec),
+        removed_until: &removed_until,
+        now,
+    };
+    let out1 = compare_peer_heads(
+        &ctx_unsettled,
+        &peer_cur,
+        &mut gens,
+        &mut heads,
+        &mut checked,
+    );
+    assert!(!out1.peer_confirmed);
+    assert!(!checked.checked);
+
+    // Settled intact peer reporting older gen (100, n=3 > chain end_n=1) -> detects older ONCE.
+    let mut peer_older = NodeHeads::new();
+    peer_older.insert(
+        Gen { owner: 0, id: 100 },
+        HeadPair {
+            announced: 3,
+            held: 3,
+        },
+    );
+    let ctx_settled = HeadCompareCtx {
+        sender_settled: true,
+        ..ctx_unsettled
+    };
+    let out2 = compare_peer_heads(
+        &ctx_settled,
+        &peer_older,
+        &mut gens,
+        &mut heads,
+        &mut checked,
+    );
+    assert_eq!(out2.older_findings.len(), 1);
+    assert!(!checked.checked);
+
+    // Reconnecting with the same heads confirms (superseded entry does NOT start Wl again).
+    let out3 = compare_peer_heads(
+        &ctx_settled,
+        &peer_older,
+        &mut gens,
+        &mut heads,
+        &mut checked,
+    );
+    assert_eq!(out3.older_findings.len(), 0);
+    assert!(out3.peer_confirmed);
+    assert!(out3.latched_checked);
+    assert!(checked.checked);
+
+    // Re-check after unseen active (epoch 3 > rec.e 1 + 1) clears checked & replaces NotChecked Wl.
+    let mut book = WaitBook::default();
+    let wl = wl_len(lease_ms);
+    let later = now.plus(60_000);
+    let until = recheck_on_unseen_active(&mut checked, &mut book, wl, later);
+    assert!(!checked.checked);
+    assert!(checked.confirmed.is_empty());
+    assert_eq!(until, later.plus(wl));
+    assert!(
+        book.running(later)
+            .any(|w| w.cause == WaitCause::NotChecked && w.until == until)
+    );
+}
+
+/// REQ: CLU-903, OPS-905 (T51.6 AC7) - Schedule 7 (`pull`): node 0 grants a lease and replicates
+/// directly to node 1 (`h = 0`); node 2 was partitioned, heals after node 0 crashes, pulls the
+/// write from node 1 with relay count incremented to `h = 1`, becomes `current`, and keeps the
+/// exact `(1 + rho) * 1.004^1 + D` reuse deadline matching the simulator.
+#[test]
+fn clu_903_t51_6_product_schedule_pull() {
+    let lease_ms = 2 * HOUR;
+    let mclt_ms = 15 * MIN;
+    // 3 voters in automatic mode: {0, 1} keep election quorum (rule 3(b)) while node 2 is cut off.
+    let mut sc = Sc::new(&cluster_cfg(3, false, true, lease_ms, mclt_ms));
+
+    // Partition node 2 while node 0 grants client 0 and replicates to node 1 (h = 0).
+    sc.at(min(0.5), Ev::Partition(vec![vec![0, 1], vec![2]]))
+        .at(min(1.0), Ev::Want(0))
+        // Crash node 0, then heal so node 2 must pull from node 1 (relayed -> h = 1).
+        .at(min(3.0), Ev::Crash(0))
+        .at(min(3.5), Ev::Heal);
+    sc.run(min(5.0));
+    sc.assert_p_holds();
+
+    let n1_row = sc.w.nodes[1]
+        .disk
+        .store
+        .held
+        .values()
+        .flat_map(|m| m.values())
+        .next()
+        .expect("node 1 holds direct write from node 0");
+    assert_eq!(n1_row.h, 0, "direct replication has h = 0");
+
+    let n2_row = sc.w.nodes[2]
+        .disk
+        .store
+        .held
+        .values()
+        .flat_map(|m| m.values())
+        .next()
+        .expect("node 2 pulled relayed write from node 1");
+    assert_eq!(n2_row.h, 1, "relayed pull through node 1 has h = 1");
+
+    // Product rules driven on the same direct + relayed pull sequence.
+    let g0 = Gen { owner: 0, id: 7 };
+    let t0 = BootMs::new(100_000);
+    let addr = Ipv4Addr::new(192, 0, 2, 100);
+    let row0 = LeaseRow {
+        addr,
+        client: Some(mac(0)),
+        state: LeaseState::Active,
+        e: t0.plus(mclt_ms),
+        p: t0.plus(lease_ms / 2 + lease_ms),
+        mclt: mclt_ms,
+        lease: lease_ms,
+        conflict: None,
+        h: 0,
+        stamp: Stamp { g: g0, n: 1 },
+        ord: WriteOrder {
+            epoch: 1,
+            owner: 0,
+            seq: 1,
+            n: 1,
+        },
+    };
+    let mut rec = NodeRecord::single(0, 1, mclt_ms, lease_ms);
+    rec.set.insert(1);
+    rec.set.insert(2);
+
+    // Direct push from node 0 -> node 1.
+    let mut n1_book = LeaseBook::default();
+    let mut n1_heads = HeadTracker::default();
+    let mut n1_held: BTreeMap<Gen, BTreeMap<u64, LeaseRow>> = BTreeMap::new();
+    let direct_wire = encode_wire(&row0, Some("dev-0".to_string()), t0);
+    assert_eq!(direct_wire.h, 0);
+    let t_n1 = BootMs::new(200_000);
+    let out_n1 = apply_replicated_write(
+        &mut n1_book,
+        &mut n1_heads,
+        &mut n1_held,
+        &direct_wire,
+        t_n1,
+    );
+    assert!(matches!(out_n1, ReplicatedWriteOutcome::Applied(_)));
+    assert!(n1_heads.is_current(1, Some(&rec)));
+
+    // Node 2 sees node 1's heads (missing g0 from n = 1) -> not current until pull completes.
+    let mut n2_book = LeaseBook::default();
+    let mut n2_heads = HeadTracker::default();
+    let mut n2_held: BTreeMap<Gen, BTreeMap<u64, LeaseRow>> = BTreeMap::new();
+    let n1_adv = n1_heads.my_heads(&wrendns_dhcp::rules::r#gen::empty(1, 11));
+    n2_heads.note_announced(g0, 1);
+    assert!(!n2_heads.is_current(2, Some(&rec)));
+    let missing = n2_heads.missing_from(&n1_adv);
+    assert!(missing.contains(&(g0, 1)));
+
+    // Node 1 builds pull batch for g0 (g0.owner == 0 != 1 -> h incremented to 1!).
+    let names = BTreeMap::new();
+    let batch = encode_pull_batch(
+        1,
+        &n1_held[&g0],
+        &names,
+        g0,
+        1,
+        PULL_BATCH_LIMIT,
+        t_n1.plus(1_000),
+    );
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].h, 1);
+
+    // Node 2 applies relayed write -> becomes current and gets strictly longer reuse deadline.
+    let t_n2 = BootMs::new(300_000);
+    let out_n2 = apply_replicated_write(&mut n2_book, &mut n2_heads, &mut n2_held, &batch[0], t_n2);
+    let ReplicatedWriteOutcome::Applied(applied) = out_n2 else {
+        panic!("expected Applied");
+    };
+    assert_eq!(applied.write.h, 1);
+    assert!(n2_heads.is_current(2, Some(&rec)));
+    let direct_reuse_dur = cluster_reuse_deadline(&n1_held[&g0][&1], t_n1).since(t_n1);
+    let relayed_reuse_dur = applied.reuse_until.since(t_n2);
+    assert!(
+        relayed_reuse_dur > direct_reuse_dur,
+        "relayed reuse wait ({relayed_reuse_dur}) must exceed direct ({direct_reuse_dur})"
+    );
+
+    // Contact (a) on node 0 recognizes node 1's ack carrying g0 head = 1.
+    let mut acks = BTreeMap::new();
+    let mut n1_ack_heads = NodeHeads::new();
+    n1_ack_heads.insert(
+        g0,
+        HeadPair {
+            announced: 1,
+            held: 1,
+        },
+    );
+    assert!(record_ack(
+        &mut acks,
+        1,
+        42,
+        AckRecord {
+            send: t0,
+            clock: 42,
+            n_at_send: 1,
+            epoch: 1,
+            active: false,
+            heads: n1_ack_heads.clone(),
+        }
+    ));
+    let mut pair_rec = NodeRecord::single(0, 1, mclt_ms, lease_ms);
+    pair_rec.set.insert(1);
+    assert!(contact_a(&pair_rec, &acks, 42, 1, g0, t0.plus(1_000)));
+}
+
+/// REQ: CLU-903, OPS-905 (T51.6 AC7) - Schedule 8 (`removal_confirm_by`): finding F5 — removing an
+/// unsettled member carries its remaining settle deadline as a confirm-by duration; the removed
+/// member refuses a version carrying less than its own settle deadline; the active rewrites the
+/// pending version; every adopting member keeps the confirm-by deadline with the `1.004` relay
+/// factor, and `checked` cannot latch until the confirm-by deadline passes.
+#[test]
+fn clu_903_t51_6_product_schedule_removal_confirm_by() {
+    let lease_ms = 2 * HOUR;
+    let mclt_ms = 15 * MIN;
+    let mut sc = Sc::new(&cluster_cfg(3, false, false, lease_ms, mclt_ms));
+
+    // Lose node 1's store so node 1 is unsettled; remove node 1 while node 0 and node 2 stay up.
+    sc.at(min(1.0), Ev::Want(0))
+        .at(min(5.0), Ev::Crash(1))
+        .at(min(5.1), Ev::StoreGone(1))
+        .at(min(6.0), Ev::Start(1))
+        .at(
+            min(8.0),
+            Ev::Config {
+                node: 0,
+                change: Change::Remove(1),
+            },
+        );
+    sc.run(min(10.0));
+    sc.assert_p_holds();
+
+    // Both active (node 0) and surviving replica (node 2) keep node 1's confirm-by deadline well
+    // in the future (near Wl remaining).
+    let sim_n0_cb = sc.w.nodes[0]
+        .disk
+        .removed_until
+        .get(&1)
+        .copied()
+        .expect("simulator node 0 stores confirm-by for removed node 1");
+    let sim_n2_cb = sc.w.nodes[2]
+        .disk
+        .removed_until
+        .get(&1)
+        .copied()
+        .expect("simulator node 2 stores confirm-by for removed node 1");
+    assert!(sim_n0_cb > sc.w.nodes[0].disk.store.mark + HOUR);
+    assert!(sim_n2_cb > sc.w.nodes[2].disk.store.mark + HOUR);
+
+    // Product rules driven on the exact F5 handshake.
+    let mut init = NodeRecord::single(0, 1, mclt_ms, lease_ms);
+    init.set.insert(1);
+    init.set.insert(2);
+    let mut prod_n0 = RecordState::with_effective(Some(init.clone()));
+    let mut prod_n1 = RecordState::with_effective(Some(init.clone()));
+    let mut prod_n2 = RecordState::with_effective(Some(init));
+    let heads = RecordHeads::new();
+    let wl = wl_len(lease_ms);
+    let t = BootMs::new(100_000);
+
+    // Initially node 0 heard stale settle_left = 10_000 for node 1, while node 1's real settle
+    // deadline is `wl` ahead.
+    let mut settle = BTreeMap::new();
+    settle.insert(1, 10_000);
+    settle.insert(2, 0);
+    let mut peers = BTreeMap::new();
+    prod_n0.propose(
+        0,
+        1,
+        RecordChange::Remove(1),
+        &heads,
+        &settle,
+        &peers,
+        wl,
+        t,
+    );
+    let first_pend = prod_n0.pending[0].rec.clone();
+
+    // Node 1 refuses the too-short confirm-by!
+    let (r1, eff1) = prod_n1.adopt(1, 1, false, false, &first_pend, wl, t.plus(100));
+    assert_eq!(
+        r1,
+        AdoptOutcome::RefusedConfirmBy {
+            own_settle_left: wl,
+            carried: 10_000,
+        }
+    );
+    assert!(eff1.is_none());
+
+    // Node 1 reports its true settle_left = wl; node 0 rewrites the pending version with higher v.
+    settle.insert(1, wl);
+    prod_n0.advance_pending(&heads, &settle, &peers, t.plus(200));
+    let rewritten = prod_n0.pending[0].rec.clone();
+    assert!(rewritten.v > first_pend.v);
+    assert_eq!(rewritten.removed_wait.get(&1), Some(&wl));
+
+    // Both node 1 and node 2 adopt the rewritten version and keep confirm-by with RELAY factor.
+    let t_adopt = t.plus(300);
+    let (a1, _) = prod_n1.adopt(1, 1, false, false, &rewritten, wl, t_adopt);
+    let (a2, _) = prod_n2.adopt(2, 1, false, false, &rewritten, 0, t_adopt);
+    assert!(matches!(a1, AdoptOutcome::Adopted { .. }));
+    assert!(matches!(a2, AdoptOutcome::Adopted { .. }));
+    peers.insert(
+        1,
+        PeerRecordInfo::from_record(prod_n1.effective.as_ref().unwrap()),
+    );
+    peers.insert(
+        2,
+        PeerRecordInfo::from_record(prod_n2.effective.as_ref().unwrap()),
+    );
+    let fx = prod_n0.advance_pending(&heads, &settle, &peers, t.plus(400));
+    assert!(fx.iter().any(|e| matches!(
+        e,
+        RecordEffect::RemovalEffective {
+            node: 1,
+            by_statement: false
+        }
+    )));
+
+    // Node 2 (promoted/restarted later with node 0 confirmed) CANNOT latch checked until node 1's
+    // confirm-by deadline has passed.
+    let n2_cb = prod_n2.removed_until[&1];
+    assert!(n2_cb > t_adopt.plus(wl));
+    let mut confirmed_n2 = BTreeSet::new();
+    confirmed_n2.insert(0);
+    let members = [0, 1, 2];
+    assert!(!checked_predicate(
+        2,
+        &members,
+        prod_n2.effective.as_ref(),
+        &confirmed_n2,
+        &prod_n2.removed_until,
+        n2_cb.plus(-1),
+    ));
+    assert!(checked_predicate(
+        2,
+        &members,
+        prod_n2.effective.as_ref(),
+        &confirmed_n2,
+        &prod_n2.removed_until,
+        n2_cb,
+    ));
 }

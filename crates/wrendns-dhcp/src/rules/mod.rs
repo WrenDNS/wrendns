@@ -10,12 +10,16 @@
 //! touches a file or a socket; `tests/rules_pure.rs` keeps it so. The lease decisions (rules 3, 4, 8
 //! and 9) and the guard belong to the next stage's files and are not here.
 
+pub mod checked;
 pub mod clock;
+pub mod contact;
 pub mod r#gen;
 pub mod guard;
 pub mod lease;
 pub mod listen;
 pub mod node;
 pub mod pick;
+pub mod pull;
+pub mod record;
 pub mod start;
 pub mod wait;
