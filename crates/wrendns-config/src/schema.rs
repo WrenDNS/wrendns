@@ -283,9 +283,11 @@ pub struct NodeConfig {
     /// API may be. Paths in the config files aren't limited. Only this node's own files set it:
     /// the cluster never shares it.
     pub secret_file_dirs: Vec<SafeString>,
-    /// REQ: OPS-905 (T51.3 stage 1, ADR-1132) - this node's own intent to serve DHCP. Node-local,
-    /// never shared. A validation error while true in this build: the guarded switch-on does not
-    /// exist yet, and a node always starts listen-only.
+    /// REQ: OPS-905, API-901 (T51.3, ADR-1132; owner Q2 Option A) - this node's own intent to
+    /// serve DHCP. Node-local, never shared. May be set in the config file or via the guarded
+    /// `dhcp-serve` entry; the node still starts listen-only at every start and serves only after
+    /// its switch-on guard passes (minimum listen-only elapsed, no foreign server, no known UniFi
+    /// overlap), raising `DHCPServingHeldBack` until clear.
     pub dhcp_serve: bool,
 }
 

@@ -49,14 +49,15 @@ pub enum GatewayReadStatus {
     },
 }
 
-/// Policy when a configured UniFi gateway cannot be read (owner question Q1 of the T51.3 plan).
+/// Policy when a configured UniFi gateway cannot be read (owner question Q1; decided 2026-12-05:
+/// Option B, `WarnAndAudit`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum UnreadablePolicy {
-    /// Fail closed: refuse switch-on until every configured gateway reads cleanly (conservative
-    /// default).
-    #[default]
+    /// Fail closed: refuse switch-on until every configured gateway reads cleanly.
     Refuse,
-    /// Allow with an explicit preview warning and audit note naming the unreadable routers.
+    /// Allow with an explicit preview warning, extra acknowledgement, audit note, and alert naming
+    /// the unreadable routers (owner decision 2026-12-05).
+    #[default]
     WarnAndAudit,
 }
 

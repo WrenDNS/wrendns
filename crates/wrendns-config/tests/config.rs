@@ -3216,9 +3216,18 @@ fn clu_903_two_eligible_nodes_is_validation_error() {
 }
 
 #[test]
-fn ops_905_serving_flag_rejected_before_switch_on_exists() {
-    let e = load_str("[node]\ndhcp_serve = true\n").unwrap_err();
-    assert!(paths(&e).contains(&"node.dhcp_serve"), "{e:?}");
+fn ops_905_serving_flag_allowed_in_file_with_guard_recheck() {
+    // Owner Q2 Option A (decided 2026-12-05): file-set `node.dhcp_serve = true` is accepted;
+    // the DHCP thread always starts listen-only and re-checks the switch-on guard before serving.
+    let loaded = load_str("[node]\ndhcp_serve = true\n").unwrap();
+    assert!(loaded.config.node.dhcp_serve);
+    assert!(
+        loaded
+            .config
+            .file_set
+            .iter()
+            .any(|k| k == "node.dhcp_serve")
+    );
     // False is the default, and the flag is node-local: never shared.
     load_str("[node]\ndhcp_serve = false\n").unwrap();
 }

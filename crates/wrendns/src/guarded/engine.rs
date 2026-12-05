@@ -1377,23 +1377,25 @@ impl Engine {
                 "remote": c.remote.map(|r| r.to_string()),
             }),
         );
-        // REQ: OPS-905, CLU-903 (T51.3 stage 3) — DHCP guarded rows also emit their domain audit
-        // actions (`dhcp.serving.enable`, `dhcp.store.restored`, `dhcp.wait.end`) carrying the
-        // exact typed confirmation phrase.
+        // REQ: OPS-905, CLU-903 (T51.3 stage 3; owner Q1 Option B) — DHCP guarded rows also emit
+        // their domain audit actions (`dhcp.serving.enable`, `dhcp.store.restored`,
+        // `dhcp.wait.end`) carrying the exact typed confirmation phrase and any extra
+        // acknowledgements (such as an unreadable UniFi gateway under `WarnAndAudit`).
         if outcome == "applied"
             && let Some(action) = super::dhcp::domain_audit_action(row.id, &req.value)
         {
-            self.audit_best_effort(
-                &c.actor,
-                action,
-                &self.target_name(row.id),
-                &json!({
-                    "node": self.node,
-                    "typedPhrase": req.confirm,
-                    "reason": reason,
-                    "after": redact(&req.value),
-                }),
-            );
+            let mut detail = json!({
+                "node": self.node,
+                "typedPhrase": req.confirm,
+                "reason": reason,
+                "after": redact(&req.value),
+            });
+            if !req.acknowledge.is_empty()
+                && let Some(obj) = detail.as_object_mut()
+            {
+                obj.insert("acknowledged".to_owned(), json!(req.acknowledge));
+            }
+            self.audit_best_effort(&c.actor, action, &self.target_name(row.id), &detail);
         }
         store::record_outcome(
             &self.state,
