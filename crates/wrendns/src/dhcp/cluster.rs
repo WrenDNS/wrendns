@@ -3439,6 +3439,12 @@ mod tests {
 
             assert_eq!(eligible_serving_count(&primary), 2);
             assert_eq!(voter_and_witness_counts(&primary), (3, 1));
+            wait_until(
+                "pair+witness peers report DhcpReplication capability",
+                Duration::from_secs(5),
+                || serving_refusal_reason(&primary).is_none(),
+            )
+            .await;
             assert_eq!(serving_refusal_reason(&primary), None);
 
             let cfg = cluster_dhcp_cfg();
