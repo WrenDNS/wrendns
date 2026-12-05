@@ -296,8 +296,8 @@ pub enum FileServeFlagPolicy {
     AllowWithGuardRecheck,
 }
 
-/// Active policy for file-set `[node] dhcp_serve = true` (owner Q2 default: Option B).
-pub const FILE_SERVE_FLAG_POLICY: FileServeFlagPolicy = FileServeFlagPolicy::RejectInFile;
+/// Active policy for file-set `[node] dhcp_serve = true` (owner Q2 Option A, decided 2026-12-05).
+pub const FILE_SERVE_FLAG_POLICY: FileServeFlagPolicy = FileServeFlagPolicy::AllowWithGuardRecheck;
 
 /// Checks whether `cfg.node.dhcp_serve` is permitted under `policy`.
 #[must_use]
@@ -323,9 +323,10 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
     let mut warnings: Vec<String> = Vec::new();
     let mut err = |p: String, m: String| out.push((p, m));
     let dhcp = &cfg.dhcp;
-    // REQ: OPS-905 (T51.3 stage 3, owner Q2 option B default) - a file-set `node.dhcp_serve = true`
-    // is rejected; the guarded `dhcp-serve` entry overlays `cfg.node.dhcp_serve = true` without
-    // adding `node.dhcp_serve` to `file_set`, so guarded switch-on passes validation.
+    // REQ: OPS-905, API-901 (T51.3; owner Q2 Option A decided 2026-12-05) - a file-set
+    // `node.dhcp_serve = true` is accepted so config files win; the DHCP thread always starts
+    // listen-only and re-checks the switch-on guard before serving, raising
+    // `wrendns_dhcp_serving_held_back` until the guard passes.
     if let Some(msg) = file_serve_flag_error(cfg, FILE_SERVE_FLAG_POLICY) {
         err("node.dhcp_serve".into(), msg.into());
     }

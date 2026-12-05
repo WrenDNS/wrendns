@@ -222,6 +222,12 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "DHCP serving on pool {{ "{{" }} $labels.pool {{ "}}" }} ({{ "{{" }} $labels.instance {{ "}}" }}) is held back by the switch-on safety guard; check the DHCP page for the refusal reason."
+        - alert: DHCPUnifiUnreadable
+          expr: wrendns_dhcp_unifi_unreadable{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "DHCP pool {{ "{{" }} $labels.pool {{ "}}" }} on {{ "{{" }} $labels.instance {{ "}}" }} cannot read a configured UniFi gateway to verify router DHCP overlap; check the router integration."
     {{- with .Values.prometheusRule.slo }}
     {{- if .enabled }}
     # REQ: OBS-016 (ADR-105) — the objectives over every node (a cluster is one service): error

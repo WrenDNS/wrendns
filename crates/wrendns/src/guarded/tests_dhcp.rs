@@ -498,20 +498,73 @@ async fn ops_905_unreadable_gateway_policy() {
         err.detail
     );
 
-    // Part 3: WarnAndAudit policy allows with a warning naming the unreadable gateway.
-    let eng_warn = dhcp_engine(Arc::clone(&host), UnreadablePolicy::WarnAndAudit);
+    // Part 3: Owner Q1 Option B (`WarnAndAudit`, the default) allows preview with a warning and
+    // extra acknowledgement naming the unreadable gateway, rejects apply without that
+    // acknowledgement, and records it in the `dhcp.serving.enable` audit entry on apply.
+    let eng_warn = dhcp_engine(Arc::clone(&host), DhcpServe::default().unreadable_policy);
+    let caller = admin_caller();
     let prev = eng_warn
-        .preview(
-            &admin_caller(),
-            DHCP_SERVE,
-            preview_req(json!({"serve": true})),
-        )
+        .preview(&caller, DHCP_SERVE, preview_req(json!({"serve": true})))
         .await
         .expect("WarnAndAudit should allow preview with warning");
     assert!(
         prev.warnings.iter().any(|w| w.contains("udm")),
         "expected warning naming udm: {:?}",
         prev.warnings
+    );
+    assert!(
+        prev.acknowledgements.iter().any(|a| a.contains("udm")),
+        "expected extra acknowledgement naming udm: {:?}",
+        prev.acknowledgements
+    );
+    // Applying without the extra acknowledgement must be refused.
+    let missing_ack = eng_warn
+        .apply(
+            &caller,
+            DHCP_SERVE,
+            GuardedApplyRequest {
+                preview_id: prev.preview_id.clone(),
+                confirm: prev.phrase.clone(),
+                reason: Some("enable with unreadable gateway".to_owned()),
+                value: json!({"serve": true}),
+                options: Value::Null,
+                node: None,
+                acknowledge: Vec::new(),
+            },
+        )
+        .await;
+    assert!(
+        missing_ack.is_err(),
+        "apply without unreadable-gateway acknowledgement must be refused"
+    );
+    // Applying with the extra acknowledgement succeeds and audits the acknowledgement.
+    let applied = eng_warn
+        .apply(
+            &caller,
+            DHCP_SERVE,
+            GuardedApplyRequest {
+                preview_id: prev.preview_id,
+                confirm: prev.phrase.clone(),
+                reason: Some("enable with unreadable gateway".to_owned()),
+                value: json!({"serve": true}),
+                options: Value::Null,
+                node: None,
+                acknowledge: prev.acknowledgements.clone(),
+            },
+        )
+        .await
+        .expect("apply with unreadable-gateway acknowledgement should succeed");
+    assert_eq!(applied.status, "applied");
+    let audits = host.audits.lock().unwrap();
+    assert!(
+        audits.iter().any(|(action, _, detail)| {
+            action == "dhcp.serving.enable"
+                && detail["acknowledged"].as_array().is_some_and(|arr| {
+                    arr.iter()
+                        .any(|v| v.as_str().is_some_and(|s| s.contains("udm")))
+                })
+        }),
+        "expected dhcp.serving.enable audit recording unreadable gateway ack: {audits:?}"
     );
 }
 

@@ -259,6 +259,12 @@ def main() -> int:
         default=25.0,
         help="minimum absolute latency rise in us before a percentage delta fails (default 25 us)",
     )
+    ap.add_argument(
+        "--settle",
+        type=float,
+        default=16.0,
+        help="seconds to let a locally launched server finish its 15s start-up trim before measuring (default 16)",
+    )
     ap.add_argument("--out", default=str(HERE / "results"))
     args = ap.parse_args()
 
@@ -298,6 +304,8 @@ def main() -> int:
             env=dict(os.environ, RUST_LOG="warn"),
         )
         bench.wait_ready(f"http://127.0.0.1:{bench.METRICS_PORT}/readyz", server)
+        if args.settle > 0:
+            time.sleep(args.settle)
         dns_target = ("127.0.0.1", bench.DNS_PORT)
 
     quiet_runs: list[dict] = []
