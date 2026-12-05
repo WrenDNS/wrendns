@@ -4,13 +4,39 @@
 //! Emits series only while DHCP has pools reported in [`crate::api_backend::dhcp_handle`], so a
 //! node with DHCP off exports no DHCP series.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arc_swap::ArcSwap;
 use wrendns_dhcp::types::WaitKind;
 use wrendns_telemetry::prom::PromWriter;
+
+/// REQ: CLU-903, OPS-905 (T51.6) — cluster DHCP safety & replication metrics snapshot.
+#[derive(Clone, Debug, Default)]
+struct ClusterMetricsSnap {
+    clustered: bool,
+    store_unchecked: bool,
+    peer_lag_secs: BTreeMap<String, f64>,
+}
+
+fn cluster_metrics_slot() -> &'static ArcSwap<ClusterMetricsSnap> {
+    static SLOT: OnceLock<ArcSwap<ClusterMetricsSnap>> = OnceLock::new();
+    SLOT.get_or_init(|| ArcSwap::from_pointee(ClusterMetricsSnap::default()))
+}
+
+/// Publishes the cluster DHCP unchecked flag and per-peer replication lag (T51.6).
+pub(crate) fn set_cluster_metrics(
+    clustered: bool,
+    store_unchecked: bool,
+    peer_lag_secs: BTreeMap<String, f64>,
+) {
+    cluster_metrics_slot().store(std::sync::Arc::new(ClusterMetricsSnap {
+        clustered,
+        store_unchecked,
+        peer_lag_secs,
+    }));
+}
 
 /// Total DISCOVER packets dropped because lease writes reached the 50 writes/s cap.
 static DISCOVER_DROPPED: AtomicU64 = AtomicU64::new(0);
@@ -140,5 +166,40 @@ pub(crate) fn render(w: &mut PromWriter) {
             &[("pool", p.pool.as_str())],
             u64::from(p.unifi_unreadable),
         );
+    }
+
+    render_cluster(w);
+}
+
+fn render_cluster(w: &mut PromWriter) {
+    // REQ: CLU-903, OPS-905 (T51.6) — cluster DHCP store checked state & replication lag alerts.
+    let cm = cluster_metrics_slot().load();
+    if !cm.clustered {
+        return;
+    }
+    w.family(
+        "wrendns_dhcp_store_unchecked",
+        "gauge",
+        "Whether this cluster node's DHCP lease store is not yet confirmed by every eligible member (1 = unchecked, 0 = checked).",
+    );
+    w.sample(
+        "wrendns_dhcp_store_unchecked",
+        &[],
+        u64::from(cm.store_unchecked),
+    );
+
+    if !cm.peer_lag_secs.is_empty() {
+        w.family(
+            "wrendns_dhcp_replication_lag_seconds",
+            "gauge",
+            "Seconds since each DHCP serving peer last acknowledged a lease update or keep-alive.",
+        );
+        for (peer, lag) in &cm.peer_lag_secs {
+            w.sample(
+                "wrendns_dhcp_replication_lag_seconds",
+                &[("peer", peer.as_str())],
+                *lag,
+            );
+        }
     }
 }

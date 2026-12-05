@@ -57,14 +57,22 @@ pub struct FirstStartEvidence {
 }
 
 impl DhcpPaths {
-    /// The paths under `dir`.
+    /// The paths under `dir` (single-node layout: record and settle sit beside the store).
     pub fn in_dir(dir: &Path) -> Self {
+        Self::in_dirs(dir, None)
+    }
+
+    /// REQ: CLU-903 (rule 2, rule 6) — cluster layout: when `cluster_dir` is `Some`, the serving
+    /// record and settle-deadline files live in the cluster directory outside the lease store, so
+    /// losing the lease store never loses the record or settle deadline.
+    pub fn in_dirs(data_dir: &Path, cluster_dir: Option<&Path>) -> Self {
+        let rec_dir = cluster_dir.unwrap_or(data_dir);
         DhcpPaths {
-            store: dir.join(STORE_FILE),
-            record: dir.join(RECORD_FILE),
-            marker: dir.join(MARKER_FILE),
-            settle: dir.join(SETTLE_FILE),
-            restore_note: dir.join(RESTORE_NOTE_FILE),
+            store: data_dir.join(STORE_FILE),
+            record: rec_dir.join(RECORD_FILE),
+            marker: data_dir.join(MARKER_FILE),
+            settle: rec_dir.join(SETTLE_FILE),
+            restore_note: data_dir.join(RESTORE_NOTE_FILE),
         }
     }
 

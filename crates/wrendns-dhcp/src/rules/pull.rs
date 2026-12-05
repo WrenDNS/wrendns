@@ -280,6 +280,100 @@ pub fn apply_replicated_write(
     }))
 }
 
+/// Compact runtime variant of [`apply_replicated_write`] that merges a [`WireWrite`] directly into
+/// `book` without keeping a redundant full-history `BTreeMap<Gen, BTreeMap<u64, LeaseRow>>` in
+/// memory (keeping `/18` 16,384-lease RSS within ADR-1031's 128 MiB budget).
+///
+/// Updates `book.reuse` with the max of the existing reuse deadline, `cluster_reuse_deadline`, and
+/// any carried `reuse_in` duration from the sender (so superseded writes that led to `Abandoned`
+/// or `Reset` never shorten the address's reuse wait). Advances `heads.head[g]` when `wire.n ==
+/// cur_held + 1` (live contiguous push); out-of-order pushes raise `heads.announced[g]` so a pull
+/// fills the gap.
+pub fn apply_compact_write(
+    book: &mut LeaseBook,
+    heads: &mut HeadTracker,
+    wire: &WireWrite,
+    reuse_in: Option<DurMs>,
+    now: BootMs,
+) -> AppliedWrite {
+    let decoded = decode_wire(wire, now);
+    let cur_held = heads.head.get(&wire.g).copied().unwrap_or(0);
+    if wire.n == cur_held.saturating_add(1) {
+        heads.advance_held_to(wire.g, wire.n);
+    } else {
+        heads.note_announced(wire.g, wire.n);
+    }
+
+    let mut reuse_candidate = cluster_reuse_deadline(&decoded, now);
+    if let Some(d) = reuse_in {
+        reuse_candidate = reuse_candidate.max(now.plus(d));
+    }
+    let reuse_until = book
+        .reuse
+        .get(&decoded.addr)
+        .copied()
+        .map_or(reuse_candidate, |cur| cur.max(reuse_candidate));
+    book.reuse.insert(decoded.addr, reuse_until);
+
+    let (merged, conflict_detected) = match book.rows.get(&decoded.addr).cloned() {
+        None => (decoded.clone(), false),
+        Some(prev) => {
+            let m = merge_row(prev, decoded.clone(), now);
+            (m.row, m.conflict_detected)
+        }
+    };
+    book.rows.insert(decoded.addr, merged.clone());
+    AppliedWrite {
+        write: decoded,
+        merged,
+        reuse_until,
+        conflict_detected,
+    }
+}
+
+/// Builds a compact pull page from `book.rows` for generation `g` starting at `from_n` (at most
+/// `limit` rows). Returns `(entries_with_reuse_in, covered_to)` where `covered_to` is the highest
+/// contiguous `n` covered by this page (`sender_held_n` when this is the final page, or the last
+/// returned row's `n` when truncated).
+///
+/// Rule 7: increments `h` by 1 when `g.owner != own` (relayed row).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_compact_pull_page(
+    own: NodeId,
+    book: &LeaseBook,
+    hostnames: &BTreeMap<Ipv4Addr, String>,
+    g: Gen,
+    from_n: u64,
+    sender_held_n: u64,
+    limit: usize,
+    send_now: BootMs,
+) -> (Vec<(WireWrite, Option<DurMs>)>, u64) {
+    let mut matching: Vec<&LeaseRow> = book
+        .rows
+        .values()
+        .filter(|r| r.stamp.g == g && r.stamp.n >= from_n)
+        .collect();
+    matching.sort_by_key(|r| r.stamp.n);
+    let truncated = matching.len() > limit;
+    let mut out = Vec::with_capacity(matching.len().min(limit));
+    let mut last_n = from_n.saturating_sub(1);
+    for row in matching.into_iter().take(limit) {
+        let mut w = encode_wire(row, hostnames.get(&row.addr).cloned(), send_now);
+        if g.owner != own {
+            w.h = w.h.saturating_add(1);
+        }
+        let reuse_in = book.reuse.get(&row.addr).map(|u| u.since(send_now));
+        last_n = row.stamp.n;
+        out.push((w, reuse_in));
+    }
+    let covered_to = if truncated {
+        last_n
+    } else {
+        sender_held_n.max(last_n)
+    };
+    (out, covered_to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

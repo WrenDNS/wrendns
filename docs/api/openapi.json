@@ -5764,6 +5764,28 @@
         }
       }
     },
+    "/api/v1/dhcp/cluster": {
+      "get": {
+        "tags": [
+          "dhcp"
+        ],
+        "summary": "Cluster DHCPv4 replication state: serving record, per-node roles, waits, checked/current flags,\npending removals, replication lag, and `elect.ask` RTT metrics.",
+        "description": "CLU-903, OPS-905, API-901 (T51.6).",
+        "operationId": "dhcp_cluster",
+        "responses": {
+          "200": {
+            "description": "The DHCP cluster record, roles, waits, and replication state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DhcpClusterResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/dhcp/leases": {
       "get": {
         "tags": [
@@ -24463,6 +24485,186 @@
           }
         }
       },
+      "DhcpClusterNodeView": {
+        "type": "object",
+        "description": "REQ: CLU-903, API-901 (T51.6) — per-node DHCP replication and safety summary for the Cluster\npage's DHCP column (`GET /api/v1/dhcp/cluster`).",
+        "required": [
+          "nodeId",
+          "role",
+          "hasRight",
+          "silent",
+          "checked",
+          "current",
+          "settled",
+          "removalWaitingAck",
+          "missingCapability",
+          "headsCount"
+        ],
+        "properties": {
+          "checked": {
+            "type": "boolean",
+            "description": "Whether this node's lease store has been confirmed by every eligible member (`checked`)."
+          },
+          "current": {
+            "type": "boolean",
+            "description": "Whether this node holds every write announced to it (`current`)."
+          },
+          "hasRight": {
+            "type": "boolean",
+            "description": "Whether this node currently holds the right to grant new addresses."
+          },
+          "headsCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of lease-generation heads held by this node.",
+            "minimum": 0
+          },
+          "missingCapability": {
+            "type": "boolean",
+            "description": "True if this peer's build does not announce `dhcp_replication` (`CLU-010`)."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "Cluster node ID."
+          },
+          "removalWaitingAck": {
+            "type": "boolean",
+            "description": "True if a removal of this member is currently waiting for its acknowledgement."
+          },
+          "replicationLagMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Time since this peer last acknowledged a write or keep-alive, in milliseconds (`None` if\nnever acknowledged since start or for self).",
+            "minimum": 0
+          },
+          "role": {
+            "type": "string",
+            "description": "`active`, `standby`, `non_serving`, `witness`, or `removed`."
+          },
+          "settled": {
+            "type": "boolean",
+            "description": "Whether this node is settled (store readable and settle deadline elapsed)."
+          },
+          "silent": {
+            "type": "boolean",
+            "description": "Whether this node is currently silent (not answering clients)."
+          },
+          "site": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human site/node label when known."
+          },
+          "wait": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DhcpWaitInfo",
+                "description": "Longest running wait (`W` or `Wl`) on this node, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "DhcpClusterResponse": {
+        "type": "object",
+        "description": "REQ: CLU-903, OPS-905, API-901 (T51.6) — cluster DHCP replication, serving record, roles, and\nwaits (`GET /api/v1/dhcp/cluster`).",
+        "required": [
+          "enabled",
+          "clustered",
+          "ownNodeId"
+        ],
+        "properties": {
+          "clustered": {
+            "type": "boolean",
+            "description": "Whether this node is part of a cluster."
+          },
+          "electAskRtt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DhcpElectAskRttView",
+                "description": "`elect.ask` round-trip timings and lease-lapse counter (when clustered)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether `[dhcp] enabled` is true."
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpClusterNodeView"
+            },
+            "description": "Per-node DHCP cluster state (self + cluster peers)."
+          },
+          "oldNodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cluster members missing `Feature::DhcpReplication` (`CLU-010`)."
+          },
+          "ownNodeId": {
+            "type": "string",
+            "description": "This node's cluster ID (empty when standalone)."
+          },
+          "record": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DhcpRecordView",
+                "description": "Current durable serving record, if present."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "servingRefusedReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why cluster serving is currently refused, if any (e.g., >1 eligible node until T51.7, or an\nold member missing `dhcp_replication`)."
+          }
+        }
+      },
+      "DhcpConfirmByView": {
+        "type": "object",
+        "description": "REQ: CLU-903 (T51.6; rule 2 F5) — a removed member's confirm-by deadline kept in the serving\nrecord until every node's `checked` predicate can safely stop counting that member.",
+        "required": [
+          "nodeId",
+          "endsInSecs",
+          "endsUnixSeconds"
+        ],
+        "properties": {
+          "endsInSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds remaining until the confirm-by time passes (`0` once elapsed).",
+            "minimum": 0
+          },
+          "endsUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Approximate wall-clock end (Unix seconds) for display only.",
+            "minimum": 0
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "Removed member's cluster node ID."
+          }
+        }
+      },
       "DhcpConflictInfo": {
         "type": "object",
         "description": "One conflict observation (neighbour table, DNS client, or DECLINE).",
@@ -24497,6 +24699,54 @@
           "source": {
             "type": "string",
             "description": "Detection source (`neighbour`, `dns_client`, or `decline`)."
+          }
+        }
+      },
+      "DhcpElectAskRttView": {
+        "type": "object",
+        "description": "REQ: CLU-903, CLU-005 (T51.6 AC5) — measured `elect.ask` round-trip latency and lease-lapse\ncount on this node.",
+        "required": [
+          "count",
+          "errors",
+          "maxMs",
+          "leaseLapses"
+        ],
+        "properties": {
+          "avgMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "errors": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lastMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "leaseLapses": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -24668,6 +24918,33 @@
               "$ref": "#/components/schemas/DhcpWouldHaveDoneInfo"
             },
             "description": "Recent listen-only \"what WrenDNS would have done\" entries (hidden for non-admins at level 2+)."
+          }
+        }
+      },
+      "DhcpPendingRemovalView": {
+        "type": "object",
+        "description": "REQ: CLU-903 (T51.6) — an in-progress serving-record removal waiting for the removed node's\nacknowledgement before taking effect.",
+        "required": [
+          "nodeId",
+          "version"
+        ],
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "description": "Target member's cluster node ID being removed from the DHCP serving set."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Pending serving-record version number `v`.",
+            "minimum": 0
+          },
+          "waitingFor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Nodes still needed to acknowledge this pending version."
           }
         }
       },
@@ -24966,6 +25243,103 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "DhcpRecordView": {
+        "type": "object",
+        "description": "REQ: CLU-903 (T51.6; rule 2) — the node's durable DHCP serving record as shown on the Cluster\npage and read via `GET /api/v1/dhcp/cluster`.",
+        "required": [
+          "epoch",
+          "version",
+          "writer",
+          "active",
+          "automatic",
+          "mcltSecs",
+          "leaseSecs"
+        ],
+        "properties": {
+          "active": {
+            "type": "string",
+            "description": "Cluster node ID currently named active."
+          },
+          "automatic": {
+            "type": "boolean",
+            "description": "True when automatic failover (rule 3b) governs this record version."
+          },
+          "confirmBy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpConfirmByView"
+            },
+            "description": "Active confirm-by deadlines for removed members."
+          },
+          "epoch": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cluster epoch `e` of this record.",
+            "minimum": 0
+          },
+          "leaseSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Maximum pool lease time recorded (seconds).",
+            "minimum": 0
+          },
+          "mcltSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Maximum client lead time (seconds).",
+            "minimum": 0
+          },
+          "nonserving": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Eligible cluster members explicitly listed as non-serving."
+          },
+          "pendingRemoval": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DhcpPendingRemovalView",
+                "description": "Pending removal awaiting acknowledgement, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Members removed from the serving set (by acknowledgement or statement)."
+          },
+          "set": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cluster node IDs in the serving set (peers besides `active` whose acks count)."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Monotonic version counter `v` within `epoch`.",
+            "minimum": 0
+          },
+          "voters": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Voter cluster node IDs recorded in this version."
+          },
+          "writer": {
+            "type": "string",
+            "description": "Cluster node ID that wrote this version."
           }
         }
       },

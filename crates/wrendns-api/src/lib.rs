@@ -710,6 +710,11 @@ pub trait Backend: Send + Sync + 'static {
     fn dhcp_observations(&self) -> dhcp_api::DhcpObservationsResponse {
         dhcp_api::DhcpObservationsResponse::default()
     }
+    /// REQ: CLU-903, OPS-905, API-901 (T51.6) - DHCP cluster serving record, roles, waits, and
+    /// replication state.
+    fn dhcp_cluster(&self) -> dhcp_api::DhcpClusterResponse {
+        dhcp_api::DhcpClusterResponse::default()
+    }
     /// REQ: OPS-905, ADR-907 (T51.3 stage 3) - active "Check now" single DHCPDISCOVER probe
     /// (called ONLY from `POST /api/v1/dhcp/check`, admin session only).
     fn dhcp_check_now(&self) -> BoxFuture<Result<dhcp_actions_api::DhcpCheckResponse, Problem>> {
@@ -2206,7 +2211,7 @@ async fn fallback(
         auth::routes::audit_log, auth::routes::audit_verify, auth::routes::oidc_start,
         auth::routes::oidc_callback, config_api::get_client, config_api::put_client, config_api::delete_client,
         cmdb_hint_api::put_cmdb_hint,
-        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_release_lease, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
+        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_release_lease, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
         config_api::put_qlog_settings, config_api::delete_qlog_settings, config_api::put_metrics_settings, config_api::delete_metrics_settings, config_api::put_dnstap_settings, config_api::delete_dnstap_settings,

@@ -175,6 +175,11 @@ impl PendingCommit {
         !self.batch.rows.is_empty() || !self.batch.names.is_empty()
     }
 
+    /// Lease rows queued in the current uncommitted batch (cloned before flush for replication).
+    pub(crate) fn pending_rows(&self) -> &[wrendns_dhcp::types::LeaseRow] {
+        &self.batch.rows
+    }
+
     /// Whether the batch reached [`MAX_GROUP_ROWS`] and should flush immediately.
     pub(crate) fn should_flush_now(&self) -> bool {
         self.batch.rows.len() >= MAX_GROUP_ROWS
@@ -203,6 +208,7 @@ impl PendingCommit {
                         *cur = (*cur).max(row.stamp.n);
                         self.dirty_record = true;
                     }
+                    self.batch.held_heads.push((row.stamp.g, row.stamp.n));
                     self.batch.rows.push(row.clone());
                 }
                 LeaseEffect::SetReuse { addr, until } => {
@@ -306,6 +312,7 @@ fn batch_is_empty(b: &Batch) -> bool {
         && b.waits_ended.is_empty()
         && b.chain.is_empty()
         && b.observations.is_empty()
+        && b.held_heads.is_empty()
 }
 
 #[cfg(test)]

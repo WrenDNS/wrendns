@@ -304,6 +304,18 @@ fn defs(key_fallback: bool) -> Vec<RowDef> {
                 row: *wrendns_config::guarded::row(wrendns_config::guarded::DHCP_WAIT_END).unwrap(),
                 applier: Arc::new(super::dhcp::DhcpWaitEnd),
             },
+            RowDef {
+                row: *wrendns_config::guarded::row(
+                    wrendns_config::guarded::DHCP_MEMBER_REMOVE_STATEMENT,
+                )
+                .unwrap(),
+                applier: Arc::new(super::dhcp::DhcpMemberRemoveStatement),
+            },
+            RowDef {
+                row: *wrendns_config::guarded::row(wrendns_config::guarded::DHCP_RECORD_NEW)
+                    .unwrap(),
+                applier: Arc::new(super::dhcp::DhcpRecordNew),
+            },
         ])
         .collect()
 }

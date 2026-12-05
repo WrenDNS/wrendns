@@ -228,6 +228,19 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "DHCP pool {{ "{{" }} $labels.pool {{ "}}" }} on {{ "{{" }} $labels.instance {{ "}}" }} cannot read a configured UniFi gateway to verify router DHCP overlap; check the router integration."
+        # REQ: CLU-903, OPS-905 (T51.6) — cluster DHCP lease-store confirmation and replication lag alerts.
+        - alert: DHCPStoreUnchecked
+          expr: wrendns_dhcp_store_unchecked{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 2m
+          labels: { severity: warning }
+          annotations:
+            summary: "DHCP lease store on {{ "{{" }} $labels.instance {{ "}}" }} is not checked by every eligible cluster member yet: new addresses are held back while existing clients continue renewing. See Cluster and DHCP in the web UI."
+        - alert: DHCPReplicationLag
+          expr: wrendns_dhcp_replication_lag_seconds{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 10
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "DHCP lease replication from {{ "{{" }} $labels.instance {{ "}}" }} to serving peer {{ "{{" }} $labels.peer {{ "}}" }} has lagged for {{ "{{" }} $value {{ "}}" }} s; check the peer and cluster link."
     {{- with .Values.prometheusRule.slo }}
     {{- if .enabled }}
     # REQ: OBS-016 (ADR-105) — the objectives over every node (a cluster is one service): error

@@ -325,6 +325,14 @@ tests:
         values: "1x15"
       - series: 'wrendns_dhcp_unifi_unreadable{job="wrendns-metrics",instance="node-b",pool="guest"}'
         values: "0x15"
+      - series: 'wrendns_dhcp_store_unchecked{job="wrendns-metrics",instance="node-a"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_store_unchecked{job="wrendns-metrics",instance="node-b"}'
+        values: "0x15"
+      - series: 'wrendns_dhcp_replication_lag_seconds{job="wrendns-metrics",instance="node-a",peer="node-b"}'
+        values: "15x15"
+      - series: 'wrendns_dhcp_replication_lag_seconds{job="wrendns-metrics",instance="node-b",peer="node-a"}'
+        values: "0x15"
     alert_rule_test:
       # Quiet before `for:` elapses or before counter increase.
       - eval_time: 0m
@@ -344,6 +352,12 @@ tests:
         exp_alerts: []
       - eval_time: 2m
         alertname: DHCPUnifiUnreadable
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: DHCPStoreUnchecked
+        exp_alerts: []
+      - eval_time: 0m
+        alertname: DHCPReplicationLag
         exp_alerts: []
       # Firing on node-a/lan only; node-b/guest stays quiet on all five.
       - eval_time: 2m
@@ -382,3 +396,15 @@ tests:
           - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
             exp_annotations:
               summary: "DHCP pool lan on node-a cannot read a configured UniFi gateway to verify router DHCP overlap; check the router integration."
+      - eval_time: 3m
+        alertname: DHCPStoreUnchecked
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a }
+            exp_annotations:
+              summary: "DHCP lease store on node-a is not checked by every eligible cluster member yet: new addresses are held back while existing clients continue renewing. See Cluster and DHCP in the web UI."
+      - eval_time: 2m
+        alertname: DHCPReplicationLag
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, peer: node-b }
+            exp_annotations:
+              summary: "DHCP lease replication from node-a to serving peer node-b has lagged for 15 s; check the peer and cluster link."

@@ -2548,7 +2548,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // /dhcp/reservations/{mac} (T51.3 stage 1).
     // 231 with OPS-008/OPS-905's /dhcp/status and /dhcp/observations (T51.3 stage 2).
     // 233 with OPS-905/OPS-008's /dhcp/check and /dhcp/leases/{mac}/release (T51.3 stage 3).
-    assert_eq!(paths.len(), 233);
+    // 234 with CLU-903/API-901's GET /dhcp/cluster (T51.6 stage 3).
+    assert_eq!(paths.len(), 234);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

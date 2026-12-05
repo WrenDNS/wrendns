@@ -135,6 +135,9 @@ pub(crate) fn first_write_gate(members: &[(String, String)]) -> Option<Problem> 
 
 /// Whether the cluster, if there is one, lets the first DHCP row be written. `none_stored` is true
 /// when no pool or reservation is stored yet.
+///
+/// REQ: CLU-010, CLU-903 (T51.3, T51.6 AC4) — refuses when any cluster member is older than
+/// `DHCP_SINCE` OR does not announce `Feature::DhcpReplication`.
 fn gate(src: &Sources, entries: &Entries, writing: bool) -> Result<(), Problem> {
     if !(writing && entries.dhcp_pools.is_empty() && entries.dhcp_reservations.is_empty()) {
         return Ok(());
@@ -152,7 +155,15 @@ fn gate(src: &Sources, entries: &Entries, writing: bool) -> Result<(), Problem> 
         c.identity.meta.node_id.clone(),
         crate::build_info::VERSION.to_owned(),
     ));
-    first_write_gate(&members).map_or(Ok(()), Err)
+    if let Some(p) = first_write_gate(&members) {
+        return Err(p);
+    }
+    if let Err(msg) =
+        crate::upgrade_gate::enforce(Some(c), wrendns_cluster::gate::Feature::DhcpReplication)
+    {
+        return Err(Problem::new(Code::MembersTooOld, msg));
+    }
+    Ok(())
 }
 
 fn set_by_file(what: &str, name: &str) -> Problem {

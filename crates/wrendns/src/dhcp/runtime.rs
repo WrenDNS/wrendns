@@ -17,19 +17,23 @@ use crate::discovery::gate::Me;
 use crate::discovery::runtime::Own;
 
 use super::ThreadMsg;
+use super::cluster::{DhcpClusterSnapshot, eligible_serving_count, missing_replication_capability};
 use super::observe::ObservationSnapshot;
 use super::thread::{self, Feeds, LeaseSnapshot, ThreadArgs, ThreadHandle};
 
-/// Whether this node is eligible to run the DHCP thread for `cfg`.
-///
-/// Ephemeral resolver pods and witnesses are never eligible. When `eligible_nodes` is empty, a
-/// standalone node or the cluster primary runs it; when non-empty, only a named node runs it.
-pub(crate) fn is_eligible(cfg: &DhcpConfig, me: Me<'_>) -> bool {
+/// REQ: CLU-903 (T51.6) — in a cluster, when `eligible_nodes` is empty, every eligible non-witness
+/// non-ephemeral node runs the DHCP thread (listen-only + lease replication; UDP serving stays
+/// refused on clusters with >1 eligible node until T51.7).
+pub(crate) fn is_eligible_with_cluster(
+    cfg: &DhcpConfig,
+    me: Me<'_>,
+    cluster_eligible: bool,
+) -> bool {
     if me.ephemeral || me.witness {
         return false;
     }
     if cfg.eligible_nodes.is_empty() {
-        return me.primary;
+        return me.primary || cluster_eligible;
     }
     cfg.eligible_nodes
         .iter()
@@ -49,6 +53,7 @@ pub(crate) struct Runtime {
     running: Mutex<Option<Running>>,
     observations: Arc<ArcSwap<ObservationSnapshot>>,
     leases: Arc<ArcSwap<LeaseSnapshot>>,
+    cluster_snap: Arc<ArcSwap<DhcpClusterSnapshot>>,
     bound_port: Arc<AtomicU16>,
     generation: AtomicU64,
     applied: Mutex<u64>,
@@ -68,6 +73,7 @@ impl Default for Runtime {
             running: Mutex::new(None),
             observations: Arc::new(ArcSwap::from_pointee(ObservationSnapshot::default())),
             leases: Arc::new(ArcSwap::from_pointee(LeaseSnapshot::default())),
+            cluster_snap: Arc::new(ArcSwap::from_pointee(DhcpClusterSnapshot::default())),
             bound_port: Arc::new(AtomicU16::new(0)),
             generation: AtomicU64::new(0),
             applied: Mutex::new(0),
@@ -107,7 +113,11 @@ impl Runtime {
         *applied = generation;
 
         let me = own.me();
-        let want = cfg.dhcp.enabled && is_eligible(&cfg.dhcp, me);
+        let cluster_eligible = feeds
+            .cluster
+            .as_ref()
+            .is_some_and(|c| c.identity.meta.eligible && !c.identity.meta.witness);
+        let want = cfg.dhcp.enabled && is_eligible_with_cluster(&cfg.dhcp, me, cluster_eligible);
         let level = cfg.telemetry.qlog.privacy_level;
         let mut slot = self.running.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -159,6 +169,7 @@ impl Runtime {
             feeds,
             observations: Arc::clone(&self.observations),
             leases: Arc::clone(&self.leases),
+            cluster_snap: Arc::clone(&self.cluster_snap),
             bound_port: Arc::clone(&self.bound_port),
             #[cfg(test)]
             commit_thread: Arc::clone(&self.commit_thread),
@@ -226,6 +237,132 @@ impl Runtime {
     pub(crate) fn sender(&self) -> Option<tokio::sync::mpsc::Sender<ThreadMsg>> {
         let slot = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         slot.as_ref().map(|r| r.handle.tx.clone())
+    }
+
+    /// REQ: CLU-903 (T51.6 AC3; ADR-155 amendment) — asks the DHCP thread to remove `node_id` from
+    /// the DHCP serving set and waits up to `timeout` for the removed node's acknowledgement.
+    /// Returns `Ok(())` when DHCP is not running or `node_id` is not in the serving set.
+    pub(crate) async fn request_member_removal(
+        &self,
+        node_id: String,
+        timeout: std::time::Duration,
+    ) -> Result<(), String> {
+        let Some(tx) = self.sender() else {
+            return Ok(());
+        };
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        tx.send(ThreadMsg::RequestMemberRemoval {
+            node_id: node_id.clone(),
+            reply: reply_tx,
+        })
+        .await
+        .map_err(|_| "DHCP thread is not accepting removal requests".to_owned())?;
+        let wait_rx = tokio::time::timeout(timeout, reply_rx)
+            .await
+            .map_err(|_| "DHCP thread did not answer removal request in time".to_owned())?
+            .map_err(|_| "DHCP thread closed before answering removal request".to_owned())??;
+        let Some(ack_rx) = wait_rx else {
+            return Ok(());
+        };
+        tokio::time::timeout(timeout, ack_rx)
+            .await
+            .map_err(|_| {
+                format!(
+                    "node `{node_id}` is in the DHCP serving set and did not acknowledge its removal within {}s; if it is permanently off, use Remove by statement (DHCP) first",
+                    timeout.as_secs()
+                )
+            })?
+            .map_err(|_| "DHCP removal acknowledgement channel closed".to_owned())?
+    }
+
+    /// REQ: CLU-903 (T51.6 AC3; ADR-1132 point 14) — executes an admin removal by statement on
+    /// the DHCP thread.
+    pub(crate) async fn remove_by_statement(&self, node_id: String) -> Result<(), String> {
+        let tx = self
+            .sender()
+            .ok_or_else(|| "DHCP is not running on this node".to_owned())?;
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        tx.send(ThreadMsg::RemoveByStatement {
+            node_id,
+            reply: reply_tx,
+        })
+        .await
+        .map_err(|_| "DHCP thread is not accepting commands".to_owned())?;
+        reply_rx
+            .await
+            .map_err(|_| "DHCP thread closed before completing removal by statement".to_owned())?
+    }
+
+    /// REQ: CLU-903 (T51.6; rule 2) — executes the guarded switch-on of a new serving record.
+    pub(crate) async fn switch_on_new_record(&self) -> Result<(), String> {
+        let tx = self
+            .sender()
+            .ok_or_else(|| "DHCP is not running on this node".to_owned())?;
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        tx.send(ThreadMsg::NewRecord { reply: reply_tx })
+            .await
+            .map_err(|_| "DHCP thread is not accepting commands".to_owned())?;
+        reply_rx
+            .await
+            .map_err(|_| "DHCP thread closed before switching on a new record".to_owned())?
+    }
+
+    /// Latest cluster DHCP snapshot published by the DHCP thread.
+    pub(crate) fn cluster_snapshot(&self) -> Arc<DhcpClusterSnapshot> {
+        self.cluster_snap.load_full()
+    }
+
+    /// REQ: CLU-903, API-901 (T51.6) — builds the `GET /api/v1/dhcp/cluster` response.
+    pub(crate) fn cluster_response(
+        &self,
+        cfg: &Config,
+        cluster: Option<&wrendns_cluster::net::Cluster>,
+    ) -> wrendns_api::dhcp_api::DhcpClusterResponse {
+        use wrendns_api::dhcp_api::{DhcpClusterResponse, DhcpElectAskRttView};
+
+        let snap = self.cluster_snap.load_full();
+        if snap.response.clustered && cfg.dhcp.enabled {
+            return snap.response.clone();
+        }
+        let Some(c) = cluster else {
+            return DhcpClusterResponse {
+                enabled: cfg.dhcp.enabled,
+                clustered: false,
+                ..DhcpClusterResponse::default()
+            };
+        };
+        let old_nodes = missing_replication_capability(c);
+        let elig_count = eligible_serving_count(c);
+        let serving_refused_reason = if !old_nodes.is_empty() {
+            Some(format!(
+                "cluster member(s) {} do not support DHCP lease replication; upgrade them first",
+                old_nodes.join(", ")
+            ))
+        } else if elig_count > 1 {
+            Some(
+                "serving DHCP on a cluster with more than one eligible node is refused until T51.7 (replication is active)".to_owned(),
+            )
+        } else {
+            None
+        };
+        let rtt = c.elect_ask_rtt();
+        DhcpClusterResponse {
+            enabled: cfg.dhcp.enabled,
+            clustered: true,
+            own_node_id: c.identity.meta.node_id.clone(),
+            serving_refused_reason,
+            old_nodes,
+            record: None,
+            nodes: Vec::new(),
+            elect_ask_rtt: Some(DhcpElectAskRttView {
+                count: rtt.count,
+                errors: rtt.errors,
+                last_ms: rtt.last_ms,
+                max_ms: rtt.max_ms,
+                avg_ms: rtt.sum_ms.checked_div(rtt.count),
+                lease_lapses: c.lease_lapses(),
+            }),
+        }
     }
 
     /// Name of the OS thread that performed the last DHCP store commit (tests only).
@@ -532,7 +669,8 @@ impl Runtime {
 
 fn stop_inner(running: Option<Running>) {
     if let Some(r) = running {
-        let _ = r.handle.tx.blocking_send(ThreadMsg::Command(Command::Stop));
+        let _ = r.handle.tx.try_send(ThreadMsg::Command(Command::Stop));
+        drop(r.handle.tx);
         let _ = r.handle.join.join();
     }
 }

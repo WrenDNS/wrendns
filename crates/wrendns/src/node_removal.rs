@@ -51,6 +51,10 @@ fn model(r: Removal) -> NodeRemoval {
 /// On the primary: removes (or, with `dry_run`, checks) `w.node`. A primary that holds no lease
 /// under automatic failover publishes nothing (ADR-056), and a removal travels in the next
 /// version, so it waits too.
+///
+/// REQ: CLU-903 (T51.6 AC3; ADR-155 amendment, ADR-1132 point 14) — when DHCP is active and
+/// `w.node` is in the DHCP serving set, DHCP removal runs FIRST and waits for the removed node's
+/// acknowledgement (or requires the admin-only `dhcp.member.remove_statement` action first).
 pub(crate) async fn remove(
     cluster: Arc<Cluster>,
     w: NodeRemoveWrite,
@@ -61,9 +65,49 @@ pub(crate) async fn remove(
         )
         .hint("DNS keeps answering. Changes resume when a majority of voters is reachable again; see the Cluster page."));
     }
+    if w.dry_run {
+        let target = w.node.clone();
+        let mut plan = tokio::task::spawn_blocking(move || {
+            cluster
+                .remove_member(&w.node, w.force, true, &w.by)
+                .map(model)
+                .map_err(|e| problem(e, &w.node))
+        })
+        .await
+        .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))?;
+        let dhcp_rt = crate::dhcp::runtime::global();
+        if dhcp_rt.is_running() {
+            let snap = dhcp_rt.cluster_snapshot();
+            let in_set = snap
+                .response
+                .record
+                .as_ref()
+                .is_some_and(|r| r.set.iter().any(|id| id == &target));
+            if in_set {
+                let note = if plan.up {
+                    "DHCP: removing this node first waits for its acknowledgement of the updated serving record; it leaves the DHCP serving set before cluster removal completes."
+                } else {
+                    "DHCP: this node is in the DHCP serving set and unreachable, so ordinary removal will be refused; remove it by statement (DHCP) first (starts Wl), then remove it from the cluster."
+                };
+                plan.notes.push(note.to_owned());
+            }
+        }
+        return Ok(plan);
+    }
+
+    // ADR-155 amendment: run the DHCP serving-set removal first and wait for acknowledgement.
+    crate::dhcp::runtime::global()
+        .request_member_removal(w.node.clone(), Duration::from_secs(5))
+        .await
+        .map_err(|why| {
+            Problem::new(Code::Conflict, why).hint(
+                "If this node is permanently powered off, use Remove by statement (DHCP) on the Cluster page first (starts Wl), then remove it from the cluster.",
+            )
+        })?;
+
     tokio::task::spawn_blocking(move || {
         cluster
-            .remove_member(&w.node, w.force, w.dry_run, &w.by)
+            .remove_member(&w.node, w.force, false, &w.by)
             .map(model)
             .map_err(|e| problem(e, &w.node))
     })
