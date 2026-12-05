@@ -284,6 +284,31 @@ mod tests {
         assert_eq!(servers.len(), 1);
         assert_eq!(servers[0].addr, Ipv4Addr::new(192, 0, 2, 254));
         assert_eq!(obs.snapshot().servers_seen.len(), 1);
+
+        // Repeated sightings within 60 s increment the in-memory count without emitting duplicate
+        // store observations (prevents fsync/table DoS under DHCP packet floods, CLU-004).
+        let repeat_obs = observe_packet(
+            &pkt,
+            &[Ipv4Addr::new(192, 0, 2, 2)],
+            &pools,
+            &mut obs,
+            now.plus(500),
+            0,
+        );
+        assert_eq!(repeat_obs.len(), 0);
+        assert_eq!(obs.snapshot().servers_seen[0].count, 2);
+
+        // After the 60 s cooldown, a new audit observation row is emitted.
+        let later_obs = observe_packet(
+            &pkt,
+            &[Ipv4Addr::new(192, 0, 2, 2)],
+            &pools,
+            &mut obs,
+            now.plus(65_000),
+            0,
+        );
+        assert!(later_obs.iter().any(|o| o.kind == "other_server"));
+        assert_eq!(obs.snapshot().servers_seen[0].count, 3);
     }
 
     /// REQ: OPS-905 - a neighbour-table entry for an unleased pool IP is recorded as a conflict

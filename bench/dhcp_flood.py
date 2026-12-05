@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""REQ: OPS-008, CLU-004, NFR-001 (T51.3 AC7) — DHCP packet flood vs DNS latency benchmark.
+
+Drives line-rate DHCPv4 traffic (DISCOVER, REQUEST from rotating MACs, plus malformed/truncated
+packets) against a running WrenDNS node with `[dhcp] enabled = true`, while measuring DNS
+`cache-hot` throughput and p50/p99 latency with `dnsperf` in alternating quiet and flood windows.
+
+Verifies that DNS never depends on DHCP (CLU-004): zero DNS packet loss, zero SERVFAIL, and DNS
+p50/p99 stay within tolerance under the DHCP flood.
+
+Usage:
+  python3 bench/dhcp_flood.py --bin target/bench-fast/wrendns --rounds 4 --duration 10
+  python3 bench/dhcp_flood.py --target 127.0.0.1:5300 --dhcp-target 127.0.0.1:67 --rounds 4
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import pathlib
+import random
+import shutil
+import socket
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import bench  # noqa: E402
+import corpus  # noqa: E402
+
+DHCP_MAGIC = bytes([99, 130, 83, 99])
+
+
+def build_dhcp_packet(kind: str, seq: int) -> bytes:
+    """Builds a valid DISCOVER/REQUEST or intentionally malformed UDP frame."""
+    if kind == "malformed_short":
+        return os.urandom(seq % 60 + 1)
+    if kind == "malformed_magic":
+        buf = bytearray(300)
+        buf[0], buf[1], buf[2] = 1, 1, 6
+        buf[236:240] = b"\xde\xad\xbe\xef"
+        return bytes(buf)
+    if kind == "malformed_opts":
+        buf = bytearray(260)
+        buf[0], buf[1], buf[2] = 1, 1, 6
+        buf[236:240] = DHCP_MAGIC
+        # Option length overflows frame end.
+        buf[240:245] = bytes([53, 1, 1, 55, 250])
+        return bytes(buf)
+
+    buf = bytearray(240)
+    buf[0], buf[1], buf[2] = 1, 1, 6  # BOOTREQUEST, Ethernet, hlen=6
+    struct.pack_into("!I", buf, 4, (0x5100_0000 + seq) & 0xFFFF_FFFF)
+    # Locally administered rotating MAC across 65,536 clients.
+    buf[28:34] = bytes([0x02, 0xF0, (seq >> 16) & 0xFF, (seq >> 8) & 0xFF, seq & 0xFF, 0x01])
+    buf[236:240] = DHCP_MAGIC
+    if kind == "discover":
+        buf.extend([53, 1, 1, 55, 4, 1, 3, 6, 15, 255])
+    else:  # request
+        ip_tail = (seq % 16380) + 1
+        req_ip = bytes([198, 18, (ip_tail >> 8) & 0xFF, ip_tail & 0xFF])
+        buf.extend([53, 1, 3, 50, 4])
+        buf.extend(req_ip)
+        buf.extend([54, 4, 198, 18, 0, 1, 255])
+    if len(buf) < 300:
+        buf.extend(b"\0" * (300 - len(buf)))
+    return bytes(buf)
+
+
+def prebuild_frames(count: int = 4096) -> list[bytes]:
+    """Prebuilds a mixed corpus of DISCOVER, REQUEST, and malformed DHCP frames."""
+    kinds = (
+        "discover",
+        "discover",
+        "request",
+        "request",
+        "malformed_short",
+        "malformed_magic",
+        "malformed_opts",
+    )
+    return [build_dhcp_packet(kinds[i % len(kinds)], i) for i in range(count)]
+
+
+def parse_cpu_list(spec: str) -> set[int]:
+    """Parses a Linux CPU list like `0-1,3` into a set of integer CPU IDs."""
+    cpus: set[int] = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo, hi = part.split("-", 1)
+            cpus.update(range(int(lo), int(hi) + 1))
+        else:
+            cpus.add(int(part))
+    return cpus
+
+
+def pin_cmd(cmd: list[str], cpus: str | None) -> list[str]:
+    if cpus and shutil.which("taskset"):
+        return ["taskset", "-c", cpus, *cmd]
+    return cmd
+
+
+def pinned_dnsperf(cpus: str, tmp: pathlib.Path) -> None:
+    """Pins `dnsperf` to `cpus` via a PATH shim (matching `bench/gate.py`)."""
+    real = shutil.which("dnsperf")
+    if not real or not shutil.which("taskset"):
+        return
+    shim = tmp / "bin"
+    shim.mkdir(exist_ok=True)
+    wrapper = shim / "dnsperf"
+    wrapper.write_text(f'#!/bin/sh\nexec taskset -c {cpus} {real} "$@"\n')
+    wrapper.chmod(0o755)
+    os.environ["PATH"] = f"{shim}:{os.environ['PATH']}"
+
+
+class Flooder:
+    """Drives line-rate UDP packets to `dhcp_target` across `threads` sockets."""
+
+    def __init__(
+        self,
+        target: tuple[str, int],
+        threads: int,
+        frames: list[bytes],
+        cpus: str | None = None,
+    ):
+        self.target = target
+        self.threads = threads
+        self.frames = frames
+        self.cpu_set = parse_cpu_list(cpus) if cpus else None
+        self._stop = threading.Event()
+        self._counts = [0] * threads
+        self._workers: list[threading.Thread] = []
+
+    def _run(self, idx: int) -> None:
+        if self.cpu_set and hasattr(os, "sched_setaffinity"):
+            try:
+                os.sched_setaffinity(0, self.cpu_set)
+            except OSError:
+                pass
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        frames = self.frames
+        n = len(frames)
+        target = self.target
+        sent = 0
+        i = idx * 97
+        try:
+            while not self._stop.is_set():
+                try:
+                    sock.sendto(frames[i % n], target)
+                    sent += 1
+                except OSError:
+                    # Drop transient ENOBUFS/EPERM and keep driving.
+                    pass
+                i += 1
+        finally:
+            self._counts[idx] = sent
+            sock.close()
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._counts = [0] * self.threads
+        self._workers = [
+            threading.Thread(target=self._run, args=(i,), daemon=True)
+            for i in range(self.threads)
+        ]
+        for w in self._workers:
+            w.start()
+
+    def stop(self) -> int:
+        self._stop.set()
+        for w in self._workers:
+            w.join(timeout=5.0)
+        return sum(self._counts)
+
+
+def dhcp_server_config(workers: int, data_dir: pathlib.Path, upstream_url: str) -> str:
+    base = bench.server_config(workers, str(data_dir), upstream_url, [])
+    return (
+        base
+        + "\n[dhcp]\nenabled = true\n\n"
+        + "[[dhcp.pool]]\n"
+        + 'name = "bench"\n'
+        + 'network = "198.18.0.0/17"\n'
+        + 'range_start = "198.18.0.1"\n'
+        + 'range_end = "198.18.64.0"\n'
+        + 'router = "198.18.0.1"\n'
+        + "lease_time_secs = 86400\n"
+        + "mclt_secs = 900\n"
+        + "listen_only_min_secs = 600\n"
+    )
+
+
+def run_window(
+    dns_target: tuple[str, int],
+    datafile: pathlib.Path,
+    seconds: int,
+    args: argparse.Namespace,
+    flooder: Flooder | None,
+) -> dict:
+    sent_dhcp = 0
+    t0 = time.monotonic()
+    if flooder is not None:
+        flooder.start()
+    try:
+        res = bench.measure(
+            dns_target,
+            str(datafile),
+            seconds,
+            threads=args.dns_threads,
+            clients=args.clients,
+            outstanding=args.outstanding,
+            max_qps=args.rate or None,
+        )
+    finally:
+        if flooder is not None:
+            sent_dhcp = flooder.stop()
+    elapsed = max(0.001, time.monotonic() - t0)
+    res["dhcp_packets_sent"] = sent_dhcp
+    res["dhcp_pps"] = round(sent_dhcp / elapsed, 1)
+    return res
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--bin", default=str(bench.ROOT / "target/bench-fast/wrendns"))
+    ap.add_argument("--target", help="external DNS host:port (skips launching local wrendns)")
+    ap.add_argument("--dhcp-target", default="127.0.0.1:67", help="DHCP UDP host:port to flood")
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--server-cpus", help="CPU list for wrendns (e.g. 0-1); DNS + DHCP share these")
+    ap.add_argument("--dns-cpus", help="CPU list for dnsperf + stub upstream (e.g. 2)")
+    ap.add_argument("--flood-cpus", help="CPU list for the UDP flood sender threads (e.g. 3)")
+    ap.add_argument("--rounds", type=int, default=4, help="alternating quiet/flood round pairs")
+    ap.add_argument("--duration", type=int, default=10, help="seconds per window")
+    ap.add_argument("--rate", type=int, default=20_000, help="fixed DNS QPS (0 = saturating)")
+    ap.add_argument("--dns-threads", type=int, default=2)
+    ap.add_argument("--clients", type=int, default=8)
+    ap.add_argument("--outstanding", type=int, default=200)
+    ap.add_argument("--flood-threads", type=int, default=2, help="UDP flood sender threads")
+    ap.add_argument(
+        "--max-regression",
+        type=float,
+        default=15.0,
+        help="maximum allowed p50/p99 percentage rise under flood (default 15%%)",
+    )
+    ap.add_argument(
+        "--min-abs-us",
+        type=float,
+        default=25.0,
+        help="minimum absolute latency rise in us before a percentage delta fails (default 25 us)",
+    )
+    ap.add_argument("--out", default=str(HERE / "results"))
+    args = ap.parse_args()
+
+    dh_host, dh_port_s = args.dhcp_target.rsplit(":", 1)
+    dhcp_target = (dh_host, int(dh_port_s))
+
+    corpora = HERE / "corpora"
+    hot, _ = corpus.generate("cache-hot", corpora)
+    frames = prebuild_frames()
+
+    stub = None
+    server = None
+    tmp = tempfile.TemporaryDirectory(prefix="wrendns-dhcp-flood-")
+    d = pathlib.Path(tmp.name)
+    if args.dns_cpus:
+        pinned_dnsperf(args.dns_cpus, d)
+    if args.target:
+        h, p = args.target.rsplit(":", 1)
+        dns_target = (h, int(p))
+    else:
+        cfg = d / "wrendns.toml"
+        cfg.write_text(dhcp_server_config(args.workers, d, f"udp://127.0.0.1:{bench.STUB_PORT}"))
+        stub = subprocess.Popen(
+            pin_cmd(
+                [sys.executable, str(HERE / "stub_upstream.py"), "--port", str(bench.STUB_PORT)],
+                args.dns_cpus,
+            ),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        bench.wait_port(bench.STUB_PORT)
+        log = open(d / "server.log", "w")
+        server = subprocess.Popen(
+            pin_cmd([args.bin, "run", "-c", str(cfg)], args.server_cpus),
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env=dict(os.environ, RUST_LOG="warn"),
+        )
+        bench.wait_ready(f"http://127.0.0.1:{bench.METRICS_PORT}/readyz", server)
+        dns_target = ("127.0.0.1", bench.DNS_PORT)
+
+    quiet_runs: list[dict] = []
+    flood_runs: list[dict] = []
+    try:
+        # Warm DNS cache.
+        bench.measure(
+            dns_target,
+            str(hot),
+            3,
+            threads=args.dns_threads,
+            clients=args.clients,
+            outstanding=args.outstanding,
+        )
+        for rnd in range(args.rounds):
+            order = ("quiet", "flood") if rnd % 2 == 0 else ("flood", "quiet")
+            for mode in order:
+                fl = (
+                    Flooder(dhcp_target, args.flood_threads, frames, cpus=args.flood_cpus)
+                    if mode == "flood"
+                    else None
+                )
+                res = run_window(dns_target, hot, args.duration, args, fl)
+                res["round"] = rnd + 1
+                res["mode"] = mode
+                if mode == "quiet":
+                    quiet_runs.append(res)
+                else:
+                    flood_runs.append(res)
+                print(
+                    f"round {rnd + 1} {mode:5s}: qps={res['qps']:,.0f} loss={res['loss_pct']}% "
+                    f"p50={res['latency_us']['p50']}us p99={res['latency_us']['p99']}us "
+                    f"dhcp_pps={res['dhcp_pps']:,.0f}",
+                    file=sys.stderr,
+                )
+        rss = bench.proc_stats(server.pid) if server else None
+    finally:
+        bench.stop(server, "wrendns")
+        bench.stop(stub, "stub upstream")
+        if tmp is not None:
+            tmp.cleanup()
+
+    q_p50 = statistics.median(r["latency_us"]["p50"] for r in quiet_runs)
+    f_p50 = statistics.median(r["latency_us"]["p50"] for r in flood_runs)
+    q_p99 = statistics.median(r["latency_us"]["p99"] for r in quiet_runs)
+    f_p99 = statistics.median(r["latency_us"]["p99"] for r in flood_runs)
+    max_loss = max(r["loss_pct"] for r in quiet_runs + flood_runs)
+    servfails = sum(r.get("rcodes", {}).get("SERVFAIL", 0) for r in quiet_runs + flood_runs)
+    med_pps = statistics.median(r["dhcp_pps"] for r in flood_runs)
+
+    p50_delta_us = round(f_p50 - q_p50, 1)
+    p99_delta_us = round(f_p99 - q_p99, 1)
+    p50_delta = ((f_p50 - q_p50) / q_p50 * 100.0) if q_p50 > 0 else 0.0
+    p99_delta = ((f_p99 - q_p99) / q_p99 * 100.0) if q_p99 > 0 else 0.0
+
+    summary = {
+        "schema": 1,
+        "mode": "dhcp-flood",
+        "started": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "git": bench.git_info(),
+        "host": bench.host_info(),
+        "params": {
+            "workers": args.workers,
+            "server_cpus": args.server_cpus,
+            "dns_cpus": args.dns_cpus,
+            "flood_cpus": args.flood_cpus,
+            "rounds": args.rounds,
+            "duration": args.duration,
+            "rate": args.rate,
+            "dns_threads": args.dns_threads,
+            "flood_threads": args.flood_threads,
+            "dhcp_target": args.dhcp_target,
+            "max_regression_pct": args.max_regression,
+            "min_abs_us": args.min_abs_us,
+        },
+        "summary": {
+            "quiet_p50_us": q_p50,
+            "flood_p50_us": f_p50,
+            "p50_delta_us": p50_delta_us,
+            "p50_delta_pct": round(p50_delta, 2),
+            "quiet_p99_us": q_p99,
+            "flood_p99_us": f_p99,
+            "p99_delta_us": p99_delta_us,
+            "p99_delta_pct": round(p99_delta, 2),
+            "max_dns_loss_pct": max_loss,
+            "dns_servfails": servfails,
+            "median_dhcp_pps": round(med_pps, 1),
+            "server_rss": rss,
+        },
+        "quiet_runs": quiet_runs,
+        "flood_runs": flood_runs,
+    }
+
+    out = pathlib.Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"{datetime.datetime.now(datetime.timezone.utc):%Y%m%dT%H%M%SZ}-dhcp-flood.json"
+    path.write_text(json.dumps(summary, indent=2) + "\n")
+    print(json.dumps(summary["summary"], indent=2))
+    print(f"wrote {path}", file=sys.stderr)
+
+    p50_ok = p50_delta <= args.max_regression or p50_delta_us <= args.min_abs_us
+    p99_ok = p99_delta <= args.max_regression or p99_delta_us <= args.min_abs_us
+    ok = max_loss == 0.0 and servfails == 0 and p50_ok and p99_ok
+    if not ok:
+        print(
+            f"FAIL: DNS regressed under DHCP flood (loss={max_loss}%, servfails={servfails}, "
+            f"p50_delta={p50_delta_us:+.1f}us/{p50_delta:+.2f}%, "
+            f"p99_delta={p99_delta_us:+.1f}us/{p99_delta:+.2f}%, "
+            f"max={args.max_regression}% or {args.min_abs_us}us)",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

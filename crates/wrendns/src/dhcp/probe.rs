@@ -17,9 +17,10 @@ use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::RwLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use socket2::{Domain, Protocol, Socket, Type};
+use wrendns_dhcp::rules::pick::PoolDef;
 use wrendns_dhcp::wire::MAGIC;
 
 /// Default listen window while collecting `DHCPOFFER` replies to one `DHCPDISCOVER`.
@@ -172,21 +173,140 @@ fn parse_offer_server_id(buf: &[u8], expected_xid: u32) -> OfferParse {
     }
 }
 
+/// Picks non-container IPv4 interface indices matching configured `pools` (falling back to any
+/// non-loopback, non-container IPv4 interface when no interface matches a pool subnet).
+fn probe_ifindices(pools: &[PoolDef]) -> Vec<u32> {
+    let ifaces = wrendns_net::ipv4_interfaces().unwrap_or_default();
+    let mut matched = Vec::new();
+    let mut fallback = Vec::new();
+    for iface in &ifaces {
+        if iface.ifindex == 0 || crate::discovery::sources::is_container_or_overlay(&iface.name) {
+            continue;
+        }
+        let has_non_loopback = iface.addrs.iter().any(|a| !a.addr.is_loopback());
+        if !has_non_loopback {
+            continue;
+        }
+        if pools
+            .iter()
+            .any(|p| iface.addrs.iter().any(|a| p.in_network(a.addr)))
+        {
+            if !matched.contains(&iface.ifindex) {
+                matched.push(iface.ifindex);
+            }
+        } else if !fallback.contains(&iface.ifindex) {
+            fallback.push(iface.ifindex);
+        }
+    }
+    if matched.is_empty() {
+        fallback
+    } else {
+        matched
+    }
+}
+
 /// Runs one active `Check now` probe on UDP port 68 (`0.0.0.0:68` -> `255.255.255.255:67`).
 ///
 /// Opens a short-lived socket with NO `SO_REUSEADDR` and NO `SO_REUSEPORT`. If port 68 is
-/// already held (e.g., by a host DHCP client), returns an error and sends nothing.
-pub(crate) fn run(press: AdminPress, node: &str) -> Result<ProbeReply, String> {
-    run_on(
-        press,
-        node,
-        SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68),
-        SocketAddrV4::new(Ipv4Addr::BROADCAST, 67),
-        DEFAULT_WINDOW,
-    )
+/// already held (e.g., by a host DHCP client), returns an error and sends nothing. Sends via
+/// `IP_PKTINFO` (`ipi_ifindex`) on each pool's interface so probing works on isolated networks
+/// without a default route and on multi-homed hosts.
+pub(crate) async fn run(
+    press: AdminPress,
+    node: &str,
+    pools: &[PoolDef],
+) -> Result<ProbeReply, String> {
+    let _ = press;
+    let mac = probe_mac(node);
+    set_active_probe_mac(node);
+
+    let bind_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68);
+    let dest = SocketAddrV4::new(Ipv4Addr::BROADCAST, 67);
+
+    // Explicitly do NOT set SO_REUSEADDR or SO_REUSEPORT so a host DHCP client on port 68 is
+    // never collided with.
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
+        .map_err(|e| format!("cannot create probe socket: {e}"))?;
+    sock.set_nonblocking(true)
+        .map_err(|e| format!("cannot configure probe socket: {e}"))?;
+    sock.set_broadcast(true)
+        .map_err(|e| format!("cannot enable broadcast on probe socket: {e}"))?;
+    if let Err(e) = sock.bind(&SocketAddr::V4(bind_addr).into()) {
+        if e.kind() == ErrorKind::AddrInUse {
+            return Err(format!(
+                "cannot run Check now: UDP port {} is already in use on this host (no packet sent)",
+                bind_addr.port()
+            ));
+        }
+        return Err(format!(
+            "cannot bind UDP {bind_addr} for Check now (no packet sent): {e}"
+        ));
+    }
+
+    let std_udp: UdpSocket = sock.into();
+    let udp = tokio::net::UdpSocket::from_std(std_udp)
+        .map_err(|e| format!("cannot register probe socket: {e}"))?;
+    let xid: u32 = rand::random();
+    let frame = build_discover(mac, xid);
+
+    let targets = probe_ifindices(pools);
+    if targets.is_empty() {
+        udp.send_to(&frame, dest)
+            .await
+            .map_err(|e| format!("cannot send DHCPDISCOVER probe: {e}"))?;
+    } else {
+        let mut sent = 0usize;
+        let mut last_err = None;
+        for ifindex in targets {
+            match wrendns_net::send_v4_pktinfo(&udp, &frame, dest, Ipv4Addr::UNSPECIFIED, ifindex)
+                .await
+            {
+                Ok(_) => sent = sent.saturating_add(1),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if sent == 0 {
+            let detail =
+                last_err.map_or_else(|| "no usable interface".to_owned(), |e| e.to_string());
+            return Err(format!("cannot send DHCPDISCOVER probe: {detail}"));
+        }
+    }
+
+    let deadline = tokio::time::Instant::now() + DEFAULT_WINDOW;
+    let mut servers = BTreeSet::new();
+    let mut buf = [0u8; 1500];
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let rem = deadline.saturating_duration_since(now);
+        match tokio::time::timeout(rem, udp.recv_from(&mut buf)).await {
+            Ok(Ok((n, src))) => {
+                if let Some(OfferParse::Offer { server_id: opt_sid }) =
+                    buf.get(..n).map(|s| parse_offer_server_id(s, xid))
+                {
+                    let srv = opt_sid.or(match src {
+                        SocketAddr::V4(v4) => Some(*v4.ip()),
+                        SocketAddr::V6(_) => None,
+                    });
+                    if let Some(ip) = srv.filter(|a| !a.is_unspecified()) {
+                        servers.insert(ip);
+                    }
+                }
+            }
+            Ok(Err(_)) | Err(_) => break,
+        }
+    }
+
+    Ok(ProbeReply {
+        servers: servers.into_iter().collect(),
+        probe_mac: format_mac(mac),
+    })
 }
 
-/// Parameterized probe runner (used by [`run`] and unit tests with loopback ephemeral ports).
+/// Parameterized synchronous probe runner used by unit tests on loopback ephemeral ports.
+#[cfg(test)]
 #[expect(
     clippy::needless_pass_by_value,
     reason = "AdminPress is a single-use capability token proving an admin route press"
@@ -226,11 +346,11 @@ pub(crate) fn run_on(
     udp.send_to(&frame, dest)
         .map_err(|e| format!("cannot send DHCPDISCOVER probe: {e}"))?;
 
-    let deadline = Instant::now() + window;
+    let deadline = std::time::Instant::now() + window;
     let mut servers = BTreeSet::new();
     let mut buf = [0u8; 1500];
     loop {
-        let now = Instant::now();
+        let now = std::time::Instant::now();
         if now >= deadline {
             break;
         }

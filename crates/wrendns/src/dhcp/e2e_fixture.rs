@@ -72,6 +72,15 @@ const fn one() -> u64 {
     1
 }
 
+/// Optional e2e-only override for the minimum listen-only duration (`WRENDNS_E2E_DHCP_LISTEN_MIN_SECS`),
+/// compiled out of all release builds so `deploy/dhcp/{e2e,powercut}.sh` can test switch-on without
+/// waiting 10 idle minutes.
+pub(crate) fn listen_min_override_ms() -> Option<wrendns_dhcp::types::DurMs> {
+    let raw = std::env::var("WRENDNS_E2E_DHCP_LISTEN_MIN_SECS").ok()?;
+    let secs: u64 = raw.trim().parse().ok()?;
+    i64::try_from(secs.saturating_mul(1000)).ok()
+}
+
 /// Loads fixture observations from `WRENDNS_E2E_DHCP_FIXTURE` into `state`, if the env var is set.
 /// Passing `"default"` seeds a standard stage-3 fixture containing a foreign DHCP server
 /// (`192.0.2.254`) and an overlapping UniFi network (`Default`, `192.0.2.100`–`192.0.2.250`).
