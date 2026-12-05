@@ -34,7 +34,7 @@ pub fn base(nodes: usize, witness: bool, auto: bool, mu: &Mutations) -> WorldCfg
             npool: 1,
             ..Params::default()
         },
-        mu: mu.clone(),
+        mu: *mu,
         ..WorldCfg::default()
     }
 }

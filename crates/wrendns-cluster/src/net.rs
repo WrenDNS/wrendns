@@ -997,6 +997,9 @@ pub struct Cluster {
     rpc_handler: std::sync::OnceLock<HandlerSlot>,
     /// The running election, in automatic failover (ADR-056).
     pub(crate) election: Mutex<Option<crate::election::Elector>>,
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — lease snapshot written under `election` lock
+    /// after every turn and cleared whenever the phase is not `Leader`.
+    lease_snapshot: Mutex<crate::election::LeaseSnapshot>,
     /// Whether this node may publish: a primary holding a valid lease (always, in manual mode).
     lease_ok: std::sync::atomic::AtomicBool,
     /// REQ: CLU-005 (T24.26) — when this primary's lease lapsed, until a majority renews it.
@@ -1262,6 +1265,7 @@ impl Cluster {
             next_rpc: std::sync::atomic::AtomicU64::new(rand::random::<u64>() >> 1),
             rpc_handler: std::sync::OnceLock::new(),
             election: Mutex::new(None),
+            lease_snapshot: Mutex::new(crate::election::LeaseSnapshot::CLEARED),
             // ADR-056 — a primary in automatic failover waits for its first renewal.
             lease_ok: std::sync::atomic::AtomicBool::new(!wait_for_lease),
             lease_lapsed_at: Mutex::new(None),
@@ -1574,6 +1578,23 @@ impl Cluster {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, `docs/design/dhcp.md` §4.5 rule 3(b)) — reads the elector's
+    /// latest lease snapshot directly without acquiring the election lock. The DHCP thread
+    /// compares `lease_until_ms` with `crate::clock::now_ms()` just before each send.
+    pub fn lease_snapshot(&self) -> crate::election::LeaseSnapshot {
+        *self
+            .lease_snapshot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn set_lease_snapshot(&self, snap: crate::election::LeaseSnapshot) {
+        *self
+            .lease_snapshot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = snap;
     }
 
     /// REQ: CLU-005 (ADR-1130, 3c) - the fallback this node names as the primary, for its heartbeat:
@@ -2302,6 +2323,9 @@ impl Cluster {
         let _fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
         let mut id = self.identity.reload();
         id.save_role(role, epoch)?;
+        if !matches!(role, Role::Primary | Role::Emergency) {
+            self.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
+        }
         self.role.send_replace((role, epoch));
         self.set_local(|l| l.epoch = l.epoch.max(epoch));
         Ok(())
@@ -2369,6 +2393,16 @@ impl Cluster {
                 &self.identity.meta.node_id,
                 format!("epoch {epoch} from {peer} is newer than ours ({mine}); now a replica"),
             );
+        }
+        // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — step down the elector and clear its lease
+        // snapshot immediately under the election lock before `set_role`, so the DHCP thread
+        // never observes a stale leadership lease even before the next failover tick.
+        {
+            let mut guard = self.election.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(el) = guard.as_mut() {
+                let _ = el.observe(epoch, crate::clock::now_ms());
+            }
+            self.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
         }
         if let Err(e) = self.set_role(Role::Replica, epoch) {
             warn!("cluster: can't record the newer epoch: {e}");

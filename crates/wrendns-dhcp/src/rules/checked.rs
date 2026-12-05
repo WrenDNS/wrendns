@@ -8,8 +8,10 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use crate::dhcp_mutated;
 use crate::rules::r#gen::GenState;
 use crate::rules::r#gen::OlderFinding;
+use crate::rules::sim_mut::SimMut;
 use crate::rules::wait::WaitBook;
 use crate::types::BootMs;
 use crate::types::ChainEntry;
@@ -76,6 +78,11 @@ impl HeadTracker {
     /// Rule 6: "Every message carries the sender's heads, its own current *G* always included, at
     /// *n* = 0 before its first write".
     pub fn my_heads(&self, gens: &GenState) -> NodeHeads {
+        self.my_heads_with_mut(gens, SimMut::NONE)
+    }
+
+    /// [`HeadTracker::my_heads`] with optional simulator mutation hooks (`HeadsWithoutOwnG`).
+    pub fn my_heads_with_mut(&self, gens: &GenState, mu: SimMut) -> NodeHeads {
         let mut out = NodeHeads::new();
         for (g, a) in &self.announced {
             out.insert(
@@ -92,10 +99,16 @@ impl HeadTracker {
                 held: *h,
             });
         }
-        out.entry(gens.cur).or_insert(HeadPair {
-            announced: 0,
-            held: gens.cur_n,
-        });
+        if dhcp_mutated!(mu, HeadsWithoutOwnG) {
+            if gens.cur_n == 0 {
+                out.remove(&gens.cur);
+            }
+        } else {
+            out.entry(gens.cur).or_insert(HeadPair {
+                announced: 0,
+                held: gens.cur_n,
+            });
+        }
         out
     }
 
@@ -140,6 +153,14 @@ impl HeadTracker {
     /// Rule 6: "**Current**: for every *G* it has heard of, the store holds every *n* announced
     /// to it with no gap, and its record names the node."
     pub fn is_current(&self, own: NodeId, rec: Option<&NodeRecord>) -> bool {
+        self.is_current_with_mut(own, rec, SimMut::NONE)
+    }
+
+    /// [`HeadTracker::is_current`] with optional simulator mutation hooks (`NoCurrentRequirement`).
+    pub fn is_current_with_mut(&self, own: NodeId, rec: Option<&NodeRecord>, mu: SimMut) -> bool {
+        if dhcp_mutated!(mu, NoCurrentRequirement) {
+            return true;
+        }
         let named = rec.is_some_and(|r| r.names(own));
         named
             && self
@@ -188,8 +209,21 @@ impl CheckedState {
     /// Clears all memory-only state at startup; restores `counted[rec.writer] = true` when the
     /// store is intact and `rec.set` already names `own`.
     pub fn on_start(&mut self, own: NodeId, rec: Option<&NodeRecord>, store_intact: bool) {
+        self.on_start_with_mut(own, rec, store_intact, SimMut::NONE);
+    }
+
+    /// [`CheckedState::on_start`] with optional simulator mutation hooks (`CheckedSurvivesStart`).
+    pub fn on_start_with_mut(
+        &mut self,
+        own: NodeId,
+        rec: Option<&NodeRecord>,
+        store_intact: bool,
+        mu: SimMut,
+    ) {
         self.confirmed.clear();
-        self.checked = false;
+        if !dhcp_mutated!(mu, CheckedSurvivesStart) {
+            self.checked = false;
+        }
         self.counted.clear();
         if store_intact
             && let Some(r) = rec
@@ -230,14 +264,41 @@ impl CheckedState {
         removed_until: &BTreeMap<NodeId, BootMs>,
         now: BootMs,
     ) -> bool {
+        self.latch_with_mut(own, members, rec, removed_until, now, SimMut::NONE)
+    }
+
+    /// [`CheckedState::latch`] with optional simulator mutation hooks (`RemovedConfirmsAtOnce`).
+    pub fn latch_with_mut(
+        &mut self,
+        own: NodeId,
+        members: &[NodeId],
+        rec: Option<&NodeRecord>,
+        removed_until: &BTreeMap<NodeId, BootMs>,
+        now: BootMs,
+        mu: SimMut,
+    ) -> bool {
         if !self.checked
-            && checked_predicate(own, members, rec, &self.confirmed, removed_until, now)
+            && checked_predicate_with_mut(
+                own,
+                members,
+                rec,
+                &self.confirmed,
+                removed_until,
+                now,
+                mu,
+            )
         {
             self.checked = true;
             return true;
         }
         false
     }
+}
+
+/// Rule 6: whether this node's store is considered checked (single node, latched flag, or
+/// mutation `NoCheckedRequirement`).
+pub fn is_checked_with_mut(checked: bool, is_single: bool, mu: SimMut) -> bool {
+    dhcp_mutated!(mu, NoCheckedRequirement) || is_single || checked
 }
 
 /// Rule 6: predicate that latches `checked`.
@@ -253,19 +314,61 @@ pub fn checked_predicate(
     removed_until: &BTreeMap<NodeId, BootMs>,
     now: BootMs,
 ) -> bool {
+    checked_predicate_with_mut(
+        own,
+        members,
+        rec,
+        confirmed,
+        removed_until,
+        now,
+        SimMut::NONE,
+    )
+}
+
+/// [`checked_predicate`] with optional simulator mutation hooks (`RemovedConfirmsAtOnce`).
+pub fn checked_predicate_with_mut(
+    own: NodeId,
+    members: &[NodeId],
+    rec: Option<&NodeRecord>,
+    confirmed: &BTreeSet<NodeId>,
+    removed_until: &BTreeMap<NodeId, BootMs>,
+    now: BootMs,
+    mu: SimMut,
+) -> bool {
+    checked_predicate_iter_with_mut(
+        own,
+        members.iter().copied(),
+        rec,
+        confirmed,
+        |m| removed_until.get(&m).copied(),
+        now,
+        mu,
+    )
+}
+
+/// Zero-allocation iterator form of [`checked_predicate_with_mut`].
+pub fn checked_predicate_iter_with_mut(
+    own: NodeId,
+    members: impl IntoIterator<Item = NodeId>,
+    rec: Option<&NodeRecord>,
+    confirmed: &BTreeSet<NodeId>,
+    removed_until: impl Fn(NodeId) -> Option<BootMs>,
+    now: BootMs,
+    mu: SimMut,
+) -> bool {
     let Some(r) = rec else {
         return false;
     };
-    let removed_done = r
-        .removed
-        .iter()
-        .filter(|m| **m != own)
-        .all(|m| removed_until.get(m).is_none_or(|u| u.reached(now)));
+    let removed_done = dhcp_mutated!(mu, RemovedConfirmsAtOnce)
+        || r.removed
+            .iter()
+            .filter(|m| **m != own)
+            .all(|m| removed_until(*m).is_none_or(|u| u.reached(now)));
     removed_done
         && members
-            .iter()
-            .filter(|m| **m != own && !r.nonserving.contains(m) && !r.removed.contains(m))
-            .all(|m| confirmed.contains(m))
+            .into_iter()
+            .filter(|m| *m != own && !r.nonserving.contains(m) && !r.removed.contains(m))
+            .all(|m| confirmed.contains(&m))
 }
 
 /// Decision 13 (a): whether the store satisfies the checked requirement for first grants / reuse.
@@ -273,12 +376,32 @@ pub fn checked_predicate(
 /// True on a single node, once `checked` is latched, or once a `WaitCause::NotChecked` wait has
 /// run its full `Wl` duration (`until <= now`).
 pub fn grant_checked(checked: bool, is_single: bool, book: &WaitBook, now: BootMs) -> bool {
-    is_single
-        || checked
-        || book
-            .waits
-            .iter()
-            .any(|w| w.cause == WaitCause::NotChecked && w.until.reached(now))
+    grant_checked_with_mut(checked, is_single, book, now, SimMut::NONE)
+}
+
+/// [`grant_checked`] with optional simulator mutation hooks (`NoCheckedRequirement`).
+pub fn grant_checked_with_mut(
+    checked: bool,
+    is_single: bool,
+    book: &WaitBook,
+    now: BootMs,
+    mu: SimMut,
+) -> bool {
+    let not_checked_ended = book
+        .waits
+        .iter()
+        .any(|w| w.cause == WaitCause::NotChecked && w.until.reached(now));
+    grant_checked_flag_with_mut(checked, is_single, not_checked_ended, mu)
+}
+
+/// Zero-allocation form of [`grant_checked_with_mut`] taking a pre-evaluated `not_checked_ended`.
+pub fn grant_checked_flag_with_mut(
+    checked: bool,
+    is_single: bool,
+    not_checked_ended: bool,
+    mu: SimMut,
+) -> bool {
+    is_checked_with_mut(checked, is_single, mu) || not_checked_ended
 }
 
 /// Rule 6: re-check after an unseen active (`epoch > rec.e + 1` while `rec.active == own`).
@@ -291,8 +414,26 @@ pub fn recheck_on_unseen_active(
     wl_len: DurMs,
     now: BootMs,
 ) -> BootMs {
+    recheck_on_unseen_active_with_mut(checked, book, wl_len, now, SimMut::NONE)
+}
+
+/// [`recheck_on_unseen_active`] with optional simulator mutation hooks (`CheckedSurvivesRecheck`,
+/// `NoWl`).
+pub fn recheck_on_unseen_active_with_mut(
+    checked: &mut CheckedState,
+    book: &mut WaitBook,
+    wl_len: DurMs,
+    now: BootMs,
+    mu: SimMut,
+) -> BootMs {
     checked.confirmed.clear();
-    checked.checked = false;
+    if !dhcp_mutated!(mu, CheckedSurvivesRecheck) {
+        checked.checked = false;
+    }
+    book.waits.retain(|w| w.cause != WaitCause::NotChecked);
+    if dhcp_mutated!(mu, NoWl) {
+        return now;
+    }
     book.replace(WaitCause::NotChecked, now, wl_len)
 }
 
@@ -342,40 +483,63 @@ pub fn compare_peer_heads(
     heads: &mut HeadTracker,
     checked: &mut CheckedState,
 ) -> HeadCompareOutcome {
+    compare_peer_heads_with_mut(ctx, peer_heads, gens, heads, checked, SimMut::NONE)
+}
+
+/// [`compare_peer_heads`] with optional simulator mutation hooks (`NoOlderDetection`,
+/// `NoSupersession`, `UnsettledConfirms`, `RemovedConfirmsAtOnce`).
+pub fn compare_peer_heads_with_mut(
+    ctx: &HeadCompareCtx<'_>,
+    peer_heads: &NodeHeads,
+    gens: &mut GenState,
+    heads: &mut HeadTracker,
+    checked: &mut CheckedState,
+    mu: SimMut,
+) -> HeadCompareOutcome {
     for (g, hp) in peer_heads {
         heads.note_announced(*g, hp.announced.max(hp.held));
     }
 
     let mut confirmed = false;
     let mut older_findings = Vec::new();
-    for (g, hp) in peer_heads {
-        if g.owner != ctx.own {
-            continue;
-        }
-        let n = hp.announced.max(hp.held);
-        if *g == gens.cur {
-            confirmed = true;
-        } else if let Some(c) = gens.chain.iter_mut().find(|c| c.g == *g) {
-            if n <= c.end_n {
+    if dhcp_mutated!(mu, NoOlderDetection) {
+        confirmed = true;
+    } else {
+        for (g, hp) in peer_heads {
+            if g.owner != ctx.own {
+                continue;
+            }
+            let n = hp.announced.max(hp.held);
+            if *g == gens.cur {
                 confirmed = true;
-            } else if c.superseded {
-                c.end_n = n;
-                confirmed = true;
+            } else if let Some(c) = gens.chain.iter_mut().find(|c| c.g == *g) {
+                if n <= c.end_n && !(c.superseded && dhcp_mutated!(mu, NoSupersession)) {
+                    confirmed = true;
+                } else if c.superseded && !dhcp_mutated!(mu, NoSupersession) {
+                    c.end_n = n;
+                    confirmed = true;
+                } else {
+                    older_findings.push(OlderFinding { g: *g, n });
+                }
             } else {
                 older_findings.push(OlderFinding { g: *g, n });
             }
-        } else {
-            older_findings.push(OlderFinding { g: *g, n });
         }
     }
 
     let mut out = HeadCompareOutcome::default();
     if older_findings.is_empty() {
-        if confirmed && ctx.sender_settled {
+        if confirmed && (ctx.sender_settled || dhcp_mutated!(mu, UnsettledConfirms)) {
             checked.confirmed.insert(ctx.from);
             out.peer_confirmed = true;
-            out.latched_checked =
-                checked.latch(ctx.own, ctx.members, ctx.rec, ctx.removed_until, ctx.now);
+            out.latched_checked = checked.latch_with_mut(
+                ctx.own,
+                ctx.members,
+                ctx.rec,
+                ctx.removed_until,
+                ctx.now,
+                mu,
+            );
         }
     } else {
         for f in &older_findings {

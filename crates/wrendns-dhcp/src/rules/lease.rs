@@ -8,11 +8,15 @@
 use core::net::Ipv4Addr;
 use std::collections::BTreeMap;
 
+use crate::dhcp_mutated;
 use crate::rules::node::{Effect, NodeState, start_wait};
 use crate::rules::pick::{
     OfferBook, PoolDef, abandon_deadline, address_available, pick_address, reuse_deadline,
 };
-use crate::types::{BootMs, ClientKey, DurMs, LeaseRow, LeaseState, Stamp, WaitCause, WriteOrder};
+use crate::rules::sim_mut::SimMut;
+use crate::types::{
+    ABANDON_MS, BootMs, ClientKey, DurMs, LeaseRow, LeaseState, Stamp, WaitCause, WriteOrder,
+};
 
 /// RFC 2131 client state behind a `DHCPREQUEST`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -893,6 +897,202 @@ fn handle_dhcp_request(
                 }
             }
         }
+    }
+}
+
+/// Active-holder status for a requested address in cluster lease rules (rule 4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HolderMatch {
+    /// Stored row is ACTIVE at `now` for the requesting client.
+    SameClient,
+    /// Stored row is ACTIVE at `now` for a different client.
+    OtherClient,
+    /// No ACTIVE row at `now`.
+    NoneActive,
+}
+
+/// Inputs to [`decide_cluster_request`] (rules 4, 5, 8, 9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct ClusterRequestInput {
+    /// Whether the requested address falls inside an active pool range (rule 9).
+    pub in_range: bool,
+    /// Whether the address is currently in conflict with an active reuse deadline (rules 4, 8).
+    pub in_conflict: bool,
+    /// Whether the store is checked, current, and not in `Wl` (`full` mode).
+    pub full_store: bool,
+    /// Whether the active holds contact (rule 3 (a) or (b)).
+    pub has_contact: bool,
+    /// Whether the active holds the full right to grant (rule 3).
+    pub has_right: bool,
+    /// Whether the address satisfies rule 5 reuse eligibility for this client.
+    pub reusable: bool,
+    /// RFC 2131 request state.
+    pub kind: RequestKind,
+    /// Current active-holder status in the store.
+    pub holder: HolderMatch,
+}
+
+/// Pure decision returned by [`decide_cluster_request`] (rules 4, 5, 8, 9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClusterRequestAction {
+    /// Rule 9: address outside configured ranges -> send NAK.
+    NakOutsideRange,
+    /// Rules 4 & 8: address in conflict -> send NAK to either client.
+    NakConflict,
+    /// Rule 4: address held by another client -> send NAK; when `mark_conflict` is true, also
+    /// mark the row in conflict (unchecked renewal saw another holder).
+    NakOtherHolder {
+        /// Whether to record a conflict on the row.
+        mark_conflict: bool,
+    },
+    /// Rule 4: extend the client's lease (`restricted = true` caps at MCLT).
+    Extend {
+        /// True when extending under restricted renewal rules (unchecked/not-current/in-Wl).
+        restricted: bool,
+    },
+    /// Rule 4: first grant (requires right + reusable; ends at most `min(MCLT, L)`).
+    FirstGrant,
+    /// Send no reply (rule 4 decision 16(a) no contact, or rule 5 wait / not reusable).
+    Silent,
+}
+
+/// Rule 5: whether `addr` can be allocated or reused for `client` at `now`.
+///
+/// The same client gets its own non-ABANDONED address back without waiting for the reuse deadline.
+pub fn reusable_for_address(
+    row_active: bool,
+    in_conflict: bool,
+    same_client_not_abandoned: bool,
+    reuse_until: Option<BootMs>,
+    now: BootMs,
+) -> bool {
+    if row_active || in_conflict {
+        return false;
+    }
+    if same_client_not_abandoned {
+        return true;
+    }
+    reuse_until.is_none_or(|u| u.reached(now))
+}
+
+/// Rules 4, 5, 8, and 9: decides how an answering cluster active handles a `DHCPREQUEST`.
+pub fn decide_cluster_request(input: ClusterRequestInput) -> ClusterRequestAction {
+    decide_cluster_request_with_mut(input, SimMut::NONE)
+}
+
+/// [`decide_cluster_request`] with optional simulator mutation hooks (`ExtendWithoutContact`,
+/// `UncheckedExtendsAnyKind`).
+pub fn decide_cluster_request_with_mut(
+    input: ClusterRequestInput,
+    mu: SimMut,
+) -> ClusterRequestAction {
+    if !input.in_range {
+        return ClusterRequestAction::NakOutsideRange;
+    }
+    if input.in_conflict {
+        return ClusterRequestAction::NakConflict;
+    }
+    let renewal = matches!(input.kind, RequestKind::Renewing | RequestKind::Rebinding);
+    let can_extend = input.has_contact || dhcp_mutated!(mu, ExtendWithoutContact);
+    match input.holder {
+        HolderMatch::SameClient => {
+            if !can_extend {
+                return ClusterRequestAction::Silent;
+            }
+            let restricted = !input.full_store;
+            if restricted && !renewal && !dhcp_mutated!(mu, UncheckedExtendsAnyKind) {
+                return ClusterRequestAction::Silent;
+            }
+            ClusterRequestAction::Extend { restricted }
+        }
+        HolderMatch::OtherClient => ClusterRequestAction::NakOtherHolder {
+            mark_conflict: !input.full_store && renewal,
+        },
+        HolderMatch::NoneActive => {
+            if renewal && !input.full_store {
+                if !can_extend {
+                    return ClusterRequestAction::Silent;
+                }
+                ClusterRequestAction::Extend { restricted: true }
+            } else if input.has_right && input.reusable {
+                ClusterRequestAction::FirstGrant
+            } else {
+                ClusterRequestAction::Silent
+            }
+        }
+    }
+}
+
+/// Outcome of deciding a cluster `DHCPRELEASE` or `DHCPDECLINE` (rules 5 and 9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClusterReleaseAction {
+    /// Ignore the message (forged/wrong holder, no contact, or unreadable store).
+    Ignore,
+    /// Commit the state change (`Released` or `Abandoned`).
+    Apply {
+        /// State written to the lease row.
+        new_state: LeaseState,
+        /// Minimum reuse deadline for `ABANDONED` (`now + 10 min`, rule 5), if applicable.
+        abandon_until: Option<BootMs>,
+        /// True only under the `ReleaseFreesNow` mutation (frees reuse wait immediately).
+        free_now: bool,
+    },
+}
+
+/// Rules 5 and 9: decides whether a `DHCPRELEASE` or `DHCPDECLINE` takes effect on a cluster
+/// active.
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn decide_cluster_release(
+    holder_matches: bool,
+    has_contact: bool,
+    is_single: bool,
+    store_ok: bool,
+    decline: bool,
+    now: BootMs,
+) -> ClusterReleaseAction {
+    decide_cluster_release_with_mut(
+        holder_matches,
+        has_contact,
+        is_single,
+        store_ok,
+        decline,
+        now,
+        SimMut::NONE,
+    )
+}
+
+/// [`decide_cluster_release`] with optional simulator mutation hooks (`ReleaseFromAnyone`,
+/// `NoAbandonWait`, `ReleaseFreesNow`).
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn decide_cluster_release_with_mut(
+    holder_matches: bool,
+    has_contact: bool,
+    is_single: bool,
+    store_ok: bool,
+    decline: bool,
+    now: BootMs,
+    mu: SimMut,
+) -> ClusterReleaseAction {
+    let counts = holder_matches || dhcp_mutated!(mu, ReleaseFromAnyone);
+    if !counts || (!has_contact && !is_single) || !store_ok {
+        return ClusterReleaseAction::Ignore;
+    }
+    let new_state = if decline {
+        LeaseState::Abandoned
+    } else {
+        LeaseState::Released
+    };
+    let abandon_until = if decline && !dhcp_mutated!(mu, NoAbandonWait) {
+        Some(now.plus(ABANDON_MS))
+    } else {
+        None
+    };
+    let free_now = !decline && dhcp_mutated!(mu, ReleaseFreesNow);
+    ClusterReleaseAction::Apply {
+        new_state,
+        abandon_until,
+        free_now,
     }
 }
 

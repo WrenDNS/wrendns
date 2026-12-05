@@ -6,12 +6,26 @@
 //! the store is lost, restored or older; and it starts the waits that follow. A single node has an
 //! empty set, contact at once, a checked store at once, and waits no W.
 
+use crate::dhcp_mutated;
 use crate::rules::clock;
 use crate::rules::r#gen::{self, GenState};
 use crate::rules::listen::{ListenState, MIN_LISTEN_MS};
 use crate::rules::node::{Effect, NodeState, Quantities, start_wait};
+use crate::rules::sim_mut::SimMut;
 use crate::rules::wait::WaitBook;
 use crate::types::{BootMs, DurMs, NodeId, NodeRecord, Wait, WaitCause};
+
+/// Rule 6 (RECLOSS): whether a store created empty at startup is considered lost.
+///
+/// Lost whenever a record exists OR no first-start marker was present (except under the
+/// `LostOnlyWithRecord` simulator mutation).
+pub fn is_store_lost_on_empty_with_mut(
+    record_exists: bool,
+    first_start_marker: bool,
+    mu: SimMut,
+) -> bool {
+    record_exists || (!first_start_marker && !dhcp_mutated!(mu, LostOnlyWithRecord))
+}
 
 /// What the first-start decision gives (owner decision Q4, 2026-12-03).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

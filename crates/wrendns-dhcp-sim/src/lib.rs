@@ -28,6 +28,7 @@
     clippy::needless_pass_by_value
 )]
 
+pub(crate) mod bridge;
 pub mod check;
 pub mod model;
 pub mod rng;
