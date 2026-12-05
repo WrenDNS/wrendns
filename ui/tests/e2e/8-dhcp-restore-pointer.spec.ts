@@ -71,7 +71,8 @@ test('clu_903_t51_4 restore pointer shown on Backup, Support, and DHCP screens w
 
     // Help topic button opens the single-node DHCP restore exception topic.
     await backupPtr.getByRole('button').click();
-    await expect(page.getByText(/Single-node DHCP restore exception|Restoring a single-node DHCP server/)).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Restoring a single-node DHCP server' })).toBeVisible();
+    await expect(page.getByTestId('help-panel')).toContainText(/old disk image/i);
 
     // Navigate to DHCP page and check the pointer next to the guarded restored action.
     await page.route('**/api/v1/dhcp/pools', async (route) => {
