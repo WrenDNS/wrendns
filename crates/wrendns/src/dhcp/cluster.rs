@@ -3077,7 +3077,13 @@ mod tests {
             wait_until(
                 "isolated primary boots with no Older Wl yet",
                 Duration::from_secs(5),
-                || own_node_view(&p_rt).is_some_and(|n| n.wait.is_none()),
+                || {
+                    own_node_view(&p_rt).is_some_and(|n| {
+                        n.wait
+                            .as_ref()
+                            .is_none_or(|w| !w.cause.starts_with("older "))
+                    })
+                },
             )
             .await;
 

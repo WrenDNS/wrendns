@@ -158,7 +158,7 @@ start_serving_ctr() { # tag ip
     --network "$NET" --ip "$ip" \
     --cap-drop ALL --cap-add NET_BIND_SERVICE \
     -e WRENDNS_E2E_DHCP_LISTEN_MIN_SECS=2 \
-    -e WRENDNS_E2E_DHCP_MCLT_SECS=10 \
+    -e WRENDNS_E2E_DHCP_MCLT_SECS=15 \
     -e RUST_LOG=info \
     -v "$WORK/cfg-$tag.toml:/etc/wrendns/wrendns.toml:ro" \
     -v "$WORK/data-$tag:/data" \
@@ -446,7 +446,10 @@ for _ in $(seq 1 10); do
   sleep 0.5
 done
 [ "$rep_ok" = 1 ] || bad "leases ($c1_ip, $c2_ip) did not replicate to standby node-b"
-pass "pair+witness active; udhcpc=$c1_ip dhcpcd=$c2_ip replicated to standby"
+# Upgrade c1 from its 10 s first-grant MCLT lease (rule 4) to a full 60 s lease so it stays
+# bound across the ~14 s automatic election and rebinds to node-b during W.
+trigger_udhcpc_renew_and_verify dhcp-clu-c1 "$c1_ip" 192.0.2.10
+pass "pair+witness active; udhcpc=$c1_ip (full lease) dhcpcd=$c2_ip replicated to standby"
 
 # Ensure ADR-960 preconditions hold before killing primary: primary holds a majority lease,
 # standby holds cluster ca.key, and standby has observed at least one primary lease renewal.
@@ -526,6 +529,8 @@ for _ in $(seq 1 15); do
   grep -qF "\"ip\":\"$m1_ip\"" <<<"$lb" && break
   sleep 0.5
 done
+# Upgrade m1 from its 10 s first-grant MCLT lease (rule 4) to a full 60 s lease before kill.
+trigger_udhcpc_renew_and_verify dhcp-clu-m1 "$m1_ip" 192.0.2.20
 
 # Ensure standby node-b holds cluster ca.key before killing manual primary node-a.
 for _ in $(seq 1 40); do
@@ -585,6 +590,8 @@ for _ in $(seq 1 15); do
 done
 [ "$m3_rep" = 1 ] || bad "m3 ($m3_ip) did not replicate to standby node-c"
 
+# Refresh m1's full 60 s lease right before stopping node-b so it stays bound across restart.
+trigger_udhcpc_renew_and_verify dhcp-clu-m1 "$m1_ip" 192.0.2.21
 docker stop dhcp-clu-b >/dev/null
 docker run --rm -v "$WORK/data-b:/data" -v "$WORK/old-db:/old:ro" --entrypoint sh "$CLIENTS_IMG" -ec \
   'rm -f /data/dhcp.db /data/dhcp.db-wal /data/dhcp.db-shm && cp /old/dhcp.db* /data/'
@@ -609,9 +616,10 @@ wait_dhcp_serving 192.0.2.21 15
 wait_dhcp_cond 192.0.2.21 "deleted-store restart enters Wl" 25 \
   '.ownNodeId as $me | (.nodes[] | select(.nodeId == $me) | (.wait != null and .wait.kind == "Wl"))'
 
+# Renew rebinding client m1 immediately while Wl is active, then verify new client gets nothing.
+trigger_udhcpc_renew_and_verify dhcp-clu-m1 "$m1_ip" 192.0.2.21
 m_del_new=$(try_udhcpc_once manual-during-del-wl)
 [ -z "$m_del_new" ] || bad "deleted-store node-b granted new IP $m_del_new during Wl!"
-trigger_udhcpc_renew_and_verify dhcp-clu-m1 "$m1_ip" 192.0.2.21
 
 # Wait for Wl (~63 s with lease_time_secs=60) to finish, then verify new client binds a distinct IP!
 wait_dhcp_cond 192.0.2.21 "deleted-store node-b leaves Wl and gains right" 95 \
