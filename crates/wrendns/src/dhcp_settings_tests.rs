@@ -339,6 +339,12 @@ async fn dns_023_ops_008_dhcp_ack_answers_a_and_ptr_within_one_second() {
 device_domain = "lan.test"
 "#,
     );
+    let cfg = h.src.config.load_full();
+    let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+    h.src.pipeline.reload(
+        Arc::new(wrendns_upstream::Router::default()),
+        crate::pipeline::Policy::from_config(&cfg, local),
+    );
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(crate::device_dns::run(
         Arc::clone(&h.src.pipeline),
@@ -419,6 +425,12 @@ privacy_level = 2
 name = "Configured Box"
 match = ["192.0.2.80"]
 "#,
+    );
+    let cfg = h.src.config.load_full();
+    let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+    h.src.pipeline.reload(
+        Arc::new(wrendns_upstream::Router::default()),
+        crate::pipeline::Policy::from_config(&cfg, local),
     );
     let ip = Ipv4Addr::new(192, 0, 2, 81);
     let mut leases = crate::devices::Leases::new();

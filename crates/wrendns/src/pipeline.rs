@@ -637,7 +637,7 @@ pub(crate) struct Pipeline {
     pub(crate) router_leases: Arc<arc_swap::ArcSwap<crate::devices::Leases>>,
     /// REQ: OPS-008, DNS-023 (T51.5) — active own DHCPv4 leases (privacy levels 0–1 only; empty
     /// at level 2+ and when DHCP is off). Read off the query path by `device_dns`, `discovery`,
-    /// `cmdb`, `api_backend`, and peer sync; never read on the DNS hot path.
+    /// the observation feed, `api_backend`, and peer sync; never read on the DNS hot path.
     pub(crate) dhcp_leases: Arc<arc_swap::ArcSwap<crate::devices::Leases>>,
     /// REQ: OPS-008, DNS-023 (T51.5 AC1) — wakes `device_dns::run` immediately after a DHCP lease
     /// ACK commits so A and PTR answer within a second.

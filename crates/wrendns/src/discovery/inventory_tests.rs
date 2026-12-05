@@ -1346,6 +1346,10 @@ fn dsc_001_ops_008_dhcp_source_is_class_1_and_skips_probe_mac() {
         dhcp: Some(Arc::new(ArcSwap::from_pointee(HashMap::new()))),
         ..Default::default()
     };
-    thread::tick(&mut inv, &empty_providers, 100 + 300);
+    thread::tick(
+        &mut inv,
+        &empty_providers,
+        100 + thread::ROUTER_MAX_AGE_SECS + 1,
+    );
     assert!(!inv.snmp_eligible_address(IpAddr::V4(live_ip)));
 }
