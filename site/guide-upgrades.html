@@ -135,7 +135,7 @@ wrendns backup show pi.ttbk                      # check it and list what's in i
     </div>
     <div class="card">
       <h3>Left out</h3>
-      <p>Sign-in sessions (everyone signs in again); downloaded lists, compiled snapshots, and the cache, which are rebuilt; the cluster identity and its CA key; and your <a href="guide-settings.html#secrets">stored secrets</a> unless you give a passphrase (below).</p>
+      <p>Sign-in sessions (everyone signs in again); downloaded lists, compiled snapshots, and the cache, which are rebuilt; the cluster identity and its CA key; DHCP lease files (<code>dhcp.db</code> and its side files); and your <a href="guide-settings.html#secrets">stored secrets</a> unless you give a passphrase (below).</p>
     </div>
   </div>
   <p><b>Stored secrets.</b> Passwords and tokens you stored in the UI are left out of a backup, and the page and the command say how many. To carry them, tick <b>Include the stored secrets</b> and choose a passphrase of at least 12 characters (the command takes <code>--secrets-passphrase-file</code>, <code>--secrets-passphrase-stdin</code> or <code>--secrets-passphrase-prompt</code>). They are encrypted into the file with a key made from the passphrase, so the file and the passphrase together are what opens them: keep the two apart, because a lost passphrase can't be recovered. In the web UI a backup with secrets needs a sign-in from the last 10 minutes (it asks for your password again), and it raises the <code>secrets_exported</code> alert; an API token can't make one, so use the command on the node.</p>
@@ -160,6 +160,9 @@ wrendns backup restore --secrets-passphrase-file pass.txt pi.ttbk   # a backup t
     <li><b>Running it as root is fine:</b> files are given the data directory's owner, so the <code>wrendns</code> service user can read them.</li>
     <li><b>A cluster member</b> starts on its own after a restore: run <code>wrendns cluster init</code>, or join it again (<a href="guide-cluster.html#create">Build a cluster</a>).</li>
   </ul>
+  <div class="callout warn" id="dhcp-restore-exception">
+    <p><b>Restoring a single-node DHCP server (documented exception).</b> On a single node that serves DHCPv4, two cases are not caught automatically and add no extra wait: (1) restoring from an <b>old disk image</b> (or an older copy of the data directory) and (2) rebuilding from a <b>configuration backup taken before a raise of a pool's lease time</b>, without running the typed <b>Mark lease store restored</b> action. Without that action, WrenDNS cannot see newer or longer leases still held on the network and <b>can hand one IPv4 address to two devices at once</b>. After restoring (and updating <code>lease_time_secs</code> if the backup predated a raise), open <b>DHCP → Safety wait actions</b> and run the typed <b>Mark lease store restored</b> action before serving new addresses. Details: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#restoring-a-single-node-dhcp-server">Restoring a single-node DHCP server</a>.</p>
+  </div>
   <p class="muted">Details: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#backups-and-moving-to-a-new-machine">Backups and moving to a new machine</a>.</p>
 </section>
 
@@ -213,6 +216,7 @@ wrendns backup restore --secrets-passphrase-file pass.txt pi.ttbk   # a backup t
       <tr><td><code>backup restore</code> won't replace existing files</td><td>Add <code>--force</code> if you mean to overwrite them.</td></tr>
       <tr><td>The restored node uses the wrong data directory</td><td>You restored into a different one: set <code>data_dir</code> in the config (or add a small file that does).</td></tr>
       <tr><td>A restored cluster member runs on its own</td><td>The cluster identity isn't in a backup. Run <code>wrendns cluster init</code>, or join it again.</td></tr>
+      <tr><td>Restored a single node that serves DHCP</td><td>After restoring an old disk image or a configuration backup from before a lease-time raise, run the typed <b>Mark lease store restored</b> action on the <b>DHCP</b> page before serving new addresses (see <a href="#dhcp-restore-exception">Restoring a single-node DHCP server</a>).</td></tr>
       <tr><td>"Address already in use" on port 53 after moving from Pi-hole</td><td>Pi-hole or another resolver on the same machine must be stopped first. See <a href="start.html#trouble">Get started</a>.</td></tr>
     </tbody>
   </table></div>

@@ -444,7 +444,7 @@ impl Applier for DhcpStoreRestored {
                 cx.node
             ),
             warnings: vec![
-                "Use this after restoring a disk image or backup so WrenDNS waits out any leases handed out after the backup was taken."
+                "Single-node documented exception (ADR-1132): restoring an old disk image or rebuilding from a configuration backup taken before a lease-time raise without this typed action can hand one IPv4 address to two devices (no extra automatic wait is added)."
                     .to_owned(),
             ],
             ..Checked::default()

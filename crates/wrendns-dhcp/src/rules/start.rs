@@ -710,4 +710,86 @@ mod tests {
         assert!(b.state.startup_done);
         assert!(!b.state.listen.minimum_passed(BootMs::new(9)));
     }
+
+    /// REQ: CLU-903, OPS-008 (T51.4 AC3; ADR-1132 point 17, docs/design/dhcp.md §4.5 A6/C13/C14/C18) —
+    /// no extra wait is added for the two single-node documented exception cases when restored
+    /// without the typed "lease store restored" action; the node behaves exactly as T51.3 says.
+    #[test]
+    fn clu_903_t51_4_single_node_restore_without_action_adds_no_extra_wait() {
+        use crate::rules::node::{Event, step};
+        use crate::rules::wait::wl_len;
+        use crate::types::ChainEntry;
+
+        // Case 1 (C18 single-node): an old disk image holds matching older dhcp.db and
+        // dhcp-record.json (both at gen 1, n = 5), with no restore note and no StoreRestored
+        // action -> start treats the store as intact and adds no extra wait.
+        let old_gen = Gen { owner: 0, id: 1 };
+        let mut img_rec = NodeRecord::single(0, 1, 15 * MIN, LEASE);
+        img_rec.heads.insert(old_gen, 5);
+        let mut img_gens = crate::rules::r#gen::empty(0, 0);
+        img_gens.cur = old_gen;
+        img_gens.cur_n = 5;
+        img_gens.starts = 1;
+        img_gens.chain.push(ChainEntry {
+            g: old_gen,
+            end_n: 5,
+            superseded: false,
+            placeholder: false,
+        });
+        let mut i = input(10_000);
+        i.fresh_gen = 42;
+        i.store = StoreRead::Present(StoredStore {
+            gens: img_gens,
+            waits: Vec::new(),
+            mark: BootMs::new(9_000),
+        });
+        i.record = RecordRead::Present(Box::new(img_rec));
+        i.beside.mark = Some(BootMs::new(9_000));
+        let s1 = start(i);
+        assert_eq!(s1.verdict, StoreVerdict::Intact);
+        assert_eq!(
+            s1.state.book.waits.len(),
+            0,
+            "restoring an old disk image without the typed action adds no extra wait"
+        );
+
+        // Once the administrator runs the typed "lease store restored" action, Wl starts.
+        let (after_action, fx) = step(s1.state, Event::StoreRestored, BootMs::new(10_500));
+        assert!(
+            after_action
+                .book
+                .waits
+                .iter()
+                .any(|w| w.cause == WaitCause::StoreRestored
+                    && w.until == BootMs::new(10_500 + wl_len(LEASE))),
+            "typed StoreRestored action must start Wl"
+        );
+        assert!(fx.iter().any(|e| matches!(
+            e,
+            Effect::StartWait {
+                cause: WaitCause::StoreRestored,
+                ..
+            }
+        )));
+
+        // Case 2 (C13/C14 A6): a configuration backup taken before a lease-time raise (holding
+        // the older shorter 1 h lease time and no previous_lease_time_secs) is restored with
+        // restore_note = true -> Wl uses only T51.3's formula on the restored 1 h config, with
+        // no extra wait added.
+        let short_lease = HOUR;
+        let mut j = input(20_000);
+        j.beside.restore_note = true;
+        j.config.lease = short_lease;
+        j.config.prev_lease = None;
+        let s2 = start(j);
+        assert_eq!(s2.verdict, StoreVerdict::Restored);
+        assert_eq!(s2.state.book.waits.len(), 1);
+        assert_eq!(
+            s2.state.book.waits.first().map(|w| (w.cause, w.until)),
+            Some((
+                WaitCause::StoreRestored,
+                BootMs::new(20_000 + wl_len(short_lease))
+            ))
+        );
+    }
 }
