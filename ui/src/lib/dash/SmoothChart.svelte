@@ -8,7 +8,8 @@
   import { onDestroy, untrack } from 'svelte';
   import { clock, num, short } from '../format';
   import type { Marker } from '../annotations.svelte';
-  import { visibleMarkers } from '../markers';
+  import { markLabel, markersInRange, openMark, placePlotMarkers, type PlacedMarker } from '../markers';
+  import { cssColor as color, watchTheme } from '../theme';
   import { bucketLabel, bucketStart, rebucket, type RawSeries, type Shown } from './smooth';
 
   let {
@@ -47,47 +48,20 @@
     markers?: Marker[];
   } = $props();
 
-  // REQ: OBS-033 — markers sit over the plot as small buttons (keyboard and screen readers reach
-  // them; the canvas stays untouched). Past 40 in view, those within 8 px share one, with a count.
-  const MAX_SINGLE = 40;
   let wrap = $state<HTMLDivElement | undefined>();
-  let placed = $state<{ x: number; marks: Marker[] }[]>([]);
+  let placed = $state<PlacedMarker[]>([]);
   let box = $state({ left: 0, top: 0, width: 0, height: 0 });
   let mtip = $state<{ x: number; marks: Marker[] } | null>(null);
 
   function place(u: uPlot) {
-    const min = u.scales.x.min;
-    const max = u.scales.x.max;
-    if (!wrap || min == null || max == null || markers.length === 0) {
-      placed = [];
-      return;
-    }
-    const o = u.over.getBoundingClientRect();
-    const w = wrap.getBoundingClientRect();
-    box = { left: o.left - w.left, top: o.top - w.top, width: o.width, height: o.height };
-    // The chart leaves the newest, still-filling bucket off, but a change made this minute is
-    // shown, at the right edge: markers run to the end of the raw data, or to now when that is
-    // later (a note saved just after the minute turned has no bucket yet; GitHub issue #39).
+    const max = u.scales.x.max ?? 0;
     const rawStep = times.length > 1 ? times[1] - times[0] : 60;
     const rawEnd = (times[times.length - 1] ?? max) + rawStep;
-    const shownMarks = visibleMarkers(markers, min, rawEnd, Date.now() / 1000);
-    const col = shownMarks.length > MAX_SINGLE ? 8 : 1;
-    const cols = new Map<number, { x: number; marks: Marker[] }>();
-    for (const m of shownMarks) {
-      const x = Math.min(u.valToPos(Math.min(m.time, max), 'x'), o.width - 1);
-      const k = Math.round(x / col);
-      const c = cols.get(k);
-      if (c) c.marks.push(m);
-      else cols.set(k, { x: Math.round(x), marks: [m] });
-    }
-    placed = [...cols.values()].sort((a, b) => a.x - b.x);
+    const r = placePlotMarkers(u, wrap, markers, rawEnd);
+    if (r.box) box = r.box;
+    placed = r.placed;
   }
-  const markLabel = (marks: Marker[]) => marks.map((m) => `${clock(m.time)}: ${m.summary}${m.actor ? ` (${m.actor})` : ''}`).join('; ');
-  function openMark(marks: Marker[]) {
-    const h = marks.find((m) => m.href)?.href;
-    if (h) location.hash = h;
-  }
-  const inRange = $derived(times.length ? markers.filter((m) => m.time >= times[0] && m.time <= times[times.length - 1] + 3600) : []);
+  const inRange = $derived(markersInRange(markers, times));
 
   let el = $state<HTMLDivElement | undefined>();
   let width = $state(0);
@@ -98,17 +72,9 @@
   let plot: uPlot | undefined;
   let lastSig = '';
 
-  const mq = window.matchMedia('(prefers-color-scheme: dark)');
-  const onTheme = () => themeTick++;
-  mq.addEventListener('change', onTheme);
-  const themeObserver = new MutationObserver(onTheme);
-  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  const stopTheme = watchTheme(() => themeTick++);
 
   const css = (c: string) => (c.startsWith('--') ? `var(${c})` : c);
-  function color(c: string): string {
-    if (!c.startsWith('--')) return c;
-    return getComputedStyle(document.documentElement).getPropertyValue(c).trim();
-  }
 
   const pts = $derived(maxPoints || Math.max(24, Math.min(120, Math.round(width / 6))));
   const view = $derived(rebucket(times, series, pts));
@@ -249,8 +215,7 @@
 
   onDestroy(() => {
     plot?.destroy();
-    mq.removeEventListener('change', onTheme);
-    themeObserver.disconnect();
+    stopTheme();
   });
 
   const tipLeft = $derived(

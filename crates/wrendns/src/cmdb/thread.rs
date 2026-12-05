@@ -41,6 +41,8 @@ type ClientsFeed = Arc<dyn Fn(i64) -> Vec<([u8; 16], u64)> + Send + Sync>;
 #[derive(Clone, Default)]
 pub(crate) struct Feeds {
     pub(crate) routers: Option<Arc<ArcSwap<Leases>>>,
+    /// REQ: OPS-008, DSC-918 (T51.5) — active own DHCPv4 leases (`dhcp:<node>` source at levels 0–1).
+    pub(crate) dhcp: Option<Arc<ArcSwap<Leases>>>,
     pub(crate) mdns: Option<Arc<ArcSwap<Leases>>>,
     pub(crate) networks: Option<Arc<ArcSwap<Vec<crate::routers::Network>>>>,
     /// The aggregator's last-hour client counts (a snapshot, once a minute).
@@ -520,6 +522,7 @@ fn snapshot(engine: &Engine, inbox: &Inbox, db: &CmdbDb, last_error: Option<Stri
 /// The batches of the feeds this process holds, once a minute (ADR-1005 section 4). Every one is
 /// read from memory the other tasks keep, apart from the neighbour table (the kernel's, as the
 /// inventory reads it) and the interface list: no packet goes out.
+#[allow(clippy::too_many_lines)] // one tick collecting every configured observation feed source
 pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBatch> {
     let cfg = args.cfg.load_full();
     let feeds = &args.feeds;
@@ -556,6 +559,13 @@ pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBat
             &adapters::router_kinds(&cfg),
             now,
         ));
+    }
+    // REQ: OPS-008, DSC-918 (T51.5) — own DHCPv4 leases as `dhcp:<node>` at privacy levels 0 and 1.
+    if cfg.dhcp.enabled
+        && cfg.telemetry.qlog.privacy_level < 2
+        && let Some(view) = &feeds.dhcp
+    {
+        out.extend(adapters::from_dhcp_leases(&view.load(), &args.node, now));
     }
     if let Some(view) = &feeds.mdns {
         let obs = crate::discovery::sources::lease_observations(&view.load(), Source::Mdns, unow);

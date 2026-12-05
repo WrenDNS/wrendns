@@ -5,6 +5,7 @@
   import { api, type S } from '../api';
   import { href } from '../router.svelte';
   import { num } from '../format';
+  import { watchTheme } from '../theme';
   import ErrorNote from './ErrorNote.svelte';
   import { LABEL_W, LANE_H, LAT_H, draw, geometry, hit, spans, xOf, type Timeline } from '../timeline';
 
@@ -51,17 +52,7 @@
     void load();
   });
   // Redraw when the theme changes.
-  $effect(() => {
-    const o = new MutationObserver(() => theme++);
-    o.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    const m = window.matchMedia('(prefers-color-scheme: dark)');
-    const bump = () => theme++;
-    m.addEventListener('change', bump);
-    return () => {
-      o.disconnect();
-      m.removeEventListener('change', bump);
-    };
-  });
+  $effect(() => watchTheme(() => theme++));
 
   const g = $derived(data ? geometry(data, width) : null);
   const coverage = $derived(data?.coverageFrom ? Date.parse(data.coverageFrom) / 1000 : null);

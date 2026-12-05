@@ -137,7 +137,7 @@
         </div>
       {/if}
       <p class="small muted" data-testid="allowed-networks-origin">{origin}</p>
-      <ul class="plain mono" data-testid="allowed-networks-list">
+      <ul class="plain-list mono" data-testid="allowed-networks-list">
         {#each current as n, i (i)}<li data-testid="allowed-networks-row">{n}</li>{/each}
         {#if !current.length}<li class="muted">none: every client is refused</li>{/if}
       </ul>
@@ -150,7 +150,7 @@
     {/if}
     {#if editing}
       <form class="form" data-testid="allowed-networks-form" onsubmit={check}>
-        <ul class="plain mono">
+        <ul class="plain-list mono">
           {#each draft as n, i (i)}
             <li data-testid="allowed-networks-draft-row">
               {n} <button type="button" class="link" aria-label="Remove {n}" onclick={() => remove(i)}>remove</button>
@@ -182,11 +182,3 @@
     {/if}
   </section>
 {/if}
-
-<style>
-  ul.plain {
-    list-style: none;
-    padding: 0;
-    margin: var(--space-2) 0;
-  }
-</style>

@@ -13,6 +13,7 @@
   import LocationBadge from '../lib/components/LocationBadge.svelte';
   import LocationFilter from '../lib/components/LocationFilter.svelte';
   import { loadLocations, locationOfAddress, locationOfNetwork } from '../lib/locations.svelte';
+  import { isHashed } from '../lib/icons/map';
 
   type Net = S['NetworkInfo'];
   let networks = $state<Net[]>([]);
@@ -210,7 +211,7 @@
     {@const net = open}
     <Drawer title={`${net.name} · ${net.subnet}`} onclose={() => (open = null)}>
       <p class="muted small">
-        The devices on this network, from the routers' DHCP and mDNS, with the DNS name each one answers as. A device marked
+        The devices on this network, from WrenDNS DHCP, the routers' DHCP and mDNS, with the DNS name each one answers as. A device marked
         <em>offline</em> is one the router remembers but doesn't see now; it has no DNS name and isn't counted in the device count.<HelpButton id="offline-leases" />
         {#if net.outsidePool}{num(net.outsidePool)} of {num(net.devices)} are outside the DHCP pool (fixed addresses).{/if}
       </p>
@@ -220,15 +221,15 @@
           <table data-testid="network-devices">
             <thead><tr><th>Address</th><th>DNS name</th><th>IPv6</th><th>Name it gave</th><th>From</th><th>Location</th></tr></thead>
             <tbody>
-              {#each devices as d (d.ip + d.mac)}
+              {#each devices as d (`${d.ip}:${d.source}:${d.mac}`)}
                 <tr>
                   <td class="mono">{d.ip}{#if d.offline}
                       <span class="badge warn" data-testid="offline-badge" title="The router remembers this client but doesn't see it now">offline</span>
                     {/if}</td>
                   <td class="mono small" data-testid="network-dns-name">{d.dnsName ?? 'none'}</td>
                   <td class="mono small" data-testid="network-ipv6">{d.ipv6?.length ? d.ipv6.join(', ') : 'none'}</td>
-                  <td>{d.hostname ?? ''}</td>
-                  <td class="small">{d.source === 'router' && d.router ? `router: ${d.router}` : d.source}</td>
+                  <td class:mono={!!d.hostname && isHashed(d.hostname)}>{d.hostname ?? ''}</td>
+                  <td class="small">{d.source === 'router' && d.router ? `router: ${d.router}` : d.source === 'dhcp' ? (d.node ? `WrenDNS DHCP: ${d.node}` : 'WrenDNS DHCP') : d.source}</td>
                   <td class="small"><LocationBadge loc={locationOfAddress(d.ip)} /></td>
                 </tr>
               {/each}

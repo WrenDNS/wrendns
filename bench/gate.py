@@ -183,8 +183,12 @@ def gate_size(tag):
     return (proc.stdout + proc.stderr).strip()
 
 
-# REQ: OPS-008, CLU-903 (T51.3 AC8) — /18-equivalent (16,384 active leases) DHCP gate case.
+# REQ: OPS-008, DNS-023, CLU-903 (T51.3 AC8, T51.5 AC6) — /18-equivalent (16,384 active named
+# leases with `[local] device_domain`) DHCP gate case.
 DHCP_18_EXTRA_TOML = """
+[local]
+device_domain = "home.arpa"
+
 [dhcp]
 enabled = true
 
@@ -241,7 +245,11 @@ def seed_dhcp_18_store(data_dir, count=16_384):
             """
         )
         base_ip = (198 << 24) | (18 << 16)
-        boot_ms = 1_000
+        boot_ms = (
+            max(1_000, int(time.clock_gettime(time.CLOCK_BOOTTIME) * 1000) - 10_000)
+            if hasattr(time, "CLOCK_BOOTTIME")
+            else 1_000
+        )
         leases = []
         hosts = []
         for i in range(1, count + 1):

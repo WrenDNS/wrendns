@@ -494,6 +494,7 @@ impl Identifier {
         let max = usize::try_from(cfg.identify.max_clients).unwrap_or(1024);
         let observed = observe(&src.pipeline.telemetry.aggregates(), max);
         let routers = src.pipeline.router_leases.load_full();
+        let dhcp = src.pipeline.dhcp_leases.load_full();
         let mdns = src.pipeline.mdns_names.load_full();
         let peers = src.pipeline.peer_names.load_full();
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
@@ -505,7 +506,7 @@ impl Identifier {
                 s.domains_s = now;
             }
         }
-        for ip in announced(&routers, &mdns) {
+        for ip in announced(&routers, &mdns).chain(dhcp.keys()) {
             let key = wrendns_telemetry::agg::client_text(octets(IpAddr::V4(*ip)));
             seen.entry(key).or_default().last_s = now;
         }
@@ -556,14 +557,19 @@ impl Identifier {
                 let lease = |own: &crate::devices::Leases, peer: &crate::devices::Leases| {
                     v4.and_then(|a| own.get(&a).or_else(|| peer.get(&a)).cloned())
                 };
-                let (r, m) = (lease(&routers, &peers.routers), lease(&mdns, &peers.mdns));
+                let (r, d, m) = (
+                    lease(&routers, &peers.routers),
+                    lease(&dhcp, &peers.dhcp),
+                    lease(&mdns, &peers.mdns),
+                );
                 let mac = src
                     .pipeline
                     .neighbors
                     .get(ip.to_canonical())
                     .or_else(|| r.as_ref().and_then(|l| oui::parse_mac(&l.mac)))
+                    .or_else(|| d.as_ref().and_then(|l| oui::parse_mac(&l.mac)))
                     .or_else(|| m.as_ref().and_then(|l| oui::parse_mac(&l.mac)));
-                let names = [r, m]
+                let names = [r, d, m]
                     .into_iter()
                     .flatten()
                     .filter_map(|l| l.hostname)

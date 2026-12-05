@@ -172,7 +172,7 @@
       <div class="table-wrap">
         <table data-testid="locations-table">
           <thead>
-            <tr><th>Location</th><th>Domain</th><th class="wide">Networks</th><th class="wide">Served by</th><th class="num">Devices</th><th>Flat names<HelpButton id="location-flat-names" /></th><th class="num">Collisions</th></tr>
+            <tr><th>Location</th><th>Domain</th><th class="hide-sm">Networks</th><th class="hide-sm">Served by</th><th class="num">Devices</th><th>Flat names<HelpButton id="location-flat-names" /></th><th class="num">Collisions</th></tr>
           </thead>
           <tbody>
             {#each list.items as l (l.slug)}
@@ -185,8 +185,8 @@
                   {#if l.held}<span class="badge warn" data-testid="location-held">held</span>{/if}
                 </td>
                 <td class="mono small">{l.domain}</td>
-                <td class="mono small wide">{netText(l)}</td>
-                <td class="small wide">{l.nodes.length ? l.nodes.join(', ') : 'every node'}</td>
+                <td class="mono small hide-sm">{netText(l)}</td>
+                <td class="small hide-sm">{l.nodes.length ? l.nodes.join(', ') : 'every node'}</td>
                 <td class="num">{num(l.devices.length)}</td>
                 <td class="small" data-testid="flat-use">
                   {#if l.flatNames}on, {num(l.flatNameUses7d)} queries in 7 days{:else}off{/if}
@@ -301,7 +301,7 @@
           Serving nodes <span class="muted small">(none: every node)</span>
           <Picker label="Serving nodes" bind:selected={f.nodes} items={nodeNames.map((n) => ({ value: n, label: n }))} custom={(t) => (t.trim() ? { value: t.trim(), label: t.trim() } : null)} />
         </div>
-        <label class="check">
+        <label class="check-line">
           <input type="checkbox" bind:checked={f.flat} data-testid="location-flat" /> Keep answering the old flat names<HelpButton id="location-flat-names" />
         </label>
         {#if needsReason}
@@ -326,21 +326,3 @@
     </Drawer>
   {/if}
 </div>
-
-<style>
-  .stack {
-    display: grid;
-    gap: 12px;
-  }
-  .check {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    font-weight: normal;
-  }
-  @media (max-width: 720px) {
-    .wide {
-      display: none;
-    }
-  }
-</style>

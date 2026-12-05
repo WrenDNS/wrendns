@@ -1,4 +1,7 @@
 // REQ: OBS-033 (GitHub issue #39) — which change markers a time chart draws.
+import type uPlot from 'uplot';
+import type { Marker } from './annotations.svelte';
+import { clock } from './format';
 
 /**
  * How far ahead of this browser's clock a marker may be and still be drawn: the server stamps a
@@ -23,3 +26,55 @@ export function visibleMarkers<T extends { time: number }>(markers: T[], from: n
   const to = Math.max(dataEnd, nowS + CLOCK_SKEW_S);
   return markers.filter((m) => m.time >= from && m.time < to);
 }
+
+export interface PlacedMarker {
+  k: number;
+  x: number;
+  marks: Marker[];
+}
+
+export interface PlotBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+const MAX_SINGLE = 40;
+
+/** Places change markers over a uPlot canvas, grouping within 8 px when more than 40 are in view. */
+export function placePlotMarkers(
+  u: uPlot,
+  wrap: HTMLDivElement | undefined,
+  markers: Marker[],
+  dataEnd: number,
+): { box?: PlotBox; placed: PlacedMarker[] } {
+  const min = u.scales.x.min;
+  const max = u.scales.x.max;
+  if (!wrap || min == null || max == null || markers.length === 0) return { placed: [] };
+  const o = u.over.getBoundingClientRect();
+  const w = wrap.getBoundingClientRect();
+  const box = { left: o.left - w.left, top: o.top - w.top, width: o.width, height: o.height };
+  const shown = visibleMarkers(markers, min, dataEnd, Date.now() / 1000);
+  const col = shown.length > MAX_SINGLE ? 8 : 1;
+  const cols = new Map<number, PlacedMarker>();
+  for (const m of shown) {
+    const x = Math.min(u.valToPos(Math.min(m.time, max), 'x'), o.width - 1);
+    const k = Math.round(x / col);
+    const c = cols.get(k);
+    if (c) c.marks.push(m);
+    else cols.set(k, { k, x: Math.round(x), marks: [m] });
+  }
+  return { box, placed: [...cols.values()].sort((a, b) => a.x - b.x) };
+}
+
+export const markLabel = (marks: Marker[]) =>
+  marks.map((m) => `${clock(m.time)}: ${m.summary}${m.actor ? ` (${m.actor})` : ''}`).join('; ');
+
+export function openMark(marks: Marker[]) {
+  const h = marks.find((m) => m.href)?.href;
+  if (h) location.hash = h;
+}
+
+export const markersInRange = (markers: Marker[], times: number[]) =>
+  times.length ? markers.filter((m) => m.time >= times[0] && m.time <= times[times.length - 1] + 3600) : [];

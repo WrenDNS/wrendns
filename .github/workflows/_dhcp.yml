@@ -38,7 +38,8 @@ jobs:
         run: |
           sudo setcap cap_net_bind_service=+ep target/bench-fast/wrendns
           python3 bench/gate.py --dhcp-only --bin target/bench-fast/wrendns --server-cpus 0-1
-      - name: "DHCP flood vs DNS latency (AC7)"
+      - name: "DHCP flood vs DNS latency (AC7) and 10,000 named DHCP leases latency A/B (T51.5 AC5)"
         run: |
           sh .github/scripts/apt-install.sh dnsperf
           python3 bench/dhcp_flood.py --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --flood-cpus 3 --dns-threads 1 --flood-threads 1 --rounds 3 --duration 5 --rate 10000 --max-regression 25
+          python3 bench/dhcp_flood.py --check-10k-names --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --dns-threads 1 --rounds 3 --duration 5 --rate 10000 --max-regression 25

@@ -5,7 +5,8 @@
   import { onDestroy, untrack } from 'svelte';
   import { clock, num } from '../format';
   import type { Marker } from '../annotations.svelte';
-  import { visibleMarkers } from '../markers';
+  import { markLabel, markersInRange, openMark, placePlotMarkers, type PlacedMarker } from '../markers';
+  import { cssColor as color, watchTheme } from '../theme';
 
   export interface Series {
     label: string;
@@ -46,53 +47,20 @@
     overallLabel?: string;
   } = $props();
 
-  // REQ: OBS-033 — markers sit over the plot as small buttons (keyboard and screen readers
-  // reach them; the canvas stays untouched). Past 40 in view, those within 8 px share one, with
-  // a count.
-  const MAX_SINGLE = 40;
   let wrap = $state<HTMLDivElement | undefined>();
-  let placed = $state<{ k: number; x: number; marks: Marker[] }[]>([]);
+  let placed = $state<PlacedMarker[]>([]);
   let box = $state({ left: 0, top: 0, width: 0, height: 0 });
   let tip = $state<{ x: number; marks: Marker[] } | null>(null);
 
   function place(u: uPlot) {
-    const min = u.scales.x.min;
-    const max = u.scales.x.max;
-    if (!wrap || min == null || max == null || markers.length === 0) {
-      placed = [];
-      return;
-    }
-    const o = u.over.getBoundingClientRect();
-    const w = wrap.getBoundingClientRect();
-    box = { left: o.left - w.left, top: o.top - w.top, width: o.width, height: o.height };
-    // The last bucket covers a step past its start: a change made this minute is shown at the
-    // right edge, and so is one made since the last load (a note saved just after the minute
-    // turned has no bucket yet; GitHub issue #39).
+    const max = u.scales.x.max ?? 0;
     const step = times.length > 1 ? times[times.length - 1] - times[times.length - 2] : 60;
-    const shown = visibleMarkers(markers, min, max + step, Date.now() / 1000);
-    const col = shown.length > MAX_SINGLE ? 8 : 1;
-    // Keyed by the column `k`, not the first marker's rounded x: neighbouring columns can round to the
-    // same x, and a duplicate key makes Svelte throw (each_key_duplicate).
-    const cols = new Map<number, { k: number; x: number; marks: Marker[] }>();
-    for (const m of shown) {
-      const x = Math.min(u.valToPos(Math.min(m.time, max), 'x'), o.width - 1);
-      const k = Math.round(x / col);
-      const c = cols.get(k);
-      if (c) c.marks.push(m);
-      else cols.set(k, { k, x: Math.round(x), marks: [m] });
-    }
-    placed = [...cols.values()].sort((a, b) => a.x - b.x);
+    const r = placePlotMarkers(u, wrap, markers, max + step);
+    if (r.box) box = r.box;
+    placed = r.placed;
   }
 
-  const markLabel = (marks: Marker[]) =>
-    marks.map((m) => `${clock(m.time)}: ${m.summary}${m.actor ? ` (${m.actor})` : ''}`).join('; ');
-  function openMark(marks: Marker[]) {
-    const h = marks.find((m) => m.href)?.href;
-    if (h) location.hash = h;
-  }
-  const inRange = $derived(
-    times.length ? markers.filter((m) => m.time >= times[0] && m.time <= times[times.length - 1] + 3600) : [],
-  );
+  const inRange = $derived(markersInRange(markers, times));
 
   // T6.8 — smooth lines, and rounded bars drawn over each other at the same time (later series
   // on top: use it where each series is a part of the one before, like failures of queries).
@@ -104,11 +72,6 @@
   let showTable = $state(false);
   let plot: uPlot | undefined;
   let themeTick = $state(0);
-
-  function color(c: string): string {
-    if (!c.startsWith('--')) return c;
-    return getComputedStyle(document.documentElement).getPropertyValue(c).trim();
-  }
 
   // The legend's values change on hover ("total" becomes a time, the range's sums one bucket's
   // counts). Its items wrap, so on a narrow card a shorter or longer value moved items to
@@ -128,11 +91,7 @@
     });
   }
 
-  const mq = window.matchMedia('(prefers-color-scheme: dark)');
-  const onTheme = () => themeTick++;
-  mq.addEventListener('change', onTheme);
-  const themeObserver = new MutationObserver(onTheme);
-  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  const stopTheme = watchTheme(() => themeTick++);
 
   function build() {
     plot?.destroy();
@@ -233,8 +192,7 @@
 
   onDestroy(() => {
     plot?.destroy();
-    mq.removeEventListener('change', onTheme);
-    themeObserver.disconnect();
+    stopTheme();
   });
 </script>
 

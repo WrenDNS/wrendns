@@ -120,6 +120,9 @@ url = "udp://192.0.2.1:53"
 name = "default"
 members = ["local-stub"]
 
+[local]
+device_domain = "lan.test"
+
 [dhcp]
 enabled = true
 
@@ -301,28 +304,68 @@ apply_body=$(head -n -1 <<<"$apply_resp")
 sleep 1
 pass "serving active"
 
-step "AC2: BusyBox udhcpc client DORA, reply source == option 54 (not VIP), renew, release"
+step "AC2 + T51.5 AC1: BusyBox udhcpc client DORA, A/PTR within 1 s, reply source == option 54 (not VIP), renew, release"
 udhcpc_out=$(docker run --rm --network "$NET" --cap-add NET_ADMIN --cap-add NET_RAW \
-  --entrypoint sh "$CLIENTS_IMG" -ec '
+  -e NODE_IP="$NODE_IP" --entrypoint sh "$CLIENTS_IMG" -ec '
     ip addr flush dev eth0
     cat >/tmp/udhcpc.script << "SCR"
 #!/bin/sh
 echo "EVENT=$1 IP=${ip:-} SERVERID=${serverid:-} ROUTER=${router:-} DNS=${dns:-}"
 if [ "$1" = "bound" ] || [ "$1" = "renew" ]; then
   ip addr replace "$ip/24" dev "$interface"
-  touch "/tmp/got-$1"
+  echo "$ip" > "/tmp/got-$1"
 fi
 SCR
     chmod +x /tmp/udhcpc.script
     tcpdump -i eth0 -nn -l -c 6 "udp port 67 or udp port 68" >/tmp/cap.txt 2>&1 &
     CAP_PID=$!
     sleep 0.5
-    udhcpc -i eth0 -f -n -t 5 -T 2 -R -s /tmp/udhcpc.script &
+    udhcpc -i eth0 -x hostname:udhcpc-t515 -f -n -t 5 -T 2 -R -s /tmp/udhcpc.script &
     UPID=$!
     for _ in $(seq 1 30); do
       [ -f /tmp/got-bound ] && break
-      sleep 0.3
+      sleep 0.1
     done
+    if [ -f /tmp/got-bound ]; then
+      LEASE_IP=$(cat /tmp/got-bound)
+      python3 - "$NODE_IP" "$LEASE_IP" << "PY"
+import socket, struct, sys, time
+srv, want_ip = sys.argv[1], sys.argv[2]
+def encode_name(n):
+    return b"".join(bytes([len(p)]) + p.encode() for p in n.strip(".").split(".")) + b"\x00"
+def ask(qname, qtype):
+    pkt = struct.pack("!HHHHHH", 0x5150, 0x0100, 1, 0, 0, 0) + encode_name(qname) + struct.pack("!HH", qtype, 1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(0.25)
+    try:
+        s.sendto(pkt, (srv, 53))
+        data, _ = s.recvfrom(512)
+        return data
+    except OSError:
+        return b""
+    finally:
+        s.close()
+rev = ".".join(reversed(want_ip.split("."))) + ".in-addr.arpa"
+want_a = socket.inet_aton(want_ip)
+want_ptr = encode_name("udhcpc-t515.lan.test")
+t0 = time.monotonic()
+a_ok = ptr_ok = False
+while time.monotonic() - t0 < 1.0:
+    if not a_ok:
+        r = ask("udhcpc-t515.lan.test", 1)
+        if len(r) >= 12 and (r[3] & 0x0F) == 0 and struct.unpack("!H", r[6:8])[0] >= 1 and want_a in r:
+            a_ok = True
+    if not ptr_ok:
+        r = ask(rev, 12)
+        if len(r) >= 12 and (r[3] & 0x0F) == 0 and struct.unpack("!H", r[6:8])[0] >= 1 and want_ptr in r:
+            ptr_ok = True
+    if a_ok and ptr_ok:
+        break
+    time.sleep(0.05)
+ms = round((time.monotonic() - t0) * 1000, 1)
+print(f"DNS_AC1 a_ok={a_ok} ptr_ok={ptr_ok} ms={ms}")
+PY
+    fi
     kill -USR1 "$UPID" 2>/dev/null || true
     for _ in $(seq 1 20); do
       [ -f /tmp/got-renew ] && break
@@ -337,6 +380,7 @@ SCR
   ')
 echo "$udhcpc_out"
 grep -qF "EVENT=bound" <<<"$udhcpc_out" || bad "udhcpc did not bind"
+grep -qF "DNS_AC1 a_ok=True ptr_ok=True" <<<"$udhcpc_out" || bad "T51.5 AC1: A/PTR did not answer within 1 s of ACK"
 grep -qF "EVENT=renew" <<<"$udhcpc_out" || bad "udhcpc did not renew"
 grep -qF "SERVERID=$NODE_IP" <<<"$udhcpc_out" || bad "udhcpc option 54 was not $NODE_IP"
 grep -qF "$NODE_IP.67 >" <<<"$udhcpc_out" || bad "UDP reply source IP was not $NODE_IP (VIP leak?)"

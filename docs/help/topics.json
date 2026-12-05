@@ -2066,10 +2066,10 @@
       "id": "device-names-dns",
       "title": "Name devices in DNS",
       "term": "Device names",
-      "summary": "Devices WrenDNS knows by name answer as name.domain, such as kitchen-tablet.home.arpa, with a reverse name too. Names come from your devices, your routers' DHCP leases, Home Assistant, and mDNS when it's on.",
+      "summary": "Devices WrenDNS knows by name answer as name.domain, such as kitchen-tablet.home.arpa, with a reverse name too. Names come from your devices, WrenDNS's own DHCPv4 leases, your routers' DHCP leases, Home Assistant, and mDNS when it's on.",
       "when": "You want to open kitchen-tablet or nas by name from any device, and the router's DHCP names aren't in DNS.",
-      "example": "Set home.arpa: a router lease for kitchen-tablet answers kitchen-tablet.home.arpa within about 10 seconds, and the reverse lookup gives the name back.",
-      "caution": "local is refused: mDNS owns it. mDNS names need the mDNS switch, which only an admin turns on, because it opens multicast listening on every node. That switch takes effect after a restart on every node.",
+      "example": "Set home.arpa: a WrenDNS DHCP lease for kitchen-tablet answers kitchen-tablet.home.arpa and its PTR within a second of its ACK (at privacy levels 0 and 1); a router lease answers within about 10 seconds.",
+      "caution": "local is refused: mDNS owns it. At privacy level 2 and above, DHCP lease host names are not recorded and never enter DNS. mDNS names need the mDNS switch, which only an admin turns on, because it opens multicast listening on every node. That switch takes effect after a restart on every node.",
       "docs": "device-names-in-dns"
     },
     {
@@ -2116,7 +2116,7 @@
       "id": "offline-leases",
       "title": "Offline devices in the leases",
       "term": "Offline",
-      "summary": "The leases (the Clients page's Discovered list and a network's device list) include the devices the router remembers but doesn't see now, marked offline. They show the address and the name the router gave, but no DNS name, and they don't count in a network's device total. So the Discovered tab's count can be higher than the device count on the Networks page.",
+      "summary": "The leases (the Clients page's Discovered list and a network's device list) include WrenDNS DHCPv4 leases, live router leases, mDNS names, and devices the router remembers but doesn't see now, marked offline. Offline rows show the address and the name the router gave, but no DNS name, and they don't count in a network's device total. So the Discovered tab's count can be higher than the device count on the Networks page.",
       "when": "You want to see a device that has left the network, or check why a known device has no DNS name.",
       "example": "A phone marked offline in Discovered still shows its name in the query log, but asking DNS for its name gets no answer until it is back on the network.",
       "caution": "An offline row is the router's memory, not a live answer. Its address may belong to another device by now, which is why it gives no DNS name and no binding to the device inventory.",
@@ -2811,6 +2811,16 @@
       "when": "Checking for a silent DHCP server before switching serving on.",
       "example": "Press Check now to detect a quiet router DHCP server.",
       "caution": "Admin sessions only, rate-limited, never scheduled. Sends nothing if port 68 is in use.",
+      "docs": "running"
+    },
+    {
+      "id": "client-dhcp-reservation",
+      "title": "Client DHCP lease and reservation",
+      "term": "Reserve this address",
+      "summary": "Shows a device's active WrenDNS DHCPv4 lease or fixed reservation alongside its client entry. Reserve this address creates a DHCP reservation for the device's MAC and current IPv4 address, linked to the client by its ID.",
+      "when": "You want a leased device to keep the same IPv4 address across renewals without leaving the Clients page.",
+      "example": "Reserve 192.0.2.50 for aa:bb:cc:dd:ee:01 from the Devices or Discovered tab: the device keeps its address and its policy groups stay untouched.",
+      "caution": "Admins only (no agent tokens). Linking a reservation to a client by ID is for display only and never changes the client's group. At privacy level 1, lease host names are shown hashed; at level 2 and above, lease host names are omitted and non-admins see pool counts only.",
       "docs": "running"
     }
   ]

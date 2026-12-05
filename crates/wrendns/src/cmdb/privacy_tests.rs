@@ -15,7 +15,7 @@ use wrendns_config::SnmpTable;
 use super::*;
 use crate::cmdb::adapters::{
     NetRow, NodeRow, WorkloadRow, batch_from_observations, from_cluster, from_config,
-    from_lease_view, from_networks, from_queries, from_workloads,
+    from_dhcp_leases, from_lease_view, from_networks, from_queries, from_workloads,
 };
 use crate::cmdb::feed::{Ctx, Feed, Producer};
 use crate::cmdb::model::{Record, SourceBatch, SourceId, kind_of};
@@ -202,6 +202,21 @@ fn every_batch() -> Vec<SourceBatch> {
     }
     let kinds = HashMap::from([("udm".to_owned(), "unifi"), ("opn".to_owned(), "opnsense")]);
     out.extend(from_lease_view(&leases, &kinds, AT));
+    let mut dhcp = crate::devices::Leases::new();
+    let dip = Ipv4Addr::new(192, 168, 1, 63);
+    dhcp.insert(
+        dip,
+        crate::devices::Lease {
+            mac: "aa:bb:cc:00:00:63".into(),
+            ip: dip,
+            hostname: Some("dhcp-laptop".into()),
+            expires: 0,
+            router: Some("dns1".into()),
+            offline: false,
+            ipv6: Vec::new(),
+        },
+    );
+    out.extend(from_dhcp_leases(&dhcp, "dns1", AT));
     let mut mdns = crate::devices::Leases::new();
     let ip = Ipv4Addr::new(192, 168, 1, 70);
     mdns.insert(
@@ -524,6 +539,7 @@ fn literals_in(code: &str) -> BTreeSet<String> {
 const FIXTURE_ADAPTERS: &[&str] = &[
     "records_from_observations",
     "from_lease_view",
+    "from_dhcp_leases",
     "batch_from_observations",
     "from_config",
     "from_cluster",
@@ -1148,5 +1164,72 @@ fn dsc_918_a_pin_subject_under_a_prefix_source_is_hashed_whole() {
     assert!(
         !ok.contains("marker") && ok.ends_with("/3c:22:fb:01:00:01"),
         "{ok}"
+    );
+}
+
+/// REQ: DSC-918, OPS-008, ADR-102 (T51.5 AC2, AC3) — own DHCPv4 leases enter the CMDB observation
+/// feed as `dhcp:<node>` with class 1 address precedence and router-alias name rank; level 1
+/// hashes lease host names and human node names (keeping 16-hex cluster node IDs clear), and
+/// level 2+ emits nothing.
+#[test]
+fn dsc_918_ops_008_dhcp_feed_source_privacy_levels() {
+    let _key = crate::privacy::test_key_lock();
+    assert_eq!(crate::cmdb::model::class_of("dhcp:node-a"), 1);
+    assert_eq!(crate::cmdb::model::name_rank("dhcp:node-a"), 4);
+
+    let mut leases = crate::devices::Leases::new();
+    let ip = Ipv4Addr::new(192, 0, 2, 111);
+    leases.insert(
+        ip,
+        crate::devices::Lease {
+            mac: "aa:bb:cc:00:00:6f".into(),
+            ip,
+            hostname: Some("printer-study".into()),
+            expires: 0,
+            router: Some("pi-primary".into()),
+            offline: false,
+            ipv6: Vec::new(),
+        },
+    );
+    let batches = from_dhcp_leases(&leases, "pi-primary", AT);
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].source, "dhcp:pi-primary");
+    assert_eq!(batches[0].origin, SourceId::named("dhcp", "pi-primary"));
+    assert_eq!(batches[0].records.len(), 1);
+
+    // Level 0: clear source label and clear hostname.
+    let s0 = source_label(&batches[0].origin, 0);
+    assert_eq!(s0, "dhcp:pi-primary");
+    let rec = &batches[0].records[0];
+    let mut a0: Map<String, Value> = rec
+        .attrs
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    hide(&mut a0, &batches[0].origin, &rec.key, 0);
+    let p0 = Value::Object(a0).to_string();
+    assert!(p0.contains("printer-study"), "{p0}");
+
+    // Level 1: human node name and lease hostname hashed; 16-hex cluster node ID kept clear.
+    let s1 = source_label(&batches[0].origin, 1);
+    assert!(s1.starts_with("dhcp:h"), "{s1}");
+    assert!(!s1.contains("pi-primary"), "{s1}");
+    let hex_id = SourceId::named("dhcp", "0123456789abcdef");
+    assert_eq!(source_label(&hex_id, 1), "dhcp:0123456789abcdef");
+    let mut a1: Map<String, Value> = rec
+        .attrs
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    hide(&mut a1, &batches[0].origin, &rec.key, 1);
+    let p1_text = Value::Object(a1).to_string();
+    assert!(!p1_text.contains("printer-study"), "{p1_text}");
+    assert!(
+        p1_text.contains(&crate::cmdb::view::shown("printer-study", 1)),
+        "{p1_text}"
+    );
+    assert!(
+        p1_text.contains("192.0.2.111"),
+        "address stays clear at level 1: {p1_text}"
     );
 }

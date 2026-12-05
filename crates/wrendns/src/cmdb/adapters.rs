@@ -219,6 +219,37 @@ pub(crate) fn from_lease_view(
         .collect()
 }
 
+/// REQ: OPS-008, DSC-918 (T51.5) — WrenDNS's own DHCPv4 leases as `dhcp:<node>` complete batches
+/// (class 1 bindings, router-alias name rank). Probe MACs, expired leases, and offline rows are
+/// excluded by [`crate::discovery::sources::lease_observations`]. Always emits a batch for
+/// `default_node` so cleared/expired leases mark missing and produce `Op::Gone`.
+pub(crate) fn from_dhcp_leases(view: &Leases, default_node: &str, now: i64) -> Vec<SourceBatch> {
+    let obs = crate::discovery::sources::lease_observations(
+        view,
+        Source::Dhcp,
+        u64::try_from(now).unwrap_or(0),
+    );
+    let mut by_node: BTreeMap<String, Vec<Observation>> = BTreeMap::new();
+    by_node.entry(default_node.to_owned()).or_default();
+    for o in obs {
+        let node = o
+            .name_origin
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_node)
+            .to_owned();
+        by_node.entry(node).or_default().push(o);
+    }
+    by_node
+        .into_iter()
+        .map(|(node, obs)| {
+            let origin = SourceId::named("dhcp", &node);
+            let records = records_from_observations(&obs, &origin.key(), now);
+            SourceBatch::new(origin, records, true, now)
+        })
+        .collect()
+}
+
 /// A feed's observations as one complete batch under `origin` (its parts as the caller knows
 /// them: the router's or agent's configured name is never parsed out of a composed key).
 pub(crate) fn batch_from_observations(

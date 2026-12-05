@@ -121,6 +121,8 @@ pub(crate) struct Runtime {
     /// REQ: DSC-902 (T31.2) — where the CMDB sink is: the inventory thread pushes the SNMP,
     /// UniFi and Home Assistant reads there (and nothing, while the CMDB does not run here).
     cmdb: ArcSwap<Option<Arc<crate::cmdb::inbox::SinkSlot>>>,
+    /// REQ: OPS-008, DSC-001 (T51.5) — active own DHCPv4 leases read by the inventory thread.
+    dhcp: ArcSwap<Option<Arc<ArcSwap<Leases>>>>,
     /// The last generation handed out by [`Runtime::next_generation`].
     generation: AtomicU64,
     /// The newest generation applied so far. A reconcile that started earlier than it is skipped.
@@ -147,6 +149,7 @@ impl Default for Runtime {
             test_ctx: ArcSwap::from_pointee(None),
             running: Mutex::new(None),
             cmdb: ArcSwap::from_pointee(None),
+            dhcp: ArcSwap::from_pointee(None),
             generation: AtomicU64::new(0),
             applied: Mutex::new(0),
             local_names: Arc::new(ArcSwap::from_pointee(
@@ -160,6 +163,11 @@ impl Runtime {
     /// REQ: DSC-902 (T31.2) — tells the inventory where the CMDB sink is (once, at start).
     pub(crate) fn set_cmdb_sink(&self, slot: Arc<crate::cmdb::inbox::SinkSlot>) {
         self.cmdb.store(Arc::new(Some(slot)));
+    }
+
+    /// REQ: OPS-008, DSC-001 (T51.5) — tells the inventory where active own DHCPv4 leases live.
+    pub(crate) fn set_dhcp_leases(&self, dhcp: Arc<ArcSwap<Leases>>) {
+        self.dhcp.store(Arc::new(Some(dhcp)));
     }
 
     /// The status the API shows: enabled, designated, and each worker.
@@ -249,7 +257,7 @@ impl Runtime {
         }
         *applied = generation;
         let me = own.me();
-        let want = gate::should_run(&cfg.discovery, me);
+        let want = gate::should_run(&cfg.discovery, me) && cfg.telemetry.qlog.privacy_level < 2;
         let designated = gate::designated(&cfg.discovery, me);
         self.header.store(Arc::new(Header {
             enabled: cfg.discovery.enabled,
@@ -291,6 +299,7 @@ impl Runtime {
         let stop = Arc::new(AtomicBool::new(false));
         let providers = Providers {
             routers,
+            dhcp: (**self.dhcp.load()).clone(),
             mdns,
             subnets: cfg
                 .discovery

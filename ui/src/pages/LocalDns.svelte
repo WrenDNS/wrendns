@@ -301,7 +301,7 @@
   <ErrorNote {error} />
 
   {#if canEdit}
-    <div class="row actions">
+    <div class="row mb3">
       <button class="primary" onclick={openWizard}>Set up your home domain</button>
       <button onclick={openAdd}>Add a name</button>
       <button onclick={() => ((fw = { domain: '', servers: '', stub: false, groups: '', qtypes: '', dnssec: true, nodeOnly: false, allowLocal: false, allowPrivate: false }), (formError = done = ''))}>Send a domain to another server</button>
@@ -537,7 +537,7 @@
       <label>Negative TTL in seconds (for “no such name”) <input name="negative-ttl" bind:value={zed.negativeTtl} inputmode="numeric" /></label>
       <p class="small"><b>Records</b> <HelpButton id="zones" /></p>
       {#each zed.rows as row, i (i)}
-        <div class="row zone-row">
+        <div class="row">
           <input aria-label={`Record ${i + 1} name`} placeholder="printer.home.example.com" bind:value={row.name} />
           <select aria-label={`Record ${i + 1} type`} bind:value={row.rtype}>
             {#each zoneTypes as t (t)}<option value={t}>{t}</option>{/each}
@@ -556,19 +556,3 @@
     </form>
   </Drawer>
 {/if}
-
-<style>
-  .zone-row {
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .actions {
-    margin-bottom: 12px;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .stack {
-    display: grid;
-    gap: 12px;
-  }
-</style>

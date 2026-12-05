@@ -184,55 +184,73 @@ pub(crate) fn picker(
             defined_in: defined_in(c.name.as_str()),
         });
     }
-    for l in leases.iter().filter(|l| !l.offline && l.source == "router") {
+    for l in leases.iter().filter(|l| {
+        !l.offline
+            && (l.source == "router"
+                || (l.source == "dhcp" && l.state.as_deref().is_none_or(|s| s == "active")))
+    }) {
         let mac = l.mac.to_ascii_lowercase().replace('-', ":");
         if seen_macs.contains(&mac) || seen_ips.contains(&l.ip) {
             continue;
         }
-        let mut keys = Vec::new();
-        if let Some(k) = key_of(&mac) {
-            keys.push(k);
-        }
-        keys.push(ProfileKey {
-            kind: "ip".into(),
-            value: l.ip.clone(),
-            randomized: false,
-        });
-        let label = l
-            .client_name
-            .clone()
-            .or_else(|| l.hostname.clone())
-            .unwrap_or_else(|| l.ip.clone());
-        let label_key = label.to_ascii_lowercase().replace([' ', '_'], "-");
-        if !l.ip.is_empty()
-            && l.hostname.is_some()
-            && key_of(&format!("hostname:{label_key}")).is_some()
-        {
-            keys.push(ProfileKey {
-                kind: "name".into(),
-                value: format!("hostname:{label_key}"),
-                randomized: false,
-            });
-        }
-        let icon = identities
-            .get(&l.ip)
-            .filter(|i| i.available)
-            .map_or_else(|| "unknown".to_owned(), |i| i.class.clone());
-        let group = l.ip.parse().ok().map(|ip| group_of_ip(cfg, ip));
-        devices.push(ProfileSource {
-            kind: "device".into(),
-            label,
-            id: l.ip.clone(),
-            icon,
-            keys,
-            group,
-            configured: false,
-            defined_in: None,
-        });
+        devices.push(lease_to_profile_source(cfg, l, &mac, identities));
     }
     ProfileDevices {
         networks: nets,
         devices,
+    }
+}
+
+fn lease_to_profile_source(
+    cfg: &Config,
+    l: &DhcpLease,
+    mac: &str,
+    identities: &HashMap<String, DeviceIdentity>,
+) -> ProfileSource {
+    let mut keys = Vec::new();
+    if let Some(k) = key_of(mac) {
+        keys.push(k);
+    }
+    keys.push(ProfileKey {
+        kind: "ip".into(),
+        value: l.ip.clone(),
+        randomized: false,
+    });
+    let label = l
+        .client_name
+        .clone()
+        .or_else(|| l.hostname.clone())
+        .unwrap_or_else(|| l.ip.clone());
+    let label_key = label.to_ascii_lowercase().replace([' ', '_'], "-");
+    let is_hashed = l.source == "dhcp"
+        && label.len() == 17
+        && label.starts_with('h')
+        && label[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    if !l.ip.is_empty()
+        && !is_hashed
+        && l.hostname.is_some()
+        && key_of(&format!("hostname:{label_key}")).is_some()
+    {
+        keys.push(ProfileKey {
+            kind: "name".into(),
+            value: format!("hostname:{label_key}"),
+            randomized: false,
+        });
+    }
+    let icon = identities
+        .get(&l.ip)
+        .filter(|i| i.available)
+        .map_or_else(|| "unknown".to_owned(), |i| i.class.clone());
+    let group = l.ip.parse().ok().map(|ip| group_of_ip(cfg, ip));
+    ProfileSource {
+        kind: "device".into(),
+        label,
+        id: l.ip.clone(),
+        icon,
+        keys,
+        group,
+        configured: false,
+        defined_in: None,
     }
 }
 

@@ -94,6 +94,12 @@ pub(crate) struct Feeds {
     pub(crate) own_ips: Arc<dyn Fn() -> Vec<Ipv4Addr> + Send + Sync>,
     /// UDP address to bind (`0.0.0.0:67` in production; `127.0.0.1:0` in tests).
     pub(crate) bind_addr: SocketAddrV4,
+    /// REQ: OPS-008, DNS-023, DSC-918 (T51.5) — lock-free sink for active DHCPv4 leases
+    /// (`Pipeline::dhcp_leases`), updated off the DNS path on every lease commit and expiry.
+    pub(crate) lease_sink: Option<Arc<ArcSwap<crate::devices::Leases>>>,
+    /// REQ: OPS-008, DNS-023 (T51.5 AC1) — wakes `device_dns::run` immediately after a commit so
+    /// leased devices answer A and PTR within a second of ACK.
+    pub(crate) lease_notify: Option<Arc<tokio::sync::Notify>>,
 }
 
 /// Inputs required to spawn the DHCP thread.
@@ -522,6 +528,8 @@ struct ThreadCtx {
     cached_own_ips: Vec<Ipv4Addr>,
     last_publish: BootMs,
     last_preview: BootMs,
+    /// Earliest boot-clock expiry among currently published active leases (for 1 s expiry eviction).
+    next_expiry: Option<BootMs>,
 }
 
 impl ThreadCtx {
@@ -530,13 +538,30 @@ impl ThreadCtx {
         self.cached_own_ips = (self.args.feeds.own_ips)();
     }
 
-    fn publish_leases(&mut self) {
+    fn publish_leases(&mut self, now: BootMs) {
         self.opened.rows = self.book.rows.values().cloned().collect();
         self.args.leases.store(Arc::new(LeaseSnapshot {
             rows: self.opened.rows.clone(),
             names: self.opened.names.clone(),
             node_name: self.args.node_name.clone(),
         }));
+        let unix = u64::try_from(unix_now()).unwrap_or(0);
+        let (active, next_expiry) = super::active_devices_leases(
+            &self.opened.rows,
+            &self.opened.names,
+            &self.args.cfg.reservation,
+            &self.args.node_name,
+            self.args.privacy_level,
+            now,
+            unix,
+        );
+        self.next_expiry = next_expiry;
+        if let Some(sink) = &self.args.feeds.lease_sink {
+            sink.store(Arc::new(active));
+        }
+        if let Some(notify) = &self.args.feeds.lease_notify {
+            notify.notify_one();
+        }
     }
 
     fn publish(&mut self, now: BootMs) {
@@ -607,7 +632,7 @@ impl ThreadCtx {
             Ok(replies) => {
                 self.record_commit_thread();
                 if lease_changes {
-                    self.publish_leases();
+                    self.publish_leases(now);
                 }
                 if let Some(ref s) = self.sock
                     && s.is_serving()
@@ -1267,7 +1292,11 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
         cached_own_ips,
         last_publish: BootMs::new(start_now.0.saturating_sub(PUBLISH_MIN_INTERVAL_MS)),
         last_preview: BootMs::new(start_now.0.saturating_sub(PREVIEW_MIN_INTERVAL_MS)),
+        next_expiry: None,
     };
+
+    // Publish any active leases recovered from disk into `Pipeline::dhcp_leases` before serving.
+    ctx.publish_leases(start_now);
 
     // Initial passive conflict & router overlap scan, followed by startup guard re-check if
     // serving was requested.
@@ -1337,6 +1366,9 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
                 {
                     ctx.reconcile_serving(now);
                 }
+                if ctx.next_expiry.is_some_and(|e| now.0 >= e.0) {
+                    ctx.publish_leases(now);
+                }
                 ctx.publish(now);
             }
             _ = scan_iv.tick() => {
@@ -1403,6 +1435,12 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
         .observations
         .store(Arc::new(ObservationSnapshot::default()));
     ctx.args.leases.store(Arc::new(LeaseSnapshot::default()));
+    if let Some(sink) = &ctx.args.feeds.lease_sink {
+        sink.store(Arc::default());
+    }
+    if let Some(notify) = &ctx.args.feeds.lease_notify {
+        notify.notify_one();
+    }
 }
 
 async fn recv_opt(

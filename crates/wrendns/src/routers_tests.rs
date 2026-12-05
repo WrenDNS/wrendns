@@ -1120,6 +1120,7 @@ async fn dns_023_fake_unifi_ipv6_names_reach_the_api_and_the_table() {
     let inputs = crate::device_dns::Inputs {
         clients: &state.policy.clients,
         routers: [&routers, &empty],
+        dhcp: [&empty, &empty],
         mdns: [&empty, &empty],
     };
     let (names, _) = crate::device_dns::names(&inputs, "home.arpa");
@@ -1166,6 +1167,7 @@ async fn dns_023_home_assistant_name_takes_unifi_ipv6_addresses() {
     let inputs = crate::device_dns::Inputs {
         clients: &state.policy.clients,
         routers: [&routers, &empty],
+        dhcp: [&empty, &empty],
         mdns: [&empty, &empty],
     };
     let (names, _) = crate::device_dns::names(&inputs, "home.arpa");

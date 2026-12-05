@@ -36,6 +36,10 @@ use crate::locations::{FlatUse, Plan, Resolved};
 /// How often the table is rebuilt (it changes when a router is read, every few minutes).
 const EVERY: Duration = Duration::from_secs(10);
 
+/// REQ: OPS-008, DNS-023 (T51.5 AC1, AC5) — minimum spacing between DHCP-triggered rebuilds so
+/// a single lease ACK answers A/PTR within ~5 ms (< 1 s) while an ACK burst coalesces cleanly.
+const DHCP_COALESCE: Duration = Duration::from_millis(100);
+
 /// How long this node's own VLAN interfaces are remembered between reads.
 const OWN_NETWORKS_EVERY: Duration = Duration::from_secs(60);
 
@@ -82,6 +86,9 @@ pub(crate) struct Named {
     pub(crate) pinned: bool,
     /// REQ: DSC-916 - the old flat name that keeps answering (A and AAAA, no PTR).
     pub(crate) flat: Option<String>,
+    /// REQ: OPS-008, ADR-102 (T51.5) — true when the winning name came from an own DHCPv4 lease
+    /// (not a configured `[[client]]`, router, or mDNS), so privacy-level 1 views hash its label.
+    pub(crate) from_dhcp: bool,
 }
 
 impl Default for Named {
@@ -93,6 +100,7 @@ impl Default for Named {
             loc: None,
             pinned: false,
             flat: None,
+            from_dhcp: false,
         }
     }
 }
@@ -108,6 +116,8 @@ pub(crate) struct Collision {
     /// The device that did not.
     pub(crate) lost: Ipv4Addr,
     pub(crate) lost_location: Option<usize>,
+    /// REQ: OPS-008, ADR-102 (T51.5) — true when the colliding label came from an own DHCPv4 lease.
+    pub(crate) from_dhcp: bool,
 }
 
 /// One location in the snapshot the query path reads.
@@ -154,6 +164,9 @@ pub(crate) struct DeviceNames {
     pub(crate) data: LocalData,
     /// Address → the full name it answers as.
     pub(crate) by_ip: HashMap<Ipv4Addr, String>,
+    /// REQ: OPS-008, ADR-102 (T51.5 AC2) — addresses whose winning DNS name came from an own
+    /// DHCPv4 lease (so level-1 API views never leak it via `dnsName`).
+    pub(crate) from_dhcp_ips: HashSet<Ipv4Addr>,
     /// One per location, in the plan's order.
     pub(crate) locs: Vec<LocTable>,
     /// REQ: DSC-909 - every device with its location, for the API.
@@ -281,6 +294,9 @@ pub(crate) struct Inputs<'a> {
     pub(crate) clients: &'a ClientTable,
     /// This node's routers first, then the peers' (CLU-002).
     pub(crate) routers: [&'a Leases; 2],
+    /// REQ: OPS-008, DNS-023 (T51.5) — this node's own DHCPv4 leases, then the peers' (empty at
+    /// privacy level 2+); same rank as routers in ADR-902's order.
+    pub(crate) dhcp: [&'a Leases; 2],
     /// This node's mDNS names, then the peers'; empty unless `device_mdns`.
     pub(crate) mdns: [&'a Leases; 2],
 }
@@ -323,21 +339,33 @@ pub(crate) struct Composed {
 /// own name has none, one that loses only its flat alias keeps its location name.
 #[allow(clippy::too_many_lines)] // one pass: candidates, ranking, claims
 pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located<'_>>) -> Composed {
-    /// The best name per address: its rank, name and the `[[client]] location` pin.
-    type Best = (u8, String, Option<String>);
+    /// The best name per address: its rank, name, `[[client]] location` pin, and whether it came
+    /// from an own DHCPv4 lease.
+    type Best = (u8, String, Option<String>, bool);
     let mut by_ip: HashMap<Ipv4Addr, Best> = HashMap::new();
-    let mut offer = |ip: Ipv4Addr, rank: u8, name: &str, pin: Option<&str>| {
-        let better = by_ip.get(&ip).is_none_or(|(r, _, _)| rank < *r);
+    let mut offer = |ip: Ipv4Addr, rank: u8, name: &str, pin: Option<&str>, from_dhcp: bool| {
+        let better = by_ip.get(&ip).is_none_or(|(r, _, _, _)| rank < *r);
         if better {
-            by_ip.insert(ip, (rank, name.to_owned(), pin.map(str::to_owned)));
+            by_ip.insert(
+                ip,
+                (rank, name.to_owned(), pin.map(str::to_owned), from_dhcp),
+            );
         }
     };
     for (ip, c) in inputs.clients.exact_ips() {
         if let IpAddr::V4(v4) = ip {
-            offer(v4, NAMED, &c.name, c.location.as_deref());
+            offer(v4, NAMED, &c.name, c.location.as_deref(), false);
         }
     }
-    for table in inputs.routers {
+    // REQ: DNS-023, OPS-008 (T51.5, ADR-902) — router-alias rank: this node's routers, then this
+    // node's own DHCPv4 leases, then peers' routers, then peers' DHCPv4 leases. A configured
+    // `[[client]]` matched by MAC still wins at `NAMED` rank.
+    for (table, is_dhcp) in [
+        (inputs.routers[0], false),
+        (inputs.dhcp[0], true),
+        (inputs.routers[1], false),
+        (inputs.dhcp[1], true),
+    ] {
         for l in table.values() {
             // REQ: T8.2 (ADR-166) — an offline client's last address may belong to a device no
             // router reports now, so its name isn't published (own and peer tables alike).
@@ -347,8 +375,8 @@ pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located
             // A device named in WrenDNS by its MAC keeps that name at its new address.
             let named = parse_mac(&l.mac).and_then(|m| inputs.clients.by_exact_mac(m));
             match (named, &l.hostname) {
-                (Some(c), _) => offer(l.ip, NAMED, &c.name, c.location.as_deref()),
-                (None, Some(h)) => offer(l.ip, ROUTER, h, None),
+                (Some(c), _) => offer(l.ip, NAMED, &c.name, c.location.as_deref(), false),
+                (None, Some(h)) => offer(l.ip, ROUTER, h, None, is_dhcp),
                 (None, None) => {}
             }
         }
@@ -356,7 +384,7 @@ pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located
     for table in inputs.mdns {
         for l in table.values() {
             if let Some(h) = &l.hostname {
-                offer(l.ip, MDNS, h, None);
+                offer(l.ip, MDNS, h, None, false);
             }
         }
     }
@@ -370,14 +398,16 @@ pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located
         }
     }
     // Best address per label: rank, then the lowest address.
-    let mut ranked: Vec<(u8, Ipv4Addr, String, Option<String>)> = by_ip
+    let mut ranked: Vec<(u8, Ipv4Addr, String, Option<String>, bool)> = by_ip
         .into_iter()
-        .filter_map(|(ip, (rank, name, pin))| Some((rank, ip, device_label(&name)?, pin)))
-        .filter(|(_, _, label, _)| !RESERVED.contains(&label.as_str()))
+        .filter_map(|(ip, (rank, name, pin, from_dhcp))| {
+            Some((rank, ip, device_label(&name)?, pin, from_dhcp))
+        })
+        .filter(|(_, _, label, _, _)| !RESERVED.contains(&label.as_str()))
         .collect();
     ranked.sort_by(|a, b| (a.0, u32::from(a.1)).cmp(&(b.0, u32::from(b.1))));
     // Every name a device may answer as: the first claimant keeps it.
-    let mut taken: HashMap<String, Ipv4Addr> = HashMap::new();
+    let mut taken: HashMap<String, (Ipv4Addr, bool)> = HashMap::new();
     // A location's subtree apex is the location's, whatever device label equals it.
     let apexes: HashSet<String> = located
         .map(|l| {
@@ -392,7 +422,7 @@ pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located
     let mut v6_taken: HashSet<Ipv6Addr> = HashSet::new();
     let mut out: Vec<Named> = Vec::new();
     let mut collisions: Vec<Collision> = Vec::new();
-    for (_, ip, label, pin) in ranked {
+    for (_, ip, label, pin, from_dhcp) in ranked {
         let by_pin = located.and_then(|l| pin.as_deref().and_then(|s| l.plan.index_of(s)));
         let loc = by_pin.or_else(|| located.and_then(|l| l.resolved.locate(IpAddr::V4(ip))));
         let (fwd, flat) = match (loc, located) {
@@ -413,10 +443,11 @@ pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located
                 kept: None,
                 lost: ip,
                 lost_location: loc,
+                from_dhcp,
             });
             continue;
         }
-        if let Some(kept) = taken.get(&fwd) {
+        if let Some((kept, kept_dhcp)) = taken.get(&fwd) {
             tracing::debug!(name = %fwd, %kept, dropped = %ip, "device names: two devices share a name; the first keeps it");
             collisions.push(Collision {
                 name: fwd,
@@ -424,10 +455,11 @@ pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located
                 kept: Some(*kept),
                 lost: ip,
                 lost_location: loc,
+                from_dhcp: from_dhcp || *kept_dhcp,
             });
             continue;
         }
-        taken.insert(fwd.clone(), ip);
+        taken.insert(fwd.clone(), (ip, from_dhcp));
         let flat = flat.filter(|f| {
             if apexes.contains(f) {
                 collisions.push(Collision {
@@ -436,20 +468,22 @@ pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located
                     kept: None,
                     lost: ip,
                     lost_location: loc,
+                    from_dhcp,
                 });
                 return false;
             }
-            if let Some(kept) = taken.get(f) {
+            if let Some((kept, kept_dhcp)) = taken.get(f) {
                 collisions.push(Collision {
                     name: f.clone(),
                     flat: true,
                     kept: Some(*kept),
                     lost: ip,
                     lost_location: loc,
+                    from_dhcp: from_dhcp || *kept_dhcp,
                 });
                 return false;
             }
-            taken.insert(f.clone(), ip);
+            taken.insert(f.clone(), (ip, from_dhcp));
             true
         });
         let v6: Vec<Ipv6Addr> = v6_of
@@ -465,6 +499,7 @@ pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located
             loc,
             pinned: by_pin.is_some(),
             flat,
+            from_dhcp,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -474,12 +509,12 @@ pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located
     }
 }
 
-/// REQ: FLT-006 (T24.9, ADR-973) — the name each address's router gave it (the label form, so
-/// `[[client]] match = ["hostname:kitchen-tablet"]` matches it), from this node's routers and the
-/// peers' (CLU-002). Offline clients publish none, as their device names don't (ADR-166).
-pub(crate) fn router_names(routers: [&Leases; 2]) -> HashMap<IpAddr, Arc<str>> {
+/// REQ: FLT-006 (T24.9, ADR-973), OPS-008 (T51.5) — the name each address's router or DHCP
+/// lease gave it (the label form, so `[[client]] match = ["hostname:kitchen-tablet"]` matches it),
+/// from this node's tables and the peers' (CLU-002). Offline clients publish none (ADR-166).
+pub(crate) fn router_names(tables: &[&Leases]) -> HashMap<IpAddr, Arc<str>> {
     let mut out: HashMap<IpAddr, Arc<str>> = HashMap::new();
-    for table in routers {
+    for table in tables {
         for l in table.values() {
             if l.offline {
                 continue;
@@ -506,6 +541,7 @@ pub(crate) fn build(names: &[Named], ttl: u32) -> DeviceNames {
     DeviceNames {
         data: LocalData::from_device_names(addrs, ttl),
         by_ip: names.iter().map(|n| (n.ip, n.name.clone())).collect(),
+        from_dhcp_ips: names.iter().filter(|n| n.from_dhcp).map(|n| n.ip).collect(),
         named: names.to_vec(),
         ..DeviceNames::default()
     }
@@ -567,6 +603,7 @@ pub(crate) fn build_located(
     DeviceNames {
         data,
         by_ip: named.iter().map(|n| (n.ip, n.name.clone())).collect(),
+        from_dhcp_ips: named.iter().filter(|n| n.from_dhcp).map(|n| n.ip).collect(),
         locs,
         named,
         collisions,
@@ -607,15 +644,35 @@ pub(crate) async fn run(
     let mut last_router_names: Option<GivenRouterNames> = None;
     let mut tick = tokio::time::interval(EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_rebuild: Option<Instant> = None;
     loop {
         tokio::select! {
             _ = stop.changed() => return,
             _ = tick.tick() => {}
+            () = pipeline.dhcp_leases_changed.notified() => {
+                // REQ: OPS-008, DNS-023 (T51.5 AC1, AC5) — wake immediately on a single ACK so
+                // A/PTR answer within milliseconds, while coalescing bursts at 10 Hz.
+                if let Some(rem) = last_rebuild.and_then(|t| DHCP_COALESCE.checked_sub(t.elapsed())) {
+                    tokio::select! {
+                        _ = stop.changed() => return,
+                        () = tokio::time::sleep(rem) => {}
+                    }
+                }
+            }
         }
         let state = pipeline.current();
         let routers = pipeline.router_leases.load();
+        let dhcp_raw = pipeline.dhcp_leases.load();
         let peers = pipeline.peer_names.load();
-        let names_now = router_names([&routers, &peers.routers]);
+        let empty = Leases::new();
+        // REQ: OPS-008, ADR-102 (T51.5 AC3, §9.1) — at privacy level 2+, no DHCP lease name
+        // enters DNS or hostname matchers.
+        let (own_dhcp, peer_dhcp): (&Leases, &Leases) = if state.policy.privacy_level >= 2 {
+            (&empty, &empty)
+        } else {
+            (&dhcp_raw, &peers.dhcp)
+        };
+        let names_now = router_names(&[&routers, own_dhcp, &peers.routers, peer_dhcp]);
         let current_policy = Arc::downgrade(&state);
         let already_given = last_router_names
             .as_ref()
@@ -629,14 +686,15 @@ pub(crate) async fn run(
                 pipeline.device_names.store(Arc::default());
                 info!("device names in DNS: off");
             }
+            last_rebuild = Some(Instant::now());
             continue;
         };
         settings.mdns &= mdns_listening;
         let mdns = pipeline.mdns_names.load();
-        let empty = Leases::new();
         let inputs = Inputs {
             clients: &state.policy.clients,
             routers: [&routers, &peers.routers],
+            dhcp: [own_dhcp, peer_dhcp],
             mdns: if settings.mdns {
                 [&mdns, &peers.mdns]
             } else {
@@ -680,6 +738,7 @@ pub(crate) async fn run(
             collisions: composed.collisions.clone(),
         };
         if last.as_ref().is_some_and(|b| *b == now) {
+            last_rebuild = Some(Instant::now());
             continue;
         }
         info!(
@@ -703,6 +762,7 @@ pub(crate) async fn run(
         };
         pipeline.device_names.store(Arc::new(table));
         last = Some(now);
+        last_rebuild = Some(Instant::now());
     }
 }
 
@@ -783,6 +843,7 @@ mod tests {
         let inputs = Inputs {
             clients: &clients,
             routers: [&routers, &peers],
+            dhcp: [&empty, &empty],
             mdns: [&mdns, &empty],
         };
         let (got, collisions) = names(&inputs, "home.arpa");
@@ -821,6 +882,7 @@ mod tests {
         let inputs = Inputs {
             clients: &clients,
             routers: [&own, &peer],
+            dhcp: [&empty, &empty],
             mdns: [&empty, &empty],
         };
         let (got, _) = names(&inputs, "home.arpa");
@@ -829,6 +891,7 @@ mod tests {
         let inputs = Inputs {
             clients: &clients,
             routers: [&connected, &empty],
+            dhcp: [&empty, &empty],
             mdns: [&empty, &empty],
         };
         let (got, _) = names(&inputs, "home.arpa");
@@ -857,7 +920,7 @@ mod tests {
             lease([192, 0, 2, 30], "aa:bb:cc:00:00:30", Some("peer-printer")),
         ]
         .into();
-        let got = router_names([&own, &peers]);
+        let got = router_names(&[&own, &peers]);
         let ip = |d: [u8; 4]| IpAddr::from(Ipv4Addr::from(d));
         assert_eq!(
             got.get(&ip([192, 0, 2, 21])).map(|s| &**s),
@@ -958,6 +1021,7 @@ match = [\"192.0.2.5\"]
         let inputs = Inputs {
             clients: &clients,
             routers: [&routers, &empty],
+            dhcp: [&empty, &empty],
             mdns: [&empty, &empty],
         };
         let (got, collisions) = names(&inputs, "home.arpa");
@@ -1028,6 +1092,7 @@ match = [\"192.0.2.5\"]
         let inputs = Inputs {
             clients: &clients,
             routers: [routers, &empty],
+            dhcp: [&empty, &empty],
             mdns: [mdns, &empty],
         };
         let domain = c
@@ -1251,5 +1316,138 @@ location = \"lab\"
             )]
         );
         assert_eq!(plan.locs.len(), 0);
+    }
+
+    /// REQ: DNS-023, OPS-008, ADR-902 (T51.5) — own DHCPv4 leases rank with routers: a configured
+    /// `[[client]]` (by IP or MAC) wins (`from_dhcp = false`), own DHCP beats mDNS (`from_dhcp =
+    /// true`), and the resulting table answers A and PTR for the leased device.
+    #[test]
+    fn dns_023_ops_008_dhcp_lease_rank_and_configured_wins() {
+        let clients = table(
+            "[[client]]\nname = \"Office NAS\"\nmatch = [\"192.0.2.5\"]\n\
+             [[client]]\nname = \"Work Laptop\"\nmatch = [\"aa:bb:cc:00:00:06\"]\n",
+        );
+        let dhcp: Leases = [
+            lease([192, 0, 2, 5], "aa:bb:cc:00:00:05", Some("dhcp-nas")),
+            lease([192, 0, 2, 6], "AA:BB:CC:00:00:06", Some("dhcp-laptop")),
+            lease([192, 0, 2, 7], "aa:bb:cc:00:00:07", Some("Kitchen Printer")),
+        ]
+        .into();
+        let mdns: Leases = [lease([192, 0, 2, 7], "", Some("mdns-printer"))].into();
+        let empty = Leases::new();
+        let inputs = Inputs {
+            clients: &clients,
+            routers: [&empty, &empty],
+            dhcp: [&dhcp, &empty],
+            mdns: [&mdns, &empty],
+        };
+        let composed = compose(&inputs, "home.arpa", None);
+        let rows: Vec<(&str, Ipv4Addr, bool)> = composed
+            .named
+            .iter()
+            .map(|n| (n.name.as_str(), n.ip, n.from_dhcp))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "kitchen-printer.home.arpa",
+                    Ipv4Addr::new(192, 0, 2, 7),
+                    true
+                ),
+                ("office-nas.home.arpa", Ipv4Addr::new(192, 0, 2, 5), false),
+                ("work-laptop.home.arpa", Ipv4Addr::new(192, 0, 2, 6), false),
+            ]
+        );
+        let built = build(&composed.named, 60);
+        assert!(built.from_dhcp_ips.contains(&Ipv4Addr::new(192, 0, 2, 7)));
+        assert!(!built.from_dhcp_ips.contains(&Ipv4Addr::new(192, 0, 2, 5)));
+        assert!(!built.from_dhcp_ips.contains(&Ipv4Addr::new(192, 0, 2, 6)));
+
+        // Verify both A and PTR resolve from the built DeviceNames table.
+        let mut qbuf = [0u8; 256];
+        let mut out = [0u8; 512];
+        let qn = wrendns_proto::NameBuf::from_presentation("kitchen-printer.home.arpa").unwrap();
+        let qlen = wrendns_proto::build_query(&mut qbuf, 1, &qn, rtype::A, 1, true, None).unwrap();
+        let q = wrendns_proto::parse_query(&qbuf[..qlen]).unwrap();
+        let alen = built.answer(&q, None, &mut out, None).expect("A answers");
+        assert!(out[..alen].windows(4).any(|w| w == [192, 0, 2, 7]));
+
+        let ptrn = wrendns_proto::NameBuf::from_presentation("7.2.0.192.in-addr.arpa").unwrap();
+        let plen =
+            wrendns_proto::build_query(&mut qbuf, 2, &ptrn, rtype::PTR, 1, true, None).unwrap();
+        let pq = wrendns_proto::parse_query(&qbuf[..plen]).unwrap();
+        let rlen = built
+            .answer(&pq, None, &mut out, None)
+            .expect("PTR answers");
+        assert!(
+            out[..rlen]
+                .windows(qn.as_wire().len())
+                .any(|w| w == qn.as_wire())
+        );
+    }
+
+    /// REQ: DNS-023, OPS-008, ADR-102 (T51.5 AC2) — `locations::list` hashes DHCP-sourced device
+    /// labels at privacy level 1 while keeping configured `[[client]]` labels clear.
+    #[test]
+    fn dns_023_ops_008_locations_hashes_dhcp_names_at_level_1() {
+        let _key = crate::privacy::test_key_lock();
+        let toml_base = r#"
+[local]
+device_domain = "home.arpa"
+[[location]]
+slug = "home"
+networks = ["10.1.1.0/24"]
+[[client]]
+name = "Server"
+match = ["10.1.1.5"]
+"#;
+        let dhcp: Leases = [lease(
+            [10, 1, 1, 20],
+            "aa:bb:cc:00:00:20",
+            Some("secret-phone"),
+        )]
+        .into();
+        let empty = Leases::new();
+        for level in [0u8, 1] {
+            let full = format!("{toml_base}[telemetry.qlog]\nprivacy_level = {level}\n");
+            let c = cfg(&full);
+            let plan = Plan::from_config(&c);
+            let resolved = Resolved::resolve(&plan, &[], &[]);
+            let clients = ClientTable::from_config(&c);
+            let inputs = Inputs {
+                clients: &clients,
+                routers: [&empty, &empty],
+                dhcp: [&dhcp, &empty],
+                mdns: [&empty, &empty],
+            };
+            let composed = compose(
+                &inputs,
+                "home.arpa",
+                Some(Located {
+                    plan: &plan,
+                    resolved: &resolved,
+                }),
+            );
+            let uses = vec![Arc::new(FlatUse::default())];
+            let built = build_located(composed, 60, &plan, &resolved, &uses);
+            let list = crate::locations::list(&c, &c, &built, 1_800_000_000);
+            let devs = &list.items[0].devices;
+            let srv = devs.iter().find(|d| d.address == "10.1.1.5").unwrap();
+            let ph = devs.iter().find(|d| d.address == "10.1.1.20").unwrap();
+            assert_eq!(srv.name, "server.home.home.arpa");
+            if level == 0 {
+                assert_eq!(ph.name, "secret-phone.home.home.arpa");
+                assert_eq!(ph.flat_name.as_deref(), Some("secret-phone.home.arpa"));
+            } else {
+                let h = wrendns_api::dhcp_api::hash_hostname("secret-phone");
+                assert_eq!(ph.name, format!("{h}.home.home.arpa"));
+                assert_eq!(
+                    ph.flat_name.as_deref(),
+                    Some(format!("{h}.home.arpa").as_str())
+                );
+                assert!(!ph.name.contains("secret-phone"));
+            }
+        }
     }
 }

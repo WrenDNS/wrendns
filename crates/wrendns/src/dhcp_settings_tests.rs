@@ -323,3 +323,370 @@ fn ops_008_dhcp_handle_starts_empty() {
     assert_eq!(h.status().pools.len(), 0);
     assert!(h.store().is_none());
 }
+
+/// REQ: DNS-023, OPS-008 (T51.5 AC1) — when a DHCPv4 lease ACK publishes to `Pipeline::dhcp_leases`
+/// and notifies `dhcp_leases_changed`, A and PTR answer under `[local] device_domain` within 1 s.
+#[tokio::test]
+async fn dns_023_ops_008_dhcp_ack_answers_a_and_ptr_within_one_second() {
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use wrendns_proto::{NameBuf, build_query, parse_query, rtype};
+
+    let h = harness(
+        r#"
+[local]
+device_domain = "lan.test"
+"#,
+    );
+    let cfg = h.src.config.load_full();
+    let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+    h.src.pipeline.reload(
+        Arc::new(wrendns_upstream::Router::default()),
+        crate::pipeline::Policy::from_config(&cfg, local),
+    );
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(crate::device_dns::run(
+        Arc::clone(&h.src.pipeline),
+        false,
+        stop_rx,
+    ));
+
+    // Allow initial tick to finish so the wake path specifically exercises `dhcp_leases_changed`.
+    tokio::time::sleep(Duration::from_millis(25)).await;
+
+    let ip = Ipv4Addr::new(192, 0, 2, 77);
+    let mut leases = crate::devices::Leases::new();
+    leases.insert(
+        ip,
+        crate::devices::Lease {
+            mac: "02:00:00:00:00:77".into(),
+            ip,
+            hostname: Some("fast-client".into()),
+            expires: 0,
+            router: Some("node-a".into()),
+            offline: false,
+            ipv6: Vec::new(),
+        },
+    );
+    let started = Instant::now();
+    h.src.pipeline.dhcp_leases.store(Arc::new(leases));
+    h.src.pipeline.dhcp_leases_changed.notify_one();
+
+    let a_name = NameBuf::from_presentation("fast-client.lan.test").unwrap();
+    let ptr_name = NameBuf::from_presentation("77.2.0.192.in-addr.arpa").unwrap();
+    let mut a_buf = [0u8; 256];
+    let a_qlen = build_query(&mut a_buf, 1, &a_name, rtype::A, 1, true, None).unwrap();
+    let mut ptr_buf = [0u8; 256];
+    let ptr_qlen = build_query(&mut ptr_buf, 2, &ptr_name, rtype::PTR, 1, true, None).unwrap();
+    let mut out = [0u8; 512];
+
+    let mut answered = false;
+    while started.elapsed() < Duration::from_secs(1) {
+        let tbl = h.src.pipeline.device_names.load();
+        let a_query = parse_query(&a_buf[..a_qlen]).unwrap();
+        let ptr_query = parse_query(&ptr_buf[..ptr_qlen]).unwrap();
+        if let Some(a_len) = tbl.answer(&a_query, None, &mut out, None)
+            && out[..a_len].windows(4).any(|w| w == [192, 0, 2, 77])
+            && let Some(ptr_len) = tbl.answer(&ptr_query, None, &mut out, None)
+            && out[..ptr_len]
+                .windows(a_name.as_wire().len())
+                .any(|w| w == a_name.as_wire())
+        {
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let _ = stop_tx.send(true);
+    let _ = task.await;
+    assert!(
+        answered,
+        "A and PTR for fast-client.lan.test must answer within 1 s of ACK"
+    );
+}
+
+/// REQ: DNS-023, OPS-008, ADR-102 (T51.5 AC3) — at privacy level 2+, `device_dns::run` omits DHCP
+/// lease names from DNS A/PTR while still answering configured `[[client]]` names.
+#[tokio::test]
+async fn dns_023_ops_008_privacy_level_2_omits_dhcp_names_from_dns() {
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use wrendns_proto::{NameBuf, build_query, parse_query, rtype};
+
+    let h = harness(
+        r#"
+[local]
+device_domain = "lan.test"
+[telemetry.qlog]
+privacy_level = 2
+[[client]]
+name = "Configured Box"
+match = ["192.0.2.80"]
+"#,
+    );
+    let cfg = h.src.config.load_full();
+    let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+    h.src.pipeline.reload(
+        Arc::new(wrendns_upstream::Router::default()),
+        crate::pipeline::Policy::from_config(&cfg, local),
+    );
+    let ip = Ipv4Addr::new(192, 0, 2, 81);
+    let mut leases = crate::devices::Leases::new();
+    leases.insert(
+        ip,
+        crate::devices::Lease {
+            mac: "02:00:00:00:00:81".into(),
+            ip,
+            hostname: Some("hidden-lease".into()),
+            expires: 0,
+            router: Some("node-a".into()),
+            offline: false,
+            ipv6: Vec::new(),
+        },
+    );
+    h.src.pipeline.dhcp_leases.store(Arc::new(leases));
+
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(crate::device_dns::run(
+        Arc::clone(&h.src.pipeline),
+        false,
+        stop_rx,
+    ));
+    h.src.pipeline.dhcp_leases_changed.notify_one();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let tbl = h.src.pipeline.device_names.load();
+    let mut qbuf = [0u8; 256];
+    let mut out = [0u8; 512];
+    let cfg_name = NameBuf::from_presentation("configured-box.lan.test").unwrap();
+    let qlen = build_query(&mut qbuf, 1, &cfg_name, rtype::A, 1, true, None).unwrap();
+    assert!(
+        tbl.answer(&parse_query(&qbuf[..qlen]).unwrap(), None, &mut out, None)
+            .is_some(),
+        "configured client still answers at privacy level 2"
+    );
+
+    let dhcp_name = NameBuf::from_presentation("hidden-lease.lan.test").unwrap();
+    let dlen = build_query(&mut qbuf, 2, &dhcp_name, rtype::A, 1, true, None).unwrap();
+    assert!(
+        tbl.answer(&parse_query(&qbuf[..dlen]).unwrap(), None, &mut out, None)
+            .is_none(),
+        "DHCP lease name must not enter DNS at privacy level 2"
+    );
+    let ptr_name = NameBuf::from_presentation("81.2.0.192.in-addr.arpa").unwrap();
+    let plen = build_query(&mut qbuf, 3, &ptr_name, rtype::PTR, 1, true, None).unwrap();
+    assert!(
+        tbl.answer(&parse_query(&qbuf[..plen]).unwrap(), None, &mut out, None)
+            .is_none(),
+        "DHCP lease PTR must not enter DNS at privacy level 2"
+    );
+
+    let _ = stop_tx.send(true);
+    let _ = task.await;
+}
+
+/// REQ: OPS-008, DSC-919 (T51.5 AC4) — linking a DHCP reservation to a `[[client]]` by its `id`
+/// never changes the client's group, and a CMDB agent (`cmdb:observe` / `cmdb:hints`) cannot
+/// write reservations.
+#[tokio::test]
+async fn ops_008_dsc_919_reservation_client_link_never_changes_group_and_cmdb_cannot_write() {
+    let h = harness(&format!(
+        r#"
+[[group]]
+name = "kids"
+[[client]]
+id = "{CLIENT_ID}"
+name = "Kids Tablet"
+match = ["192.0.2.150"]
+groups = ["kids"]
+"#
+    ));
+    let (s, _, v) = h.call("PUT", "/api/v1/dhcp/pools/lan", Some(&pool())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let before_groups: Vec<String> = h
+        .src
+        .config
+        .load()
+        .client
+        .iter()
+        .find(|c| c.id.as_ref().is_some_and(|i| i.as_str() == CLIENT_ID))
+        .unwrap()
+        .groups
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(before_groups, vec!["kids"]);
+
+    // Create and update a reservation linked to `CLIENT_ID`.
+    let body = json!({
+        "ip": "192.0.2.150",
+        "hostname": "kids-tablet",
+        "client": CLIENT_ID,
+        "note": "keep fixed IP"
+    });
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/dhcp/reservations/aa:bb:cc:dd:ee:50",
+            Some(&body),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let after_groups: Vec<String> = h
+        .src
+        .config
+        .load()
+        .client
+        .iter()
+        .find(|c| c.id.as_ref().is_some_and(|i| i.as_str() == CLIENT_ID))
+        .unwrap()
+        .groups
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        after_groups, before_groups,
+        "reservation client link must never alter client groups"
+    );
+    let (_, _, clients_json) = h.call("GET", "/api/v1/clients", None).await;
+    let tablet = clients_json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == CLIENT_ID)
+        .unwrap();
+    assert_eq!(tablet["groups"], json!(["kids"]));
+    assert_eq!(tablet["effectiveGroups"], json!(["kids"]));
+
+    // CMDB agent tokens must never write a reservation.
+    let cmdb_agent = token(
+        &h,
+        "cmdb-companion",
+        auth::Role::Admin,
+        Some("cmdb:observe cmdb:hints"),
+    );
+    let (s, _, v) = json_of(
+        &h,
+        req_from(
+            &cmdb_agent,
+            [127, 0, 0, 1],
+            "PUT",
+            "/api/v1/dhcp/reservations/aa:bb:cc:dd:ee:51",
+            Some(&json!({"ip": "192.0.2.151", "client": CLIENT_ID})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "CMDB must never write reservations: {v}"
+    );
+}
+
+/// REQ: OPS-008, ADR-102 (T51.5 AC2, AC3) — `device_name` and `profile_devices_with` hash DHCP
+/// lease host names at privacy level 1 and omit them at privacy level 2+.
+#[tokio::test]
+async fn ops_008_privacy_views_hash_at_level_1_and_hide_at_level_2() {
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+    use wrendns_api::Backend;
+
+    let _key = crate::privacy::test_key_lock();
+    let ip = Ipv4Addr::new(192, 0, 2, 140);
+    let seed_lease = |h: &crate::credential_tests::Harness| {
+        let mut leases = crate::devices::Leases::new();
+        leases.insert(
+            ip,
+            crate::devices::Lease {
+                mac: "02:00:00:00:00:8c".into(),
+                ip,
+                hostname: Some("study-mac".into()),
+                expires: 0,
+                router: Some("node-a".into()),
+                offline: false,
+                ipv6: Vec::new(),
+            },
+        );
+        h.src.pipeline.dhcp_leases.store(Arc::new(leases));
+    };
+    let sample_row = || wrendns_api::model::DhcpLease {
+        mac: "02:00:00:00:00:8c".into(),
+        ip: ip.to_string(),
+        hostname: Some("study-mac".into()),
+        client_name: Some("study-mac".into()),
+        expires_unix_seconds: 1_900_000_000,
+        source: "dhcp".into(),
+        router: None,
+        dns_name: Some("study-mac.lan.test".into()),
+        offline: false,
+        ipv6: Vec::new(),
+        reserved: false,
+        node: Some("node-a".into()),
+        state: Some("active".into()),
+    };
+
+    // Level 0: clear hostname.
+    let h0 = harness("[telemetry.qlog]\nprivacy_level = 0\n");
+    seed_lease(&h0);
+    assert_eq!(
+        crate::api_backend::device_name(&h0.src, ip.to_ipv6_mapped().octets()).as_deref(),
+        Some("study-mac")
+    );
+    let b0 = crate::api_backend::ApiBackend {
+        src: Arc::clone(&h0.src),
+    };
+    let p0 = b0.profile_devices_with(&[], &[sample_row()]);
+    let d0 = p0
+        .devices
+        .iter()
+        .find(|d| d.id == ip.to_string())
+        .expect("level 0 profile picker includes active DHCP lease");
+    assert_eq!(d0.label, "study-mac");
+    assert!(
+        d0.keys
+            .iter()
+            .any(|k| k.kind == "name" && k.value == "hostname:study-mac")
+    );
+
+    // Level 1: hashed hostname in device_name and profile picker (and no hostname:<hash> key).
+    let h1 = harness("[telemetry.qlog]\nprivacy_level = 1\n");
+    seed_lease(&h1);
+    let expected = wrendns_api::dhcp_api::hash_hostname("study-mac");
+    assert_eq!(
+        crate::api_backend::device_name(&h1.src, ip.to_ipv6_mapped().octets()).as_deref(),
+        Some(expected.as_str())
+    );
+    let b1 = crate::api_backend::ApiBackend {
+        src: Arc::clone(&h1.src),
+    };
+    let p1 = b1.profile_devices_with(&[], &[sample_row()]);
+    let d1 = p1
+        .devices
+        .iter()
+        .find(|d| d.id == ip.to_string())
+        .expect("level 1 keeps MAC/IP row with hashed label");
+    assert_eq!(d1.label, expected);
+    assert!(!d1.keys.iter().any(|k| k.kind == "name"));
+    assert!(!format!("{d1:?}").contains("study-mac"));
+
+    // Level 2: omitted from device_name and omitted from profile picker.
+    let h2 = harness("[telemetry.qlog]\nprivacy_level = 2\n");
+    seed_lease(&h2);
+    assert_eq!(
+        crate::api_backend::device_name(&h2.src, ip.to_ipv6_mapped().octets()),
+        None
+    );
+    let b2 = crate::api_backend::ApiBackend {
+        src: Arc::clone(&h2.src),
+    };
+    let p2 = b2.profile_devices_with(&[], &[sample_row()]);
+    assert!(
+        p2.devices.iter().all(|d| d.id != ip.to_string()),
+        "level 2 omits own DHCP rows from profile picker: {:?}",
+        p2.devices
+    );
+}

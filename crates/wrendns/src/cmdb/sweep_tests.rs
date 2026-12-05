@@ -492,6 +492,21 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
         }],
         at,
     ));
+    let mut dhcp_leases = crate::devices::Leases::new();
+    let dhcp_ip = std::net::Ipv4Addr::new(192, 0, 2, 144);
+    dhcp_leases.insert(
+        dhcp_ip,
+        crate::devices::Lease {
+            mac: "aa:bb:cc:00:00:90".into(),
+            ip: dhcp_ip,
+            hostname: Some("zqmark-dhcp-host".into()),
+            expires: 0,
+            router: Some("zqmark-node".into()),
+            offline: false,
+            ipv6: Vec::new(),
+        },
+    );
+    batches.extend(adapters::from_dhcp_leases(&dhcp_leases, "zqmark-node", at));
     batches.extend(adapters::from_networks(
         &[NetRow {
             source: SourceId::named("unifi", ROUTERS[1]).with_feed("networks"),

@@ -168,8 +168,8 @@
 <section class="card" data-testid="device-names-card">
   <h2>Device names in DNS<HelpButton id="device-names-dns" /></h2>
   <p class="small muted">
-    Devices WrenDNS knows by name (a named device, a router's DHCP client, Home Assistant, and mDNS names when on) answer as
-    <span class="mono">name.domain</span>. A name is answered within about 10 seconds of the router's next read.
+    Devices WrenDNS knows by name (a named device, WrenDNS DHCP leases, a router's DHCP client, Home Assistant, and mDNS names when on) answer as
+    <span class="mono">name.domain</span>. WrenDNS DHCP leases answer within a second of their ACK; router leases answer within about 10 seconds of the router's next read.
   </p>
   <ErrorNote {error} />
   {#if notice}<p class="notice ok small" role="status">{notice}</p>{/if}
