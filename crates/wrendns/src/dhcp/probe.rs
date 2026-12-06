@@ -525,6 +525,7 @@ mod tests {
                 previous_mclt_secs: None,
                 exclusions: Vec::new(),
                 listen_only_min_secs: 600,
+                relay_agents: Vec::new(),
             }],
             reservation: Vec::new(),
         });
@@ -659,6 +660,7 @@ mod tests {
             range_end: Ipv4Addr::new(192, 0, 2, 200),
             exclusions: Vec::new(),
             reservations: BTreeMap::new(),
+            relay_agents: Vec::new(),
             lease_ms: HOUR,
             mclt_ms: 15 * MIN,
             t1_ms: None,

@@ -3196,6 +3196,9 @@ pub struct NetworkDhcpPool {
     pub total: u32,
     /// True when the router also reports DHCP enabled on an overlapping range.
     pub router_dhcp_overlap: bool,
+    /// REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or CIDRs; non-empty marks a relayed pool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_agents: Vec<String>,
 }
 
 /// REQ: API-013 (T22.2) — a network: a LAN or VLAN a router reported, or a client group's

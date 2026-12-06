@@ -8799,6 +8799,11 @@ export interface components {
             range_end: string;
             /** @description The first address handed out. */
             range_start: string;
+            /**
+             * @description REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or IPv4 CIDRs (`giaddr` match).
+             *     Empty means direct LAN only; non-empty means relayed pool matched by `giaddr`.
+             */
+            relay_agents?: string[];
             /** @description The default router (option 3). */
             router?: string | null;
             /** @description The domain search list (option 119). */
@@ -13149,6 +13154,8 @@ export interface components {
             rangeEnd: string;
             /** @description First address in the dynamic range. */
             rangeStart: string;
+            /** @description REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or CIDRs; non-empty marks a relayed pool. */
+            relayAgents?: string[];
             /** @description True when the router also reports DHCP enabled on an overlapping range. */
             routerDhcpOverlap: boolean;
             /** @description Runtime state (`off`, `listen_only`, `serving`). */

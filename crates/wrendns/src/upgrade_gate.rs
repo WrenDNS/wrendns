@@ -115,6 +115,39 @@ pub(crate) fn enforce_rpz(
     enforce(cluster, Feature::RpzLists)
 }
 
+/// REQ: CLU-010, OPS-008 (T51.8) - whether a configuration holds any relayed DHCP pool
+/// (`[[dhcp.pool]]` with non-empty `relay_agents`), which an older replica refuses to parse
+/// (`deny_unknown_fields`).
+pub(crate) fn uses_dhcp_relay(cfg: &wrendns_config::Config) -> bool {
+    cfg.dhcp
+        .pool
+        .iter()
+        .any(wrendns_config::DhcpPoolConfig::is_relayed)
+}
+
+/// REQ: CLU-010, OPS-008 (T51.8) - `Ok` unless `after` holds a new or changed relayed DHCP pool
+/// while a cluster member's build does not announce `dhcp_relay`. Removing a relayed pool or
+/// clearing `relay_agents` is never held.
+pub(crate) fn enforce_dhcp_relay(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if !uses_dhcp_relay(after) {
+        return Ok(());
+    }
+    let new = after
+        .dhcp
+        .pool
+        .iter()
+        .filter(|p| p.is_relayed())
+        .any(|p| !before.dhcp.pool.iter().any(|b| b == p));
+    if !new {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DhcpRelay)
+}
+
 /// REQ: DSC-908 (T36.10a) - the gate for the first location: `Ok` unless `after` starts using
 /// locations (`before` did not) while a member's build does not know them. Used by the API write
 /// path (dry runs too) and by the file loader on a reload; once the table is in use, every

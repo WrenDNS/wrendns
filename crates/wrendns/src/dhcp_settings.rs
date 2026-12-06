@@ -231,6 +231,13 @@ pub(crate) fn plan_pool(
     };
     let merged = crate::managed::merge(&file, &entries)
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
+    // REQ: CLU-010, OPS-008 (T51.8) — writing a relayed pool waits until every cluster member
+    // runs a build that announces `Feature::DhcpRelay`.
+    if let Err(msg) =
+        crate::upgrade_gate::enforce_dhcp_relay(src.cluster.as_deref(), &before_cfg, &merged)
+    {
+        return Err(Problem::new(Code::MembersTooOld, msg));
+    }
     let after = merged
         .dhcp
         .pool
@@ -340,6 +347,7 @@ fn pool_body(p: &DhcpPoolConfig) -> DhcpPoolBody {
         previous_mclt_secs: p.previous_mclt_secs,
         exclusions: p.exclusions.iter().map(ToString::to_string).collect(),
         listen_only_min_secs: Some(p.listen_only_min_secs),
+        relay_agents: p.relay_agents.iter().map(ToString::to_string).collect(),
     }
 }
 

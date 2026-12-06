@@ -2872,6 +2872,16 @@
       "example": "Pair with a witness (automatic): a dead primary keeps renewals running and serves new devices after about 16 minutes (W).",
       "caution": "Clustered DHCP serving requires at least three voters (three eligible nodes, or two serving nodes plus a witness); a manual pair cannot serve DHCP.",
       "docs": "running"
+    },
+    {
+      "id": "dhcp-relayed-pools",
+      "title": "Relayed DHCP pools",
+      "term": "relay_agents",
+      "summary": "Serves remote VLANs and subnets through a router's DHCP relay (RFC 2131): requests with a matching giaddr select the pool and replies go unicast back to giaddr:67 with no local interface on that subnet.",
+      "when": "Serving DHCP for VLANs that WrenDNS is not directly attached to, or running DHCP behind a relay agent in Kubernetes (relay-only and untested).",
+      "example": "Set relay_agents = [\"10.20.0.1\"] on pool vlan20 (10.20.0.0/24) and point your router's DHCP relay at each serving node's own IPv4 address (never a floating VIP).",
+      "caution": "Direct LAN pools leave relay_agents empty. Kubernetes deployments can only serve DHCP through a relay (host-network broadcast is not used) and remain untested; every cluster member must run a build announcing dhcp_relay before saving a relayed pool.",
+      "docs": "running"
     }
   ]
 }

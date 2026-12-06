@@ -4063,6 +4063,7 @@ impl Backend for ApiBackend {
                 active: live.map_or(0, |s| s.usage.active),
                 total: live.map_or(0, |s| s.usage.total),
                 router_dhcp_overlap,
+                relay_agents: pool.relay_agents.iter().map(ToString::to_string).collect(),
             })
         };
         let mut info = |name: String,
@@ -4140,6 +4141,18 @@ impl Backend for ApiBackend {
                 }
                 info(g.name.to_string(), net, c.prefix, "group", None, None);
             }
+        }
+        // REQ: OPS-008 (T51.8) — surface configured DHCP pools (including relayed pools on
+        // remote VLANs) even when no router or local interface reported that subnet.
+        for p in &dhcp_cfg.dhcp.pool {
+            let Some((net, prefix)) = p.net() else {
+                continue;
+            };
+            let cidr = format!("{net}/{prefix}");
+            if out.iter().any(|n| n.subnet == cidr) {
+                continue;
+            }
+            info(p.name.as_str().to_owned(), net, prefix, "dhcp", None, None);
         }
         out
     }
