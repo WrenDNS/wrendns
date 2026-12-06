@@ -15,6 +15,7 @@ pub(crate) mod identity;
 pub(crate) mod link;
 #[allow(dead_code)]
 pub(crate) mod requests;
+pub(crate) mod sync;
 
 #[cfg(test)]
 mod binding_tests;

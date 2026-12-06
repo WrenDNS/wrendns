@@ -93,6 +93,9 @@ pub(crate) const FILTER: &str = "filter";
 pub(crate) const DRILL: &str = "drill";
 /// REQ: DNS-014 (T27.14h, ADR-1098 point 4) — `[access] allowed_networks`, one entry for the cluster.
 pub(crate) const ACCESS: &str = "access";
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — `[cloud] lan_networks`, one entry (`default`) for
+/// the cluster; a config file that sets `cloud.lan_networks` wins (ADR-040).
+pub(crate) const CLOUD_SETTINGS: &str = "cloud_settings";
 /// REQ: API-016 (T23.7, ADR-921) — `[[router]]` integrations, by name. Admin-only; a router the
 /// files define is read-only through the API (ADR-040), so these never override the files.
 pub(crate) const ROUTER: &str = "router";
@@ -307,6 +310,9 @@ pub(crate) struct Entries {
     pub(crate) drill: Option<serde_json::Value>,
     /// REQ: DNS-014 (T27.14h) - the stored `[access]` section (the allowed networks), likewise.
     pub(crate) access: Option<serde_json::Value>,
+    /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the stored `[cloud]` section (`lan_networks`
+    /// only); the config files win if they set `cloud.lan_networks`.
+    pub(crate) cloud_settings: Option<wrendns_config::CloudConfig>,
     /// REQ: OBS-016, OBS-020, OBS-019 (T27.5) — the stored `[slo]`, `[probe]` and
     /// `[upstream_check]` sections, likewise.
     pub(crate) slo: Option<serde_json::Value>,
@@ -573,6 +579,10 @@ pub(crate) fn entries(state: &State) -> Entries {
         filter: single(state, FILTER),
         drill: single(state, DRILL),
         access: single(state, ACCESS),
+        cloud_settings: decode::<wrendns_config::CloudConfig>(state, CLOUD_SETTINGS)
+            .into_iter()
+            .next()
+            .map(|(_, c)| c),
         slo: single(state, SLO),
         probe: single(state, PROBE),
         upstream_check: single(state, UPSTREAM_CHECK),
@@ -680,6 +690,15 @@ fn apply_one_of(cfg: &mut Config, own: &Config, e: &Entries) {
     }
     if let Some(x) = &e.rollout {
         cfg.cluster.rollout = x.clone();
+    }
+    // REQ: CLD-902 (T36.5, ADR-1120 point 5) — `[cloud] lan_networks` stored through the API;
+    // the config files win when they set `cloud.lan_networks` (ADR-040).
+    let cloud_file_wins = own.file_set.iter().any(|k| k == "cloud.lan_networks")
+        || !own.cloud.lan_networks.is_empty();
+    if let Some(cloud) = &e.cloud_settings
+        && !cloud_file_wins
+    {
+        cfg.cloud.lan_networks.clone_from(&cloud.lan_networks);
     }
 }
 
@@ -1509,5 +1528,52 @@ url = \"{PRO}\"
             "nothing downloads"
         );
         assert_eq!(wrendns_config::categories::used_sources(&c).len(), 0);
+    }
+
+    // REQ: CLD-902 (T36.5, ADR-1120 point 5) — `cloud_settings` merges `[cloud] lan_networks`
+    // when the config files leave it unset, yields to the files when they set it, and refuses
+    // invalid CIDRs so the node falls back to the files alone (CLU-004).
+    #[test]
+    fn cld_902_cloud_settings_merges_with_files_winning() {
+        let e = Entries {
+            cloud_settings: Some(wrendns_config::CloudConfig {
+                lan_networks: vec!["203.0.113.0/24".into()],
+            }),
+            ..Entries::default()
+        };
+        let merged = merge(&base(), &e).unwrap();
+        assert_eq!(merged.cloud.lan_networks, vec!["203.0.113.0/24".to_owned()]);
+
+        // A config file setting `[cloud] lan_networks` wins (including an explicit empty list).
+        let file_set = wrendns_config::Loader::new()
+            .toml_str(
+                "t",
+                "[[upstream]]\nname = \"up\"\nurl = \"udp://9.9.9.9\"\n[[upstream_group]]\nname = \"default\"\nmembers = [\"up\"]\n[cloud]\nlan_networks = [\"198.51.100.0/24\"]\n",
+            )
+            .load()
+            .unwrap()
+            .config;
+        let kept = merge(&file_set, &e).unwrap();
+        assert_eq!(kept.cloud.lan_networks, vec!["198.51.100.0/24".to_owned()]);
+
+        let file_empty = wrendns_config::Loader::new()
+            .toml_str(
+                "t",
+                "[[upstream]]\nname = \"up\"\nurl = \"udp://9.9.9.9\"\n[[upstream_group]]\nname = \"default\"\nmembers = [\"up\"]\n[cloud]\nlan_networks = []\n",
+            )
+            .load()
+            .unwrap()
+            .config;
+        let kept_empty = merge(&file_empty, &e).unwrap();
+        assert_eq!(kept_empty.cloud.lan_networks, Vec::<String>::new());
+
+        // Invalid stored CIDR fails merge validation so `effective` falls back to files alone.
+        let bad = Entries {
+            cloud_settings: Some(wrendns_config::CloudConfig {
+                lan_networks: vec!["0.0.0.0/0".into()],
+            }),
+            ..Entries::default()
+        };
+        assert!(merge(&base(), &bad).is_err());
     }
 }

@@ -602,6 +602,30 @@ pub(crate) fn rpc_handler(
                 // REQ: CLU-015 — a joining full member hands its own secrets to the primary.
                 return crate::secrets::sync::answer_adopt(src, cluster, peer, body).await;
             }
+            if kind == wrendns_cluster::wire::CLOUD_BINDING_PUSH {
+                // REQ: CLD-902 (T36.5, ADR-1120 point 5) — the primary pushes its `cloud_binding`
+                // state to a full member outside the configuration manifest.
+                if ephemeral {
+                    return Err("an ephemeral member holds no cloud binding".into());
+                }
+                return crate::cloud::sync::answer_push(src, cluster, peer, body).await;
+            }
+            if kind == wrendns_cluster::wire::CLOUD_BINDING_FETCH {
+                // REQ: CLD-902 (T36.5, ADR-1120 point 5) — a full member pulls the primary's
+                // `cloud_binding` copy when behind or reconnecting.
+                if ephemeral {
+                    return Err("an ephemeral member holds no cloud binding".into());
+                }
+                return crate::cloud::sync::answer_fetch(src, cluster, peer, body).await;
+            }
+            if kind == wrendns_cluster::wire::CLOUD_BINDING_SLUG_MOVED {
+                // REQ: CLD-902 (T36.5, ADR-1120 point 5) — a full member reports a confirmed
+                // `move_applied` so the primary records the `slug_moved` unlink marker.
+                if ephemeral {
+                    return Err("an ephemeral member cannot report a slug move".into());
+                }
+                return crate::cloud::sync::answer_slug_moved(src, cluster, peer, body).await;
+            }
             if kind == crate::secrets_api::KIND_PUT || kind == crate::secrets_api::KIND_DELETE {
                 // REQ: API-015 (ADR-903 §4) — a replica's secret write (a user acted there);
                 // only from a full member (checked again inside).

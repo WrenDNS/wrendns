@@ -16,6 +16,16 @@ pub fn protocol_compatible(peer: u32) -> bool {
 /// Largest frame accepted (snapshot manifests arrive later; blobs go over their own requests).
 pub const MAX_FRAME: usize = 1 << 20;
 
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — cluster RPC kind for the primary pushing a new
+/// `cloud_binding` copy (`BindingFile` JSON) to a full member outside the configuration manifest.
+pub const CLOUD_BINDING_PUSH: &str = "cloud.binding.push";
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — cluster RPC kind for a full member pulling the
+/// primary's current `cloud_binding` copy when behind or reconnecting.
+pub const CLOUD_BINDING_FETCH: &str = "cloud.binding.fetch";
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — cluster RPC kind for a confirmed full member reporting
+/// a confirmed `move_applied` to the primary so it records the `slug_moved` unlink marker.
+pub const CLOUD_BINDING_SLUG_MOVED: &str = "cloud.binding.slug_moved";
+
 /// The first message on a stream, both ways.
 #[derive(Clone, PartialEq, Message)]
 pub struct Hello {
@@ -273,6 +283,21 @@ pub struct Heartbeat {
     /// by `(applied_epoch, applied_seq)`, the pair the vote check compares. Absent from older nodes.
     #[prost(uint64, optional, tag = "50")]
     pub applied_epoch: Option<u64>,
+    /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of this node's stored
+    /// `cloud_binding` copy, so full members detect a missed push and catch up via
+    /// [`CLOUD_BINDING_FETCH`]. Absent when unlinked and from older nodes (which ignore tag 51).
+    #[prost(message, optional, tag = "51")]
+    pub cloud_binding_head: Option<CloudBindingHeadMsg>,
+}
+
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of `cloud_binding` carried in
+/// [`Heartbeat::cloud_binding_head`]. Holds no binding fields or secrets.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct CloudBindingHeadMsg {
+    #[prost(uint64, tag = "1")]
+    pub epoch: u64,
+    #[prost(uint64, tag = "2")]
+    pub seq: u64,
 }
 
 /// REQ: OPS-903, CLU-902 (T43.4, design 6.2) - a node's update helper as the node reads it: the
@@ -1251,5 +1276,48 @@ mod tests {
 
         let old = FrameN1::decode(&frame.encode_to_vec()[..]).unwrap();
         assert_eq!(old.body, None);
+    }
+
+    // REQ: CLD-902, CLU-010 (T36.5, ADR-1120 point 5) — Heartbeat tag 51 (`cloud_binding_head`)
+    // round-trips cleanly, is skipped by N-1 peers that lack tag 51, and decodes as `None` when
+    // sent by an older peer.
+    #[test]
+    fn cld_902_heartbeat_tag_51_cloud_binding_head_roundtrip_and_n_minus_1() {
+        #[derive(Clone, PartialEq, Message)]
+        struct HeartbeatPreCloud {
+            #[prost(uint64, tag = "2")]
+            epoch: u64,
+            #[prost(uint64, tag = "3")]
+            applied_seq: u64,
+            #[prost(uint64, optional, tag = "50")]
+            applied_epoch: Option<u64>,
+        }
+
+        let hb = Heartbeat {
+            epoch: 9,
+            applied_seq: 42,
+            applied_epoch: Some(8),
+            cloud_binding_head: Some(CloudBindingHeadMsg { epoch: 9, seq: 7 }),
+            ..Heartbeat::default()
+        };
+        let bytes = hb.encode_to_vec();
+        assert_eq!(Heartbeat::decode(&bytes[..]).unwrap(), hb);
+
+        let older = HeartbeatPreCloud::decode(&bytes[..]).unwrap();
+        assert_eq!(
+            (older.epoch, older.applied_seq, older.applied_epoch),
+            (9, 42, Some(8))
+        );
+
+        let from_old = HeartbeatPreCloud {
+            epoch: 3,
+            applied_seq: 10,
+            applied_epoch: Some(3),
+        }
+        .encode_to_vec();
+        let decoded = Heartbeat::decode(&from_old[..]).unwrap();
+        assert_eq!(decoded.cloud_binding_head, None);
+        assert_eq!(decoded.epoch, 3);
+        assert_eq!(decoded.applied_epoch, Some(3));
     }
 }

@@ -587,6 +587,17 @@ pub struct Member {
     /// REQ: CLU-902 (T43.4, ADR-1125 point 19d) — it said in its last heartbeat that it is an
     /// emergency primary (ADR-048); false from older nodes until one says so.
     pub emergency: bool,
+    /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of its stored
+    /// `cloud_binding` copy, from its heartbeats (`None` when unlinked or from older nodes).
+    pub cloud_binding_head: Option<CloudBindingHead>,
+}
+
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of a node's `cloud_binding`
+/// copy as carried in heartbeats. Ordered lexicographically by `(epoch, seq)`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CloudBindingHead {
+    pub epoch: u64,
+    pub seq: u64,
 }
 
 /// REQ: OPS-903, CLU-902 (T43.4, design 6.2) — what a node reports about updates in its
@@ -762,6 +773,9 @@ pub struct LocalState {
     /// REQ: OPS-903, CLU-902 (T43.4) — this node's update helper, job and last order, and on the
     /// primary the rollout record (heartbeats carry them).
     pub update: UpdateMark,
+    /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of this node's stored
+    /// `cloud_binding` copy (heartbeats carry it).
+    pub cloud_binding_head: Option<CloudBindingHead>,
 }
 
 /// REQ: CLU-013 (T13.2, ADR-116) — the canary head: a version sent only to these peers (node
@@ -2819,6 +2833,17 @@ impl Cluster {
         }
     }
 
+    /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — sets this node's `cloud_binding` head and sends a
+    /// heartbeat at once when it changed, so members detect a missed push without waiting.
+    pub fn set_cloud_binding_head(&self, head: Option<CloudBindingHead>) {
+        let mut l = self.local.lock().unwrap_or_else(PoisonError::into_inner);
+        if l.cloud_binding_head != head {
+            l.cloud_binding_head = head;
+            drop(l);
+            self.local_changed.send_modify(|n| *n += 1);
+        }
+    }
+
     /// Appends a peer's host sample to its history, once per sample (heartbeats repeat it).
     fn record_host(&self, node_id: &str, h: &crate::wire::HostStats) {
         let mut all = self
@@ -2869,6 +2894,7 @@ impl Cluster {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one struct literal carrying every heartbeat tag
     fn heartbeat(&self, echo: &EchoSlot) -> Frame {
         let l = self
             .local
@@ -2966,6 +2992,13 @@ impl Cluster {
                 // what the primary ranks replicas by.
                 fallback: self.own_fallback(),
                 applied_epoch: Some(l.epoch),
+                // REQ: CLD-902 (T36.5, ADR-1120 point 5) — this node's `cloud_binding` head.
+                cloud_binding_head: l.cloud_binding_head.map(|h| {
+                    crate::wire::CloudBindingHeadMsg {
+                        epoch: h.epoch,
+                        seq: h.seq,
+                    }
+                }),
             })),
         }
     }
@@ -3072,6 +3105,7 @@ impl Cluster {
                         update: prev.as_ref().map(|p| p.update.clone()).unwrap_or_default(),
                         // Kept across a new stream until a heartbeat says otherwise.
                         emergency: prev.as_ref().is_some_and(|p| p.emergency),
+                        cloud_binding_head: prev.as_ref().and_then(|p| p.cloud_binding_head),
                     },
                 );
                 drop(members);
@@ -3187,6 +3221,10 @@ impl Cluster {
                     m.applied_seq = hb.applied_seq;
                     m.applied_epoch = hb.applied_epoch;
                     m.fallback = hb.fallback.take();
+                    m.cloud_binding_head = hb.cloud_binding_head.map(|h| CloudBindingHead {
+                        epoch: h.epoch,
+                        seq: h.seq,
+                    });
                     m.qps = hb.qps;
                     m.queries_last_minute = hb
                         .queries_last_minute

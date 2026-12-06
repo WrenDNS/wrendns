@@ -1702,6 +1702,9 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         // REQ: CLU-015 (ADR-903 §6) — the secrets replication task: publishes this node's head,
         // pulls from the primary, refills a locked primary, purges after a removal.
         crate::secrets::sync::spawn(Arc::clone(&sources), http_stopped.clone());
+        // REQ: CLD-902 (T36.5, ADR-1120 point 5) — replicates `cloud_binding` from the primary to
+        // full members outside the configuration manifest (push on connect/change, fetch on lag).
+        crate::cloud::sync::spawn(Arc::clone(&sources), http_stopped.clone());
         // REQ: DSC-906 (T31.2, ADR-1021) — the CMDB's authored data on the standby nodes.
         crate::cmdb::replication::spawn(Arc::clone(&sources), http_stopped.clone());
     }
@@ -2110,6 +2113,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dns_providers(cluster, current, new),
         crate::upgrade_gate::enforce_dns_delegation(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
+        crate::upgrade_gate::enforce_cloud(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)

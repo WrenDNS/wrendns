@@ -88,11 +88,16 @@ pub enum Feature {
     /// tag 8 frames and cannot acknowledge leases or removals, so a cluster with any member that
     /// does not announce this refuses DHCP replication / serving.
     DhcpReplication,
+    /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — WrenDNS Cloud: `[cloud]` shared settings
+    /// (`lan_networks`) and the replicated `cloud_binding` cluster-channel RPCs and heartbeat
+    /// head. An older member refuses the unknown `[cloud]` section and ignores the binding RPCs,
+    /// so linking and `[cloud]` changes wait until every member announces this.
+    Cloud,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 20] = [
+    pub const ALL: [Feature; 21] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -113,6 +118,7 @@ impl Feature {
         Self::RegistryIds,
         Self::ClientOwners,
         Self::DhcpReplication,
+        Self::Cloud,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -138,6 +144,7 @@ impl Feature {
             Self::RegistryIds => "registry_ids",
             Self::ClientOwners => "client_owners",
             Self::DhcpReplication => "dhcp_replication",
+            Self::Cloud => "cloud",
         }
     }
 
@@ -166,6 +173,7 @@ impl Feature {
             Self::RegistryIds => "the device IDs of configured devices",
             Self::ClientOwners => "the owners of configured devices",
             Self::DhcpReplication => "DHCP lease replication",
+            Self::Cloud => "WrenDNS Cloud",
         }
     }
 }
@@ -180,7 +188,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 20] = [
+const ANNOUNCED: [Feature; 21] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -201,6 +209,7 @@ const ANNOUNCED: [Feature; 20] = [
     Feature::RegistryIds,
     Feature::ClientOwners,
     Feature::DhcpReplication,
+    Feature::Cloud,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -347,7 +356,8 @@ mod tests {
                 "ui_updates".to_owned(),
                 "registry_ids".to_owned(),
                 "client_owners".to_owned(),
-                "dhcp_replication".to_owned()
+                "dhcp_replication".to_owned(),
+                "cloud".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -494,6 +504,28 @@ mod tests {
             "node pi-b runs version 1.5.0, which does not know DHCP lease replication; upgrade it first"
         );
         let r = check_members(&[], &["pi-c".to_owned()], Feature::DhcpReplication).unwrap_err();
+        assert_eq!(r.blockers[0].node, "pi-c");
+    }
+
+    // REQ: CLD-902, CLU-010 (T36.5, ADR-1120 point 5) — this build announces `cloud`, and a
+    // member whose build does not (or a registered member that has never reported) blocks the gate.
+    #[test]
+    fn cld_902_the_gate_lists_a_member_without_cloud() {
+        assert!(knows(&own_features(), Feature::Cloud));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::Locations, Feature::DhcpReplication]);
+        let ms = [
+            ("pi-a", "1.7.0", all.as_slice()),
+            ("pi-b", "1.6.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::Cloud).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.6.0, which does not know WrenDNS Cloud; upgrade it first"
+        );
+        let r = check_members(&[], &["pi-c".to_owned()], Feature::Cloud).unwrap_err();
         assert_eq!(r.blockers[0].node, "pi-c");
     }
 }

@@ -99,7 +99,18 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_dns_delegation(&v) {
         out.push(Feature::DnsProviderDelegation);
     }
+    if shared_uses_cloud(&v) {
+        out.push(Feature::Cloud);
+    }
     out
+}
+
+/// Whether a shared configuration (as JSON) has a non-empty `[cloud] lan_networks` list.
+fn shared_uses_cloud(v: &serde_json::Value) -> bool {
+    v.get("cloud")
+        .and_then(|c| c.get("lan_networks"))
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| !a.is_empty())
 }
 
 /// Whether a shared configuration (as JSON) has a `delegated` `[[dns_provider]]` entry.
