@@ -699,3 +699,103 @@ td.name {
 .comp-modal {
   width: min(440px, 100%);
 }
+
+/* Shared Map and World view flow animation, legend, and summary tables (ADR-1020 dedup). */
+.row.filters {
+  gap: 10px;
+}
+:is(.worldfig, .mapfig) figcaption {
+  margin-bottom: 6px;
+}
+:is(.worldfig, .mapfig) .pulse {
+  fill: none;
+  stroke-linecap: round;
+  opacity: 0.95;
+}
+:is(.worldfig, .mapfig) .pulse.green {
+  stroke: var(--ok);
+}
+:is(.worldfig, .mapfig) .pulse.yellow {
+  stroke: var(--warn);
+}
+:is(.worldfig, .mapfig) .pulse.red {
+  stroke: var(--bad);
+}
+:is(.worldfig, .mapfig) .pulse.idle {
+  stroke: var(--muted);
+}
+:is(.worldfig, .mapfig) .pulse.run {
+  animation: mapflow var(--secs) linear infinite;
+  animation-delay: var(--delay);
+}
+:is(.worldfig, .mapfig) .paused .pulse.run {
+  animation-play-state: paused;
+}
+@keyframes mapflow {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: calc(var(--period) * -1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.worldfig, .mapfig) .pulse.run {
+    animation: none;
+  }
+}
+:is(.worldfig, .mapfig) .legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  margin: 10px 0 0;
+}
+:is(.worldfig, .mapfig) .lg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+:is(.worldfig, .mapfig) .lg path {
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke: currentColor;
+}
+:is(.worldfig, .mapfig) .lg.green {
+  color: var(--ok-strong);
+}
+:is(.worldfig, .mapfig) .lg.yellow {
+  color: var(--warn-strong);
+}
+:is(.worldfig, .mapfig) .lg.red {
+  color: var(--bad-strong);
+}
+:is(.worldfig, .mapfig) .lg.idle {
+  color: var(--muted);
+}
+:is(.worldfig, .mapfig) .tabletitle {
+  font-size: 14px;
+  margin: 4px 0 8px;
+}
+:is(.worldfig, .mapfig) .tablewrap {
+  overflow-x: auto;
+  margin-bottom: 14px;
+}
+:is(.worldfig, .mapfig) table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  min-width: 0;
+}
+:is(.worldfig, .mapfig) th,
+:is(.worldfig, .mapfig) td {
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--surface-2);
+}
+:is(.worldfig, .mapfig) .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
