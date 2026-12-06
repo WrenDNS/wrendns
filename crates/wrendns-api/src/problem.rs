@@ -248,6 +248,44 @@ pub enum Code {
     /// REQ: API-906 (T31.20, ADR-1121 point 17) — this cluster has no active entitlement for this
     /// licensed companion.
     CompanionNotLicensed,
+    /// REQ: API-906 (T31.21, §7.14.2) — ticket `nonce` is not 22 unpadded base64url characters.
+    BadNonce,
+    /// REQ: API-906 (T31.21, §7.14.2) — companion tickets require an HTTPS shell origin.
+    CompanionNeedsHttps,
+    /// REQ: API-906 (T31.21, §7.14.2) — companion tickets require an interactive browser session
+    /// (API tokens, HTTP Basic, and wall displays are refused).
+    SessionNotInteractive,
+    /// REQ: API-906 (T31.21, §7.14.2) — the caller's role is below the companion's `min_role`.
+    BelowMinRole,
+    /// REQ: API-906 (T31.21, §7.14.2) — step-up password, authenticator code, or OIDC proof failed.
+    StepUpFailed,
+    /// REQ: API-906 (T31.21, §7.14.2) — step-up required a second factor, and the user has none.
+    NoSecondFactor,
+    /// REQ: API-906 (T31.21, §7.14.2) — a step-up was requested within 30 s of the last one for
+    /// this companion.
+    StepUpTooSoon,
+    /// REQ: API-906 (T31.21, §7.14.2, §8.12) — a companion token attempted a route outside its
+    /// `self` endpoints and granted scopes.
+    CompanionTokenRefused,
+    /// REQ: API-906 (T31.21, §7.14.5) — the presented companion token is unknown or was rotated by
+    /// an administrator.
+    TokenInvalid,
+    /// REQ: API-906 (T31.21, §7.14.5, §8.5) — the companion token was rotated after a member
+    /// removal; pull the replacement once from `POST /api/v1/companions/self/token/rotated`.
+    TokenRotated,
+    /// REQ: API-906 (T31.21, §7.14.5, §7.14.12) — this companion was removed from the cluster
+    /// registry (kept as a 30-day tombstone).
+    CompanionRemoved,
+    /// REQ: API-906 (T31.21, §7.14.5, §8.5) — the rotated companion token was already pulled;
+    /// both old and new tokens have been revoked.
+    TokenAlreadyPulled,
+    /// REQ: API-906 (T31.21, §7.14.2, §7.14.6) — the `since` cursor is older than the 24-hour
+    /// ended-sessions retention window.
+    CursorExpired,
+    /// REQ: API-906 (T31.21, §7.14.13) — endpoint not active in version 1 (entitlements wait for
+    /// T36.18).
+    #[serde(rename = "not_in_version_1")]
+    NotInVersion1,
 }
 
 impl Code {
@@ -354,9 +392,24 @@ impl Code {
                 "https://wrendns.com/problems/companion_needs_cloud_link"
             }
             Self::CompanionNotLicensed => "https://wrendns.com/problems/companion_not_licensed",
+            Self::BadNonce => "https://wrendns.com/problems/bad_nonce",
+            Self::CompanionNeedsHttps => "https://wrendns.com/problems/companion_needs_https",
+            Self::SessionNotInteractive => "https://wrendns.com/problems/session_not_interactive",
+            Self::BelowMinRole => "https://wrendns.com/problems/below_min_role",
+            Self::StepUpFailed => "https://wrendns.com/problems/step_up_failed",
+            Self::NoSecondFactor => "https://wrendns.com/problems/no_second_factor",
+            Self::StepUpTooSoon => "https://wrendns.com/problems/step_up_too_soon",
+            Self::CompanionTokenRefused => "https://wrendns.com/problems/companion_token_refused",
+            Self::TokenInvalid => "https://wrendns.com/problems/token_invalid",
+            Self::TokenRotated => "https://wrendns.com/problems/token_rotated",
+            Self::CompanionRemoved => "https://wrendns.com/problems/companion_removed",
+            Self::TokenAlreadyPulled => "https://wrendns.com/problems/token_already_pulled",
+            Self::CursorExpired => "https://wrendns.com/problems/cursor_expired",
+            Self::NotInVersion1 => "https://wrendns.com/problems/not_in_version_1",
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one match arm per problem code
     const fn title(self) -> &'static str {
         match self {
             Self::InvalidParameter => "Invalid parameter",
@@ -365,7 +418,7 @@ impl Code {
             Self::Unavailable => "Temporarily unavailable",
             Self::Internal => "Internal error",
             Self::Unauthorized => "Authentication required",
-            Self::TotpRequired => "Second factor required",
+            Self::TotpRequired | Self::NoSecondFactor => "Second factor required",
             Self::Forbidden => "Not allowed",
             Self::CsrfRejected => "CSRF check failed",
             Self::Conflict => "Conflict",
@@ -453,27 +506,47 @@ impl Code {
             Self::NameTaken => "Managed name is already taken",
             Self::CompanionNeedsCloudLink => "Cluster must be linked to WrenDNS Cloud",
             Self::CompanionNotLicensed => "Companion is not licensed",
+            Self::BadNonce => "Invalid ticket nonce",
+            Self::CompanionNeedsHttps => "HTTPS is required for companions",
+            Self::SessionNotInteractive => "Interactive browser session required",
+            Self::BelowMinRole => "Role below companion minimum",
+            Self::StepUpFailed => "Step-up verification failed",
+            Self::StepUpTooSoon => "Step-up requested too soon",
+            Self::CompanionTokenRefused => "Companion token refused on this route",
+            Self::TokenInvalid => "Companion token is invalid",
+            Self::TokenRotated => "Companion token was rotated",
+            Self::CompanionRemoved => "Companion was removed",
+            Self::TokenAlreadyPulled => "Rotated token was already pulled",
+            Self::CursorExpired => "Ended-sessions cursor expired",
+            Self::NotInVersion1 => "Not available in version 1",
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one match arm per problem code
     const fn status(self) -> StatusCode {
         match self {
             Self::InvalidParameter
             | Self::UnsupportedScope
             | Self::DuplicateSessionCookie
-            | Self::BadUpstream => StatusCode::BAD_REQUEST,
+            | Self::BadUpstream
+            | Self::BadNonce => StatusCode::BAD_REQUEST,
             Self::NotFound
             | Self::NodeUnknown
             | Self::VersionUnknown
             | Self::MapDisabled
-            | Self::CompanionNotFound => StatusCode::NOT_FOUND,
+            | Self::CompanionNotFound
+            | Self::NotInVersion1 => StatusCode::NOT_FOUND,
             Self::Unavailable
             | Self::NodeUnreachable
             | Self::SecretsLocked
             | Self::ProviderUnreachable => StatusCode::SERVICE_UNAVAILABLE,
             Self::CompanionUnreachable => StatusCode::BAD_GATEWAY,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Unauthorized | Self::TotpRequired => StatusCode::UNAUTHORIZED,
+            Self::Unauthorized
+            | Self::TotpRequired
+            | Self::TokenInvalid
+            | Self::TokenRotated
+            | Self::CompanionRemoved => StatusCode::UNAUTHORIZED,
             Self::Forbidden
             | Self::CsrfRejected
             | Self::InsecureTransport
@@ -486,6 +559,12 @@ impl Code {
             | Self::OriginRefused
             | Self::CompanionNeedsCloudLink
             | Self::CompanionNotLicensed
+            | Self::CompanionNeedsHttps
+            | Self::SessionNotInteractive
+            | Self::BelowMinRole
+            | Self::StepUpFailed
+            | Self::NoSecondFactor
+            | Self::CompanionTokenRefused
             | Self::ReauthRequired => StatusCode::FORBIDDEN,
             Self::Conflict
             | Self::GitopsManaged
@@ -528,11 +607,13 @@ impl Code {
             | Self::ManagedByCompanion
             | Self::WeakeningNeedsGuarded
             | Self::NameTaken
+            | Self::TokenAlreadyPulled
             | Self::SecretInUse => StatusCode::CONFLICT,
             Self::NotPrimary => StatusCode::MISDIRECTED_REQUEST,
-            Self::RateLimited | Self::MapStreamsBusy | Self::TooManyAttempts => {
-                StatusCode::TOO_MANY_REQUESTS
-            }
+            Self::RateLimited
+            | Self::MapStreamsBusy
+            | Self::TooManyAttempts
+            | Self::StepUpTooSoon => StatusCode::TOO_MANY_REQUESTS,
             Self::VersionConflict => StatusCode::PRECONDITION_FAILED,
             Self::InvalidConfig
             | Self::MaintenanceTooLong
@@ -550,7 +631,7 @@ impl Code {
             | Self::BadManifest
             | Self::SecretMissing => StatusCode::UNPROCESSABLE_ENTITY,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Self::SnapshotRequired => StatusCode::GONE,
+            Self::SnapshotRequired | Self::CursorExpired => StatusCode::GONE,
         }
     }
 }

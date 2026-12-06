@@ -929,6 +929,33 @@ impl State {
         .map(|n| n as u64)
     }
 
+    /// REQ: API-906 (T31.21, §7.14.6) — returns the `id_hash` values of a user's active
+    /// non-display sessions (excluding `keep` if given), so the companion ended-sessions ring can
+    /// record them on password change, role change, disable, or user deletion.
+    pub fn user_session_hashes(&self, user_id: i64, keep: Option<&[u8]>) -> Result<Vec<Vec<u8>>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id_hash FROM sessions WHERE user_id = ?1 AND (?2 IS NULL OR id_hash != ?2)
+                     AND display_token IS NULL",
+            )?;
+            let rows = st.query_map(params![user_id, keep], |r| r.get::<_, Vec<u8>>(0))?;
+            rows.collect()
+        })
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.6) — returns the `id_hash` values of non-display sessions that
+    /// are expired or idle as of `now`/`idle_before`, before [`Self::purge_sessions`] deletes them.
+    pub fn expired_session_hashes(&self, now: u64, idle_before: u64) -> Result<Vec<Vec<u8>>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id_hash FROM sessions WHERE display_token IS NULL
+                     AND (expires <= ?1 OR last_seen < ?2)",
+            )?;
+            let rows = st.query_map(params![i(now), i(idle_before)], |r| r.get::<_, Vec<u8>>(0))?;
+            rows.collect()
+        })
+    }
+
     /// REQ: API-016 (T23.10) — ends every session that was opened through OIDC provider
     /// `provider` (it was removed). The users stay.
     pub fn delete_provider_sessions(&self, provider: &str) -> Result<u64> {

@@ -81,6 +81,66 @@ test('api_906 register, inspect managed record, disable, and remove companion wi
   expect(putRes.status()).toBe(409);
   expect((await putRes.json()).code).toBe('managed_by_companion');
 
+  // T31.21: issue pairing bundle, rotate signing key, exercise companion endpoints, and introspect a companion-scoped API token.
+  await page.goto('/#/settings?tab=companions');
+  await card.getByTestId('companion-token-e2e-xdr').click();
+  const bundleBox = card.getByTestId('companion-pairing-bundle');
+  await expect(bundleBox).toBeVisible({ timeout: 15_000 });
+  const bundle = JSON.parse(await bundleBox.locator('pre').innerText()) as {
+    schema: string;
+    companion_id: string;
+    token: string;
+    jwks: { keys: { kid: string; status: string }[] };
+  };
+  expect(bundle.schema).toBe('wrendns.companion.pairing/1');
+  expect(bundle.companion_id).toBe('e2e-xdr');
+  expect(bundle.token.startsWith('wdt_')).toBe(true);
+  expect(bundle.jwks.keys.length).toBeGreaterThanOrEqual(1);
+
+  const compAuth = { Authorization: `Bearer ${bundle.token}` };
+  const selfRes = await page.request.get('/api/v1/companions/self', { headers: compAuth });
+  expect(selfRes.status()).toBe(200);
+  expect((await selfRes.json()).companion_id).toBe('e2e-xdr');
+
+  const keysRes = await page.request.get('/api/v1/companions/self/keys', { headers: compAuth });
+  expect(keysRes.status()).toBe(200);
+  expect((await keysRes.json()).keys.length).toBeGreaterThanOrEqual(1);
+
+  const entRes = await page.request.get('/api/v1/companions/self/entitlement', { headers: compAuth });
+  expect(entRes.status()).toBe(404);
+  expect((await entRes.json()).code).toBe('not_in_version_1');
+
+  await card.getByTestId('companion-rotate-keys').click();
+  await expect(card.getByTestId('companion-key-rotated')).toBeVisible({ timeout: 15_000 });
+
+  // Create a companion-scoped API-client token (`companion:e2e-xdr:operator`) in Settings → API tokens.
+  await page.goto('/#/settings?tab=tokens');
+  await page.getByLabel('Token name').fill('e2e-xdr-script');
+  await page.getByLabel('Kind').selectOption('companion');
+  await page.getByTestId('token-companion-id').selectOption('e2e-xdr');
+  await page.getByTestId('token-companion-role').selectOption('operator');
+  await page.getByRole('button', { name: 'Create token' }).click();
+  const createdToken = (await page.locator('.new-token code.token').innerText()).trim();
+  expect(createdToken.startsWith('tt_')).toBe(true);
+
+  // Refused on node routes, active on companion introspection with capped role.
+  const nodeRefuse = await page.request.get('/api/v1/overview', {
+    headers: { Authorization: `Bearer ${createdToken}` },
+  });
+  expect(nodeRefuse.status()).toBe(403);
+  const introRes = await page.request.post('/api/v1/companions/self/introspect', {
+    headers: compAuth,
+    data: { token: createdToken },
+  });
+  expect(introRes.status()).toBe(200);
+  const intro = await introRes.json();
+  expect(intro.active).toBe(true);
+  expect(intro.role).toBe('operator');
+
+  // Clean up the API token.
+  const tokRow = page.locator('tr', { hasText: 'e2e-xdr-script' });
+  await tokRow.getByRole('button', { name: 'Revoke' }).click();
+
   // Disable (non-weakening PATCH) and remove with P3 keep_record=true.
   await page.goto('/#/settings?tab=companions');
   await card.getByTestId('companion-disable-e2e-xdr').click();

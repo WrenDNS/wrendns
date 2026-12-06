@@ -70,6 +70,12 @@ enum Command {
         member_ips: Vec<IpAddr>,
         reply: oneshot::Sender<Result<RawDiscovery, Problem>>,
     },
+    /// REQ: API-906 (T31.21, §7.14.3, §8.5) — empty `POST /.well-known/wrendns-companion/v1/revoke`
+    /// hint telling the companion to refresh `self` and `keys` (rate-limited 1/min per companion).
+    RevokeHint {
+        companion: Box<CompanionConfig>,
+        member_ips: Vec<IpAddr>,
+    },
     Stop,
 }
 
@@ -84,11 +90,13 @@ impl std::fmt::Debug for WorkerHandle {
     }
 }
 
-/// REQ: API-906, CLU-004 (T31.20) — lazy `wrendns-companion` background runtime.
+/// REQ: API-906, CLU-004 (T31.20, T31.21) — lazy `wrendns-companion` background runtime and
+/// sealed per-node Ed25519 signing key store.
 #[derive(Debug, Default)]
 pub(crate) struct Runtime {
     snapshots: Arc<ArcSwap<BTreeMap<String, ProbeSnapshot>>>,
     worker: Mutex<Option<WorkerHandle>>,
+    pub(crate) keys: crate::companion_keys::KeyStore,
 }
 
 impl Runtime {
@@ -133,6 +141,27 @@ impl Runtime {
     /// Lock-free read of the latest per-companion probe states.
     pub(crate) fn snapshots(&self) -> Arc<BTreeMap<String, ProbeSnapshot>> {
         self.snapshots.load_full()
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.3, §8.5) — queues an empty `revoke` refresh hint to every
+    /// enabled companion on the `wrendns-companion` thread (never blocking callers or DNS).
+    pub(crate) fn send_revoke_hints(&self, cfg: &Config, member_ips: &[IpAddr]) {
+        let tx = {
+            let guard = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.as_ref().map(|h| h.tx.clone())
+        };
+        let Some(tx) = tx else {
+            return;
+        };
+        for c in &cfg.companion {
+            if !c.enabled {
+                continue;
+            }
+            let _ = tx.send(Command::RevokeHint {
+                companion: Box::new(c.clone()),
+                member_ips: member_ips.to_owned(),
+            });
+        }
     }
 
     /// REQ: API-906 (T31.20, §8.8) — renders `wrendns_companion_up{companion}` when companions
@@ -284,6 +313,7 @@ async fn worker_loop(
 ) {
     let mut tick = tokio::time::interval(PROBE_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_revoke: BTreeMap<String, std::time::Instant> = BTreeMap::new();
     loop {
         tokio::select! {
             _ = tick.tick() => {
@@ -299,9 +329,79 @@ async fn worker_loop(
                     let res = perform_discovery(req, &ips).await;
                     let _ = reply.send(res);
                 }
+                Some(Command::RevokeHint { companion, member_ips: ips }) => {
+                    let id = companion.id.to_string();
+                    let now = std::time::Instant::now();
+                    let ok = last_revoke
+                        .get(&id)
+                        .is_none_or(|prev| now.duration_since(*prev) >= Duration::from_secs(60));
+                    if ok {
+                        last_revoke.insert(id, now);
+                        send_one_revoke_hint(&companion, &ips).await;
+                    }
+                }
                 Some(Command::Stop) | None => break,
             }
         }
+    }
+}
+
+/// REQ: API-906 (T31.21, §7.14.3, §8.5) — sends an empty-body `POST
+/// /.well-known/wrendns-companion/v1/revoke` hint over the companion's registered transport.
+async fn send_one_revoke_hint(c: &CompanionConfig, member_ips: &[IpAddr]) {
+    let Ok(parsed) = parse_upstream(c.upstream.as_str()) else {
+        return;
+    };
+    let Ok(ips) = resolve_target_ips(&parsed, &c.address, member_ips).await else {
+        return;
+    };
+    let Some(&ip) = ips.first() else {
+        return;
+    };
+    let host_hdr = host_header_for(&parsed);
+    let req = format!(
+        "POST /.well-known/wrendns-companion/v1/revoke HTTP/1.1\r\nHost: {host_hdr}\r\nContent-Length: 0\r\nConnection: close\r\nUser-Agent: WrenDNS-Companion/1\r\n\r\n"
+    );
+    if parsed.https {
+        let Ok(verifier) = PinnedVerifier::new(&c.tls_pin) else {
+            return;
+        };
+        let provider = Arc::clone(&verifier.provider);
+        let Ok(builder) =
+            ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions()
+        else {
+            return;
+        };
+        let mut tls_cfg = builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth();
+        tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let Ok(sn) = ServerName::try_from(parsed.host.clone()) else {
+            return;
+        };
+        let _ = tokio::time::timeout(HTTP_TIMEOUT, async {
+            if let Ok(tcp) = TcpStream::connect((ip, parsed.port)).await
+                && let Ok(mut tls_stream) =
+                    TlsConnector::from(Arc::new(tls_cfg)).connect(sn, tcp).await
+            {
+                let _ = tls_stream.write_all(req.as_bytes()).await;
+                let _ = tls_stream.flush().await;
+                let mut sink = [0u8; 256];
+                let _ = tls_stream.read(&mut sink).await;
+            }
+        })
+        .await;
+    } else {
+        let _ = tokio::time::timeout(HTTP_TIMEOUT, async {
+            if let Ok(mut tcp) = TcpStream::connect((ip, parsed.port)).await {
+                let _ = tcp.write_all(req.as_bytes()).await;
+                let _ = tcp.flush().await;
+                let mut sink = [0u8; 256];
+                let _ = tcp.read(&mut sink).await;
+            }
+        })
+        .await;
     }
 }
 
@@ -849,7 +949,7 @@ fn unix_now_i64() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn format_rfc3339_unix(secs: i64) -> String {
+pub(crate) fn format_rfc3339_unix(secs: i64) -> String {
     let secs = secs.max(0);
     let days = secs / 86_400;
     let rem = secs % 86_400;
@@ -1906,6 +2006,8 @@ async fn apply_local_write(
 
     let state_write = Arc::clone(&state);
     let by_write = by.clone();
+    let del_write = to_delete_companions.clone();
+    let put_write = api_companions.clone();
     tokio::task::spawn_blocking(move || -> Result<(), Problem> {
         for rec_name in &records_to_delete {
             let _ = state_write.delete_managed(crate::managed::RECORD, rec_name, None);
@@ -1924,10 +2026,10 @@ async fn apply_local_write(
                 )
                 .map_err(|e| Problem::internal(e.to_string()))?;
         }
-        for id in &to_delete_companions {
+        for id in &del_write {
             let _ = state_write.delete_managed(crate::managed::COMPANION, id, None);
         }
-        for (id, comp) in &api_companions {
+        for (id, comp) in &put_write {
             let json = serde_json::to_string(comp).map_err(|e| Problem::internal(e.to_string()))?;
             state_write
                 .put_managed(
@@ -1946,11 +2048,29 @@ async fn apply_local_write(
     .await
     .map_err(|e| Problem::internal(format!("companion write worker failed: {e}")))??;
 
+    // REQ: API-906 (T31.21) — ensure cluster `registry_id` exists on first companion registration,
+    // keep companion token scopes in sync, tombstone removed companions (30d `companion_removed`),
+    // and send empty `revoke` hints when `Self` changes.
+    if !api_companions.is_empty() {
+        let _ = crate::companion_keys::ensure_registry_id(src);
+    }
+    if let Some(auth) = src.auth.get() {
+        for id in &to_delete_companions {
+            let _ = auth.tombstone_companion_token(id, now);
+        }
+        for (id, comp) in &api_companions {
+            let scopes: Vec<String> = comp.scopes.iter().map(|s| s.as_str().to_owned()).collect();
+            let _ = auth.update_companion_token_scopes(id, &scopes);
+        }
+    }
+
     // Trigger live reload so policy, device_dns, and companion probe thread update immediately.
     let (tx, rx) = oneshot::channel();
     if src.reload.send(tx).await.is_ok() {
         let _ = rx.await;
     }
+    let member_ips = member_ips_of(src);
+    src.companions.send_revoke_hints(&merged, &member_ips);
     Ok(())
 }
 

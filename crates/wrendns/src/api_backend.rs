@@ -5309,6 +5309,63 @@ impl Backend for ApiBackend {
         )
     }
 
+    fn companion_ticket_precheck(
+        &self,
+        id: &str,
+        role: wrendns_api::auth::Role,
+    ) -> Result<(), Problem> {
+        crate::companion_keys::ticket_precheck(&self.src, id, role)
+    }
+
+    fn companion_sign_ticket(
+        &self,
+        req: wrendns_api::companions_api::CompanionTicketSignInput,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionTicketAnswer, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::sign_ticket(&src, req) })
+    }
+
+    fn companion_self(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionSelf, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::build_self(&src, &id).await })
+    }
+
+    fn companion_keys(
+        &self,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::build_keys(&src).await })
+    }
+
+    fn companion_rotate_keys(
+        &self,
+        _by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::rotate_keys(&src).await })
+    }
+
+    fn companion_issue_token(
+        &self,
+        id: String,
+        _by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionPairingBundle, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::issue_pairing_bundle(&src, &id).await })
+    }
+
+    fn companion_registry_id(&self) -> Option<(String, String)> {
+        let id = crate::companion_keys::ensure_registry_id(&self.src).ok()?;
+        Some((crate::companion_keys::node_name_of(&self.src), id))
+    }
+
+    fn companion_member_removed(&self) {
+        crate::companion_keys::on_member_removed(&self.src);
+    }
+
     // REQ: OPS-004 (ADR-046) — "Check now" in Settings.
     fn check_updates(
         &self,

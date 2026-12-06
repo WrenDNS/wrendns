@@ -386,3 +386,260 @@ fn api_906_upgrade_gate_and_metrics_behavior() {
     );
     assert!(crate::upgrade_gate::describe_held(Some(&with_comp)).contains("companions: xdr"));
 }
+
+/// REQ: API-906 (T31.21 AC 1, AC 2, AC 3, AC 4a; §7.14.2, §7.14.4, §7.14.5, §8.5) — end-to-end
+/// Ed25519 JWS ticket signing & verification against `/self/keys` JWKS, exact §7.14.4 claims (no
+/// `cip`, `tenant` only when cloud-linked, `step_up_*` only on `step_up`), on-demand key rotation
+/// keeping retiring key in JWKS, `Self` same-site origin filtering, pairing bundle shape, and
+/// `503 secrets_locked` when the node's secrets store is locked.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_906_ticket_claims() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ring::signature::{ED25519, UnparsedPublicKey};
+    use wrendns_api::auth::Role;
+    use wrendns_api::companions_api::CompanionTicketSignInput;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut src = crate::http::tests::sources_in(dir.path());
+    let comp: CompanionConfig = serde_json::from_value(sample_companion_json(
+        "xdr",
+        "xdr.home.example.net",
+        "192.0.2.20",
+    ))
+    .unwrap();
+    let mut cfg = Config::default();
+    cfg.node.name = wrendns_config::SafeString::new("pi-01").unwrap();
+    cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    cfg.api.public_url =
+        Some(wrendns_config::SafeString::new("https://pi-01.home.example.net").unwrap());
+    cfg.api.tls = Some(wrendns_config::ApiTls {
+        self_signed: true,
+        cert: None,
+        key: None,
+    });
+    cfg.companion.push(comp);
+    src.config.store(Arc::new(cfg.clone()));
+
+    let state = Arc::new(wrendns_store::state::State::open(&dir.path().join("state.db")).unwrap());
+    let auth = Arc::new(Auth::new(
+        Arc::clone(&state),
+        wrendns_api::auth::Settings::default(),
+    ));
+    let _ = src.auth.set(Arc::clone(&auth));
+    // Unlock secrets store with a real data-directory key in `dir`.
+    let secrets = Arc::new(crate::secrets::SecretStore::with_env(
+        &cfg,
+        Arc::new(|_| None),
+        true,
+        false,
+    ));
+    src.secrets = secrets;
+    let src = Arc::new(src);
+    let backend = ApiBackend {
+        src: Arc::clone(&src),
+    };
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let nonce = "AAAAAAAAAAAAAAAAAAAAAA".to_owned();
+    let ans = backend
+        .companion_sign_ticket(CompanionTicketSignInput {
+            companion_id: "xdr".into(),
+            user_id: 7,
+            username: "alice".into(),
+            role: Role::Operator,
+            amr: vec!["pwd".into()],
+            auth_time: now - 100,
+            session_exp: now + 3600,
+            session_id_hash: vec![0x42; 32],
+            nonce: nonce.clone(),
+            purpose: "signin".into(),
+            step_up_at: None,
+            step_up_amr: None,
+            step_up_action: None,
+            now,
+        })
+        .await
+        .expect("ticket signed");
+    assert!(ans.ticket.len() <= 4096);
+    assert_eq!(ans.expires_at, now + 60);
+    assert_eq!(ans.session_exp, now + 3600);
+    assert_eq!(ans.sid.len(), 22);
+
+    // Fetch JWKS and verify signature & exact JWS header/claims.
+    let jwks = backend.companion_keys().await.expect("keys");
+    assert_eq!(jwks.schema, "wrendns.companion.keys/1");
+    assert_eq!(jwks.node, "pi-01");
+    assert_eq!(jwks.keys.len(), 1);
+    assert_eq!(jwks.keys[0].status, "current");
+
+    let parts: Vec<&str> = ans.ticket.split('.').collect();
+    assert_eq!(parts.len(), 3);
+    let hdr: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+    assert_eq!(
+        hdr.as_object().unwrap().len(),
+        3,
+        "no extra JWS header keys"
+    );
+    assert_eq!(hdr["alg"], "EdDSA");
+    assert_eq!(hdr["typ"], "wrendns-companion-ticket+jwt");
+    assert_eq!(hdr["kid"], jwks.keys[0].kid);
+
+    let sig = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+    let pub_raw = URL_SAFE_NO_PAD.decode(&jwks.keys[0].x).unwrap();
+    let pk = UnparsedPublicKey::new(&ED25519, &pub_raw);
+    pk.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
+        .expect("Ed25519 signature verifies against JWKS");
+
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+    assert!(claims["iss"].as_str().unwrap().starts_with("wrendns:reg:"));
+    assert_eq!(claims["aud"], "wrendns-companion:xdr");
+    assert_eq!(claims["node"], "pi-01");
+    assert_eq!(claims["via"], "lan");
+    assert_eq!(claims["kind"], "user");
+    assert!(
+        claims.get("tenant").is_none(),
+        "unlinked cluster omits tenant"
+    );
+    assert!(claims.get("cip").is_none(), "tickets never carry cip");
+    assert_eq!(claims["sub"], "user:7");
+    assert_eq!(claims["name"], "alice");
+    assert_eq!(claims["role"], "operator");
+    assert_eq!(claims["perms"], json!([]));
+    assert_eq!(claims["amr"], json!(["pwd"]));
+    assert_eq!(claims["auth_time"], now - 100);
+    assert_eq!(claims["sid"], ans.sid);
+    assert_eq!(claims["session_exp"], now + 3600);
+    assert_eq!(claims["purpose"], "signin");
+    assert!(claims.get("step_up_at").is_none());
+    assert!(claims.get("step_up_amr").is_none());
+    assert!(claims.get("step_up_action").is_none());
+    assert_eq!(claims["nonce"], nonce);
+    assert_eq!(claims["iat"], now);
+    assert_eq!(claims["exp"], now + 60);
+    assert_eq!(claims["jti"].as_str().unwrap().len(), 22);
+
+    // Step-up ticket includes step_up_at, step_up_amr, step_up_action.
+    let step_ans = backend
+        .companion_sign_ticket(CompanionTicketSignInput {
+            companion_id: "xdr".into(),
+            user_id: 7,
+            username: "alice".into(),
+            role: Role::Operator,
+            amr: vec!["pwd".into()],
+            auth_time: now - 100,
+            session_exp: now + 3600,
+            session_id_hash: vec![0x42; 32],
+            nonce: nonce.clone(),
+            purpose: "step_up".into(),
+            step_up_at: Some(now),
+            step_up_amr: Some(vec!["pwd".into(), "otp".into()]),
+            step_up_action: Some("purge_ci".into()),
+            now,
+        })
+        .await
+        .expect("step_up ticket signed");
+    let sp: Vec<&str> = step_ans.ticket.split('.').collect();
+    let sclaims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(sp[1]).unwrap()).unwrap();
+    assert_eq!(sclaims["purpose"], "step_up");
+    assert_eq!(sclaims["step_up_at"], now);
+    assert_eq!(sclaims["step_up_amr"], json!(["pwd", "otp"]));
+    assert_eq!(sclaims["step_up_action"], "purge_ci");
+
+    // Self endpoint filters same-site `frame_origins` vs all `launch_origins`.
+    let self_view = backend.companion_self("xdr".into()).await.expect("self");
+    assert_eq!(self_view.schema, "wrendns.companion.self/1");
+    assert_eq!(self_view.contract, 1);
+    assert!(
+        self_view
+            .frame_origins
+            .contains(&"https://pi-01.home.example.net".to_owned())
+    );
+    assert!(!self_view.frame_origins.iter().any(|o| o.contains(".local")));
+    assert!(
+        self_view
+            .launch_origins
+            .iter()
+            .any(|o| o.contains("pi-01.local"))
+    );
+    assert_eq!(self_view.shells.len(), 1);
+    assert_eq!(self_view.product, None);
+    assert!(!self_view.linked);
+
+    // Pairing bundle has exact v1 shape and issues a live `wdt_…` token.
+    let bundle = backend
+        .companion_issue_token("xdr".into(), "admin".into())
+        .await
+        .expect("pairing bundle");
+    assert_eq!(bundle.schema, "wrendns.companion.pairing/1");
+    assert_eq!(bundle.contract, 1);
+    assert!(bundle.token.starts_with("wdt_"));
+    assert_eq!(bundle.jwks.keys.len(), 1);
+    assert!(
+        bundle
+            .frame_origins
+            .contains(&"https://pi-01.home.example.net".to_owned())
+    );
+
+    // On-demand key rotation moves old key to `retiring` and activates a new `current` key.
+    let rotated = backend
+        .companion_rotate_keys("admin".into())
+        .await
+        .expect("rotate keys");
+    assert_eq!(rotated.keys.len(), 2);
+    assert!(
+        rotated
+            .keys
+            .iter()
+            .any(|k| k.kid == jwks.keys[0].kid && k.status == "retiring")
+    );
+    let new_cur = rotated
+        .keys
+        .iter()
+        .find(|k| k.status == "current")
+        .expect("new current key");
+    assert_ne!(new_cur.kid, jwks.keys[0].kid);
+
+    // Locked secret store returns 503 secrets_locked without panicking.
+    let mut locked_cfg = cfg;
+    locked_cfg.node.secrets_key_file =
+        wrendns_config::SafeString::new(dir.path().join("missing-key-file").to_str().unwrap())
+            .unwrap();
+    let mut locked_src = crate::http::tests::sources_in(dir.path());
+    locked_src.config.store(Arc::new(locked_cfg.clone()));
+    let _ = locked_src.auth.set(Arc::clone(&auth));
+    let locked_secrets = Arc::new(crate::secrets::SecretStore::with_env(
+        &locked_cfg,
+        Arc::new(|_| None),
+        false,
+        false,
+    ));
+    locked_src.secrets = locked_secrets;
+    let locked_backend = ApiBackend {
+        src: Arc::new(locked_src),
+    };
+    let locked_err = locked_backend
+        .companion_sign_ticket(CompanionTicketSignInput {
+            companion_id: "xdr".into(),
+            user_id: 7,
+            username: "alice".into(),
+            role: Role::Operator,
+            amr: vec!["pwd".into()],
+            auth_time: now,
+            session_exp: now + 3600,
+            session_id_hash: vec![0x42; 32],
+            nonce,
+            purpose: "signin".into(),
+            step_up_at: None,
+            step_up_amr: None,
+            step_up_action: None,
+            now,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(locked_err.code, Code::SecretsLocked);
+}

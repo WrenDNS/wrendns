@@ -20,7 +20,9 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::Shared;
 use crate::auth::routes::{body, is_https, principal, reason, remote};
-use crate::auth::{Auth, Role, ThroughTunnel, Via};
+use crate::auth::{
+    Auth, CompanionEndedEntry, CompanionIntrospectOutcome, Role, ThroughTunnel, Via, valid_nonce,
+};
 use crate::problem::{Code, Problem};
 
 /// A companion menu entry as exposed by `GET /api/v1/companions` and discovery manifests.
@@ -302,6 +304,196 @@ pub struct CompanionDeleteQuery {
     pub keep_record: bool,
 }
 
+// ---- T31.21 contract v1 shapes (§7.14.2, §7.14.5 — exact snake_case wire format)
+
+/// Per-member shell origins exposed in `Self` and `Pairing` (§7.14.2, §7.14.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionShellOrigins {
+    pub node: String,
+    pub frame: Vec<String>,
+    pub launch: Vec<String>,
+}
+
+/// One cluster member entry in `Keys` and `Pairing` (§7.14.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionMemberInfo {
+    pub node: String,
+    pub api: Vec<String>,
+    pub tls_pins: Vec<String>,
+}
+
+/// One Ed25519 OKP JWK entry in `Keys` and `Pairing` (§7.14.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionJwk {
+    pub kty: String,
+    pub crv: String,
+    pub x: String,
+    pub kid: String,
+    pub alg: String,
+    #[serde(rename = "use")]
+    pub key_use: String,
+    pub node: String,
+    pub status: String,
+}
+
+/// Nested JWK Set inside a pairing bundle (§7.14.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionJwks {
+    pub keys: Vec<CompanionJwk>,
+}
+
+/// Answer of `GET /api/v1/companions/self/keys` and `POST /api/v1/companions/keys/rotate`
+/// (§7.14.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionKeys {
+    pub schema: String,
+    pub node: String,
+    pub keys: Vec<CompanionJwk>,
+    pub members: Vec<CompanionMemberInfo>,
+    pub time: String,
+}
+
+/// Answer of `GET /api/v1/companions/self` (§7.14.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionSelf {
+    pub schema: String,
+    pub contract: u32,
+    pub companion_id: String,
+    pub label: String,
+    pub issuer: String,
+    pub node: String,
+    pub enabled: bool,
+    pub upstream: String,
+    pub record: String,
+    pub min_role: String,
+    pub claims: Vec<String>,
+    pub scopes: Vec<String>,
+    /// `null` in version 1 (entitlements wait for T36.18, §7.14.13).
+    pub product: Option<String>,
+    pub linked: bool,
+    pub frame_origins: Vec<String>,
+    pub launch_origins: Vec<String>,
+    pub shells: Vec<CompanionShellOrigins>,
+    pub time: String,
+}
+
+/// Pairing bundle returned once by `POST /api/v1/companions/{id}/token` (§7.14.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionPairingBundle {
+    pub schema: String,
+    pub contract: u32,
+    pub companion_id: String,
+    pub label: String,
+    pub issuer: String,
+    pub token: String,
+    pub upstream: String,
+    pub members: Vec<CompanionMemberInfo>,
+    pub jwks: CompanionJwks,
+    pub frame_origins: Vec<String>,
+    pub launch_origins: Vec<String>,
+    pub shells: Vec<CompanionShellOrigins>,
+    pub created_at: String,
+}
+
+/// Step-up re-authentication credentials supplied in `TicketRequest.reauth` (§7.14.2).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
+pub struct CompanionTicketReauth {
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub otp: Option<String>,
+    #[serde(default)]
+    pub oidc_proof: Option<String>,
+}
+
+/// Request body of `POST /api/v1/companions/{id}/ticket` (§7.14.2).
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub struct CompanionTicketRequest {
+    pub nonce: String,
+    pub purpose: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub require_second_factor: Option<bool>,
+    #[serde(default)]
+    pub reauth: Option<CompanionTicketReauth>,
+}
+
+/// Answer of `POST /api/v1/companions/{id}/ticket` (§7.14.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionTicketAnswer {
+    pub ticket: String,
+    pub sid: String,
+    pub expires_at: u64,
+    pub session_exp: u64,
+}
+
+/// Verified ticket signing inputs handed from the API layer to [`crate::Backend::companion_sign_ticket`].
+#[derive(Debug, Clone)]
+pub struct CompanionTicketSignInput {
+    pub companion_id: String,
+    pub user_id: i64,
+    pub username: String,
+    pub role: Role,
+    pub amr: Vec<String>,
+    pub auth_time: u64,
+    pub session_exp: u64,
+    pub session_id_hash: Vec<u8>,
+    pub nonce: String,
+    pub purpose: String,
+    pub step_up_at: Option<u64>,
+    pub step_up_amr: Option<Vec<String>>,
+    pub step_up_action: Option<String>,
+    pub now: u64,
+}
+
+/// Query parameters for `GET /api/v1/companions/self/ended-sessions` (§7.14.2).
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct CompanionEndedQuery {
+    #[serde(default)]
+    pub since: Option<String>,
+}
+
+/// Answer of `GET /api/v1/companions/self/ended-sessions` (§7.14.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionEndedSessions {
+    pub node: String,
+    pub cursor: String,
+    pub more: bool,
+    pub ended: Vec<CompanionEndedEntry>,
+}
+
+/// Request body of `POST /api/v1/companions/self/introspect` (§7.14.2).
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub struct CompanionIntrospectRequest {
+    pub token: String,
+}
+
+/// Answer of `POST /api/v1/companions/self/introspect` (§7.14.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionIntrospectAnswer {
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exp: Option<u64>,
+}
+
+/// Answer of `POST /api/v1/companions/self/token/rotated` (§7.14.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionRotatedToken {
+    pub token: String,
+}
+
 fn bare_host(host_hdr: &str) -> String {
     let trimmed = host_hdr.trim();
     let without_port = trimmed
@@ -428,22 +620,77 @@ pub(crate) struct CompanionsState {
     auth: Arc<Auth>,
 }
 
-/// Viewer+ read route (`GET /api/v1/companions`).
+/// Viewer+ and companion-token routes (`GET /api/v1/companions`, `POST /{id}/ticket`, and
+/// `/api/v1/companions/self*`).
 pub(crate) fn read_routes(backend: Shared, auth: Arc<Auth>) -> Router {
     Router::new()
         .route("/api/v1/companions", get(list_companions))
+        .route(
+            "/api/v1/companions/{id}/ticket",
+            post(issue_companion_ticket),
+        )
+        .route("/api/v1/companions/self", get(companion_self))
+        .route("/api/v1/companions/self/keys", get(companion_self_keys))
+        .route(
+            "/api/v1/companions/self/ended-sessions",
+            get(companion_self_ended_sessions),
+        )
+        .route(
+            "/api/v1/companions/self/introspect",
+            post(companion_self_introspect),
+        )
+        .route(
+            "/api/v1/companions/self/token/rotated",
+            post(companion_self_rotated_token),
+        )
+        .route(
+            "/api/v1/companions/self/entitlement",
+            get(companion_self_entitlement),
+        )
         .with_state(CompanionsState { backend, auth })
 }
 
-/// Admin write/discovery routes (`POST /discover`, `PATCH /{id}`, `DELETE /{id}`).
+/// Admin write/discovery/token/key-rotation routes.
 pub(crate) fn admin_routes(backend: Shared, auth: Arc<Auth>) -> Router {
     Router::new()
         .route("/api/v1/companions/discover", post(discover_companion))
+        .route(
+            "/api/v1/companions/keys/rotate",
+            post(rotate_companion_keys),
+        )
+        .route("/api/v1/companions/{id}/token", post(issue_companion_token))
         .route(
             "/api/v1/companions/{id}",
             patch(patch_companion).delete(delete_companion),
         )
         .with_state(CompanionsState { backend, auth })
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn require_companion_token(
+    ext: &axum::http::Extensions,
+) -> Result<crate::auth::CompanionGrant, Problem> {
+    let p = principal(ext)?;
+    p.companion.ok_or_else(|| {
+        Problem::new(
+            Code::CompanionTokenRefused,
+            "this endpoint requires a companion token",
+        )
+        .hint("Send Authorization: Bearer wdt_… from the companion's pairing bundle.")
+    })
+}
+
+fn valid_step_up_action(action: &str) -> bool {
+    !action.is_empty() && action.len() <= 64 && action.bytes().all(|b| (0x20..=0x7E).contains(&b))
+}
+
+fn valid_step_up_reason(reason: &str) -> bool {
+    !reason.is_empty() && reason.chars().count() <= 64 && !reason.chars().any(char::is_control)
 }
 
 /// REQ: API-906 (T31.20) — list registered companion pages.
@@ -610,6 +857,437 @@ pub(crate) async fn delete_companion(
     let detail = serde_json::json!({ "id": id, "keepRecord": q.keep_record });
     st.auth.record(&actor, "companion.removed", &id, &detail);
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// REQ: API-906 (T31.21, §7.14.2, §7.14.5) — issue or rotate a companion's pairing bundle.
+///
+/// Generates a new companion token (`wdt_…`), immediately invalidating any previous token for
+/// that companion, and returns the version 1 pairing bundle once (including the cluster's current
+/// member list, Ed25519 JWKS, `frame_origins`, `launch_origins`, and per-member `shells`).
+/// Interactive administrator sessions only; refused to agent tokens and over the remote tunnel.
+#[utoipa::path(post, path = "/api/v1/companions/{id}/token", tag = "config",
+    params(("id" = String, Path, description = "Companion identifier.")),
+    responses(
+        (status = 200, body = CompanionPairingBundle, description = "Fresh version 1 pairing bundle (shown once)."),
+        (status = 403, body = Problem, description = "Admin session required; refused to agents and over the relay."),
+        (status = 404, body = Problem, description = "No companion with that ID."),
+        (status = 503, body = Problem, description = "Node secrets store is locked.")
+    ))]
+pub(crate) async fn issue_companion_token(
+    State(st): State<CompanionsState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Result<Json<CompanionPairingBundle>, Problem> {
+    let p = require_admin_session(&ext)?;
+    let bundle = st
+        .backend
+        .companion_issue_token(id.clone(), p.username.clone())
+        .await?;
+    let actor = crate::auth::Actor {
+        name: p.username,
+        kind: "session",
+        remote: Some(remote(&st.auth, &ext, &headers).to_string()),
+        reason: reason(&headers),
+    };
+    st.auth.record(
+        &actor,
+        "companion.token_rotated",
+        &id,
+        &serde_json::json!({ "id": id }),
+    );
+    Ok(Json(bundle))
+}
+
+/// REQ: API-906 (T31.21, §8.5) — rotate this node's Ed25519 companion ticket signing key on demand.
+///
+/// Promotes the next signing key (or generates a fresh Ed25519 key in the sealed secret store),
+/// keeps the retired key in the JWKS for 24 hours, and returns the updated JWKS and member list.
+/// Interactive administrator sessions only; refused to agent tokens and over the remote tunnel.
+#[utoipa::path(post, path = "/api/v1/companions/keys/rotate", tag = "config",
+    responses(
+        (status = 200, body = CompanionKeys, description = "Updated JWKS and member list after rotation."),
+        (status = 403, body = Problem, description = "Admin session required; refused to agents and over the relay."),
+        (status = 503, body = Problem, description = "Node secrets store is locked.")
+    ))]
+pub(crate) async fn rotate_companion_keys(
+    State(st): State<CompanionsState>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Result<Json<CompanionKeys>, Problem> {
+    let p = require_admin_session(&ext)?;
+    let keys = st.backend.companion_rotate_keys(p.username.clone()).await?;
+    let actor = crate::auth::Actor {
+        name: p.username,
+        kind: "session",
+        remote: Some(remote(&st.auth, &ext, &headers).to_string()),
+        reason: reason(&headers),
+    };
+    st.auth.record(
+        &actor,
+        "companion.key_rotated",
+        &keys.node,
+        &serde_json::json!({ "node": keys.node }),
+    );
+    Ok(Json(keys))
+}
+
+/// REQ: API-906 (T31.21, §7.14.2, §7.14.4, §7.14.6) — mint a short-lived signed handoff ticket.
+///
+/// Issues a 60-second compact `EdDSA` JWS ticket bound to the companion's pre-session `nonce` for an
+/// interactive browser session over HTTPS (`Sec-Fetch-Site: same-origin` required). Supports
+/// `purpose: "signin"` and `purpose: "step_up"` (verifying fresh password/TOTP or OIDC re-auth
+/// proof, enforcing the 30-second step-up cooldown and 10/minute per-session ticket rate limit).
+#[utoipa::path(post, path = "/api/v1/companions/{id}/ticket", tag = "config",
+    params(("id" = String, Path, description = "Companion identifier.")),
+    request_body = CompanionTicketRequest,
+    responses(
+        (status = 200, body = CompanionTicketAnswer, description = "Signed handoff ticket."),
+        (status = 400, body = Problem, description = "Bad request or invalid 22-char base64url nonce."),
+        (status = 403, body = Problem, description = "HTTPS required, non-interactive credential, below min_role, step-up failed, or unlicensed."),
+        (status = 404, body = Problem, description = "Companion not found or disabled."),
+        (status = 429, body = Problem, description = "Ticket rate limit (10/min) or 30 s step-up cooldown."),
+        (status = 503, body = Problem, description = "Node secrets store is locked.")
+    ))]
+#[allow(clippy::too_many_lines)] // linear validation & refusal sequence matching §7.14.2 table
+pub(crate) async fn issue_companion_ticket(
+    State(st): State<CompanionsState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    raw: Result<Json<CompanionTicketRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<CompanionTicketAnswer>, Problem> {
+    let p = principal(&ext)?;
+    // §7.14.2: Fetch Metadata `Sec-Fetch-Site: same-origin` required.
+    let sfs = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase());
+    if sfs.as_deref() != Some("same-origin") {
+        return Err(Problem::new(
+            Code::CrossSiteRefused,
+            "companion tickets require Sec-Fetch-Site: same-origin",
+        )
+        .hint("Open the companion from this node's own HTTPS web UI."));
+    }
+    if p.display.is_some()
+        || p.agent.is_some()
+        || p.companion.is_some()
+        || !matches!(p.via, Via::Session { .. })
+    {
+        return Err(Problem::new(
+            Code::SessionNotInteractive,
+            "companion tickets require an interactive browser session",
+        )
+        .hint(
+            "Sign in to the web UI; API tokens, HTTP Basic, and wall displays cannot mint tickets.",
+        ));
+    }
+    if !is_https(&st.auth, &ext, &headers) {
+        return Err(Problem::new(
+            Code::CompanionNeedsHttps,
+            "companion tickets require an HTTPS shell origin",
+        )
+        .hint("Enable HTTPS on this node's UI listener or open WrenDNS over HTTPS."));
+    }
+    let req = body(raw)?;
+    if !valid_nonce(&req.nonce) {
+        return Err(Problem::new(
+            Code::BadNonce,
+            "`nonce` must be 22 unpadded base64url characters (16 random bytes)",
+        ));
+    }
+    let is_step_up = match req.purpose.as_str() {
+        "signin" => {
+            if req.reason.is_some()
+                || req.action.is_some()
+                || req.require_second_factor.is_some()
+                || req.reauth.is_some()
+            {
+                return Err(Problem::invalid(
+                    "`reason`, `action`, `require_second_factor`, and `reauth` are only allowed for purpose `step_up`",
+                ));
+            }
+            false
+        }
+        "step_up" => {
+            if let Some(a) = &req.action
+                && !valid_step_up_action(a)
+            {
+                return Err(Problem::invalid(
+                    "`action` must be 1 to 64 printable ASCII characters",
+                ));
+            }
+            if let Some(r) = &req.reason
+                && !valid_step_up_reason(r)
+            {
+                return Err(Problem::invalid(
+                    "`reason` must be 1 to 64 non-control characters",
+                ));
+            }
+            true
+        }
+        _ => {
+            return Err(Problem::invalid("`purpose` must be `signin` or `step_up`"));
+        }
+    };
+    let auth_for_snap = Arc::clone(&st.auth);
+    let p_for_snap = p.clone();
+    let snap = tokio::task::spawn_blocking(move || auth_for_snap.session_snapshot(&p_for_snap))
+        .await
+        .unwrap_or_else(|e| Err(Problem::internal(format!("session check failed: {e}"))))?
+        .ok_or_else(|| {
+            Problem::new(
+                Code::SessionNotInteractive,
+                "companion tickets require an active interactive session",
+            )
+        })?;
+    // Pre-check companion existence, enabled state, licensed status, and min_role before
+    // consuming rate-limit budget or prompting step-up lockout counters.
+    st.backend.companion_ticket_precheck(&id, snap.role)?;
+    let now = now_secs();
+    let session_key = Auth::session_key(&p).unwrap_or_default();
+    st.auth
+        .check_companion_ticket_rate(&session_key, &id, now)?;
+    let (step_up_at, step_up_amr, step_up_action) = if is_step_up {
+        st.auth
+            .check_companion_step_up_cooldown(&session_key, &id, now)?;
+        let reauth = req.reauth.unwrap_or_default();
+        let req_2fa = req.require_second_factor.unwrap_or(false);
+        let client_ip = remote(&st.auth, &ext, &headers);
+        let auth_for_step = Arc::clone(&st.auth);
+        let p_for_step = p.clone();
+        let amr = tokio::task::spawn_blocking(move || {
+            auth_for_step.verify_companion_step_up(
+                &p_for_step,
+                reauth.password.as_deref(),
+                reauth.otp.as_deref(),
+                reauth.oidc_proof.as_deref(),
+                req_2fa,
+                client_ip,
+                now,
+            )
+        })
+        .await
+        .unwrap_or_else(|e| Err(Problem::internal(format!("step-up worker failed: {e}"))))?;
+        st.auth.record_companion_step_up(&session_key, &id, now);
+        (Some(now), Some(amr), req.action)
+    } else {
+        (None, None, None)
+    };
+    let input = CompanionTicketSignInput {
+        companion_id: id,
+        user_id: snap.user_id,
+        username: snap.username,
+        role: snap.role,
+        amr: snap.amr,
+        auth_time: snap.created,
+        session_exp: snap.expires,
+        session_id_hash: snap.id_hash,
+        nonce: req.nonce,
+        purpose: req.purpose,
+        step_up_at,
+        step_up_amr,
+        step_up_action,
+        now,
+    };
+    let ans = st.backend.companion_sign_ticket(input).await?;
+    Ok(Json(ans))
+}
+
+/// REQ: API-906 (T31.21, §7.14.2) — companion self-configuration and shell origins.
+///
+/// Authenticated by a companion token (`wdt_…`). Returns this companion's registry entry, issuer,
+/// answering node name, whether the cluster is linked to WrenDNS Cloud, and the node-filtered
+/// `frame_origins` (same-site HTTPS shells), `launch_origins` (all HTTPS shells), and per-member
+/// `shells`.
+#[utoipa::path(get, path = "/api/v1/companions/self", tag = "config",
+    responses(
+        (status = 200, body = CompanionSelf, description = "Companion self view and shell origins."),
+        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 403, body = Problem, description = "Companion token required.")
+    ))]
+pub(crate) async fn companion_self(
+    State(st): State<CompanionsState>,
+    ext: axum::http::Extensions,
+) -> Result<Json<CompanionSelf>, Problem> {
+    let grant = require_companion_token(&ext)?;
+    let ans = st.backend.companion_self(grant.companion_id).await?;
+    Ok(Json(ans))
+}
+
+/// REQ: API-906 (T31.21, §7.14.2, §7.14.5) — cluster Ed25519 JWKS and member list for companions.
+///
+/// Authenticated by a companion token (`wdt_…`). Returns the Ed25519 public signing keys for this
+/// node and reachable cluster members together with the sorted `members` list (`node`, `api`,
+/// `tls_pins`) so the companion can verify tickets and refresh member membership by majority rule.
+#[utoipa::path(get, path = "/api/v1/companions/self/keys", tag = "config",
+    responses(
+        (status = 200, body = CompanionKeys, description = "Cluster Ed25519 JWKS and member list."),
+        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 403, body = Problem, description = "Companion token required."),
+        (status = 503, body = Problem, description = "Node secrets store is locked.")
+    ))]
+pub(crate) async fn companion_self_keys(
+    State(st): State<CompanionsState>,
+    ext: axum::http::Extensions,
+) -> Result<Json<CompanionKeys>, Problem> {
+    let _grant = require_companion_token(&ext)?;
+    let keys = st.backend.companion_keys().await?;
+    Ok(Json(keys))
+}
+
+/// REQ: API-906 (T31.21, §7.14.2, §7.14.6) — poll ended interactive node sessions for revocation.
+///
+/// Authenticated by a companion token (`wdt_…`). Returns up to 500 ended-session entries from the
+/// last 24 hours (`sid`, `at`, `reason`), oldest first, starting after `since`. A cursor older
+/// than 24 hours answers `410 cursor_expired` so the companion resets by calling without `since`.
+#[utoipa::path(get, path = "/api/v1/companions/self/ended-sessions", tag = "config",
+    params(CompanionEndedQuery),
+    responses(
+        (status = 200, body = CompanionEndedSessions, description = "Ended session entries and next cursor."),
+        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 403, body = Problem, description = "Companion token required."),
+        (status = 410, body = Problem, description = "Cursor expired (older than 24 hours).")
+    ))]
+pub(crate) async fn companion_self_ended_sessions(
+    State(st): State<CompanionsState>,
+    Query(q): Query<CompanionEndedQuery>,
+    ext: axum::http::Extensions,
+) -> Result<Json<CompanionEndedSessions>, Problem> {
+    let grant = require_companion_token(&ext)?;
+    let (node, registry_id) = st
+        .backend
+        .companion_registry_id()
+        .ok_or_else(|| Problem::unavailable("companion registry is not available on this node"))?;
+    let auth = Arc::clone(&st.auth);
+    let comp_id = grant.companion_id;
+    let since = q.since;
+    let now = now_secs();
+    let (cursor, more, ended) = tokio::task::spawn_blocking(move || {
+        auth.ended_sessions_for(&registry_id, &comp_id, since.as_deref(), now)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        Err(Problem::internal(format!(
+            "ended-sessions read failed: {e}"
+        )))
+    })?;
+    Ok(Json(CompanionEndedSessions {
+        node,
+        cursor,
+        more,
+        ended,
+    }))
+}
+
+/// REQ: API-906 (T31.21, §7.13, §7.14.2, Q8) — introspect a companion-scoped API-client token.
+///
+/// Authenticated by a companion token (`wdt_…`). Returns `active: true` with `sub`, `owner`,
+/// `name`, capped `role`, and optional `exp` ONLY when `token` is a valid WrenDNS API token whose
+/// sole scope is `companion:<calling_companion_id>:<max_role>`. Every other token returns
+/// `{"active": false}`.
+#[utoipa::path(post, path = "/api/v1/companions/self/introspect", tag = "config",
+    request_body = CompanionIntrospectRequest,
+    responses(
+        (status = 200, body = CompanionIntrospectAnswer, description = "Introspection verdict."),
+        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 403, body = Problem, description = "Companion token required.")
+    ))]
+pub(crate) async fn companion_self_introspect(
+    State(st): State<CompanionsState>,
+    ext: axum::http::Extensions,
+    raw: Result<Json<CompanionIntrospectRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<CompanionIntrospectAnswer>, Problem> {
+    let grant = require_companion_token(&ext)?;
+    let req = body(raw)?;
+    let auth = Arc::clone(&st.auth);
+    let caller_id = grant.companion_id;
+    let now = now_secs();
+    let outcome = tokio::task::spawn_blocking(move || {
+        auth.introspect_companion_token(&caller_id, &req.token, now)
+    })
+    .await
+    .unwrap_or_else(|e| Err(Problem::internal(format!("introspect worker failed: {e}"))))?;
+    let ans = match outcome {
+        CompanionIntrospectOutcome::Inactive => CompanionIntrospectAnswer {
+            active: false,
+            sub: None,
+            owner: None,
+            name: None,
+            role: None,
+            exp: None,
+        },
+        CompanionIntrospectOutcome::Active {
+            sub,
+            owner,
+            name,
+            role,
+            exp,
+        } => CompanionIntrospectAnswer {
+            active: true,
+            sub: Some(sub),
+            owner: Some(owner),
+            name: Some(name),
+            role: Some(role.as_str().to_owned()),
+            exp,
+        },
+    };
+    Ok(Json(ans))
+}
+
+/// REQ: API-906 (T31.21, §7.14.2, §7.14.5, §8.5) — pull a rotated companion token once.
+///
+/// Authenticated once with the previous companion token within 24 hours after a cluster member
+/// removal. Returns the replacement token once. A second call with the old token revokes both the
+/// old and new tokens and answers `409 token_already_pulled`.
+#[utoipa::path(post, path = "/api/v1/companions/self/token/rotated", tag = "config",
+    responses(
+        (status = 200, body = CompanionRotatedToken, description = "New companion token (returned once)."),
+        (status = 401, body = Problem, description = "Invalid, expired, or removed companion token."),
+        (status = 409, body = Problem, description = "Rotated token was already pulled; both tokens revoked.")
+    ))]
+pub(crate) async fn companion_self_rotated_token(
+    State(st): State<CompanionsState>,
+    ext: axum::http::Extensions,
+) -> Result<Json<CompanionRotatedToken>, Problem> {
+    let grant = require_companion_token(&ext)?;
+    if !grant.rotated_pull_only {
+        return Err(Problem::new(
+            Code::TokenInvalid,
+            "no rotated token is waiting to be pulled for this token",
+        ));
+    }
+    let auth = Arc::clone(&st.auth);
+    let comp_id = grant.companion_id;
+    let now = now_secs();
+    let token =
+        tokio::task::spawn_blocking(move || auth.pull_rotated_companion_token(&comp_id, now))
+            .await
+            .unwrap_or_else(|e| Err(Problem::internal(format!("token pull failed: {e}"))))?;
+    Ok(Json(CompanionRotatedToken { token }))
+}
+
+/// REQ: API-906 (T31.21, §7.14.2, §7.14.13) — fetch this companion's cloud-signed entitlement.
+///
+/// Authenticated by a companion token (`wdt_…`). Answers `404 not_in_version_1` until the T36.18
+/// platform-channel entitlement statements are wired.
+#[utoipa::path(get, path = "/api/v1/companions/self/entitlement", tag = "config",
+    responses(
+        (status = 404, body = Problem, description = "Not active in version 1 (entitlements wait for T36.18)."),
+        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 403, body = Problem, description = "Companion token required.")
+    ))]
+pub(crate) async fn companion_self_entitlement(
+    State(_st): State<CompanionsState>,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    let _grant = require_companion_token(&ext)?;
+    Err(Problem::new(
+        Code::NotInVersion1,
+        "cloud-signed companion entitlements are not active until the T36.18 platform channel is wired",
+    )
+    .hint("Version 1 companions register without a licensed `product` field."))
 }
 
 #[cfg(test)]

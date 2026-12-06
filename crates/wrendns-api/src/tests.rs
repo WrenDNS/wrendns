@@ -1238,6 +1238,126 @@ impl Backend for Fake {
     fn companion_origins(&self) -> Vec<String> {
         self.companion_origins.lock().unwrap().clone()
     }
+    fn companion_ticket_precheck(&self, id: &str, role: auth::Role) -> Result<(), Problem> {
+        let list = self.companions.lock().unwrap();
+        let Some(c) = list
+            .iter()
+            .find(|c| c.id == id && c.enabled.unwrap_or(true))
+        else {
+            return Err(Problem::new(
+                problem::Code::CompanionNotFound,
+                format!("no enabled companion `{id}`"),
+            ));
+        };
+        if c.product.is_some() {
+            return Err(Problem::new(
+                problem::Code::CompanionNeedsCloudLink,
+                format!("companion `{id}` requires a WrenDNS Cloud link"),
+            ));
+        }
+        let min = match c.min_role.as_deref().unwrap_or("viewer") {
+            "admin" => auth::Role::Admin,
+            "operator" => auth::Role::Operator,
+            _ => auth::Role::Viewer,
+        };
+        if role < min {
+            return Err(Problem::new(
+                problem::Code::BelowMinRole,
+                "role below companion minimum",
+            ));
+        }
+        Ok(())
+    }
+    fn companion_sign_ticket(
+        &self,
+        req: companions_api::CompanionTicketSignInput,
+    ) -> BoxFuture<Result<companions_api::CompanionTicketAnswer, Problem>> {
+        let sid = auth::companion_sid(
+            "test-registry-00000001",
+            &req.companion_id,
+            &req.session_id_hash,
+        );
+        let payload = serde_json::json!({
+            "purpose": req.purpose,
+            "nonce": req.nonce,
+            "step_up_at": req.step_up_at,
+            "step_up_amr": req.step_up_amr,
+            "step_up_action": req.step_up_action,
+            "role": req.role.as_str(),
+        });
+        Box::pin(std::future::ready(Ok(
+            companions_api::CompanionTicketAnswer {
+                ticket: format!("fake.jws.{payload}"),
+                sid,
+                expires_at: req.now.saturating_add(60),
+                session_exp: req.session_exp,
+            },
+        )))
+    }
+    fn companion_self(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<companions_api::CompanionSelf, Problem>> {
+        let found = self
+            .companions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|c| c.id == id)
+            .cloned();
+        Box::pin(std::future::ready(match found {
+            Some(c) => Ok(companions_api::CompanionSelf {
+                schema: "wrendns.companion.self/1".into(),
+                contract: 1,
+                companion_id: c.id,
+                label: c.label,
+                issuer: "wrendns:reg:test-registry-00000001".into(),
+                node: "pi-01".into(),
+                enabled: c.enabled.unwrap_or(true),
+                upstream: c.upstream.unwrap_or(c.origin),
+                record: c.record.unwrap_or_else(|| "managed".into()),
+                min_role: c.min_role.unwrap_or_else(|| "viewer".into()),
+                claims: c.claims.unwrap_or_else(|| vec!["name".into()]),
+                scopes: c.scopes.unwrap_or_else(|| vec!["companion:self".into()]),
+                product: c.product,
+                linked: false,
+                frame_origins: vec!["https://pi-01.home.example.net".into()],
+                launch_origins: vec![
+                    "https://pi-01.home.example.net".into(),
+                    "https://192.0.2.11:8053".into(),
+                ],
+                shells: vec![companions_api::CompanionShellOrigins {
+                    node: "pi-01".into(),
+                    frame: vec!["https://pi-01.home.example.net".into()],
+                    launch: vec![
+                        "https://pi-01.home.example.net".into(),
+                        "https://192.0.2.11:8053".into(),
+                    ],
+                }],
+                time: "2026-12-05T00:00:00Z".into(),
+            }),
+            None => Err(Problem::new(
+                problem::Code::CompanionRemoved,
+                "companion removed",
+            )),
+        }))
+    }
+    fn companion_keys(&self) -> BoxFuture<Result<companions_api::CompanionKeys, Problem>> {
+        Box::pin(std::future::ready(Ok(companions_api::CompanionKeys {
+            schema: "wrendns.companion.keys/1".into(),
+            node: "pi-01".into(),
+            keys: Vec::new(),
+            members: vec![companions_api::CompanionMemberInfo {
+                node: "pi-01".into(),
+                api: vec!["https://pi-01.home.example.net:8443".into()],
+                tls_pins: vec!["webpki".into()],
+            }],
+            time: "2026-12-05T00:00:00Z".into(),
+        })))
+    }
+    fn companion_registry_id(&self) -> Option<(String, String)> {
+        Some(("pi-01".into(), "test-registry-00000001".into()))
+    }
 }
 
 /// A router plus an admin token for authenticated requests, and the admin's signed-in
@@ -2563,7 +2683,10 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 233 with OPS-905/OPS-008's /dhcp/check and /dhcp/leases/{mac}/release (T51.3 stage 3).
     // 234 with CLU-903/API-901's GET /dhcp/cluster (T51.6 stage 3).
     // 237 with API-906's /companions, /companions/discover and /companions/{id} (T31.20).
-    assert_eq!(paths.len(), 237);
+    // 246 with API-906's /companions/{id}/token, /companions/keys/rotate, /companions/{id}/ticket,
+    // /companions/self, /self/keys, /self/ended-sessions, /self/introspect, /self/token/rotated,
+    // and /self/entitlement (T31.21).
+    assert_eq!(paths.len(), 246);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -6031,6 +6154,7 @@ async fn api_902_api_block_is_for_admins_only() {
             via: auth::Via::Token { id: "t".into() },
             agent,
             display: display.map(str::to_owned),
+            companion: None,
         });
         e
     };

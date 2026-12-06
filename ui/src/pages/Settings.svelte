@@ -255,8 +255,11 @@
   let tokenName = $state('');
   let tokenScope = $state<S['Scope']>('read');
   let tokenDays = $state('');
-  // REQ: AGT-004 — agent tokens: scopes instead of a role, optional group, rate limit.
-  let tokenKind = $state<'user' | 'agent'>('user');
+  // REQ: AGT-004, API-906 (T31.21, Q8) — agent tokens (scopes) and companion API-client tokens (`companion:<id>:<role>`).
+  let tokenKind = $state<'user' | 'agent' | 'companion'>('user');
+  let tokenCompanionId = $state('');
+  let tokenCompanionRole = $state<'viewer' | 'operator' | 'admin'>('viewer');
+  let tokenCompanions = $state<S['CompanionEntry'][]>([]);
   const agentScopes: [string, string][] = [
     ['analytics:read', 'Statistics, top lists, anomalies, explain'],
     ['querylog:read', 'The query log (who asked for what)'],
@@ -295,6 +298,8 @@
   async function loadTokens() {
     try {
       tokens = (await api.tokens()).items;
+      tokenCompanions = (await api.companions()).companions;
+      if (!tokenCompanionId && tokenCompanions.length) tokenCompanionId = tokenCompanions[0].id;
     } catch (err) {
       tokenError = err;
     }
@@ -304,7 +309,14 @@
     tokenError = null;
     try {
       const t = await api.createToken(
-        tokenKind === 'agent'
+        tokenKind === 'companion'
+          ? {
+              name: tokenName.trim(),
+              kind: 'agent',
+              scopes: [`companion:${tokenCompanionId.trim()}:${tokenCompanionRole}`],
+              expiresInDays: tokenDays ? Number(tokenDays) : undefined,
+            }
+          : tokenKind === 'agent'
           ? {
               name: tokenName.trim(),
               kind: 'agent',
@@ -648,11 +660,25 @@
         <select aria-label="Kind" bind:value={tokenKind}>
           <option value="user">for scripts</option>
           <option value="agent">for an AI agent</option>
+          <option value="companion">for a companion</option>
         </select>
         {#if tokenKind === 'user'}
           <select aria-label="Scope" bind:value={tokenScope}>
             <option value="read">read (viewer)</option>
             <option value="write">write (operator)</option>
+            <option value="admin">admin</option>
+          </select>
+        {:else if tokenKind === 'companion'}
+          {#if tokenCompanions.length}
+            <select aria-label="Companion" bind:value={tokenCompanionId} data-testid="token-companion-id">
+              {#each tokenCompanions as c (c.id)}<option value={c.id}>{c.label} ({c.id})</option>{/each}
+            </select>
+          {:else}
+            <input aria-label="Companion ID" required placeholder="companion id" bind:value={tokenCompanionId} data-testid="token-companion-id" />
+          {/if}
+          <select aria-label="Companion max role" bind:value={tokenCompanionRole} data-testid="token-companion-role">
+            <option value="viewer">viewer</option>
+            <option value="operator">operator</option>
             <option value="admin">admin</option>
           </select>
         {/if}

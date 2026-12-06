@@ -16,6 +16,8 @@
   let removing = $state<S['CompanionEntry'] | null>(null);
   let keepRecord = $state(false);
   let busy = $state(false);
+  let pairingBundle = $state<S['CompanionPairingBundle'] | null>(null);
+  let rotatedNote = $state('');
 
   // Add / Discover draft state
   let upstream = $state('');
@@ -171,11 +173,52 @@
     adoptExisting = false;
     pages = [{ id: 'home', label: 'Overview', path: '/' }];
   }
+
+  async function issuePairing(c: S['CompanionEntry']) {
+    busy = true;
+    error = null;
+    rotatedNote = '';
+    try {
+      pairingBundle = await api.issueCompanionToken(c.id);
+    } catch (e) {
+      error = e;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function rotateKeys() {
+    busy = true;
+    error = null;
+    try {
+      const res = await api.rotateCompanionKeys();
+      const cur = res.keys.find((k) => k.node === res.node && k.status === 'current');
+      rotatedNote = `Signing key rotated on ${res.node}${cur ? ` (${cur.kid.slice(0, 12)}…)` : ''}. Previous key stays valid for 24 h.`;
+    } catch (e) {
+      error = e;
+    } finally {
+      busy = false;
+    }
+  }
+
+  function downloadBundle() {
+    if (!pairingBundle) return;
+    const blob = new Blob([JSON.stringify(pairingBundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `wrendns-pairing-${pairingBundle.companion_id}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 </script>
 
 <section class="card" data-testid="companions-card">
   <div class="row">
     <h3>Companion pages <HelpButton id="companions" /></h3>
+    <button class="small" disabled={busy} onclick={rotateKeys} data-testid="companion-rotate-keys">
+      Rotate signing key
+    </button>
     <button class="primary small" onclick={() => (adding = !adding)} data-testid="companion-add-btn">
       {adding ? 'Close form' : 'Add companion'}
     </button>
@@ -184,6 +227,20 @@
     Registered companions appear in the navigation and open under their own trusted HTTPS hostname. DNS never waits on a companion.
   </p>
   <ErrorNote {error} />
+  {#if rotatedNote}
+    <div class="notice ok small" data-testid="companion-key-rotated">{rotatedNote}</div>
+  {/if}
+  {#if pairingBundle}
+    <div class="notice ok" data-testid="companion-pairing-bundle">
+      <strong>Pairing bundle for {pairingBundle.label} — shown once; store as a secret on the companion.</strong>
+      <div class="row">
+        <button class="small" onclick={() => navigator.clipboard?.writeText(JSON.stringify(pairingBundle, null, 2))}>Copy JSON</button>
+        <button class="small" onclick={downloadBundle}>Download JSON</button>
+        <button class="link small" onclick={() => (pairingBundle = null)}>Done</button>
+      </div>
+      <pre class="mono small">{JSON.stringify(pairingBundle, null, 2)}</pre>
+    </div>
+  {/if}
 
   {#if removing}
     <div class="notice warn" role="region" data-testid="companion-remove-confirm">
@@ -344,6 +401,9 @@
               </td>
               <td class="small mono">{c.open}</td>
               <td class="num nowrap">
+                <button class="link small" disabled={busy} onclick={() => issuePairing(c)} data-testid={`companion-token-${c.id}`}>
+                  Pairing bundle
+                </button>
                 {#if c.enabled !== false}
                   <button class="link small" disabled={busy} onclick={() => disable(c)} data-testid={`companion-disable-${c.id}`}>
                     Disable

@@ -2190,6 +2190,161 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/companions/keys/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.21, §8.5) — rotate this node's Ed25519 companion ticket signing key on demand.
+         * @description Promotes the next signing key (or generates a fresh Ed25519 key in the sealed secret store),
+         *     keeps the retired key in the JWKS for 24 hours, and returns the updated JWKS and member list.
+         *     Interactive administrator sessions only; refused to agent tokens and over the remote tunnel.
+         */
+        post: operations["rotate_companion_keys"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-906 (T31.21, §7.14.2) — companion self-configuration and shell origins.
+         * @description Authenticated by a companion token (`wdt_…`). Returns this companion's registry entry, issuer,
+         *     answering node name, whether the cluster is linked to WrenDNS Cloud, and the node-filtered
+         *     `frame_origins` (same-site HTTPS shells), `launch_origins` (all HTTPS shells), and per-member
+         *     `shells`.
+         */
+        get: operations["companion_self"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self/ended-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-906 (T31.21, §7.14.2, §7.14.6) — poll ended interactive node sessions for revocation.
+         * @description Authenticated by a companion token (`wdt_…`). Returns up to 500 ended-session entries from the
+         *     last 24 hours (`sid`, `at`, `reason`), oldest first, starting after `since`. A cursor older
+         *     than 24 hours answers `410 cursor_expired` so the companion resets by calling without `since`.
+         */
+        get: operations["companion_self_ended_sessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self/entitlement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-906 (T31.21, §7.14.2, §7.14.13) — fetch this companion's cloud-signed entitlement.
+         * @description Authenticated by a companion token (`wdt_…`). Answers `404 not_in_version_1` until the T36.18
+         *     platform-channel entitlement statements are wired.
+         */
+        get: operations["companion_self_entitlement"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self/introspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.21, §7.13, §7.14.2, Q8) — introspect a companion-scoped API-client token.
+         * @description Authenticated by a companion token (`wdt_…`). Returns `active: true` with `sub`, `owner`,
+         *     `name`, capped `role`, and optional `exp` ONLY when `token` is a valid WrenDNS API token whose
+         *     sole scope is `companion:<calling_companion_id>:<max_role>`. Every other token returns
+         *     `{"active": false}`.
+         */
+        post: operations["companion_self_introspect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-906 (T31.21, §7.14.2, §7.14.5) — cluster Ed25519 JWKS and member list for companions.
+         * @description Authenticated by a companion token (`wdt_…`). Returns the Ed25519 public signing keys for this
+         *     node and reachable cluster members together with the sorted `members` list (`node`, `api`,
+         *     `tls_pins`) so the companion can verify tickets and refresh member membership by majority rule.
+         */
+        get: operations["companion_self_keys"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self/token/rotated": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.21, §7.14.2, §7.14.5, §8.5) — pull a rotated companion token once.
+         * @description Authenticated once with the previous companion token within 24 hours after a cluster member
+         *     removal. Returns the replacement token once. A second call with the old token revokes both the
+         *     old and new tokens and answers `409 token_already_pulled`.
+         */
+        post: operations["companion_self_rotated_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/companions/{id}": {
         parameters: {
             query?: never;
@@ -2218,6 +2373,52 @@ export interface paths {
          *     `weakening_needs_guarded` and must go through `/api/v1/guarded/companions`.
          */
         patch: operations["patch_companion"];
+        trace?: never;
+    };
+    "/api/v1/companions/{id}/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.21, §7.14.2, §7.14.4, §7.14.6) — mint a short-lived signed handoff ticket.
+         * @description Issues a 60-second compact `EdDSA` JWS ticket bound to the companion's pre-session `nonce` for an
+         *     interactive browser session over HTTPS (`Sec-Fetch-Site: same-origin` required). Supports
+         *     `purpose: "signin"` and `purpose: "step_up"` (verifying fresh password/TOTP or OIDC re-auth
+         *     proof, enforcing the 30-second step-up cooldown and 10/minute per-session ticket rate limit).
+         */
+        post: operations["issue_companion_ticket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/{id}/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.21, §7.14.2, §7.14.5) — issue or rotate a companion's pairing bundle.
+         * @description Generates a new companion token (`wdt_…`), immediately invalidating any previous token for
+         *     that companion, and returns the version 1 pairing bundle once (including the cluster's current
+         *     member list, Ed25519 JWKS, `frame_origins`, `launch_origins`, and per-member `shells`).
+         *     Interactive administrator sessions only; refused to agent tokens and over the remote tunnel.
+         */
+        post: operations["issue_companion_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/config/entries": {
@@ -8311,7 +8512,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "token_already_pulled" | "cursor_expired" | "not_in_version_1";
         /** @description Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4). */
         CompanionCertInfo: {
             /** Format: int64 */
@@ -8367,6 +8568,20 @@ export interface components {
             status: number;
             tls?: components["schemas"]["CompanionDiscoverTls"] | null;
         };
+        /** @description One ended-session entry rendered for `GET /api/v1/companions/self/ended-sessions` (§7.14.2). */
+        CompanionEndedEntry: {
+            /** Format: int64 */
+            at: number;
+            reason: string;
+            sid: string;
+        };
+        /** @description Answer of `GET /api/v1/companions/self/ended-sessions` (§7.14.2). */
+        CompanionEndedSessions: {
+            cursor: string;
+            ended: components["schemas"]["CompanionEndedEntry"][];
+            more: boolean;
+            node: string;
+        };
         /**
          * @description One registered companion (`GET /api/v1/companions`, §7.14.2). Viewers and operators receive
          *     the menu view (enabled entries within their `min_role`); admins also receive configuration and
@@ -8409,6 +8624,52 @@ export interface components {
             /** @description Admin-only fields below (omitted for viewer/operator callers). */
             upstream?: string | null;
         };
+        /** @description Answer of `POST /api/v1/companions/self/introspect` (§7.14.2). */
+        CompanionIntrospectAnswer: {
+            active: boolean;
+            /** Format: int64 */
+            exp?: number | null;
+            name?: string | null;
+            owner?: string | null;
+            role?: string | null;
+            sub?: string | null;
+        };
+        /** @description Request body of `POST /api/v1/companions/self/introspect` (§7.14.2). */
+        CompanionIntrospectRequest: {
+            token: string;
+        };
+        /** @description One Ed25519 OKP JWK entry in `Keys` and `Pairing` (§7.14.5). */
+        CompanionJwk: {
+            alg: string;
+            crv: string;
+            kid: string;
+            kty: string;
+            node: string;
+            status: string;
+            use: string;
+            x: string;
+        };
+        /** @description Nested JWK Set inside a pairing bundle (§7.14.5). */
+        CompanionJwks: {
+            keys: components["schemas"]["CompanionJwk"][];
+        };
+        /**
+         * @description Answer of `GET /api/v1/companions/self/keys` and `POST /api/v1/companions/keys/rotate`
+         *     (§7.14.5).
+         */
+        CompanionKeys: {
+            keys: components["schemas"]["CompanionJwk"][];
+            members: components["schemas"]["CompanionMemberInfo"][];
+            node: string;
+            schema: string;
+            time: string;
+        };
+        /** @description One cluster member entry in `Keys` and `Pairing` (§7.14.5). */
+        CompanionMemberInfo: {
+            api: string[];
+            node: string;
+            tls_pins: string[];
+        };
         /** @description Existing holder of a proposed managed DNS name (§7.14.2, P3). */
         CompanionNameHolder: {
             /**
@@ -8435,6 +8696,23 @@ export interface components {
             label: string;
             path: string;
         };
+        /** @description Pairing bundle returned once by `POST /api/v1/companions/{id}/token` (§7.14.5). */
+        CompanionPairingBundle: {
+            companion_id: string;
+            /** Format: int32 */
+            contract: number;
+            created_at: string;
+            frame_origins: string[];
+            issuer: string;
+            jwks: components["schemas"]["CompanionJwks"];
+            label: string;
+            launch_origins: string[];
+            members: components["schemas"]["CompanionMemberInfo"][];
+            schema: string;
+            shells: components["schemas"]["CompanionShellOrigins"][];
+            token: string;
+            upstream: string;
+        };
         /**
          * @description Request body of `PATCH /api/v1/companions/{id}` — non-weakening changes only (§7.14.2, §8.2).
          *     Sending any weakening field (or `enabled: true`) is refused with `409 weakening_needs_guarded`.
@@ -8460,6 +8738,63 @@ export interface components {
             section?: string | null;
             tlsPin?: unknown;
             upstream?: unknown;
+        };
+        /** @description Answer of `POST /api/v1/companions/self/token/rotated` (§7.14.2). */
+        CompanionRotatedToken: {
+            token: string;
+        };
+        /** @description Answer of `GET /api/v1/companions/self` (§7.14.2). */
+        CompanionSelf: {
+            claims: string[];
+            companion_id: string;
+            /** Format: int32 */
+            contract: number;
+            enabled: boolean;
+            frame_origins: string[];
+            issuer: string;
+            label: string;
+            launch_origins: string[];
+            linked: boolean;
+            min_role: string;
+            node: string;
+            /** @description `null` in version 1 (entitlements wait for T36.18, §7.14.13). */
+            product?: string | null;
+            record: string;
+            schema: string;
+            scopes: string[];
+            shells: components["schemas"]["CompanionShellOrigins"][];
+            time: string;
+            upstream: string;
+        };
+        /** @description Per-member shell origins exposed in `Self` and `Pairing` (§7.14.2, §7.14.5). */
+        CompanionShellOrigins: {
+            frame: string[];
+            launch: string[];
+            node: string;
+        };
+        /** @description Answer of `POST /api/v1/companions/{id}/ticket` (§7.14.2). */
+        CompanionTicketAnswer: {
+            /** Format: int64 */
+            expires_at: number;
+            /** Format: int64 */
+            session_exp: number;
+            sid: string;
+            ticket: string;
+        };
+        /** @description Step-up re-authentication credentials supplied in `TicketRequest.reauth` (§7.14.2). */
+        CompanionTicketReauth: {
+            oidc_proof?: string | null;
+            otp?: string | null;
+            password?: string | null;
+        };
+        /** @description Request body of `POST /api/v1/companions/{id}/ticket` (§7.14.2). */
+        CompanionTicketRequest: {
+            action?: string | null;
+            nonce: string;
+            purpose: string;
+            reason?: string | null;
+            reauth?: components["schemas"]["CompanionTicketReauth"] | null;
+            require_second_factor?: boolean | null;
         };
         /** @description Answer of `GET /api/v1/companions`. */
         CompanionsList: {
@@ -21065,6 +21400,296 @@ export interface operations {
             };
         };
     };
+    rotate_companion_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Updated JWKS and member list after rotation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionKeys"];
+                };
+            };
+            /** @description Admin session required; refused to agents and over the relay. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Node secrets store is locked. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Companion self view and shell origins. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionSelf"];
+                };
+            };
+            /** @description Invalid, rotated, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self_ended_sessions: {
+        parameters: {
+            query?: {
+                since?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ended session entries and next cursor. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionEndedSessions"];
+                };
+            };
+            /** @description Invalid, rotated, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Cursor expired (older than 24 hours). */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self_entitlement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Invalid, rotated, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not active in version 1 (entitlements wait for T36.18). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self_introspect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionIntrospectRequest"];
+            };
+        };
+        responses: {
+            /** @description Introspection verdict. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionIntrospectAnswer"];
+                };
+            };
+            /** @description Invalid, rotated, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cluster Ed25519 JWKS and member list. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionKeys"];
+                };
+            };
+            /** @description Invalid, rotated, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Node secrets store is locked. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self_rotated_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description New companion token (returned once). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionRotatedToken"];
+                };
+            };
+            /** @description Invalid, expired, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Rotated token was already pulled; both tokens revoked. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     delete_companion: {
         parameters: {
             query?: {
@@ -21137,6 +21762,128 @@ export interface operations {
             };
             /** @description Weakening change must go through /api/v1/guarded/companions. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    issue_companion_ticket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionTicketRequest"];
+            };
+        };
+        responses: {
+            /** @description Signed handoff ticket. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionTicketAnswer"];
+                };
+            };
+            /** @description Bad request or invalid 22-char base64url nonce. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description HTTPS required, non-interactive credential, below min_role, step-up failed, or unlicensed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion not found or disabled. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Ticket rate limit (10/min) or 30 s step-up cooldown. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Node secrets store is locked. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    issue_companion_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Fresh version 1 pairing bundle (shown once). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionPairingBundle"];
+                };
+            };
+            /** @description Admin session required; refused to agents and over the relay. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No companion with that ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Node secrets store is locked. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

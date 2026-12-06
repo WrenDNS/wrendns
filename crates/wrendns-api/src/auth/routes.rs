@@ -589,6 +589,7 @@ fn csrf_rejected(principal: &Principal, method: &Method, headers: &HeaderMap) ->
 
 /// Authenticates every request to the routes it wraps; puts the [`Principal`] in the
 /// request extensions. Session-authenticated changes need the `X-CSRF-Token` header.
+#[allow(clippy::too_many_lines)] // sequential credential, display, companion, CSRF, audit & agent checks
 pub async fn authenticate(
     State(auth): State<AuthState>,
     mut req: axum::extract::Request,
@@ -601,10 +602,13 @@ pub async fn authenticate(
     let ip = (!break_glass_proxied(&auth, req.extensions(), &headers)).then_some(ip);
     let (session, bearer, basic) = presented(&headers, https);
     // REQ: AGT-008 (T7.4) — an OAuth access token from the MCP sign-in provider (a JWT, not a
-    // WrenDNS token) is verified against the provider first.
+    // WrenDNS token or companion token) is verified against the provider first.
     let oauth = match (&bearer, auth.oidc()) {
         (Some(t), Some(o))
-            if o.mcp().is_some() && !t.starts_with("tt_") && t.split('.').count() == 3 =>
+            if o.mcp().is_some()
+                && !t.starts_with("tt_")
+                && !t.starts_with("wdt_")
+                && t.split('.').count() == 3 =>
         {
             Some(o.verify_access_token(t, now()).await.map(|c| (o, c)))
         }
@@ -638,8 +642,39 @@ pub async fn authenticate(
         Err(p) => return challenge(&auth, &path, presented_token, p.into_response()),
     };
     let method = req.method().clone();
+    // REQ: API-906 (T31.21, §7.14.2, §7.14.5, §8.12) — companion tokens (`wdt_…`) are strictly
+    // confined to `/api/v1/companions/self*` and the routes their granted scopes name. A rotated
+    // old token is allowed only on `POST /api/v1/companions/self/token/rotated` (else 401
+    // `token_rotated`).
+    if let Some(comp) = &principal.companion
+        && !super::companion_allows(&method, &path, comp)
+    {
+        if comp.rotated_pull_only {
+            return Problem::new(
+                Code::TokenRotated,
+                "this companion token was rotated; pull the new token once at POST /api/v1/companions/self/token/rotated",
+            )
+            .into_response();
+        }
+        return Problem::new(
+            Code::CompanionTokenRefused,
+            format!("companion token cannot call {method} {path}"),
+        )
+        .hint("Companion tokens may only access /api/v1/companions/self* and routes matching their granted scopes.")
+        .into_response();
+    }
     // REQ: OBS-035 (T14.13) — a display session reads only what the wall shows.
+    // REQ: API-906 (T31.21, §7.14.2) — a wall display calling a companion ticket route gets 403
+    // `session_not_interactive`.
     if principal.display.is_some() && !super::display_allows(&method, &path) {
+        let trimmed = path.trim_end_matches('/');
+        if trimmed.starts_with("/api/v1/companions/") && trimmed.ends_with("/ticket") {
+            return Problem::new(
+                Code::SessionNotInteractive,
+                "companion tickets require an interactive user session, not a wall display",
+            )
+            .into_response();
+        }
         return Problem::new(Code::Forbidden, "a wall display can only show the wall")
             .hint("Sign in as a user for the rest of WrenDNS.")
             .into_response();
@@ -1805,7 +1840,7 @@ pub(crate) async fn logout(
             .session(&id_hash)
             .map_err(db)?
             .and_then(|s| s.oidc_provider);
-        auth.end_session(&id_hash)?;
+        auth.end_session_with_reason(&id_hash, "signed_out", now())?;
         Ok(provider.and_then(|id| auth.oidc()?.logout_url(&id)))
     })
     .await?;
@@ -2012,7 +2047,12 @@ pub(crate) async fn change_password(
             Via::Session { id_hash, .. } => Some(id_hash.as_slice()),
             _ => None,
         };
+        let ended = auth
+            .state()
+            .user_session_hashes(u.id, keep)
+            .unwrap_or_default();
         auth.state().delete_user_sessions(u.id, keep).map_err(db)?;
+        auth.record_ended_sessions(&ended, now(), "password_changed");
         auth.forget_basic(u.id);
         auth.record(
             &auth.actor(&p, ip, why),
@@ -2503,26 +2543,37 @@ pub(crate) async fn update_user(
             return Err(Problem::new(Code::Conflict, "this is the last admin")
                 .hint("Make another user an admin first."));
         }
+        let ts = now();
         if let Some(pw) = &r.password {
             super::valid_password(pw)?;
             let hash = crypto::hash_password(pw).map_err(Problem::internal)?;
-            st.set_password(id, &hash, now()).map_err(db)?;
+            st.set_password(id, &hash, ts).map_err(db)?;
+            let ended = st.user_session_hashes(id, None).unwrap_or_default();
             st.delete_user_sessions(id, None).map_err(db)?;
+            auth.record_ended_sessions(&ended, ts, "password_changed");
         }
         if r.reset_totp == Some(true) {
-            st.set_totp(id, None, false, now()).map_err(db)?;
+            st.set_totp(id, None, false, ts).map_err(db)?;
             st.set_recovery_codes(id, &[]).map_err(db)?;
         }
         st.update_user(id, r.role.map(Role::as_str), r.disabled, r.allow_basic_api)
             .map_err(db)?;
         if r.disabled == Some(true) {
+            let ended = st.user_session_hashes(id, None).unwrap_or_default();
             st.delete_user_sessions(id, None).map_err(db)?;
+            auth.record_ended_sessions(&ended, ts, "user_disabled");
         }
         auth.forget_basic(id);
         let after = st
             .user(id)
             .map_err(db)?
             .ok_or_else(|| Problem::not_found(format!("no user {id}")))?;
+        // REQ: API-906 (T31.21, §7.14.6) — a role change ends companion sessions for this user's
+        // live node sessions even though the node sessions themselves may continue.
+        if after.role != u.role {
+            let active = st.user_session_hashes(id, None).unwrap_or_default();
+            auth.record_ended_sessions(&active, ts, "role_changed");
+        }
         // What changed, as {field: {from, to}} (passwords and secrets only as "changed").
         let mut changes = serde_json::Map::new();
         let mut diff = |k: &str, a: serde_json::Value, b: serde_json::Value| {
@@ -2582,7 +2633,9 @@ pub(crate) async fn delete_user(
             return Err(Problem::new(Code::Conflict, "this is the last admin")
                 .hint("Make another user an admin first."));
         }
+        let ended = st.user_session_hashes(id, None).unwrap_or_default();
         st.delete_user(id).map_err(db)?;
+        auth.record_ended_sessions(&ended, now(), "user_deleted");
         auth.forget_basic(id);
         auth.record(
             &auth.actor(&p, ip, why),

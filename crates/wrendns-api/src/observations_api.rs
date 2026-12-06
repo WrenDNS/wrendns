@@ -557,6 +557,7 @@ mod tests {
                     client: None,
                 }),
                 display: None,
+                companion: None,
             });
             r
         };

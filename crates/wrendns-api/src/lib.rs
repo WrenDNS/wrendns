@@ -1392,6 +1392,74 @@ pub trait Backend: Send + Sync + 'static {
             "companion removal isn't available on this node",
         ))))
     }
+    /// REQ: API-906 (T31.21, §7.14.2) — fast pre-check before ticket rate-limiting/step-up:
+    /// verifies companion exists & is enabled (`404 companion_not_found`), is licensed if
+    /// `product` is set (`403 companion_needs_cloud_link` / `companion_not_licensed`), and caller
+    /// meets `min_role` (`403 below_min_role`).
+    fn companion_ticket_precheck(&self, id: &str, role: auth::Role) -> Result<(), Problem> {
+        let _ = (id, role);
+        Err(Problem::new(
+            problem::Code::CompanionNotFound,
+            "companion tickets aren't available on this node",
+        ))
+    }
+    /// REQ: API-906 (T31.21, §7.14.4) — signs a 60-second compact `EdDSA` JWS companion handoff
+    /// ticket using this node's sealed Ed25519 key ring (`503 secrets_locked` if locked).
+    fn companion_sign_ticket(
+        &self,
+        req: companions_api::CompanionTicketSignInput,
+    ) -> BoxFuture<Result<companions_api::CompanionTicketAnswer, Problem>> {
+        let _ = req;
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion ticket signing isn't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.21, §7.14.2) — `GET /api/v1/companions/self` view for a companion token.
+    fn companion_self(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<companions_api::CompanionSelf, Problem>> {
+        let _ = id;
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion self view isn't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.21, §7.14.5) — `GET /api/v1/companions/self/keys` JWKS & member list.
+    fn companion_keys(&self) -> BoxFuture<Result<companions_api::CompanionKeys, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion keys aren't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.21, §8.5) — rotates this node's Ed25519 signing key on demand.
+    fn companion_rotate_keys(
+        &self,
+        by: String,
+    ) -> BoxFuture<Result<companions_api::CompanionKeys, Problem>> {
+        let _ = by;
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion key rotation isn't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.21, §7.14.5) — issues/rotates a companion token and builds its version 1
+    /// pairing bundle.
+    fn companion_issue_token(
+        &self,
+        id: String,
+        by: String,
+    ) -> BoxFuture<Result<companions_api::CompanionPairingBundle, Problem>> {
+        let _ = (id, by);
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion pairing bundles aren't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.21, §7.14.2, §8.5) — returns `(node_name, registry_id)` for deriving
+    /// deterministic per-companion `sid` values on `GET /api/v1/companions/self/ended-sessions`.
+    fn companion_registry_id(&self) -> Option<(String, String)> {
+        None
+    }
+    /// REQ: API-906 (T31.21, §8.5) — rotates companion tokens and queues empty `revoke` hints
+    /// after a cluster member removal completes.
+    fn companion_member_removed(&self) {}
 }
 
 /// REQ: CLU-001 (ADR-155) — a request to remove a node, as the API checked it (and as it crosses
@@ -2289,7 +2357,12 @@ async fn fallback(
         config_api::delete_alert_destination, config_api::put_alert_rule, config_api::delete_alert_rule, config_api::test_alert_destination, config_api::check_upstream, config_api::check_list, config_api::put_schedule, config_api::delete_schedule, config_api::put_anomaly_mute, config_api::delete_anomaly_mute, config_api::put_ratelimit, config_api::delete_ratelimit, config_api::put_exclusions, config_api::delete_exclusions, config_api::put_simulate_settings, config_api::delete_simulate_settings, config_api::put_map_settings, config_api::delete_map_settings, config_api::put_special, config_api::delete_special, config_api::put_local, config_api::delete_local, config_api::put_clients_settings, config_api::delete_clients_settings, config_api::put_discovery_settings, config_api::delete_discovery_settings, config_api::put_cmdb_settings, config_api::delete_cmdb_settings, config_api::put_cmdb_feed_settings, config_api::delete_cmdb_feed_settings, cmdb_api::cmdb_status, cmdb_api::cmdb_cis, cmdb_api::cmdb_ci, cmdb_api::cmdb_proposals, cmdb_api::cmdb_link, cmdb_api::cmdb_unlink, cmdb_api::cmdb_merge, cmdb_api::cmdb_split, observations_api::observations, observations_api::observations_snapshot, observations_api::observations_status, discovery_status, discovery_api::snmp_test, config_api::put_rollout_settings, config_api::delete_rollout_settings, rollout_api::rollout_status, rollout_api::cluster_versions, rollout_api::rollout_promote, rollout_api::rollout_abort, rollout_api::pin_version, rollout_api::unpin_cluster, cluster_nodes_api::remove_node, simulate_api::simulate, identify_api::identities, identify_api::identity, kubernetes_api::workloads, kubernetes_api::status, config_api::put_kubernetes_map, config_api::delete_kubernetes_map, forwards, rules, anomalies, annotations_api::list_annotations, annotations_api::add_note, anomaly_api::acknowledge, anomaly_api::unacknowledge, new_domains, vqlog_query, dhcp_leases, networks, cache_api::stats, recursor_api::trace, recursor_api::anchors, cache_api::lookup, cache_api::entries, cache_api::flush, lists_api::refresh_lists, blocking_api::state, blocking_api::pause, blocking_api::resume, config_entries, upstream_presets, pihole_import_api::preview, pihole_import_api::apply, pihole_import_api::discard, config_api::put_upstream, config_api::delete_upstream, config_api::put_upstream_group, config_api::delete_upstream_group, config_api::put_list, config_api::delete_list, config_api::put_group, config_api::delete_group, config_api::put_records, config_api::delete_records, config_api::put_rule, config_api::delete_rule, config_api::put_router, config_api::delete_router, routers_api::list_routers, routers_api::check_router, routers_api::check_router_certificate, oidc_providers_api::list_oidc_providers, config_api::put_oidc_provider, config_api::delete_oidc_provider, guarded_api::guarded_status, guarded_api::guarded_node_api, guarded_api::guarded_preview, guarded_api::guarded_apply, guarded_api::guarded_confirm, guarded_api::guarded_pending, guarded_api::guarded_cancel, guarded_api::guarded_confirm_relay, sinks_api::list_sinks, sinks_api::get_otlp, node_settings_api::get_node_settings, node_settings_api::get_this_node_settings, config_api::put_cache_settings, config_api::delete_cache_settings, config_api::put_support_settings, config_api::delete_support_settings, config_api::put_updates_settings, config_api::delete_updates_settings, config_api::put_dnssec_settings, config_api::delete_dnssec_settings, config_api::put_filter_settings, config_api::delete_filter_settings, config_api::put_drill_settings, config_api::delete_drill_settings, config_api::put_access_settings, config_api::delete_access_settings, config_api::put_sink, config_api::delete_sink, config_api::put_otlp, config_api::delete_otlp, lists_overlap::overlap, lists_overlap::prune_plan, lists_overlap::prune,
         config_api::put_forward, config_api::delete_forward,
         companions_api::list_companions, companions_api::discover_companion,
-        companions_api::patch_companion, companions_api::delete_companion
+        companions_api::patch_companion, companions_api::delete_companion,
+        companions_api::issue_companion_token, companions_api::rotate_companion_keys,
+        companions_api::issue_companion_ticket, companions_api::companion_self,
+        companions_api::companion_self_keys, companions_api::companion_self_ended_sessions,
+        companions_api::companion_self_introspect, companions_api::companion_self_rotated_token,
+        companions_api::companion_self_entitlement
     ),
     components(schemas(
         guarded::GuardedStatus, guarded::GuardedNodeApi, guarded::GuardedNodeStatus, guarded::GuardedSetting, guarded::GuardedPending, guarded::GuardedOutcome, guarded::Supervisor, guarded::GuardedPreviewRequest, guarded::GuardedPreview, guarded::GuardedCheck, guarded::GuardedApplyRequest, guarded::GuardedApplied, guarded::GuardedConfirmRequest, guarded::GuardedRelayRequest, guarded::GuardedResult, guarded::GuardedPendingView, guarded::GuardedProbeLine, guarded::GuardedListenerLine, guarded::ListenValue, guarded::ListenEntry, guarded::ListenTls,
@@ -2313,7 +2386,14 @@ async fn fallback(
         companions_api::CompanionsList, companions_api::CompanionDiscoverRequest,
         companions_api::CompanionDiscoverTls, companions_api::CompanionNameHolder,
         companions_api::CompanionDiscoverManifest, companions_api::CompanionDiscovery,
-        companions_api::CompanionPatch
+        companions_api::CompanionPatch, companions_api::CompanionShellOrigins,
+        companions_api::CompanionMemberInfo, companions_api::CompanionJwk,
+        companions_api::CompanionJwks, companions_api::CompanionKeys,
+        companions_api::CompanionSelf, companions_api::CompanionPairingBundle,
+        companions_api::CompanionTicketReauth, companions_api::CompanionTicketRequest,
+        companions_api::CompanionTicketAnswer, companions_api::CompanionEndedSessions,
+        companions_api::CompanionIntrospectRequest, companions_api::CompanionIntrospectAnswer,
+        companions_api::CompanionRotatedToken, auth::CompanionEndedEntry
     )),
     modifiers(&Security),
     security(("session" = []), ("bearer" = []), ("basic" = [])),
