@@ -456,7 +456,7 @@ pub struct CompanionTicketSignInput {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct CompanionEndedQuery {
-    /// Opaque sequence cursor from the previous ended-sessions response; omit on first poll or after 410 cursor_expired.
+    /// Opaque sequence cursor from the previous ended-sessions response; omit on first poll or after 410 `cursor_expired`.
     #[serde(default)]
     pub since: Option<String>,
 }
@@ -534,7 +534,7 @@ pub struct CompanionEntitlementAnswer {
     /// Standard base64 of the exact verified `EntitlementStatement` bytes matching
     /// `signed.envelope.sha256`.
     pub payload: String,
-    /// Parsed verified entitlement statement (frozen snake_case field names).
+    /// Parsed verified entitlement statement (frozen `snake_case` field names).
     pub statement: CompanionEntitlementStatement,
     /// Currently held root-signed platform key manifest for offline verification by the companion.
     #[serde(default, skip_serializing_if = "Option::is_none")]

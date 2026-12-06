@@ -2151,6 +2151,7 @@ impl Auth {
         Ok(user)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn by_session(
         &self,
         cookie: &str,

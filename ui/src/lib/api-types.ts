@@ -9575,7 +9575,7 @@ export interface components {
             schema: string;
             /** @description Raw cloud-signed platform `SignedEnvelope` (`envelope`, `key_id`, `signature`). */
             signed: unknown;
-            /** @description Parsed verified entitlement statement (frozen snake_case field names). */
+            /** @description Parsed verified entitlement statement (frozen `snake_case` field names). */
             statement: components["schemas"]["CompanionEntitlementStatement"];
             /**
              * @description Evaluated licence state: `"licensed"`, `"fetch_needed"`, `"billing_grace"`,
@@ -23820,7 +23820,7 @@ export interface operations {
     companion_self_ended_sessions: {
         parameters: {
             query?: {
-                /** @description Opaque sequence cursor from the previous ended-sessions response; omit on first poll or after 410 cursor_expired. */
+                /** @description Opaque sequence cursor from the previous ended-sessions response; omit on first poll or after 410 `cursor_expired`. */
                 since?: string;
             };
             header?: never;

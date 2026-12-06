@@ -876,6 +876,7 @@ fn decode_jws_claims(jws: &str) -> Value {
 /// zero Cloud link across guarded enable, tickets (no `tenant`), Stage 2 B4 pass/assertion (no
 /// `tenant`), introspect, and `GET /api/v1/companions/self/entitlement` returning `404`.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn api_906_cld_912_unlicensed_companion_works_unlinked_and_returns_404_entitlement() {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};

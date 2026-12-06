@@ -1678,7 +1678,7 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
                 let (status, _) =
                     crate::companion_keys::evaluate_product_entitlement(src, product.as_str(), now);
                 if !status.permits_access() {
-                    entry.state = "licence_ended".to_owned();
+                    "licence_ended".clone_into(&mut entry.state);
                     entry.reason = status.error_code().map(str::to_owned);
                 }
             }
