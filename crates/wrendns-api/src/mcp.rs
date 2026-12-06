@@ -2775,6 +2775,8 @@ pub struct Mcp {
     /// cloud's tunnel ([`crate::auth::ThroughTunnel`]); its in-process REST calls carry the same
     /// marker, so a refusal for the tunnel holds for a tool too.
     pub through_tunnel: bool,
+    /// REQ: CLD-901 (`spec/14` §12.2) — when present, carried onto in-process REST calls.
+    pub relay_context: Option<crate::auth::RelayContext>,
 }
 
 /// Who called: their plans key and how the audit log names them.
@@ -2962,6 +2964,9 @@ impl Mcp {
         }
         if self.through_tunnel {
             req = req.extension(crate::auth::ThroughTunnel);
+        }
+        if let Some(relay) = self.relay_context {
+            req = req.extension(relay);
         }
         let req = match body {
             Some(b) => req
@@ -3676,12 +3681,22 @@ pub async fn post(
     ext: axum::http::Extensions,
     body: axum::body::Bytes,
 ) -> Response {
+    // REQ: CLD-901 (`spec/14` §12.2; T36.6a AC 4) — remote MCP is off by default.
+    if crate::auth::is_relayed(&ext) {
+        return crate::problem::Problem::new(
+            crate::problem::Code::RemoteNotAllowed,
+            "remote MCP is off by default",
+        )
+        .hint("Use MCP on your local network.")
+        .into_response();
+    }
     // REQ: AGT-005 — every REST call made for this request carries its client address.
     let ip = crate::auth::routes::remote(&mcp.auth, &ext, &headers);
     let mcp = Mcp {
         on_behalf_of: Some(ip),
         forwarded_https: crate::auth::routes::is_https(&mcp.auth, &ext, &headers),
-        through_tunnel: ext.get::<crate::auth::ThroughTunnel>().is_some(),
+        through_tunnel: crate::auth::is_relayed(&ext),
+        relay_context: ext.get::<crate::auth::RelayContext>().copied(),
         ..mcp
     };
     // The caller, for plans (AGT-007): the session or token, and its audit name.
@@ -3759,7 +3774,16 @@ fn fill_from_device(body: &mut serde_json::Map<String, Value>, d: &Value) {
     }
 }
 
-pub async fn get() -> Response {
+pub async fn get(ext: axum::http::Extensions) -> Response {
+    // REQ: CLD-901 (`spec/14` §12.2; T36.6a AC 4) — remote MCP is off by default.
+    if crate::auth::is_relayed(&ext) {
+        return crate::problem::Problem::new(
+            crate::problem::Code::RemoteNotAllowed,
+            "remote MCP is off by default",
+        )
+        .hint("Use MCP on your local network.")
+        .into_response();
+    }
     (StatusCode::METHOD_NOT_ALLOWED, [("allow", "POST")]).into_response()
 }
 
@@ -4114,6 +4138,7 @@ mod api_910_tunnel_tests {
                 on_behalf_of: None,
                 forwarded_https: false,
                 through_tunnel: tunnel,
+                relay_context: None,
             };
             let (status, _) = m.get_status("/probe").await;
             assert_eq!(status, want, "through the tunnel: {tunnel}");

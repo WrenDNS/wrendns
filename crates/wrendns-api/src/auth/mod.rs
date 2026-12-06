@@ -11,7 +11,7 @@ pub mod crypto;
 pub mod oidc;
 pub mod routes;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -153,6 +153,38 @@ pub enum CodeRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThroughTunnel;
 
+/// REQ: CLD-901 (`spec/14` §2.3, §12.2; ADR-1047) — request extension set by the relayed UI
+/// acceptor on every HTTP request arriving through the cloud tunnel. Never set from any client
+/// header.
+///
+/// The reported address is used ONLY for rate limits, lockouts, and audit logs — never to
+/// authorize. A request with `RelayContext` is always remote: never loopback, never inside
+/// `allowed_admin_networks`, never break-glass, and never reads `X-Forwarded-For`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelayContext {
+    /// Caller IP address reported in the broker's PROXY v2 header.
+    pub reported_ip: IpAddr,
+    /// 16-byte relay correlation ID from `PP2_TYPE_UNIQUE_ID` (`0x05`), when present.
+    pub correlation_id: Option<[u8; 16]>,
+    /// Bit 0 of the broker's marks TLV (`0xE0`): caller source equals a tenant tunnel address.
+    pub from_tunnel_address: bool,
+}
+
+impl RelayContext {
+    /// Lowercase 32-character hexadecimal correlation ID, when present (`spec/14` §2.3).
+    #[must_use]
+    pub fn correlation_hex(&self) -> Option<String> {
+        self.correlation_id.map(|id| crypto::hex(&id))
+    }
+}
+
+/// REQ: CLD-901, API-910 — true when this request arrived through the cloud tunnel, whether
+/// marked with [`RelayContext`] or the legacy [`ThroughTunnel`] marker.
+#[must_use]
+pub fn is_relayed(ext: &axum::http::Extensions) -> bool {
+    ext.get::<RelayContext>().is_some() || ext.get::<ThroughTunnel>().is_some()
+}
+
 /// How a request authenticated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Via {
@@ -192,6 +224,9 @@ pub struct Principal {
     /// REQ: OBS-035 (T14.13) — a display session: its display token's name. It may only read
     /// what the wall shows ([`display_allows`]).
     pub display: Option<String>,
+    /// REQ: CLD-901 (`spec/14` §12.2) — set by the auth middleware when the request carries
+    /// [`RelayContext`], so audit records carry `relayed: true` and `relayCorrelationId`.
+    pub relay: Option<RelayContext>,
 }
 
 /// REQ: OBS-035 (T14.13) — what a display session may do: read what the wall shows (the
@@ -272,6 +307,10 @@ pub struct Actor {
     pub remote: Option<String>,
     /// From the `X-Wrendns-Reason` header, when sent.
     pub reason: Option<String>,
+    /// REQ: CLD-901 (`spec/14` §12.2) — set when the request arrived through the cloud relay;
+    /// [`Auth::record`] adds `"relayed": true` and `"relayCorrelationId"` (when present) to the
+    /// audit detail JSON.
+    pub relay: Option<RelayContext>,
 }
 
 impl Actor {
@@ -281,8 +320,41 @@ impl Actor {
             kind: "system",
             remote: None,
             reason: None,
+            relay: None,
         }
     }
+
+    /// Attaches relay context to this actor for audit attribution (REQ: CLD-901).
+    #[must_use]
+    pub fn with_relay(mut self, relay: Option<RelayContext>) -> Self {
+        self.relay = relay;
+        self
+    }
+}
+
+/// REQ: CLD-901 (`spec/14` §12.2) — serializes an audit detail JSON value, adding
+/// `"relayed": true` and `"relayCorrelationId"` (32 lowercase hex chars, when present) whenever
+/// the actor came through the cloud relay.
+#[must_use]
+pub fn audit_detail_with_relay(detail: &serde_json::Value, relay: Option<&RelayContext>) -> String {
+    let Some(r) = relay else {
+        return detail.to_string();
+    };
+    let mut map = match detail {
+        serde_json::Value::Object(m) => m.clone(),
+        other => {
+            let mut m = serde_json::Map::new();
+            if !other.is_null() {
+                m.insert("value".into(), other.clone());
+            }
+            m
+        }
+    };
+    map.insert("relayed".into(), serde_json::Value::Bool(true));
+    if let Some(hex) = r.correlation_hex() {
+        map.insert("relayCorrelationId".into(), serde_json::Value::String(hex));
+    }
+    serde_json::Value::Object(map).to_string()
 }
 
 /// Settings from `[auth]`.
@@ -358,6 +430,15 @@ impl Default for Settings {
 /// attempt waits `30 s × 2^(n - FREE)`, at most 15 minutes. Counts reset after 15 quiet minutes
 /// or a successful login.
 const FREE_ATTEMPTS: u32 = 5;
+/// REQ: CLD-901 (T36.4 AC 2) — five failed local-password sign-in attempts over the relay lock
+/// out that reported address (attempt 6+ gets 429).
+pub const RELAY_LOGIN_ATTEMPTS: u32 = 5;
+/// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — 10 failed second-factor / step-up attempts for an
+/// account over the relay within 15 minutes lock that account's relayed sign-in for 15 minutes,
+/// regardless of reported client addresses.
+pub const RELAY_STEP_UP_MAX_FAILURES: u32 = 10;
+pub const RELAY_STEP_UP_WINDOW_SECS: u64 = 900;
+pub const RELAY_STEP_UP_LOCK_SECS: u64 = 900;
 const MAX_LOCK_SECS: u64 = 900;
 const BASIC_CACHE_SECS: u64 = 60;
 /// REQ: API-003, `02 §8` — password checks run at most this many at a time: each Argon2id
@@ -368,6 +449,14 @@ const MAX_PASSWORD_CHECKS: u32 = 4;
 struct Failures {
     count: u32,
     last: u64,
+    locked_until: u64,
+}
+
+/// Per-account sliding-window lockout state for relayed second-factor / step-up attempts
+/// (REQ: CLD-901, `spec/14` §12.2).
+#[derive(Debug, Default, Clone)]
+struct RelayedStepUp {
+    attempts: VecDeque<u64>,
     locked_until: u64,
 }
 
@@ -382,6 +471,9 @@ pub struct Auth {
     /// The one-time first-run token, while no user exists.
     setup_token: Mutex<Option<String>>,
     failures: Mutex<HashMap<String, Failures>>,
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — per-account relayed step-up lockout
+    /// (independent of per-IP limits).
+    relayed_step_up: Mutex<HashMap<String, RelayedStepUp>>,
     /// Verified Basic credentials: hash → (user ID, expiry), so scrapes don't pay Argon2.
     basic_cache: Mutex<HashMap<Vec<u8>, (i64, u64)>>,
     basic_salt: [u8; 16],
@@ -481,6 +573,8 @@ pub struct Presented<'a> {
     pub https: bool,
     /// The client's address (break-glass checks and lockouts for HTTP Basic).
     pub remote: Option<IpAddr>,
+    /// REQ: CLD-901 (`spec/14` §12.2) — the request arrived through the cloud relay.
+    pub relayed: bool,
 }
 
 impl Auth {
@@ -492,6 +586,7 @@ impl Auth {
             settings,
             setup_token: Mutex::new(None),
             failures: Mutex::new(HashMap::new()),
+            relayed_step_up: Mutex::new(HashMap::new()),
             basic_cache: Mutex::new(HashMap::new()),
             basic_salt: rand::random(),
             oidc: arc_swap::ArcSwapOption::empty(),
@@ -763,6 +858,10 @@ impl Auth {
     }
 
     pub(crate) fn fail(&self, key: &str, now: u64) {
+        self.fail_at(key, FREE_ATTEMPTS + 1, None, now);
+    }
+
+    fn fail_at(&self, key: &str, lock_at: u32, relay: Option<&RelayContext>, now: u64) {
         let locked = {
             let mut map = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
             let f = map.entry(key.to_owned()).or_default();
@@ -772,8 +871,8 @@ impl Auth {
             f.count += 1;
             f.last = now;
             let mut locked = None;
-            if f.count > FREE_ATTEMPTS {
-                let exp = (f.count - FREE_ATTEMPTS - 1).min(10);
+            if f.count >= lock_at {
+                let exp = (f.count - lock_at).min(10);
                 f.locked_until = now.saturating_add((30u64 << exp).min(MAX_LOCK_SECS));
                 locked = Some((f.count, f.locked_until - now));
             }
@@ -792,16 +891,181 @@ impl Auth {
             locked
         };
         // REQ: API-006 — the first lock of a run is audited (not every failed attempt).
-        if let Some((count, secs)) = locked.filter(|(c, _)| *c == FREE_ATTEMPTS + 1) {
+        if let Some((count, secs)) = locked.filter(|(c, _)| *c == lock_at) {
             let (field, value) = key.split_once(':').map_or(("key", key), |(k, v)| {
                 (if k == "u" { "username" } else { "address" }, v)
             });
+            let mut who = Actor::system("lockout").with_relay(relay.copied());
+            if let Some(r) = relay {
+                who.remote = Some(r.reported_ip.to_string());
+            }
             self.record(
-                &Actor::system("lockout"),
+                &who,
                 "auth.lockout",
                 value,
                 &serde_json::json!({ field: value, "failures": count, "lockedSeconds": secs }),
             );
+        }
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 2, AC 3) — handles a local-password sign-in attempt
+    /// arriving through the cloud relay. Counts failures by the reported IP address alone (never
+    /// by username, so a remote probe cannot lock out a LAN user or other addresses). Five failed
+    /// attempts are refused as relayed (`403 remote_not_allowed`) and lock out that address so
+    /// further attempts from it answer `429 rate_limited` with `Retry-After`.
+    pub fn relayed_login_refusal(
+        &self,
+        ip: IpAddr,
+        relay: Option<&RelayContext>,
+        now: u64,
+    ) -> Problem {
+        let akey = format!("a:{ip}");
+        if let Some(wait) = self.locked(&akey, now) {
+            return Problem::new(
+                Code::RateLimited,
+                format!("too many failed sign-ins; try again in {wait} s"),
+            )
+            .retry_after(wait);
+        }
+        self.fail_at(&akey, RELAY_LOGIN_ATTEMPTS, relay, now);
+        Problem::new(
+            Code::RemoteNotAllowed,
+            "local password sign-in is refused through the remote connection",
+        )
+        .hint(
+            "Sign in with your hosted account, or use the node's own web UI on your local network.",
+        )
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — seconds until `account`'s relayed step-up
+    /// lock expires, if locked.
+    #[must_use]
+    pub fn relayed_step_up_locked(&self, account: &str, now: u64) -> Option<u64> {
+        let key = account.to_lowercase();
+        let map = self
+            .relayed_step_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(&key)
+            .filter(|s| s.locked_until > now)
+            .map(|s| s.locked_until - now)
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — refuses relayed step-up for `account` with
+    /// `429 too_many_attempts` while its per-account lock holds.
+    pub fn check_relayed_step_up(&self, account: &str, now: u64) -> Result<(), Problem> {
+        if let Some(wait) = self.relayed_step_up_locked(account, now) {
+            return Err(Problem::new(
+                Code::TooManyAttempts,
+                format!(
+                    "too many failed second-factor attempts for this account over the remote connection; try again in {wait} s"
+                ),
+            )
+            .retry_after(wait));
+        }
+        Ok(())
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — records one failed relayed second-factor /
+    /// step-up attempt for `account`, regardless of the reported client address. On the 10th
+    /// failure within 15 minutes, locks the account's relayed step-up for 15 minutes and audits
+    /// `auth.lockout`. Returns `Some(lock_secs)` when this failure triggered the lock.
+    pub fn record_relayed_step_up_failure(
+        &self,
+        account: &str,
+        relay: Option<&RelayContext>,
+        now: u64,
+    ) -> Option<u64> {
+        let key = account.to_lowercase();
+        let locked_secs = {
+            let mut map = self
+                .relayed_step_up
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let entry = map.entry(key.clone()).or_default();
+            let cutoff = now.saturating_sub(RELAY_STEP_UP_WINDOW_SECS);
+            while entry.attempts.front().is_some_and(|t| *t <= cutoff) {
+                entry.attempts.pop_front();
+            }
+            entry.attempts.push_back(now);
+            let triggered = if entry.attempts.len() >= RELAY_STEP_UP_MAX_FAILURES as usize {
+                entry.locked_until = now.saturating_add(RELAY_STEP_UP_LOCK_SECS);
+                entry.attempts.clear();
+                Some(RELAY_STEP_UP_LOCK_SECS)
+            } else {
+                None
+            };
+            if map.len() > 10_000 {
+                map.retain(|_, v| {
+                    v.locked_until > now || v.attempts.back().is_some_and(|t| *t > cutoff)
+                });
+            }
+            if map.len() > 20_000 {
+                map.retain(|_, v| v.locked_until > now);
+            }
+            triggered
+        };
+        if let Some(secs) = locked_secs {
+            let mut who = Actor::system("lockout").with_relay(relay.copied());
+            if let Some(r) = relay {
+                who.remote = Some(r.reported_ip.to_string());
+            }
+            self.record(
+                &who,
+                "auth.lockout",
+                &key,
+                &serde_json::json!({
+                    "account": key,
+                    "scope": "relayed_step_up",
+                    "failures": RELAY_STEP_UP_MAX_FAILURES,
+                    "lockedSeconds": secs,
+                }),
+            );
+        }
+        locked_secs
+    }
+
+    /// Clears the per-account relayed step-up failure window after a successful verification.
+    pub fn clear_relayed_step_up(&self, account: &str) {
+        let key = account.to_lowercase();
+        self.relayed_step_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — verifies a second-factor step-up code
+    /// (`totp` or `recovery`) for `username` over a relayed connection, enforcing the per-account
+    /// relayed step-up lockout independent of reported IP addresses. Blocking.
+    pub fn verify_relayed_step_up(
+        &self,
+        username: &str,
+        totp: Option<&str>,
+        recovery: Option<&str>,
+        relay: &RelayContext,
+        now: u64,
+    ) -> Result<(), Problem> {
+        self.check_relayed_step_up(username, now)?;
+        let user = self
+            .state
+            .user_by_name(username)
+            .map_err(db)?
+            .filter(|u| !u.disabled);
+        let Some(user) = user else {
+            self.record_relayed_step_up_failure(username, Some(relay), now);
+            return Err(Problem::new(Code::Unauthorized, "wrong or reused code"));
+        };
+        match self.second_factor(&user, totp, recovery, now) {
+            Ok(()) => {
+                self.clear_relayed_step_up(username);
+                Ok(())
+            }
+            Err(e) => {
+                if e.code != Code::TotpRequired {
+                    self.record_relayed_step_up_failure(username, Some(relay), now);
+                }
+                Err(e)
+            }
         }
     }
 
@@ -1267,6 +1531,15 @@ impl Auth {
             return self.by_token(t, now).map(Some);
         }
         if let Some((user, pass)) = &p.basic {
+            // REQ: CLD-901 (`spec/14` §12.2) — HTTP Basic is refused over the relay by default,
+            // even from loopback or break-glass networks.
+            if p.relayed {
+                return Err(Problem::new(
+                    Code::RemoteNotAllowed,
+                    "HTTP Basic is refused through the remote connection",
+                )
+                .hint("Sign in on your local network or use an API token."));
+            }
             if self.settings.disable_local_login
                 && !p.remote.is_some_and(|ip| self.local_login_allowed(ip))
             {
@@ -1279,7 +1552,7 @@ impl Auth {
             return Ok(Some(who));
         }
         match p.session {
-            Some(c) => self.by_session(c, now, p.remote),
+            Some(c) => self.by_session(c, now, p.remote, p.relayed),
             None => Ok(None),
         }
     }
@@ -1309,6 +1582,7 @@ impl Auth {
         cookie: &str,
         now: u64,
         remote: Option<IpAddr>,
+        relayed: bool,
     ) -> Result<Option<Principal>, Problem> {
         let id_hash = crypto::secret_hash(cookie);
         let Some(s) = self.state.session(&id_hash).map_err(db)? else {
@@ -1322,7 +1596,7 @@ impl Auth {
             return Ok(None);
         }
         if let Some(tid) = &s.display_token {
-            return self.by_display_session(&s, tid, id_hash, now, remote);
+            return self.by_display_session(&s, tid, id_hash, now, remote, relayed);
         }
         let user = self.active_user(s.user_id)?;
         // Touch at most once a minute: reads stay reads.
@@ -1339,6 +1613,7 @@ impl Auth {
             },
             agent: None,
             display: None,
+            relay: None,
         }))
     }
 
@@ -1351,7 +1626,17 @@ impl Auth {
         id_hash: Vec<u8>,
         now: u64,
         remote: Option<IpAddr>,
+        relayed: bool,
     ) -> Result<Option<Principal>, Problem> {
+        // REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 8) — a relayed request never satisfies a wall
+        // display's network binding and wall displays cannot be used over the relay.
+        if relayed {
+            return Err(Problem::new(
+                Code::RemoteNotAllowed,
+                "wall displays can't be used through the remote connection",
+            )
+            .hint("Open the wall display on your local network."));
+        }
         let token = self
             .state
             .token(token_id)
@@ -1385,6 +1670,7 @@ impl Auth {
             },
             agent: None,
             display: Some(token.name),
+            relay: None,
         }))
     }
 
@@ -1523,6 +1809,7 @@ impl Auth {
             via: Via::Token { id: id.to_owned() },
             agent,
             display: None,
+            relay: None,
         })
     }
 
@@ -1623,6 +1910,7 @@ impl Auth {
             via: Via::Basic,
             agent: None,
             display: None,
+            relay: None,
         })
     }
 
@@ -1658,6 +1946,7 @@ impl Auth {
             kind,
             remote: Some(remote.to_string()),
             reason,
+            relay: p.relay,
         }
     }
 
@@ -1711,7 +2000,7 @@ impl Auth {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let detail = detail.to_string();
+        let detail = audit_detail_with_relay(detail, who.relay.as_ref());
         let entry = NewAudit {
             ts: now,
             actor: &who.name,

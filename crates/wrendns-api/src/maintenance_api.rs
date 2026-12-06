@@ -263,6 +263,7 @@ mod tests {
             via,
             agent: None,
             display: None,
+            relay: None,
         };
         assert!(admin_session(&p(Role::Admin, session())));
         assert!(!admin_session(&p(Role::Operator, session())));

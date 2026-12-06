@@ -151,6 +151,7 @@ pub(crate) async fn handle(
             kind: "cluster",
             remote: Some(format!("node {peer}")),
             reason: None,
+            relay: None,
         };
         auth.record(
             &actor,

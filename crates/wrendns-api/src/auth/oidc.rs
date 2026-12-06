@@ -1010,6 +1010,7 @@ impl Auth {
                 client: None,
             }),
             display: None,
+            relay: None,
         })
     }
 
@@ -1050,6 +1051,20 @@ impl Auth {
         remote: IpAddr,
         now: u64,
     ) -> Result<User, Problem> {
+        self.oidc_user_relayed(oidc, id, who, remote, None, now)
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2) — [`Self::oidc_user`] with optional [`super::RelayContext`]
+    /// so relayed OIDC sign-ins carry `"relayed": true` and `"relayCorrelationId"` in audit logs.
+    pub fn oidc_user_relayed(
+        &self,
+        oidc: &Oidc,
+        id: &str,
+        who: &Identity,
+        remote: IpAddr,
+        relay: Option<super::RelayContext>,
+        now: u64,
+    ) -> Result<User, Problem> {
         if who.subject.is_empty() {
             return Err(Problem::new(
                 Code::Unauthorized,
@@ -1062,6 +1077,7 @@ impl Auth {
             kind: "oidc",
             remote: Some(remote.to_string()),
             reason: None,
+            relay,
         };
         let existing = self
             .state()

@@ -8,6 +8,7 @@ use tower::ServiceExt;
 use super::*;
 
 mod api_910_updates;
+mod cld_901_relay;
 mod flt_901_content;
 mod obs_901_map;
 mod obs_902_geoip;
@@ -6017,6 +6018,7 @@ async fn api_902_api_block_is_for_admins_only() {
             via: auth::Via::Token { id: "t".into() },
             agent,
             display: display.map(str::to_owned),
+            relay: None,
         });
         e
     };

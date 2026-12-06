@@ -64,11 +64,15 @@ pub(crate) fn body<T>(b: Result<Json<T>, JsonRejection>) -> Result<T, Problem> {
         .map_err(|e| Problem::invalid(format!("request body: {}", e.body_text())))
 }
 
-/// The client's address. Behind a trusted proxy (`[api] trusted_proxies`: an ingress, a
-/// reverse proxy) it's the rightmost `X-Forwarded-For` entry that isn't itself a trusted
-/// proxy; entries further left are client-supplied and can be forged. Used for lockouts,
-/// break-glass networks, and audit entries.
+/// The client's address. On a relayed request (`RelayContext`), always returns the broker's
+/// reported address and never reads `X-Forwarded-For` or `ConnectInfo` (REQ: CLD-901, `spec/14`
+/// §12.2). Behind a trusted proxy (`[api] trusted_proxies`: an ingress, a reverse proxy) it's the
+/// rightmost `X-Forwarded-For` entry that isn't itself a trusted proxy; entries further left are
+/// client-supplied and can be forged. Used for lockouts, break-glass networks, and audit entries.
 pub(crate) fn remote(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> IpAddr {
+    if let Some(relay) = req_ext.get::<super::RelayContext>() {
+        return relay.reported_ip;
+    }
     if let Some(o) = req_ext.get::<OnBehalfOf>() {
         return o.0;
     }
@@ -101,6 +105,9 @@ pub(crate) fn remote_under(
     headers: &HeaderMap,
     proxies: &[(IpAddr, u8)],
 ) -> IpAddr {
+    if let Some(relay) = req_ext.get::<super::RelayContext>() {
+        return relay.reported_ip;
+    }
     let trusted = |ip: IpAddr| proxies.iter().any(|(n, l)| super::in_network(ip, *n, *l));
     let _ = auth;
     let peer = req_ext
@@ -137,6 +144,9 @@ pub(crate) fn remote_under_proven(
     new: &[(IpAddr, u8)],
     old: &[(IpAddr, u8)],
 ) -> Option<IpAddr> {
+    if super::is_relayed(req_ext) {
+        return None;
+    }
     let peer = req_ext.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())?;
     let listed = |l: &[(IpAddr, u8)]| l.iter().any(|(n, len)| super::in_network(peer, *n, *len));
     if listed(new) {
@@ -173,6 +183,11 @@ pub(crate) fn break_glass_proxied(
     req_ext: &axum::http::Extensions,
     headers: &HeaderMap,
 ) -> bool {
+    // REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 3) — a relayed request is always remote: never
+    // loopback, never inside `allowed_admin_networks`, never break-glass.
+    if super::is_relayed(req_ext) {
+        return true;
+    }
     let s = auth.settings();
     if !(s.disable_local_login && s.break_glass_default) || req_ext.get::<OnBehalfOf>().is_some() {
         return false;
@@ -206,7 +221,7 @@ pub struct TlsConnection;
 /// HTTP Basic credentials in the clear. The MCP server's in-process requests carry it only when
 /// their outer request qualified.
 pub(crate) fn is_https(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> bool {
-    if req_ext.get::<TlsConnection>().is_some() {
+    if req_ext.get::<TlsConnection>().is_some() || super::is_relayed(req_ext) {
         return true;
     }
     let says = headers
@@ -291,6 +306,8 @@ pub async fn authenticate(
     next: Next,
 ) -> Response {
     let headers = req.headers().clone();
+    let relayed = super::is_relayed(req.extensions());
+    let relay_ctx = req.extensions().get::<super::RelayContext>().copied();
     let https = is_https(&auth, req.extensions(), &headers);
     let ip = remote(&auth, req.extensions(), &headers);
     // A proxied request that isn't trusted can't be break-glass: no address to check (ADR-944).
@@ -319,12 +336,13 @@ pub async fn authenticate(
             basic,
             https,
             remote: ip,
+            relayed,
         };
         auth2.authenticate(&p, now())
     })
     .await;
     let path = req.uri().path().to_owned();
-    let principal = match result {
+    let mut principal = match result {
         Ok(Some(p)) => p,
         Ok(None) => {
             return challenge(&auth, &path, false, Problem::new(Code::Unauthorized, "sign in to use the API")
@@ -333,6 +351,7 @@ pub async fn authenticate(
         }
         Err(p) => return challenge(&auth, &path, presented_token, p.into_response()),
     };
+    principal.relay = relay_ctx;
     let method = req.method().clone();
     // REQ: OBS-035 (T14.13) — a display session reads only what the wall shows.
     if principal.display.is_some() && !super::display_allows(&method, &path) {
@@ -347,7 +366,6 @@ pub async fn authenticate(
         return refused;
     }
     // REQ: AGT-004, AGT-005, AGT-009 — agent tokens: scopes, group, rate, reason, kill switch.
-    let mut principal = principal;
     if let (Some(grant), Via::Token { id }) = (principal.agent.as_mut(), &principal.via) {
         grant.client = headers
             .get("x-wrendns-client")
@@ -1070,6 +1088,7 @@ pub(crate) async fn status(
     req_ext: axum::http::Extensions,
 ) -> Result<Json<AuthStatus>, Problem> {
     let (session, bearer, basic) = presented(&headers);
+    let relayed = super::is_relayed(&req_ext);
     let https = is_https(&auth, &req_ext, &headers);
     let ip = remote(&auth, &req_ext, &headers);
     let proxied = break_glass_proxied(&auth, &req_ext, &headers);
@@ -1082,6 +1101,7 @@ pub(crate) async fn status(
             basic,
             https,
             remote: p_ip,
+            relayed,
         };
         let who = auth.authenticate(&p, now()).ok().flatten();
         let (user, csrf) = match &who {
@@ -1106,11 +1126,24 @@ pub(crate) async fn status(
             authenticated: user.is_some(),
             user,
             csrf_token: csrf,
-            local_login: !proxied && auth.local_login_allowed(ip),
+            local_login: !relayed && !proxied && auth.local_login_allowed(ip),
             oidc,
         }))
     })
     .await
+}
+
+/// REQ: CLD-901 (`spec/14` §12.2) — refuses an endpoint over the cloud relay with 403
+/// `remote_not_allowed`.
+fn refuse_relayed(ext: &axum::http::Extensions, what: &str) -> Result<(), Problem> {
+    if super::is_relayed(ext) {
+        return Err(Problem::new(
+            Code::RemoteNotAllowed,
+            format!("{what} can't be done through the remote connection"),
+        )
+        .hint("Sign in to the node's own web UI on your local network."));
+    }
+    Ok(())
 }
 
 /// Create the first admin.
@@ -1127,6 +1160,8 @@ pub(crate) async fn setup(
     req_ext: axum::http::Extensions,
     b: Result<Json<SetupRequest>, JsonRejection>,
 ) -> Result<Response, Problem> {
+    // REQ: CLD-901 (`spec/14` §12.2) — first-run setup is refused over the relay.
+    refuse_relayed(&req_ext, "first-run setup")?;
     let r = body(b)?;
     let ip = remote(&auth, &req_ext, &headers);
     let https = is_https(&auth, &req_ext, &headers);
@@ -1170,6 +1205,17 @@ pub(crate) async fn login(
 ) -> Result<Response, Problem> {
     let r = body(b)?;
     let ip = remote(&auth, &req_ext, &headers);
+    // REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 2, AC 3) — local password sign-in and break-glass
+    // are refused over the relay; failures count by reported IP (5 attempts -> 429 rate_limited).
+    if super::is_relayed(&req_ext) {
+        let relay = req_ext.get::<super::RelayContext>().copied();
+        let problem =
+            match blocking(move || Ok(auth.relayed_login_refusal(ip, relay.as_ref(), now()))).await
+            {
+                Ok(p) | Err(p) => p,
+            };
+        return Err(problem);
+    }
     if break_glass_proxied(&auth, &req_ext, &headers) {
         return Err(Auth::local_login_refused());
     }
@@ -1191,6 +1237,7 @@ pub(crate) async fn login(
             kind: "session",
             remote: Some(ip.to_string()),
             reason: None,
+            relay: None,
         };
         auth.record(&who, "auth.login", &user.username, &serde_json::json!({}));
         Ok((sess, me(&auth, &user, None)?))
@@ -1308,6 +1355,9 @@ pub(crate) async fn open_display(
     req_ext: axum::http::Extensions,
     b: Result<Json<OpenDisplay>, JsonRejection>,
 ) -> Result<Response, Problem> {
+    // REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 8) — wall display links are LAN-only and refused
+    // over the relay.
+    refuse_relayed(&req_ext, "opening a wall display")?;
     let r = body(b)?;
     let ip = remote(&auth, &req_ext, &headers);
     let https = is_https(&auth, &req_ext, &headers);
@@ -1319,6 +1369,7 @@ pub(crate) async fn open_display(
             kind: "session",
             remote: Some(ip.to_string()),
             reason: None,
+            relay: None,
         };
         auth.record(&who, "display.open", &name, &serde_json::json!({}));
         Ok((sess, name))
@@ -1371,6 +1422,7 @@ pub(crate) async fn create_display(
     req_ext: axum::http::Extensions,
     b: Result<Json<CreateDisplay>, JsonRejection>,
 ) -> Result<(StatusCode, Json<NewDisplay>), Problem> {
+    refuse_relayed(&req_ext, "managing wall displays")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -1447,6 +1499,7 @@ pub(crate) async fn revoke_display(
     req_ext: axum::http::Extensions,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "managing wall displays")?;
     auth.identity_writable()?;
     let p = principal(&req_ext)?;
     let (ip, why) = (remote(&auth, &req_ext, &headers), reason(&headers));
@@ -1618,12 +1671,13 @@ pub(crate) async fn oidc_callback(
         Err(p) => return login_error(&p.detail),
     };
     let ip = remote(&auth, &req_ext, &headers);
+    let relay = req_ext.get::<super::RelayContext>().copied();
     let https = is_https(&auth, &req_ext, &headers);
     let ttl = auth.settings().session_ttl_secs;
     let pid = id.clone();
     let issuer = oidc.issuer(&id).unwrap_or_default().to_owned();
     let signed_in = blocking(move || {
-        let user = auth.oidc_user(&oidc, &pid, &who, ip, now())?;
+        let user = auth.oidc_user_relayed(&oidc, &pid, &who, ip, relay, now())?;
         let sess = auth.start_session(&user, ip, now())?;
         auth.state()
             .set_session_provider(&crypto::secret_hash(&sess.cookie), &pid, &issuer)
@@ -1671,6 +1725,7 @@ pub(crate) async fn change_password(
     req_ext: axum::http::Extensions,
     b: Result<Json<PasswordChange>, JsonRejection>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "changing a password")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -1716,6 +1771,7 @@ pub(crate) async fn totp_setup(
     State(auth): State<AuthState>,
     req_ext: axum::http::Extensions,
 ) -> Result<Json<TotpSetup>, Problem> {
+    refuse_relayed(&req_ext, "enrolling two-factor authentication")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let p = principal(&req_ext)?;
@@ -1752,6 +1808,7 @@ pub(crate) async fn totp_enable(
     req_ext: axum::http::Extensions,
     b: Result<Json<TotpCode>, JsonRejection>,
 ) -> Result<Json<RecoveryCodes>, Problem> {
+    refuse_relayed(&req_ext, "enrolling two-factor authentication")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -1797,6 +1854,7 @@ pub(crate) async fn totp_disable(
     req_ext: axum::http::Extensions,
     b: Result<Json<PasswordConfirm>, JsonRejection>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "disabling two-factor authentication")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -1858,6 +1916,7 @@ pub(crate) async fn create_token(
     req_ext: axum::http::Extensions,
     b: Result<Json<CreateToken>, JsonRejection>,
 ) -> Result<(StatusCode, Json<NewToken>), Problem> {
+    refuse_relayed(&req_ext, "managing API tokens")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -2004,6 +2063,7 @@ pub(crate) async fn delete_token(
     req_ext: axum::http::Extensions,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "managing API tokens")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let p = principal(&req_ext)?;
@@ -2067,6 +2127,7 @@ pub(crate) async fn revoke_user_token(
     req_ext: axum::http::Extensions,
     Path((id, token)): Path<(i64, String)>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "managing API tokens")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let p = principal(&req_ext)?;
@@ -2128,6 +2189,7 @@ pub(crate) async fn create_user(
     req_ext: axum::http::Extensions,
     b: Result<Json<CreateUser>, JsonRejection>,
 ) -> Result<(StatusCode, Json<UserInfo>), Problem> {
+    refuse_relayed(&req_ext, "managing users")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -2166,6 +2228,7 @@ pub(crate) async fn update_user(
     Path(id): Path<i64>,
     b: Result<Json<UpdateUser>, JsonRejection>,
 ) -> Result<Json<UserInfo>, Problem> {
+    refuse_relayed(&req_ext, "managing users")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -2249,6 +2312,7 @@ pub(crate) async fn delete_user(
     req_ext: axum::http::Extensions,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "managing users")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let p = principal(&req_ext)?;

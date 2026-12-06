@@ -528,7 +528,7 @@ impl Host for ProdHost {
         target: &str,
         detail: &Value,
     ) -> Result<(), String> {
-        let d = detail.to_string();
+        let d = wrendns_api::auth::audit_detail_with_relay(detail, actor.relay.as_ref());
         self.state
             .audit_append(&NewAudit {
                 ts: super::now_secs(),

@@ -1820,6 +1820,7 @@ pub fn router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         on_behalf_of: None,
         forwarded_https: false,
         through_tunnel: false,
+        relay_context: None,
     };
     // REQ: AGT-008 (T7.4) — RFC 9728 protected-resource metadata (public), for OAuth sign-in
     // from MCP clients.

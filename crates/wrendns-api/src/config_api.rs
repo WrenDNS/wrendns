@@ -745,6 +745,15 @@ pub(crate) async fn backup_download(
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
+    // REQ: CLD-901 (`spec/14` §12.2) — backups are refused through the cloud relay by default.
+    if crate::auth::is_relayed(&ext) {
+        return Problem::new(
+            Code::RemoteNotAllowed,
+            "backups can't be downloaded through the remote connection",
+        )
+        .hint("Sign in to the node's own web UI on your local network.")
+        .into_response();
+    }
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
     backup_response(backend, &auth, &actor, false, None).await
 }
@@ -817,6 +826,17 @@ pub(crate) async fn backup_create(
                 "agent tokens can't make backups, whatever their scopes",
             )
             .hint("A backup holds password hashes and, with a passphrase, every stored secret: it is for people.")
+            .into_response(),
+        );
+    }
+    // REQ: CLD-901 (`spec/14` §12.2) — backups are refused through the cloud relay by default.
+    if crate::auth::is_relayed(&ext) {
+        return no_store(
+            Problem::new(
+                Code::RemoteNotAllowed,
+                "backups can't be created through the remote connection",
+            )
+            .hint("Sign in to the node's own web UI on your local network.")
             .into_response(),
         );
     }
@@ -3552,9 +3572,10 @@ async fn from_ui_on_needs_recent_sign_in(
     ext: &axum::http::Extensions,
     node: &str,
 ) -> Result<(), Problem> {
-    // REQ: API-910 (T43.6, ADR-1124 point 18, ADR-1125 points 19i and 23e) — never through the
-    // cloud's tunnel until the remote UI and its rule are recorded, whatever the value now.
-    if ext.get::<crate::auth::ThroughTunnel>().is_some() {
+    // REQ: API-910 (T43.6, ADR-1124 point 18, ADR-1125 points 19i and 23e), CLD-901 — never
+    // through the cloud's tunnel until the remote UI and its rule are recorded, whatever the value
+    // now.
+    if crate::auth::is_relayed(ext) {
         return Err(Problem::new(
             Code::RemoteNotAllowed,
             "updates from the web UI can't be turned on through the remote connection",
@@ -4860,7 +4881,9 @@ async fn write_inner(
     // that leaves out the address this request came from is refused, a dry run included.
     if let Op::Managed(ManagedKind::Access, body) = &op {
         let client = remote(&auth, &ext, &headers);
-        let peer = if ext.get::<crate::auth::routes::OnBehalfOf>().is_some() {
+        let peer = if ext.get::<crate::auth::routes::OnBehalfOf>().is_some()
+            || crate::auth::is_relayed(&ext)
+        {
             None
         } else {
             ext.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
