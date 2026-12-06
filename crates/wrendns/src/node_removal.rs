@@ -56,6 +56,7 @@ fn model(r: Removal) -> NodeRemoval {
 /// `w.node` is in the DHCP serving set, DHCP removal runs FIRST and waits for the removed node's
 /// acknowledgement (or requires the admin-only `dhcp.member.remove_statement` action first).
 pub(crate) async fn remove(
+    src: Option<Arc<crate::http::Sources>>,
     cluster: Arc<Cluster>,
     w: NodeRemoveWrite,
 ) -> Result<NodeRemoval, Problem> {
@@ -105,14 +106,27 @@ pub(crate) async fn remove(
             )
         })?;
 
-    tokio::task::spawn_blocking(move || {
-        cluster
+    let cluster_bg = Arc::clone(&cluster);
+    let res = tokio::task::spawn_blocking(move || {
+        cluster_bg
             .remove_member(&w.node, w.force, false, &w.by)
             .map(model)
             .map_err(|e| problem(e, &w.node))
     })
     .await
-    .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
+    .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))?;
+
+    // REQ: CLD-902 (T36.5; `spec/14` §4.5, §9) — removing a full member from the cluster registry
+    // records the removal in `cloud_binding` and queues `MemberRemoved` immediately (best-effort;
+    // never blocks cluster removal or affects DNS, `CLU-004`).
+    if !res.witness
+        && !res.ephemeral
+        && let Some(src) = src
+    {
+        crate::cloud::cluster_ops::on_registry_member_removed(&src, &cluster, &res.node_id).await;
+    }
+
+    Ok(res)
 }
 
 /// A replica's request on this node (the primary), from a node that serves a UI: removed here,
@@ -138,6 +152,7 @@ pub(crate) async fn handle(
     let who = format!("{} via {via}", w.by);
     let (node, dry) = (w.node.clone(), w.dry_run);
     let r = remove(
+        Some(Arc::clone(&src)),
         cluster,
         NodeRemoveWrite {
             by: who.clone(),

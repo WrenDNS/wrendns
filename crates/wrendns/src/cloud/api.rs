@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
 use tracing::info;
 use wrendns_api::cloud_api::{
     CloudActionRequest, CloudCaller, CloudLinkMemberPreview, CloudLinkPollResponse,
@@ -33,6 +32,7 @@ use wrendns_tunnel::status::State as TunnelState;
 use super::binding::{
     BUILTIN_PORTAL_BASE, RemovalAnswer, UnlinkMarker, UnlinkReason, portal_base_ok,
 };
+use super::cluster_ops::{CertRelayPurpose, CertRetryState};
 use super::identity::{Fingerprint, Identity, NodeKind, SystemClock, write_atomic};
 use super::link::{
     DeviceAuthResponse, ExchangeError, ExchangeObserver, LinkMember, LinkRequestInput,
@@ -128,7 +128,6 @@ impl ApiState {
             .unwrap_or_else(PoisonError::into_inner) = members;
     }
 
-    #[allow(dead_code)] // wired by Step B6 cluster member-state updates
     pub(crate) fn update_member_state(&self, node_id: &str, state: &str) {
         let mut guard = self
             .last_members
@@ -415,15 +414,18 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         ),
     };
 
-    let last_error = slug_moved_notice.or(tunnel_error).or_else(|| {
-        matches!(
-            state.unlink,
-            Some(UnlinkMarker {
-                reason: UnlinkReason::SlugMoved
-            })
-        )
-        .then(|| "the slug moved to another cluster; link again to use another slug".to_owned())
-    });
+    let last_error = slug_moved_notice
+        .or(tunnel_error)
+        .or_else(|| sources.cloud.member_cert_error())
+        .or_else(|| {
+            matches!(
+                state.unlink,
+                Some(UnlinkMarker {
+                    reason: UnlinkReason::SlugMoved
+                })
+            )
+            .then(|| "the slug moved to another cluster; link again to use another slug".to_owned())
+        });
 
     Ok(CloudStatus {
         linked: true,
@@ -559,7 +561,7 @@ pub(crate) async fn start_link(
 
     // 4. Ensure this node's Ed25519 key exists, build CSR + fingerprint, and collect cluster
     //    registry members.
-    let (own_spki, fingerprint, csr, full_members, other_members) = {
+    let (own_spki, fingerprint, csr, full_members, mut other_members) = {
         let dir = data_dir.clone();
         let c = Arc::clone(&cluster);
         tokio::task::spawn_blocking(move || -> Result<_, Problem> {
@@ -606,8 +608,10 @@ pub(crate) async fn start_link(
         ));
     }
 
-    // Build member preview list (Step B6 wires live `cloud.key.query` RPC to populate member SPKIs
-    // within 5 s before sending Request 1).
+    // REQ: CLD-902 (`spec/14` §4.4) — query every reachable full member's Ed25519 cloud SPKI
+    // concurrently within the 5 s total deadline before sending Request 1.
+    super::cluster_ops::query_member_keys(&cluster, &mut other_members).await;
+
     let member_previews: Vec<CloudLinkMemberPreview> = other_members
         .iter()
         .map(|m| CloudLinkMemberPreview {
@@ -733,12 +737,25 @@ pub(crate) async fn start_link(
                             })
                             .collect();
                         sources_bg.cloud.api.record_members(members.clone());
+                        // Notify any full member listed in `needs_new_key` immediately (best-effort;
+                        // members also react when `binding.json` replicates, `spec/14` §4.4).
+                        if !success.needs_new_key.is_empty() {
+                            super::cluster_ops::notify_needs_new_key(
+                                &cluster,
+                                &success.needs_new_key,
+                                binding.epoch,
+                                binding.seq,
+                            )
+                            .await;
+                        }
                         // Start the outbound tunnel lazily now that a verified binding is stored.
                         let cfg = sources_bg.config.load_full();
-                        let (_stop_tx, stop_rx) = watch::channel(false);
-                        sources_bg
-                            .cloud
-                            .start_if_linked(&sources_bg, &cfg, None, stop_rx);
+                        sources_bg.cloud.start_if_linked(
+                            &sources_bg,
+                            &cfg,
+                            None,
+                            sources_bg.cloud.shutdown_watch(),
+                        );
                         info!(
                             slug = %binding.state.binding.slug,
                             "cloud: device-code link completed and persisted"
@@ -894,6 +911,7 @@ pub(crate) async fn make_new_key(
         .is_none_or(|c| c.is_primary() || c.members().len() <= 1);
 
     // Stop any running tunnel holding the old key before replacing it on disk.
+    let rot_guard = sources.cloud.begin_key_rotation();
     sources.cloud.stop().await;
 
     let fp = tokio::task::spawn_blocking(move || -> Result<Fingerprint, Problem> {
@@ -904,8 +922,10 @@ pub(crate) async fn make_new_key(
     })
     .await
     .map_err(|e| Problem::internal(format!("cloud key worker failed: {e}")))??;
+    drop(rot_guard);
 
     let fingerprint = fp.display_groups();
+    sources.cloud.with_member_retry(CertRetryState::on_new_key);
     if is_primary_or_sole {
         Ok(CloudNewKeyResponse {
             fingerprint,
@@ -914,9 +934,29 @@ pub(crate) async fn make_new_key(
             message: "Generated a new cloud key. Because this node is the primary or sole member, link again by device code in the Cloud panel.".to_owned(),
         })
     } else {
+        // REQ: CLD-902 (`spec/14` §8.2) — a non-primary member immediately requests `first`
+        // through the primary after generating a new cloud key.
+        let requested_first = if let Some(cluster) = sources.cluster.as_ref() {
+            let clock = sources.cloud.clock();
+            let outcome = super::cluster_ops::request_cert_via_primary(
+                &sources,
+                cluster,
+                CertRelayPurpose::First,
+                clock.as_ref(),
+            )
+            .await;
+            matches!(
+                outcome,
+                super::cluster_ops::CertAcquireOutcome::Issued
+                    | super::cluster_ops::CertAcquireOutcome::NotNow(_)
+                    | super::cluster_ops::CertAcquireOutcome::Refused(_)
+            )
+        } else {
+            false
+        };
         Ok(CloudNewKeyResponse {
             fingerprint,
-            requested_first: false,
+            requested_first,
             needs_relink: false,
             message: "Generated a new cloud key. This member will request a first certificate through the primary and appear pending until confirmed in the portal.".to_owned(),
         })

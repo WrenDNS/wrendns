@@ -11,6 +11,9 @@ pub(crate) mod api;
 #[allow(dead_code)]
 pub(crate) mod binding;
 pub(crate) mod cli;
+pub(crate) mod cluster_ops;
+#[cfg(test)]
+mod cluster_ops_tests;
 #[allow(dead_code)]
 pub(crate) mod identity;
 #[allow(dead_code)]

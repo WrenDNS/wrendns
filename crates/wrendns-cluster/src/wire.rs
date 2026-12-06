@@ -25,6 +25,15 @@ pub const CLOUD_BINDING_FETCH: &str = "cloud.binding.fetch";
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — cluster RPC kind for a confirmed full member reporting
 /// a confirmed `move_applied` to the primary so it records the `slug_moved` unlink marker.
 pub const CLOUD_BINDING_SLUG_MOVED: &str = "cloud.binding.slug_moved";
+/// REQ: CLD-902 (T36.5, `spec/14` §4, §4.4) — cluster RPC kind for the primary querying a full
+/// member's cloud SPKI (creating the member's Ed25519 cloud key if absent) during device-code link.
+pub const CLOUD_KEY_QUERY: &str = "cloud.key.query";
+/// REQ: CLD-902 (T36.5, `spec/14` §4, §4.1, §4.5) — cluster RPC kind for a full member sending its
+/// Ed25519 CSR to the primary for countersigning (`first` or expired `renew`) and tunnel relay.
+pub const CLOUD_CERT_RELAY: &str = "cloud.cert.relay";
+/// REQ: CLD-902 (T36.5, `spec/14` §4.4) — cluster RPC kind for the primary immediately telling a
+/// full member named in `needs_new_key` to generate a new cloud key and request `first`.
+pub const CLOUD_NEEDS_NEW_KEY: &str = "cloud.needs_new_key";
 
 /// The first message on a stream, both ways.
 #[derive(Clone, PartialEq, Message)]

@@ -113,7 +113,7 @@ fn identity_of(src: &Sources, cluster: &Cluster) -> Result<Identity, String> {
 
 /// A full member is one the registry lists as neither ephemeral nor witness, and not removed.
 /// Reads the registry from disk: call on a blocking thread.
-fn full_member(cluster: &Cluster, node: &str) -> bool {
+pub(crate) fn is_full_member(cluster: &Cluster, node: &str) -> bool {
     !cluster.is_removed(node)
         && cluster
             .identity
@@ -124,7 +124,7 @@ fn full_member(cluster: &Cluster, node: &str) -> bool {
 
 /// The epoch of `peer` if it is the primary of the highest epoch this node knows; `None`
 /// otherwise.
-fn current_primary_epoch(cluster: &Cluster, peer: &str) -> Option<u64> {
+pub(crate) fn current_primary_epoch(cluster: &Cluster, peer: &str) -> Option<u64> {
     let members = cluster.members();
     let top = members
         .iter()
@@ -138,7 +138,7 @@ fn current_primary_epoch(cluster: &Cluster, peer: &str) -> Option<u64> {
 }
 
 /// The reachable primary in the highest epoch this node has heard of.
-fn primary_of_highest(cluster: &Cluster) -> Option<Member> {
+pub(crate) fn primary_of_highest(cluster: &Cluster) -> Option<Member> {
     let reachable = cluster.reachable_peers();
     cluster
         .members()
@@ -396,8 +396,11 @@ pub(crate) async fn answer_push(
     let req: PushReq =
         serde_json::from_slice(&body).map_err(|_| "bad cloud.binding.push request".to_owned())?;
     req.binding.validate().map_err(str::to_owned)?;
+    let src_after = Arc::clone(&src);
+    let cluster_after = Arc::clone(&cluster);
+    let binding_after = req.binding.clone();
     let log = tracing::dispatcher::get_default(Clone::clone);
-    tokio::task::spawn_blocking(move || {
+    let (stored, reply) = tokio::task::spawn_blocking(move || {
         tracing::dispatcher::with_default(&log, || {
             if cluster.is_primary() {
                 return Err("the primary does not accept pushed cloud bindings".to_owned());
@@ -433,11 +436,17 @@ pub(crate) async fn answer_push(
                     "cloud: stored pushed cloud_binding from primary"
                 );
             }
-            serde_json::to_vec(&PushAns { stored }).map_err(|e| e.to_string())
+            let raw = serde_json::to_vec(&PushAns { stored }).map_err(|e| e.to_string())?;
+            Ok((stored, raw))
         })
     })
     .await
-    .map_err(|e| format!("cloud binding push worker failed: {e}"))?
+    .map_err(|e| format!("cloud binding push worker failed: {e}"))??;
+    if stored {
+        super::cluster_ops::handle_binding_applied(&src_after, &cluster_after, &binding_after)
+            .await;
+    }
+    Ok(reply)
 }
 
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — primary handler for `cloud.binding.fetch`. Answers
@@ -458,7 +467,7 @@ pub(crate) async fn answer_fetch(
             if !cluster.is_primary() {
                 return Err("only the primary answers cloud.binding.fetch".to_owned());
             }
-            if !full_member(&cluster, &peer) {
+            if !is_full_member(&cluster, &peer) {
                 return Err("only a full member can fetch cloud_binding".to_owned());
             }
             let id = identity_of(&src, &cluster)?;
@@ -494,7 +503,7 @@ pub(crate) async fn answer_slug_moved(
     }
     let c_check = Arc::clone(&cluster);
     let peer_check = peer.clone();
-    let allowed = tokio::task::spawn_blocking(move || full_member(&c_check, &peer_check))
+    let allowed = tokio::task::spawn_blocking(move || is_full_member(&c_check, &peer_check))
         .await
         .map_err(|e| format!("cloud binding worker failed: {e}"))?;
     if !allowed {
@@ -612,8 +621,9 @@ async fn fetch_from_primary(
     let src_bg = Arc::clone(src);
     let cluster_bg = Arc::clone(cluster);
     let peer = primary.node_id.clone();
+    let binding_after = binding.clone();
     let log = tracing::dispatcher::get_default(Clone::clone);
-    tokio::task::spawn_blocking(move || {
+    let stored = tokio::task::spawn_blocking(move || {
         tracing::dispatcher::with_default(&log, || {
             let id = identity_of(&src_bg, &cluster_bg)?;
             let outcome = id.save_binding(&binding).map_err(|e| e.to_string())?;
@@ -640,11 +650,15 @@ async fn fetch_from_primary(
                     "cloud: caught up cloud_binding from primary"
                 );
             }
-            Ok(())
+            Ok::<_, String>(stored)
         })
     })
     .await
-    .map_err(|e| format!("cloud binding fetch worker failed: {e}"))?
+    .map_err(|e| format!("cloud binding fetch worker failed: {e}"))??;
+    if stored {
+        super::cluster_ops::handle_binding_applied(src, cluster, &binding_after).await;
+    }
+    Ok(())
 }
 
 /// Primary tick: pushes the stored `cloud_binding` to any newly connected or lagging full member.
@@ -765,6 +779,7 @@ pub(crate) async fn run_once(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mu
         push_lagging_members(cluster, local_binding, st).await;
     } else {
         pull_if_behind(src, cluster, local_head, st).await;
+        super::cluster_ops::drive_member_background(src, cluster).await;
     }
 }
 

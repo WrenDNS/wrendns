@@ -19,7 +19,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -34,7 +34,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use ring::signature::Ed25519KeyPair;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 use wrendns_api::auth::routes::TlsConnection;
@@ -52,9 +52,10 @@ use wrendns_tunnel::conn::{
     Limits, PipeIo, RelayAcceptor, RelayGuard, RelayedStream, Timeouts,
 };
 use wrendns_tunnel::proto::{
-    self, Body, CloudCert, CloudCertRenew, Countersign, CountersignSigned, Disconnect, IDENTITY_V1,
-    Lease, LeaseSigned, MemberCertRequest, MemberRemoved, MemberRemovedResult, MoveSlugConfirm,
-    MoveSlugDecision, MoveSlugRequest, MoveSlugResult, NodeName, NodeNames, NodeNamesResult,
+    self, Body, CloudCert, CloudCertRenew, Countersign, CountersignPurpose, CountersignSigned,
+    Disconnect, IDENTITY_V1, Lease, LeaseSigned, MemberCertRequest, MemberRemoved,
+    MemberRemovedResult, MoveSlugConfirm, MoveSlugDecision, MoveSlugRequest, MoveSlugResult,
+    NodeName, NodeNames, NodeNamesResult,
 };
 use wrendns_tunnel::relay::{Acceptor, AddressTable, Budget, Net, Refusal};
 use wrendns_tunnel::status::{Snapshot, State, health as tunnel_health, metric as tunnel_metric};
@@ -64,7 +65,10 @@ use super::binding::{
     BindingFile, NameEntryResult, NamesCode, NamesResult, Removal, RemovalAnswer, UnlinkMarker,
     UnlinkReason,
 };
-use super::identity::{CertRefusal, Identity, IdentityError, NodeKind, Renewal, SystemClock};
+use super::cluster_ops::{CertRelayPurpose, CertRetryState};
+use super::identity::{
+    CertRefusal, Clock, Identity, IdentityError, NodeKind, Renewal, SystemClock,
+};
 use super::requests::SlugMovedMarker;
 use super::sync::{self, CommitMeta};
 use crate::api_tls::ApiTlsSetup;
@@ -78,6 +82,12 @@ const UI_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const TUNNEL_PORT: u16 = 443;
 /// Primary lease lifetime in seconds (`spec/14` §5).
 const LEASE_LIFETIME_SECS: u64 = 60;
+/// Countersignature lifetime in seconds (`spec/14` §4: 10 minutes).
+const COUNTERSIGN_LIFETIME_SECS: u64 = 600;
+/// Re-send cadence for unsettled `MemberRemoved` answers (`spec/14` §9 rule 4: 10 minutes).
+const REMOVAL_RESEND_SECS: u64 = 600;
+/// Re-send cadence after non-`names_recorded` or `name_unknown` (`spec/14` §4.5: 10 minutes).
+const NAMES_RETRY_SECS: u64 = 600;
 /// Periodic check interval for certificate renewal and `NodeNames` transitions.
 const HOOK_TICK: Duration = Duration::from_secs(30);
 
@@ -110,6 +120,29 @@ pub(crate) struct RuntimeOptions {
     pub(crate) ids_override: Option<([u8; 8], [u8; 8])>,
     pub(crate) ui_tls: Option<ApiTlsSetup>,
     pub(crate) dns_tls: Option<Arc<CertStore>>,
+    pub(crate) clock: Option<Arc<dyn Clock>>,
+    pub(crate) hook_tick: Option<Duration>,
+}
+
+/// Cloneable tunnel overrides installed by integration tests so background member starts (after
+/// primary countersigning) dial the test `FakeBroker` with fast timeouts and injected clocks.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct TestStartOptions {
+    pub(crate) connect_override: Option<String>,
+    pub(crate) table_override: Option<AddressTable>,
+    pub(crate) timeouts: Option<Timeouts>,
+    pub(crate) clock: Option<Arc<dyn Clock>>,
+    pub(crate) hook_tick: Option<Duration>,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for TestStartOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestStartOptions")
+            .field("connect_override", &self.connect_override)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A standing `MoveSlugRequest` waiting for a node admin's Confirm or Decline (`spec/14` §4.5).
@@ -146,10 +179,17 @@ impl PendingMoveSlug {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum PendingCertKind {
     SelfRenew,
-    MemberFirst { node_id: [u8; 8] },
+    MemberFirst {
+        node_id: [u8; 8],
+    },
+    MemberRelay {
+        #[allow(dead_code)]
+        node_id: [u8; 8],
+        reply: oneshot::Sender<CloudCert>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -188,8 +228,15 @@ struct HookState {
     pending_move_confirm: Option<([u8; 16], MoveSlugConfirm)>,
     pending_certs: HashMap<[u8; 16], PendingCertKind>,
     pending_removals: HashMap<[u8; 16], String>,
-    pending_names: Option<([u8; 16], u64)>,
+    removal_last_sent: HashMap<String, u64>,
+    pending_names: Option<([u8; 16], u64, Vec<NodeName>)>,
+    last_sent_names: Option<Vec<NodeName>>,
+    last_names_seq: u64,
+    applied_names: HashMap<String, String>,
+    names_retry_after: Option<u64>,
     last_lease_ok: bool,
+    last_tunnel_reconnects: u64,
+    saw_tunnel_up: bool,
     renew_in_flight: bool,
     slug_may_have_moved: Option<String>,
 }
@@ -198,7 +245,11 @@ struct ActiveRuntime {
     tunnel: Tunnel,
     identity: Identity,
     binding: BindingFile,
+    tenant_id: [u8; 16],
     cluster_id: [u8; 8],
+    node_id: [u8; 8],
+    clock: Arc<dyn Clock>,
+    hook_tick: Duration,
     signer: Arc<RwLock<Arc<Ed25519KeyPair>>>,
     hooks: Arc<Mutex<HookState>>,
     cert_refused: Arc<CertRefusedCounts>,
@@ -222,6 +273,24 @@ impl std::fmt::Debug for ActiveRuntime {
 pub(crate) struct CloudRuntime {
     active: RwLock<Option<Arc<ActiveRuntime>>>,
     pub(crate) api: super::api::ApiState,
+    member_retry: Mutex<CertRetryState>,
+    needs_new_key_handled: Mutex<Option<(u64, u64)>>,
+    rotating_key: Arc<AtomicBool>,
+    shutdown: Mutex<Option<watch::Receiver<bool>>>,
+    fallback_stop: OnceLock<watch::Sender<bool>>,
+    #[cfg(test)]
+    test_start_opts: Mutex<Option<TestStartOptions>>,
+}
+
+/// RAII guard held across cloud key rotation (`needs_new_key`, `Close{key_replaced}`, and
+/// `Make a new cloud key`) so concurrent `cloud_binding` pushes or sync ticks cannot resurrect a
+/// tunnel under the old key between `stop()` and `replace_key()`.
+pub(crate) struct KeyRotationGuard(Arc<AtomicBool>);
+
+impl Drop for KeyRotationGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl CloudRuntime {
@@ -238,6 +307,223 @@ impl CloudRuntime {
             .clone()
     }
 
+    /// Configures test overrides used by [`Self::start_if_linked`] when a member starts its tunnel
+    /// automatically after receiving a countersigned certificate from the primary.
+    #[cfg(test)]
+    pub(crate) fn set_test_start_options(&self, opts: Option<TestStartOptions>) {
+        *self
+            .test_start_opts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = opts;
+    }
+
+    /// Records the server's shutdown watch so background starts (after linking or primary
+    /// countersigning) follow real process shutdown without dropping a temporary sender.
+    pub(crate) fn set_shutdown_watch(&self, stop: watch::Receiver<bool>) {
+        *self.shutdown.lock().unwrap_or_else(PoisonError::into_inner) = Some(stop);
+    }
+
+    /// Returns a clone of the server's shutdown watch, or a long-lived fallback watch whose sender
+    /// stays alive inside this [`CloudRuntime`].
+    pub(crate) fn shutdown_watch(&self) -> watch::Receiver<bool> {
+        if let Some(rx) = self
+            .shutdown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            return rx.clone();
+        }
+        self.fallback_stop
+            .get_or_init(|| watch::channel(false).0)
+            .subscribe()
+    }
+
+    /// Clears `active` only if it still points to `expected` (called after `Disconnect`
+    /// confirmation deletes the local identity so a later link can start fresh).
+    fn clear_if_same(&self, expected: &Arc<ActiveRuntime>) {
+        let mut g = self.active.write().unwrap_or_else(PoisonError::into_inner);
+        if g.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, expected)) {
+            *g = None;
+        }
+    }
+
+    /// Clock used by the active runtime (or test override, else [`SystemClock`]).
+    #[must_use]
+    pub(crate) fn clock(&self) -> Arc<dyn Clock> {
+        if let Some(a) = self.active() {
+            return Arc::clone(&a.clock);
+        }
+        #[cfg(test)]
+        if let Some(clock) = self
+            .test_start_opts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|o| o.clock.clone())
+        {
+            return clock;
+        }
+        Arc::new(SystemClock)
+    }
+
+    /// Current Unix time from the active runtime's clock (or test override, else [`SystemClock`]).
+    #[must_use]
+    pub(crate) fn now_unix(&self) -> u64 {
+        self.clock().now_unix()
+    }
+
+    /// Inspects or updates this member's certificate-acquisition retry state (`spec/14` §4.5).
+    pub(crate) fn with_member_retry<R>(&self, f: impl FnOnce(&mut CertRetryState) -> R) -> R {
+        let mut g = self
+            .member_retry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        f(&mut g)
+    }
+
+    /// Latest member certificate acquisition error, if any (shown in `cloud_status` before a
+    /// tunnel exists).
+    #[must_use]
+    pub(crate) fn member_cert_error(&self) -> Option<String> {
+        self.with_member_retry(|st| st.last_error.clone())
+    }
+
+    /// Marks `needs_new_key` handled for `(epoch, seq)`. Returns `true` on the first call for a
+    /// given stamp and `false` on duplicates.
+    pub(crate) fn mark_needs_new_key_handled(&self, stamp: (u64, u64)) -> bool {
+        let mut g = self
+            .needs_new_key_handled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *g == Some(stamp) {
+            return false;
+        }
+        *g = Some(stamp);
+        true
+    }
+
+    /// Marks this node as rotating its cloud key until the returned guard is dropped.
+    pub(crate) fn begin_key_rotation(&self) -> KeyRotationGuard {
+        self.rotating_key.store(true, Ordering::Release);
+        KeyRotationGuard(Arc::clone(&self.rotating_key))
+    }
+
+    /// True while this node is stopping its old tunnel and replacing its cloud key on disk.
+    #[must_use]
+    pub(crate) fn is_rotating_key(&self) -> bool {
+        self.rotating_key.load(Ordering::Acquire)
+    }
+
+    /// Increments `wrendns_cloud_cert_refused_total{reason}` when the runtime is active.
+    pub(crate) fn bump_cert_refused(&self, refusal: CertRefusal) {
+        if let Some(active) = self.active() {
+            active.cert_refused.bump(refusal);
+        }
+    }
+
+    /// Signs a 10-minute `Countersign` (`wrendns-tunnel-countersign-v1`) on the primary for a full
+    /// member (`spec/14` §4).
+    pub(crate) fn sign_member_countersign(
+        &self,
+        node_id: [u8; 8],
+        member_spki: Vec<u8>,
+        purpose: CountersignPurpose,
+        now_unix: u64,
+    ) -> Result<Countersign, String> {
+        let active = self
+            .active()
+            .ok_or_else(|| "primary cloud tunnel is not active".to_owned())?;
+        let key = Arc::clone(&active.signer.read().unwrap_or_else(PoisonError::into_inner));
+        let payload = CountersignSigned {
+            tenant_id: active.tenant_id.to_vec(),
+            cluster_id: active.cluster_id.to_vec(),
+            node_id: node_id.to_vec(),
+            member_spki,
+            issued: now_unix,
+            expires: now_unix.saturating_add(COUNTERSIGN_LIFETIME_SECS),
+            countersigner_node_id: active.node_id.to_vec(),
+            purpose: purpose as i32,
+        };
+        Ok(sign_countersign(&key, &payload))
+    }
+
+    /// Sends a countersigned `MemberCertRequest` (`First`) or `CloudCertRenew` (`Renew`) up the
+    /// primary's tunnel and returns a oneshot receiving the matching `CloudCert` answer.
+    pub(crate) fn send_member_cert_relay(
+        &self,
+        purpose: CertRelayPurpose,
+        csr: Vec<u8>,
+        countersign: Countersign,
+        node_name: String,
+        member_node_id: [u8; 8],
+    ) -> Result<oneshot::Receiver<CloudCert>, String> {
+        let active = self
+            .active()
+            .ok_or_else(|| "primary cloud tunnel is not active".to_owned())?;
+        let req_id = random_16();
+        let frame = match purpose {
+            CertRelayPurpose::First => proto::frame(Body::MemberCertRequest(MemberCertRequest {
+                request_id: req_id.to_vec(),
+                csr,
+                countersign: Some(countersign),
+                node_name,
+            })),
+            CertRelayPurpose::Renew => proto::frame(Body::CloudCertRenew(CloudCertRenew {
+                request_id: req_id.to_vec(),
+                csr,
+                countersign: Some(countersign),
+            })),
+        };
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.pending_certs.insert(
+                req_id,
+                PendingCertKind::MemberRelay {
+                    node_id: member_node_id,
+                    reply: tx,
+                },
+            );
+        }
+        if let Err(e) = active.tunnel.send_identity(frame) {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.pending_certs.remove(&req_id);
+            return Err(format!("failed to queue member certificate request: {e:?}"));
+        }
+        Ok(rx)
+    }
+
+    /// Hot-swaps the active tunnel's certificate and signer from `<data_dir>/cloud/`.
+    pub(crate) async fn reload_cert_from_disk(&self, cfg: &Config) -> Result<bool, String> {
+        let Some(active) = self.active() else {
+            return Ok(false);
+        };
+        let dir = Path::new(cfg.node.data_dir.as_str()).to_path_buf();
+        let (certs, key, kp) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let id = Identity::open(
+                &dir,
+                NodeKind {
+                    witness: false,
+                    ephemeral: false,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            let Some((certs, key)) = id.load_tls_identity().map_err(|e| e.to_string())? else {
+                return Err("no stored cloud certificate".to_owned());
+            };
+            let kp = id.load_keypair().map_err(|e| e.to_string())?;
+            Ok((certs, key, kp))
+        })
+        .await
+        .map_err(|e| format!("cloud cert reload worker failed: {e}"))??;
+        *active
+            .signer
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(kp);
+        Ok(active.tunnel.swap_cert(certs, key))
+    }
+
     /// Starts the outbound tunnel lazily ONLY when `<data_dir>/cloud/binding.json` and a matching
     /// identity exist on a full member (`spec/14` §4.4, `CLD-901`). Unlinked nodes, witnesses, and
     /// ephemeral resolver pods return immediately without creating `cloud/` or spawning any task.
@@ -248,10 +534,25 @@ impl CloudRuntime {
         ui_tls: Option<ApiTlsSetup>,
         stop: watch::Receiver<bool>,
     ) {
-        let opts = RuntimeOptions {
+        self.set_shutdown_watch(stop.clone());
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut opts = RuntimeOptions {
             ui_tls,
             ..RuntimeOptions::default()
         };
+        #[cfg(test)]
+        if let Some(t) = self
+            .test_start_opts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            opts.connect_override = t.connect_override;
+            opts.table_override = t.table_override;
+            opts.timeouts = t.timeouts;
+            opts.clock = t.clock;
+            opts.hook_tick = t.hook_tick;
+        }
         if let Err(why) = self.start_with_options(sources, cfg, opts, stop) {
             warn!("cloud: tunnel not started: {why}");
         }
@@ -313,9 +614,12 @@ impl CloudRuntime {
             .connect_override
             .unwrap_or_else(|| format!("{}:{TUNNEL_PORT}", binding.state.binding.tunnel_host));
 
+        let clock: Arc<dyn Clock> = opts.clock.unwrap_or_else(|| Arc::new(SystemClock));
+        let hook_tick = opts.hook_tick.unwrap_or(HOOK_TICK);
+
         // If the stored certificate is already expired at startup, arm renew-only mode (`spec/14`
         // §4.1) so the tunnel asks for renewal instead of failing normal dials.
-        let initial_renew_only = match identity.renewal(&SystemClock) {
+        let initial_renew_only = match identity.renewal(clock.as_ref()) {
             Ok(Renewal::Expired) => build_self_renew_request(&identity, node_id).ok(),
             _ => None,
         };
@@ -326,17 +630,20 @@ impl CloudRuntime {
             tenant_id,
             cluster_id,
             node_id,
+            clock: Arc::clone(&clock),
             signer: Arc::clone(&signer),
         });
 
         let (local_stop_tx, local_stop_rx) = watch::channel(false);
-        // Propagate server shutdown into our local stop watch.
+        // Propagate server shutdown into our local stop watch only when `true` is explicitly sent
+        // (dropping an unused sender must never tear down a live tunnel).
         {
             let mut outer = stop;
             let inner_tx = local_stop_tx.clone();
             tokio::spawn(async move {
-                let _ = outer.wait_for(|v| *v).await;
-                let _ = inner_tx.send(true);
+                if outer.wait_for(|v| *v).await.is_ok() {
+                    let _ = inner_tx.send(true);
+                }
             });
         }
 
@@ -386,14 +693,22 @@ impl CloudRuntime {
         }
 
         let events = tunnel.identity_events();
-        let hooks = Arc::new(Mutex::new(HookState::default()));
+        let initial_hooks = HookState {
+            last_names_seq: binding.state.names_seq,
+            ..HookState::default()
+        };
+        let hooks = Arc::new(Mutex::new(initial_hooks));
         let cert_refused = Arc::new(CertRefusedCounts::default());
 
         let active = Arc::new(ActiveRuntime {
             tunnel,
             identity,
             binding,
+            tenant_id,
             cluster_id,
+            node_id,
+            clock,
+            hook_tick,
             signer,
             hooks,
             cert_refused,
@@ -492,8 +807,9 @@ impl CloudRuntime {
     /// Wakes a backed-off or stopped tunnel and clears in-flight renewal retry gates (admin
     /// "Retry now", `spec/14` §4.5, §8.2).
     pub(crate) fn trigger_retry(&self) -> bool {
+        let cleared_member_gate = self.with_member_retry(CertRetryState::on_retry_now);
         let Some(active) = self.active() else {
-            return false;
+            return cleared_member_gate;
         };
         {
             let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
@@ -543,7 +859,7 @@ impl CloudRuntime {
         let req_id = random_16();
         let msg = NodeNames {
             request_id: req_id.to_vec(),
-            entries,
+            entries: entries.clone(),
             seq,
         };
         active
@@ -551,7 +867,10 @@ impl CloudRuntime {
             .send_identity(proto::frame(Body::NodeNames(msg)))
             .map_err(|e| format!("failed to queue NodeNames: {e:?}"))?;
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-        h.pending_names = Some((req_id, seq));
+        h.pending_names = Some((req_id, seq, entries.clone()));
+        h.last_sent_names = Some(entries);
+        h.last_names_seq = h.last_names_seq.max(seq);
+        h.names_retry_after = None;
         Ok(req_id)
     }
 
@@ -569,8 +888,11 @@ impl CloudRuntime {
             .tunnel
             .send_identity(proto::frame(Body::MemberRemoved(msg)))
             .map_err(|e| format!("failed to queue MemberRemoved: {e:?}"))?;
+        let target_hex = hex_bytes(&node_id);
+        let now = active.clock.now_unix();
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-        h.pending_removals.insert(req_id, hex_bytes(&node_id));
+        h.pending_removals.insert(req_id, target_hex.clone());
+        h.removal_last_sent.insert(target_hex, now);
         Ok(req_id)
     }
 
@@ -912,6 +1234,7 @@ struct NodeClusterView {
     tenant_id: [u8; 16],
     cluster_id: [u8; 8],
     node_id: [u8; 8],
+    clock: Arc<dyn Clock>,
     signer: Arc<RwLock<Arc<Ed25519KeyPair>>>,
 }
 
@@ -955,7 +1278,7 @@ impl ClusterView for NodeClusterView {
                 self.cluster_id,
                 self.node_id,
                 ep,
-                unix_now(),
+                self.clock.now_unix(),
             )
         });
         let primary_node_id = match role_enum {
@@ -1076,7 +1399,10 @@ pub(crate) fn validate_node_name(raw: &str) -> Option<String> {
     {
         return None;
     }
-    if lower.starts_with("xn--") || RESERVED_NODE_NAMES.contains(&lower.as_str()) {
+    // RFC 5890 §2.3.1 reserved LDH label (`--` in positions 3 and 4, including `xn--`).
+    if (lower.len() >= 4 && &lower.as_bytes()[2..4] == b"--")
+        || RESERVED_NODE_NAMES.contains(&lower.as_str())
+    {
         return None;
     }
     // Refuse 26-character RFC 4648 base32 labels (device-key shape, `spec/14` §14.5).
@@ -1316,7 +1642,7 @@ async fn run_identity_hooks(
     mut events: mpsc::UnboundedReceiver<IdentityEvent>,
     mut stop: watch::Receiver<bool>,
 ) {
-    let mut tick = tokio::time::interval(HOOK_TICK);
+    let mut tick = tokio::time::interval(active.hook_tick);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // First tick fires immediately; skip it so startup settles cleanly.
     let _ = tick.tick().await;
@@ -1371,9 +1697,34 @@ async fn handle_identity_event(
                 }
             })
             .await;
+            sources.cloud.clear_if_same(active);
         }
         IdentityEvent::KeyReplaced => {
-            warn!("cloud: broker closed tunnel with key_replaced; node needs a new cloud key");
+            // REQ: CLD-902 (`spec/14` §8.2) — a non-primary member generates a new cloud key and
+            // requests `first` through the primary; the primary or sole member keeps
+            // `cloud_node_removed` with "Link again" and does NOT auto-rotate.
+            if let Some(cluster) = sources.cluster.clone()
+                && !cluster.is_primary()
+                && cluster.members().len() > 1
+            {
+                info!(
+                    "cloud: broker closed tunnel with key_replaced; rotating member key and requesting first certificate via primary"
+                );
+                let src_bg = Arc::clone(sources);
+                tokio::spawn(async move {
+                    if let Err(why) = super::cluster_ops::rotate_member_key_and_request_first(
+                        &src_bg, &cluster, None,
+                    )
+                    .await
+                    {
+                        warn!("cloud: key_replaced recovery failed: {why}");
+                    }
+                });
+            } else {
+                warn!(
+                    "cloud: broker closed tunnel with key_replaced on primary/sole member; link again required"
+                );
+            }
         }
         IdentityEvent::Removed => {
             let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1518,23 +1869,21 @@ async fn record_slug_moved(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) 
     }
 }
 
+#[allow(clippy::too_many_lines)] // correlates result, updates applied holders, persists binding, and handles names_stale resend
 async fn on_node_names_result(
     active: &Arc<ActiveRuntime>,
     sources: &Arc<Sources>,
     res: NodeNamesResult,
 ) {
     let req_id: Option<[u8; 16]> = res.request_id.as_slice().try_into().ok();
-    let matched_seq = {
+    let matched = {
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-        match (req_id, h.pending_names) {
-            (Some(id), Some((pending_id, seq))) if id == pending_id => {
-                h.pending_names = None;
-                Some(seq)
-            }
+        match (req_id, h.pending_names.as_ref()) {
+            (Some(id), Some((pending_id, _, _))) if id == *pending_id => h.pending_names.take(),
             _ => None,
         }
     };
-    let Some(sent_seq) = matched_seq else {
+    let Some((_, sent_seq, sent_entries)) = matched else {
         wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
         return;
     };
@@ -1562,6 +1911,44 @@ async fn on_node_names_result(
         sent_seq
     };
 
+    // Update applied-name holder map and 10-minute retry schedule (`spec/14` §4.5).
+    let now = active.clock.now_unix();
+    let sent_map: HashMap<String, String> = sent_entries
+        .iter()
+        .filter(|e| e.node_id.len() == 8)
+        .map(|e| (hex_bytes(&e.node_id), e.name.to_ascii_lowercase()))
+        .collect();
+    {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.last_names_seq = h.last_names_seq.max(next_seq);
+        if code == Some(NamesCode::NamesRecorded) {
+            for (nid, entry_res) in &parsed_entries {
+                match entry_res {
+                    NameEntryResult::Applied => {
+                        if let Some(name) = sent_map.get(nid)
+                            && !name.is_empty()
+                        {
+                            h.applied_names.insert(nid.clone(), name.clone());
+                        }
+                    }
+                    NameEntryResult::Invalid
+                    | NameEntryResult::Reserved
+                    | NameEntryResult::Taken
+                    | NameEntryResult::Removed => {
+                        h.applied_names.remove(nid);
+                    }
+                    NameEntryResult::Unknown | NameEntryResult::Other(_) => {}
+                }
+            }
+        }
+        let needs_retry = match code {
+            Some(NamesCode::NamesStale) => false, // retried immediately below
+            Some(c) => names_result_needs_retry(c, &parsed_entries),
+            None => true, // unknown code leaves request unsettled; retry in 10 min (§11)
+        };
+        h.names_retry_after = needs_retry.then(|| now.saturating_add(NAMES_RETRY_SECS));
+    }
+
     if let (Some(cluster), Some(code)) = (sources.cluster.as_ref(), code)
         && sync::write_epoch(cluster, true).is_ok()
     {
@@ -1587,12 +1974,19 @@ async fn on_node_names_result(
     // REQ: CLD-902 (`spec/14` §4.5) — on `names_stale`, immediately resend with `seq > recorded_seq`.
     if res.result == "names_stale"
         && let Some(cluster) = sources.cluster.as_ref()
-        && let Ok(entries) = collect_cluster_node_names(cluster, sources).await
+        && let Ok(mut entries) = collect_cluster_node_names(cluster, sources).await
     {
+        let holders = active
+            .hooks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .applied_names
+            .clone();
+        resolve_duplicate_names(&mut entries, &holders);
         let req_id = random_16();
         let msg = NodeNames {
             request_id: req_id.to_vec(),
-            entries,
+            entries: entries.clone(),
             seq: next_seq,
         };
         if active
@@ -1601,7 +1995,10 @@ async fn on_node_names_result(
             .is_ok()
         {
             let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-            h.pending_names = Some((req_id, next_seq));
+            h.pending_names = Some((req_id, next_seq, entries.clone()));
+            h.last_sent_names = Some(entries);
+            h.last_names_seq = h.last_names_seq.max(next_seq);
+            h.names_retry_after = None;
         }
     }
 }
@@ -1616,6 +2013,10 @@ async fn on_cloud_cert(active: &Arc<ActiveRuntime>, cert: CloudCert) {
         wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
         return;
     };
+    if let PendingCertKind::MemberRelay { reply, .. } = kind {
+        let _ = reply.send(cert);
+        return;
+    }
     if matches!(kind, PendingCertKind::SelfRenew) {
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
         h.renew_in_flight = false;
@@ -1638,12 +2039,14 @@ async fn on_cloud_cert(active: &Arc<ActiveRuntime>, cert: CloudCert) {
                 "cloud: received member certificate chain from broker"
             );
         }
+        PendingCertKind::MemberRelay { .. } => {}
     }
 }
 
 async fn apply_self_cert_chain(active: &Arc<ActiveRuntime>, chain: &[Vec<u8>]) {
     let dir = active.identity.dir().to_path_buf();
     let chain = chain.to_vec();
+    let clock = Arc::clone(&active.clock);
     let stored = tokio::task::spawn_blocking(move || {
         let parent = dir
             .parent()
@@ -1658,7 +2061,7 @@ async fn apply_self_cert_chain(active: &Arc<ActiveRuntime>, chain: &[Vec<u8>]) {
         let Some(pins) = id.load_pins()? else {
             return Err(IdentityError::Invalid("missing tunnel CA pins"));
         };
-        id.store_certificate(&chain, &pins, &SystemClock)?;
+        id.store_certificate(&chain, &pins, clock.as_ref())?;
         let Some((certs, key)) = id.load_tls_identity()? else {
             return Err(IdentityError::NoKey);
         };
@@ -1740,64 +2143,174 @@ async fn on_member_removed_result(
     }
 }
 
+#[allow(clippy::too_many_lines)] // periodic NodeNames, MemberRemoved retries, and 2/3-life renewal
 async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
     let snap = active.tunnel.status.snapshot();
-    // 1. Detect transition to `lease_status == "ok"` on primary and push `NodeNames`.
-    let lease_ok = snap.state == State::Up && snap.lease_status == "ok";
-    let became_ok = {
+    let now = active.clock.now_unix();
+    let tunnel_up = snap.state == State::Up;
+    let lease_ok = tunnel_up && snap.lease_status == "ok";
+
+    let (new_tunnel, became_ok, retry_names_due, applied_holders, prev_sent_names, prev_seq) = {
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        let new_tunnel =
+            tunnel_up && (!h.saw_tunnel_up || snap.reconnects != h.last_tunnel_reconnects);
+        if new_tunnel {
+            h.saw_tunnel_up = true;
+            h.last_tunnel_reconnects = snap.reconnects;
+            h.last_lease_ok = false;
+        } else if !tunnel_up {
+            h.last_lease_ok = false;
+        }
         let prev = h.last_lease_ok;
         h.last_lease_ok = lease_ok;
-        lease_ok && !prev
+        let became_ok = lease_ok && !prev;
+        let retry_names_due =
+            lease_ok && h.pending_names.is_none() && h.names_retry_after.is_some_and(|t| now >= t);
+        (
+            new_tunnel,
+            became_ok,
+            retry_names_due,
+            h.applied_names.clone(),
+            h.last_sent_names.clone(),
+            h.last_names_seq,
+        )
     };
-    if became_ok
+
+    // 1. Primary `NodeNames` synchronization (`spec/14` §4.5):
+    //    - when `lease_status` transitions to `ok` (including on each new full tunnel);
+    //    - immediately while `lease_status == ok` if the member/name set changed;
+    //    - 10 minutes after non-`names_recorded` or `name_unknown` (never solely for `name_removed`).
+    if lease_ok
         && let Some(cluster) = sources.cluster.as_ref()
         && sync::write_epoch(cluster, true).is_ok()
-        && let Ok(entries) = collect_cluster_node_names(cluster, sources).await
+        && let Ok(mut entries) = collect_cluster_node_names(cluster, sources).await
         && !entries.is_empty()
     {
-        let dir = active.identity.dir().to_path_buf();
-        let next_seq = tokio::task::spawn_blocking(move || {
-            dir.parent()
-                .and_then(|p| {
-                    Identity::open(
-                        p,
-                        NodeKind {
-                            witness: false,
-                            ephemeral: false,
-                        },
-                    )
-                    .ok()
-                })
-                .and_then(|id| id.load_binding().ok().flatten())
-                .map_or(1, |b| b.state.names_seq.saturating_add(1))
-        })
-        .await
-        .unwrap_or(1);
-        let req_id = random_16();
-        let msg = NodeNames {
-            request_id: req_id.to_vec(),
-            entries,
-            seq: next_seq,
-        };
-        if active
-            .tunnel
-            .send_identity(proto::frame(Body::NodeNames(msg)))
-            .is_ok()
-        {
-            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-            h.pending_names = Some((req_id, next_seq));
+        resolve_duplicate_names(&mut entries, &applied_holders);
+        let changed = prev_sent_names.as_deref() != Some(entries.as_slice());
+        if became_ok || changed || retry_names_due {
+            let dir = active.identity.dir().to_path_buf();
+            let stored_seq = tokio::task::spawn_blocking(move || {
+                dir.parent()
+                    .and_then(|p| {
+                        Identity::open(
+                            p,
+                            NodeKind {
+                                witness: false,
+                                ephemeral: false,
+                            },
+                        )
+                        .ok()
+                    })
+                    .and_then(|id| id.load_binding().ok().flatten())
+                    .map_or(0, |b| b.state.names_seq)
+            })
+            .await
+            .unwrap_or(0);
+            let base_seq = stored_seq.max(prev_seq);
+            // Rising `seq` for a new/changed set; keep the same `seq` for a pure retry of the
+            // same set (`spec/14` §4.5).
+            let send_seq = if changed || became_ok || base_seq == 0 {
+                base_seq.saturating_add(1)
+            } else {
+                base_seq
+            };
+            let req_id = random_16();
+            let msg = NodeNames {
+                request_id: req_id.to_vec(),
+                entries: entries.clone(),
+                seq: send_seq,
+            };
+            if active
+                .tunnel
+                .send_identity(proto::frame(Body::NodeNames(msg)))
+                .is_ok()
+            {
+                let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                h.pending_names = Some((req_id, send_seq, entries.clone()));
+                h.last_sent_names = Some(entries);
+                h.last_names_seq = h.last_names_seq.max(send_seq);
+                h.names_retry_after = None;
+            }
         }
     }
 
-    // 2. Proactive certificate renewal at 2/3 of certificate lifetime (`spec/14` §4, ADR-1048).
+    // 2. Primary `MemberRemoved` re-send scheduler (`spec/14` §9 rule 4):
+    //    Re-sends `removal_held`, `removal_refused`, `store_unavailable`, unanswered, or unknown
+    //    removals every 10 minutes AND on each new full tunnel while primary and removed from the
+    //    cluster registry; NEVER re-sends `removal_applied` or `removal_unknown`.
+    if tunnel_up
+        && let Some(cluster) = sources.cluster.as_ref()
+        && sync::write_epoch(cluster, true).is_ok()
+    {
+        let dir = active.identity.dir().to_path_buf();
+        let c_bg = Arc::clone(cluster);
+        let due_removals = tokio::task::spawn_blocking(move || {
+            let parent = dir.parent()?;
+            let id = Identity::open(
+                parent,
+                NodeKind {
+                    witness: false,
+                    ephemeral: false,
+                },
+            )
+            .ok()?;
+            let binding = id.load_binding().ok().flatten()?;
+            if binding.state.unlink.is_some() {
+                return Some(Vec::new());
+            }
+            let list: Vec<String> = binding
+                .state
+                .removals
+                .into_iter()
+                .filter(|r| !is_removal_terminal(r.latest_answer) && c_bg.is_removed(&r.node_id))
+                .map(|r| r.node_id)
+                .collect();
+            Some(list)
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+
+        for target_hex in due_removals {
+            let Some(target_bytes) = decode_hex_8(&target_hex) else {
+                continue;
+            };
+            let should_send = {
+                let h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                let in_flight = h.pending_removals.values().any(|n| n == &target_hex);
+                let last_sent = h.removal_last_sent.get(&target_hex).copied().unwrap_or(0);
+                !in_flight && (new_tunnel || now.saturating_sub(last_sent) >= REMOVAL_RESEND_SECS)
+            };
+            if should_send {
+                let req_id = random_16();
+                let msg = MemberRemoved {
+                    request_id: req_id.to_vec(),
+                    node_id: target_bytes.to_vec(),
+                };
+                if active
+                    .tunnel
+                    .send_identity(proto::frame(Body::MemberRemoved(msg)))
+                    .is_ok()
+                {
+                    let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                    h.pending_removals.insert(req_id, target_hex.clone());
+                    h.removal_last_sent.insert(target_hex, now);
+                }
+            }
+        }
+    }
+
+    // 3. Proactive certificate renewal at 2/3 of certificate lifetime (`spec/14` §4, ADR-1048).
     let already_in_flight = active
         .hooks
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .renew_in_flight;
-    if snap.state == State::Up && !already_in_flight {
+    if tunnel_up && !already_in_flight {
         let dir = active.identity.dir().to_path_buf();
+        let clock = Arc::clone(&active.clock);
         let node_id_hex = sources.cluster.as_ref().map_or_else(
             || "0000000000000001".to_owned(),
             |c| c.identity.meta.node_id.clone(),
@@ -1812,7 +2325,7 @@ async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
                 },
             )
             .ok()?;
-            match id.renewal(&SystemClock) {
+            match id.renewal(clock.as_ref()) {
                 Ok(Renewal::Due) => id.csr(&node_id_hex).ok(),
                 _ => None,
             }
@@ -1835,6 +2348,68 @@ async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
                 let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
                 h.pending_certs.insert(req_id, PendingCertKind::SelfRenew);
                 h.renew_in_flight = true;
+            }
+        }
+    }
+}
+
+/// REQ: CLD-902 (`spec/14` §9 rule 4) — whether a `MemberRemovedResult` answer is terminal and
+/// stops all further re-sends (`removal_applied`, `removal_unknown`).
+#[must_use]
+pub(crate) fn is_removal_terminal(answer: Option<RemovalAnswer>) -> bool {
+    matches!(
+        answer,
+        Some(RemovalAnswer::RemovalApplied | RemovalAnswer::RemovalUnknown)
+    )
+}
+
+/// REQ: CLD-902 (`spec/14` §4.5 "`NodeNames`") — whether a `NodeNamesResult` schedules a 10-minute
+/// re-send: true for non-`names_recorded` answers or `names_recorded` containing any `name_unknown`;
+/// NEVER solely for `name_removed`.
+#[must_use]
+pub(crate) fn names_result_needs_retry(
+    code: NamesCode,
+    entries: &[(String, NameEntryResult)],
+) -> bool {
+    match code {
+        NamesCode::NamesRecorded => entries
+            .iter()
+            .any(|(_, res)| *res == NameEntryResult::Unknown),
+        NamesCode::NamesRefused | NamesCode::NamesStale | NamesCode::StoreUnavailable => true,
+    }
+}
+
+/// REQ: CLD-902 (`spec/14` §4 "Node names", §4.5) — resolves duplicate folded node names before
+/// sending `NodeNames`: if one colliding member already holds the name in `current_holders`, it
+/// keeps it and all other colliding entries are sent empty; if none holds it, all colliding
+/// entries are sent empty.
+pub(crate) fn resolve_duplicate_names(
+    entries: &mut [NodeName],
+    current_holders: &HashMap<String, String>,
+) {
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if entry.name.is_empty() {
+            continue;
+        }
+        groups
+            .entry(entry.name.to_ascii_lowercase())
+            .or_default()
+            .push(idx);
+    }
+    for (folded, idxs) in groups {
+        if idxs.len() < 2 {
+            continue;
+        }
+        let holder = idxs.iter().copied().find(|&i| {
+            let nid = hex_bytes(&entries[i].node_id);
+            current_holders
+                .get(&nid)
+                .is_some_and(|held| held.eq_ignore_ascii_case(&folded))
+        });
+        for i in idxs {
+            if Some(i) != holder {
+                entries[i].name.clear();
             }
         }
     }

@@ -389,6 +389,7 @@ async fn cld_901_relayed_ui_and_dns_end_to_end() {
                     self_signed: true,
                 }),
                 dns_tls: Some(inner_store),
+                ..RuntimeOptions::default()
             },
             stop_rx,
         )
