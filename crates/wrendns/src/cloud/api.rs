@@ -415,6 +415,7 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
     };
 
     let last_error = slug_moved_notice
+        .or_else(|| sources.cloud.renewal_error())
         .or(tunnel_error)
         .or_else(|| sources.cloud.member_cert_error())
         .or_else(|| {

@@ -631,6 +631,7 @@ async fn cld_902_three_node_cluster_key_query_countersign_enrolment_names_remova
         timeouts: Some(fast_timeouts()),
         clock: None,
         hook_tick: Some(Duration::from_millis(120)),
+        ..TestStartOptions::default()
     };
     member_b
         .src

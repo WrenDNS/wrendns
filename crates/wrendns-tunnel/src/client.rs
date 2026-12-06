@@ -209,12 +209,21 @@ impl Tunnel {
         changed
     }
 
-    /// Arms or disarms renew-only dial mode (§4.1, ADR-1117 p24).
+    /// Arms or disarms renew-only dial mode (§4.1, ADR-1117 p24) and wakes a backed-off tunnel.
     pub fn set_renew_only(&self, req: Option<CloudCertRenew>) {
         if let Ok(mut g) = self.shared.renew_only.lock() {
             *g = req;
         }
         self.shared.redial_now.notify_waiters();
+    }
+
+    /// Updates the armed renew-only request for the next scheduled dial without cancelling the
+    /// current backoff or `Stopped` timer (§4.1: refreshing an expiring countersignature during
+    /// `renew_pending` / `overloaded` backoff, or disarming past the 180-day grace).
+    pub fn update_renew_only_quietly(&self, req: Option<CloudCertRenew>) {
+        if let Ok(mut g) = self.shared.renew_only.lock() {
+            *g = req;
+        }
     }
 
     /// Wakes a backed-off or stopped tunnel to attempt a fresh dial immediately (admin "Retry

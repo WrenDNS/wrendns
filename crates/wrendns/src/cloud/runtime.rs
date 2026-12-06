@@ -65,9 +65,12 @@ use super::binding::{
     BindingFile, NameEntryResult, NamesCode, NamesResult, Removal, RemovalAnswer, UnlinkMarker,
     UnlinkReason,
 };
-use super::cluster_ops::{CertRelayPurpose, CertRetryState};
+use super::cluster_ops::{CertAcquireOutcome, CertRelayPurpose, CertRetryState};
 use super::identity::{
-    CertRefusal, Clock, Identity, IdentityError, NodeKind, Renewal, SystemClock,
+    CertRefusal, Clock, Identity, IdentityError, NodeKind, RenewalPhase, SystemClock,
+};
+use super::renewal::{
+    DEFAULT_RENEWAL_JITTER_SECS, RenewalAction, RenewalScheduler, build_self_bootstrap_renew,
 };
 use super::requests::SlugMovedMarker;
 use super::sync::{self, CommitMeta};
@@ -122,6 +125,7 @@ pub(crate) struct RuntimeOptions {
     pub(crate) dns_tls: Option<Arc<CertStore>>,
     pub(crate) clock: Option<Arc<dyn Clock>>,
     pub(crate) hook_tick: Option<Duration>,
+    pub(crate) renewal_jitter_max_secs: Option<u64>,
 }
 
 /// Cloneable tunnel overrides installed by integration tests so background member starts (after
@@ -134,6 +138,7 @@ pub(crate) struct TestStartOptions {
     pub(crate) timeouts: Option<Timeouts>,
     pub(crate) clock: Option<Arc<dyn Clock>>,
     pub(crate) hook_tick: Option<Duration>,
+    pub(crate) renewal_jitter_max_secs: Option<u64>,
 }
 
 #[cfg(test)]
@@ -237,7 +242,7 @@ struct HookState {
     last_lease_ok: bool,
     last_tunnel_reconnects: u64,
     saw_tunnel_up: bool,
-    renew_in_flight: bool,
+    renewal: RenewalScheduler,
     slug_may_have_moved: Option<String>,
 }
 
@@ -389,6 +394,14 @@ impl CloudRuntime {
         self.with_member_retry(|st| st.last_error.clone())
     }
 
+    /// Latest certificate renewal error or pending-approval notice, if any (`spec/14` §4.1, §4.5).
+    #[must_use]
+    pub(crate) fn renewal_error(&self) -> Option<String> {
+        let active = self.active()?;
+        let guard = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.renewal.last_error.clone()
+    }
+
     /// Marks `needs_new_key` handled for `(epoch, seq)`. Returns `true` on the first call for a
     /// given stamp and `false` on duplicates.
     pub(crate) fn mark_needs_new_key_handled(&self, stamp: (u64, u64)) -> bool {
@@ -521,7 +534,12 @@ impl CloudRuntime {
             .signer
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Arc::new(kp);
-        Ok(active.tunnel.swap_cert(certs, key))
+        let swapped = active.tunnel.swap_cert(certs, key);
+        if swapped {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.renewal.on_cert_swapped();
+        }
+        Ok(swapped)
     }
 
     /// Starts the outbound tunnel lazily ONLY when `<data_dir>/cloud/binding.json` and a matching
@@ -552,6 +570,7 @@ impl CloudRuntime {
             opts.timeouts = t.timeouts;
             opts.clock = t.clock;
             opts.hook_tick = t.hook_tick;
+            opts.renewal_jitter_max_secs = t.renewal_jitter_max_secs;
         }
         if let Err(why) = self.start_with_options(sources, cfg, opts, stop) {
             warn!("cloud: tunnel not started: {why}");
@@ -616,11 +635,50 @@ impl CloudRuntime {
 
         let clock: Arc<dyn Clock> = opts.clock.unwrap_or_else(|| Arc::new(SystemClock));
         let hook_tick = opts.hook_tick.unwrap_or(HOOK_TICK);
+        let jitter_max = opts
+            .renewal_jitter_max_secs
+            .unwrap_or(DEFAULT_RENEWAL_JITTER_SECS);
+        let mut renewal_sched = RenewalScheduler::new(jitter_max);
 
-        // If the stored certificate is already expired at startup, arm renew-only mode (`spec/14`
-        // §4.1) so the tunnel asks for renewal instead of failing normal dials.
-        let initial_renew_only = match identity.renewal(clock.as_ref()) {
-            Ok(Renewal::Expired) => build_self_renew_request(&identity, node_id).ok(),
+        // REQ: CLD-902 (`spec/14` §4, §4.1, ADR-1117 p7/p24) — check expired grace at startup:
+        // * Within 180-day grace: primary/sole member arms a self-bootstrap renew-only dial
+        //   (`purpose: self_bootstrap`, 10-min countersignature); non-primary member tries
+        //   primary countersigning (`purpose: renew`) first and falls back to self-bootstrap.
+        // * Past 180-day grace: never dial renew-only; raise `cloud_certificate_expired`.
+        let now_unix_start = clock.now_unix();
+        let initial_phase = identity.renewal_phase(clock.as_ref()).ok().flatten();
+        let mut started_past_grace = false;
+        let mut initial_try_primary = false;
+        let initial_renew_only = match initial_phase {
+            Some(RenewalPhase::ExpiredInGrace { .. }) => {
+                if can_ask_primary(sources) {
+                    initial_try_primary = true;
+                    None
+                } else {
+                    match build_self_bootstrap_renew(
+                        &identity,
+                        &keypair,
+                        tenant_id,
+                        cluster_id,
+                        node_id,
+                        now_unix_start,
+                    ) {
+                        Ok((req, expires)) => {
+                            renewal_sched.note_initial_self_bootstrap(expires);
+                            Some(req)
+                        }
+                        Err(e) => {
+                            warn!("cloud: failed to build initial self-bootstrap renewal: {e}");
+                            None
+                        }
+                    }
+                }
+            }
+            Some(RenewalPhase::PastGrace { .. }) => {
+                started_past_grace = true;
+                renewal_sched.note_past_grace();
+                None
+            }
             _ => None,
         };
 
@@ -682,6 +740,12 @@ impl CloudRuntime {
 
         let tunnel = Tunnel::start(tunnel_cfg, pins, view, acceptor, None);
         tunnel.set_own_name(own_name);
+        if started_past_grace {
+            tunnel.status.raise(tunnel_health::CERTIFICATE_EXPIRED);
+            tunnel.status.set_error(
+                "this node's WrenDNS Cloud certificate is past the 180-day renewal grace period; link again",
+            );
+        }
 
         // Honour any pending disconnect (`unlink` marker or persisted `requests.json` disconnect).
         let pending_disconnect = pending_disconnect_reason(&identity, &binding);
@@ -695,6 +759,7 @@ impl CloudRuntime {
         let events = tunnel.identity_events();
         let initial_hooks = HookState {
             last_names_seq: binding.state.names_seq,
+            renewal: renewal_sched,
             ..HookState::default()
         };
         let hooks = Arc::new(Mutex::new(initial_hooks));
@@ -716,18 +781,20 @@ impl CloudRuntime {
             hook_task: Mutex::new(None),
         });
 
+        *self.active.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&active));
+
         let task = tokio::spawn(run_identity_hooks(
             Arc::clone(&active),
             Arc::clone(sources),
             events,
             local_stop_rx,
+            initial_try_primary,
         ));
         *active
             .hook_task
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(task);
 
-        *self.active.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&active));
         info!(
             slug = %active.binding.state.binding.slug,
             tunnel_host = %active.binding.state.binding.tunnel_host,
@@ -813,7 +880,7 @@ impl CloudRuntime {
         };
         {
             let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-            h.renew_in_flight = false;
+            h.renewal.on_retry_now();
         }
         active.tunnel.retry_now();
         true
@@ -949,7 +1016,7 @@ impl CloudRuntime {
             .map_err(|e| format!("failed to queue CloudCertRenew: {e:?}"))?;
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
         h.pending_certs.insert(req_id, PendingCertKind::SelfRenew);
-        h.renew_in_flight = true;
+        h.renewal.mark_sent();
         Ok(req_id)
     }
 
@@ -1641,11 +1708,15 @@ async fn run_identity_hooks(
     sources: Arc<Sources>,
     mut events: mpsc::UnboundedReceiver<IdentityEvent>,
     mut stop: watch::Receiver<bool>,
+    initial_try_primary: bool,
 ) {
     let mut tick = tokio::time::interval(active.hook_tick);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // First tick fires immediately; skip it so startup settles cleanly.
     let _ = tick.tick().await;
+    if initial_try_primary {
+        drive_renewal_tick(&active, &sources).await;
+    }
     loop {
         tokio::select! {
             () = stopped(&mut stop) => return,
@@ -1705,7 +1776,7 @@ async fn handle_identity_event(
             // `cloud_node_removed` with "Link again" and does NOT auto-rotate.
             if let Some(cluster) = sources.cluster.clone()
                 && !cluster.is_primary()
-                && cluster.members().len() > 1
+                && (!cluster.members().is_empty() || cluster.identity.registry().len() > 1)
             {
                 info!(
                     "cloud: broker closed tunnel with key_replaced; rotating member key and requesting first certificate via primary"
@@ -1745,17 +1816,27 @@ async fn handle_identity_event(
             }
         }
         IdentityEvent::RenewRefused { message } => {
-            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-            h.renew_in_flight = false;
+            {
+                let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                h.renewal.on_renew_refused(&message);
+            }
             warn!(message = %message, "cloud: renew-only tunnel refused renewal");
+            drive_renewal_tick(active, sources).await;
         }
         IdentityEvent::RenewPending { message } => {
-            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-            h.renew_in_flight = false;
+            {
+                let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                h.renewal.on_renew_pending(&message);
+            }
             info!(message = %message, "cloud: certificate renewal pending portal approval");
         }
         IdentityEvent::RenewOnlyDisagreement => {
+            {
+                let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                h.renewal.on_renew_only_disagreement();
+            }
             warn!("cloud: broker disagreed on renew-only mode (treats certificate as expired)");
+            drive_renewal_tick(active, sources).await;
         }
     }
 }
@@ -2017,11 +2098,12 @@ async fn on_cloud_cert(active: &Arc<ActiveRuntime>, cert: CloudCert) {
         let _ = reply.send(cert);
         return;
     }
-    if matches!(kind, PendingCertKind::SelfRenew) {
-        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-        h.renew_in_flight = false;
-    }
     if !cert.refusal.is_empty() {
+        if matches!(kind, PendingCertKind::SelfRenew) {
+            let now = active.clock.now_unix();
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.renewal.on_full_refusal(&cert.refusal, now);
+        }
         warn!(
             refusal = %super::link::shown(&cert.refusal),
             "cloud: broker refused certificate request"
@@ -2069,6 +2151,7 @@ async fn apply_self_cert_chain(active: &Arc<ActiveRuntime>, chain: &[Vec<u8>]) {
         Ok((certs, key, kp))
     })
     .await;
+    let now = active.clock.now_unix();
     match stored {
         Ok(Ok((certs, key, kp))) => {
             *active
@@ -2076,19 +2159,40 @@ async fn apply_self_cert_chain(active: &Arc<ActiveRuntime>, chain: &[Vec<u8>]) {
                 .write()
                 .unwrap_or_else(PoisonError::into_inner) = Arc::new(kp);
             let swapped = active.tunnel.swap_cert(certs, key);
+            {
+                let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                if swapped {
+                    h.renewal.on_cert_swapped();
+                } else {
+                    // Broker returned the same cert under the 1-cert-per-day rule (`spec/14` §4.5).
+                    h.renewal.on_same_cert(now);
+                }
+            }
             info!(swapped, "cloud: applied renewed node certificate");
         }
         Ok(Err(IdentityError::Certificate(refusal))) => {
             active.cert_refused.bump(refusal);
+            {
+                let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                h.renewal.on_cert_refused(refusal.cloud_cert_reason(), now);
+            }
             warn!(
                 reason = refusal.cloud_cert_reason(),
                 "cloud: refused received certificate chain ({refusal})"
             );
         }
         Ok(Err(e)) => {
+            {
+                let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                h.renewal.on_cert_refused(&e.to_string(), now);
+            }
             warn!("cloud: failed to store renewed certificate: {e}");
         }
         Err(e) => {
+            {
+                let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                h.renewal.on_cert_refused(&e.to_string(), now);
+            }
             warn!("cloud: certificate storage worker failed: {e}");
         }
     }
@@ -2302,55 +2406,211 @@ async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
         }
     }
 
-    // 3. Proactive certificate renewal at 2/3 of certificate lifetime (`spec/14` §4, ADR-1048).
-    let already_in_flight = active
-        .hooks
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .renew_in_flight;
-    if tunnel_up && !already_in_flight {
-        let dir = active.identity.dir().to_path_buf();
-        let clock = Arc::clone(&active.clock);
-        let node_id_hex = sources.cluster.as_ref().map_or_else(
-            || "0000000000000001".to_owned(),
-            |c| c.identity.meta.node_id.clone(),
-        );
-        let maybe_req = tokio::task::spawn_blocking(move || {
-            let parent = dir.parent()?;
-            let id = Identity::open(
-                parent,
-                NodeKind {
-                    witness: false,
-                    ephemeral: false,
-                },
-            )
-            .ok()?;
-            match id.renewal(clock.as_ref()) {
-                Ok(Renewal::Due) => id.csr(&node_id_hex).ok(),
-                _ => None,
-            }
-        })
-        .await
-        .ok()
-        .flatten();
-        if let Some(csr) = maybe_req {
-            let req_id = random_16();
-            let msg = CloudCertRenew {
-                request_id: req_id.to_vec(),
-                csr,
-                countersign: None,
-            };
-            if active
-                .tunnel
-                .send_identity(proto::frame(Body::CloudCertRenew(msg)))
-                .is_ok()
-            {
+    // 3. Certificate renewal scheduler, renew-only self-bootstrap, and 180-day grace
+    //    (`spec/14` §4, §4.1, §4.5, §8.2).
+    if tunnel_up && !snap.renew_only {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.renewal.on_full_tunnel_up();
+    }
+    drive_renewal_tick(active, sources).await;
+}
+
+/// REQ: CLD-902 (`spec/14` §4, §4.1, §4.5, §8.2) — evaluates the stored certificate against
+/// [`RenewalScheduler`] and executes the resulting action (proactive full-tunnel renewal,
+/// primary-countersigned expired renewal with fallback to self-bootstrap, renew-only countersign
+/// arming/refresh, or 180-day past-grace disarming).
+#[allow(clippy::too_many_lines)] // unified dispatch for the 4 RenewalAction branches
+async fn drive_renewal_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
+    let snap = active.tunnel.status.snapshot();
+    let now = active.clock.now_unix();
+    let full_tunnel_up = snap.state == State::Up && !snap.renew_only;
+    let ask_primary = can_ask_primary(sources);
+
+    let dir = active.identity.dir().to_path_buf();
+    let validity = tokio::task::spawn_blocking(move || {
+        let parent = dir.parent()?;
+        let id = Identity::open(
+            parent,
+            NodeKind {
+                witness: false,
+                ephemeral: false,
+            },
+        )
+        .ok()?;
+        id.validity().ok().flatten()
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let Some(validity) = validity else {
+        return;
+    };
+
+    let (action, had_armed_bootstrap) = {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        let had_armed = h.renewal.armed_self_bootstrap_expires.is_some();
+        let action = h
+            .renewal
+            .evaluate(&validity, now, full_tunnel_up, ask_primary);
+        if matches!(
+            action,
+            RenewalAction::SendFullTunnelRenew | RenewalAction::TryPrimaryRelayRenew
+        ) {
+            h.renewal.mark_sent();
+        }
+        (action, had_armed)
+    };
+
+    match action {
+        RenewalAction::None => {}
+        RenewalAction::SendFullTunnelRenew => {
+            let dir = active.identity.dir().to_path_buf();
+            let node_id_hex = hex_bytes(&active.node_id);
+            let maybe_csr = tokio::task::spawn_blocking(move || {
+                let parent = dir.parent()?;
+                let id = Identity::open(
+                    parent,
+                    NodeKind {
+                        witness: false,
+                        ephemeral: false,
+                    },
+                )
+                .ok()?;
+                id.csr(&node_id_hex).ok()
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(csr) = maybe_csr {
+                let req_id = random_16();
+                let msg = CloudCertRenew {
+                    request_id: req_id.to_vec(),
+                    csr,
+                    countersign: None,
+                };
+                if active
+                    .tunnel
+                    .send_identity(proto::frame(Body::CloudCertRenew(msg)))
+                    .is_ok()
+                {
+                    let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                    h.pending_certs.insert(req_id, PendingCertKind::SelfRenew);
+                } else {
+                    let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                    h.renewal.in_flight = false;
+                }
+            } else {
                 let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-                h.pending_certs.insert(req_id, PendingCertKind::SelfRenew);
-                h.renew_in_flight = true;
+                h.renewal.in_flight = false;
             }
         }
+        RenewalAction::TryPrimaryRelayRenew => {
+            let Some(cluster) = sources.cluster.as_ref() else {
+                arm_self_bootstrap(active, !had_armed_bootstrap).await;
+                return;
+            };
+            let outcome = super::cluster_ops::request_cert_via_primary(
+                sources,
+                cluster,
+                CertRelayPurpose::Renew,
+                active.clock.as_ref(),
+            )
+            .await;
+            let after_now = active.clock.now_unix();
+            match outcome {
+                CertAcquireOutcome::Issued => {
+                    let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                    h.renewal.on_cert_swapped();
+                }
+                CertAcquireOutcome::NotNow(_) | CertAcquireOutcome::Unavailable(_) => {
+                    // Primary cannot countersign right now (`lease_status != ok` or unreachable):
+                    // fall back to self-bootstrap renew-only dial (`spec/14` §4.1).
+                    arm_self_bootstrap(active, !had_armed_bootstrap).await;
+                }
+                CertAcquireOutcome::Refused(refusal) => {
+                    let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                    h.renewal.on_full_refusal(&refusal, after_now);
+                }
+                CertAcquireOutcome::CertRefused(reason) => {
+                    let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                    h.renewal.on_cert_refused(&reason, after_now);
+                }
+            }
+        }
+        RenewalAction::ArmSelfBootstrap { wake } => {
+            arm_self_bootstrap(active, wake).await;
+        }
+        RenewalAction::PastGrace => {
+            active.tunnel.update_renew_only_quietly(None);
+            active
+                .tunnel
+                .status
+                .raise(tunnel_health::CERTIFICATE_EXPIRED);
+            active.tunnel.status.set_error(
+                "this node's WrenDNS Cloud certificate is past the 180-day renewal grace period; link again",
+            );
+            warn!(
+                "cloud: certificate is past the 180-day renewal grace period; link again required"
+            );
+        }
     }
+}
+
+/// Builds a fresh self-countersigned `CloudCertRenew` (`purpose: self_bootstrap`) and installs it
+/// on the active tunnel (waking immediately when `wake` is `true`, or quietly for the next backoff
+/// dial when `wake` is `false`).
+async fn arm_self_bootstrap(active: &Arc<ActiveRuntime>, wake: bool) {
+    let dir = active.identity.dir().to_path_buf();
+    let keypair = Arc::clone(&active.signer.read().unwrap_or_else(PoisonError::into_inner));
+    let tenant_id = active.tenant_id;
+    let cluster_id = active.cluster_id;
+    let node_id = active.node_id;
+    let now = active.clock.now_unix();
+    let built = tokio::task::spawn_blocking(move || {
+        let parent = dir
+            .parent()
+            .ok_or(IdentityError::Invalid("missing cloud data dir"))?;
+        let id = Identity::open(
+            parent,
+            NodeKind {
+                witness: false,
+                ephemeral: false,
+            },
+        )?;
+        build_self_bootstrap_renew(&id, &keypair, tenant_id, cluster_id, node_id, now)
+    })
+    .await;
+    match built {
+        Ok(Ok((req, expires))) => {
+            if wake {
+                active.tunnel.set_renew_only(Some(req));
+            } else {
+                active.tunnel.update_renew_only_quietly(Some(req));
+            }
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.renewal.mark_self_bootstrap_armed(expires);
+        }
+        Ok(Err(e)) => {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.renewal.in_flight = false;
+            warn!("cloud: failed to build self-bootstrap CloudCertRenew: {e}");
+        }
+        Err(e) => {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.renewal.in_flight = false;
+            warn!("cloud: self-bootstrap renewal worker failed: {e}");
+        }
+    }
+}
+
+/// True when this node is a non-primary full member in a multi-node cluster with a reachable
+/// primary that can be asked to countersign an expired certificate renewal (`spec/14` §4.1).
+fn can_ask_primary(sources: &Sources) -> bool {
+    sources.cluster.as_ref().is_some_and(|c| {
+        !c.is_primary()
+            && sync::primary_of_highest(c).is_some_and(|p| p.node_id != c.identity.meta.node_id)
+    })
 }
 
 /// REQ: CLD-902 (`spec/14` §9 rule 4) — whether a `MemberRemovedResult` answer is terminal and
@@ -2511,18 +2771,6 @@ fn pending_disconnect_reason(identity: &Identity, binding: &BindingFile) -> Opti
         .flatten()
         .and_then(|r| r.disconnect)
         .map(|d| d.reason)
-}
-
-fn build_self_renew_request(
-    identity: &Identity,
-    node_id: [u8; 8],
-) -> Result<CloudCertRenew, IdentityError> {
-    let csr = identity.csr(&hex_bytes(&node_id))?;
-    Ok(CloudCertRenew {
-        request_id: random_16().to_vec(),
-        csr,
-        countersign: None,
-    })
 }
 
 pub(crate) fn decode_hex_16(s: &str) -> Option<[u8; 16]> {
