@@ -140,6 +140,17 @@ impl TestCa {
         days: i64,
     ) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
         let now = OffsetDateTime::now_utc();
+        self.client_cert_valid(ids, (now - Duration::hours(1), now + Duration::days(days)))
+    }
+
+    /// A node's client certificate carrying `ids` with chosen validity dates (for expired-grace
+    /// renew-only tests, §4.1).
+    #[must_use]
+    pub fn client_cert_valid(
+        &self,
+        ids: &CertIds,
+        valid: (OffsetDateTime, OffsetDateTime),
+    ) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
         let mut p = CertificateParams::new(Vec::<String>::new()).expect("params");
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, cn_of(ids));
@@ -147,7 +158,7 @@ impl TestCa {
         p.is_ca = IsCa::ExplicitNoCa;
         p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        self.issue(p, (now - Duration::hours(1), now + Duration::days(days)))
+        self.issue(p, valid)
     }
 }
 

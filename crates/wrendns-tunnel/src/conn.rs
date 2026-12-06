@@ -57,6 +57,10 @@ pub struct Timeouts {
     /// Tests only: how long after a `Close` the node waits before its own GOAWAY, so that a stream
     /// the broker opened in the meantime reaches the boundary rule (§9).
     pub goaway_delay: Duration,
+    /// Wait for the broker's answer on a renew-only tunnel (§4.1: 30 s).
+    pub renew_only: Duration,
+    /// Re-send delay for unanswered `identity-v1` up frames on a tunnel that stays up (§4.5: 5 m).
+    pub identity_resend: Duration,
 }
 
 impl Timeouts {
@@ -82,6 +86,8 @@ impl Timeouts {
             backoff_cap: None,
             reset_after: crate::backoff::RESET_AFTER,
             goaway_delay: Duration::ZERO,
+            renew_only: Duration::from_secs(30),
+            identity_resend: Duration::from_secs(300),
         }
     }
 }
@@ -124,6 +130,9 @@ pub struct Config {
     pub table: AddressTable,
     pub timeouts: Timeouts,
     pub limits: Limits,
+    /// Optional renew-only request armed before the first dial (when the stored certificate is
+    /// already expired at startup, §4.1).
+    pub initial_renew_only: Option<crate::proto::CloudCertRenew>,
 }
 
 impl std::fmt::Debug for Config {
@@ -384,17 +393,54 @@ pub(crate) fn budget_gauge(b: Budget) -> GaugeKind {
     }
 }
 
+/// Events delivered from `identity-v1` and tunnel lifecycle to the node (T36.5 step B1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum IdentityEvent {
+    CloudCert(crate::proto::CloudCert),
+    MemberRemovedResult(crate::proto::MemberRemovedResult),
+    MoveSlugRequest(crate::proto::MoveSlugRequest),
+    MoveSlugResult(crate::proto::MoveSlugResult),
+    NodeNamesResult(crate::proto::NodeNamesResult),
+    RenewCertReceived {
+        request_id: Vec<u8>,
+        node_id: Vec<u8>,
+        certificate_chain: Vec<Vec<u8>>,
+    },
+    RenewRefused {
+        message: String,
+    },
+    RenewPending {
+        message: String,
+    },
+    RenewOnlyDisagreement,
+    KeyReplaced,
+    Removed,
+    Disconnected,
+}
+
 /// How one connection ended; decides the health reasons and the next wait.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum End {
     /// The node is stopping.
     Stopped,
+    /// A pending `Disconnect` was confirmed by the broker; stop dialling permanently.
+    Disconnected,
+    /// Local certificate was hot-swapped; immediately open a superseding full tunnel (§4.1).
+    Superseded,
     /// The broker's chain is under no pinned key, or its hello names another tenant or slug.
     Untrusted(String),
-    /// A denied certificate, `Close{removed}`, or `Close{key_replaced}`.
+    /// A denied certificate or `Close{removed}`.
     Removed,
+    /// `Close{key_replaced}` (ADR-1117 p35): member should generate a new key and request `first`.
+    KeyReplaced,
     /// The `certificate_expired` alert.
     CertExpired,
+    /// Renew-only tunnel succeeded with `CloudCert` + `Close{renewed}`.
+    Renewed,
+    /// Renew-only tunnel ended with `Close{renew_refused}`.
+    RenewRefused(String),
+    /// Renew-only tunnel ended with `Close{renew_pending}` (waiting on tenant admin approval).
+    RenewPending,
     /// `BrokerHello{protocol: 0}` and `Close{version_unsupported}`.
     VersionUnsupported,
     /// The broker said why and when to come back.
@@ -438,6 +484,15 @@ pub(crate) struct OutOffer {
 /// The shared parts of a tunnel, for its lifetime.
 pub(crate) struct Shared {
     pub cfg: Config,
+    pub identity: Mutex<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>,
+    pub identity_gen: AtomicU64,
+    pub table: std::sync::RwLock<AddressTable>,
+    pub own_name: std::sync::RwLock<Option<String>>,
+    pub renew_only: Mutex<Option<crate::proto::CloudCertRenew>>,
+    pub up_queue: Mutex<crate::requests::UpQueue>,
+    pub up_wake: Notify,
+    pub redial_now: Notify,
+    pub identity_tx: Mutex<Option<mpsc::UnboundedSender<IdentityEvent>>>,
     pub pins: Mutex<PinSet>,
     pub status: Arc<Status>,
     pub view: Arc<dyn ClusterView>,
@@ -449,9 +504,23 @@ pub(crate) struct Shared {
     pub stop: watch::Receiver<bool>,
 }
 
+impl Shared {
+    pub(crate) fn emit_identity(&self, ev: IdentityEvent) {
+        if let Ok(g) = self.identity_tx.lock()
+            && let Some(tx) = g.as_ref()
+        {
+            let _ = tx.send(ev);
+        }
+    }
+}
+
 /// One connection.
 pub(crate) struct Conn {
     pub sh: Arc<Shared>,
+    /// If `Some`, this connection was dialled in renew-only mode with this request (§4.1).
+    pub dial_renew: Option<crate::proto::CloudCertRenew>,
+    /// The `identity_gen` value this connection was dialled with.
+    pub dial_identity_gen: u64,
     /// Streams the service has been called for, in order (the node's boundary counts these).
     pub accepted: AtomicU64,
     /// Streams above this are refused with `REFUSED_STREAM` (§9); `u64::MAX` until a `Close`.
@@ -480,9 +549,13 @@ impl Conn {
         sh: Arc<Shared>,
         out_tx: mpsc::Sender<TunnelFrame>,
         out_rx: mpsc::Receiver<TunnelFrame>,
+        dial_renew: Option<crate::proto::CloudCertRenew>,
+        dial_identity_gen: u64,
     ) -> Arc<Self> {
         Arc::new(Self {
             sh,
+            dial_renew,
+            dial_identity_gen,
             accepted: AtomicU64::new(0),
             boundary: AtomicU64::new(u64::MAX),
             hello_done: AtomicBool::new(false),
@@ -574,7 +647,10 @@ impl Conn {
     /// peer is always acted on). A stop of the node itself, or a removal, stays.
     pub(crate) fn override_end(&self, e: End) {
         if let Ok(mut g) = self.end.lock() {
-            if !matches!(g.as_ref(), Some(End::Stopped | End::Removed)) {
+            if !matches!(
+                g.as_ref(),
+                Some(End::Stopped | End::Disconnected | End::Removed | End::KeyReplaced)
+            ) {
                 *g = Some(e);
             }
         }

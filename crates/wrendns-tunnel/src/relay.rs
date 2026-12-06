@@ -558,7 +558,18 @@ pub fn admit(
     slug: &str,
     suffix: &str,
 ) -> Result<Class, Refusal> {
-    let class = classify(&h.authority, h.dst.port(), slug, suffix)?;
+    admit_named(h, table, None, slug, suffix)
+}
+
+/// Like [`admit`], with this node's own name (`<node>.<slug>.<suffix>`, §6.1, ADR-1117 p61).
+pub fn admit_named(
+    h: &RelayHeader,
+    table: &AddressTable,
+    own_name: Option<&str>,
+    slug: &str,
+    suffix: &str,
+) -> Result<Class, Refusal> {
+    let class = classify_named(&h.authority, h.dst.port(), slug, suffix, own_name)?;
     table.check(h.src.ip())?;
     Ok(class)
 }

@@ -62,6 +62,7 @@ pub mod frame;
 mod pipe_body;
 pub mod proto;
 pub mod relay;
+pub mod requests;
 mod special;
 pub mod status;
 mod streams;
@@ -78,6 +79,8 @@ mod tests_blob;
 mod tests_close;
 #[cfg(test)]
 mod tests_fix;
+#[cfg(test)]
+mod tests_identity;
 #[cfg(test)]
 mod tests_inbound;
 #[cfg(test)]

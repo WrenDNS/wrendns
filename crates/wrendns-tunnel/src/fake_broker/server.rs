@@ -71,6 +71,8 @@ pub struct BrokerOpts {
     /// Record every plaintext HTTP/2 byte of the connection in both directions (see
     /// [`BrokerConn::wire`]).
     pub capture: bool,
+    /// Accept client certificates expired by up to 180 days (for renew-only tests, §4.1).
+    pub accept_expired_grace: bool,
 }
 
 impl BrokerOpts {
@@ -87,6 +89,7 @@ impl BrokerOpts {
             send_ca: true,
             stream_window: 256 * 1024,
             capture: false,
+            accept_expired_grace: false,
         }
     }
 }
@@ -97,6 +100,7 @@ impl BrokerOpts {
 struct Denying {
     inner: Arc<dyn ClientCertVerifier>,
     denied: Arc<Mutex<Vec<[u8; 8]>>>,
+    accept_expired_grace: bool,
 }
 
 impl ClientCertVerifier for Denying {
@@ -109,9 +113,31 @@ impl ClientCertVerifier for Denying {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
-        let ok = self
+        let ok = match self
             .inner
-            .verify_client_cert(end_entity, intermediates, now)?;
+            .verify_client_cert(end_entity, intermediates, now)
+        {
+            Ok(v) => v,
+            Err(rustls::Error::InvalidCertificate(
+                CertificateError::Expired | CertificateError::ExpiredContext { .. },
+            )) if self.accept_expired_grace => {
+                const GRACE_SECS: i64 = 180 * 86_400;
+                let Ok((_, cert)) = x509_parser::parse_x509_certificate(end_entity) else {
+                    return Err(rustls::Error::InvalidCertificate(CertificateError::Expired));
+                };
+                let not_after = cert.validity().not_after.timestamp();
+                let now_s = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
+                if now_s < not_after || now_s.saturating_sub(not_after) > GRACE_SECS {
+                    return Err(rustls::Error::InvalidCertificate(CertificateError::Expired));
+                }
+                let check_at = UnixTime::since_unix_epoch(Duration::from_secs(
+                    u64::try_from(not_after.saturating_sub(1)).unwrap_or(0),
+                ));
+                self.inner
+                    .verify_client_cert(end_entity, intermediates, check_at)?
+            }
+            Err(e) => return Err(e),
+        };
         if let Some(ids) = ids_of(end_entity) {
             if self.denied.lock().is_ok_and(|d| d.contains(&ids.node_id)) {
                 return Err(rustls::Error::InvalidCertificate(CertificateError::Revoked));
@@ -293,7 +319,11 @@ async fn serve_tls(
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .ok()?
-        .with_client_cert_verifier(Arc::new(Denying { inner, denied }))
+        .with_client_cert_verifier(Arc::new(Denying {
+            inner,
+            denied,
+            accept_expired_grace: o.accept_expired_grace,
+        }))
         .with_single_cert(chain, key)
         .ok()?;
     if o.offer_alpn {

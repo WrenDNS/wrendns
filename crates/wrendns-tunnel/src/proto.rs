@@ -441,6 +441,86 @@ pub fn check_heartbeat_ack(a: &HeartbeatAck) -> Result<(), Fault> {
 /// The feature group of tags 16 to 31 (§3, §4.5).
 pub const IDENTITY_V1: &str = "identity-v1";
 
+/// Domain prefix for Ed25519 signatures over `CountersignSigned` (§4, Appendix A):
+/// `wrendns-tunnel-countersign-v1 || 0x00 || signed`.
+pub const COUNTERSIGN_DOMAIN: &[u8] = b"wrendns-tunnel-countersign-v1";
+
+/// Domain prefix for Ed25519 signatures over `LeaseSigned` (§5):
+/// `wrendns-tunnel-lease-v1 || 0x00 || signed`.
+pub const LEASE_DOMAIN: &[u8] = b"wrendns-tunnel-lease-v1";
+
+/// Maximum lifetime of a `CountersignSigned` statement in seconds (§4: at most 10 minutes).
+pub const COUNTERSIGN_MAX_LIFETIME_S: u64 = 600;
+
+/// Purpose of a countersignature (`CountersignSigned.purpose`, Appendix A).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub enum CountersignPurpose {
+    Unspecified = 0,
+    First = 1,
+    Renew = 2,
+    SelfBootstrap = 3,
+}
+
+/// The signed payload inside [`Countersign::signed`] (Appendix A, tags 1 to 8).
+#[derive(Clone, PartialEq, Message)]
+pub struct CountersignSigned {
+    #[prost(bytes = "vec", tag = "1")]
+    pub tenant_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub cluster_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "3")]
+    pub node_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "4")]
+    pub member_spki: Vec<u8>,
+    #[prost(uint64, tag = "5")]
+    pub issued: u64,
+    #[prost(uint64, tag = "6")]
+    pub expires: u64,
+    #[prost(bytes = "vec", tag = "7")]
+    pub countersigner_node_id: Vec<u8>,
+    #[prost(int32, tag = "8")]
+    pub purpose: i32,
+}
+
+/// Encodes `CountersignSigned` to deterministic prost bytes.
+#[must_use]
+pub fn encode_countersign_signed(s: &CountersignSigned) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.encoded_len());
+    let _ = s.encode(&mut out);
+    out
+}
+
+/// Decodes `CountersignSigned` from bytes (enforcing the 1 KiB cap of Appendix A).
+pub fn decode_countersign_signed(bytes: &[u8]) -> Result<CountersignSigned, &'static str> {
+    if bytes.is_empty() || bytes.len() > 1024 {
+        return Err("countersign payload size out of range");
+    }
+    CountersignSigned::decode(bytes).map_err(|_| "malformed CountersignSigned")
+}
+
+/// Validates semantic bounds on a decoded `CountersignSigned` (§4, Appendix A).
+pub fn check_countersign_signed(s: &CountersignSigned) -> Result<CountersignPurpose, &'static str> {
+    let ok_id = |b: &[u8], n: usize| b.len() == n && b.iter().any(|&x| x != 0);
+    if !ok_id(&s.tenant_id, 16)
+        || !ok_id(&s.cluster_id, 8)
+        || !ok_id(&s.node_id, 8)
+        || !ok_id(&s.countersigner_node_id, 8)
+    {
+        return Err("malformed ID in CountersignSigned");
+    }
+    if s.member_spki.is_empty() || s.member_spki.len() > 512 {
+        return Err("member_spki size out of range");
+    }
+    if s.expires < s.issued || s.expires.saturating_sub(s.issued) > COUNTERSIGN_MAX_LIFETIME_S {
+        return Err("countersign lifetime exceeds 10 minutes");
+    }
+    match CountersignPurpose::try_from(s.purpose) {
+        Ok(p) if p != CountersignPurpose::Unspecified => Ok(p),
+        _ => Err("invalid countersign purpose"),
+    }
+}
+
 /// A countersignature (§4): the exact bytes of `CountersignSigned` and an Ed25519 signature.
 #[derive(Clone, PartialEq, Message)]
 pub struct Countersign {
