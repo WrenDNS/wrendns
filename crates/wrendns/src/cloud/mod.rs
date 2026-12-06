@@ -9,6 +9,7 @@
 // REQ: CLD-902 — the identity store and link helpers; later steps wire remaining surfaces.
 #[allow(dead_code)]
 pub(crate) mod binding;
+pub(crate) mod cli;
 #[allow(dead_code)]
 pub(crate) mod identity;
 #[allow(dead_code)]

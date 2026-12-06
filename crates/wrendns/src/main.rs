@@ -350,6 +350,15 @@ enum Command {
         #[arg(short, long = "config")]
         config: Vec<PathBuf>,
     },
+    /// REQ: CLD-902 (T36.5; `spec/14` §4.4, §9) — link, inspect, or unlink this cluster from
+    /// WrenDNS Cloud.
+    Cloud {
+        #[command(subcommand)]
+        command: cloud::cli::CloudCommand,
+        /// Config files (same defaults as `wrendns run`).
+        #[arg(short, long = "config", global = true)]
+        config: Vec<PathBuf>,
+    },
     /// Drive a running node from the shell through its API (status, the query log, top
     /// lists, block/allow, pause, flush, lists, plans, and raw get/post/put/delete), with an
     /// API token (`WRENDNS_TOKEN`, or `--token-file`).
@@ -1189,6 +1198,7 @@ fn main() -> ExitCode {
             config,
         } => Ok(run_mcp(stdio, url, ca_file, token_file.as_deref(), config)),
         Command::Cluster { command, config } => Ok(run_cluster(command, config)),
+        Command::Cloud { command, config } => Ok(cloud::cli::run(command, &config_files(config))),
         Command::Ctl {
             command,
             url,
