@@ -156,8 +156,50 @@ impl LocalData {
                     .push(format!("local.hosts_files: {file}: {e}")),
             }
         }
+        // REQ: API-906, DNS-010 (T31.20; ADR-1121 point 4) — managed local records for registered
+        // companions (kept even while disabled; removed when the companion is removed).
+        for (i, c) in cfg.companion.iter().enumerate() {
+            if c.record != wrendns_config::CompanionRecord::Managed {
+                continue;
+            }
+            let Some(host) = c.upstream_host() else {
+                continue;
+            };
+            for &ip in &c.address {
+                let rt = if ip.is_ipv4() { "A" } else { "AAAA" };
+                if let Err(e) = data.add(&host, rt, &ip.to_string(), ttl_default) {
+                    report.errors.push(format!("companion[{i}]: {e}"));
+                }
+            }
+        }
         if cfg.local.auto_ptr {
             data.generate_ptrs(ttl_default);
+        } else {
+            // Managed companion records always get PTRs ("with a PTR as for device names", §7.3).
+            for c in &cfg.companion {
+                if c.record != wrendns_config::CompanionRecord::Managed {
+                    continue;
+                }
+                let Some(host) = c.upstream_host() else {
+                    continue;
+                };
+                let Ok(target) = parse_name(&host) else {
+                    continue;
+                };
+                for &ip in &c.address {
+                    let rev = reverse_name(ip);
+                    let list = data.exact.entry(rev.as_wire().into()).or_default();
+                    if list.iter().all(|r| r.rtype != rtype::PTR) {
+                        list.push(Rr {
+                            rtype: rtype::PTR,
+                            ttl: ttl_default,
+                            rdata: target.as_wire().into(),
+                            target: None,
+                        });
+                        data.count += 1;
+                    }
+                }
+            }
         }
         (data, report)
     }

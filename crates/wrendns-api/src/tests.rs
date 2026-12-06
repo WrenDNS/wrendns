@@ -7,6 +7,7 @@ use tower::ServiceExt;
 
 use super::*;
 
+mod api_906_companions;
 mod api_910_updates;
 mod flt_901_content;
 mod obs_901_map;
@@ -49,6 +50,9 @@ struct Fake {
     oidc_returns: Mutex<Vec<crate::updates_api::UpdateOidcCallback>>,
     oidc_answer: Mutex<Option<Result<crate::updates_api::UpdateOidcReturn, Problem>>>,
     code_calls: Mutex<Vec<crate::updates_api::UpdateCodeCall>>,
+    /// REQ: API-906 (T31.20) — companion entries and enabled origins served by the fake backend.
+    companions: Mutex<Vec<crate::companions_api::CompanionEntry>>,
+    companion_origins: Mutex<Vec<String>>,
 }
 
 /// What the fake's primary did: the rollout `r1`, performed on `pi-a` for `pi-b`.
@@ -1224,6 +1228,15 @@ impl Backend for Fake {
                 ..crate::model::CheckResult::default()
             })
         })
+    }
+    fn companions(&self, _admin: bool) -> crate::companions_api::CompanionsList {
+        crate::companions_api::CompanionsList {
+            companions: self.companions.lock().unwrap().clone(),
+            home_domain: Some("home.example.net".into()),
+        }
+    }
+    fn companion_origins(&self) -> Vec<String> {
+        self.companion_origins.lock().unwrap().clone()
     }
 }
 
@@ -2549,7 +2562,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 231 with OPS-008/OPS-905's /dhcp/status and /dhcp/observations (T51.3 stage 2).
     // 233 with OPS-905/OPS-008's /dhcp/check and /dhcp/leases/{mac}/release (T51.3 stage 3).
     // 234 with CLU-903/API-901's GET /dhcp/cluster (T51.6 stage 3).
-    assert_eq!(paths.len(), 234);
+    // 237 with API-906's /companions, /companions/discover and /companions/{id} (T31.20).
+    assert_eq!(paths.len(), 237);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

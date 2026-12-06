@@ -212,9 +212,46 @@ pub enum Code {
     /// REQ: FLT-901 (T24.29, ADR-994 item 5) — a heavy selection (or one over `[filter]
     /// entry_budget`) needs `confirm=true` after its cost is shown.
     ConfirmRequired,
+    /// REQ: API-906 (T31.20, ADR-1121 point 7) — more than one session cookie arrived on the
+    /// request; every session cookie name is cleared on the response.
+    DuplicateSessionCookie,
+    /// REQ: API-906 (T31.20, ADR-1121 point 7) — refused by the Fetch Metadata gate on `/api/v1`
+    /// and `/mcp`.
+    CrossSiteRefused,
+    /// REQ: API-906 (T31.20, ADR-1121 point 7) — a non-GET carried an `Origin` header outside this
+    /// node's shell origins.
+    OriginRefused,
+    /// REQ: API-906 (T31.20, ADR-1121 point 4) — the local DNS record is managed by a companion
+    /// entry and cannot be edited or deleted through the records API.
+    ManagedByCompanion,
+    /// REQ: API-906 (T31.20, ADR-1121 point 3) — this companion change widens trust or access and
+    /// must go through `/api/v1/guarded/companions`.
+    WeakeningNeedsGuarded,
+    /// REQ: API-906 (T31.20, ADR-1121) — no companion entry with that ID.
+    CompanionNotFound,
+    /// REQ: API-906 (T31.20, ADR-1121 point 2) — the companion upstream URL is malformed or uses
+    /// an IP literal where a name is required.
+    BadUpstream,
+    /// REQ: API-906 (T31.20, ADR-1121 point 2) — the companion address is in a refused class or
+    /// equals a cluster member's address.
+    AddressRefused,
+    /// REQ: API-906 (T31.20, ADR-1121) — the companion did not answer discovery in time.
+    CompanionUnreachable,
+    /// REQ: API-906 (T31.20, ADR-1121) — the companion manifest failed validation.
+    BadManifest,
+    /// REQ: API-906 (T31.20, ADR-1121 point 4) — the proposed managed name is already held by
+    /// another record, zone, hosts entry, companion, or node.
+    NameTaken,
+    /// REQ: API-906 (T31.20, ADR-1121 point 17) — a licensed companion requires the cluster to be
+    /// linked to WrenDNS Cloud first.
+    CompanionNeedsCloudLink,
+    /// REQ: API-906 (T31.20, ADR-1121 point 17) — this cluster has no active entitlement for this
+    /// licensed companion.
+    CompanionNotLicensed,
 }
 
 impl Code {
+    #[allow(clippy::too_many_lines)] // one match arm per problem code
     const fn uri(self) -> &'static str {
         match self {
             Self::InvalidParameter => "https://wrendns.com/problems/invalid_parameter",
@@ -302,6 +339,21 @@ impl Code {
             Self::OwnedByCategory => "https://wrendns.com/problems/owned_by_category",
             Self::BudgetRefused => "https://wrendns.com/problems/budget_refused",
             Self::ConfirmRequired => "https://wrendns.com/problems/confirm_required",
+            Self::DuplicateSessionCookie => "https://wrendns.com/problems/duplicate_session_cookie",
+            Self::CrossSiteRefused => "https://wrendns.com/problems/cross_site_refused",
+            Self::OriginRefused => "https://wrendns.com/problems/origin_refused",
+            Self::ManagedByCompanion => "https://wrendns.com/problems/managed_by_companion",
+            Self::WeakeningNeedsGuarded => "https://wrendns.com/problems/weakening_needs_guarded",
+            Self::CompanionNotFound => "https://wrendns.com/problems/companion_not_found",
+            Self::BadUpstream => "https://wrendns.com/problems/bad_upstream",
+            Self::AddressRefused => "https://wrendns.com/problems/address_refused",
+            Self::CompanionUnreachable => "https://wrendns.com/problems/companion_unreachable",
+            Self::BadManifest => "https://wrendns.com/problems/bad_manifest",
+            Self::NameTaken => "https://wrendns.com/problems/name_taken",
+            Self::CompanionNeedsCloudLink => {
+                "https://wrendns.com/problems/companion_needs_cloud_link"
+            }
+            Self::CompanionNotLicensed => "https://wrendns.com/problems/companion_not_licensed",
         }
     }
 
@@ -388,19 +440,38 @@ impl Code {
             Self::OwnedByCategory => "Owned by a category",
             Self::BudgetRefused => "The node is too small for that selection",
             Self::ConfirmRequired => "Confirm the cost",
+            Self::DuplicateSessionCookie => "Multiple session cookies sent",
+            Self::CrossSiteRefused => "Cross-site request refused",
+            Self::OriginRefused => "Origin not allowed",
+            Self::ManagedByCompanion => "Managed by a companion",
+            Self::WeakeningNeedsGuarded => "Change needs guarded confirmation",
+            Self::CompanionNotFound => "Companion not found",
+            Self::BadUpstream => "Invalid companion upstream",
+            Self::AddressRefused => "Companion address refused",
+            Self::CompanionUnreachable => "Companion unreachable",
+            Self::BadManifest => "Invalid companion manifest",
+            Self::NameTaken => "Managed name is already taken",
+            Self::CompanionNeedsCloudLink => "Cluster must be linked to WrenDNS Cloud",
+            Self::CompanionNotLicensed => "Companion is not licensed",
         }
     }
 
     const fn status(self) -> StatusCode {
         match self {
-            Self::InvalidParameter | Self::UnsupportedScope => StatusCode::BAD_REQUEST,
-            Self::NotFound | Self::NodeUnknown | Self::VersionUnknown | Self::MapDisabled => {
-                StatusCode::NOT_FOUND
-            }
+            Self::InvalidParameter
+            | Self::UnsupportedScope
+            | Self::DuplicateSessionCookie
+            | Self::BadUpstream => StatusCode::BAD_REQUEST,
+            Self::NotFound
+            | Self::NodeUnknown
+            | Self::VersionUnknown
+            | Self::MapDisabled
+            | Self::CompanionNotFound => StatusCode::NOT_FOUND,
             Self::Unavailable
             | Self::NodeUnreachable
             | Self::SecretsLocked
             | Self::ProviderUnreachable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::CompanionUnreachable => StatusCode::BAD_GATEWAY,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Unauthorized | Self::TotpRequired => StatusCode::UNAUTHORIZED,
             Self::Forbidden
@@ -411,6 +482,10 @@ impl Code {
             | Self::ReauthFailed
             | Self::LocalFactorRequired
             | Self::RemoteNotAllowed
+            | Self::CrossSiteRefused
+            | Self::OriginRefused
+            | Self::CompanionNeedsCloudLink
+            | Self::CompanionNotLicensed
             | Self::ReauthRequired => StatusCode::FORBIDDEN,
             Self::Conflict
             | Self::GitopsManaged
@@ -450,6 +525,9 @@ impl Code {
             | Self::DataDirNotPersistent
             | Self::OwnedByCategory
             | Self::ConfirmRequired
+            | Self::ManagedByCompanion
+            | Self::WeakeningNeedsGuarded
+            | Self::NameTaken
             | Self::SecretInUse => StatusCode::CONFLICT,
             Self::NotPrimary => StatusCode::MISDIRECTED_REQUEST,
             Self::RateLimited | Self::MapStreamsBusy | Self::TooManyAttempts => {
@@ -468,6 +546,8 @@ impl Code {
             | Self::CredentialReentryRequired
             | Self::PathNotAllowed
             | Self::BudgetRefused
+            | Self::AddressRefused
+            | Self::BadManifest
             | Self::SecretMissing => StatusCode::UNPROCESSABLE_ENTITY,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::SnapshotRequired => StatusCode::GONE,

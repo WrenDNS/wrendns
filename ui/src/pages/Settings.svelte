@@ -45,6 +45,8 @@
   import GeoipCard from '../lib/components/GeoipCard.svelte';
   // REQ: DSC-918 (T31.9b) — the CMDB companion card: the observation feed's settings and status.
   import CmdbFeedCard from '../lib/components/CmdbFeedCard.svelte';
+  // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (admins).
+  import CompanionsCard from '../lib/components/CompanionsCard.svelte';
 
   const tabs = $derived<TabItem[]>(
     [
@@ -64,6 +66,8 @@
       ...(can('admin') ? [{ id: 'pihole', label: 'Pi-hole' }] : []),
       // REQ: DSC-918 (T31.9b) — the CMDB companion: operators see the feed's status, an admin changes it.
       ...(can('operator') ? [{ id: 'cmdb-companion', label: 'CMDB companion' }] : []),
+      // REQ: API-906 (T31.20, ADR-1121) — companion pages registry (admins).
+      ...(can('admin') ? [{ id: 'companions', label: 'Companions' }] : []),
       { id: 'system', label: 'System' },
       // REQ: API-005 (ADR-121) — how queries are handled (cache, rate limit, what's kept out of
       // the log, simulation), apart from the node's own housekeeping.
@@ -903,6 +907,8 @@
     {/if}
   {:else if tab === 'cmdb-companion' && can('operator')}
     <CmdbFeedCard />
+  {:else if tab === 'companions' && can('admin')}
+    <CompanionsCard />
   {:else if tab === 'system'}
     <NodeSwitches />
     <section class="card">

@@ -145,6 +145,9 @@ pub(crate) struct Sources {
     /// REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database on this node: fetched only when an
     /// admin turned `[map.geoip]` on, never on the query path.
     pub(crate) geoip: Arc<crate::geoip::GeoIp>,
+    /// REQ: API-906 (T31.20; ADR-1121) - the companion pages runtime (`wrendns-companion` thread),
+    /// started only while at least one companion is enabled, never on the DNS query path.
+    pub(crate) companions: Arc<crate::companions::Runtime>,
 }
 
 impl Sources {
@@ -878,6 +881,8 @@ pub(crate) fn render(src: &Sources) -> String {
     src.cmdb.feed().render_metrics(&mut w);
     // REQ: OPS-008, OPS-905 (T51.3 stage 2) — DHCP listen-only & safety wait gauges, when on.
     crate::dhcp::metrics::render(&mut w);
+    // REQ: API-906 (T31.20, §8.8) — per-companion health gauge, when configured.
+    src.companions.render_metrics(&src.config.load(), &mut w);
     crate::simulate::render(&mut w);
     src.identify.render(&mut w);
     // REQ: FLT-017 — the workload table's size, age, and the watcher's errors.

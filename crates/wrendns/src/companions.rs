@@ -1,0 +1,2160 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: API-906, CLU-004, CLU-010, DNS-010 (T31.20; ADR-1121) — Companion pages runtime,
+//! background `wrendns-companion` thread (nice 10, lazy start/stop), bounded HTTP/1.1+TLS
+//! manifest discovery & 30 s health probing, and cluster-wide `[[companion]]` write/replication
+//! helpers.
+//!
+//! Nothing here runs on the DNS query path (`CLU-004`). With zero enabled companions, the
+//! `wrendns-companion` thread does not run.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use arc_swap::ArcSwap;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot};
+use tokio_rustls::TlsConnector;
+use tracing::warn;
+use wrendns_api::companions_api::{
+    CompanionCertInfo, CompanionDiscoverManifest, CompanionDiscoverRequest, CompanionDiscoverTls,
+    CompanionDiscovery, CompanionEntry, CompanionNameHolder, CompanionNodeHealth,
+    CompanionPageInfo, CompanionPatch, CompanionsList,
+};
+use wrendns_api::problem::{Code, Problem};
+use wrendns_config::companion::{
+    ALLOWED_ICONS, CompanionConfig, CompanionPage, CompanionRecord, CompanionSection,
+    ParsedUpstream, parse_upstream, refused_address_reason, valid_companion_id, valid_label,
+    valid_page_id, valid_page_path, valid_product_id,
+};
+use wrendns_config::{Config, SafeString};
+use wrendns_filter::fetch::Resolve as _;
+use wrendns_telemetry::prom::PromWriter;
+use x509_parser::prelude::{FromDer, X509Certificate};
+
+use crate::http::Sources;
+
+/// Cluster RPC kind for forwarding a `[[companion]]` write from a replica to the primary.
+pub(crate) const KIND_WRITE: &str = "companions.write";
+
+const PROBE_INTERVAL: Duration = Duration::from_secs(30);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_HEADER_BYTES: usize = 32 * 1024;
+const MAX_MANIFEST_BYTES: usize = 16 * 1024;
+const MAX_HEALTH_BYTES: usize = 1024;
+
+/// Per-companion health snapshot maintained by the `wrendns-companion` thread.
+#[derive(Debug, Clone)]
+pub(crate) struct ProbeSnapshot {
+    pub(crate) state: String,
+    pub(crate) reason: Option<String>,
+    pub(crate) checked_at: String,
+    pub(crate) cert: Option<CompanionCertInfo>,
+    pub(crate) skew_seconds: Option<i64>,
+}
+
+enum Command {
+    Reconfigure {
+        companions: Vec<CompanionConfig>,
+        member_ips: Vec<IpAddr>,
+    },
+    Discover {
+        req: CompanionDiscoverRequest,
+        member_ips: Vec<IpAddr>,
+        reply: oneshot::Sender<Result<RawDiscovery, Problem>>,
+    },
+    Stop,
+}
+
+struct WorkerHandle {
+    tx: mpsc::UnboundedSender<Command>,
+    join: JoinHandle<()>,
+}
+
+impl std::fmt::Debug for WorkerHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerHandle").finish_non_exhaustive()
+    }
+}
+
+/// REQ: API-906, CLU-004 (T31.20) — lazy `wrendns-companion` background runtime.
+#[derive(Debug, Default)]
+pub(crate) struct Runtime {
+    snapshots: Arc<ArcSwap<BTreeMap<String, ProbeSnapshot>>>,
+    worker: Mutex<Option<WorkerHandle>>,
+}
+
+impl Runtime {
+    /// Reconciles the `wrendns-companion` thread against `cfg.companion`: starts it on the first
+    /// enabled companion and stops it when the last enabled companion is disabled or removed.
+    pub(crate) fn reconfigure(&self, cfg: &Config, member_ips: Vec<IpAddr>) {
+        let enabled: Vec<CompanionConfig> = cfg
+            .companion
+            .iter()
+            .filter(|c| c.enabled)
+            .cloned()
+            .collect();
+        let mut guard = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+        if enabled.is_empty() {
+            if let Some(handle) = guard.take() {
+                let _ = handle.tx.send(Command::Stop);
+                // Detach join off any async caller; thread exits cleanly on Command::Stop.
+                drop(handle.join);
+            }
+            self.snapshots.store(Arc::new(BTreeMap::new()));
+            return;
+        }
+        if let Some(handle) = guard.as_ref()
+            && handle
+                .tx
+                .send(Command::Reconfigure {
+                    companions: enabled.clone(),
+                    member_ips: member_ips.clone(),
+                })
+                .is_ok()
+        {
+            return;
+        }
+        // Spawn a fresh `wrendns-companion` thread.
+        let snapshots = Arc::clone(&self.snapshots);
+        match spawn_worker(snapshots, enabled, member_ips) {
+            Ok(handle) => *guard = Some(handle),
+            Err(e) => warn!(error = %e, "companions: failed to start wrendns-companion thread"),
+        }
+    }
+
+    /// Lock-free read of the latest per-companion probe states.
+    pub(crate) fn snapshots(&self) -> Arc<BTreeMap<String, ProbeSnapshot>> {
+        self.snapshots.load_full()
+    }
+
+    /// REQ: API-906 (T31.20, §8.8) — renders `wrendns_companion_up{companion}` when companions
+    /// are configured.
+    pub(crate) fn render_metrics(&self, cfg: &Config, w: &mut PromWriter) {
+        if cfg.companion.is_empty() {
+            return;
+        }
+        let snaps = self.snapshots.load();
+        w.family(
+            "wrendns_companion_up",
+            "gauge",
+            "1 when the companion's health probe answered ok, 0 otherwise.",
+        );
+        for c in &cfg.companion {
+            if !c.enabled {
+                continue;
+            }
+            let up = snaps
+                .get(c.id.as_str())
+                .is_some_and(|s| s.state == "available");
+            w.sample(
+                "wrendns_companion_up",
+                &[("companion", c.id.as_str())],
+                u8::from(up),
+            );
+        }
+    }
+
+    /// Runs `POST /api/v1/companions/discover` on the `wrendns-companion` thread (or a one-shot
+    /// lowered-priority background thread when no companion is enabled yet).
+    pub(crate) async fn discover(
+        &self,
+        req: CompanionDiscoverRequest,
+        cfg: &Config,
+        file_cfg: &Config,
+        device_names: &crate::device_dns::DeviceNames,
+        member_ips: Vec<IpAddr>,
+    ) -> Result<CompanionDiscovery, Problem> {
+        let parsed = parse_upstream(&req.upstream)
+            .map_err(|e| Problem::new(Code::BadUpstream, format!("`upstream`: {e}")))?;
+        let typed_addrs = parse_typed_addresses(&req.address, &member_ips)?;
+
+        let existing_tx = {
+            let guard = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.as_ref().map(|h| h.tx.clone())
+        };
+
+        let raw = if let Some(tx) = existing_tx {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            if tx
+                .send(Command::Discover {
+                    req: req.clone(),
+                    member_ips: member_ips.clone(),
+                    reply: reply_tx,
+                })
+                .is_ok()
+            {
+                reply_rx.await.map_err(|_| {
+                    Problem::new(Code::CompanionUnreachable, "companion worker stopped")
+                })??
+            } else {
+                discover_one_shot(req.clone(), member_ips).await?
+            }
+        } else {
+            discover_one_shot(req.clone(), member_ips).await?
+        };
+
+        let proposed_name = Some(parsed.host.clone());
+        let name_holder = check_name_holder(
+            &parsed.host,
+            &typed_addrs,
+            cfg,
+            file_cfg,
+            device_names,
+            None,
+        );
+
+        Ok(CompanionDiscovery {
+            status: raw.status,
+            location: raw.location,
+            manifest: raw.manifest,
+            manifest_errors: raw.manifest_errors,
+            tls: raw.tls,
+            resolved: raw.resolved,
+            proposed_name,
+            name_holder,
+        })
+    }
+}
+
+async fn discover_one_shot(
+    req: CompanionDiscoverRequest,
+    member_ips: Vec<IpAddr>,
+) -> Result<RawDiscovery, Problem> {
+    let (tx, rx) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("wrendns-companion".into())
+        .spawn(move || {
+            wrendns_net::background_thread();
+            let res = match tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+            {
+                Ok(rt) => rt.block_on(perform_discovery(req, &member_ips)),
+                Err(e) => Err(Problem::internal(format!(
+                    "companion runtime could not start: {e}"
+                ))),
+            };
+            let _ = tx.send(res);
+        })
+        .map_err(|e| Problem::internal(format!("companion thread could not start: {e}")))?;
+    rx.await
+        .map_err(|_| Problem::new(Code::CompanionUnreachable, "companion discovery aborted"))?
+}
+
+fn spawn_worker(
+    snapshots: Arc<ArcSwap<BTreeMap<String, ProbeSnapshot>>>,
+    initial: Vec<CompanionConfig>,
+    initial_ips: Vec<IpAddr>,
+) -> std::io::Result<WorkerHandle> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let join = std::thread::Builder::new()
+        .name("wrendns-companion".into())
+        .spawn(move || {
+            wrendns_net::background_thread();
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    warn!(error = %e, "companions: could not build runtime");
+                    return;
+                }
+            };
+            rt.block_on(worker_loop(snapshots, initial, initial_ips, rx));
+        })?;
+    Ok(WorkerHandle { tx, join })
+}
+
+async fn worker_loop(
+    snapshots: Arc<ArcSwap<BTreeMap<String, ProbeSnapshot>>>,
+    mut companions: Vec<CompanionConfig>,
+    mut member_ips: Vec<IpAddr>,
+    mut rx: mpsc::UnboundedReceiver<Command>,
+) {
+    let mut tick = tokio::time::interval(PROBE_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                probe_all(&snapshots, &companions, &member_ips).await;
+            }
+            cmd = rx.recv() => match cmd {
+                Some(Command::Reconfigure { companions: next, member_ips: ips }) => {
+                    companions = next;
+                    member_ips = ips;
+                    probe_all(&snapshots, &companions, &member_ips).await;
+                }
+                Some(Command::Discover { req, member_ips: ips, reply }) => {
+                    let res = perform_discovery(req, &ips).await;
+                    let _ = reply.send(res);
+                }
+                Some(Command::Stop) | None => break,
+            }
+        }
+    }
+}
+
+async fn probe_all(
+    snapshots: &Arc<ArcSwap<BTreeMap<String, ProbeSnapshot>>>,
+    companions: &[CompanionConfig],
+    member_ips: &[IpAddr],
+) {
+    let mut next = BTreeMap::new();
+    for c in companions {
+        if !c.enabled {
+            continue;
+        }
+        let snap = probe_one(c, member_ips).await;
+        next.insert(c.id.to_string(), snap);
+    }
+    snapshots.store(Arc::new(next));
+}
+
+struct RawDiscovery {
+    status: u16,
+    location: Option<String>,
+    manifest: Option<CompanionDiscoverManifest>,
+    manifest_errors: Vec<String>,
+    tls: Option<CompanionDiscoverTls>,
+    resolved: Vec<String>,
+}
+
+/// Collects every IP address bound or advertised by this node and its cluster peers so companion
+/// upstreams/addresses can never target a WrenDNS node (§7.2, §8.2).
+pub(crate) fn member_ips_of(src: &Sources) -> Vec<IpAddr> {
+    let cfg = src.config.load();
+    let mut ips = BTreeSet::new();
+    if !cfg.api.listen.ip().is_unspecified() {
+        ips.insert(cfg.api.listen.ip());
+    }
+    for l in &cfg.listen {
+        if !l.addr.ip().is_unspecified() {
+            ips.insert(l.addr.ip());
+        }
+    }
+    if let Some(c) = src.cluster.as_deref() {
+        for a in &c.identity.meta.advertise {
+            if let Some(ip) = parse_advertise_ip(a) {
+                ips.insert(ip);
+            }
+        }
+        for m in c.members() {
+            for a in &m.advertise {
+                if let Some(ip) = parse_advertise_ip(a) {
+                    ips.insert(ip);
+                }
+            }
+        }
+        for n in c.identity.registry() {
+            for a in &n.advertise {
+                if let Some(ip) = parse_advertise_ip(a) {
+                    ips.insert(ip);
+                }
+            }
+        }
+    }
+    ips.into_iter().collect()
+}
+
+fn parse_advertise_ip(s: &str) -> Option<IpAddr> {
+    if let Ok(sa) = s.parse::<SocketAddr>() {
+        return (!sa.ip().is_unspecified()).then_some(sa.ip());
+    }
+    if let Ok(ip) = s.parse::<IpAddr>() {
+        return (!ip.is_unspecified()).then_some(ip);
+    }
+    None
+}
+
+fn check_target_ip(ip: IpAddr, member_ips: &[IpAddr]) -> Result<(), Problem> {
+    if let Some(why) = refused_address_reason(ip) {
+        return Err(Problem::new(Code::AddressRefused, format!("{ip}: {why}")));
+    }
+    if member_ips.contains(&ip) {
+        return Err(Problem::new(
+            Code::AddressRefused,
+            format!(
+                "{ip}: belongs to a WrenDNS cluster member (a companion must not share a node's host)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_typed_addresses(raw: &[String], member_ips: &[IpAddr]) -> Result<Vec<IpAddr>, Problem> {
+    let mut out = Vec::with_capacity(raw.len());
+    for s in raw {
+        let ip: IpAddr = s.trim().parse().map_err(|_| {
+            Problem::new(Code::AddressRefused, format!("`{s}` is not an IP address"))
+        })?;
+        check_target_ip(ip, member_ips)?;
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    Ok(out)
+}
+
+async fn resolve_target_ips(
+    parsed: &ParsedUpstream,
+    typed: &[IpAddr],
+    member_ips: &[IpAddr],
+) -> Result<Vec<IpAddr>, Problem> {
+    if !typed.is_empty() {
+        for &ip in typed {
+            check_target_ip(ip, member_ips)?;
+        }
+        return Ok(typed.to_vec());
+    }
+    let addrs = tokio::time::timeout(
+        HTTP_TIMEOUT,
+        crate::node_resolver::NodeResolver.resolve(parsed.host.as_str()),
+    )
+    .await
+    .map_err(|_| {
+        Problem::new(
+            Code::CompanionUnreachable,
+            format!("DNS lookup for `{}` timed out", parsed.host),
+        )
+    })?
+    .map_err(|e| {
+        Problem::new(
+            Code::CompanionUnreachable,
+            format!("cannot resolve `{}`: {e}", parsed.host),
+        )
+    })?;
+    let mut ips = Vec::new();
+    for ip in addrs {
+        check_target_ip(ip, member_ips)?;
+        if !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    if ips.is_empty() {
+        return Err(Problem::new(
+            Code::CompanionUnreachable,
+            format!("`{}` resolved to no addresses", parsed.host),
+        ));
+    }
+    Ok(ips)
+}
+
+#[derive(Debug)]
+struct CaptureVerifier {
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    chain: Arc<Mutex<Option<Vec<Vec<u8>>>>>,
+}
+
+impl ServerCertVerifier for CaptureVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let mut slot = self.chain.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut chain = vec![end_entity.as_ref().to_vec()];
+        chain.extend(intermediates.iter().map(|c| c.as_ref().to_vec()));
+        *slot = Some(chain);
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+#[derive(Debug)]
+struct PinnedVerifier {
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    webpki: Option<Arc<dyn ServerCertVerifier>>,
+    ca_spkis: Vec<String>,
+    chain: Arc<Mutex<Option<Vec<Vec<u8>>>>>,
+}
+
+impl PinnedVerifier {
+    fn new(pins: &[SafeString]) -> Result<Self, String> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut use_webpki = false;
+        let mut ca_spkis = Vec::new();
+        for p in pins {
+            if p.as_str() == "webpki" {
+                use_webpki = true;
+            } else if let Some(hex) = p.as_str().strip_prefix("ca_spki:") {
+                ca_spkis.push(hex.to_ascii_lowercase());
+            }
+        }
+        let webpki = if use_webpki {
+            Some(build_webpki_verifier(Arc::clone(&provider))?)
+        } else {
+            None
+        };
+        Ok(Self {
+            provider,
+            webpki,
+            ca_spkis,
+            chain: Arc::new(Mutex::new(None)),
+        })
+    }
+}
+
+fn build_webpki_verifier(
+    provider: Arc<rustls::crypto::CryptoProvider>,
+) -> Result<Arc<dyn ServerCertVerifier>, String> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+        .build()
+        .map(|v| v as Arc<dyn ServerCertVerifier>)
+        .map_err(|e| e.to_string())
+}
+
+fn spki_sha256_hex(der: &[u8]) -> Option<String> {
+    let (_, cert) = X509Certificate::from_der(der).ok()?;
+    let d = ring::digest::digest(&ring::digest::SHA256, cert.tbs_certificate.subject_pki.raw);
+    Some(hex_lower(d.as_ref()))
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+fn cert_matches_dns_name(cert: &X509Certificate<'_>, host: &str) -> bool {
+    let target = host.to_ascii_lowercase();
+    if let Ok(Some(san)) = cert.subject_alternative_name() {
+        for n in &san.value.general_names {
+            if let x509_parser::extensions::GeneralName::DNSName(d) = n {
+                let d_low = d.to_ascii_lowercase();
+                if d_low == target {
+                    return true;
+                }
+                if let Some(suffix) = d_low.strip_prefix("*.")
+                    && let Some((_, rest)) = target.split_once('.')
+                    && rest == suffix
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+impl ServerCertVerifier for PinnedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let mut chain = vec![end_entity.as_ref().to_vec()];
+        chain.extend(intermediates.iter().map(|c| c.as_ref().to_vec()));
+        *self.chain.lock().unwrap_or_else(PoisonError::into_inner) = Some(chain);
+
+        if let Some(w) = &self.webpki
+            && w.verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
+                .is_ok()
+        {
+            return Ok(ServerCertVerified::assertion());
+        }
+
+        if !self.ca_spkis.is_empty() {
+            let (_, leaf) = X509Certificate::from_der(end_entity.as_ref()).map_err(|_| {
+                rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
+            })?;
+            let now_secs = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
+            if now_secs < leaf.validity().not_before.timestamp() {
+                return Err(rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::NotValidYet,
+                ));
+            }
+            if now_secs > leaf.validity().not_after.timestamp() {
+                return Err(rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::Expired,
+                ));
+            }
+            if let ServerName::DnsName(dns) = server_name
+                && !cert_matches_dns_name(&leaf, dns.as_ref())
+            {
+                return Err(rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::NotValidForName,
+                ));
+            }
+            for ca_der in intermediates.iter().chain(std::iter::once(end_entity)) {
+                let Ok((_, ca)) = X509Certificate::from_der(ca_der.as_ref()) else {
+                    continue;
+                };
+                let spki_hash = hex_lower(
+                    ring::digest::digest(&ring::digest::SHA256, ca.tbs_certificate.subject_pki.raw)
+                        .as_ref(),
+                );
+                if self.ca_spkis.iter().any(|pin| pin == &spki_hash)
+                    && leaf
+                        .verify_signature(Some(&ca.tbs_certificate.subject_pki))
+                        .is_ok()
+                {
+                    return Ok(ServerCertVerified::assertion());
+                }
+            }
+        }
+
+        Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::UnknownIssuer,
+        ))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+struct HttpAnswer {
+    status: u16,
+    location: Option<String>,
+    body: Vec<u8>,
+}
+
+#[allow(clippy::too_many_lines)]
+async fn http1_get<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    host_header: &str,
+    path: &str,
+    max_body: usize,
+) -> Result<HttpAnswer, String> {
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nAccept: application/json\r\nConnection: close\r\nUser-Agent: WrenDNS-Companion/1\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|e| format!("write failed: {e}"))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| format!("flush failed: {e}"))?;
+
+    let mut raw = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    let header_end;
+    loop {
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| format!("read failed: {e}"))?;
+        if n == 0 {
+            return Err("connection closed before response headers".to_owned());
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = find_header_end(&raw) {
+            header_end = pos;
+            break;
+        }
+        if raw.len() > MAX_HEADER_BYTES {
+            return Err("response headers exceeded 32 KiB".to_owned());
+        }
+    }
+
+    let head_str = std::str::from_utf8(&raw[..header_end])
+        .map_err(|_| "response headers are not UTF-8".to_owned())?;
+    let mut lines = head_str.split("\r\n");
+    let status_line = lines.next().ok_or("empty HTTP status line")?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or("malformed HTTP status line")?;
+
+    let mut location = None;
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            match kl.as_str() {
+                "location" => location = Some(val.to_owned()),
+                "content-length" => {
+                    content_length = val.parse().ok();
+                }
+                "transfer-encoding" if val.to_ascii_lowercase().contains("chunked") => {
+                    chunked = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut rest = raw[header_end + 4..].to_vec();
+    if let Some(len) = content_length
+        && len > max_body
+    {
+        return Err(format!(
+            "response body ({len} B) exceeded limit ({max_body} B)"
+        ));
+    }
+
+    // Read remaining bytes up to limit + framing slack.
+    let read_cap = if chunked {
+        max_body + 2048
+    } else {
+        max_body + 1
+    };
+    while rest.len() < read_cap {
+        if let Some(len) = content_length
+            && rest.len() >= len
+        {
+            rest.truncate(len);
+            break;
+        }
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| format!("body read failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        rest.extend_from_slice(&chunk[..n]);
+    }
+
+    let body = if chunked {
+        decode_chunked(&rest, max_body)?
+    } else {
+        if rest.len() > max_body {
+            return Err(format!("response body exceeded limit ({max_body} B)"));
+        }
+        rest
+    };
+
+    Ok(HttpAnswer {
+        status,
+        location,
+        body,
+    })
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn decode_chunked(raw: &[u8], max_body: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    loop {
+        let Some(rel) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return Err("truncated chunked body".to_owned());
+        };
+        let line = std::str::from_utf8(&raw[pos..pos + rel])
+            .map_err(|_| "invalid chunk size".to_owned())?;
+        let hex_size = line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(hex_size, 16).map_err(|_| "bad chunk size".to_owned())?;
+        pos += rel + 2;
+        if size == 0 {
+            break;
+        }
+        if out.len().saturating_add(size) > max_body {
+            return Err(format!("chunked body exceeded limit ({max_body} B)"));
+        }
+        if pos + size + 2 > raw.len() {
+            return Err("truncated chunk payload".to_owned());
+        }
+        out.extend_from_slice(&raw[pos..pos + size]);
+        pos += size + 2;
+    }
+    Ok(out)
+}
+
+fn unix_now_i64() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn format_rfc3339_unix(secs: i64) -> String {
+    let secs = secs.max(0);
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+fn cert_info_from_chain(
+    chain: &[Vec<u8>],
+    cert_warn_days: Option<u8>,
+) -> Option<CompanionCertInfo> {
+    let leaf_der = chain.first()?;
+    let (_, cert) = X509Certificate::from_der(leaf_der).ok()?;
+    let not_before_ts = cert.validity().not_before.timestamp();
+    let not_after_ts = cert.validity().not_after.timestamp();
+    let now = unix_now_i64();
+    let remaining = not_after_ts - now;
+    let total = (not_after_ts - not_before_ts).max(1);
+    let days_left = remaining / 86_400;
+    let warn = match cert_warn_days {
+        Some(d) => days_left <= i64::from(d),
+        None => remaining <= 0 || remaining.saturating_mul(3) < total,
+    };
+    Some(CompanionCertInfo {
+        issuer: cert.issuer().to_string(),
+        not_before: format_rfc3339_unix(not_before_ts),
+        not_after: format_rfc3339_unix(not_after_ts),
+        days_left,
+        warn,
+    })
+}
+
+fn discover_tls_from_chain(
+    chain: &[Vec<u8>],
+    host: &str,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+) -> Option<CompanionDiscoverTls> {
+    let leaf_der = chain.first()?;
+    let (_, cert) = X509Certificate::from_der(leaf_der).ok()?;
+    let not_before_ts = cert.validity().not_before.timestamp();
+    let not_after_ts = cert.validity().not_after.timestamp();
+    let now = unix_now_i64();
+    let days_left = (not_after_ts - now) / 86_400;
+
+    let mut names: Vec<String> = cert
+        .subject()
+        .iter_common_name()
+        .filter_map(|cn| cn.as_str().ok().map(str::to_owned))
+        .collect();
+    if let Ok(Some(san)) = cert.subject_alternative_name() {
+        for n in &san.value.general_names {
+            if let x509_parser::extensions::GeneralName::DNSName(d) = n {
+                names.push((*d).to_owned());
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+
+    let leaf_spki_sha256 = spki_sha256_hex(leaf_der)?;
+    let ca_spki_sha256 = chain.get(1).and_then(|ca| spki_sha256_hex(ca));
+
+    let verified_by_name = build_webpki_verifier(provider).is_ok_and(|v| {
+        let Ok(sn) = ServerName::try_from(host.to_owned()) else {
+            return false;
+        };
+        let end = CertificateDer::from(leaf_der.as_slice());
+        let inters: Vec<CertificateDer<'_>> = chain[1..]
+            .iter()
+            .map(|c| CertificateDer::from(c.as_slice()))
+            .collect();
+        v.verify_server_cert(&end, &inters, &sn, &[], UnixTime::now())
+            .is_ok()
+    });
+
+    Some(CompanionDiscoverTls {
+        verified_by_name,
+        names,
+        issuer: cert.issuer().to_string(),
+        not_before: format_rfc3339_unix(not_before_ts),
+        not_after: format_rfc3339_unix(not_after_ts),
+        days_left,
+        leaf_spki_sha256,
+        ca_spki_sha256,
+    })
+}
+
+fn host_header_for(parsed: &ParsedUpstream) -> String {
+    let default_port = if parsed.https { 443 } else { 80 };
+    if parsed.port == default_port {
+        parsed.host.clone()
+    } else {
+        format!("{}:{}", parsed.host, parsed.port)
+    }
+}
+
+async fn perform_discovery(
+    req: CompanionDiscoverRequest,
+    member_ips: &[IpAddr],
+) -> Result<RawDiscovery, Problem> {
+    let parsed = parse_upstream(&req.upstream)
+        .map_err(|e| Problem::new(Code::BadUpstream, format!("`upstream`: {e}")))?;
+    let typed = parse_typed_addresses(&req.address, member_ips)?;
+    let target_ips = resolve_target_ips(&parsed, &typed, member_ips).await?;
+    let ip = target_ips[0];
+    let host_hdr = host_header_for(&parsed);
+    let path = "/.well-known/wrendns-companion/v1/manifest";
+
+    let (answer, tls) = if parsed.https {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let cell = Arc::new(Mutex::new(None));
+        let mut cfg = ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| Problem::internal(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(CaptureVerifier {
+                provider: Arc::clone(&provider),
+                chain: Arc::clone(&cell),
+            }))
+            .with_no_client_auth();
+        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let sn = ServerName::try_from(parsed.host.clone())
+            .map_err(|_| Problem::new(Code::BadUpstream, "invalid TLS server name"))?;
+        let ans = tokio::time::timeout(HTTP_TIMEOUT, async {
+            let tcp = TcpStream::connect((ip, parsed.port))
+                .await
+                .map_err(|e| format!("connect to {ip}:{} failed: {e}", parsed.port))?;
+            let mut tls_stream = TlsConnector::from(Arc::new(cfg))
+                .connect(sn, tcp)
+                .await
+                .map_err(|e| format!("TLS handshake failed: {e}"))?;
+            http1_get(&mut tls_stream, &host_hdr, path, MAX_MANIFEST_BYTES).await
+        })
+        .await
+        .map_err(|_| {
+            Problem::new(
+                Code::CompanionUnreachable,
+                format!("timed out reaching {}:{}", parsed.host, parsed.port),
+            )
+        })?
+        .map_err(|e| Problem::new(Code::CompanionUnreachable, e))?;
+        let chain = cell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .unwrap_or_default();
+        let tls = discover_tls_from_chain(&chain, &parsed.host, provider);
+        (ans, tls)
+    } else {
+        let ans = tokio::time::timeout(HTTP_TIMEOUT, async {
+            let mut tcp = TcpStream::connect((ip, parsed.port))
+                .await
+                .map_err(|e| format!("connect to {ip}:{} failed: {e}", parsed.port))?;
+            http1_get(&mut tcp, &host_hdr, path, MAX_MANIFEST_BYTES).await
+        })
+        .await
+        .map_err(|_| {
+            Problem::new(
+                Code::CompanionUnreachable,
+                format!("timed out reaching {}:{}", parsed.host, parsed.port),
+            )
+        })?
+        .map_err(|e| Problem::new(Code::CompanionUnreachable, e))?;
+        (ans, None)
+    };
+
+    let resolved: Vec<String> = target_ips.iter().map(ToString::to_string).collect();
+    if (300..400).contains(&answer.status) {
+        return Ok(RawDiscovery {
+            status: answer.status,
+            location: answer.location,
+            manifest: None,
+            manifest_errors: Vec::new(),
+            tls,
+            resolved,
+        });
+    }
+
+    if answer.status != 200 {
+        return Ok(RawDiscovery {
+            status: answer.status,
+            location: answer.location,
+            manifest: None,
+            manifest_errors: vec![format!(
+                "manifest endpoint answered HTTP {} (expected 200)",
+                answer.status
+            )],
+            tls,
+            resolved,
+        });
+    }
+
+    let (manifest, manifest_errors) = parse_manifest(&answer.body)?;
+    Ok(RawDiscovery {
+        status: answer.status,
+        location: None,
+        manifest: Some(manifest),
+        manifest_errors,
+        tls,
+        resolved,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_manifest(body: &[u8]) -> Result<(CompanionDiscoverManifest, Vec<String>), Problem> {
+    let raw: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| Problem::new(Code::BadManifest, "manifest is not valid JSON"))?;
+    let Some(obj) = raw.as_object() else {
+        return Err(Problem::new(
+            Code::BadManifest,
+            "manifest must be a JSON object",
+        ));
+    };
+    let schema = obj
+        .get("schema")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if schema != "wrendns.companion.manifest/1" {
+        return Err(Problem::new(
+            Code::BadManifest,
+            format!("unsupported manifest schema `{schema}`"),
+        ));
+    }
+    let contract = obj
+        .get("contract")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0);
+    if contract != 1 {
+        return Err(Problem::new(
+            Code::BadManifest,
+            format!("unsupported contract version `{contract}` (expected 1)"),
+        ));
+    }
+
+    let mut errors = Vec::new();
+    let id = obj
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| valid_companion_id(s))
+        .ok_or_else(|| Problem::new(Code::BadManifest, "manifest `id` is missing or invalid"))?
+        .to_owned();
+    let name = obj
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty() && s.len() <= 64)
+        .ok_or_else(|| Problem::new(Code::BadManifest, "manifest `name` is missing or invalid"))?
+        .to_owned();
+    let version = obj
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| (1..=32).contains(&s.len()) && s.bytes().all(|b| (0x20..=0x7e).contains(&b)))
+        .ok_or_else(|| {
+            Problem::new(
+                Code::BadManifest,
+                "manifest `version` is missing or invalid",
+            )
+        })?
+        .to_owned();
+    let publisher = obj
+        .get("publisher")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty() && s.len() <= 64)
+        .ok_or_else(|| {
+            Problem::new(
+                Code::BadManifest,
+                "manifest `publisher` is missing or invalid",
+            )
+        })?
+        .to_owned();
+
+    let mut pages = Vec::new();
+    if let Some(arr) = obj.get("pages").and_then(serde_json::Value::as_array) {
+        let mut seen_pids = BTreeSet::new();
+        for (i, p) in arr.iter().take(16).enumerate() {
+            let pid = p
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let plabel = p
+                .get("label")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let ppath = p
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if !valid_page_id(pid) || !seen_pids.insert(pid.to_owned()) {
+                errors.push(format!("pages[{i}]: invalid or duplicate id `{pid}`"));
+                continue;
+            }
+            if !valid_label(plabel) {
+                errors.push(format!("pages[{i}]: invalid label"));
+                continue;
+            }
+            if !valid_page_path(ppath) {
+                errors.push(format!("pages[{i}]: invalid path"));
+                continue;
+            }
+            pages.push(CompanionPageInfo {
+                id: pid.to_owned(),
+                label: plabel.to_owned(),
+                path: ppath.to_owned(),
+            });
+        }
+        if arr.len() > 16 {
+            errors.push("pages: trimmed to at most 16 entries".to_owned());
+        }
+    }
+    if pages.is_empty() {
+        return Err(Problem::new(
+            Code::BadManifest,
+            "manifest must list at least one valid page",
+        ));
+    }
+
+    let section_hint = obj
+        .get("section_hint")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| match s {
+            "Monitor" | "Devices" | "Filtering & DNS" | "System" | "Companions" => {
+                Some(s.to_owned())
+            }
+            _ => {
+                errors.push(format!("section_hint `{s}` dropped (unknown section)"));
+                None
+            }
+        });
+
+    let icon_hint = obj
+        .get("icon_hint")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| {
+            if ALLOWED_ICONS.contains(&s) {
+                Some(s.to_owned())
+            } else {
+                errors.push(format!("icon_hint `{s}` dropped (unknown icon)"));
+                None
+            }
+        });
+
+    let roles = obj
+        .get("roles")
+        .and_then(serde_json::Value::as_object)
+        .map(|m| {
+            let mut out = BTreeMap::new();
+            for k in ["viewer", "operator", "admin"] {
+                if let Some(v) = m.get(k).and_then(serde_json::Value::as_str)
+                    && !v.trim().is_empty()
+                    && v.len() <= 32
+                {
+                    out.insert(k.to_owned(), v.to_owned());
+                }
+            }
+            out
+        })
+        .filter(|m| !m.is_empty());
+
+    let product = obj
+        .get("product")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| {
+            if valid_product_id(s) {
+                Some(s.to_owned())
+            } else {
+                errors.push(format!("product `{s}` dropped (invalid product ID)"));
+                None
+            }
+        });
+
+    Ok((
+        CompanionDiscoverManifest {
+            schema: schema.to_owned(),
+            contract,
+            id,
+            name,
+            version,
+            publisher,
+            pages,
+            section_hint,
+            icon_hint,
+            roles,
+            product,
+        },
+        errors,
+    ))
+}
+
+#[derive(Deserialize)]
+struct HealthBody {
+    status: String,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    time: Option<String>,
+}
+
+fn valid_health_reason(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+#[allow(clippy::too_many_lines)]
+async fn probe_one(c: &CompanionConfig, member_ips: &[IpAddr]) -> ProbeSnapshot {
+    let checked_at = format_rfc3339_unix(unix_now_i64());
+    let fail = |reason: &str, cert: Option<CompanionCertInfo>| ProbeSnapshot {
+        state: "unavailable".to_owned(),
+        reason: Some(reason.to_owned()),
+        checked_at: checked_at.clone(),
+        cert,
+        skew_seconds: None,
+    };
+
+    let Ok(parsed) = parse_upstream(c.upstream.as_str()) else {
+        return fail("bad_upstream", None);
+    };
+    let ips = match resolve_target_ips(&parsed, &c.address, member_ips).await {
+        Ok(ips) => ips,
+        Err(p) if p.code == Code::AddressRefused => return fail("address_refused", None),
+        Err(_) => return fail("unreachable", None),
+    };
+    let ip = ips[0];
+    let host_hdr = host_header_for(&parsed);
+    let path = "/.well-known/wrendns-companion/v1/health";
+
+    let (answer, cert) = if parsed.https {
+        let Ok(verifier) = PinnedVerifier::new(&c.tls_pin) else {
+            return fail("tls_error", None);
+        };
+        let chain_cell = Arc::clone(&verifier.chain);
+        let provider = Arc::clone(&verifier.provider);
+        let Ok(builder) =
+            ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions()
+        else {
+            return fail("tls_error", None);
+        };
+        let mut tls_cfg = builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth();
+        tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let Ok(sn) = ServerName::try_from(parsed.host.clone()) else {
+            return fail("tls_error", None);
+        };
+        let res = tokio::time::timeout(HTTP_TIMEOUT, async {
+            let tcp = TcpStream::connect((ip, parsed.port))
+                .await
+                .map_err(|_| "unreachable")?;
+            let mut tls_stream = TlsConnector::from(Arc::new(tls_cfg))
+                .connect(sn, tcp)
+                .await
+                .map_err(|_| "tls_error")?;
+            http1_get(&mut tls_stream, &host_hdr, path, MAX_HEALTH_BYTES)
+                .await
+                .map_err(|_| "bad_health_answer")
+        })
+        .await;
+        let chain = chain_cell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .unwrap_or_default();
+        let cert = cert_info_from_chain(&chain, c.cert_warn_days);
+        match res {
+            Err(_) => return fail("timeout", cert),
+            Ok(Err(why)) => return fail(why, cert),
+            Ok(Ok(ans)) => (ans, cert),
+        }
+    } else {
+        let res = tokio::time::timeout(HTTP_TIMEOUT, async {
+            let mut tcp = TcpStream::connect((ip, parsed.port))
+                .await
+                .map_err(|_| "unreachable")?;
+            http1_get(&mut tcp, &host_hdr, path, MAX_HEALTH_BYTES)
+                .await
+                .map_err(|_| "bad_health_answer")
+        })
+        .await;
+        match res {
+            Err(_) => return fail("timeout", None),
+            Ok(Err(why)) => return fail(why, None),
+            Ok(Ok(ans)) => (ans, None),
+        }
+    };
+
+    if answer.status != 200 {
+        return fail("bad_health_answer", cert);
+    }
+    let Ok(body) = serde_json::from_slice::<HealthBody>(&answer.body) else {
+        return fail("bad_health_answer", cert);
+    };
+    let state = match body.status.as_str() {
+        "ok" => "available",
+        "degraded" => "degraded",
+        "down" => "unavailable",
+        _ => return fail("bad_health_answer", cert),
+    };
+    let reason = body.reason.map(|r| {
+        if valid_health_reason(&r) {
+            r
+        } else {
+            "unknown".to_owned()
+        }
+    });
+    let skew_seconds = body
+        .time
+        .as_deref()
+        .and_then(wrendns_config::parse_rfc3339)
+        .map(|ts| ts - unix_now_i64());
+
+    ProbeSnapshot {
+        state: state.to_owned(),
+        reason,
+        checked_at,
+        cert,
+        skew_seconds,
+    }
+}
+
+/// REQ: API-906 (T31.20, §7.3, §7.14.12 P3) — checks whether `host` is already held by a
+/// companion, zone, configured record, device name, or node name, and whether an ordinary API
+/// `RECORD` matches `typed_addrs` and can be adopted atomically.
+pub(crate) fn check_name_holder(
+    host: &str,
+    typed_addrs: &[IpAddr],
+    cfg: &Config,
+    file_cfg: &Config,
+    device_names: &crate::device_dns::DeviceNames,
+    ignore_companion_id: Option<&str>,
+) -> Option<CompanionNameHolder> {
+    let target = host.trim_end_matches('.').to_ascii_lowercase();
+
+    for c in &cfg.companion {
+        if ignore_companion_id.is_some_and(|id| id == c.id.as_str()) {
+            continue;
+        }
+        if c.record == CompanionRecord::Managed
+            && c.upstream_host()
+                .is_some_and(|h| h.eq_ignore_ascii_case(&target))
+        {
+            return Some(CompanionNameHolder {
+                kind: "companion".to_owned(),
+                detail: format!("managed by companion `{}`", c.label),
+                adoptable: false,
+            });
+        }
+    }
+
+    for z in &cfg.zone {
+        if z.name.as_str().eq_ignore_ascii_case(&target)
+            || z.record
+                .iter()
+                .any(|r| r.name.as_str().eq_ignore_ascii_case(&target))
+        {
+            return Some(CompanionNameHolder {
+                kind: "zone".to_owned(),
+                detail: format!("authoritative zone `{}` holds this name", z.name),
+                adoptable: false,
+            });
+        }
+    }
+
+    let file_recs: Vec<&wrendns_config::LocalRecord> = file_cfg
+        .record
+        .iter()
+        .filter(|r| {
+            r.name
+                .as_str()
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(&target)
+        })
+        .collect();
+    if !file_recs.is_empty() {
+        return Some(CompanionNameHolder {
+            kind: "record".to_owned(),
+            detail: "defined as a local record in the configuration files".to_owned(),
+            adoptable: false,
+        });
+    }
+
+    let api_recs: Vec<&wrendns_config::LocalRecord> = cfg
+        .record
+        .iter()
+        .filter(|r| {
+            r.name
+                .as_str()
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(&target)
+        })
+        .collect();
+    if !api_recs.is_empty() {
+        let adoptable = is_adoptable_record_set(&api_recs, typed_addrs);
+        return Some(CompanionNameHolder {
+            kind: "record".to_owned(),
+            detail: if adoptable {
+                "existing local A/AAAA record with matching address (can be adopted)".to_owned()
+            } else {
+                "existing local DNS record holds this name".to_owned()
+            },
+            adoptable,
+        });
+    }
+
+    if let Some((ip, _)) = device_names
+        .by_ip
+        .iter()
+        .find(|(_, n)| n.eq_ignore_ascii_case(&target))
+    {
+        return Some(CompanionNameHolder {
+            kind: "device".to_owned(),
+            detail: format!("currently answered for device {ip}"),
+            adoptable: false,
+        });
+    }
+
+    if let Some(pub_url) = &cfg.api.public_url
+        && let Ok(u) = parse_upstream(pub_url.as_str())
+        && u.host.eq_ignore_ascii_case(&target)
+    {
+        return Some(CompanionNameHolder {
+            kind: "node".to_owned(),
+            detail: "matches this node's public web UI host".to_owned(),
+            adoptable: false,
+        });
+    }
+
+    None
+}
+
+pub(crate) fn is_adoptable_record_set(
+    recs: &[&wrendns_config::LocalRecord],
+    typed_addrs: &[IpAddr],
+) -> bool {
+    if recs.is_empty() || typed_addrs.is_empty() {
+        return false;
+    }
+    let mut rec_ips = BTreeSet::new();
+    for r in recs {
+        let rt = r.rtype.as_str();
+        if !rt.eq_ignore_ascii_case("A") && !rt.eq_ignore_ascii_case("AAAA") {
+            return false;
+        }
+        let Ok(ip) = r.value.as_str().parse::<IpAddr>() else {
+            return false;
+        };
+        rec_ips.insert(ip);
+    }
+    let want: BTreeSet<IpAddr> = typed_addrs.iter().copied().collect();
+    rec_ips == want
+}
+
+/// Builds the `CompanionsList` view for `GET /api/v1/companions`.
+pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
+    let cfg = src.config.load();
+    let snaps = src.companions.snapshots();
+    let node = crate::http::node_name(&cfg);
+    let companions = cfg
+        .companion
+        .iter()
+        .map(|c| entry_from_config(c, snaps.get(c.id.as_str()), &node, is_admin))
+        .collect();
+    let home_domain = cfg
+        .local
+        .device_domain
+        .as_ref()
+        .map(|d| d.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|d| !d.is_empty());
+    CompanionsList {
+        companions,
+        home_domain,
+    }
+}
+
+pub(crate) fn entry_from_config(
+    c: &CompanionConfig,
+    snap: Option<&ProbeSnapshot>,
+    node: &str,
+    is_admin: bool,
+) -> CompanionEntry {
+    let origin = c
+        .upstream_origin()
+        .unwrap_or_else(|| c.upstream.to_string());
+    let (state, reason, checked_at, cert, skew_seconds) = match snap {
+        Some(s) => (
+            s.state.clone(),
+            s.reason.clone(),
+            Some(s.checked_at.clone()),
+            s.cert.clone(),
+            s.skew_seconds,
+        ),
+        None if !c.enabled => (
+            "unavailable".to_owned(),
+            Some("disabled".to_owned()),
+            None,
+            None,
+            None,
+        ),
+        None => (
+            "unavailable".to_owned(),
+            Some("pending".to_owned()),
+            None,
+            None,
+            None,
+        ),
+    };
+    let managed_name = (c.record == CompanionRecord::Managed)
+        .then(|| c.upstream_host())
+        .flatten();
+    let nodes = is_admin.then(|| {
+        vec![CompanionNodeHealth {
+            node: node.to_owned(),
+            state: state.clone(),
+            reason: reason.clone(),
+            checked_at: checked_at.clone(),
+            skew_seconds,
+        }]
+    });
+    CompanionEntry {
+        id: c.id.to_string(),
+        label: c.label.to_string(),
+        icon: c.icon.to_string(),
+        section: c.section.as_str().to_owned(),
+        pages: c
+            .pages
+            .iter()
+            .map(|p| CompanionPageInfo {
+                id: p.id.to_string(),
+                label: p.label.to_string(),
+                path: p.path.to_string(),
+            })
+            .collect(),
+        origin,
+        open: "tab".to_owned(), // recomputed per-request by wrendns-api::companions_api
+        state,
+        reason,
+        checked_at,
+        upstream: is_admin.then(|| c.upstream.to_string()),
+        address: is_admin.then(|| c.address.iter().map(ToString::to_string).collect()),
+        record: is_admin.then(|| match c.record {
+            CompanionRecord::Managed => "managed".to_owned(),
+            CompanionRecord::Own => "own".to_owned(),
+        }),
+        managed_name: is_admin.then_some(managed_name).flatten(),
+        tls_pin: is_admin.then(|| c.tls_pin.iter().map(ToString::to_string).collect()),
+        min_role: is_admin.then(|| c.min_role.as_str().to_owned()),
+        claims: is_admin.then(|| c.claims.iter().map(ToString::to_string).collect()),
+        scopes: is_admin.then(|| c.scopes.iter().map(ToString::to_string).collect()),
+        allow_relay: is_admin.then_some(c.allow_relay),
+        cert_warn_days: is_admin.then(|| c.cert_warn_days.map(u16::from)).flatten(),
+        header_timeout_s: is_admin.then(|| u16::try_from(c.header_timeout_s).unwrap_or(30)),
+        enabled: is_admin.then_some(c.enabled),
+        product: is_admin
+            .then(|| c.product.as_ref().map(ToString::to_string))
+            .flatten(),
+        cert: if is_admin { cert } else { None },
+        skew_seconds: if is_admin { skew_seconds } else { None },
+        nodes,
+    }
+}
+
+/// Wire request for forwarding a cluster-wide companion registry update from a replica to the
+/// primary (`KIND_WRITE`).
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ClusterWriteRequest {
+    pub(crate) companions: Vec<CompanionConfig>,
+    #[serde(default)]
+    pub(crate) adopt_records: Vec<String>,
+    #[serde(default)]
+    pub(crate) keep_records: Vec<(String, Vec<IpAddr>)>,
+    pub(crate) by: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ClusterWriteReply {
+    ok: bool,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+/// Writes the complete cluster-wide `[[companion]]` set (via primary if on a replica), atomically
+/// updating `managed::COMPANION` rows, removing any P3-adopted `managed::RECORD` rows, and
+/// optionally preserving removed managed records as ordinary `managed::RECORD` rows (`keep_record`).
+pub(crate) async fn write_cluster_companions(
+    src: &Arc<Sources>,
+    companions: Vec<CompanionConfig>,
+    adopt_records: Vec<String>,
+    keep_records: Vec<(String, Vec<IpAddr>)>,
+    by: String,
+) -> Result<(), Problem> {
+    if let Some(c) = src.cluster.as_deref()
+        && !c.is_primary()
+    {
+        let Some(primary) = c.reachable_primary() else {
+            return Err(Problem::new(
+                Code::PrimaryUnreachable,
+                "this node cannot reach the primary to save companions",
+            ));
+        };
+        let body = serde_json::to_vec(&ClusterWriteRequest {
+            companions,
+            adopt_records,
+            keep_records,
+            by,
+        })
+        .map_err(|e| Problem::internal(e.to_string()))?;
+        let reply_bytes = c
+            .call(&primary, KIND_WRITE, body, Duration::from_secs(15))
+            .await
+            .map_err(|e| {
+                Problem::new(
+                    Code::PrimaryUnreachable,
+                    format!("the primary did not accept the companion update: {e}"),
+                )
+            })?;
+        let reply: ClusterWriteReply = serde_json::from_slice(&reply_bytes)
+            .map_err(|e| Problem::internal(format!("bad companion write reply: {e}")))?;
+        if reply.ok {
+            return Ok(());
+        }
+        return Err(Problem::new(
+            Code::InvalidConfig,
+            reply
+                .detail
+                .unwrap_or_else(|| "the primary refused the companion update".to_owned()),
+        ));
+    }
+
+    apply_local_write(src, companions, adopt_records, keep_records, by).await
+}
+
+/// Primary RPC handler for `KIND_WRITE`.
+pub(crate) async fn handle_cluster_write(
+    src: Arc<Sources>,
+    cluster: Arc<wrendns_cluster::net::Cluster>,
+    peer: String,
+    body: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    if !cluster.is_primary() {
+        return Err("only the primary writes companions".to_owned());
+    }
+    if cluster
+        .identity
+        .registry()
+        .iter()
+        .find(|n| n.node_id == peer)
+        .is_none_or(|n| n.ephemeral)
+    {
+        return Err("an unknown or ephemeral member cannot write companions".to_owned());
+    }
+    let req: ClusterWriteRequest =
+        serde_json::from_slice(&body).map_err(|e| format!("bad companion write body: {e}"))?;
+    let reply = match apply_local_write(
+        &src,
+        req.companions,
+        req.adopt_records,
+        req.keep_records,
+        req.by,
+    )
+    .await
+    {
+        Ok(()) => ClusterWriteReply {
+            ok: true,
+            code: None,
+            detail: None,
+        },
+        Err(p) => ClusterWriteReply {
+            ok: false,
+            code: Some(format!("{:?}", p.code)),
+            detail: Some(p.detail),
+        },
+    };
+    serde_json::to_vec(&reply).map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_lines)]
+async fn apply_local_write(
+    src: &Arc<Sources>,
+    companions: Vec<CompanionConfig>,
+    adopt_records: Vec<String>,
+    keep_records: Vec<(String, Vec<IpAddr>)>,
+    by: String,
+) -> Result<(), Problem> {
+    let _guard = src.config_writes.lock().await;
+    if let Some(p) = crate::rollout::surface::pinned_problem(src) {
+        return Err(p);
+    }
+    let state = src
+        .auth
+        .get()
+        .map(|a| Arc::clone(a.state()))
+        .ok_or_else(|| Problem::unavailable("the state database is not open yet"))?;
+
+    let file_cfg = src.file_config.load_full();
+    let before_cfg = src.config.load_full();
+    let member_ips = member_ips_of(src);
+    let device_names = src.pipeline.device_names.load_full();
+
+    // Validate candidate configuration before mutating state.db.
+    for c in &companions {
+        for &ip in &c.address {
+            check_target_ip(ip, &member_ips)?;
+        }
+        if c.enabled && c.product.is_some() {
+            return Err(Problem::new(
+                Code::CompanionNeedsCloudLink,
+                format!(
+                    "licensed companion `{}` requires a linked WrenDNS Cloud entitlement (T31.21)",
+                    c.id
+                ),
+            ));
+        }
+    }
+
+    let mut entries = crate::managed::entries(&state);
+    // Filter out companions defined in files (files win).
+    let api_companions: Vec<(String, CompanionConfig)> = companions
+        .into_iter()
+        .filter(|c| !file_cfg.companion.iter().any(|f| f.id == c.id))
+        .map(|c| (c.id.to_string(), c))
+        .collect();
+
+    // P3: remove any adopted ordinary API records if they match the companion's addresses.
+    let mut records_to_delete: Vec<String> = Vec::new();
+    for name in &adopt_records {
+        let lower = name.trim().trim_end_matches('.').to_ascii_lowercase();
+        if file_cfg.record.iter().any(|r| {
+            r.name
+                .as_str()
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(&lower)
+        }) {
+            return Err(Problem::new(
+                Code::NameTaken,
+                format!("`{lower}` is defined in a configuration file and cannot be adopted"),
+            ));
+        }
+        let matching_comp = api_companions.iter().find(|(_, c)| {
+            c.record == CompanionRecord::Managed
+                && c.upstream_host()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&lower))
+        });
+        let Some((_, comp)) = matching_comp else {
+            continue;
+        };
+        let existing_recs: Vec<&wrendns_config::LocalRecord> = before_cfg
+            .record
+            .iter()
+            .filter(|r| {
+                r.name
+                    .as_str()
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case(&lower)
+            })
+            .collect();
+        if !is_adoptable_record_set(&existing_recs, &comp.address) {
+            return Err(Problem::new(
+                Code::NameTaken,
+                format!("`{lower}` does not match the companion's addresses and cannot be adopted"),
+            ));
+        }
+        entries
+            .records
+            .retain(|(n, _)| !n.trim_end_matches('.').eq_ignore_ascii_case(&lower));
+        records_to_delete.push(lower);
+    }
+
+    // P3: keep_record=true on delete turns the managed record into an ordinary API record.
+    let mut records_to_put: Vec<(String, Vec<crate::managed::RecordValue>)> = Vec::new();
+    for (host, addrs) in keep_records {
+        let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if addrs.is_empty()
+            || file_cfg.record.iter().any(|r| {
+                r.name
+                    .as_str()
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case(&lower)
+            })
+        {
+            continue;
+        }
+        let recs: Vec<crate::managed::RecordValue> = addrs
+            .iter()
+            .map(|ip| crate::managed::RecordValue {
+                rtype: match ip {
+                    IpAddr::V4(_) => "A".to_owned(),
+                    IpAddr::V6(_) => "AAAA".to_owned(),
+                },
+                value: ip.to_string(),
+                ttl: Some(300),
+                node_only: false,
+            })
+            .collect();
+        entries
+            .records
+            .retain(|(n, _)| !n.trim_end_matches('.').eq_ignore_ascii_case(&lower));
+        entries.records.push((lower.clone(), recs.clone()));
+        records_to_put.push((lower, recs));
+    }
+
+    let previous_ids: BTreeSet<String> =
+        entries.companions.iter().map(|(k, _)| k.clone()).collect();
+    entries.companions = api_companions.clone();
+
+    let merged = crate::managed::merge_on(&file_cfg, &file_cfg, &entries)
+        .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
+
+    // Check managed name collisions against zones, records, and node hosts.
+    for (_, c) in &api_companions {
+        if c.record == CompanionRecord::Managed
+            && let Some(host) = c.upstream_host()
+            && let Some(holder) = check_name_holder(
+                &host,
+                &c.address,
+                &merged,
+                &file_cfg,
+                &device_names,
+                Some(c.id.as_str()),
+            )
+            && holder.kind != "device"
+        {
+            return Err(Problem::new(
+                Code::NameTaken,
+                format!("`{host}`: {}", holder.detail),
+            ));
+        }
+    }
+
+    crate::upgrade_gate::enforce_companions(src.cluster.as_deref(), &before_cfg, &merged).map_err(
+        |why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade every member named, then repeat the write. DNS is unaffected.")
+        },
+    )?;
+
+    let now = u64::try_from(unix_now_i64()).unwrap_or(0);
+    let next_ids: BTreeSet<String> = api_companions.iter().map(|(k, _)| k.clone()).collect();
+    let to_delete_companions: Vec<String> = previous_ids.difference(&next_ids).cloned().collect();
+
+    let state_write = Arc::clone(&state);
+    let by_write = by.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), Problem> {
+        for rec_name in &records_to_delete {
+            let _ = state_write.delete_managed(crate::managed::RECORD, rec_name, None);
+        }
+        for (rec_name, recs) in &records_to_put {
+            let json = serde_json::to_string(recs).map_err(|e| Problem::internal(e.to_string()))?;
+            state_write
+                .put_managed(
+                    crate::managed::RECORD,
+                    rec_name,
+                    &json,
+                    None,
+                    None,
+                    now,
+                    &by_write,
+                )
+                .map_err(|e| Problem::internal(e.to_string()))?;
+        }
+        for id in &to_delete_companions {
+            let _ = state_write.delete_managed(crate::managed::COMPANION, id, None);
+        }
+        for (id, comp) in &api_companions {
+            let json = serde_json::to_string(comp).map_err(|e| Problem::internal(e.to_string()))?;
+            state_write
+                .put_managed(
+                    crate::managed::COMPANION,
+                    id,
+                    &json,
+                    None,
+                    None,
+                    now,
+                    &by_write,
+                )
+                .map_err(|e| Problem::internal(e.to_string()))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| Problem::internal(format!("companion write worker failed: {e}")))??;
+
+    // Trigger live reload so policy, device_dns, and companion probe thread update immediately.
+    let (tx, rx) = oneshot::channel();
+    if src.reload.send(tx).await.is_ok() {
+        let _ = rx.await;
+    }
+    Ok(())
+}
+
+/// Applies a non-weakening `PATCH /api/v1/companions/{id}` to the cluster configuration.
+pub(crate) async fn patch_companion(
+    src: &Arc<Sources>,
+    id: String,
+    patch: CompanionPatch,
+    by: String,
+) -> Result<CompanionEntry, Problem> {
+    if let Some(field) = patch.weakening_field() {
+        return Err(Problem::new(
+            Code::WeakeningNeedsGuarded,
+            format!("changing `{field}` widens companion trust or access"),
+        )
+        .hint("Preview and confirm this change through /api/v1/guarded/companions."));
+    }
+
+    let file_cfg = src.file_config.load_full();
+    if file_cfg.companion.iter().any(|c| c.id.as_str() == id) {
+        return Err(Problem::new(
+            Code::SetByFile,
+            format!("companion `{id}` is defined in the configuration files"),
+        ));
+    }
+
+    let cfg = src.config.load_full();
+    let mut list = cfg.companion.clone();
+    let Some(entry) = list.iter_mut().find(|c| c.id.as_str() == id) else {
+        return Err(Problem::new(
+            Code::CompanionNotFound,
+            format!("no companion `{id}`"),
+        ));
+    };
+
+    if let Some(label) = patch.label {
+        entry.label =
+            SafeString::new(label.trim()).map_err(|e| Problem::invalid(format!("`label`: {e}")))?;
+    }
+    if let Some(section) = patch.section {
+        entry.section = match section.as_str() {
+            "Monitor" => CompanionSection::Monitor,
+            "Devices" => CompanionSection::Devices,
+            "Filtering & DNS" => CompanionSection::FilteringDns,
+            "System" => CompanionSection::System,
+            "Companions" => CompanionSection::Companions,
+            other => {
+                return Err(Problem::invalid(format!(
+                    "`section`: unknown section `{other}`"
+                )));
+            }
+        };
+    }
+    if let Some(icon) = patch.icon {
+        entry.icon =
+            SafeString::new(icon.trim()).map_err(|e| Problem::invalid(format!("`icon`: {e}")))?;
+    }
+    if let Some(pages) = patch.pages {
+        let mut next_pages = Vec::with_capacity(pages.len());
+        for p in pages {
+            next_pages.push(CompanionPage {
+                id: SafeString::new(p.id.trim())
+                    .map_err(|e| Problem::invalid(format!("`pages.id`: {e}")))?,
+                label: SafeString::new(p.label.trim())
+                    .map_err(|e| Problem::invalid(format!("`pages.label`: {e}")))?,
+                path: SafeString::new(p.path.trim())
+                    .map_err(|e| Problem::invalid(format!("`pages.path`: {e}")))?,
+            });
+        }
+        entry.pages = next_pages;
+    }
+    if let Some(days_opt) = patch.cert_warn_days {
+        entry.cert_warn_days = match days_opt {
+            None => None,
+            Some(d) => Some(
+                u8::try_from(d).map_err(|_| Problem::invalid("`certWarnDays` must be 1 to 60"))?,
+            ),
+        };
+    }
+    if let Some(timeout_s) = patch.header_timeout_s {
+        entry.header_timeout_s = u32::from(timeout_s);
+    }
+    if let Some(false) = patch.enabled {
+        entry.enabled = false;
+    }
+
+    let updated_cfg = entry.clone();
+    write_cluster_companions(src, list, Vec::new(), Vec::new(), by).await?;
+    let snaps = src.companions.snapshots();
+    let node = crate::http::node_name(&src.config.load());
+    Ok(entry_from_config(
+        &updated_cfg,
+        snaps.get(updated_cfg.id.as_str()),
+        &node,
+        true,
+    ))
+}
+
+/// Applies `DELETE /api/v1/companions/{id}?keepRecord=<bool>` to the cluster configuration (P3).
+pub(crate) async fn delete_companion(
+    src: &Arc<Sources>,
+    id: String,
+    keep_record: bool,
+    by: String,
+) -> Result<(), Problem> {
+    let file_cfg = src.file_config.load_full();
+    if file_cfg.companion.iter().any(|c| c.id.as_str() == id) {
+        return Err(Problem::new(
+            Code::SetByFile,
+            format!("companion `{id}` is defined in the configuration files"),
+        ));
+    }
+    let cfg = src.config.load_full();
+    let Some(removed) = cfg.companion.iter().find(|c| c.id.as_str() == id).cloned() else {
+        return Err(Problem::new(
+            Code::CompanionNotFound,
+            format!("no companion `{id}`"),
+        ));
+    };
+    let next: Vec<CompanionConfig> = cfg
+        .companion
+        .iter()
+        .filter(|c| c.id.as_str() != id)
+        .cloned()
+        .collect();
+    let mut keep_records = Vec::new();
+    if keep_record
+        && removed.record == CompanionRecord::Managed
+        && !removed.address.is_empty()
+        && let Some(host) = removed.upstream_host()
+    {
+        keep_records.push((host, removed.address));
+    }
+    write_cluster_companions(src, next, Vec::new(), keep_records, by).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: API-906 (T31.20) — manifest validator checks schema, contract, pages, and drops bad hints.
+    #[test]
+    fn api_906_parse_manifest_valid_and_bad_hints() {
+        let body = br#"{
+            "schema": "wrendns.companion.manifest/1",
+            "contract": 1,
+            "id": "wrenhub",
+            "name": "WrenHub",
+            "version": "1.0.0",
+            "publisher": "MySummitKeep",
+            "pages": [
+                {"id": "home", "label": "Overview", "path": "/"}
+            ],
+            "section_hint": "UnknownSection",
+            "icon_hint": "not-an-icon",
+            "product": "wrenhub"
+        }"#;
+        let (m, errs) = parse_manifest(body).expect("valid manifest");
+        assert_eq!(m.id, "wrenhub");
+        assert_eq!(m.product.as_deref(), Some("wrenhub"));
+        assert_eq!(m.section_hint, None);
+        assert_eq!(m.icon_hint, None);
+        assert_eq!(errs.len(), 2, "{errs:?}");
+
+        let bad_schema = br#"{"schema":"other/1","contract":1}"#;
+        assert_eq!(
+            parse_manifest(bad_schema).unwrap_err().code,
+            Code::BadManifest
+        );
+    }
+
+    // REQ: API-906 (T31.20) — health reason allowlist rejects control/uppercase/symbols.
+    #[test]
+    fn api_906_health_reason_regex() {
+        assert!(valid_health_reason("db_reconnecting"));
+        assert!(valid_health_reason("ok_1"));
+        assert!(!valid_health_reason(""));
+        assert!(!valid_health_reason("UpperCase"));
+        assert!(!valid_health_reason("has space"));
+        assert!(!valid_health_reason(&"a".repeat(65)));
+    }
+
+    // REQ: API-906 (T31.20, §7.14.12 P3) — adoptable record check requires exact A/AAAA IP match.
+    #[test]
+    fn api_906_p3_adoptable_record_set() {
+        let rec_a = wrendns_config::LocalRecord {
+            name: SafeString::new("xdr.home.example.net").unwrap(),
+            rtype: SafeString::new("A").unwrap(),
+            value: SafeString::new("192.0.2.20").unwrap(),
+            ttl: Some(300),
+            node_only: false,
+        };
+        let ip: IpAddr = "192.0.2.20".parse().unwrap();
+        let other: IpAddr = "192.0.2.21".parse().unwrap();
+        assert!(is_adoptable_record_set(&[&rec_a], &[ip]));
+        assert!(!is_adoptable_record_set(&[&rec_a], &[other]));
+
+        let rec_txt = wrendns_config::LocalRecord {
+            name: SafeString::new("xdr.home.example.net").unwrap(),
+            rtype: SafeString::new("TXT").unwrap(),
+            value: SafeString::new("hello").unwrap(),
+            ttl: None,
+            node_only: false,
+        };
+        assert!(!is_adoptable_record_set(&[&rec_a, &rec_txt], &[ip]));
+    }
+}

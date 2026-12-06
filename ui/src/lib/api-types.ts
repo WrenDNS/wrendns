@@ -2144,6 +2144,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/companions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-906 (T31.20) — list registered companion pages.
+         * @description Returns enabled companion menu entries permitted for the caller's role, with `open` computed
+         *     for the requesting shell origin and transport. Administrators also receive configuration,
+         *     certificate status, and per-node reachability details. Tokens are never returned.
+         */
+        get: operations["list_companions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.20) — probe a candidate companion's manifest and TLS certificate.
+         * @description Connects to the candidate companion on the background `wrendns-companion` thread without
+         *     touching the DNS hot path, reads `/.well-known/wrendns-companion.json`, inspects the TLS
+         *     certificate and SPKI fingerprints, and checks whether the proposed managed DNS name collides
+         *     with an existing record. Interactive admin sessions only; refused to agent tokens and over the
+         *     remote tunnel.
+         */
+        post: operations["discover_companion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * REQ: API-906 (T31.20) — remove a registered companion entry.
+         * @description Removes the companion entry and its managed local DNS record from the cluster configuration.
+         *     Pass `keepRecord=true` to preserve the managed A/AAAA record as an ordinary local DNS record
+         *     after unregistration. Interactive admin sessions only; refused to agent tokens and over the
+         *     remote tunnel.
+         */
+        delete: operations["delete_companion"];
+        options?: never;
+        head?: never;
+        /**
+         * REQ: API-906 (T31.20) — update non-weakening fields of a companion entry.
+         * @description Allows an interactive administrator session to rename, disable, reorder pages, or adjust
+         *     timeouts and certificate warning thresholds on a registered companion. Any change that widens
+         *     trust, reachability, roles, or re-enables a companion is refused with `409`
+         *     `weakening_needs_guarded` and must go through `/api/v1/guarded/companions`.
+         */
+        patch: operations["patch_companion"];
+        trace?: never;
+    };
     "/api/v1/config/entries": {
         parameters: {
             query?: never;
@@ -8235,7 +8311,165 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed";
+        /** @description Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4). */
+        CompanionCertInfo: {
+            /** Format: int64 */
+            daysLeft: number;
+            issuer: string;
+            notAfter: string;
+            notBefore: string;
+            warn: boolean;
+        };
+        /** @description Parsed manifest returned by discovery (§7.14.12). */
+        CompanionDiscoverManifest: {
+            /** Format: int32 */
+            contract: number;
+            iconHint?: string | null;
+            id: string;
+            name: string;
+            pages: components["schemas"]["CompanionPageInfo"][];
+            product?: string | null;
+            publisher: string;
+            roles?: {
+                [key: string]: string;
+            } | null;
+            schema: string;
+            sectionHint?: string | null;
+            version: string;
+        };
+        /** @description Request body of `POST /api/v1/companions/discover`. */
+        CompanionDiscoverRequest: {
+            address?: string[];
+            upstream: string;
+        };
+        /** @description TLS certificate metadata returned by discovery (§7.14.2). */
+        CompanionDiscoverTls: {
+            caSpkiSha256?: string | null;
+            /** Format: int64 */
+            daysLeft: number;
+            issuer: string;
+            leafSpkiSha256: string;
+            names: string[];
+            notAfter: string;
+            notBefore: string;
+            verifiedByName: boolean;
+        };
+        /** @description Answer of `POST /api/v1/companions/discover` (§7.14.2). */
+        CompanionDiscovery: {
+            location?: string | null;
+            manifest?: components["schemas"]["CompanionDiscoverManifest"] | null;
+            manifestErrors?: string[];
+            nameHolder?: components["schemas"]["CompanionNameHolder"] | null;
+            proposedName?: string | null;
+            resolved?: string[];
+            /** Format: int32 */
+            status: number;
+            tls?: components["schemas"]["CompanionDiscoverTls"] | null;
+        };
+        /**
+         * @description One registered companion (`GET /api/v1/companions`, §7.14.2). Viewers and operators receive
+         *     the menu view (enabled entries within their `min_role`); admins also receive configuration and
+         *     per-node reachability fields. Tokens are never included.
+         */
+        CompanionEntry: {
+            address?: string[] | null;
+            allowRelay?: boolean | null;
+            cert?: components["schemas"]["CompanionCertInfo"] | null;
+            /** Format: int32 */
+            certWarnDays?: number | null;
+            checkedAt?: string | null;
+            claims?: string[] | null;
+            enabled?: boolean | null;
+            /** Format: int32 */
+            headerTimeoutS?: number | null;
+            icon: string;
+            id: string;
+            label: string;
+            managedName?: string | null;
+            minRole?: string | null;
+            nodes?: components["schemas"]["CompanionNodeHealth"][] | null;
+            /**
+             * @description Computed by the node for the requesting shell origin: `frame`, `tab_signin`, `tab`, or
+             *     `home_only`.
+             */
+            open: string;
+            origin: string;
+            pages: components["schemas"]["CompanionPageInfo"][];
+            product?: string | null;
+            reason?: string | null;
+            record?: string | null;
+            scopes?: string[] | null;
+            section: string;
+            /** Format: int64 */
+            skewSeconds?: number | null;
+            /** @description `available`, `degraded`, `unavailable`, or `licence_ended`. */
+            state: string;
+            tlsPin?: string[] | null;
+            /** @description Admin-only fields below (omitted for viewer/operator callers). */
+            upstream?: string | null;
+        };
+        /** @description Existing holder of a proposed managed DNS name (§7.14.2, P3). */
+        CompanionNameHolder: {
+            /**
+             * @description True only when an ordinary configured A/AAAA record matches the typed `address` and can be
+             *     adopted in the same guarded write (P3).
+             */
+            adoptable: boolean;
+            detail: string;
+            /** @description `record`, `zone`, `hosts`, `device`, `companion`, or `node`. */
+            kind: string;
+        };
+        /** @description Per-node health reading for a companion (T31.20 §8.2). */
+        CompanionNodeHealth: {
+            checkedAt?: string | null;
+            node: string;
+            reason?: string | null;
+            /** Format: int64 */
+            skewSeconds?: number | null;
+            state: string;
+        };
+        /** @description A companion menu entry as exposed by `GET /api/v1/companions` and discovery manifests. */
+        CompanionPageInfo: {
+            id: string;
+            label: string;
+            path: string;
+        };
+        /**
+         * @description Request body of `PATCH /api/v1/companions/{id}` — non-weakening changes only (§7.14.2, §8.2).
+         *     Sending any weakening field (or `enabled: true`) is refused with `409 weakening_needs_guarded`.
+         */
+        CompanionPatch: {
+            address?: unknown;
+            allowRelay?: unknown;
+            blockedPaths?: unknown;
+            /** Format: int32 */
+            certWarnDays?: number | null;
+            claims?: unknown;
+            enabled?: boolean | null;
+            /** Format: int32 */
+            headerTimeoutS?: number | null;
+            icon?: string | null;
+            label?: string | null;
+            minRole?: unknown;
+            pages?: components["schemas"]["CompanionPageInfo"][] | null;
+            product?: unknown;
+            record?: unknown;
+            requestHeaders?: unknown;
+            scopes?: unknown;
+            section?: string | null;
+            tlsPin?: unknown;
+            upstream?: unknown;
+        };
+        /** @description Answer of `GET /api/v1/companions`. */
+        CompanionsList: {
+            companions: components["schemas"]["CompanionEntry"][];
+            /**
+             * @description The cluster's home domain (when configured) so the UI knows whether managed names can be
+             *     proposed.
+             */
+            homeDomain?: string | null;
+        };
         /** @description What a change to local names or forwarded domains did (or would do, with `dryRun`). */
         ConfigChange: {
             /** @description The entry after (absent after a delete). */
@@ -11592,6 +11826,11 @@ export interface components {
         /** @description A list wrapper used by every collection endpoint. */
         Items_LocalName: {
             items: {
+                /**
+                 * @description REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named
+                 *     companion entry and cannot be edited or deleted through `/api/v1/records`.
+                 */
+                managedBy?: string | null;
                 /** @example nas.home.arpa */
                 name: string;
                 records: components["schemas"]["RecordInput"][];
@@ -12685,6 +12924,11 @@ export interface components {
         };
         /** @description A name WrenDNS answers itself. */
         LocalName: {
+            /**
+             * @description REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named
+             *     companion entry and cannot be edited or deleted through `/api/v1/records`.
+             */
+            managedBy?: string | null;
             /** @example nas.home.arpa */
             name: string;
             records: components["schemas"]["RecordInput"][];
@@ -20737,6 +20981,167 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CmdbStatus"];
+                };
+            };
+        };
+    };
+    list_companions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Registered companion pages for the caller's role and shell origin. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionsList"];
+                };
+            };
+        };
+    };
+    discover_companion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionDiscoverRequest"];
+            };
+        };
+        responses: {
+            /** @description Discovery result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionDiscovery"];
+                };
+            };
+            /** @description Malformed upstream URL. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Admin session required; refused to agents. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Refused address class or member address. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion unreachable. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_companion: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Keep the managed DNS record as an ordinary record after removing the companion (default
+                 *     `false`).
+                 */
+                keepRecord?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Companion removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No companion with that ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_companion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionPatch"];
+            };
+        };
+        responses: {
+            /** @description Updated companion entry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionEntry"];
+                };
+            };
+            /** @description No companion with that ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Weakening change must go through /api/v1/guarded/companions. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };

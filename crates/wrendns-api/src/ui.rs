@@ -36,6 +36,21 @@ pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; 
     font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; \
     frame-ancestors 'none'";
 
+/// REQ: API-906 (T31.20 AC 1, T31.22, ADR-1121 point 5) — builds the shell CSP for the enabled
+/// HTTPS companion origins. With no enabled origins the string is byte-equal to [`CSP`].
+#[must_use]
+pub fn csp_for_companions(origins: &[String]) -> Cow<'static, str> {
+    if origins.is_empty() {
+        return Cow::Borrowed(CSP);
+    }
+    let list = origins.join(" ");
+    Cow::Owned(format!(
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
+         font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
+         form-action 'self' {list}; frame-ancestors 'none'; frame-src {list}"
+    ))
+}
+
 const MISSING: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>WrenDNS</title></head>\
     <body><h1>WrenDNS</h1><p>This build has no web UI. Build it with <code>npm --prefix ui ci &amp;&amp; \
     npm --prefix ui run build</code>, then rebuild the binary. The API is at \
@@ -56,11 +71,14 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-fn security_headers(h: &mut HeaderMap) {
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CSP),
-    );
+fn security_headers(h: &mut HeaderMap, is_document: bool, companion_origins: &[String]) {
+    let csp = match csp_for_companions(companion_origins) {
+        Cow::Borrowed(s) => HeaderValue::from_static(s),
+        Cow::Owned(s) => {
+            HeaderValue::from_str(&s).unwrap_or_else(|_| HeaderValue::from_static(CSP))
+        }
+    };
+    h.insert(header::CONTENT_SECURITY_POLICY, csp);
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -70,6 +88,14 @@ fn security_headers(h: &mut HeaderMap) {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
+    // REQ: API-906 (T31.20 AC 7, ADR-1121 point 7) — COOP on UI documents isolates the shell's
+    // browsing context group from sibling same-site companions and popups.
+    if is_document {
+        h.insert(
+            header::HeaderName::from_static("cross-origin-opener-policy"),
+            HeaderValue::from_static("same-origin"),
+        );
+    }
 }
 
 /// The most one embedded UI file may inflate to (the biggest is under 1 MB): a damaged stream
@@ -146,6 +172,17 @@ mod accept_tests {
 
 /// Serves a UI file (`/` is `index.html`); anything else is 404.
 pub fn serve(method: &Method, uri: &Uri, headers: &HeaderMap) -> Response {
+    serve_with_companions(method, uri, headers, &[])
+}
+
+/// REQ: API-906 (T31.20, T31.22) — serves a UI file, setting `frame-src` and `form-action` for
+/// enabled companion origins (byte-equal to [`CSP`] when `companion_origins` is empty).
+pub fn serve_with_companions(
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    companion_origins: &[String],
+) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -199,7 +236,10 @@ pub fn serve(method: &Method, uri: &Uri, headers: &HeaderMap) -> Response {
     if encoded {
         h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     }
-    security_headers(h);
+    let is_html = std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html"));
+    security_headers(h, is_html, companion_origins);
     resp
 }
 

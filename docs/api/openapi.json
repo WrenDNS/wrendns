@@ -5679,6 +5679,206 @@
         }
       }
     },
+    "/api/v1/companions": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — list registered companion pages.",
+        "description": "Returns enabled companion menu entries permitted for the caller's role, with `open` computed\nfor the requesting shell origin and transport. Administrators also receive configuration,\ncertificate status, and per-node reachability details. Tokens are never returned.",
+        "operationId": "list_companions",
+        "responses": {
+          "200": {
+            "description": "Registered companion pages for the caller's role and shell origin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionsList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/discover": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — probe a candidate companion's manifest and TLS certificate.",
+        "description": "Connects to the candidate companion on the background `wrendns-companion` thread without\ntouching the DNS hot path, reads `/.well-known/wrendns-companion.json`, inspects the TLS\ncertificate and SPKI fingerprints, and checks whether the proposed managed DNS name collides\nwith an existing record. Interactive admin sessions only; refused to agent tokens and over the\nremote tunnel.",
+        "operationId": "discover_companion",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionDiscoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Discovery result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionDiscovery"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed upstream URL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required; refused to agents.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused address class or member address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Companion unreachable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}": {
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — remove a registered companion entry.",
+        "description": "Removes the companion entry and its managed local DNS record from the cluster configuration.\nPass `keepRecord=true` to preserve the managed A/AAAA record as an ordinary local DNS record\nafter unregistration. Interactive admin sessions only; refused to agent tokens and over the\nremote tunnel.",
+        "operationId": "delete_companion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "keepRecord",
+            "in": "query",
+            "description": "Keep the managed DNS record as an ordinary record after removing the companion (default\n`false`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Companion removed."
+          },
+          "404": {
+            "description": "No companion with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — update non-weakening fields of a companion entry.",
+        "description": "Allows an interactive administrator session to rename, disable, reorder pages, or adjust\ntimeouts and certificate warning thresholds on a registered companion. Any change that widens\ntrust, reachability, roles, or re-enables a companion is refused with `409`\n`weakening_needs_guarded` and must go through `/api/v1/guarded/companions`.",
+        "operationId": "patch_companion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated companion entry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionEntry"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No companion with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Weakening change must go through /api/v1/guarded/companions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/config/entries": {
       "get": {
         "tags": [
@@ -23830,8 +24030,596 @@
           "not_primary",
           "owned_by_category",
           "budget_refused",
-          "confirm_required"
+          "confirm_required",
+          "duplicate_session_cookie",
+          "cross_site_refused",
+          "origin_refused",
+          "managed_by_companion",
+          "weakening_needs_guarded",
+          "companion_not_found",
+          "bad_upstream",
+          "address_refused",
+          "companion_unreachable",
+          "bad_manifest",
+          "name_taken",
+          "companion_needs_cloud_link",
+          "companion_not_licensed"
         ]
+      },
+      "CompanionCertInfo": {
+        "type": "object",
+        "description": "Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4).",
+        "required": [
+          "issuer",
+          "notBefore",
+          "notAfter",
+          "daysLeft",
+          "warn"
+        ],
+        "properties": {
+          "daysLeft": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "notAfter": {
+            "type": "string"
+          },
+          "notBefore": {
+            "type": "string"
+          },
+          "warn": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CompanionDiscoverManifest": {
+        "type": "object",
+        "description": "Parsed manifest returned by discovery (§7.14.12).",
+        "required": [
+          "schema",
+          "contract",
+          "id",
+          "name",
+          "version",
+          "publisher",
+          "pages"
+        ],
+        "properties": {
+          "contract": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "iconHint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionPageInfo"
+            }
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "roles": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "schema": {
+            "type": "string"
+          },
+          "sectionHint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionDiscoverRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/discover`.",
+        "required": [
+          "upstream"
+        ],
+        "properties": {
+          "address": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "upstream": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionDiscoverTls": {
+        "type": "object",
+        "description": "TLS certificate metadata returned by discovery (§7.14.2).",
+        "required": [
+          "verifiedByName",
+          "names",
+          "issuer",
+          "notBefore",
+          "notAfter",
+          "daysLeft",
+          "leafSpkiSha256"
+        ],
+        "properties": {
+          "caSpkiSha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "daysLeft": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "leafSpkiSha256": {
+            "type": "string"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notAfter": {
+            "type": "string"
+          },
+          "notBefore": {
+            "type": "string"
+          },
+          "verifiedByName": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CompanionDiscovery": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/discover` (§7.14.2).",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionDiscoverManifest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manifestErrors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "nameHolder": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionNameHolder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposedName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "tls": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionDiscoverTls"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CompanionEntry": {
+        "type": "object",
+        "description": "One registered companion (`GET /api/v1/companions`, §7.14.2). Viewers and operators receive\nthe menu view (enabled entries within their `min_role`); admins also receive configuration and\nper-node reachability fields. Tokens are never included.",
+        "required": [
+          "id",
+          "label",
+          "icon",
+          "section",
+          "pages",
+          "origin",
+          "open",
+          "state"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowRelay": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "cert": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionCertInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "certWarnDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "checkedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "claims": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "headerTimeoutS": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "managedName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "minRole": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nodes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CompanionNodeHealth"
+            }
+          },
+          "open": {
+            "type": "string",
+            "description": "Computed by the node for the requesting shell origin: `frame`, `tab_signin`, `tab`, or\n`home_only`."
+          },
+          "origin": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionPageInfo"
+            }
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "record": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "section": {
+            "type": "string"
+          },
+          "skewSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "state": {
+            "type": "string",
+            "description": "`available`, `degraded`, `unavailable`, or `licence_ended`."
+          },
+          "tlsPin": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "upstream": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Admin-only fields below (omitted for viewer/operator callers)."
+          }
+        }
+      },
+      "CompanionNameHolder": {
+        "type": "object",
+        "description": "Existing holder of a proposed managed DNS name (§7.14.2, P3).",
+        "required": [
+          "kind",
+          "detail",
+          "adoptable"
+        ],
+        "properties": {
+          "adoptable": {
+            "type": "boolean",
+            "description": "True only when an ordinary configured A/AAAA record matches the typed `address` and can be\nadopted in the same guarded write (P3)."
+          },
+          "detail": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`record`, `zone`, `hosts`, `device`, `companion`, or `node`."
+          }
+        }
+      },
+      "CompanionNodeHealth": {
+        "type": "object",
+        "description": "Per-node health reading for a companion (T31.20 §8.2).",
+        "required": [
+          "node",
+          "state"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skewSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "state": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionPageInfo": {
+        "type": "object",
+        "description": "A companion menu entry as exposed by `GET /api/v1/companions` and discovery manifests.",
+        "required": [
+          "id",
+          "label",
+          "path"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionPatch": {
+        "type": "object",
+        "description": "Request body of `PATCH /api/v1/companions/{id}` — non-weakening changes only (§7.14.2, §8.2).\nSending any weakening field (or `enabled: true`) is refused with `409 weakening_needs_guarded`.",
+        "properties": {
+          "address": {},
+          "allowRelay": {},
+          "blockedPaths": {},
+          "certWarnDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "claims": {},
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "headerTimeoutS": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "minRole": {},
+          "pages": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CompanionPageInfo"
+            }
+          },
+          "product": {},
+          "record": {},
+          "requestHeaders": {},
+          "scopes": {},
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tlsPin": {},
+          "upstream": {}
+        }
+      },
+      "CompanionsList": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions`.",
+        "required": [
+          "companions"
+        ],
+        "properties": {
+          "companions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionEntry"
+            }
+          },
+          "homeDomain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cluster's home domain (when configured) so the UI knows whether managed names can be\nproposed."
+          }
+        }
       },
       "ConfigChange": {
         "type": "object",
@@ -31429,6 +32217,13 @@
                 "source"
               ],
               "properties": {
+                "managedBy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named\ncompanion entry and cannot be edited or deleted through `/api/v1/records`."
+                },
                 "name": {
                   "type": "string",
                   "example": "nas.home.arpa"
@@ -34007,6 +34802,13 @@
           "source"
         ],
         "properties": {
+          "managedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named\ncompanion entry and cannot be edited or deleted through `/api/v1/records`."
+          },
           "name": {
             "type": "string",
             "example": "nas.home.arpa"

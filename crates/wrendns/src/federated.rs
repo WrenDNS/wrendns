@@ -585,6 +585,14 @@ pub(crate) fn rpc_handler(
                     crate::guarded::prod::handle_entry(&src, &cluster, &peer, &body)
                 };
             }
+            if kind == crate::companions::KIND_WRITE {
+                // REQ: API-906 (T31.20; ADR-1121 point 3) — cluster-wide companion write forwarded
+                // from a replica to the primary.
+                if ephemeral {
+                    return Err("an ephemeral member can't write companions".into());
+                }
+                return crate::companions::handle_cluster_write(src, cluster, peer, body).await;
+            }
             if kind == crate::secrets::sync::KIND_FETCH {
                 // REQ: CLU-015 (ADR-903 §6) — a full member reads this node's stored secrets (the
                 // primary's rows, or a replica's for the primary's reverse heal). Over mTLS only.
@@ -4110,6 +4118,34 @@ impl Backend for Federated {
     }
     fn guarded_pending_proxies(&self) -> Option<Vec<(std::net::IpAddr, u8)>> {
         self.local.guarded_pending_proxies()
+    }
+    fn companion_origins(&self) -> Vec<String> {
+        self.local.companion_origins()
+    }
+    fn companions(&self, is_admin: bool) -> wrendns_api::companions_api::CompanionsList {
+        self.local.companions(is_admin)
+    }
+    fn companion_discover(
+        &self,
+        req: wrendns_api::companions_api::CompanionDiscoverRequest,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionDiscovery, Problem>> {
+        self.local.companion_discover(req)
+    }
+    fn companion_patch(
+        &self,
+        id: String,
+        patch: wrendns_api::companions_api::CompanionPatch,
+        by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionEntry, Problem>> {
+        self.local.companion_patch(id, patch, by)
+    }
+    fn companion_delete(
+        &self,
+        id: String,
+        keep_record: bool,
+        by: String,
+    ) -> BoxFuture<Result<(), Problem>> {
+        self.local.companion_delete(id, keep_record, by)
     }
 }
 

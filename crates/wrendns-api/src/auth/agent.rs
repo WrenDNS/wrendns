@@ -270,6 +270,9 @@ pub fn required(method: &Method, path: &str) -> Need {
             // REQ: CLD-904 (T36.10b) - the DNS providers' status and settings (the credential as a
             // name only). Every change is refused (`never_for_agents`).
             | "/api/v1/dns-providers"
+            // REQ: API-906 (T31.20, ADR-1121) - registered companion pages (no tokens). Every
+            // write and discovery route is refused (`never_for_agents`).
+            | "/api/v1/companions"
             | "/api/v1/alerts"
             | "/api/v1/forwards"
             | "/api/v1/rules"
@@ -479,9 +482,14 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // admin only, never agent tokens whatever their scopes.
     let dhcp_actions = p == "/api/v1/dhcp/check"
         || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"));
+    // REQ: API-906 (T31.20, ADR-1121) — companion discovery, edits and removal: admin sessions
+    // only, never agent tokens whatever their scopes (`GET /api/v1/companions` is read-only).
+    let companion_writes = p.starts_with("/api/v1/companions/")
+        || (p == "/api/v1/companions" && *method != Method::GET && *method != Method::HEAD);
     ((secret || pihole || providers) && write)
         || updates
         || dhcp_actions
+        || companion_writes
         || provider_records
         || (guarded && *method != Method::GET && *method != Method::HEAD)
         // The read of one pending change (T27.14b) names the staged addresses and probe errors.

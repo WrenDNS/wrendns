@@ -2464,6 +2464,10 @@ pub struct LocalName {
     pub records: Vec<RecordInput>,
     /// `file` (read-only here) or `api`.
     pub source: String,
+    /// REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named
+    /// companion entry and cannot be edited or deleted through `/api/v1/records`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
 }
 
 /// The servers a domain is sent to (`PUT /api/v1/forwards/{domain}`).

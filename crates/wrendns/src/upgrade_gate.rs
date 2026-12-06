@@ -179,13 +179,34 @@ pub(crate) fn enforce_dns_delegation(
     enforce(cluster, Feature::DnsProviderDelegation)
 }
 
+/// REQ: API-906, CLU-010 (T31.20; ADR-1121 point 2) - whether a configuration uses `[[companion]]`,
+/// which an older replica refuses to read (`deny_unknown_fields`).
+pub(crate) fn uses_companions(cfg: &wrendns_config::Config) -> bool {
+    !cfg.companion.is_empty()
+}
+
+/// REQ: API-906, CLU-010 (T31.20; ADR-1121 point 2) - the gate for the first companion entry: `Ok`
+/// unless `after` starts using `[[companion]]` (`before` did not) while a member's build does not
+/// announce `companions`. Used by the guarded/API write path and by the file loader on reload.
+pub(crate) fn enforce_companions(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if !uses_companions(after) || uses_companions(before) {
+        return Ok(());
+    }
+    enforce(cluster, Feature::Companions)
+}
+
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
-/// providers and, apart, the delegated ones among them. A node holds the set of them its
-/// configuration uses.
-pub(crate) const HOLDABLE: [Feature; 3] = [
+/// providers, delegated providers, and companions. A node holds the set of them its configuration
+/// uses.
+pub(crate) const HOLDABLE: [Feature; 4] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
+    Feature::Companions,
 ];
 
 /// Whether `cfg` uses the gated table of `f` (only the [`HOLDABLE`] ones).
@@ -194,6 +215,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::Locations => uses_locations(cfg),
         Feature::DnsProviders => uses_dns_providers(cfg),
         Feature::DnsProviderDelegation => uses_dns_delegation(cfg),
+        Feature::Companions => uses_companions(cfg),
         _ => false,
     }
 }
@@ -209,16 +231,19 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
         Feature::Locations => strip_locations(cfg),
         Feature::DnsProviders => cfg.dns_provider.clear(),
         Feature::DnsProviderDelegation => cfg.dns_provider.retain(|p| !p.is_delegated()),
+        Feature::Companions => cfg.companion.clear(),
         _ => {}
     }
 }
 
-/// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4).
+/// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4,
+/// companions 8).
 const fn bit(f: Feature) -> u8 {
     match f {
         Feature::Locations => 1,
         Feature::DnsProviders => 2,
         Feature::DnsProviderDelegation => 4,
+        Feature::Companions => 8,
         _ => 0,
     }
 }
@@ -437,6 +462,7 @@ pub(crate) fn describe_held(cfg: Option<&wrendns_config::Config>) -> String {
         .map(|c| c.name.as_str())
         .collect();
     let providers: Vec<&str> = cfg.dns_provider.iter().map(|p| p.name.as_str()).collect();
+    let companions: Vec<&str> = cfg.companion.iter().map(|c| c.id.as_str()).collect();
     // Name only what is actually held: a list with nothing in it is left out.
     let mut parts: Vec<String> = Vec::new();
     if !slugs.is_empty() {
@@ -447,6 +473,9 @@ pub(crate) fn describe_held(cfg: Option<&wrendns_config::Config>) -> String {
     }
     if !providers.is_empty() {
         parts.push(format!("DNS providers: {}", providers.join(", ")));
+    }
+    if !companions.is_empty() {
+        parts.push(format!("companions: {}", companions.join(", ")));
     }
     if parts.is_empty() {
         return "none known".to_owned();

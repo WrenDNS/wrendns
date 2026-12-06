@@ -88,11 +88,15 @@ pub enum Feature {
     /// tag 8 frames and cannot acknowledge leases or removals, so a cluster with any member that
     /// does not announce this refuses DHCP replication / serving.
     DhcpReplication,
+    /// REQ: API-906, CLU-010 (T31.20; ADR-1121 point 2) — the `[[companion]]` shared registry.
+    /// An older member refuses the unknown `companion` key, so the first companion waits until
+    /// every member announces this.
+    Companions,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 20] = [
+    pub const ALL: [Feature; 21] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -113,6 +117,7 @@ impl Feature {
         Self::RegistryIds,
         Self::ClientOwners,
         Self::DhcpReplication,
+        Self::Companions,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -138,6 +143,7 @@ impl Feature {
             Self::RegistryIds => "registry_ids",
             Self::ClientOwners => "client_owners",
             Self::DhcpReplication => "dhcp_replication",
+            Self::Companions => "companions",
         }
     }
 
@@ -166,6 +172,7 @@ impl Feature {
             Self::RegistryIds => "the device IDs of configured devices",
             Self::ClientOwners => "the owners of configured devices",
             Self::DhcpReplication => "DHCP lease replication",
+            Self::Companions => "companion pages",
         }
     }
 }
@@ -180,7 +187,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 20] = [
+const ANNOUNCED: [Feature; 21] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -201,6 +208,7 @@ const ANNOUNCED: [Feature; 20] = [
     Feature::RegistryIds,
     Feature::ClientOwners,
     Feature::DhcpReplication,
+    Feature::Companions,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -347,7 +355,8 @@ mod tests {
                 "ui_updates".to_owned(),
                 "registry_ids".to_owned(),
                 "client_owners".to_owned(),
-                "dhcp_replication".to_owned()
+                "dhcp_replication".to_owned(),
+                "companions".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

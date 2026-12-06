@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// REQ: API-906, API-902 (T31.20; ADR-1121) — Settings → Companions against a real server:
+// empty state, guarded registration of a companion with a managed DNS record, read-only display
+// on Names on your network (`Managed by companion ...` with no Edit/Remove buttons and 409
+// `managed_by_companion` on direct API edit), non-weakening Disable via PATCH, and removal with
+// the P3 keep-record option (cleaning up afterwards).
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+
+test.describe.configure({ mode: 'serial' });
+
+const ADMIN = { user: 'admin', pass: 'correct horse battery' };
+
+let ctx: BrowserContext;
+let page: Page;
+let csrf = '';
+const problems: string[] = [];
+const h = () => ({ 'x-csrf-token': csrf });
+
+test.beforeAll(async ({ browser }) => {
+  ctx = await browser.newContext();
+  page = await ctx.newPage();
+  page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !/status of (40[0134]|409|422|429|503) \(/.test(m.text())) {
+      problems.push(`console: ${m.text()} ${m.location().url}`);
+    }
+  });
+  await page.goto('/');
+  await page.getByLabel('Username', { exact: true }).fill(ADMIN.user);
+  await page.getByLabel('Password', { exact: true }).fill(ADMIN.pass);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
+  csrf = (await (await page.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+});
+
+test.afterEach(() => {
+  expect(problems, 'no page errors or CSP violations').toEqual([]);
+});
+
+test.afterAll(async () => {
+  await page.request.delete('/api/v1/companions/e2e-xdr', { headers: h() }).catch(() => {});
+  await page.request.delete('/api/v1/records/e2e-xdr.home.example.net', { headers: h() }).catch(() => {});
+  await ctx.close();
+});
+
+test('api_906 register, inspect managed record, disable, and remove companion with keep_record', async () => {
+  await page.goto('/#/settings?tab=companions');
+  const card = page.getByTestId('companions-card');
+  await expect(card).toBeVisible();
+  await expect(card.getByTestId('companions-empty')).toBeVisible();
+
+  await card.getByTestId('companion-add-btn').click();
+  await card.getByTestId('companion-upstream').fill('https://e2e-xdr.home.example.net');
+  await card.getByTestId('companion-address').fill('192.0.2.44');
+  await card.getByTestId('companion-id').fill('e2e-xdr');
+  await card.getByTestId('companion-label').fill('E2E XDR');
+
+  await card.getByRole('button', { name: 'Review registration' }).click();
+  const phraseEl = card.locator('code').filter({ hasText: /companions/ }).first();
+  await expect(phraseEl).toBeVisible({ timeout: 15_000 });
+  const phrase = (await phraseEl.innerText()).trim();
+  await card.getByPlaceholder(phrase).fill(phrase);
+  await card.getByRole('button', { name: /Apply|Confirm/ }).click();
+
+  await expect(card.getByTestId('companion-row-e2e-xdr')).toBeVisible({ timeout: 15_000 });
+  await expect(card.getByTestId('companion-row-e2e-xdr')).toContainText('e2e-xdr.home.example.net');
+
+  // Names on your network shows the managed record read-only (no Edit/Remove buttons).
+  await page.goto('/#/local-dns');
+  const recRow = page.locator('tr', { hasText: 'e2e-xdr.home.example.net' });
+  await expect(recRow).toBeVisible({ timeout: 15_000 });
+  await expect(recRow).toContainText('Managed by companion E2E XDR');
+  await expect(recRow.getByRole('button', { name: 'Edit' })).toHaveCount(0);
+  await expect(recRow.getByRole('button', { name: /Remove/ })).toHaveCount(0);
+
+  // Direct API PUT on the companion-managed record is refused with 409 managed_by_companion.
+  const putRes = await page.request.put('/api/v1/records/e2e-xdr.home.example.net', {
+    headers: h(),
+    data: { records: [{ type: 'A', value: '192.0.2.99' }] },
+  });
+  expect(putRes.status()).toBe(409);
+  expect((await putRes.json()).code).toBe('managed_by_companion');
+
+  // Disable (non-weakening PATCH) and remove with P3 keep_record=true.
+  await page.goto('/#/settings?tab=companions');
+  await card.getByTestId('companion-disable-e2e-xdr').click();
+  await expect(card.getByTestId('companion-row-e2e-xdr')).toContainText('disabled', { timeout: 15_000 });
+
+  await card.getByTestId('companion-remove-e2e-xdr').click();
+  await expect(card.getByTestId('companion-remove-confirm')).toContainText('will stop answering');
+  await card.getByTestId('companion-keep-record').check();
+  await card.getByTestId('companion-remove-go').click();
+  await expect(card.getByTestId('companions-empty')).toBeVisible({ timeout: 15_000 });
+
+  // The kept record now exists as an ordinary UI/API record.
+  await page.goto('/#/local-dns');
+  const keptRow = page.locator('tr', { hasText: 'e2e-xdr.home.example.net' });
+  await expect(keptRow).toBeVisible({ timeout: 15_000 });
+  await expect(keptRow).toContainText('the UI / API');
+  await page.request.delete('/api/v1/records/e2e-xdr.home.example.net', { headers: h() });
+});
