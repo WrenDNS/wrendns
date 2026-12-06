@@ -1,0 +1,853 @@
+# WrenDNS Companion Contract v1
+
+Status: **Normative, Contract Major Version 1** (`REQ: API-906`, `ADR-1121` Accepted 2026-12-05).
+
+This document is the public specification for building companion applications (such as WrenCMDB, WrenXDR, WrenHub, and third-party companions) that integrate into the WrenDNS web shell. WrenDNS lists and vets nothing: any administrator may register a companion that implements this contract.
+
+- **JSON Schemas (Draft 2020-12):** [`docs/companions/schemas/`](schemas/)
+  - [`manifest.schema.json`](schemas/manifest.schema.json), [`health.schema.json`](schemas/health.schema.json), [`revoke.schema.json`](schemas/revoke.schema.json)
+  - [`messages.schema.json`](schemas/messages.schema.json), [`ticket-claims.schema.json`](schemas/ticket-claims.schema.json), [`assertion-claims.schema.json`](schemas/assertion-claims.schema.json)
+  - [`pairing-bundle.schema.json`](schemas/pairing-bundle.schema.json), [`self.schema.json`](schemas/self.schema.json), [`keys.schema.json`](schemas/keys.schema.json), [`ended-sessions.schema.json`](schemas/ended-sessions.schema.json), [`endpoints.schema.json`](schemas/endpoints.schema.json)
+- **Deterministic Test Vectors:** [`vectors/ticket-vectors.json`](vectors/ticket-vectors.json) (v1 tickets, checks 1–11) and [`vectors/assertion-vectors.json`](vectors/assertion-vectors.json) (Stage 2 assertions)
+- **Reference Browser Helper:** [`wrendns-companion.js`](wrendns-companion.js) (framework-neutral ES module; not bundled into WrenDNS)
+- **Conformance Stub & Test Runner:** [`tools/companion-conformance/`](../../tools/companion-conformance/) (`node tools/companion-conformance/test.mjs`)
+
+---
+
+## 1. Scope, Embedding Model, and Versioning
+
+### 1.1 Version 1 Architecture (Option A + New-Tab Fallback C)
+
+In Contract v1, companions run on their own HTTPS origin under the cluster's home domain with a browser-trusted certificate (for example, `https://xdr.home.example.net` beside nodes `https://pi-01.home.example.net` and `https://pi-02.home.example.net`).
+
+- **Same-site HTTPS shell (`open: "frame"`):** The WrenDNS shell frames the companion's own HTTPS origin (`/.well-known/wrendns-companion/v1/embed`) inside a sandboxed `<iframe>`, performs a one-time Ed25519 ticket handoff over `postMessage` bound to a companion-issued nonce and `__Host-` pre-session cookie, and lets the browser talk directly to the companion. No companion page traffic crosses the WrenDNS node.
+- **Cross-site HTTPS shell (`open: "tab_signin"`):** When the administrator opens WrenDNS on an IP address (e.g. `https://192.0.2.11:8053`), a `.local` name, or another domain, the shell opens the companion in a new tab and delivers the same single-use ticket via a form `POST` to `callback` (never in a URL).
+- **Plain HTTP shell or untrusted companion (`open: "tab"`):** The menu opens the companion's own address in a new tab with no ticket (the companion uses its own sign-in).
+- **Relayed shell away from home (`open: "home_only"`):** Version 1 shows *"Available at home"*. Remote access via the sandboxed pass-through (Option B4) is **Stage 2 — not in version 1** (see [Section 15](#15-stage-2--not-in-version-1-pass-through-b4-rules)).
+
+### 1.2 Normative Keywords and Terms
+
+- **MUST** and **MUST NOT** are mandatory requirements; **SHOULD** is a strong default; **MAY** is optional.
+- **The shell** is the WrenDNS web UI document running in the browser.
+- **The node** is a WrenDNS cluster member serving the API and UI.
+- **The frame** is a companion document loaded inside the shell's pane `<iframe>`.
+- **The companion's server** is the HTTPS origin registered in WrenDNS (`upstream`).
+- **A ticket-made session** (`source: "wrendns"`) is a companion browser session minted from a WrenDNS handoff ticket.
+- **A local session** (`source: "local"`) is a companion browser session minted by the companion's own sign-in.
+
+### 1.3 Versioning Rules
+
+`contract` is a major integer (`1`). Within major version 1, fields, headers, and message types are only added, and both sides MUST ignore unknown fields, claims, and message types. A future major version will be supported beside major 1 for at least one WrenDNS release.
+
+### 1.4 Example Conventions
+
+All examples in this contract and its fixtures use only the placeholder host names `pi-01`, `pi-02`, `k8s-a`, `node-a`, the reserved domains `example.com` and `example.net`, and documentation IP ranges from RFC 5737 (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) and RFC 3849 (`2001:db8::/32`).
+
+---
+
+## 2. Global Endpoint Rules
+
+These rules apply to every endpoint in Contract v1 unless an endpoint states otherwise:
+
+1. **HTTPS only.** All node endpoints require HTTPS unless noted. All companion endpoints under `/.well-known/wrendns-companion/v1/` answer only over HTTPS, except `manifest`, `health`, and `revoke`, which the node probes over the registered `upstream` (HTTPS in v1). A plain-HTTP listener on the companion MUST answer `404` on all other contract endpoints and MUST keep its own unprefixed cookie name separate from HTTPS.
+2. **Literal contract paths.** The companion's server MUST answer `404` for any contract endpoint whose raw request path contains percent-encoded path characters (for example `%2E`, `%2e`, `%2F`, or `%2f`).
+3. **JSON encoding.** Requests and responses are UTF-8 JSON objects (`Content-Type: application/json`) unless noted. Unknown fields MUST be ignored by both sides. An optional field that is `null` means the same as absent.
+4. **Error shape.** Every JSON error response has the shape:
+   ```json
+   {"error": "<human-readable message>", "code": "<closed_code>"}
+   ```
+   Clients MUST branch on `code`, never on `error`.
+5. **Timestamps.**
+   - **NumericDate** (integer Unix seconds since `1970-01-01T00:00:00Z`): inside handoff tickets (`iat`, `exp`, `auth_time`, `session_exp`, `step_up_at`), Stage 2 assertions, `Ended` entries (`at`), `TicketAnswer` (`expires_at`, `session_exp`), and `introspect` (`exp`).
+   - **RFC 3339 UTC strings** (e.g. `"2026-11-29T10:00:00Z"`): everywhere else (`Self.time`, `Keys.time`, `Pairing.created_at`, `Health.time`, `HandoffAnswer.expires_at`, `Entry.checkedAt`, `Discovery.tls`).
+6. **Identifiers.**
+   - Companion `id`: `^[a-z][a-z0-9-]{1,31}$`
+   - Page `id`: `^[a-z][a-z0-9-]{0,31}$`
+   - Node name: `^[a-z0-9][a-z0-9-]{0,62}$`
+   - `nonce`, `jti`, `sid`, `pending`: 22 unpadded base64url characters (`^[A-Za-z0-9_-]{22}$`; 16 random bytes for `nonce`, `jti`, `pending`)
+   - `request_id`: `^[A-Za-z0-9_-]{1,32}$`
+   - `Origin`: `https://` + lower-case host + `:port` ONLY when port is not `443`, with no path and no trailing `/` (e.g. `https://pi-01.home.example.net`, `https://192.0.2.11:8053`)
+   - `health.reason`: `^[a-z0-9_]{1,64}$`
+7. **Same-origin enforcement on companion endpoints.**
+   - `POST pre-session`, `POST handoff`, and `POST end` MUST refuse any request whose `Origin` header is absent or not equal to the companion's own origin (`403 origin_refused`), and SHOULD refuse any request whose `Sec-Fetch-Site` header is present and not `same-origin`.
+   - `GET session` MUST refuse (`403 origin_refused`) when `Sec-Fetch-Site` is present and not `same-origin`, OR when `Origin` is present and not the companion's own origin. An absent `Origin` MUST be allowed (browsers omit `Origin` on same-origin `GET`). `GET session` MUST send `Cache-Control: no-store` and MUST NOT send CORS headers.
+   - `POST callback` validates `Origin` against `launch_origins` ([Section 10](#10-new-tab-fallback-p5)).
+   - `GET manifest`, `GET health`, `GET embed`, `GET launch`, and `GET frame-origins` do not require `Origin`.
+
+---
+
+## 3. Endpoints on the Node
+
+| Method and Path | Caller | Request | Response (200 unless noted) | Error Codes |
+|---|---|---|---|---|
+| `GET /api/v1/companions` | Session (viewer+) | none | `{"companions": [Entry]}` | `unauthenticated` |
+| `POST /api/v1/companions/discover` | Admin session, CSRF | `{"upstream": string, "address"?: [string]}` | `Discovery` | `bad_upstream`, `address_refused`, `companion_unreachable`, `bad_manifest` |
+| `POST /api/v1/guarded/companions` | Admin session, guarded confirm | Existing guarded preview/apply shape | Existing guarded shape | Existing guarded codes, `name_taken`, `primary_unreachable` |
+| `PATCH /api/v1/companions/{id}` | Admin session, CSRF | Non-weakening fields (`label`, `section`, `icon`, `pages`, `cert_warn_days`, `enabled: false`) | Updated entry | `bad_request`, `companion_not_found`, `weakening_needs_guarded` |
+| `DELETE /api/v1/companions/{id}?keep_record=<bool>` | Admin session, CSRF | none | `204` | `companion_not_found` |
+| `POST /api/v1/companions/{id}/token` | Admin session, CSRF | none | New `Pairing` bundle | `companion_not_found` |
+| `POST /api/v1/companions/{id}/ticket` | Interactive session, CSRF, `Sec-Fetch-Site: same-origin` | `TicketRequest` | `TicketAnswer` | See Ticket Refusals table below |
+| `GET /api/v1/companions/self` | Companion token | none | `Self` | 401 `token_invalid`, `token_rotated`, `companion_removed` |
+| `GET /api/v1/companions/self/keys` | Companion token | none | `Keys` | Same as `self` |
+| `GET /api/v1/companions/self/ended-sessions?since=<cursor>` | Companion token | `since` optional | `Ended` | Same as `self`; 410 `cursor_expired` |
+| `POST /api/v1/companions/self/introspect` | Companion token | `{"token": string}` | `{"active": false}` or active object | Same as `self` |
+| `POST /api/v1/companions/self/token/rotated` | Old companion token (once, 24 h window) | none | `{"token": string}` | Same as `self`; 409 `token_already_pulled` |
+| `GET /api/v1/companions/self/entitlement` | Companion token | none | 404 `not_in_version_1` until T36.18 / T31.21 entitlement lands | Same as `self` |
+
+**Companion token isolation:** A companion token belongs to built-in principal `companion:<id>` (role Operator) and MUST be refused with `403 companion_token_refused` on every node route other than the `self` routes above and the routes explicitly granted by its closed `scopes` list (`companion:self`; for `cmdb`: `cmdb:observe`, `cmdb:writeback`, `ops:cmdb_export`, `cmdb:alert`; for any entry: `dns:queries:read`; future: `companion:certificate`).
+
+### 3.1 Node Wire Shapes
+
+#### `Entry` (item in `GET /api/v1/companions`)
+
+```json
+{
+  "id": "xdr",
+  "label": "XDR",
+  "icon": "anomalies",
+  "section": "Monitor",
+  "pages": [
+    {"id": "alerts", "label": "Alerts", "path": "/alerts"}
+  ],
+  "origin": "https://xdr.home.example.net",
+  "open": "frame",
+  "state": "available",
+  "reason": null,
+  "checkedAt": "2026-11-29T10:00:00Z"
+}
+```
+
+`open` is computed server-side by the node for the request's shell origin (`"frame" | "tab_signin" | "tab" | "home_only"`). `state` is `"available" | "degraded" | "unavailable" | "licence_ended"`.
+
+#### `Discovery` (`POST /api/v1/companions/discover`)
+
+```json
+{
+  "status": 200,
+  "manifest": { "...": "Manifest" },
+  "manifest_errors": [],
+  "tls": {
+    "verified_by_name": true,
+    "names": ["xdr.home.example.net"],
+    "issuer": "Example ACME CA",
+    "not_before": "2026-11-01T00:00:00Z",
+    "not_after": "2027-01-30T00:00:00Z",
+    "leaf_spki_sha256": "...",
+    "ca_spki_sha256": "..."
+  },
+  "resolved": ["192.0.2.30"],
+  "proposed_name": "xdr.home.example.net",
+  "name_holder": null
+}
+```
+
+When `address` is provided, discovery connects to that IP address using `proposed_name` as the TLS SNI server name and `Host` header. A `3xx` response is never followed; `location` is returned so the admin can register the target origin.
+
+#### `TicketRequest` & `TicketAnswer` (`POST /api/v1/companions/{id}/ticket`)
+
+Request:
+```json
+{
+  "nonce": "3q2o7Yy4c2Zq0m9T1mB1Vw",
+  "purpose": "signin"
+}
+```
+For `purpose: "step_up"`, `reason`, optional `action`, optional `require_second_factor`, and `reauth` (`{"password": "...", "otp"?: "..."}` or `{"oidc_proof": "..."}`) are supplied by the node's own step-up dialog.
+
+Response (`TicketAnswer`, NumericDate integers):
+```json
+{
+  "ticket": "<compact-jws>",
+  "sid": "aBcDeFgHiJkLmNoPqRsTuV",
+  "expires_at": 1795860060,
+  "session_exp": 1795888800
+}
+```
+
+**Ticket Refusals:**
+
+| Status | Code | Condition |
+|---|---|---|
+| 400 | `bad_request`, `bad_nonce` | Malformed body; nonce is not 22 unpadded base64url chars |
+| 401 | `unauthenticated` | No live node session |
+| 403 | CSRF code, `cross_site_refused` | Missing/invalid `X-CSRF-Token` or Fetch Metadata gate failure |
+| 403 | `companion_needs_https` | Shell origin is not HTTPS |
+| 403 | `session_not_interactive` | Caller is an API token, HTTP Basic, or wall display |
+| 403 | `below_min_role` | User's node role is below `min_role` |
+| 403 | `companion_not_licensed`, `companion_needs_cloud_link` | Licensed entry without valid entitlement or cloud link |
+| 403 | `step_up_failed` | Wrong password or OTP (counts toward node sign-in lockout) |
+| 403 | `no_second_factor` | `require_second_factor: true` and user has no second factor |
+| 404 | `companion_not_found` | Unknown or disabled companion |
+| 429 | `rate_limited` | > 10 tickets/min per session and companion (`Retry-After` set) |
+| 429 | `step_up_too_soon` | Step-up requested within 30 s of the last step-up for this companion |
+| 503 | `secrets_locked` | Node secret store is locked |
+
+#### `Self` (`GET /api/v1/companions/self`, [`self.schema.json`](schemas/self.schema.json))
+
+```json
+{
+  "schema": "wrendns.companion.self/1",
+  "contract": 1,
+  "companion_id": "xdr",
+  "label": "XDR",
+  "issuer": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+  "node": "pi-01",
+  "enabled": true,
+  "upstream": "https://xdr.home.example.net",
+  "record": "managed",
+  "min_role": "viewer",
+  "claims": ["name"],
+  "scopes": ["companion:self", "dns:queries:read"],
+  "product": null,
+  "linked": false,
+  "frame_origins": [
+    "https://pi-01.home.example.net",
+    "https://pi-02.home.example.net"
+  ],
+  "launch_origins": [
+    "https://pi-01.home.example.net",
+    "https://pi-02.home.example.net",
+    "https://192.0.2.11:8053",
+    "https://pi-01.local:8053",
+    "https://192.0.2.12:8053",
+    "https://pi-02.local:8053"
+  ],
+  "shells": [
+    {
+      "node": "pi-01",
+      "frame": ["https://pi-01.home.example.net"],
+      "launch": ["https://pi-01.home.example.net", "https://192.0.2.11:8053", "https://pi-01.local:8053"]
+    },
+    {
+      "node": "pi-02",
+      "frame": ["https://pi-02.home.example.net"],
+      "launch": ["https://pi-02.home.example.net", "https://192.0.2.12:8053", "https://pi-02.local:8053"]
+    }
+  ],
+  "time": "2026-11-29T10:00:00Z"
+}
+```
+
+- `frame_origins` (max 64): every member's HTTPS shell origins that are same-site with `upstream` (PSL check performed by the node).
+- `launch_origins` (max 128): every member's HTTPS shell origins of any kind, including `frame_origins`.
+- `shells`: per-member breakdown so a tab session originated in a pane knows which member's launch origin to use.
+- `product`: `null` for free companions (and until licensed companion entitlements land in T36.18 / T31.21).
+
+#### `Ended` (`GET /api/v1/companions/self/ended-sessions?since=<cursor>`, [`ended-sessions.schema.json`](schemas/ended-sessions.schema.json))
+
+```json
+{
+  "node": "pi-01",
+  "cursor": "1795860000:42",
+  "more": false,
+  "ended": [
+    {"sid": "aBcDeFgHiJkLmNoPqRsTuV", "at": 1795859940, "reason": "signed_out"}
+  ]
+}
+```
+
+At most 500 entries per response, oldest first. Without `since`, returns the last 24 hours. Each member retains entries for 24 hours for sessions whose tickets it signed; a cursor older than 24 hours answers `410 cursor_expired`. Valid `reason` values: `signed_out`, `expired`, `revoked`, `password_changed`, `role_changed`, `user_disabled`, `user_deleted`.
+
+#### `Introspect` (`POST /api/v1/companions/self/introspect`)
+
+Answers `{"active": false}` unless the submitted bearer token is a live WrenDNS API token whose **only** scope is `companion:<id>:<max_role>` for the calling companion (a token refused everywhere else on the node). When active:
+```json
+{"active": true, "sub": "token:tok_01", "owner": "user:usr_01", "name": "ci-runner", "role": "viewer", "exp": 1798452000}
+```
+
+---
+
+## 4. Endpoints on the Companion
+
+All companion contract paths live under `/.well-known/wrendns-companion/v1/`. They MUST be routed before any single-page application fallback and without redirects, and MUST return `404` when the raw request path is non-literal (e.g. contains `%2E` or `%2F`).
+
+| Method and Path | Caller | Request | Response | Error Codes |
+|---|---|---|---|---|
+| `GET manifest` | Node discovery | none | `Manifest` (max 16 KiB) | none (invalid body -> node `bad_manifest`) |
+| `GET health` | Node probe (30 s) | none | `Health` (HTTP 200, max 1 KiB, within 2 s) | none |
+| `POST revoke` | Node (empty body) | empty (0 bytes) | `204` immediately; refreshes `self` + `keys` | none |
+| `GET embed?route=...&theme=...` | Shell iframe | Query params | Static HTML (no inline script) | none |
+| `GET launch?return=...&route=...` | Shell new tab | Query params | Static HTML (no inline script); refuses `step_up=1` with *"Start this from `<label>`'s own page"* | none (`step_up=1` refused) |
+| `GET frame-origins` | Companion pages | none | `{"frame_origins": [Origin]}`, `Cache-Control: max-age=60` | none |
+| `GET session` | Companion pages | none | `Session`, `Cache-Control: no-store`, no CORS | 403 `origin_refused` |
+| `POST pre-session` | Companion pages | `PreSessionRequest` | `PreSessionAnswer` + sets binding cookie | 400 `bad_request`, `bad_return`, `bad_route`; 403 `origin_refused`, `not_registered`, `no_session`; 429 `rate_limited` (`Retry-After`) |
+| `POST handoff` | Companion pages | `{"ticket"}` or `{"confirm", "pending"}` | `HandoffAnswer` + sets session cookie; `409 LocalChoice`; `204` for `keep_local` | Section 9.4 table; 400 `bad_request`; 403 `not_registered` |
+| `POST callback` | Node launch view (`application/x-www-form-urlencoded`) | `ticket=<jws>` | Generated HTML page holding escaped `data-ticket` | 400 `bad_request`, 403 `origin_refused`, 403 `not_registered` (small HTML page) |
+| `POST end` | Companion pages | `{"sid": string}` | `204` always (clears matching `wrendns` session cookie) | 400 `bad_request`, 403 `origin_refused` |
+
+### 4.1 Manifest (`GET manifest`, [`manifest.schema.json`](schemas/manifest.schema.json))
+
+Maximum size 16 KiB. Unknown fields are ignored; invalid optional fields are dropped and reported in `Discovery.manifest_errors`.
+
+| Field | Type | Required | Rule |
+|---|---|---|---|
+| `schema` | string | yes | `"wrendns.companion.manifest/1"` |
+| `contract` | int | yes | Highest contract major spoken (`1`) |
+| `id` | string | yes | `^[a-z][a-z0-9-]{1,31}$` (proposed registry `id`) |
+| `name` | string | yes | 1–64 chars (proposed `label` if ASCII label rule passes) |
+| `version` | string | yes | 1–32 printable ASCII chars |
+| `publisher` | string | yes | 1–64 chars, displayed as plain text |
+| `pages` | array | yes | 1–16 objects `{id: ^[a-z][a-z0-9-]{0,31}$, label: ^[A-Za-z0-9 _.&()-]{1,32}$, path: starts with /, <= 256 bytes, no ? or #}` |
+| `section_hint` | string | no | One of `Monitor`, `Devices`, `Filtering & DNS`, `System`, `Companions` |
+| `icon_hint` | string | no | One of the published node icon names below |
+| `roles` | object | no | `{"viewer", "operator", "admin"}` -> display role names (preview only) |
+| `product` | string | no | `^[a-z][a-z0-9.-]{1,63}$` for licensed companions ([Section 14](#14-licensed-companions-and-entitlements)) |
+| `request_headers`, `blocked_paths` | arrays | no | **STAGE 2 only** — omit in version 1 |
+
+**Published `icon_hint` names:** `dashboard`, `queries`, `explain`, `anomalies`, `clients`, `groups`, `networks`, `lists`, `upstreams`, `names`, `rules`, `cluster`, `settings`, `search`, `sun`, `moon`, `auto`, `menu`, `pause`, `cache`, `book`, `logout`, `analyze`, `traffic`, `map`, `world`, `heatmap`, `flow`, `wall`, `bell`, `inbox`, `health-healthy`, `health-degraded`, `health-severe`, `health-info`, `workload`, `x`, `chevron-right`, `chevron-down`, `check`, `alert`, `star`, `up`, `down`, `router`, `cmdb`, `inventory`, `wrench`.
+
+### 4.2 Health (`GET health`, [`health.schema.json`](schemas/health.schema.json))
+
+```json
+{"status": "ok", "version": "1.4.0", "time": "2026-11-29T10:00:00Z"}
+```
+
+- MUST answer HTTP `200` within 2 s and <= 1 KiB — including when `status` is `"degraded"` or `"down"`. Any non-200 status, redirect, or non-matching body is treated by the node as unavailable (`bad_health_answer`).
+- Unauthenticated and reveals no sensitive data.
+- `reason` (optional) MUST match `^[a-z0-9_]{1,64}$`. Standard contract reason codes: `poll_failing`, `pairing_needed`.
+- `time` (optional, RFC 3339 UTC) drives the node's > 5 s clock-skew warning.
+
+### 4.3 Companion Auth Endpoint Shapes ([`endpoints.schema.json`](schemas/endpoints.schema.json))
+
+- **`PreSessionRequest`:** `{"purpose": "signin" | "step_up", "mode": "frame" | "tab", "return"?: Origin, "route"?: string, "action"?: string, "reason"?: string, "require_second_factor"?: bool}`. `return` and `route` are valid ONLY when `mode: "tab"` (else `400 bad_request`); `action`, `reason`, `require_second_factor` ONLY when `purpose: "step_up"` (else `400 bad_request`). Server validates `return` against `launch_origins` (`400 bad_return`) and `route` by the route rule (`400 bad_route`). `purpose: "step_up"` requires a live `wrendns` session (`403 no_session`). Disabled/removed companions answer `403 not_registered`.
+- **`PreSessionAnswer`:** `{"nonce": string, "expires_in": 120 | 600, "companion_id": string, "label": string, "session": {"source": "none" | "local" | "wrendns", "name"?: string}}`.
+- **`HandoffAnswer`:** `{"source": "wrendns", "name": string, "sid": string, "role": string, "expires_at": rfc3339, "route"?: string, "return"?: Origin}`. `role` is the companion's mapped role name; `name` falls back to `sub` when `name` is not released. In `mode: "tab"`, both `HandoffAnswer` and any error response (when the pre-session was found) include `route` and `return`.
+- **`LocalChoice`** (`409 local_session`): `{"error": string, "code": "local_session", "pending": string, "label": string, "local_name": string, "wrendns_name": string, "expires_in": int}` (sent ONLY after all 11 ticket checks pass).
+- **`Session`** (`GET session`): `{"companion_id": string, "label": string, "source": "none" | "local" | "wrendns", "name"?: string, "sid"?: string, "role"?: string}`.
+- **`POST end`:** `{"sid": string}` ends THIS browser's session only if `source === "wrendns"` and `session.sid === sid`, clears the `__Host-` session cookie, and answers `204`.
+- **`POST revoke`:** Empty body (0 bytes; [`revoke.schema.json`](schemas/revoke.schema.json)). Has no authority of its own; returns `204` immediately and triggers a refresh of `self` and `keys` from every member on the current member list (rate-limited to at most once per minute).
+
+---
+
+## 5. The Handoff Ticket and Verification Order
+
+### 5.1 Envelope
+
+A handoff ticket is a compact JWS (RFC 7515) of at most **4,096 bytes**. Its protected header MUST be **exact** (no extra members such as `jku`, `x5u`, `jwk`, `crit`, or others):
+
+```json
+{"alg": "EdDSA", "typ": "wrendns-companion-ticket+jwt", "kid": "<kid>"}
+```
+
+### 5.2 Claims ([`ticket-claims.schema.json`](schemas/ticket-claims.schema.json))
+
+| Claim | Type | Present | Meaning | Verification |
+|---|---|---|---|---|
+| `iss` | string | always | `wrendns:reg:<registry_id>` | Equals pairing bundle `issuer` |
+| `aud` | string (never array) | always | `wrendns-companion:<id>` | Equals companion's own `id` |
+| `node` | string | always | Signing member name | Key `kid` belongs to `node` AND `node` is in `members` |
+| `via` | string | always | `"lan"` in v1 | Must equal `"lan"` |
+| `kind` | string | always | `"user"` | Must equal `"user"` |
+| `tenant` | string (`^[A-Za-z0-9._-]{1,64}$`) | linked cluster only | Cloud tenant ID, byte-for-byte | Checked by P4 rule ([Section 7.4](#74-user-key-and-tenant-rule-p4)) |
+| `sub` | string | always | `user:<user_id>` (never reused) | Part of user key `(iss, sub)` |
+| `name` | string (1–64 chars) | when `claims` includes `name` | Unique current username; may change | Display only; fallback to `sub` |
+| `email` | string | when `claims` includes `email` | User email | Display only; never keyed |
+| `role` | string | always | `viewer`, `operator`, or `admin` | Valid preset; mapped via companion role table |
+| `perms` | array of `"<kind>:<verb>"` | always (empty for preset) | ADR-1049 custom-role permissions | Optional |
+| `amr` | non-empty array of strings | always | `pwd`, `otp`, `oidc`, `mfa` (RFC 8176) | Audit / policy as needed |
+| `auth_time` | int (NumericDate) | always | When node session was created | `auth_time <= iat + 10` |
+| `sid` | string (22 b64u) | always | `b64u(SHA-256("wrendns/companion/sid/v1" ‖ registry_id ‖ companion_id ‖ session_id)[0..16])` | Ties companion session |
+| `session_exp` | int (NumericDate) | always | Latest end of node session | `session_exp > now` |
+| `purpose` | string | always | `"signin"` or `"step_up"` | Equals pre-session `purpose` |
+| `step_up_at` | int (NumericDate) | when `purpose == "step_up"` | When node step-up dialog verified user | Action enforces window |
+| `step_up_amr` | non-empty array of strings | when `purpose == "step_up"` | `["pwd"]`, `["pwd","otp"]`, `["oidc"]`, or `["oidc","mfa"]` | Action enforces `otp`/`mfa` |
+| `step_up_action` | string (1–64 printable ASCII) | frame `step_up` with `action` only; NEVER in tab | Opaque companion action string | When present, equals pending step-up record's `action` |
+| `nonce` | string (22 b64u) | always | Pre-session nonce | Check 8 |
+| `iat`, `exp` | int (NumericDate) | always | `exp = iat + 60` | Check 6 |
+| `jti` | string (22 b64u) | always | Single-use identifier (128 random bits) | Check 7 |
+
+`cip`, `htm`, and `htu` MUST NOT appear in a v1 handoff ticket. Unknown claims are ignored.
+
+### 5.3 Normative 11-Step Verification Order
+
+Companions MUST execute these checks **in exact order**. The first failing check determines the HTTP status and error code (tested by [`vectors/ticket-vectors.json`](vectors/ticket-vectors.json)):
+
+1. **Envelope & header (`400 ticket_invalid`):** Ticket is a UTF-8 string <= 4,096 bytes, has exactly three base64url parts, valid JSON header and payload, and header has **only** keys `alg === "EdDSA"`, `typ === "wrendns-companion-ticket+jwt"`, and non-empty string `kid`.
+2. **Key lookup (`401 ticket_key`):** `kid` exists in the companion's key set. If missing, refresh `keys` once (at most once per minute; parallel requests to each member, 2 s timeout per member, 3 s total cap) and check again.
+3. **Key-to-node binding & membership (`401 ticket_key`):** The JWK's `node` equals the payload's `node` claim, AND that `node` is on the current member list.
+4. **Signature (`400 ticket_invalid`):** The Ed25519 signature over `<part0>.<part1>` verifies under the JWK's public key.
+5. **Core claims & types (`400 ticket_invalid`):** `iss` equals pairing bundle `issuer`; `aud` is a string (not an array) equal to `wrendns-companion:<companion_id>`; `via === "lan"`; `kind === "user"`; `role` in `["viewer", "operator", "admin"]`; `cip`/`htm`/`htu` absent; all required claims present with valid types and formats (`step_up_at` and `step_up_amr` required when `purpose === "step_up"`).
+6. **Time & skew (`401 ticket_time` then `401 ticket_expired`):** With **10 s leeway on both sides**:
+   - First check clock skew: `iat <= now + 10` AND `auth_time <= iat + 10` — else `401 ticket_time`.
+   - Next check freshness: `exp >= now - 10` AND `exp - iat <= 60` AND `session_exp > now` — else `401 ticket_expired`.
+7. **Replay (`401 ticket_replayed`):** `jti` has not been seen before. Record `jti` in a cache shared across all companion instances until `max(exp + 10, now + 80)`. Checking `jti` before `nonce` guarantees a duplicate POST of the same ticket returns `ticket_replayed`.
+8. **Pre-session & nonce (`401 ticket_nonce` or `401 presession_expired`):** Look up `nonce` bound to this request's `__Host-wrendns_companion_pre` cookie:
+   - Unknown, already used, missing binding cookie, or owned by another browser's binding cookie -> `401 ticket_nonce` (**MUST NOT** consume another browser's pre-session).
+   - Owned by this browser's binding cookie, but already ended (remembered for 10 min) -> `401 presession_expired` (include `route` and `return` if `mode === "tab"`).
+   - Owned by this browser's binding cookie and live, but `pre.purpose !== claims.purpose` -> consume pre-session and answer `401 ticket_nonce`.
+   - Otherwise, consume the matching pre-session (whatever fails in checks 9–11).
+9. **Tenant rule P4 (`403 ticket_tenant`):** Enforce the tenant rule of [Section 7.4](#74-user-key-and-tenant-rule-p4).
+10. **Step-up subject & action (`403 ticket_subject`):** When `purpose === "step_up"`: browser MUST hold a live `wrendns` session with the exact same user key `(iss, sub)` and `sid`; and **when the ticket carries `step_up_action`**, it MUST equal the pending step-up record's `action`. The effective action recorded on the session is ALWAYS taken from the pending step-up record (never invented from the ticket or a URL). A step-up ticket NEVER mints a session.
+11. **Revocation & poll reach (`401 session_ended`, then `503 poll_failing`):**
+    - If a remembered `ended` entry exists for `claims.sid` with `at >= claims.iat` -> `401 session_ended`.
+    - If the poll for `claims.node` is failing (or the companion is in `pairing_needed`) -> `503 poll_failing`.
+
+The `jti` cache, pre-session store (including pending replacements and pending step-up records), and remembered `ended` store MUST be shared across every instance of a multi-replica companion.
+
+---
+
+## 6. Keys, Members, Majority Merging, Token Rotation, and Pairing
+
+### 6.1 `Keys` ([`keys.schema.json`](schemas/keys.schema.json))
+
+```json
+{
+  "schema": "wrendns.companion.keys/1",
+  "node": "pi-01",
+  "keys": [
+    {"kty": "OKP", "crv": "Ed25519", "x": "...", "kid": "...", "alg": "EdDSA", "use": "sig", "node": "pi-01", "status": "current"},
+    {"kty": "OKP", "crv": "Ed25519", "x": "...", "kid": "...", "alg": "EdDSA", "use": "sig", "node": "pi-02", "status": "current"}
+  ],
+  "members": [
+    {"node": "pi-01", "api": ["https://pi-01.home.example.net:8443"], "tls_pins": ["webpki"]},
+    {"node": "pi-02", "api": ["https://pi-02.home.example.net:8443"], "tls_pins": ["spki_sha256:..."]}
+  ],
+  "time": "2026-11-29T10:00:00Z"
+}
+```
+
+- `kid`: first 16 bytes, unpadded base64url (22 chars), of `SHA-256(raw_32_byte_ed25519_public_key)`.
+- `status`: `"current"`, `"next"` (announced 24 h before signing), or `"retiring"` (kept 24 h after last use). **Any key in the set verifies tickets** if its `node` is a current member; `status` is for display only.
+- Bounds: <= 3 keys per member, <= 32 members, <= 4 `api` origins and <= 2 `tls_pins` (`webpki` or `spki_sha256:<43-char-b64u>`) per member.
+- **Pin rotation:** A member using `spki_sha256` announces its next pin in `tls_pins` at least 24 h before serving the new certificate key.
+- **Per-member key merging (MUST):** The trusted keys for member `N` come **only** from `N`'s own `/self/keys` answer (or `N`'s last stored answer / pairing bundle when `N` is unreachable). Keys reported by another member for `N` MUST be ignored.
+- **Majority rule for member list & `Self` (MUST):** An answer from member `N` counts only if `N` appears in its own `members` list. Two member lists are equal when identical after sorting by `node`. The companion adopts a new `members` list — or changes any field of `Self` (`enabled`, `frame_origins`, `launch_origins`, `shells`, `label`, `min_role`) — ONLY when a strict majority (`> floor(current_members.length / 2)`) of members on its current list return that exact value. (On a 1-member cluster, 1 is the majority; on a 2-member cluster removing 1 member has no strict majority, so the admin supplies a new pairing bundle.) A removed member's keys leave the key set immediately upon adopting the new list.
+- **Refresh schedule:** Hourly, on unknown `kid` (<= 1/min, 2 s/member parallel, 3 s total), and on `POST revoke` (<= 1/min). At startup, if no member is reachable, load the last stored key set or the pairing bundle.
+
+### 6.2 Companion Token Reactions
+
+Every call to a node carries `Authorization: Bearer <token>`:
+
+| Node Response | Required Companion Action |
+|---|---|
+| `401 token_rotated` | Call `POST /api/v1/companions/self/token/rotated` once with the old token on a member of the current/new list, persist the returned `token` as a secret, and retry. Also do this after accepting a member list that dropped a member. |
+| `409 token_already_pulled` | Old token was raced by a removed node. Stop calling the node; enter `pairing_needed`. |
+| `401 token_invalid` | Token was manually rotated or invalid. Stop calling the node; enter `pairing_needed`. |
+| `401 companion_removed` | When a majority of reachable members answer `companion_removed`: set `frame-ancestors 'none'`, end all ticket-made sessions, drop pending records, refuse `handoff` with `403 not_registered`, stop polling, and keep companion data. |
+
+In **`pairing_needed`**: keep last good `frame-ancestors` and keys, immediately refuse new tickets/confirms with `503 poll_failing` (because no ended-sessions poll can run), report health `{"status": "degraded", "reason": "pairing_needed"}`, and wait for a companion admin to import a new pairing bundle.
+
+### 6.3 Pairing Bundle (`wrendns.companion.pairing/1`, [`pairing-bundle.schema.json`](schemas/pairing-bundle.schema.json))
+
+```json
+{
+  "schema": "wrendns.companion.pairing/1",
+  "contract": 1,
+  "companion_id": "xdr",
+  "label": "XDR",
+  "issuer": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+  "token": "wdt_example_secret_token_value",
+  "upstream": "https://xdr.home.example.net",
+  "members": [
+    {"node": "pi-01", "api": ["https://pi-01.home.example.net:8443"], "tls_pins": ["webpki"]}
+  ],
+  "jwks": {
+    "keys": [
+      {"kty": "OKP", "crv": "Ed25519", "x": "...", "kid": "...", "alg": "EdDSA", "use": "sig", "node": "pi-01", "status": "current"}
+    ]
+  },
+  "frame_origins": ["https://pi-01.home.example.net"],
+  "launch_origins": ["https://pi-01.home.example.net", "https://192.0.2.11:8053"],
+  "shells": [
+    {"node": "pi-01", "frame": ["https://pi-01.home.example.net"], "launch": ["https://pi-01.home.example.net", "https://192.0.2.11:8053"]}
+  ],
+  "created_at": "2026-11-29T10:00:00Z"
+}
+```
+
+The bundle contains the secret `token` and MUST be stored encrypted/protected as a secret. Stage 2 adds optional `prefix_shape`, which v1 companions ignore.
+
+---
+
+## 7. Pre-Sessions, Sessions (P1), Step-Up (P2), User Key (P4), Cookies, and Polling
+
+### 7.1 Pre-Session Rules
+
+Every ticket — first frame load, `reauth`, `step_up`, and `tab_signin` — MUST be bound to a fresh 16-byte random nonce obtained from `POST /.well-known/wrendns-companion/v1/pre-session` (P2).
+
+| `purpose` and `mode` | `expires_in` | Reason |
+|---|---|---|
+| `signin`, `frame` | `120` s | Automated message handoff |
+| `signin`, `tab` | `600` s | Interactive node sign-in + MFA may intervene |
+| `step_up`, `frame` or `tab` | `600` s | Interactive step-up dialog or OIDC re-login |
+
+- **Browser binding cookie:** `__Host-wrendns_companion_pre=<32-byte-b64u>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=1800` (30 minutes). Created when absent and **refreshed on every `pre-session` and `handoff` call**.
+- **Remembered ended pre-sessions:** An ended pre-session (expired by time or evicted by the 8-per-binding limit) is remembered (nonce, binding, `mode`, `return`, `route`) for **10 minutes** after it ended so a late ticket receives `401 presession_expired` (with `route` and `return` for tabs) rather than `ticket_nonce`. Remembered entries have their own cap of 10,000 (oldest evicted first) and do not count toward live caps.
+- **Limits:** At most **8 live pre-sessions per binding** (oldest evicted into remembered ended store); at most **60 calls/minute per client IP** (IPv6 counted by `/64`; answered `429 rate_limited` with `Retry-After`); at most **10,000 live pre-sessions globally** (when full, refuse the busiest client address / `/64` with `429 rate_limited` rather than evicting other users' live pre-sessions).
+- Pages MUST NOT log the nonce or send it anywhere except `hello`, `reauth`, `step_up`, and the `#/c-launch/<id>` shell route.
+
+### 7.2 One Session Per Browser (P1 Rules 1–8)
+
+1. **Single session:** A companion holds at most one session per browser, marked `source: "local"` or `source: "wrendns"`. A `wrendns` session records `node`, `sid`, user key `(iss, sub)`, and (for tabs) `return`.
+2. **Replacing a `wrendns` session:** A verified ticket for a different user key or `sid` replaces an existing `wrendns` session immediately.
+3. **Updating in place:** A verified ticket for the same user key and `sid` updates the live session in place (`name`, `role`, `perms`, `amr`, `auth_time`, `session_exp`, and step-up fields) without rotating the session cookie, so concurrent tabs keep working.
+4. **Local session protection (no silent replacement):** When `handoff` verifies all 11 checks while the browser holds a `local` session:
+   - Do **not** delete the local session.
+   - Store a single-use **pending replacement** for this browser binding (random 22-char `pending` id, 5-minute TTL, one per binding — a newer verified ticket replaces the older pending record and invalidates its `pending` id), capturing `sid`, `node`, `iat`, `session_exp`, verified claims, and `route`/`return`.
+   - Answer `409 local_session` with `LocalChoice`.
+   - Only the embed entry (in a frame) and the callback page (in a tab) show: *"You are signed in to `<label>` as `<local_name>`. Continue as `<wrendns_name>`, signed in through WrenDNS?"* with **Continue** and **Cancel**.
+   - **Continue** posts `POST handoff {"confirm": "replace_local", "pending": "<id>"}`. The server verifies `pending` is still the live id (else `409 nothing_pending`), `session_exp > now` (else `401 ticket_expired`), and re-runs check 11 (`401 session_ended` or `503 poll_failing`, dropping pending), then atomically deletes the local session and mints the `wrendns` session. A failed or late ticket NEVER destroys the local session.
+   - **Cancel** posts `POST handoff {"confirm": "keep_local", "pending": "<id>"}`, which drops the pending record if present and ALWAYS returns `204`. In a frame, offer *"Open `<label>` in a new tab"* via `open_tab`.
+   - After `nothing_pending`, the embed entry reloads itself (`location.reload()`); the callback page navigates back to `launch`.
+5. **Local sign-in availability and framing:** Local sign-in replaces any session and MUST stay reachable when no WrenDNS node is reachable. Local sign-in, first-run, password, and MFA views MUST NEVER render in a frame: (a) document loads for those routes MUST return `frame-ancestors 'none'`; (b) an embedded document (`window.parent !== window`) MUST NOT route to those views or display password/code inputs (use `reauth`/`step_up` instead).
+6. **Embedded session headers and frame redirect:** Embedded application documents send `WrenDNS-Embedded: 1` and `WrenDNS-Sid: <sid>` on every call to the companion's application API (NEVER on `/.well-known/wrendns-companion/`). The server MUST answer `409 local_session` when the browser holds a local session and `409 session_changed` when the browser holds a `wrendns` session with a different `sid`.
+   - On `409 local_session`, the embedded application document does NOT call `reauth`; it calls `location.replace('/.well-known/wrendns-companion/v1/embed?route=' + encodeURIComponent(currentRoute))` so the embed entry runs S1/S11.
+   - On `409 session_changed`, it stops and displays: *"`<label>` is now signed in as someone else in another tab. Reload to sign in again here."*
+   - Any document load with `Sec-Fetch-Dest: iframe` arriving with a local session MUST answer `303` to `/.well-known/wrendns-companion/v1/embed?route=<encoded path+query>`.
+7. **Tab indicator and local-account isolation:** A top-level tab with a `wrendns` session MUST display an unhideable banner *"Signed in through WrenDNS as `<name>`"*. Its local Sign out ends only the companion session and tells the user *"You are still signed in to WrenDNS"*. Local-account-only routes (password change, local MFA setup, recovery codes) MUST refuse a `wrendns` session with `403 local_account_only`.
+8. **Last-admin exclusion:** WrenDNS-backed identities MUST NOT count toward a companion's "cannot remove last local admin" invariant.
+
+### 7.3 Session Lifetime and Ended-Sessions Poll (Duty)
+
+- **Hard maximum lifetime:** A ticket-made session ends at the earliest of: `session_exp` from the latest ticket; the companion's own hard cap, which **MUST be <= 12 hours** from the session's first ticket (8 hours for WrenCMDB); `signed_out` message (`POST end`); a matching `ended` entry; the poll-failing rule; or companion sign-out.
+- **Polling duty:** While a companion holds ANY live ticket-made session, pending replacement, or pending step-up record, it MUST poll `GET /api/v1/companions/self/ended-sessions?since=<cursor>` on every member on its list at least every **5 minutes** and at most every **1 minute** (per-member cursor). Immediately follow `more: true` without waiting.
+- **Remembering ended entries:** An entry `{sid, at}` ends every session for `sid` whose latest ticket `iat <= at` and drops pending replacements and pending step-up records for `sid`. The companion MUST remember `(sid, node, at)` for **15 minutes** and refuse tickets or confirms for that `sid` with `iat <= at` (`401 session_ended`, check 11).
+- **Poll-failing rule (15 minutes):** For each member `M`, the companion polls `M` immediately when creating the first live session, pending replacement, or pending step-up record signed by `M`. The 15-minute window counts from `max(M.last_successful_poll, M.first_active_record_at)`. If `M` has not returned a successful poll response for 15 minutes (network error, timeout, 401, or 5xx):
+  - Mark `M` **failing**;
+  - End every live ticket-made session whose stored `node` is `M`, and drop all pending replacements and pending step-up records from `M`;
+  - Answer `GET health` with `{"status": "degraded", "reason": "poll_failing"}`;
+  - Refuse every ticket or confirm from `M` with `503 poll_failing` (check 11) until `M` answers a poll successfully again.
+- **After `410 cursor_expired`:** End every ticket-made session from that member whose latest `iat` is older than 24 hours, clear the cursor, and re-poll without `since`.
+- `expiring {seconds}` is advisory only and never extends a session.
+
+### 7.4 User Key and Tenant Rule (P4)
+
+> **P4 Amendment Note:** Earlier drafts keyed users by `(tenant, iss, sub)`. Owner-confirmed point **P4** amends this to key users by **`(iss, sub)`** and **check `tenant`** rather than keying on it, so linking an existing unlinked cluster to WrenDNS Cloud does not split users into duplicate accounts.
+
+- Key every WrenDNS user by **`(iss, sub)`** (`iss` identifies the cluster registry; `sub` is never reused).
+- Record the last seen `tenant` per `iss`:
+  - No tenant recorded -> ticket with `tenant`: accept and record `tenant` (cluster linked).
+  - Tenant recorded -> ticket with same `tenant`: accept.
+  - Tenant recorded -> ticket **without** `tenant` (unlinked) OR with a **different** `tenant`: refuse with `403 ticket_tenant` until a companion administrator explicitly accepts the tenant change in the companion's own settings.
+- **Actor attribution:** Always store a structured `source` record (`iss`, `sub`, `node`) separately from `name`, display a clear source mark (e.g. `alice (WrenDNS)`), refuse new local usernames ending in that mark, and NEVER auto-link a WrenDNS user to a local account by matching `name`. Sign-in audit entries SHOULD record `node` and `amr`.
+
+### 7.5 Role Mapping (§8.13)
+
+The node sends only node roles (`viewer`, `operator`, `admin`) plus optional ADR-1049 `perms`. Companions own their role table and MUST NOT grant higher privilege than their table specifies:
+
+| WrenDNS Role | CMDB Default | XDR Default |
+|---|---|---|
+| `viewer` | Viewer | `viewer` |
+| `operator` | Operator | `analyst` |
+| `admin` | Admin | `admin` |
+
+When custom roles exist (ADR-1049), `role` is the highest built-in preset whose permissions are fully contained in the custom role (at least `viewer`), and `perms` lists the full permission set.
+
+### 7.6 Step-Up Re-Authentication (P2)
+
+- **Pending step-up record:** The companion's own page, holding a live `wrendns` session, calls `POST pre-session {purpose: "step_up", mode, reason, action?, require_second_factor?, return?, route?}`. The server stores `{nonce, binding, action, reason, require_second_factor}` for 600 s.
+- **In a frame:** Page posts `step_up {doc_id, reason, nonce, request_id, action?, require_second_factor?}`. The shell displays the node's own dialog outside the frame quoting `reason` (*"`<label>` says: ..."*) and re-authenticates the user (password + OTP, or OIDC `prompt=login max_age=0`).
+- **In a tab:** Page calls `pre-session` with `mode: "tab"`, `return`, and `route`, then navigates to `<return>/#/c-launch/<companion_id>?nonce=<nonce>&step_up=1[&second_factor=1]`. `GET launch` MUST refuse `step_up=1`. The shell shows fixed wording (*"`<label>` asks you to confirm it is you"*) and puts no `action` in the URL; after `callback` -> `handoff`, check 10 binds the step-up to the pending record's `action`, and the tab returns to `route` as a view so the user re-triggers the action.
+- **Enforcement at the action:** `handoff` records `step_up_at`, `step_up_amr`, and the pending record's `action` (single-use) on the live session. The destructive endpoint checks its own freshness window (2–5 minutes recommended), consumes `action` if used, and rejects missing `otp`/`mfa` in `step_up_amr` when a second factor is required (*"This needs a second factor on your WrenDNS account."*).
+
+### 7.7 Cookies on HTTPS
+
+- On HTTPS, every companion session cookie (both `local` and `wrendns`) MUST be `__Host-` prefixed (`__Host-<name>; Path=/; Secure; HttpOnly; SameSite=Strict`, no `Domain`).
+- On HTTPS, the companion MUST read **only** its `__Host-` session cookie and **ignore** all other cookie names (including any legacy unprefixed name). It MUST NOT refuse a request because an unprefixed cookie is present (otherwise a sibling host under the home domain could cause a permanent lockout).
+
+---
+
+## 8. Embed Entry, Documents, `postMessage` Protocol, and Sequences
+
+### 8.1 Embed Entry URL & Route Validation
+
+Frame URL: `https://<companion>/.well-known/wrendns-companion/v1/embed?route=<encoded>&theme=<light|dark>` (total URL <= 8 KiB).
+
+- `route` (required): companion-relative URL (`path` <= 1,024 bytes, `query` <= 2,048 bytes, `fragment` <= 256 bytes), encoded once with `encodeURIComponent`.
+- `theme` (optional): `"light"` or `"dark"`.
+
+**Mandatory `route` validation (client and server):** Decode the query parameter once, then validate:
+1. Starts with exactly one `/` (reject `//...`, schemes, relative paths).
+2. Contains no `\` and no ASCII control character (`0x00`–`0x1F`, `0x7F`).
+3. `new URL(route, location.origin).origin === location.origin`.
+4. `decodeURIComponent(url.pathname).toLowerCase()` does NOT start with `/.well-known/wrendns-companion/`.
+5. Byte lengths: path <= 1,024, query <= 2,048, fragment <= 256.
+
+On failure, open the companion's first page with a notice (and `POST pre-session` returns `400 bad_route`).
+
+- `embed` and `launch` MUST be static HTML files with no inline scripts (`script-src 'self'`).
+- At top level (`window.parent === window`), `embed` makes no pre-session and immediately runs `location.replace(checkedRoute)`.
+- **Embed detection:** Decided per document strictly by `window.parent !== window`, NEVER by a URL parameter. Theme is kept in memory; the scheme MAY be cached in `sessionStorage` and read ONLY when `window.parent !== window` (never written into lasting user preferences).
+- **Sandbox and new tabs:** The shell iframe uses `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"` (NO `allow-popups-to-escape-sandbox`, NO `allow-top-navigation*`, NO `allow-modals`). Because tabs opened directly from the frame remain sandboxed for life, companions MUST open their own pages in a new tab via the `open_tab` message.
+
+### 8.2 `doc_id` and `targetOrigin`
+
+- Every document loaded inside the frame generates a fresh random 16-byte base64url `doc_id` (22 chars) and includes it in every message.
+- Before `init`: repeat `hello` every **500 ms** up to **20 times**, posting once to EACH origin in `GET frame-origins` as exact `targetOrigin` (**NEVER `"*"`**).
+- After `init`: lock to `event.origin` of `init` and post only to that exact origin.
+- Accept messages ONLY when `event.source === window.parent`, `event.origin` is in `frame_origins` (and equals locked `parentOrigin` after `init`), `data.wrendns === 1`, and `data.doc_id === doc_id`. Drop `handoff` unless awaiting a ticket for that `request_id` (`null` for the embed entry's initial handoff).
+
+### 8.3 `postMessage` Protocol `wrendns.companion/1` ([`messages.schema.json`](schemas/messages.schema.json))
+
+Every message is a JSON object `{"wrendns": 1, "type": "<type>", ...}` of at most **8 KiB**. Unknown types and oversized messages are dropped and counted.
+
+| Direction | Type | Sent By | Fields | Rules / Limits |
+|---|---|---|---|---|
+| frame → shell | `hello` | Every document | `contract`, `doc` (`"embed" \| "app"`), `doc_id`, `nonce` (`"embed"` only) | Every 500 ms until `init` (max 20) |
+| shell → frame | `init` | Shell (per new `doc_id`) | `doc_id`, `contract`, `companion`, `label`, `node`, `via` (`"lan"`), `route` (`{path,query,fragment}`), `route_from` (`"load"\|"menu"\|"frame"`), `theme` (`{scheme,tokens}`), `locale` | Sent before `handoff`; app doc never navigates on `init.route` |
+| shell → frame | `handoff` | Shell | `doc_id`, `ticket`, `request_id` (`string \| null`) | Only after a nonce from this `doc_id` |
+| shell → frame | `ticket_refused` | Shell | `doc_id`, `request_id`, `code` (closed 10-code list), `retry_after?` | Within 10 s of request |
+| frame → shell | `handoff_failed` | Document receiving `handoff` | `doc_id`, `request_id`, `code` (closed 18-code list) | Companion server refused ticket; no automatic retry |
+| frame → shell | `navigated` | Application document | `doc_id`, `path`, `query`, `fragment`, `title` (<= 80 chars) | <= 10/s (keep last); once immediately after `init` |
+| shell → frame | `route` | Shell | `doc_id`, `path`, `query`, `fragment`, `route_from` | Shell hash changed within same companion |
+| shell → frame | `theme` | Shell | `doc_id`, `scheme`, `tokens` | Live scheme/token update |
+| frame → shell | `reauth` | App doc or embed | `doc_id`, `nonce`, `request_id` | <= 1/min per frame element; single-flight on 401 |
+| frame → shell | `step_up` | Application document | `doc_id`, `reason` (<= 64 chars), `nonce`, `request_id`, `action?`, `require_second_factor?` | <= 1 per 30 s |
+| shell → frame | `step_up_cancelled` | Shell | `doc_id`, `request_id` | User closed step-up dialog |
+| frame → shell | `open_tab` | Any document | `doc_id`, `path`, `query`, `fragment` | Shell opens companion URL in unsandboxed new tab |
+| frame → shell | `open_node` | Application document | `doc_id`, `route` (`"queries"\|"clients"\|"device"`), `params` | Device ID matches `^(ci\|dev)_[0-9a-f]{32}$` |
+| shell → frame | `expiring` | Shell | `doc_id`, `seconds` | Warning only; save drafts |
+| shell → frame | `signed_out` | Shell | `doc_id`, `sid` | Frame calls `POST end {sid}` and stops polling |
+
+- **Contract negotiation:** `hello.contract` is highest major spoken; `init.contract` is highest major both speak.
+- **On `rate_limited`:** Keep document state (do not reload), wait `retry_after` seconds, request a fresh pre-session, and retry once.
+- **Current menu entry:** Longest `page.path` matching `navigated.path` at a `/` boundary (`/` matches only `/`).
+
+### 8.4 Sequences (S1–S12)
+
+- **S1 (First load):** Shell draws frame (`embed?route=...&theme=...`), starts 10 s timer -> embed fetches `frame-origins`, `POST pre-session {signin, frame}`, loops `hello {doc:"embed", doc_id, nonce}` -> shell sends `init`, requests ticket, sends `handoff {request_id: null}` -> embed calls `POST handoff {ticket}` -> `location.replace(checkedRoute)` (or S11 on `409 local_session`, or `handoff_failed`) -> app doc posts `hello {doc:"app", doc_id}` -> shell sends `init {route_from: "load"|"menu"}` -> app posts `navigated`.
+- **S2 (In-frame navigation):** SPA route changes post `navigated`. Full page navigation/reload starts new `doc_id`, posts `hello {doc:"app"}`, receives `init {route_from:"frame"}` (no new ticket).
+- **S3 (Deep link):** `#/c/<id>/<path>?<query>` -> S1 with `route_from: "load"`. MUST render as a view only (never perform a state-changing action on load).
+- **S4 (Re-auth):** API returns `401` (coalesced single-flight) -> `POST pre-session {signin, frame}` -> `reauth {nonce, request_id}` -> `handoff` -> `POST handoff` -> retry API request without reloading frame. If node session ended, shell sends `ticket_refused {code:"signed_out"}` and shows node sign-in.
+- **S5 (Step-up):** Live `wrendns` session calls `POST pre-session {step_up, frame, reason, action?, require_second_factor?}` -> posts `step_up` -> shell prompts user -> `handoff` -> `POST handoff` records step-up -> app invokes destructive endpoint.
+- **S6 (Node sign-out):** Shell posts `signed_out {sid}` -> app calls `POST end {sid}` and shows notice. Other tabs learn via `ended-sessions` poll within 5 min.
+- **S7 (Companion sign-out):** Hidden in embed mode; in a tab, ends only the companion session and tells user *"You are still signed in to WrenDNS"*.
+- **S8 (Unreachable):** No `hello` within 10 s -> pane shows *"`<label>` did not answer"* with Reload and health reason (or *"has not yet learned this address of WrenDNS"* if `frame_origins` changed within 1 h and companion hasn't called `self`).
+- **S9 (Handoff failed):** Frame posts `handoff_failed {code}`; strip shows text from [Section 9](#9-closed-failure-code-tables) with Reload; no automatic retry.
+- **S10 (New-tab fallback):** [Section 10](#10-new-tab-fallback-p5).
+- **S11 (Local session choice):** `409 local_session` -> show choice -> Continue (`replace_local`) / Cancel (`keep_local` + `open_tab`) / `nothing_pending` -> reload.
+- **S12 (Session changed under open pane):** Next API call gets `409 local_session` (-> `location.replace(embed)`) or `409 session_changed` (-> stop with notice).
+
+---
+
+## 9. Closed Failure Code Tables
+
+### 9.1 Companion Server Codes (`POST handoff`, `handoff_failed`, callback errors)
+
+| Code | HTTP Status | User-Facing Text |
+|---|---|---|
+| `ticket_invalid` | 400 | "`<label>` could not read the sign-in from WrenDNS." |
+| `ticket_key` | 401 | "`<label>` does not know this WrenDNS node's key yet. It checks every hour; an admin can give it a new pairing bundle." |
+| `ticket_time` | 401 | "The clocks of WrenDNS and `<label>` differ by more than 10 seconds." |
+| `ticket_expired` | 401 | "The sign-in arrived too late. Reload." |
+| `ticket_nonce` | 401 | "This sign-in was not started in this browser, or was already used. Reload." |
+| `presession_expired` | 401 | "The sign-in took longer than `<N>` minutes. Start again." |
+| `ticket_replayed` | 401 | "This sign-in was already used. Reload." |
+| `ticket_tenant` | 403 | "`<label>` belongs to another WrenDNS Cloud account, or its admin must accept the change." |
+| `ticket_subject` | 403 | "The step-up was for another sign-in or another action. Try the action again." |
+| `not_licensed` | 403 | "`<label>` says it has no licence." |
+| `not_registered` | 403 | "`<label>` is not registered with WrenDNS, or is turned off." |
+| `session_ended` | 401 | "Your WrenDNS sign-in ended or changed. Reload." |
+| `poll_failing` | 503 | "`<label>` cannot reach WrenDNS to check sign-outs, so it cannot sign you in through WrenDNS now." |
+| `local_session` | 409 | *(Not shown as error; render P1 `LocalChoice` prompt)* |
+| `nothing_pending` | 409 | *(Not shown as error; reload embed entry or return to `launch`)* |
+| `origin_refused` | 403 | "`<label>` refused a request from another page." |
+| `bad_request` | 400 | "`<label>` could not read the request." |
+| `internal` | 500 | "`<label>` could not sign you in." |
+
+### 9.2 Node `ticket_refused` Codes (Closed 10-Code List)
+
+| Code | Node Refusals Covered | Shell / Pane Behaviour |
+|---|---|---|
+| `signed_out` | `unauthenticated` | Show node sign-in |
+| `rate_limited` | `rate_limited`, shell 1/min `reauth` limit | Companion keeps state, waits `retry_after`, retries once |
+| `step_up_too_soon` | `step_up_too_soon` | "Wait half a minute, then try again." |
+| `no_second_factor` | `no_second_factor` | "`<label>` needs a second factor. Turn one on in WrenDNS under your account." |
+| `below_min_role` | `below_min_role` | "Your WrenDNS role does not reach `<label>`." |
+| `not_licensed` | `companion_not_licensed`, `companion_needs_cloud_link` | Licence notice |
+| `not_found` | `companion_not_found` | Entry removed on next refresh |
+| `secrets_locked` | `secrets_locked` | "WrenDNS cannot sign in to companions until its secret store is unlocked." |
+| `node_unreachable` | No node response within 10 s | "WrenDNS did not answer. Reload." |
+| `internal` | All other node refusals | "WrenDNS could not sign you in to `<label>`." |
+
+---
+
+## 10. New-Tab Fallback (P5)
+
+### 10.1 Open-Mode Selection Matrix
+
+| Shell Origin | Companion | `open` | Ticket Delivery |
+|---|---|---|---|
+| HTTPS, same-site with companion | Trusted HTTPS name | `frame` | `postMessage` (S1) |
+| HTTPS, cross-site (IP, `.local`, other domain; in `launch_origins`) | Trusted HTTPS name | `tab_signin` | Form `POST` to `callback` (below) |
+| Plain HTTP | Any | `tab` | None (companion's own sign-in) |
+| Any | Plain HTTP or untrusted cert | `tab` | None (companion's own sign-in) |
+| Cloud relay name | Any | `home_only` | None (*"Available at home"*) |
+
+### 10.2 Six-Step `tab_signin` Flow (Form POST, Never Ticket in URL)
+
+1. Shell opens (`noopener`, `noreferrer`): `https://xdr.home.example.net/.well-known/wrendns-companion/v1/launch?return=https%3A%2F%2F192.0.2.11%3A8053&route=%2Falerts%2F4711`.
+2. Static `launch` page validates `route`, calls `POST pre-session {purpose: "signin", mode: "tab", return, route}` (server verifies `return` in `launch_origins`), and navigates via `location.replace("<return>/#/c-launch/<companion_id>?nonce=<nonce>")`.
+3. Shell reads `nonce`, strips it from the address bar immediately via `replaceState`, signs the user in if needed (pre-session lives 600 s), and shows a confirmation button: *"Open `<label>` (`https://xdr.home.example.net`) as `<name>`"*.
+4. On click, shell requests `POST /api/v1/companions/{id}/ticket {nonce, purpose: "signin"}`, sets `<meta name="referrer" content="strict-origin">` so the browser sends the real shell `Origin` header, and submits a form `POST` (`application/x-www-form-urlencoded`, single field `ticket`) to `/.well-known/wrendns-companion/v1/callback` (shell CSP `form-action` lists enabled companion origins beside `'self'`).
+5. Companion `POST callback` validates:
+   - `Origin` is present, not `"null"`, and listed in `launch_origins` (else `403 origin_refused` HTML page);
+   - Companion is registered and enabled (else `403 not_registered` HTML page);
+   - `ticket` matches `^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$` and length <= 4,096 (else `400 bad_request` HTML page).
+   Otherwise it returns a **generated** HTML page with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'`, holding the HTML-escaped ticket in `data-ticket="..."` and loading its external callback script (`startCallback`). Never log the POST body.
+6. The callback script calls same-origin `POST handoff {ticket}` (browser attaches `__Host-wrendns_companion_pre`). On `200`, store `return` on the session and `location.replace(checkedRoute)`. On `409 local_session`, render the P1 choice. On any error, `location.replace("launch?error=<code>&return=...&route=...")` showing the failure text and a *"Start again"* button.
+
+**Tabs opened from a pane** (`open_tab` or strip *"Open in new tab"*) have no launch `return`; use the first `launch` origin of the session's `node` from `Self.shells`.
+
+---
+
+## 11. `frame-ancestors` Lifecycle, Managed Name, and Certificates
+
+### 11.1 `frame-ancestors` States
+
+While `Self.enabled === true`, companion application pages and `embed` send `Content-Security-Policy: ...; frame-ancestors <space-separated frame_origins>` (taken ONLY from pairing bundle / `Self`, NEVER from a request header) and drop `X-Frame-Options`. Local sign-in, `launch`, and `callback` ALWAYS send `frame-ancestors 'none'`.
+
+- **First start:** Use `frame_origins` and `launch_origins` from the pairing bundle.
+- **Disabled (`enabled: false`):** Immediately switch to `frame-ancestors 'none'`, end all ticket-made sessions, drop pending replacements and pending step-up records, and refuse `handoff` / `pre-session` / `callback` with `403 not_registered`.
+- **Removed (`401 companion_removed` majority):** Same as disabled, plus stop polling while keeping companion data. (Nodes maintain a 30-day removal tombstone.)
+- **Unreachable (no member answers):** Keep last good `Self`, keys, and member list indefinitely while retrying; ticket-made sessions end after 15 minutes under the poll-failing rule.
+- **Origin list changed:** Node sends `POST revoke`; companion refreshes within 1 minute (or within 1 hour if the hint is missed).
+
+### 11.2 Managed Record and Certificate
+
+- Registering a companion with `record = "managed"` creates `<id>.<location>.<domain>` (or `<id>.<device_domain>`) as a managed local DNS record in the same guarded write (`409 managed_by_companion` on manual edits). An identical ordinary A/AAAA record may be adopted in place (P3). Removing the companion removes the record by default unless the admin selects `keep_record=true` (P3).
+- In v1, the companion obtains its own browser-trusted TLS certificate (e.g. ACME DNS-01 scoped to `_acme-challenge.<name>`). The node never holds a companion's TLS private key. The Companions card warns when less than one-third of the certificate's lifetime remains (or per-companion `cert_warn_days`, 1–60).
+
+---
+
+## 12. Chrome and Frozen Theme Tokens
+
+Embedded documents drop their brand header, user menu, sign-in, and password screens. They MAY keep a compact in-pane section navigation and search bar.
+
+`init` and `theme` carry `{scheme: "light" | "dark", tokens: {...}}`. Companions apply tokens as CSS custom properties on `document.documentElement` (never as stylesheet text) and load their own fonts. Within Contract v1, names are only added.
+
+All **38 frozen tokens** from WrenDNS (`ui/src/brand.css`) with their Day (`light`) and Night (`dark`) reference values:
+
+| Token | Day (`light`) | Night (`dark`) |
+|---|---|---|
+| `--brand-surface` | `#f5f9fc` | `#0e1822` |
+| `--brand-surface-raised` | `#ffffff` | `#15222f` |
+| `--brand-surface-sunken` | `#e9f1f8` | `#0a121a` |
+| `--brand-line` | `#d5e2ed` | `#243545` |
+| `--brand-line-strong` | `#71879c` | `#677d92` |
+| `--brand-ink` | `#16273a` | `#e9f1f8` |
+| `--brand-ink-muted` | `#4a5e72` | `#a3b5c6` |
+| `--brand-sky` | `#a8d2f2` | `#5f9fd6` |
+| `--brand-on-sky` | `#16273a` | `#0e1822` |
+| `--brand-sky-soft` | `#dcebf8` | `#1a3048` |
+| `--brand-sky-strong` | `#22609c` | `#8cc4f2` |
+| `--brand-on-sky-strong` | `#ffffff` | `#0e1822` |
+| `--brand-ok` | `#0b7360` | `#5fcfad` |
+| `--brand-ok-soft` | `#dcf1ea` | `#11342a` |
+| `--brand-warn` | `#865700` | `#f0bc55` |
+| `--brand-warn-soft` | `#fbedcc` | `#3a2c0d` |
+| `--brand-alert` | `#b03a0c` | `#ff9566` |
+| `--brand-alert-soft` | `#fbe4d9` | `#3d1e12` |
+| `--brand-focus-ring` | `#22609c` | `#8cc4f2` |
+| `--brand-font-sans` | `Figtree, ui-sans-serif, system-ui, sans-serif` | `Figtree, ui-sans-serif, system-ui, sans-serif` |
+| `--brand-font-mono` | `"IBM Plex Mono", ui-monospace, Menlo, monospace` | `"IBM Plex Mono", ui-monospace, Menlo, monospace` |
+| `--type-body-size` | `16px` | `16px` |
+| `--type-body-sm-size` | `14px` | `14px` |
+| `--type-label-size` | `13px` | `13px` |
+| `--type-h1-size` | `36px` | `36px` |
+| `--type-h2-size` | `24px` | `24px` |
+| `--type-h3-size` | `18px` | `18px` |
+| `--space-1` | `4px` | `4px` |
+| `--space-2` | `8px` | `8px` |
+| `--space-3` | `12px` | `12px` |
+| `--space-4` | `16px` | `16px` |
+| `--space-6` | `24px` | `24px` |
+| `--space-8` | `32px` | `32px` |
+| `--space-12` | `48px` | `48px` |
+| `--radius-sm` | `6px` | `6px` |
+| `--radius-md` | `12px` | `12px` |
+| `--radius-lg` | `20px` | `20px` |
+| `--radius-full` | `999px` | `999px` |
+
+---
+
+## 13. Browser Floor and Measured Safari Differences
+
+### 13.1 Browser Floor
+
+Companion embedding requires **Chromium 83+**, **Firefox 90+**, or **Safari 16.4+** (the first versions supporting both `Cross-Origin-Opener-Policy` and Fetch Metadata `Sec-Fetch-*`).
+
+### 13.2 Measurement Provenance
+
+Browser behaviour was measured across:
+- **Chromium 158/159** and **Firefox 159** (Playwright headless),
+- **Playwright WebKit 27.2 (Windows build)** — *not real Safari*,
+- **Real macOS 27.2.1 / Safari 27.2 (22625.2.8.11.9)** — both automated (`safaridriver`) and normal-window hand run with trusted CA and real user clicks (2026-12-01),
+- **iOS 27.2 iPhone 17 Simulator** — hand run with trusted CA (2026-12-01).
+
+**Remaining verification:** A hand re-check on a physical iPhone/iPad and the remaining Safari checklist lines (`BT-A3` shell-side popup lines, `BT-A7` iOS line 8, and non-loopback macOS `M9` HTTPS echo) are tracked for T31.25 against the built node.
+
+### 13.3 Safari Differences 3–8 and Mandatory Companion Rules
+
+| Diff | Measured Behaviour | Evidence | Contract Rule |
+|---|---|---|---|
+| **3** | Same-site frame receives companion's `__Host-` `SameSite=Strict` cookie on navigation and `fetch`, **but `localStorage` is partitioned from a direct visit** (`null`). | macOS Safari 27.2 (automated + normal window), iOS 27.2 Simulator | **MUST NOT** rely on sharing `localStorage` between an embedded frame and a direct tab; persist user state and preferences server-side behind the `__Host-` session cookie. |
+| **4** | *(Stage 2 B4 only)* An image with `referrerpolicy="unsafe-url"` inside an opaque sandboxed frame sent the full URL (path + query) cross-origin. | Playwright WebKit 27.2, macOS Safari 27.2 (both runs), iOS 27.2 Simulator | Stage 2 companions MUST treat `WrenDNS-Prefix` as a secret and MUST NOT relax `Referrer-Policy` on cross-origin subresources. |
+| **5 & 8** | Script `top.location` is blocked (`SecurityError`), **but a real user click on `<a target="_top">` or `<form target="_top">` inside the sandboxed frame navigates the shell tab away**, and Safari carries the frame's sandbox into that tab so WrenDNS's `COOP: same-origin` blocks navigating back to WrenDNS in that tab (Back/reload fail; user must open a new tab). | macOS Safari 27.2 (normal window, real clicks) and iOS 27.2 Simulator | **MUST NOT** render `<a target="_top">` or `<form target="_top">` in embedded companion documents. Use `open_node`, `open_tab`, or `target="_blank"` instead. |
+| **6** | On non-loopback plain HTTP, `__Host-` cookies are neither visible to `document.cookie` nor sent back on plain HTTP, and no `Sec-Fetch-*` headers are sent (whether stored silently for HTTPS remains to verify via `/m9/echo` in T31.25). | macOS Safari 27.2 (automated) and iOS 27.2 Simulator | Plain-HTTP shells never embed frames or issue tickets. |
+| **7** | *(Stage 2 B4 only)* Playwright WebKit stalled the node page behind 6 slow frame requests (~19 s), whereas real macOS Safari 27.2 (2–3 ms) and iOS 27.2 Simulator (8 ms) did not stall through the bench proxy/tunnel. | Playwright WebKit 27.2 vs macOS Safari 27.2 & iOS 27.2 Simulator | Stage 2 keeps the 4-in-flight ceiling defensively until the node API speaks HTTP/2. |
+
+*(Note: Playwright WebKit's cross-site `SameSite=Strict` cookie leak — Difference 1 — does **not** occur in real Safari 27.2.)*
+
+---
+
+## 14. Licensed Companions and Cloud-Signed Entitlements
+
+- **Free companions** omit `product` and work on unlinked clusters with no cloud dependency.
+- **Licensed companions** (such as WrenHub or commercial third-party companions) declare `product` (`^[a-z][a-z0-9.-]{1,63}$`). Licensed companions require the cluster to be linked to WrenDNS Cloud; uploaded licence files on unlinked nodes are never supported.
+- **Version 1 status (before T36.18 / T31.21 entitlement lands):** `GET /api/v1/companions/self/entitlement` answers `404 not_in_version_1`, and nodes refuse enabling entries with `product` (`companion_needs_cloud_link` / `companion_not_licensed`).
+- **Companion enforcement once entitlements are live:** Because WrenDNS is AGPL, the node's daily entitlement check is UX only — **enforcement lives in the licensed companion**:
+  1. Fetch the cloud-signed entitlement statement and ADR-1062 platform key manifest from `GET /api/v1/companions/self/entitlement` (using the companion token).
+  2. Verify the key manifest against the published offline root Ed25519 public keys, verify the entitlement signature under a non-revoked key authorized for scope `entitlement`, verify `product`, optional `clusters`, monotonic `sequence`, and `not_after` plus grace bounds (capped at **7 days billing grace** and **30 days offline grace**).
+  3. Verify on every ticket (and Stage 2 assertion) that `tenant` is present and equals the entitlement's `tenant`; refuse missing or mismatched `tenant` with `403 ticket_tenant` (or `403 not_licensed` when unlicensed/expired).
+
+---
+
+## 15. STAGE 2 — Not in Version 1: Pass-Through (B4) Rules
+
+> **STAGE 2 — NOT IN VERSION 1.** Remote companion access through the WrenDNS cloud relay using the sandboxed pass-through (Option B4) is deferred to Stage 2 (tasks T31.26–T31.29). Nothing in this section is active in Contract v1; version 1 companions omit `request_headers` and `blocked_paths` and ignore `prefix_shape`.
+
+When Stage 2 is enabled for relayed shells (`allow_relay: true`):
+
+- **URL space:** Browser traffic is proxied under `/c/<id>/p/<pass>/<path>?<query>` (stripped to `/<path>?<query>` upstream); API-client traffic with single-scope `companion:<id>:<max_role>` tokens uses `/c/<id>/a/<path>?<query>`.
+- **Added headers:** `WrenDNS-Assertion`, `WrenDNS-Prefix`, `WrenDNS-Embed` (`frame` or `client`), `WrenDNS-Theme` (`light` or `dark`), `WrenDNS-Origin` (exact shell origin), `WrenDNS-Contract: 1`, `WrenDNS-Request-Id`.
+- **`WrenDNS-Assertion`** ([`assertion-claims.schema.json`](schemas/assertion-claims.schema.json), [`vectors/assertion-vectors.json`](vectors/assertion-vectors.json)): compact JWS (`alg: "EdDSA"`, `typ: "wrendns-companion-assertion+jwt"`), `exp - iat <= 30` (10 s leeway; failed time check MUST return code `assertion_time`), `via: "lan" | "relay"`, `kind: "user" | "client"`, `cip` (client IP; `X-Forwarded-For` never sent), `htm` (method), `htu` (exact raw upstream request-target bytes, no `?` on empty query), `jti` single-use cache (60 s).
+- **Mandatory B4 companion rules:**
+  1. Write `<base href="<WrenDNS-Prefix>">` on every HTML response (root and SPA fallback) and use prefix-relative URLs.
+  2. Route by query or hash, never by path (WebKit throws `SecurityError` on `pushState` path changes in opaque frames).
+  3. Write explicit origin from `WrenDNS-Origin` in CSP `connect-src` / `base-uri` — never `'self'` (WebKit blocks `connect-src 'self'`). Send no `frame-ancestors` or `sandbox` (node strips them and appends its own).
+  4. Keep no browser storage (`localStorage`, `sessionStorage`, `document.cookie`, IndexedDB all throw in opaque frames); key session state server-side by `sid` and preferences by user key.
+  5. Keep at most **4 requests in flight** per page (SSE included); SSE heartbeats at least every 15 s; no WebSocket (`501 upgrade_unsupported`).
+  6. Static asset `Cache-Control` `max-age` <= 8 hours (pass lifetime). Handle `401` + `WrenDNS-Proxy-Error: pass_expired` with `reauth`.
+  7. Declare local sign-in/setup prefixes in `blocked_paths` (max 8) and custom `x-*` headers in `request_headers` (max 8).
+  8. Never leak `WrenDNS-Prefix` or `location.href` to third parties or relax `Referrer-Policy` (Safari Difference 4).
+  9. Show the companion's own address (never `location.origin`) when giving clients connection URLs (MCP, CA cert).
+
+---
+
+## 16. Common Rules, Option A Summary, and Companion Checklist
+
+### 16.1 Common & Option A Duties
+
+- **Common (A and Stage 2):** Serve `manifest` and `health` before SPA fallback without redirects; never change state on `GET`/`HEAD` (access logging allowed) and render `route_from: "load"` as view-only; keep role table and hourly key refresh; keep companion's own console off every node's host; use `<dialog>` instead of `alert`/`confirm`/`prompt`/`print` (no `allow-modals`); never treat the node's IP as proof a browser is local; keep endpoint-agent listeners completely outside this contract and independent of node availability; never ask for a WrenDNS password or code inside the pane.
+- **API clients under A:** Companion API clients and MCP servers stay at the companion's own address with the companion's own tokens, or may optionally verify single-scope `companion:<id>:<max_role>` node tokens via `POST /api/v1/companions/self/introspect`. A companion NEVER receives a full WrenDNS token.
+
+### 16.2 Version 1 Implementation Checklist
+
+1. Serve `manifest`, `health`, and `revoke` before any SPA fallback without redirects; return `404` on non-literal encoded contract paths.
+2. Serve static `embed` and `launch` (refusing `step_up=1`), generated `callback`, `frame-origins`, `session`, `pre-session`, `handoff`, and `end` over HTTPS only.
+3. Implement the 11 ticket checks in exact order with shared `jti`, pre-session, pending-replacement, pending-step-up, and remembered-`ended` stores; pass all vectors in [`vectors/ticket-vectors.json`](vectors/ticket-vectors.json).
+4. Implement per-member key merging, strict-majority `Self` and member-list merging, `revoke` refresh, token rotation reactions (`token_rotated`, `token_already_pulled`, `token_invalid`, `companion_removed`), and encrypted storage of the pairing bundle.
+5. Provide companion admin settings to import a new pairing bundle and accept a P4 tenant change.
+6. Implement P1 one-session rules (`LocalChoice` pending replacement + confirm, `WrenDNS-Embedded`/`WrenDNS-Sid` 409 responses, `303` to `embed` on framed local session, `__Host-`-only cookie reading on HTTPS, ended-sessions polling every 1–5 min, and 15-min poll-failing enforcement).
+7. Implement per-document embed mode (`window.parent !== window`, `doc_id`), `wrendns.companion/1` messages (using [`wrendns-companion.js`](wrendns-companion.js) or equivalent), single-flight `401 -> reauth`, `open_tab`, `step_up`, server-side state (Safari Difference 3), and zero `target="_top"` links/forms (Safari Differences 5 & 8).
+8. Drive `frame-ancestors` strictly from `Self` / pairing bundle (`'none'` when disabled, removed, or on local sign-in/`launch`/`callback`).
+9. Store actor source (`iss`, `sub`, `node`) separately from `name`, display a source mark, refuse local usernames ending in that mark, and key users by `(iss, sub)` with P4 tenant checking.
+
+### 16.3 Running the Conformance Suite
+
+```bash
+node tools/companion-conformance/test.mjs
+```
+
+The conformance stub (`tools/companion-conformance/stub.mjs`) is reusable as a live HTTPS companion server for node and Playwright integration tests (T31.22, T31.24, T31.25).

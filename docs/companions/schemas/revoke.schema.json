@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.wrendns.com/schemas/companions/v1/revoke.schema.json",
+  "title": "WrenDNS Companion Revocation Hint v1",
+  "description": "POST /.well-known/wrendns-companion/v1/revoke carries an empty HTTP body on the wire (0 bytes, answered 204 at once). When represented in JSON it is strictly the empty object {} with no token, key, or member list, because the hint carries no authority of its own. Contract v1 (API-906, ADR-1121).",
+  "type": "object",
+  "maxProperties": 0,
+  "additionalProperties": false
+}
