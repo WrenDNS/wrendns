@@ -36,6 +36,7 @@ pub mod guarded_api;
 #[cfg(test)]
 mod guarded_tests;
 pub mod heatmap;
+pub mod hosted_api;
 pub mod identify_api;
 pub mod kubernetes_api;
 pub mod latency_heatmap;
@@ -1973,195 +1974,255 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         // REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status read (MCP `cloud_status`).
         .merge(cloud_api::read_routes(Arc::clone(&backend)))
         .route_layer(from_fn(auth::routes::require_viewer));
-    let protected = data
-        .merge(auth::routes::self_service(Arc::clone(&auth)))
-        // REQ: API-002, API-010 — configuration changes need operator (or a `write` token).
-        .merge(
-            config_api::routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: DNS-006, OPS-011, OPS-012, DNS-011, FLT-004, CLU-014 (T27.2, T27.11, ADR-1006) — the
-        // per-node sections and the small settings: operators at least (the plans refuse the rest).
-        .merge(
-            config_api::node_settings_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: FLT-004 — "update lists now" needs operator (agents: config:write:lists).
-        .merge(
-            lists_api::routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: FLT-901 (T24.29) — a group's content: operators (agents plan, an operator approves).
-        .merge(
-            categories_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: DSC-919 (T31.10a) - the CMDB companion's display hint: operators (agents:
-        // cmdb:writeback).
-        .merge(
-            cmdb_hint_api::routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: DSC-903 (T31.2) — link, unlink, merge and split: operators (no agent scope, T31.5).
-        .merge(
-            cmdb_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: DSC-918 (T31.9b, ADR-1118) — the observation feed: operators (agents: `cmdb:observe`,
-        // in no default or wildcard grant).
-        .merge(
-            observations_api::routes(Arc::clone(&backend))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: DSC-004 (T25.6, ADR-1002) — the SNMP test sends packets to a device: admin (agents:
-        // ops:discovery_test).
-        .merge(
-            discovery_api::routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: FLT-004 (T24.28) — turning the lists a prune plan names off needs operator, and a
-        // person: agent tokens only read the plan.
-        .merge(
-            lists_overlap::write_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: DNS-006 (T6.13) — flushing the cache needs operator (agents: ops:cache).
-        .merge(
-            cache_api::flush_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: AGT-007 (T7.1) — operators approve or reject agents' plans.
-        .merge(
-            plans::decide_routes(Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: OBS-014 — acknowledging anomalies needs operator (agents: ops:anomalies).
-        .merge(
-            anomaly_api::routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: OBS-033 — change markers: viewers read, operators add notes (agents:
-        // ops:annotate).
-        .merge(annotations_api::routes(
-            Arc::clone(&backend),
-            Arc::clone(&auth),
-        ))
-        // REQ: FLT-009 (T7.1) — pausing blocking needs operator (agents: ops:pause).
-        .merge(
-            blocking_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: CLU-013 — the rollout settings decide what every node serves: admin (agents:
-        // cluster:admin).
-        .merge(
-            config_api::rollout_settings_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: CLU-013 — promoting, aborting, pinning, and unpinning change what every node
-        // serves: admin (agents: cluster:admin).
-        .merge(
-            rollout_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: CLU-001 (ADR-155) — removing a node changes who is in the cluster: admin (agents:
-        // cluster:admin).
-        .merge(
-            cluster_nodes_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: OPS-010 — maintenance needs operator (agents: ops:maintenance).
-        .merge(
-            maintenance_api::routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        // REQ: CLU-014 — drills need operator (agents: ops:drill).
-        .merge(
-            drill_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        .merge(
-            auth::routes::admin(Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: OPS-004 — "Check now" for updates is an admin action.
-        .merge(
-            Router::new()
-                .route(
-                    "/api/v1/system/update-check",
-                    axum::routing::post(update_check),
-                )
-                .with_state(Arc::clone(&backend))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: CLU-005 — promotion is an admin action (ADR-051).
-        .merge(
-            config_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: OPS-011 (ADR-156) — a support package reads logs and state: admin, no agent scope.
-        .merge(
-            support_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API's settings: operators read
-        // the status (agents: config:read), admins change it (never agents: the token is a
-        // credential).
-        .merge(
-            pihole_api::read_routes(Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        .merge(
-            pihole_api::admin_routes(Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: API-007 (T24.18, ADR-940) — importing a Pi-hole export: admins only, never agents.
-        .merge(
-            pihole_import_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: API-902 (T27.13, ADR-956) — guarded changes: admin sessions only (never agents,
-        // never another token); the handlers refuse those again.
-        .merge(
-            guarded_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: OPS-905, OPS-008 (T51.3 stage 3) — active DHCP Check now probe (admin session only)
-        // and lease release (admin only; never agent tokens).
-        .merge(
-            dhcp_actions_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: API-910 (T43.6, ADR-1124 points 18 and 19) — the update plan: operators (agents:
-        // config:read); start, Retry, Continue and Cancel: admin sessions only, with the proof made
-        // at the click (never agents, never another token); the handlers refuse those again.
-        .merge(
-            updates_api::plan_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_operator)),
-        )
-        .merge(
-            updates_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: CLD-901, CLD-902 (T36.5, ADR-1048 point 5) — guarded admin-only WrenDNS Cloud
-        // actions (Link, Unlink, Make a new cloud key, MoveSlugConfirm, Retry, `[cloud]` settings);
-        // LAN interactive admin session only, never for agents (`403 agent_not_allowed`).
-        .merge(
-            cloud_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database's "Update now" and "Delete": admin
-        // sessions only, no agent scope (a node downloading from the internet is an admin's call).
-        .merge(
-            map_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
-                .route_layer(from_fn(auth::routes::require_admin)),
-        )
-        // REQ: API-015 (ADR-903 §4) — stored secrets: operators read metadata, admins set and
-        // clear values (never agents); each route checks its own role.
-        .merge(secrets_api::routes(Arc::clone(&backend), Arc::clone(&auth)))
-        .layer(from_fn_with_state(
-            Arc::clone(&auth),
-            auth::routes::authenticate,
-        ));
+    let protected =
+        data.merge(auth::routes::self_service(Arc::clone(&auth)))
+            .merge(hosted_api::self_service_routes(Arc::clone(&auth)))
+            // REQ: API-002, API-010 — configuration changes need operator (or a `write` token).
+            .merge(
+                config_api::routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: DNS-006, OPS-011, OPS-012, DNS-011, FLT-004, CLU-014 (T27.2, T27.11, ADR-1006) — the
+            // per-node sections and the small settings: operators at least (the plans refuse the rest).
+            .merge(
+                config_api::node_settings_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: FLT-004 — "update lists now" needs operator (agents: config:write:lists).
+            .merge(
+                lists_api::routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: FLT-901 (T24.29) — a group's content: operators (agents plan, an operator approves).
+            .merge(
+                categories_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: DSC-919 (T31.10a) - the CMDB companion's display hint: operators (agents:
+            // cmdb:writeback).
+            .merge(
+                cmdb_hint_api::routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: DSC-903 (T31.2) — link, unlink, merge and split: operators (no agent scope, T31.5).
+            .merge(
+                cmdb_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: DSC-918 (T31.9b, ADR-1118) — the observation feed: operators (agents: `cmdb:observe`,
+            // in no default or wildcard grant).
+            .merge(
+                observations_api::routes(Arc::clone(&backend))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: DSC-004 (T25.6, ADR-1002) — the SNMP test sends packets to a device: admin (agents:
+            // ops:discovery_test).
+            .merge(
+                discovery_api::routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
+            )
+            // REQ: FLT-004 (T24.28) — turning the lists a prune plan names off needs operator, and a
+            // person: agent tokens only read the plan.
+            .merge(
+                lists_overlap::write_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: DNS-006 (T6.13) — flushing the cache needs operator (agents: ops:cache).
+            .merge(
+                cache_api::flush_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: AGT-007 (T7.1) — operators approve or reject agents' plans.
+            .merge(
+                plans::decide_routes(Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: OBS-014 — acknowledging anomalies needs operator (agents: ops:anomalies).
+            .merge(
+                anomaly_api::routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: OBS-033 — change markers: viewers read, operators add notes (agents:
+            // ops:annotate).
+            .merge(annotations_api::routes(
+                Arc::clone(&backend),
+                Arc::clone(&auth),
+            ))
+            // REQ: FLT-009 (T7.1) — pausing blocking needs operator (agents: ops:pause).
+            .merge(
+                blocking_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: CLU-013 — the rollout settings decide what every node serves: admin (agents:
+            // cluster:admin).
+            .merge(
+                config_api::rollout_settings_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
+            )
+            // REQ: CLU-013 — promoting, aborting, pinning, and unpinning change what every node
+            // serves: admin (agents: cluster:admin).
+            .merge(
+                rollout_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
+            )
+            // REQ: CLU-001 (ADR-155) — removing a node changes who is in the cluster: admin (agents:
+            // cluster:admin).
+            .merge(
+                cluster_nodes_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
+            )
+            // REQ: OPS-010 — maintenance needs operator (agents: ops:maintenance).
+            .merge(
+                maintenance_api::routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: CLU-014 — drills need operator (agents: ops:drill).
+            .merge(
+                drill_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            .merge(
+                auth::routes::admin(Arc::clone(&auth)).route_layer(from_fn_with_state(
+                    (Arc::clone(&backend), Arc::clone(&auth)),
+                    auth::routes::require_admin_guarded,
+                )),
+            )
+            // REQ: OPS-004 — "Check now" for updates is an admin action.
+            .merge(
+                Router::new()
+                    .route(
+                        "/api/v1/system/update-check",
+                        axum::routing::post(update_check),
+                    )
+                    .with_state(Arc::clone(&backend))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
+            )
+            // REQ: CLU-005 — promotion is an admin action (ADR-051).
+            .merge(
+                config_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
+            )
+            // REQ: OPS-011 (ADR-156) — a support package reads logs and state: admin, no agent scope.
+            .merge(
+                support_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
+            )
+            // REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API's settings: operators read
+            // the status (agents: config:read), admins change it (never agents: the token is a
+            // credential).
+            .merge(
+                pihole_api::read_routes(Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            .merge(
+                pihole_api::admin_routes(Arc::clone(&auth)).route_layer(from_fn_with_state(
+                    (Arc::clone(&backend), Arc::clone(&auth)),
+                    auth::routes::require_admin_guarded,
+                )),
+            )
+            // REQ: API-007 (T24.18, ADR-940) — importing a Pi-hole export: admins only, never agents.
+            .merge(
+                pihole_import_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
+            )
+            // REQ: API-902 (T27.13, ADR-956) — guarded changes: admin sessions only (never agents,
+            // never another token); the handlers refuse those again.
+            .merge(
+                guarded_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
+            )
+            // REQ: OPS-905, OPS-008 (T51.3 stage 3) — active DHCP Check now probe (admin session only)
+            // and lease release (admin only; never agent tokens).
+            .merge(
+                dhcp_actions_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
+            )
+            // REQ: API-910 (T43.6, ADR-1124 points 18 and 19) — the update plan: operators (agents:
+            // config:read); start, Retry, Continue and Cancel: admin sessions only, with the proof made
+            // at the click (never agents, never another token); the handlers refuse those again.
+            .merge(
+                updates_api::plan_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            .merge(
+                updates_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
+            )
+            // REQ: CLD-901, CLD-902 (T36.5, ADR-1048 point 5) — guarded admin-only WrenDNS Cloud
+            // actions (Link, Unlink, Make a new cloud key, MoveSlugConfirm, Retry, `[cloud]` settings);
+            // LAN interactive admin session only, never for agents (`403 agent_not_allowed`).
+            .merge(
+                cloud_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
+            )
+            // REQ: API-004, API-016, CLD-902 (T36.6) — hosted OIDC subject approvals, node factors,
+            // `max_role` cap, and CT-alert acknowledgement (LAN admin session only; never for agents).
+            .merge(
+                hosted_api::admin_routes(Arc::clone(&auth)).route_layer(from_fn_with_state(
+                    (Arc::clone(&backend), Arc::clone(&auth)),
+                    auth::routes::require_admin_guarded,
+                )),
+            )
+            // REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database's "Update now" and "Delete": admin
+            // sessions only, no agent scope (a node downloading from the internet is an admin's call).
+            .merge(
+                map_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
+            )
+            // REQ: API-015 (ADR-903 §4) — stored secrets: operators read metadata, admins set and
+            // clear values (never agents); each route checks its own role.
+            .merge(secrets_api::routes(Arc::clone(&backend), Arc::clone(&auth)))
+            .layer(from_fn_with_state(
+                Arc::clone(&auth),
+                auth::routes::authenticate,
+            ));
     Router::new()
         .route("/api/v1/openapi.json", get(openapi_json))
         // REQ: CLU-003 (ADR-049) — authenticated by its HMAC signature, not a session.
@@ -2185,6 +2246,7 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
                 ),
             ),
         )
+        .merge(hosted_api::public_routes(Arc::clone(&auth)))
         .merge(auth::routes::public(auth, Arc::clone(&backend)))
         .merge(protected)
         .fallback(fallback)
@@ -2215,7 +2277,7 @@ async fn fallback(
         license(name = "AGPL-3.0-or-later", identifier = "AGPL-3.0-or-later")
     ),
     paths(
-        system_info, system_notice_dismiss, system_health, system_probes, cloud_api::cloud_status, cloud_api::cloud_link_start, cloud_api::cloud_link_poll, cloud_api::cloud_unlink, cloud_api::cloud_new_key, cloud_api::cloud_move_slug, cloud_api::cloud_retry, cloud_api::cloud_update_settings, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::check_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, updates_api::update_status, updates_api::update_plan, updates_api::update_start, updates_api::update_cancel, updates_api::update_retry, updates_api::update_skip, updates_api::update_proof_oidc, updates_api::update_proof_code, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries,
+        system_info, system_notice_dismiss, system_health, system_probes, cloud_api::cloud_status, cloud_api::cloud_link_start, cloud_api::cloud_link_poll, cloud_api::cloud_unlink, cloud_api::cloud_new_key, cloud_api::cloud_move_slug, cloud_api::cloud_retry, cloud_api::cloud_update_settings, hosted_api::hosted_verify, hosted_api::self_totp_setup, hosted_api::self_totp_enable, hosted_api::self_passkey_begin, hosted_api::self_passkey_finish, hosted_api::get_hosted_state, hosted_api::approve_pending, hosted_api::reject_pending, hosted_api::upsert_subject, hosted_api::delete_subject, hosted_api::admin_subject_totp_setup, hosted_api::admin_subject_totp_enable, hosted_api::admin_subject_totp_disable, hosted_api::admin_subject_passkey_begin, hosted_api::admin_subject_passkey_finish, hosted_api::admin_subject_passkey_delete, hosted_api::update_hosted_settings, hosted_api::ack_ct_alert, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::check_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, updates_api::update_status, updates_api::update_plan, updates_api::update_start, updates_api::update_cancel, updates_api::update_retry, updates_api::update_skip, updates_api::update_proof_oidc, updates_api::update_proof_code, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries,
         queries_stream,
         explain, lists, groups, services, clients, upstreams,
         auth::routes::status, auth::routes::setup, auth::routes::login, auth::routes::logout,
@@ -2251,7 +2313,16 @@ async fn fallback(
         auth::routes::TokenInfo, auth::routes::TokenKind, auth::routes::CreateToken, auth::routes::NewToken, auth::routes::DisplayInfo, auth::routes::CreateDisplay, auth::routes::NewDisplay, auth::routes::OpenDisplay, auth::routes::DisplayOpened,
         auth::routes::UserInfo, auth::routes::CreateUser, auth::routes::UpdateUser,
         auth::routes::AuditInfo, auth::routes::AuditPage, auth::routes::AuditVerify,
-        auth::routes::OidcButton, auth::routes::LogoutResult
+        auth::routes::OidcButton, auth::routes::LogoutResult,
+        auth::hosted::SessionOrigin, auth::hosted::SessionAuthKind, auth::hosted::HostClass,
+        auth::hosted::HostedFactorChallenge, auth::hosted::PasskeyAssertionInput,
+        auth::hosted::HostedVerifyRequest, auth::hosted::HostedVerifyResponse,
+        auth::hosted::PasskeyRegisterBeginResponse, auth::hosted::PasskeyRegisterFinishRequest,
+        auth::hosted::HostedPasskeyInfo, auth::hosted::HostedSubjectInfo,
+        auth::hosted::HostedPendingInfo, auth::hosted::CtAlertInfo,
+        auth::hosted::HostedAuthState, auth::hosted::ApprovePendingRequest,
+        auth::hosted::UpsertHostedSubjectRequest, auth::hosted::HostedSettingsUpdateRequest,
+        auth::hosted::CtAlertAckRequest
     )),
     modifiers(&Security),
     security(("session" = []), ("bearer" = []), ("basic" = [])),

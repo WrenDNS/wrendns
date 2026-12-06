@@ -558,6 +558,7 @@ mod tests {
                 }),
                 display: None,
                 relay: None,
+                session: None,
             });
             r
         };

@@ -9,7 +9,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use super::{Fake, app, get, send};
+use super::{Fake, app, get, send, with_session};
 use crate::auth::{RelayContext, ThroughTunnel};
 use crate::cloud_api::{
     CloudActionRequest, CloudBackend, CloudCaller, CloudLinkMemberPreview, CloudLinkPollResponse,
@@ -361,6 +361,7 @@ async fn cld_902_api_agent_token_refused_403_on_every_cloud_write_route() {
 #[tokio::test]
 async fn cld_902_api_relayed_session_refused_403_on_guarded_cloud_routes() {
     let (app, fake) = app();
+    let (rcookie, rcsrf) = app.relayed_hosted_session(crate::auth::Role::Admin);
     let routes: &[(&str, &str, Value)] = &[
         ("POST", "/api/v1/cloud/link/start", json!({})),
         ("GET", "/api/v1/cloud/link/poll/att-1", Value::Null),
@@ -380,7 +381,7 @@ async fn cld_902_api_relayed_session_refused_403_on_guarded_cloud_routes() {
     ];
 
     for (method, uri, body) in routes {
-        let mut req = app.signed_in(method, uri, body.clone());
+        let mut req = with_session(&rcookie, &rcsrf, method, uri, body.clone());
         req.extensions_mut().insert(relay_ctx());
         let (status, _, v) = send(&app, req).await;
         assert_eq!(
@@ -389,7 +390,7 @@ async fn cld_902_api_relayed_session_refused_403_on_guarded_cloud_routes() {
             "relayed {method} {uri}: {v}"
         );
 
-        let mut req2 = app.signed_in(method, uri, body.clone());
+        let mut req2 = with_session(&rcookie, &rcsrf, method, uri, body.clone());
         req2.extensions_mut().insert(ThroughTunnel);
         let (status2, _, v2) = send(&app, req2).await;
         assert_eq!(
@@ -563,12 +564,15 @@ async fn cld_902_api_admin_cloud_actions_and_settings_roundtrip() {
 
     // With allow_remote_admin=true and allow_remote_guarded=false: relayed retry succeeds, while
     // relayed unlink stays 403 remote_not_allowed!
-    let mut retry_relayed = app.signed_in("POST", "/api/v1/cloud/retry", json!({}));
+    let (rcookie, rcsrf) = app.relayed_hosted_session(crate::auth::Role::Admin);
+    let mut retry_relayed =
+        with_session(&rcookie, &rcsrf, "POST", "/api/v1/cloud/retry", json!({}));
     retry_relayed.extensions_mut().insert(relay_ctx());
     let (s, _, v) = send(&app, retry_relayed).await;
     assert_eq!(s, StatusCode::OK, "opted-in remote retry: {v}");
 
-    let mut unlink_relayed = app.signed_in("POST", "/api/v1/cloud/unlink", json!({}));
+    let mut unlink_relayed =
+        with_session(&rcookie, &rcsrf, "POST", "/api/v1/cloud/unlink", json!({}));
     unlink_relayed.extensions_mut().insert(relay_ctx());
     let (s, _, v) = send(&app, unlink_relayed).await;
     assert_eq!(

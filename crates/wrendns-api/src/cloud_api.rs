@@ -642,8 +642,11 @@ fn check_guarded_cloud_caller(
     require_admin_session(&p)?;
     let relayed = is_relayed(ext);
     if relayed {
+        let host_class = auth.effective_host_class(&p, headers, ext);
         let allowed = if allow_via_remote_admin {
-            cloud.cloud_remote_admin_allowed() || cloud.cloud_remote_guarded_allowed()
+            host_class == crate::auth::HostClass::CustomVerified
+                || cloud.cloud_remote_admin_allowed()
+                || cloud.cloud_remote_guarded_allowed()
         } else {
             cloud.cloud_remote_guarded_allowed()
         };
@@ -654,6 +657,12 @@ fn check_guarded_cloud_caller(
             )
             .hint("Sign in to the node's own web UI on your local network."));
         }
+    } else if !crate::auth::routes::session_made_on_lan(auth, &p, ext, headers) {
+        return Err(Problem::new(
+            Code::LanSessionRequired,
+            "WrenDNS Cloud guarded actions require a session created directly on the local network",
+        )
+        .hint("Sign in directly on a local listener from an address inside allowed_admin_networks (not relayed, not public, and not via proxy_protocol)."));
     }
     let ip = remote(auth, ext, headers);
     let actor = auth.actor(&p, ip, reason(headers));

@@ -212,6 +212,24 @@ pub enum Code {
     /// REQ: FLT-901 (T24.29, ADR-994 item 5) — a heavy selection (or one over `[filter]
     /// entry_budget`) needs `confirm=true` after its cost is shown.
     ConfirmRequired,
+    /// REQ: API-004, API-016, CLD-902 (T36.6 AC 6, ADR-1049) — a session created on the local
+    /// network was presented over the cloud relay; sign in through the hosted provider instead.
+    SessionNotRelayed,
+    /// REQ: API-004, CLD-902 (T36.6 AC 4, ADR-1049) — hosted OIDC subject has not yet been
+    /// approved and assigned a local role by an administrator on the local network.
+    PendingApproval,
+    /// REQ: API-004, CLD-902 (T36.6 AC 5, ADR-1049) — relayed hosted sign-in requires a node-held
+    /// second factor (TOTP or passkey) enrolled on the local network.
+    NodeFactorRequired,
+    /// REQ: API-004, CLD-902 (T36.6 AC 8, ADR-1049) — relayed sign-in is blocked while an
+    /// unacknowledged Certificate Transparency alert is active on this node.
+    CtAlertActive,
+    /// REQ: API-004, CLD-902 (T36.6 AC 10, ADR-1049, ADR-1063) — direct write to a synced
+    /// configuration kind over a hosted name is refused; sign the change on the signing page.
+    SigningRequired,
+    /// REQ: API-004, API-016, CLD-902 (T36.6 AC 11, ADR-1049) — this action requires an
+    /// interactive session created directly on the local network (`session_made_on_lan`).
+    LanSessionRequired,
 }
 
 impl Code {
@@ -302,6 +320,12 @@ impl Code {
             Self::OwnedByCategory => "https://wrendns.com/problems/owned_by_category",
             Self::BudgetRefused => "https://wrendns.com/problems/budget_refused",
             Self::ConfirmRequired => "https://wrendns.com/problems/confirm_required",
+            Self::SessionNotRelayed => "https://wrendns.com/problems/session_not_relayed",
+            Self::PendingApproval => "https://wrendns.com/problems/pending_approval",
+            Self::NodeFactorRequired => "https://wrendns.com/problems/node_factor_required",
+            Self::CtAlertActive => "https://wrendns.com/problems/ct_alert_active",
+            Self::SigningRequired => "https://wrendns.com/problems/signing_required",
+            Self::LanSessionRequired => "https://wrendns.com/problems/lan_session_required",
         }
     }
 
@@ -388,6 +412,12 @@ impl Code {
             Self::OwnedByCategory => "Owned by a category",
             Self::BudgetRefused => "The node is too small for that selection",
             Self::ConfirmRequired => "Confirm the cost",
+            Self::SessionNotRelayed => "Session not valid over the remote connection",
+            Self::PendingApproval => "Waiting for administrator approval",
+            Self::NodeFactorRequired => "Node second factor required",
+            Self::CtAlertActive => "Certificate Transparency alert active",
+            Self::SigningRequired => "Signing required for synced configuration",
+            Self::LanSessionRequired => "Local network session required",
         }
     }
 
@@ -411,7 +441,13 @@ impl Code {
             | Self::ReauthFailed
             | Self::LocalFactorRequired
             | Self::RemoteNotAllowed
-            | Self::ReauthRequired => StatusCode::FORBIDDEN,
+            | Self::ReauthRequired
+            | Self::SessionNotRelayed
+            | Self::PendingApproval
+            | Self::NodeFactorRequired
+            | Self::CtAlertActive
+            | Self::SigningRequired
+            | Self::LanSessionRequired => StatusCode::FORBIDDEN,
             Self::Conflict
             | Self::GitopsManaged
             | Self::SimulationBusy

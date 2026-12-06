@@ -1852,6 +1852,239 @@
         }
       }
     },
+    "/api/v1/auth/hosted/passkeys/begin": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Begin node-held passkey registration for the signed-in hosted user.",
+        "description": "Issues a single-use `WebAuthn` registration challenge scoped to the tenant's `<slug>.<suffix>`\nRelying Party ID; requires a session created directly on the local network and refuses agents.",
+        "operationId": "self_passkey_begin",
+        "responses": {
+          "200": {
+            "description": "WebAuthn registration options scoped to `<slug>.<suffix>`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyRegisterBeginResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/passkeys/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Finish node-held passkey registration for the signed-in hosted user.",
+        "description": "Verifies the `WebAuthn` registration response (`ES256` or `EdDSA`) against the pending challenge\nand stores the public key on the node for relayed sign-ins; requires a LAN session.",
+        "operationId": "self_passkey_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyRegisterFinishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedPasskeyInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid passkey payload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/totp/enable": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Enable node-held TOTP for the signed-in hosted user.",
+        "description": "Verifies a 6-digit TOTP code against the staged secret and activates TOTP as a node-held second\nfactor for future relayed sign-ins; requires a LAN session and refuses agents.",
+        "operationId": "self_totp_enable",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "TOTP enabled."
+          },
+          "401": {
+            "description": "Wrong or reused TOTP code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/totp/setup": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Start node-held TOTP enrollment for the signed-in hosted user.",
+        "description": "Generates a fresh TOTP secret and `otpauth://` URI for the signed-in hosted subject; requires\na session created directly on the local network (`session_made_on_lan`) and refuses agents.",
+        "operationId": "self_totp_setup",
+        "responses": {
+          "200": {
+            "description": "Secret and otpauth URL; confirm with `/api/v1/auth/hosted/totp/enable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpSetup"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/verify": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Complete relayed hosted sign-in with a node-held second factor.",
+        "description": "Verifies a node-enrolled TOTP code or `WebAuthn` passkey assertion against the single-use\nchallenge issued by the hosted OIDC callback (bound by the `__Host-wrendns_factor` cookie).\nEnforces per-account relayed step-up lockout across rotating client addresses and refuses while\nan unacknowledged CT alert is active. Sets the relayed session cookie on success.",
+        "operationId": "hosted_verify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verified: relayed session cookie set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedVerifyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Expired challenge, wrong browser binding, or invalid TOTP/passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused (for example, `ct_alert_active` or disabled subject).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed second-factor attempts for this account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -2017,8 +2250,28 @@
           }
         ],
         "responses": {
+          "202": {
+            "description": "Relayed hosted sign-in requires verifying a node-held second factor (`Accept: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedFactorChallenge"
+                }
+              }
+            }
+          },
           "302": {
             "description": "Signed in (to the UI), or back to sign-in with `loginError`; for an update proof, to `/#/cluster?update=done|code|failed`."
+          },
+          "403": {
+            "description": "Hosted sign-in refused (`pending_approval`, `node_factor_required`, or `ct_alert_active` when `Accept: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -2054,6 +2307,16 @@
         "responses": {
           "302": {
             "description": "To the provider's sign-in page."
+          },
+          "403": {
+            "description": "Refused (for example, an active CT alert blocks relayed sign-in).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "404": {
             "description": "Not found.",
@@ -4041,6 +4304,691 @@
           },
           "422": {
             "description": "`privacy_level`: the query log's privacy level hides devices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Inspect hosted sign-in mappings, pending approvals, settings, and CT-alert state (admin only).",
+        "description": "Refused for agent tokens (`403 agent_not_allowed`).",
+        "operationId": "get_hosted_state",
+        "responses": {
+          "200": {
+            "description": "Current hosted sign-in state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedAuthState"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required; refused for agents.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/ct-alert/ack": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Acknowledge an active Certificate Transparency alert on the LAN.",
+        "description": "Clears the unacknowledged CT-alert block and re-enables relayed hosted sign-in after a local\nadministrator inspects the certificate event (REQ: API-004, CLD-902; T36.6 AC 8).",
+        "operationId": "ack_ct_alert",
+        "requestBody": {
+          "description": "Optional acknowledgement note.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CtAlertAckRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "CT alert acknowledged; relayed sign-in re-enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedAuthState"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/pending/{subject}": {
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Reject and remove a pending hosted subject.",
+        "description": "Deletes an unapproved hosted subject from the node's pending queue without creating any local\naccount or role mapping; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "reject_pending",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/pending/{subject}/approve": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Approve a pending hosted subject and assign a local role.",
+        "description": "Moves an unmapped hosted subject out of the pending queue into the node's subject-to-role\ntable with the chosen local role; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "approve_pending",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovePendingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Approved and mapped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedSubjectInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session (`lan_session_required`, `remote_not_allowed`, or `agent_not_allowed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No unexpired pending entry for that subject.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/settings": {
+      "put": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Update node-local hosted sign-in settings.",
+        "description": "Updates node-local `maxRole`, `verifiedCustomHosts`, and `syncAllowlist` controlling hosted\nrole caps and hosted-name write guards; requires an interactive LAN admin session.",
+        "operationId": "update_hosted_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedSettingsUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated hosted sign-in state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedAuthState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid hostname or sync kind.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}": {
+      "put": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Create or update a hosted subject-to-role mapping.",
+        "description": "Maps a portal-minted subject ID (`sub`) to a local role (capped by `maxRole`) or disables an\nexisting subject; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "upsert_subject",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertHostedSubjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedSubjectInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid subject or missing issuer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Revoke a hosted subject mapping, its node factors, and its active sessions.",
+        "description": "Removes the subject from the node's approval table, deletes its TOTP secret and passkeys, and\nimmediately ends all sessions belonging to that subject; requires a LAN admin session.",
+        "operationId": "delete_subject",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/begin": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Begin passkey registration for a mapped hosted subject.",
+        "description": "Issues a single-use `WebAuthn` registration challenge scoped to `<slug>.<suffix>` for an\napproved hosted subject; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_passkey_begin",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "WebAuthn registration options.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyRegisterBeginResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/finish": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Complete passkey registration for a mapped hosted subject.",
+        "description": "Verifies the `WebAuthn` registration response (`ES256` or `EdDSA`) and stores the public key on\nthis node; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_passkey_finish",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyRegisterFinishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedPasskeyInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid passkey payload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/{credential_id}": {
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Revoke a registered passkey for a mapped hosted subject.",
+        "description": "Removes the named passkey credential from this node and ends relayed sessions if the subject\nno longer holds any node factor; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "admin_subject_passkey_delete",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "credential_id",
+            "in": "path",
+            "description": "Passkey credential ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Passkey removed."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/totp": {
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Revoke TOTP for a mapped hosted subject.",
+        "description": "Clears the subject's node-held TOTP secret and ends relayed sessions if no other node-held\nfactor remains enrolled; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_totp_disable",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "TOTP disabled."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/totp/enable": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Confirm and enable TOTP for a mapped hosted subject.",
+        "description": "Verifies a 6-digit TOTP code against the subject's staged secret and enables node-held TOTP\nfor relayed sign-ins; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_totp_enable",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "TOTP enabled."
+          },
+          "401": {
+            "description": "Wrong or reused TOTP code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/totp/setup": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Start TOTP enrollment for a mapped hosted subject.",
+        "description": "Generates a fresh node-held TOTP secret and `otpauth://` URI for an approved hosted subject;\nrequires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_totp_setup",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "TOTP secret and otpauth URL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpSetup"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20241,6 +21189,19 @@
           }
         }
       },
+      "ApprovePendingRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/hosted/pending/{subject}/approve`.",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "additionalProperties": false
+      },
       "AttributionBudget": {
         "type": "object",
         "description": "REQ: OBS-027 — the budget over the window.",
@@ -25189,7 +26150,13 @@
           "not_primary",
           "owned_by_category",
           "budget_refused",
-          "confirm_required"
+          "confirm_required",
+          "session_not_relayed",
+          "pending_approval",
+          "node_factor_required",
+          "ct_alert_active",
+          "signing_required",
+          "lan_session_required"
         ]
       },
       "ConfigChange": {
@@ -25559,6 +26526,59 @@
           "reason": {
             "type": "string",
             "description": "Why it isn't read."
+          }
+        }
+      },
+      "CtAlertAckRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/hosted/ct-alert/ack`.",
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CtAlertInfo": {
+        "type": "object",
+        "description": "Certificate Transparency alert state blocking relayed sign-in until acknowledged on the LAN.",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "acknowledgedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "acknowledgedUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sinceUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -30703,6 +31723,15 @@
           }
         }
       },
+      "HostClass": {
+        "type": "string",
+        "description": "Trust classification of the hostname a request or session uses (REQ: API-004, CLD-902;\nT36.6 AC 3, AC 10; ADR-1049).",
+        "enum": [
+          "direct",
+          "hosted",
+          "custom_verified"
+        ]
+      },
       "HostInfo": {
         "type": "object",
         "description": "One host sample, with sizes in bytes and shares in percent.",
@@ -31046,6 +32075,376 @@
           },
           "latest": {
             "$ref": "#/components/schemas/HostInfo"
+          }
+        }
+      },
+      "HostedAuthState": {
+        "type": "object",
+        "description": "Complete hosted sign-in state returned by `GET /api/v1/cloud/hosted`.",
+        "required": [
+          "maxRole",
+          "ctAlert",
+          "verifiedCustomHosts",
+          "syncAllowlist",
+          "subjects",
+          "pending"
+        ],
+        "properties": {
+          "ctAlert": {
+            "$ref": "#/components/schemas/CtAlertInfo"
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxRole": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostedPendingInfo"
+            }
+          },
+          "rpId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subjects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostedSubjectInfo"
+            }
+          },
+          "syncAllowlist": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "verifiedCustomHosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "HostedFactorChallenge": {
+        "type": "object",
+        "description": "Challenge returned when relayed hosted sign-in requires verifying a node-held second factor.",
+        "required": [
+          "factorRequired",
+          "challenge",
+          "subject",
+          "rpId",
+          "totpAvailable",
+          "passkeyIds",
+          "returnTo",
+          "expiresUnixSeconds"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "expiresUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "factorRequired": {
+            "type": "boolean"
+          },
+          "passkeyIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "returnTo": {
+            "type": "string"
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "totpAvailable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "HostedPasskeyInfo": {
+        "type": "object",
+        "description": "Registered passkey metadata shown in the admin API (never includes private material).",
+        "required": [
+          "credentialId",
+          "label",
+          "rpId",
+          "alg",
+          "signCount",
+          "createdUnixSeconds"
+        ],
+        "properties": {
+          "alg": {
+            "type": "string"
+          },
+          "createdUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "lastUsedUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "signCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "HostedPendingInfo": {
+        "type": "object",
+        "description": "An unmapped hosted subject awaiting LAN administrator approval.",
+        "required": [
+          "subject",
+          "issuer",
+          "emailLabel",
+          "firstSeenUnixSeconds",
+          "lastSeenUnixSeconds",
+          "expiresUnixSeconds"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "emailLabel": {
+            "type": "string",
+            "description": "Always `\"unverified, from the cloud\"`."
+          },
+          "expiresUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "firstSeenUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "lastSeenUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": "string"
+          }
+        }
+      },
+      "HostedSettingsUpdateRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/cloud/hosted/settings`.",
+        "properties": {
+          "maxRole": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "syncAllowlist": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "verifiedCustomHosts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "HostedSubjectInfo": {
+        "type": "object",
+        "description": "An approved hosted subject mapping in `GET /api/v1/cloud/hosted`.",
+        "required": [
+          "subject",
+          "issuer",
+          "role",
+          "effectiveRole",
+          "disabled",
+          "approvedBy",
+          "approvedUnixSeconds",
+          "updatedUnixSeconds",
+          "totpEnabled",
+          "passkeys",
+          "hasNodeFactor"
+        ],
+        "properties": {
+          "approvedBy": {
+            "type": "string"
+          },
+          "approvedUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "effectiveRole": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Effective role after applying `maxRole`."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "emailLabel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Always `\"unverified, from the cloud\"` when `email` is present."
+          },
+          "hasNodeFactor": {
+            "type": "boolean"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "passkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostedPasskeyInfo"
+            }
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Assigned local role before applying `maxRole`."
+          },
+          "subject": {
+            "type": "string"
+          },
+          "totpEnabled": {
+            "type": "boolean"
+          },
+          "updatedUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "HostedVerifyRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/auth/hosted/verify`.",
+        "required": [
+          "challenge"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "passkey": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PasskeyAssertionInput",
+                "description": "`WebAuthn`/passkey assertion signed by a node-registered credential."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "totp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "6-digit TOTP code from the user's node-enrolled authenticator app."
+          }
+        },
+        "additionalProperties": false
+      },
+      "HostedVerifyResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/auth/hosted/verify`.",
+        "required": [
+          "subject",
+          "role",
+          "csrfToken",
+          "expiresUnixSeconds",
+          "returnTo",
+          "factor"
+        ],
+        "properties": {
+          "csrfToken": {
+            "type": "string"
+          },
+          "expiresUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "factor": {
+            "type": "string"
+          },
+          "returnTo": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "subject": {
+            "type": "string"
           }
         }
       },
@@ -37665,6 +39064,121 @@
           }
         }
       },
+      "PasskeyAssertionInput": {
+        "type": "object",
+        "description": "`WebAuthn`/passkey assertion payload for `POST /api/v1/auth/hosted/verify`.",
+        "required": [
+          "credentialId",
+          "clientDataJson",
+          "authenticatorData",
+          "signature"
+        ],
+        "properties": {
+          "authenticatorData": {
+            "type": "string",
+            "description": "Base64url-encoded `WebAuthn` `authenticatorData` bytes."
+          },
+          "clientDataJson": {
+            "type": "string",
+            "description": "Base64url-encoded `clientDataJSON` bytes."
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string",
+            "description": "Base64url-encoded signature bytes (ASN.1 DER for ES256, 64-byte raw for `EdDSA`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasskeyRegisterBeginResponse": {
+        "type": "object",
+        "description": "Response body for beginning node-held passkey registration on the LAN.",
+        "required": [
+          "challenge",
+          "rpId",
+          "rpName",
+          "userId",
+          "userName",
+          "timeoutMs",
+          "pubKeyCredParams"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "pubKeyCredParams": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Supported COSE algorithm identifiers (`-7` ES256, `-8` `EdDSA`)."
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "rpName": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "userId": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          }
+        }
+      },
+      "PasskeyRegisterFinishRequest": {
+        "type": "object",
+        "description": "Request body for finishing node-held passkey registration on the LAN.",
+        "required": [
+          "challenge",
+          "credentialId",
+          "label",
+          "alg",
+          "publicKey",
+          "clientDataJson"
+        ],
+        "properties": {
+          "alg": {
+            "type": "string",
+            "description": "`\"ES256\"` (65-byte uncompressed P-256 point) or `\"EdDSA\"` (32-byte Ed25519 public key)."
+          },
+          "authenticatorData": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional base64url-encoded `authenticatorData` bytes (checked for RP ID hash and UP flag)."
+          },
+          "challenge": {
+            "type": "string"
+          },
+          "clientDataJson": {
+            "type": "string",
+            "description": "Base64url-encoded `clientDataJSON` bytes (`type: \"webauthn.create\"`)."
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-readable credential name (e.g. `\"YubiKey 5\"`)."
+          },
+          "publicKey": {
+            "type": "string",
+            "description": "Base64url-encoded raw public key bytes."
+          }
+        },
+        "additionalProperties": false
+      },
       "PasswordChange": {
         "type": "object",
         "required": [
@@ -40139,6 +41653,24 @@
             "example": "TikTok"
           }
         }
+      },
+      "SessionAuthKind": {
+        "type": "string",
+        "description": "Which sign-in mechanism opened a UI session (REQ: API-004, API-016).",
+        "enum": [
+          "password",
+          "oidc",
+          "hosted_oidc",
+          "display"
+        ]
+      },
+      "SessionOrigin": {
+        "type": "string",
+        "description": "Where a UI session was opened (REQ: API-004, API-016; T36.6 AC 6).",
+        "enum": [
+          "lan",
+          "relayed"
+        ]
       },
       "SetupRequest": {
         "type": "object",
@@ -42936,6 +44468,37 @@
             ]
           }
         }
+      },
+      "UpsertHostedSubjectRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/cloud/hosted/subjects/{subject}`.",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "additionalProperties": false
       },
       "UpstreamChecks": {
         "type": "object",

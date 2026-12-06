@@ -273,13 +273,25 @@ pub(crate) async fn serve(
 pub(crate) async fn only_allowed(
     State(src): State<Arc<Sources>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: axum::extract::Request,
+    mut req: axum::extract::Request,
     next: Next,
 ) -> Response {
     // REQ: CLD-901 (`spec/14` §12.2) — a relayed request is always remote and never admitted
     // through LAN `allowed_networks`.
     if wrendns_api::auth::is_relayed(req.extensions()) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if req
+        .extensions()
+        .get::<wrendns_api::auth::ListenerMeta>()
+        .is_none()
+    {
+        let listen_ip = src.config.load().api.listen.ip();
+        req.extensions_mut()
+            .insert(wrendns_api::auth::ListenerMeta {
+                public: wrendns_config::is_public_address(listen_ip),
+                proxy_protocol: false,
+            });
     }
     if wrendns_policy::is_allowed(&src.allowed.load(), peer.ip()) {
         next.run(req).await

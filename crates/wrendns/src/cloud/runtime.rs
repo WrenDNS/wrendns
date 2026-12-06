@@ -1685,8 +1685,10 @@ async fn serve_relayed_ui(
         correlation_id: guard.header.unique_id,
         from_tunnel_address: guard.header.from_tunnel_address(),
     };
+    let sni_for_req = sni.clone();
     let svc = hyper::service::service_fn(move |mut req: Request<Incoming>| {
         let app = TowerToHyperService::new(app.clone());
+        let sni_for_req = sni_for_req.clone();
         async move {
             // REQ: CLD-901 (`spec/14` §6.1) — UI-name streams never serve `/dns-query`.
             let path = req.uri().path();
@@ -1697,6 +1699,10 @@ async fn serve_relayed_ui(
             req.extensions_mut().insert(TlsConnection);
             req.extensions_mut().insert(ThroughTunnel);
             req.extensions_mut().insert(relay_ctx);
+            if let Some(s) = sni_for_req {
+                req.extensions_mut()
+                    .insert(wrendns_api::auth::RelayedSni(s));
+            }
             let mut resp = app.call(req.map(AxumBody::new)).await?;
             if hsts {
                 resp.headers_mut().insert(

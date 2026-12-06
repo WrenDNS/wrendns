@@ -371,6 +371,19 @@ pub(crate) fn platform_reasons(items: Vec<(&'static str, String)>) -> Vec<Health
         .collect()
 }
 
+/// REQ: API-004, CLD-902 (T36.6 AC 8, ADR-1051 point 6) — an unacknowledged Certificate
+/// Transparency alert raises a severe health reason and blocks relayed sign-in until acknowledged
+/// on the LAN (DNS answering is unaffected).
+pub(crate) fn cloud_ct_alert_reason(detail: Option<&str>) -> HealthReason {
+    let summary = match detail.filter(|d| !d.trim().is_empty()) {
+        Some(d) => format!(
+            "Unacknowledged Certificate Transparency alert ({d}): relayed sign-in is blocked until acknowledged on the local network."
+        ),
+        None => "Unacknowledged Certificate Transparency alert: relayed sign-in is blocked until acknowledged on the local network.".to_owned(),
+    };
+    reason(SEVERE, "cloud_ct_alert", summary, "#/settings?tab=cloud")
+}
+
 fn reason(level: &str, code: &str, summary: String, link: &str) -> HealthReason {
     HealthReason {
         level: level.to_owned(),

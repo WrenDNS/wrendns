@@ -712,6 +712,113 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/hosted/passkeys/begin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin node-held passkey registration for the signed-in hosted user.
+         * @description Issues a single-use `WebAuthn` registration challenge scoped to the tenant's `<slug>.<suffix>`
+         *     Relying Party ID; requires a session created directly on the local network and refuses agents.
+         */
+        post: operations["self_passkey_begin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/hosted/passkeys/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish node-held passkey registration for the signed-in hosted user.
+         * @description Verifies the `WebAuthn` registration response (`ES256` or `EdDSA`) against the pending challenge
+         *     and stores the public key on the node for relayed sign-ins; requires a LAN session.
+         */
+        post: operations["self_passkey_finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/hosted/totp/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable node-held TOTP for the signed-in hosted user.
+         * @description Verifies a 6-digit TOTP code against the staged secret and activates TOTP as a node-held second
+         *     factor for future relayed sign-ins; requires a LAN session and refuses agents.
+         */
+        post: operations["self_totp_enable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/hosted/totp/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start node-held TOTP enrollment for the signed-in hosted user.
+         * @description Generates a fresh TOTP secret and `otpauth://` URI for the signed-in hosted subject; requires
+         *     a session created directly on the local network (`session_made_on_lan`) and refuses agents.
+         */
+        post: operations["self_totp_setup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/hosted/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete relayed hosted sign-in with a node-held second factor.
+         * @description Verifies a node-enrolled TOTP code or `WebAuthn` passkey assertion against the single-use
+         *     challenge issued by the hosted OIDC callback (bound by the `__Host-wrendns_factor` cookie).
+         *     Enforces per-account relayed step-up lockout across rotating client addresses and refuses while
+         *     an unacknowledged CT alert is active. Sets the relayed session cookie on success.
+         */
+        post: operations["hosted_verify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -1610,6 +1717,262 @@ export interface paths {
         get: operations["client_timeline"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect hosted sign-in mappings, pending approvals, settings, and CT-alert state (admin only).
+         * @description Refused for agent tokens (`403 agent_not_allowed`).
+         */
+        get: operations["get_hosted_state"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/ct-alert/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge an active Certificate Transparency alert on the LAN.
+         * @description Clears the unacknowledged CT-alert block and re-enables relayed hosted sign-in after a local
+         *     administrator inspects the certificate event (REQ: API-004, CLD-902; T36.6 AC 8).
+         */
+        post: operations["ack_ct_alert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/pending/{subject}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Reject and remove a pending hosted subject.
+         * @description Deletes an unapproved hosted subject from the node's pending queue without creating any local
+         *     account or role mapping; requires an interactive LAN admin session and refuses agents.
+         */
+        delete: operations["reject_pending"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/pending/{subject}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a pending hosted subject and assign a local role.
+         * @description Moves an unmapped hosted subject out of the pending queue into the node's subject-to-role
+         *     table with the chosen local role; requires an interactive LAN admin session and refuses agents.
+         */
+        post: operations["approve_pending"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update node-local hosted sign-in settings.
+         * @description Updates node-local `maxRole`, `verifiedCustomHosts`, and `syncAllowlist` controlling hosted
+         *     role caps and hosted-name write guards; requires an interactive LAN admin session.
+         */
+        put: operations["update_hosted_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Create or update a hosted subject-to-role mapping.
+         * @description Maps a portal-minted subject ID (`sub`) to a local role (capped by `maxRole`) or disables an
+         *     existing subject; requires an interactive LAN admin session and refuses agents.
+         */
+        put: operations["upsert_subject"];
+        post?: never;
+        /**
+         * Revoke a hosted subject mapping, its node factors, and its active sessions.
+         * @description Removes the subject from the node's approval table, deletes its TOTP secret and passkeys, and
+         *     immediately ends all sessions belonging to that subject; requires a LAN admin session.
+         */
+        delete: operations["delete_subject"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/begin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin passkey registration for a mapped hosted subject.
+         * @description Issues a single-use `WebAuthn` registration challenge scoped to `<slug>.<suffix>` for an
+         *     approved hosted subject; requires an interactive LAN admin session and refuses agent tokens.
+         */
+        post: operations["admin_subject_passkey_begin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete passkey registration for a mapped hosted subject.
+         * @description Verifies the `WebAuthn` registration response (`ES256` or `EdDSA`) and stores the public key on
+         *     this node; requires an interactive LAN admin session and refuses agent tokens.
+         */
+        post: operations["admin_subject_passkey_finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/{credential_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a registered passkey for a mapped hosted subject.
+         * @description Removes the named passkey credential from this node and ends relayed sessions if the subject
+         *     no longer holds any node factor; requires an interactive LAN admin session and refuses agents.
+         */
+        delete: operations["admin_subject_passkey_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke TOTP for a mapped hosted subject.
+         * @description Clears the subject's node-held TOTP secret and ends relayed sessions if no other node-held
+         *     factor remains enrolled; requires an interactive LAN admin session and refuses agent tokens.
+         */
+        delete: operations["admin_subject_totp_disable"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/totp/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm and enable TOTP for a mapped hosted subject.
+         * @description Verifies a 6-digit TOTP code against the subject's staged secret and enables node-held TOTP
+         *     for relayed sign-ins; requires an interactive LAN admin session and refuses agent tokens.
+         */
+        post: operations["admin_subject_totp_enable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/totp/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start TOTP enrollment for a mapped hosted subject.
+         * @description Generates a fresh node-held TOTP secret and `otpauth://` URI for an approved hosted subject;
+         *     requires an interactive LAN admin session and refuses agent tokens.
+         */
+        post: operations["admin_subject_totp_setup"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6634,6 +6997,10 @@ export interface components {
             /** @description `[api] trusted_proxies`, as in force now: each address or network. */
             trustedProxies: string[];
         };
+        /** @description Request body for `POST /api/v1/cloud/hosted/pending/{subject}/approve`. */
+        ApprovePendingRequest: {
+            role: components["schemas"]["Role"];
+        };
         /** @description REQ: OBS-027 — the budget over the window. */
         AttributionBudget: {
             /**
@@ -8788,7 +9155,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required";
         /** @description What a change to local names or forwarded domains did (or would do, with `dryRun`). */
         ConfigChange: {
             /** @description The entry after (absent after a delete). */
@@ -8954,6 +9321,20 @@ export interface components {
             field: string;
             /** @description Why it isn't read. */
             reason: string;
+        };
+        /** @description Request body for `POST /api/v1/cloud/hosted/ct-alert/ack`. */
+        CtAlertAckRequest: {
+            note?: string | null;
+        };
+        /** @description Certificate Transparency alert state blocking relayed sign-in until acknowledged on the LAN. */
+        CtAlertInfo: {
+            acknowledgedBy?: string | null;
+            /** Format: int64 */
+            acknowledgedUnixSeconds?: number | null;
+            active: boolean;
+            reason?: string | null;
+            /** Format: int64 */
+            sinceUnixSeconds?: number | null;
         };
         /**
          * @description REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,
@@ -11245,6 +11626,12 @@ export interface components {
             to: string;
             values: number[];
         };
+        /**
+         * @description Trust classification of the hostname a request or session uses (REQ: API-004, CLD-902;
+         *     T36.6 AC 3, AC 10; ADR-1049).
+         * @enum {string}
+         */
+        HostClass: "direct" | "hosted" | "custom_verified";
         /** @description One host sample, with sizes in bytes and shares in percent. */
         HostInfo: {
             arch: string;
@@ -11374,6 +11761,101 @@ export interface components {
             /** @description Up to an hour of samples (every 15 s), oldest first. */
             history: components["schemas"]["HostPoint"][];
             latest: components["schemas"]["HostInfo"];
+        };
+        /** @description Complete hosted sign-in state returned by `GET /api/v1/cloud/hosted`. */
+        HostedAuthState: {
+            ctAlert: components["schemas"]["CtAlertInfo"];
+            issuer?: string | null;
+            maxRole: components["schemas"]["Role"];
+            pending: components["schemas"]["HostedPendingInfo"][];
+            rpId?: string | null;
+            subjects: components["schemas"]["HostedSubjectInfo"][];
+            syncAllowlist: string[];
+            verifiedCustomHosts: string[];
+        };
+        /** @description Challenge returned when relayed hosted sign-in requires verifying a node-held second factor. */
+        HostedFactorChallenge: {
+            challenge: string;
+            /** Format: int64 */
+            expiresUnixSeconds: number;
+            factorRequired: boolean;
+            passkeyIds: string[];
+            returnTo: string;
+            rpId: string;
+            subject: string;
+            totpAvailable: boolean;
+        };
+        /** @description Registered passkey metadata shown in the admin API (never includes private material). */
+        HostedPasskeyInfo: {
+            alg: string;
+            /** Format: int64 */
+            createdUnixSeconds: number;
+            credentialId: string;
+            label: string;
+            /** Format: int64 */
+            lastUsedUnixSeconds?: number | null;
+            rpId: string;
+            /** Format: int32 */
+            signCount: number;
+        };
+        /** @description An unmapped hosted subject awaiting LAN administrator approval. */
+        HostedPendingInfo: {
+            email?: string | null;
+            /** @description Always `"unverified, from the cloud"`. */
+            emailLabel: string;
+            /** Format: int64 */
+            expiresUnixSeconds: number;
+            /** Format: int64 */
+            firstSeenUnixSeconds: number;
+            issuer: string;
+            /** Format: int64 */
+            lastSeenUnixSeconds: number;
+            remote?: string | null;
+            subject: string;
+        };
+        /** @description Request body for `PUT /api/v1/cloud/hosted/settings`. */
+        HostedSettingsUpdateRequest: {
+            maxRole?: components["schemas"]["Role"] | null;
+            syncAllowlist?: string[] | null;
+            verifiedCustomHosts?: string[] | null;
+        };
+        /** @description An approved hosted subject mapping in `GET /api/v1/cloud/hosted`. */
+        HostedSubjectInfo: {
+            approvedBy: string;
+            /** Format: int64 */
+            approvedUnixSeconds: number;
+            disabled: boolean;
+            /** @description Effective role after applying `maxRole`. */
+            effectiveRole: components["schemas"]["Role"];
+            email?: string | null;
+            /** @description Always `"unverified, from the cloud"` when `email` is present. */
+            emailLabel?: string | null;
+            hasNodeFactor: boolean;
+            issuer: string;
+            passkeys: components["schemas"]["HostedPasskeyInfo"][];
+            /** @description Assigned local role before applying `maxRole`. */
+            role: components["schemas"]["Role"];
+            subject: string;
+            totpEnabled: boolean;
+            /** Format: int64 */
+            updatedUnixSeconds: number;
+        };
+        /** @description Request body for `POST /api/v1/auth/hosted/verify`. */
+        HostedVerifyRequest: {
+            challenge: string;
+            passkey?: components["schemas"]["PasskeyAssertionInput"] | null;
+            /** @description 6-digit TOTP code from the user's node-enrolled authenticator app. */
+            totp?: string | null;
+        };
+        /** @description Response body for `POST /api/v1/auth/hosted/verify`. */
+        HostedVerifyResponse: {
+            csrfToken: string;
+            /** Format: int64 */
+            expiresUnixSeconds: number;
+            factor: string;
+            returnTo: string;
+            role: components["schemas"]["Role"];
+            subject: string;
         };
         /**
          * @description Which hour a top-K or latency call reads.
@@ -14254,6 +14736,43 @@ export interface components {
              */
             retryBursts: number;
         };
+        /** @description `WebAuthn`/passkey assertion payload for `POST /api/v1/auth/hosted/verify`. */
+        PasskeyAssertionInput: {
+            /** @description Base64url-encoded `WebAuthn` `authenticatorData` bytes. */
+            authenticatorData: string;
+            /** @description Base64url-encoded `clientDataJSON` bytes. */
+            clientDataJson: string;
+            credentialId: string;
+            /** @description Base64url-encoded signature bytes (ASN.1 DER for ES256, 64-byte raw for `EdDSA`). */
+            signature: string;
+        };
+        /** @description Response body for beginning node-held passkey registration on the LAN. */
+        PasskeyRegisterBeginResponse: {
+            challenge: string;
+            /** @description Supported COSE algorithm identifiers (`-7` ES256, `-8` `EdDSA`). */
+            pubKeyCredParams: number[];
+            rpId: string;
+            rpName: string;
+            /** Format: int64 */
+            timeoutMs: number;
+            userId: string;
+            userName: string;
+        };
+        /** @description Request body for finishing node-held passkey registration on the LAN. */
+        PasskeyRegisterFinishRequest: {
+            /** @description `"ES256"` (65-byte uncompressed P-256 point) or `"EdDSA"` (32-byte Ed25519 public key). */
+            alg: string;
+            /** @description Optional base64url-encoded `authenticatorData` bytes (checked for RP ID hash and UP flag). */
+            authenticatorData?: string | null;
+            challenge: string;
+            /** @description Base64url-encoded `clientDataJSON` bytes (`type: "webauthn.create"`). */
+            clientDataJson: string;
+            credentialId: string;
+            /** @description Human-readable credential name (e.g. `"YubiKey 5"`). */
+            label: string;
+            /** @description Base64url-encoded raw public key bytes. */
+            publicKey: string;
+        };
         PasswordChange: {
             currentPassword: string;
             newPassword: string;
@@ -15291,6 +15810,16 @@ export interface components {
             /** @example TikTok */
             name: string;
         };
+        /**
+         * @description Which sign-in mechanism opened a UI session (REQ: API-004, API-016).
+         * @enum {string}
+         */
+        SessionAuthKind: "password" | "oidc" | "hosted_oidc" | "display";
+        /**
+         * @description Where a UI session was opened (REQ: API-004, API-016; T36.6 AC 6).
+         * @enum {string}
+         */
+        SessionOrigin: "lan" | "relayed";
         SetupRequest: {
             /** @description At least 10 characters. */
             password: string;
@@ -16466,6 +16995,13 @@ export interface components {
             /** @description Turn off the user's TOTP (if they lost their device). */
             resetTotp?: boolean | null;
             role?: components["schemas"]["Role"] | null;
+        };
+        /** @description Request body for `PUT /api/v1/cloud/hosted/subjects/{subject}`. */
+        UpsertHostedSubjectRequest: {
+            disabled?: boolean | null;
+            email?: string | null;
+            issuer?: string | null;
+            role: components["schemas"]["Role"];
         };
         /**
          * @description REQ: OBS-019 (ADR-108) — one node's view of its upstreams' answers: second opinions
@@ -18364,6 +18900,206 @@ export interface operations {
             };
         };
     };
+    self_passkey_begin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description WebAuthn registration options scoped to `<slug>.<suffix>`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyRegisterBeginResponse"];
+                };
+            };
+            /** @description Requires a LAN hosted OIDC session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    self_passkey_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyRegisterFinishRequest"];
+            };
+        };
+        responses: {
+            /** @description Registered. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedPasskeyInfo"];
+                };
+            };
+            /** @description Invalid passkey payload. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN hosted OIDC session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    self_totp_enable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpCode"];
+            };
+        };
+        responses: {
+            /** @description TOTP enabled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Wrong or reused TOTP code. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN hosted OIDC session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    self_totp_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Secret and otpauth URL; confirm with `/api/v1/auth/hosted/totp/enable`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpSetup"];
+                };
+            };
+            /** @description Requires a LAN hosted OIDC session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    hosted_verify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostedVerifyRequest"];
+            };
+        };
+        responses: {
+            /** @description Verified: relayed session cookie set. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedVerifyResponse"];
+                };
+            };
+            /** @description Malformed request body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expired challenge, wrong browser binding, or invalid TOTP/passkey. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Refused (for example, `ct_alert_active` or disabled subject). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed second-factor attempts for this account. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     login: {
         parameters: {
             query?: never;
@@ -18483,12 +19219,30 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Relayed hosted sign-in requires verifying a node-held second factor (`Accept: application/json`). */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedFactorChallenge"];
+                };
+            };
             /** @description Signed in (to the UI), or back to sign-in with `loginError`; for an update proof, to `/#/cluster?update=done|code|failed`. */
             302: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Hosted sign-in refused (`pending_approval`, `node_factor_required`, or `ct_alert_active` when `Accept: application/json`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
             };
         };
     };
@@ -18513,6 +19267,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Refused (for example, an active CT alert blocks relayed sign-in). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
             };
             /** @description Not found. */
             404: {
@@ -19989,6 +20752,538 @@ export interface operations {
             };
             /** @description `privacy_level`: the query log's privacy level hides devices. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_hosted_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current hosted sign-in state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedAuthState"];
+                };
+            };
+            /** @description Admin session required; refused for agents. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    ack_ct_alert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Optional acknowledgement note. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CtAlertAckRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description CT alert acknowledged; relayed sign-in re-enabled. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedAuthState"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reject_pending: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    approve_pending: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovePendingRequest"];
+            };
+        };
+        responses: {
+            /** @description Approved and mapped. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedSubjectInfo"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session (`lan_session_required`, `remote_not_allowed`, or `agent_not_allowed`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No unexpired pending entry for that subject. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_hosted_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostedSettingsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated hosted sign-in state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedAuthState"];
+                };
+            };
+            /** @description Invalid hostname or sync kind. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    upsert_subject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertHostedSubjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedSubjectInfo"];
+                };
+            };
+            /** @description Invalid subject or missing issuer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_subject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_passkey_begin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description WebAuthn registration options. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyRegisterBeginResponse"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_passkey_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyRegisterFinishRequest"];
+            };
+        };
+        responses: {
+            /** @description Registered. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedPasskeyInfo"];
+                };
+            };
+            /** @description Invalid passkey payload. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_passkey_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+                /** @description Passkey credential ID */
+                credential_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Passkey removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_totp_disable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description TOTP disabled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_totp_enable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpCode"];
+            };
+        };
+        responses: {
+            /** @description TOTP enabled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Wrong or reused TOTP code. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_totp_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description TOTP secret and otpauth URL. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpSetup"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

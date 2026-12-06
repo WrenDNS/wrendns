@@ -264,6 +264,7 @@ mod tests {
             agent: None,
             display: None,
             relay: None,
+            session: None,
         };
         assert!(admin_session(&p(Role::Admin, session())));
         assert!(!admin_session(&p(Role::Operator, session())));

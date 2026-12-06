@@ -13,6 +13,7 @@ mod cld_902_cloud_api;
 mod flt_901_content;
 mod obs_901_map;
 mod obs_902_geoip;
+mod t36_6_hosted_auth;
 
 /// Records what it was asked for; returns fixed data.
 #[derive(Default)]
@@ -54,6 +55,8 @@ struct Fake {
     /// REQ: CLD-901, CLD-902 (T36.5) — controllable WrenDNS Cloud state for API/MCP tests.
     cloud_state: Mutex<Option<crate::cloud_api::CloudStatus>>,
     cloud_calls: Mutex<Vec<String>>,
+    /// REQ: API-004, CLD-902 (T36.6 AC 10) — accept `ManagedKind::Rule` writes when set.
+    rules_ok: std::sync::atomic::AtomicBool,
 }
 
 /// What the fake's primary did: the rollout `r1`, performed on `pi-a` for `pi-b`.
@@ -407,6 +410,25 @@ impl Backend for Fake {
                     config_version: 7,
                     before: Some(serde_json::json!({})),
                     after: Some(serde_json::json!({})),
+                    recent_queries: 0,
+                    impact: String::new(),
+                    warnings: Vec::new(),
+                    keep_in_git: None,
+                    simulation: None,
+                    node: None,
+                })
+            });
+        }
+        if w.kind == crate::ManagedKind::Rule
+            && self.rules_ok.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            let applied = !w.dry_run;
+            return Box::pin(async move {
+                Ok(crate::model::ConfigChange {
+                    applied,
+                    config_version: 8,
+                    before: None,
+                    after: Some(serde_json::json!({"ok": true})),
                     recent_queries: 0,
                     impact: String::new(),
                     warnings: Vec::new(),
@@ -1258,6 +1280,98 @@ impl TestApp {
     /// A request from the admin's signed-in session.
     fn signed_in(&self, method: &str, uri: &str, body: serde_json::Value) -> Request<Body> {
         with_session(&self.cookie, &self.csrf, method, uri, body)
+    }
+
+    /// REQ: API-004, CLD-902 (T36.6) — creates a verified relayed hosted OIDC session (with a
+    /// node-held TOTP factor enrolled and `max_role` raised to `role`) for testing route-level
+    /// relay guards after AC 6 refuses LAN-made sessions over the relay.
+    fn relayed_hosted_session(&self, role: auth::Role) -> (String, String) {
+        let now = auth_now();
+        let issuer = "https://issuer.wrendns.test";
+        let sub = format!("relayed-{}", role.as_str());
+        if self.auth.oidc().is_none() {
+            let fetch: auth::oidc::Fetch =
+                Arc::new(|_| Box::pin(async { Err("no network in test".to_owned()) }));
+            self.auth.set_oidc(auth::oidc::Oidc::new(
+                auth::oidc::OidcSettings {
+                    public_url: String::new(),
+                    providers: vec![auth::oidc::ProviderSettings {
+                        id: auth::HOSTED_PROVIDER_ID.to_owned(),
+                        name: auth::hosted::HOSTED_PROVIDER_NAME.to_owned(),
+                        issuer: issuer.to_owned(),
+                        client_id: "wrendns-node-test".to_owned(),
+                        client_secret: None,
+                        scopes: vec!["openid".into(), "email".into()],
+                        username_claim: "email".into(),
+                        groups_claim: String::new(),
+                        roles: Vec::new(),
+                        default_role: None,
+                        require_verified_email: false,
+                        hosted: Some(auth::HostedProviderConfig {
+                            tenant_id: "101112131415161718191a1b1c1d1e1f".to_owned(),
+                            slug: "home".to_owned(),
+                            suffix: "wrendns.cloud".to_owned(),
+                            node_name: Some("pi1".to_owned()),
+                            scheme: "https".to_owned(),
+                        }),
+                    }],
+                    mcp: None,
+                },
+                fetch,
+            ));
+        }
+        let hs = self
+            .auth
+            .state()
+            .upsert_hosted_subject(
+                &sub,
+                issuer,
+                role.as_str(),
+                Some("op@example.test"),
+                false,
+                "root",
+                now,
+            )
+            .unwrap();
+        self.auth
+            .state()
+            .set_hosted_totp(&sub, Some(&[7u8; 20]), true, now)
+            .unwrap();
+        if role == auth::Role::Admin {
+            self.auth
+                .state()
+                .update_hosted_settings(Some("admin"), None, None)
+                .unwrap();
+        }
+        let user = self.auth.ensure_hosted_user(&hs, role, now).unwrap();
+        let sess = self
+            .auth
+            .start_session_with_meta(
+                &user,
+                "198.51.100.42".parse().unwrap(),
+                now,
+                wrendns_store::state::SessionMeta {
+                    origin: auth::SessionOrigin::Relayed.as_str(),
+                    auth_kind: auth::SessionAuthKind::HostedOidc.as_str(),
+                    host_class: auth::HostClass::Hosted.as_str(),
+                    node_factor_verified: true,
+                    made_on_lan: false,
+                    hosted_subject: Some(&sub),
+                },
+            )
+            .unwrap();
+        self.auth
+            .state()
+            .set_session_provider(
+                &auth::crypto::secret_hash(&sess.cookie),
+                auth::HOSTED_PROVIDER_ID,
+                issuer,
+            )
+            .unwrap();
+        (
+            format!("{}={}", auth::routes::HOST_COOKIE, sess.cookie),
+            sess.csrf,
+        )
     }
 }
 
@@ -2559,7 +2673,9 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 234 with CLU-903/API-901's GET /dhcp/cluster (T51.6 stage 3).
     // 242 with CLD-901/CLD-902's /cloud/status, /cloud/link/start, /cloud/link/poll/{attempt_id},
     // /cloud/unlink, /cloud/key/new, /cloud/move-slug, /cloud/retry, and /cloud/settings (T36.5 B5).
-    assert_eq!(paths.len(), 242);
+    // 259 with API-004/API-016/CLD-902's 17 hosted sign-in, self-service node-factor, subject
+    // approval, hosted settings, and CT-alert routes (T36.6).
+    assert_eq!(paths.len(), 259);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -6028,6 +6144,7 @@ async fn api_902_api_block_is_for_admins_only() {
             agent,
             display: display.map(str::to_owned),
             relay: None,
+            session: None,
         });
         e
     };

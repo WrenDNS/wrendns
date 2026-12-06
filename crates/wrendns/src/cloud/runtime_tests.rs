@@ -68,6 +68,7 @@ fn test_timeouts() -> Timeouts {
 fn make_inner_tls(dir: &std::path::Path) -> (Arc<CertStore>, CertificateDer<'static>) {
     let names = vec![
         format!("{SLUG}.{SUFFIX}"),
+        format!("*.{SLUG}.{SUFFIX}"),
         format!("{SLUG}-dns.{SUFFIX}"),
         format!("*.{SLUG}-dns.{SUFFIX}"),
     ];
@@ -1423,4 +1424,568 @@ async fn cld_901_relayed_ui_http2_alpn_multiplexed_and_http11_enforces_through_t
 
     let _ = stop_tx.send(true);
     src.cloud.stop().await;
+}
+
+/// REQ: API-004, API-016, CLD-902 (T36.6 AC 7, AC 8) — `auth_setup::oidc_inputs` registers the
+/// node-managed `wrendns-cloud` provider from `cloud/binding.json`; hosted sign-in completes at
+/// `<slug>.<suffix>` both on the LAN and through the fake broker, and at `<node>.<slug>.<suffix>`;
+/// an active CT alert raises severe health (`cloud_ct_alert`) and blocks relayed sign-in.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn cld_902_t36_6_ac7_hosted_signin_completes_through_fake_broker_and_on_lan() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    use tower::ServiceExt as _;
+    use wrendns_api::Backend as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut base = crate::http::tests::sources_in(dir.path());
+    let mut cfg = (**base.config.load()).clone();
+    cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    cfg.node.name = wrendns_config::SafeString::new("pi1").unwrap();
+    cfg.access.allowed_networks = vec![Cidr::parse("127.0.0.0/8").unwrap()];
+    base.allowed = ArcSwap::from_pointee(cfg.access.allowed_networks.clone());
+    base.config = ArcSwap::from_pointee(cfg.clone());
+    base.file_config = ArcSwap::from_pointee(cfg.clone());
+    let src = Arc::new(base);
+
+    let now = crate::pipeline::unix_now();
+    let state = Arc::new(wrendns_store::state::State::in_memory().unwrap());
+    let auth = Arc::new(Auth::new(state, auth::Settings::default()));
+    assert!(src.auth.set(Arc::clone(&auth)).is_ok());
+
+    let ca = Arc::new(TestCa::new(KeyType::Ed25519));
+    let host = format!("tunnel.{SUFFIX}");
+    let mut broker =
+        FakeBroker::start(BrokerOpts::new(Arc::clone(&ca), Arc::clone(&ca), &host)).await;
+
+    let ids = proto::CertIds {
+        tenant_id: decode_hex_16(TENANT_HEX).unwrap(),
+        cluster_id: decode_hex_8(CLUSTER_HEX).unwrap(),
+        node_id: decode_hex_8(NODE_HEX).unwrap(),
+    };
+    let (leaf_cert, leaf_key) = ca.client_cert(&ids, 30);
+    let identity = Identity::open(
+        dir.path(),
+        NodeKind {
+            witness: false,
+            ephemeral: false,
+        },
+    )
+    .unwrap();
+    std::fs::create_dir_all(identity.dir()).unwrap();
+    write_atomic(&identity.dir().join(layout::KEY), leaf_key.secret_der()).unwrap();
+    let pins = PinSet::new(CaKey::from_spki(&ca.spki()).unwrap(), None);
+    identity.save_pins(&pins).unwrap();
+    identity
+        .store_certificate(&[leaf_cert.to_vec(), ca.cert.to_vec()], &pins, &SystemClock)
+        .unwrap();
+    let issuer_url = "https://issuer.wrendns.net";
+    let binding = BindingFile::new(
+        1,
+        1,
+        CloudState {
+            binding: LinkBinding {
+                tenant_id: TENANT_HEX.into(),
+                slug: SLUG.into(),
+                suffix: SUFFIX.into(),
+                tunnel_host: host,
+                issuer_url: issuer_url.into(),
+            },
+            portal_base: None,
+            linked_at: now,
+            linked_by: NODE_HEX.into(),
+            needs_new_key: vec![],
+            removals: vec![],
+            names_seq: 0,
+            names_result: None,
+            unlink: None,
+        },
+    );
+    identity.save_binding(&binding).unwrap();
+
+    // Verify `auth_setup::oidc_inputs` automatically builds the node-managed `wrendns-cloud` provider.
+    let (oidc_settings, skipped) = crate::auth_setup::oidc_inputs(&cfg, &src.secrets);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let hosted_p = oidc_settings
+        .providers
+        .iter()
+        .find(|p| p.id == wrendns_api::auth::HOSTED_PROVIDER_ID)
+        .expect("hosted provider injected from binding.json");
+    assert_eq!(hosted_p.issuer, issuer_url);
+    assert_eq!(
+        hosted_p.hosted.as_ref().unwrap().node_name.as_deref(),
+        Some("pi1")
+    );
+    let client_id = hosted_p.client_id.clone();
+
+    // In-process Ed25519 fake issuer recording every `redirect_uri` sent to `/token`.
+    let rng = SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+    let idp_key = Arc::new(Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap());
+    let codes: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let redirects: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let fetch: wrendns_api::auth::oidc::Fetch = {
+        let idp_key = Arc::clone(&idp_key);
+        let codes = Arc::clone(&codes);
+        let redirects = Arc::clone(&redirects);
+        Arc::new(move |req| {
+            let idp_key = Arc::clone(&idp_key);
+            let codes = Arc::clone(&codes);
+            let redirects = Arc::clone(&redirects);
+            Box::pin(async move {
+                let path = req.uri().path().to_owned();
+                if path == "/.well-known/openid-configuration" {
+                    let doc = serde_json::json!({
+                        "issuer": issuer_url,
+                        "authorization_endpoint": format!("{issuer_url}/authorize"),
+                        "token_endpoint": format!("{issuer_url}/token"),
+                        "jwks_uri": format!("{issuer_url}/jwks"),
+                        "response_types_supported": ["code"],
+                        "subject_types_supported": ["public"],
+                        "id_token_signing_alg_values_supported": ["EdDSA"],
+                    });
+                    return Ok(http::Response::builder()
+                        .status(200)
+                        .body(serde_json::to_vec(&doc).unwrap())
+                        .unwrap());
+                }
+                if path == "/jwks" {
+                    let x = URL_SAFE_NO_PAD.encode(idp_key.public_key().as_ref());
+                    let jwks = serde_json::json!({
+                        "keys": [{ "kty": "OKP", "crv": "Ed25519", "kid": "k1", "alg": "EdDSA", "use": "sig", "x": x }]
+                    });
+                    return Ok(http::Response::builder()
+                        .status(200)
+                        .body(serde_json::to_vec(&jwks).unwrap())
+                        .unwrap());
+                }
+                if path == "/token" {
+                    let body = String::from_utf8_lossy(req.body()).into_owned();
+                    let form: std::collections::HashMap<String, String> = body
+                        .split('&')
+                        .filter_map(|kv| kv.split_once('='))
+                        .map(|(k, v)| (k.to_owned(), url_decode(v)))
+                        .collect();
+                    if let Some(ru) = form.get("redirect_uri") {
+                        redirects.lock().unwrap().push(ru.clone());
+                    }
+                    let tok = form
+                        .get("code")
+                        .and_then(|c| codes.lock().unwrap().remove(c))
+                        .unwrap();
+                    let resp = serde_json::json!({
+                        "access_token": "at",
+                        "token_type": "Bearer",
+                        "expires_in": 300,
+                        "id_token": tok,
+                    });
+                    return Ok(http::Response::builder()
+                        .status(200)
+                        .body(serde_json::to_vec(&resp).unwrap())
+                        .unwrap());
+                }
+                Ok(http::Response::builder()
+                    .status(404)
+                    .body(Vec::new())
+                    .unwrap())
+            })
+        })
+    };
+    auth.start_oidc(oidc_settings, skipped, fetch);
+
+    // Approve `sub-e2e` as operator and enroll node-held TOTP.
+    let totp_secret = vec![0x42u8; 20];
+    auth.state()
+        .upsert_hosted_subject(
+            "sub-e2e",
+            issuer_url,
+            "operator",
+            Some("e2e@example.test"),
+            false,
+            "root",
+            now,
+        )
+        .unwrap();
+    auth.state()
+        .set_hosted_totp("sub-e2e", Some(&totp_secret), true, now)
+        .unwrap();
+
+    let sign_id = |nonce: &str| {
+        let h = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&serde_json::json!({"alg":"EdDSA","typ":"JWT","kid":"k1"})).unwrap(),
+        );
+        let p = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&serde_json::json!({
+                "iss": issuer_url,
+                "sub": "sub-e2e",
+                "aud": client_id,
+                "exp": now + 600,
+                "iat": now,
+                "nonce": nonce,
+                "tenant_id": TENANT_HEX,
+                "email": "e2e@example.test",
+            }))
+            .unwrap(),
+        );
+        let input = format!("{h}.{p}");
+        let sig = idp_key.sign(input.as_bytes());
+        format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
+    };
+
+    let ui_host = format!("{SLUG}.{SUFFIX}");
+    let node_host = format!("pi1.{SLUG}.{SUFFIX}");
+
+    // 1. Complete hosted sign-in on LAN at `<slug>.<suffix>`.
+    let lan_router = crate::http::api_router(Arc::clone(&src), Arc::clone(&auth));
+    let mut lan_start = http::Request::builder()
+        .method(http::Method::GET)
+        .uri("/api/v1/auth/oidc/wrendns-cloud/start")
+        .header(http::header::HOST, &ui_host)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    lan_start
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            5100,
+        ))));
+    lan_start
+        .extensions_mut()
+        .insert(wrendns_api::auth::routes::TlsConnection);
+    let r = lan_router.clone().oneshot(lan_start).await.unwrap();
+    assert_eq!(r.status(), http::StatusCode::FOUND);
+    let loc = r
+        .headers()
+        .get(http::header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let fcookie = r
+        .headers()
+        .get_all(http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|v| v.split(';').next())
+        .find(|kv| kv.starts_with("__Host-wrendns_oidc="))
+        .unwrap()
+        .to_owned();
+    let qp = query_map(&loc);
+    codes
+        .lock()
+        .unwrap()
+        .insert("lan-code".into(), sign_id(&qp["nonce"]));
+    let mut lan_cb = http::Request::builder()
+        .method(http::Method::GET)
+        .uri(format!(
+            "/api/v1/auth/oidc/wrendns-cloud/callback?code=lan-code&state={}",
+            qp["state"]
+        ))
+        .header(http::header::HOST, &ui_host)
+        .header(http::header::COOKIE, fcookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    lan_cb
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            5100,
+        ))));
+    lan_cb
+        .extensions_mut()
+        .insert(wrendns_api::auth::routes::TlsConnection);
+    let r = lan_router.oneshot(lan_cb).await.unwrap();
+    assert_eq!(r.status(), http::StatusCode::FOUND);
+    assert!(
+        r.headers()
+            .get_all(http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|v| v.starts_with("__Host-wrendns_session=")),
+        "LAN hosted sign-in must issue __Host-wrendns_session"
+    );
+
+    // 2. Start tunnel + FakeBroker and complete relayed hosted sign-in on BOTH `<slug>.<suffix>`
+    //    and `<node>.<slug>.<suffix>`!
+    let (inner_store, inner_root) = make_inner_tls(dir.path());
+    let (stop_tx, stop_rx) = watch::channel(false);
+    assert!(
+        src.cloud
+            .start_with_options(
+                &src,
+                &cfg,
+                RuntimeOptions {
+                    connect_override: Some(broker.addr.to_string()),
+                    table_override: Some(AddressTable::for_tests(vec![])),
+                    timeouts: Some(test_timeouts()),
+                    ids_override: Some((ids.cluster_id, ids.node_id)),
+                    ui_tls: Some(ApiTlsSetup {
+                        store: Arc::clone(&inner_store),
+                        hsts: true,
+                        self_signed: true,
+                    }),
+                    dns_tls: Some(inner_store),
+                    ..RuntimeOptions::default()
+                },
+                stop_rx,
+            )
+            .unwrap()
+    );
+    let mut conn = broker.accept().await;
+    let mut ctrl = conn.open_control().await;
+    let _ = ctrl.recv().await.expect("NodeHello");
+    ctrl.send(&TunnelFrame {
+        body: Some(Body::BrokerHello(BrokerHello {
+            protocol: 1,
+            tenant_id: ids.tenant_id.to_vec(),
+            slug: SLUG.into(),
+            ca_rollover: None,
+            renew_only: false,
+        })),
+    })
+    .await;
+    let hb = ctrl.recv().await.expect("Heartbeat");
+    let seq = match hb.body {
+        Some(Body::Heartbeat(h)) => h.seq,
+        other => panic!("expected Heartbeat, got {other:?}"),
+    };
+    ctrl.send(&TunnelFrame {
+        body: Some(Body::HeartbeatAck(HeartbeatAck {
+            seq,
+            broker_time: now * 1000,
+            lease_status: "ok".into(),
+        })),
+    })
+    .await;
+    for _ in 0..40 {
+        if src
+            .cloud
+            .status_snapshot()
+            .is_some_and(|s| s.state == State::Up)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let caller_ip: SocketAddr = format!("{REPORTED_IP}:42000").parse().unwrap();
+    for (idx, target_host) in [&ui_host, &node_host].iter().enumerate() {
+        let idx_u8 = u8::try_from(idx).unwrap();
+        let r = conn
+            .relay(
+                proxy_header(caller_ip, 443, target_host, [0x70 + idx_u8; 16], 1),
+                &[],
+            )
+            .await;
+        assert_eq!(r.status, http::StatusCode::OK);
+        let connector =
+            tokio_rustls::TlsConnector::from(tls_client_config(inner_root.clone(), &[b"http/1.1"]));
+        let tls = connector
+            .connect(
+                ServerName::try_from((*target_host).clone()).unwrap(),
+                r.into_duplex(),
+            )
+            .await
+            .unwrap();
+        let (mut send_req, conn_h1) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls))
+                .await
+                .unwrap();
+        let driver = tokio::spawn(async move {
+            let _ = conn_h1.await;
+        });
+
+        let (st, hdrs, _) = collect_hyper_resp(
+            send_req
+                .send_request(
+                    http::Request::builder()
+                        .method(http::Method::GET)
+                        .uri("/api/v1/auth/oidc/wrendns-cloud/start")
+                        .header(http::header::HOST, *target_host)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, http::StatusCode::FOUND);
+        let loc = hdrs
+            .get(http::header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let flow_cookie = hdrs
+            .get_all(http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|v| v.split(';').next())
+            .find(|kv| kv.starts_with("__Host-wrendns_oidc="))
+            .unwrap()
+            .to_owned();
+        let qp = query_map(&loc);
+        let code = format!("broker-code-{idx}");
+        codes
+            .lock()
+            .unwrap()
+            .insert(code.clone(), sign_id(&qp["nonce"]));
+
+        let (st_cb, hdrs_cb, body_cb) = collect_hyper_resp(
+            send_req
+                .send_request(
+                    http::Request::builder()
+                        .method(http::Method::GET)
+                        .uri(format!(
+                            "/api/v1/auth/oidc/wrendns-cloud/callback?code={code}&state={}",
+                            qp["state"]
+                        ))
+                        .header(http::header::HOST, *target_host)
+                        .header(http::header::COOKIE, flow_cookie)
+                        .header(http::header::ACCEPT, "application/json")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_cb, http::StatusCode::ACCEPTED, "{body_cb}");
+        let ch_json: serde_json::Value = serde_json::from_str(&body_cb).unwrap();
+        let challenge = ch_json["challenge"].as_str().unwrap().to_owned();
+        let factor_cookie = hdrs_cb
+            .get_all(http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|v| v.split(';').next())
+            .find(|kv| kv.starts_with("__Host-wrendns_factor="))
+            .unwrap()
+            .to_owned();
+        let totp_code = rfc6238_totp(&totp_secret, now + u64::from(idx_u8) * 30);
+
+        let (st_v, hdrs_v, body_v) = collect_hyper_resp(
+            send_req
+                .send_request(
+                    http::Request::builder()
+                        .method(http::Method::POST)
+                        .uri("/api/v1/auth/hosted/verify")
+                        .header(http::header::HOST, *target_host)
+                        .header(http::header::COOKIE, factor_cookie)
+                        .header(http::header::CONTENT_TYPE, "application/json")
+                        .body(axum::body::Body::from(
+                            serde_json::json!({ "challenge": challenge, "totp": totp_code })
+                                .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_v, http::StatusCode::OK, "{body_v}");
+        let sess_cookie = hdrs_v
+            .get_all(http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|v| v.split(';').next())
+            .find(|kv| kv.starts_with("__Host-wrendns_session="))
+            .unwrap()
+            .to_owned();
+
+        let (st_me, _, body_me) = collect_hyper_resp(
+            send_req
+                .send_request(
+                    http::Request::builder()
+                        .method(http::Method::GET)
+                        .uri("/api/v1/auth/me")
+                        .header(http::header::HOST, *target_host)
+                        .header(http::header::COOKIE, sess_cookie)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_me, http::StatusCode::OK, "{body_me}");
+        assert!(body_me.contains("\"operator\""), "{body_me}");
+
+        drop(send_req);
+        let _ = tokio::time::timeout(Duration::from_secs(3), driver).await;
+    }
+
+    // Verify all 3 redirect URIs recorded by the fake issuer matched the exact allowlisted hosts!
+    let seen_redirects = redirects.lock().unwrap().clone();
+    assert_eq!(
+        seen_redirects,
+        vec![
+            format!("https://{ui_host}/api/v1/auth/oidc/wrendns-cloud/callback"),
+            format!("https://{ui_host}/api/v1/auth/oidc/wrendns-cloud/callback"),
+            format!("https://{node_host}/api/v1/auth/oidc/wrendns-cloud/callback"),
+        ]
+    );
+
+    // 3. CT alert raises severe health (`cloud_ct_alert`) on `ApiBackend::health()`.
+    auth.raise_ct_alert("unknown CT cert", now).unwrap();
+    let backend = crate::api_backend::ApiBackend {
+        src: Arc::clone(&src),
+    };
+    let h = backend.health();
+    assert_eq!(h.level, "severe", "{h:?}");
+    assert!(
+        h.reasons
+            .iter()
+            .any(|r| r.code == "cloud_ct_alert" && r.level == "severe"),
+        "{h:?}"
+    );
+
+    let _ = stop_tx.send(true);
+    src.cloud.stop().await;
+}
+
+fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(hex) = std::str::from_utf8(&b[i + 1..i + 3])
+            && let Ok(v) = u8::from_str_radix(hex, 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_map(url: &str) -> std::collections::HashMap<String, String> {
+    url.split_once('?')
+        .map(|(_, q)| q)
+        .unwrap_or_default()
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (k.to_owned(), url_decode(v)))
+        .collect()
+}
+
+fn rfc6238_totp(secret: &[u8], unix_secs: u64) -> String {
+    let step = unix_secs / 30;
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret);
+    let tag = ring::hmac::sign(&key, &step.to_be_bytes());
+    let b = tag.as_ref();
+    let offset = usize::from(b[19] & 0x0f);
+    let bin = (u32::from(b[offset] & 0x7f) << 24)
+        | (u32::from(b[offset + 1]) << 16)
+        | (u32::from(b[offset + 2]) << 8)
+        | u32::from(b[offset + 3]);
+    format!("{:06}", bin % 1_000_000)
 }

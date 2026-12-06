@@ -4105,6 +4105,14 @@ impl Op {
             Self::Managed(ManagedKind::TelemetryDnstap, _) => "dnstap_settings",
         }
     }
+    /// REQ: API-004, CLD-902 (T36.6 AC 10; ADR-1049, ADR-1063) — the synced configuration kind
+    /// key checked against `hosted_settings.sync_allowlist`.
+    fn sync_kind(&self) -> &'static str {
+        match self {
+            Self::Managed(ManagedKind::GroupSources, _) => "group",
+            other => other.audit_kind(),
+        }
+    }
     /// REQ: OPS-008 (T51.3) - the DHCP kinds name what a write did: `create`, `update` or `delete`.
     fn names_create_update(&self) -> bool {
         matches!(
@@ -4791,6 +4799,24 @@ async fn write_inner(
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
+    // REQ: API-004, CLD-902 (T36.6 AC 10; ADR-1049, ADR-1063) — over a hosted name, direct writes
+    // from a relayed interactive session to synced configuration kinds are refused with a clear
+    // pointer to the signing page; the same request over a verified custom domain succeeds.
+    if crate::auth::is_relayed(&ext)
+        && matches!(p.via, crate::auth::Via::Session { .. })
+        && auth.effective_host_class(&p, &headers, &ext) == crate::auth::HostClass::Hosted
+        && auth.is_kind_in_sync_allowlist(op.sync_kind())
+    {
+        return Problem::new(
+            Code::SigningRequired,
+            format!(
+                "direct writes to synced configuration kind `{}` are refused over a hosted name",
+                op.sync_kind()
+            ),
+        )
+        .hint("Sign this change on the node's signing page (/#/sign), make it on your local network, or use a verified custom domain.")
+        .into_response();
+    }
     let dry_run = dry.dry_run;
     let simulate = match simulate_opts(&dry, backend.now_unix_seconds()) {
         Ok(s) => s,

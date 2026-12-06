@@ -498,7 +498,8 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     let cloud_non_status = p == "/api/v1/cloud"
         || (p.starts_with("/api/v1/cloud/")
             && !(p == "/api/v1/cloud/status"
-                && (*method == Method::GET || *method == Method::HEAD)));
+                && (*method == Method::GET || *method == Method::HEAD)))
+        || p.starts_with("/api/v1/auth/hosted/");
     ((secret || pihole || providers) && write)
         || updates
         || dhcp_actions

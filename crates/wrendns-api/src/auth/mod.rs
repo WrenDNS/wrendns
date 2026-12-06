@@ -8,8 +8,14 @@
 
 pub mod agent;
 pub mod crypto;
+pub mod hosted;
 pub mod oidc;
 pub mod routes;
+
+pub use hosted::{
+    HOSTED_PROVIDER_ID, HostClass, HostedProviderConfig, ListenerMeta, RelayedSni, SessionAuthKind,
+    SessionOrigin, SessionProvenance,
+};
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -227,6 +233,9 @@ pub struct Principal {
     /// REQ: CLD-901 (`spec/14` §12.2) — set by the auth middleware when the request carries
     /// [`RelayContext`], so audit records carry `relayed: true` and `relayCorrelationId`.
     pub relay: Option<RelayContext>,
+    /// REQ: API-004, API-016, CLD-902 (T36.6, ADR-1049) — provenance recorded when this UI
+    /// session was created (`None` for tokens and HTTP Basic).
+    pub session: Option<SessionProvenance>,
 }
 
 /// REQ: OBS-035 (T14.13) — what a display session may do: read what the wall shows (the
@@ -419,7 +428,10 @@ impl Default for Settings {
             totp_required_roles: Vec::new(),
             setup_token_file: None,
             disable_local_login: false,
-            admin_networks: Vec::new(),
+            admin_networks: vec![
+                (IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 0)), 8),
+                (IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), 128),
+            ],
             break_glass_default: false,
             trusted_proxies: Vec::new(),
         }
@@ -508,6 +520,9 @@ pub struct Auth {
     /// REQ: API-910 (ADR-1125 point 29a) — the browser bindings this node's update proof begins
     /// issued, by hash, until a return uses them or they are 5 minutes old.
     update_bindings: crate::updates_api::IssuedBindings,
+    /// REQ: API-004, CLD-902 (T36.6) — single-use challenges for relayed hosted second-factor
+    /// verification and LAN passkey registration.
+    hosted_challenges: hosted::HostedChallenges,
 }
 
 /// A slot for one password check; given back when dropped.
@@ -601,6 +616,7 @@ impl Auth {
             audit_gap: Mutex::new(None),
             update_plans: crate::updates_api::PlanCallers::default(),
             update_bindings: crate::updates_api::IssuedBindings::default(),
+            hosted_challenges: hosted::HostedChallenges::default(),
         }
     }
 
@@ -683,15 +699,20 @@ impl Auth {
         self.trusted_proxies.store(Arc::new(list));
     }
 
+    /// REQ: API-004, API-016 (T36.6 AC 11, ADR-1049) — true when `ip` lies inside the node's
+    /// configured `allowed_admin_networks`.
+    #[must_use]
+    pub fn in_allowed_admin_networks(&self, ip: IpAddr) -> bool {
+        self.settings
+            .admin_networks
+            .iter()
+            .any(|(n, l)| in_network(ip, *n, *l))
+    }
+
     /// Password sign-in (and HTTP Basic) may be tried from `ip`: always, unless local
     /// sign-in is off, then only from the break-glass admin networks.
     pub fn local_login_allowed(&self, ip: IpAddr) -> bool {
-        !self.settings.disable_local_login
-            || self
-                .settings
-                .admin_networks
-                .iter()
-                .any(|(n, l)| in_network(ip, *n, *l))
+        !self.settings.disable_local_login || self.in_allowed_admin_networks(ip)
     }
 
     /// The refusal for password sign-in from an address outside the break-glass networks.
@@ -1497,17 +1518,34 @@ impl Auth {
         remote: IpAddr,
         now: u64,
     ) -> Result<NewSession, Problem> {
+        let meta = wrendns_store::state::SessionMeta {
+            made_on_lan: self.in_allowed_admin_networks(remote),
+            ..wrendns_store::state::SessionMeta::default()
+        };
+        self.start_session_with_meta(user, remote, now, meta)
+    }
+
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — starts a UI session for `user` recording explicit
+    /// provenance (`SessionMeta`). Blocking.
+    pub fn start_session_with_meta(
+        &self,
+        user: &User,
+        remote: IpAddr,
+        now: u64,
+        meta: wrendns_store::state::SessionMeta<'_>,
+    ) -> Result<NewSession, Problem> {
         let cookie = crypto::random_secret();
         let csrf = crypto::random_secret();
         let expires = now.saturating_add(self.settings.session_ttl_secs);
         self.state
-            .create_session(
+            .create_session_with_meta(
                 &crypto::secret_hash(&cookie),
                 user.id,
                 &csrf,
                 now,
                 expires,
                 Some(&remote.to_string()),
+                meta,
             )
             .map_err(db)?;
         let _ = self
@@ -1598,14 +1636,78 @@ impl Auth {
         if let Some(tid) = &s.display_token {
             return self.by_display_session(&s, tid, id_hash, now, remote, relayed);
         }
+        let origin = SessionOrigin::parse(&s.session_origin);
+        let auth_kind = SessionAuthKind::parse(&s.auth_kind);
+        let host_class = HostClass::parse(&s.host_class);
+        // REQ: API-004, API-016, CLD-902 (T36.6 AC 6, AC 8; ADR-1049) — relayed requests are
+        // blocked while a CT alert is active, and NEVER accept a LAN-made session (only sessions
+        // created over the relay with the hosted issuer and a verified node factor).
+        if relayed {
+            let settings = self.hosted_settings()?;
+            if settings.ct_alert_active {
+                return Err(Problem::new(
+                    Code::CtAlertActive,
+                    "relayed sessions are blocked while an unacknowledged Certificate Transparency alert is active",
+                )
+                .hint("Inspect and acknowledge the CT alert on your local network."));
+            }
+            if origin != SessionOrigin::Relayed {
+                return Err(Problem::new(
+                    Code::SessionNotRelayed,
+                    "a session created on the local network cannot be used over the remote connection",
+                )
+                .hint("Sign in through WrenDNS Cloud on this connection."));
+            }
+            if auth_kind != SessionAuthKind::HostedOidc || !s.node_factor_verified {
+                return Err(Problem::new(
+                    Code::NodeFactorRequired,
+                    "relayed sessions require hosted sign-in with a verified node-held second factor",
+                )
+                .hint("Sign in again through WrenDNS Cloud and complete your node second factor."));
+            }
+        }
         let user = self.active_user(s.user_id)?;
+        let mut role = Role::parse(&user.role).unwrap_or(Role::Viewer);
+        // REQ: API-004, CLD-902 (T36.6 AC 1, AC 2, AC 5) — for hosted OIDC sessions, dynamically
+        // enforce the subject-to-role mapping, `max_role` cap, disabled state, and factor presence.
+        if auth_kind == SessionAuthKind::HostedOidc {
+            let Some(sub) = s.hosted_subject.as_deref() else {
+                let _ = self.state.delete_session(&id_hash);
+                return Ok(None);
+            };
+            let Some(hs) = self.state.hosted_subject(sub).map_err(db)? else {
+                let _ = self.state.delete_session(&id_hash);
+                return Err(Problem::new(
+                    Code::PendingApproval,
+                    "this hosted account is no longer approved on this node",
+                ));
+            };
+            if hs.disabled {
+                let _ = self.state.delete_session(&id_hash);
+                return Err(Problem::new(
+                    Code::Forbidden,
+                    "this hosted account is disabled on this node",
+                ));
+            }
+            if relayed && !self.state.hosted_subject_has_factor(sub).map_err(db)? {
+                let _ = self.state.delete_session(&id_hash);
+                return Err(Problem::new(
+                    Code::NodeFactorRequired,
+                    "this hosted account no longer has an enrolled node-held second factor",
+                ));
+            }
+            let settings = self.hosted_settings()?;
+            let mapped_role = Role::parse(&hs.role).unwrap_or(Role::Viewer);
+            let max_role = Role::parse(&settings.max_role).unwrap_or(Role::Operator);
+            role = mapped_role.min(max_role);
+        }
         // Touch at most once a minute: reads stay reads.
         if now.saturating_sub(s.last_seen) >= 60 {
             let _ = self.state.touch_session(&id_hash, now);
         }
         Ok(Some(Principal {
             user_id: user.id,
-            role: Role::parse(&user.role).unwrap_or(Role::Viewer),
+            role,
             username: user.username,
             via: Via::Session {
                 id_hash,
@@ -1614,6 +1716,15 @@ impl Auth {
             agent: None,
             display: None,
             relay: None,
+            session: Some(SessionProvenance {
+                origin,
+                auth_kind,
+                host_class,
+                node_factor_verified: s.node_factor_verified,
+                made_on_lan: s.made_on_lan,
+                hosted_subject: s.hosted_subject,
+                oidc_issuer: s.oidc_issuer,
+            }),
         }))
     }
 
@@ -1671,6 +1782,15 @@ impl Auth {
             agent: None,
             display: Some(token.name),
             relay: None,
+            session: Some(SessionProvenance {
+                origin: SessionOrigin::Lan,
+                auth_kind: SessionAuthKind::Display,
+                host_class: HostClass::Direct,
+                node_factor_verified: false,
+                made_on_lan: false,
+                hosted_subject: None,
+                oidc_issuer: None,
+            }),
         }))
     }
 
@@ -1810,6 +1930,7 @@ impl Auth {
             agent,
             display: None,
             relay: None,
+            session: None,
         })
     }
 
@@ -1911,6 +2032,7 @@ impl Auth {
             agent: None,
             display: None,
             relay: None,
+            session: None,
         })
     }
 
@@ -1929,7 +2051,16 @@ impl Auth {
                     "agent",
                 )
             }
-            (Via::Session { .. }, None) => (p.username.clone(), "session"),
+            (Via::Session { .. }, None) => {
+                if let Some(prov) = &p.session
+                    && prov.auth_kind == SessionAuthKind::HostedOidc
+                    && let (Some(iss), Some(sub)) = (&prov.oidc_issuer, &prov.hosted_subject)
+                {
+                    (hosted::hosted_actor_name(iss, sub), "oidc")
+                } else {
+                    (p.username.clone(), "session")
+                }
+            }
             (Via::Basic, None) => (p.username.clone(), "basic"),
             (Via::Token { id }, None) => {
                 let token = self

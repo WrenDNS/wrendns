@@ -28,6 +28,7 @@ fn api_003_promotion_is_confirmed_with_the_password() {
         agent: None,
         display: None,
         relay: None,
+        session: None,
     };
     assert_eq!(
         a.confirm(&session, None, None, T0).unwrap_err().code,

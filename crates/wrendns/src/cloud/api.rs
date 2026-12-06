@@ -317,6 +317,11 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
                 status.health_reasons.push(code.to_owned());
             }
         }
+        if sources.auth.get().is_some_and(|a| a.ct_alert_active())
+            && !status.health_reasons.iter().any(|r| r == "cloud_ct_alert")
+        {
+            status.health_reasons.push("cloud_ct_alert".to_owned());
+        }
         status.platform = Some(sources.platform.status_summary(false, now));
         return Ok(status);
     };
@@ -440,6 +445,11 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         if !health_reasons.iter().any(|r| r == code) {
             health_reasons.push(code.to_owned());
         }
+    }
+    if sources.auth.get().is_some_and(|a| a.ct_alert_active())
+        && !health_reasons.iter().any(|r| r == "cloud_ct_alert")
+    {
+        health_reasons.push("cloud_ct_alert".to_owned());
     }
     let platform = Some(sources.platform.status_summary(true, now));
 

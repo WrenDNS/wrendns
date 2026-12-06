@@ -322,6 +322,7 @@ pub(crate) async fn commit_binding(
     .map_err(|e| format!("cloud binding worker failed: {e}"))??;
 
     if changed {
+        src.oidc_changed.notify_one();
         push_to_full_members(cluster, &file).await;
     }
     Ok(file)
@@ -421,6 +422,7 @@ pub(crate) async fn answer_push(
             };
             cluster.set_cloud_binding_head(head);
             if stored {
+                src.oidc_changed.notify_one();
                 let actor = cluster_actor("pushed from primary", Some(&peer));
                 audit_change(
                     &src,
@@ -635,6 +637,7 @@ async fn fetch_from_primary(
             };
             cluster_bg.set_cloud_binding_head(head);
             if stored {
+                src_bg.oidc_changed.notify_one();
                 let actor = cluster_actor("fetched from primary", Some(&peer));
                 audit_change(
                     &src_bg,

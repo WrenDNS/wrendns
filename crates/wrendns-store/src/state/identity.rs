@@ -83,12 +83,54 @@ pub struct IdToken {
     pub display_networks: Option<String>,
 }
 
+/// REQ: API-004, CLU-003 (T36.6) — a mapped hosted OIDC subject and its node-held TOTP factor,
+/// replicated from primary to replicas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdHostedSubject {
+    pub subject: String,
+    pub issuer: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    pub disabled: bool,
+    pub approved_by: String,
+    pub approved_at: u64,
+    pub updated_at: u64,
+    /// Hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_secret: Option<String>,
+    pub totp_enabled: bool,
+    pub totp_last_step: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_enrolled_at: Option<u64>,
+}
+
+/// REQ: API-004, CLU-003 (T36.6) — a node-held passkey registered for a mapped hosted subject.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdHostedPasskey {
+    pub credential_id: String,
+    pub subject: String,
+    pub label: String,
+    pub rp_id: String,
+    pub alg: String,
+    /// Hex.
+    pub public_key: String,
+    pub sign_count: u32,
+    pub created_at: u64,
+}
+
 /// Every identity on the primary, in a stable order (so equal content hashes equally).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identities {
     pub users: Vec<IdUser>,
     pub recovery: Vec<IdRecovery>,
     pub tokens: Vec<IdToken>,
+    /// REQ: API-004, CLU-003 (T36.6) — hosted OIDC subject-to-role mappings and TOTP factors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosted_subjects: Vec<IdHostedSubject>,
+    /// REQ: API-004, CLU-003 (T36.6) — node-held passkeys for hosted subjects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosted_passkeys: Vec<IdHostedPasskey>,
 }
 
 /// What an import changed.
@@ -133,6 +175,7 @@ fn bad(what: &str) -> rusqlite::Error {
 
 impl State {
     /// This node's identities, to publish (the primary).
+    #[allow(clippy::too_many_lines)] // users, codes, tokens, hosted subjects and passkeys in one snapshot
     pub fn export_identities(&self) -> Result<Identities> {
         self.with(|c| {
             let mut st = c.prepare(
@@ -198,10 +241,54 @@ impl State {
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut st = c.prepare(
+                "SELECT subject, issuer, role, email, disabled, approved_by, approved_at,
+                        updated_at, totp_secret, totp_enabled, totp_last_step, totp_enrolled_at
+                 FROM hosted_subjects ORDER BY subject",
+            )?;
+            let hosted_subjects = st
+                .query_map([], |r| {
+                    Ok(IdHostedSubject {
+                        subject: r.get(0)?,
+                        issuer: r.get(1)?,
+                        role: r.get(2)?,
+                        email: r.get(3)?,
+                        disabled: r.get::<_, i64>(4)? != 0,
+                        approved_by: r.get(5)?,
+                        approved_at: u(r.get(6)?),
+                        updated_at: u(r.get(7)?),
+                        totp_secret: r.get::<_, Option<Vec<u8>>>(8)?.map(|b| hex(&b)),
+                        totp_enabled: r.get::<_, i64>(9)? != 0,
+                        totp_last_step: u(r.get(10)?),
+                        totp_enrolled_at: r.get::<_, Option<i64>>(11)?.map(u),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut st = c.prepare(
+                "SELECT credential_id, subject, label, rp_id, alg, public_key, sign_count,
+                        created_at
+                 FROM hosted_passkeys ORDER BY credential_id",
+            )?;
+            let hosted_passkeys = st
+                .query_map([], |r| {
+                    Ok(IdHostedPasskey {
+                        credential_id: r.get(0)?,
+                        subject: r.get(1)?,
+                        label: r.get(2)?,
+                        rp_id: r.get(3)?,
+                        alg: r.get(4)?,
+                        public_key: hex(&r.get::<_, Vec<u8>>(5)?),
+                        sign_count: u32::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
+                        created_at: u(r.get(7)?),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(Identities {
                 users,
                 recovery,
                 tokens,
+                hosted_subjects,
+                hosted_passkeys,
             })
         })
     }
@@ -398,6 +485,121 @@ impl State {
             tx.execute("DELETE FROM tokens WHERE id = ?1", [id])?;
         }
         rep.tokens = ids_seen.len();
+        // REQ: API-004, CLU-003 (T36.6) — hosted OIDC subject mappings and node-held passkeys.
+        let mut hosted_seen = Vec::with_capacity(ids.hosted_subjects.len());
+        for hs in &ids.hosted_subjects {
+            let secret = match &hs.totp_secret {
+                Some(h) => Some(unhex(h).ok_or_else(|| bad("hosted TOTP secret"))?),
+                None => None,
+            };
+            let existing: Option<(i64, bool)> = tx
+                .query_row(
+                    "SELECT totp_last_step, disabled FROM hosted_subjects WHERE subject = ?1",
+                    [&hs.subject],
+                    |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+                )
+                .optional()?;
+            let prev_step = existing.map_or(0, |(step, _)| step);
+            if hs.disabled && existing.is_some_and(|(_, d)| !d) {
+                tx.execute(
+                    "DELETE FROM sessions WHERE hosted_subject = ?1",
+                    [&hs.subject],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO hosted_subjects
+                    (subject, issuer, role, email, disabled, approved_by, approved_at, updated_at,
+                     totp_secret, totp_enabled, totp_last_step, totp_enrolled_at, origin)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'cluster')
+                 ON CONFLICT(subject) DO UPDATE SET
+                    issuer = excluded.issuer,
+                    role = excluded.role,
+                    email = excluded.email,
+                    disabled = excluded.disabled,
+                    approved_by = excluded.approved_by,
+                    approved_at = excluded.approved_at,
+                    updated_at = excluded.updated_at,
+                    totp_secret = excluded.totp_secret,
+                    totp_enabled = excluded.totp_enabled,
+                    totp_last_step = MAX(hosted_subjects.totp_last_step, excluded.totp_last_step),
+                    totp_enrolled_at = excluded.totp_enrolled_at,
+                    origin = 'cluster'",
+                params![
+                    hs.subject,
+                    hs.issuer,
+                    hs.role,
+                    hs.email,
+                    i64::from(hs.disabled),
+                    hs.approved_by,
+                    i(hs.approved_at),
+                    i(hs.updated_at),
+                    secret,
+                    i64::from(hs.totp_enabled),
+                    i(hs.totp_last_step).max(prev_step),
+                    hs.totp_enrolled_at.map(i)
+                ],
+            )?;
+            hosted_seen.push(hs.subject.clone());
+        }
+        let stale_hosted: Vec<String> = {
+            let mut st =
+                tx.prepare("SELECT subject FROM hosted_subjects WHERE origin = 'cluster'")?;
+            st.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .filter(|s| !hosted_seen.contains(s))
+                .collect()
+        };
+        for subject in &stale_hosted {
+            tx.execute("DELETE FROM sessions WHERE hosted_subject = ?1", [subject])?;
+            tx.execute("DELETE FROM hosted_subjects WHERE subject = ?1", [subject])?;
+        }
+        // Passkeys for replicated hosted subjects: upsert primary's (keeping higher sign_count)
+        // and remove stale ones belonging to replicated subjects.
+        for subject in &hosted_seen {
+            let mut pk_seen = Vec::new();
+            for pk in ids.hosted_passkeys.iter().filter(|p| &p.subject == subject) {
+                let pubkey = unhex(&pk.public_key).ok_or_else(|| bad("hosted passkey key"))?;
+                tx.execute(
+                    "INSERT INTO hosted_passkeys
+                        (credential_id, subject, label, rp_id, alg, public_key, sign_count, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(credential_id) DO UPDATE SET
+                        subject = excluded.subject,
+                        label = excluded.label,
+                        rp_id = excluded.rp_id,
+                        alg = excluded.alg,
+                        public_key = excluded.public_key,
+                        sign_count = MAX(hosted_passkeys.sign_count, excluded.sign_count)",
+                    params![
+                        pk.credential_id,
+                        pk.subject,
+                        pk.label,
+                        pk.rp_id,
+                        pk.alg,
+                        pubkey,
+                        i64::from(pk.sign_count),
+                        i(pk.created_at)
+                    ],
+                )?;
+                pk_seen.push(pk.credential_id.clone());
+            }
+            let stale_pks: Vec<String> = {
+                let mut st =
+                    tx.prepare("SELECT credential_id FROM hosted_passkeys WHERE subject = ?1")?;
+                st.query_map([subject], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+                    .into_iter()
+                    .filter(|cid| !pk_seen.contains(cid))
+                    .collect()
+            };
+            for cid in &stale_pks {
+                tx.execute(
+                    "DELETE FROM hosted_passkeys WHERE credential_id = ?1",
+                    [cid],
+                )?;
+            }
+        }
         tx.commit()?;
         Ok(rep)
     }
@@ -633,5 +835,70 @@ mod tests {
             t + 5 >= now,
             "a new row counts as enrolled at the import: {t}"
         );
+    }
+
+    /// REQ: API-004, CLU-003 (T36.6) — hosted subject mappings and node-held passkeys replicate
+    /// from primary to replicas while keeping local-only hosted mappings intact.
+    #[test]
+    fn api_004_t36_6_hosted_subjects_and_passkeys_replicate() {
+        let p = primary();
+        p.upsert_hosted_subject(
+            "portal-sub-1",
+            "https://cloud.wrendns.com",
+            "operator",
+            Some("op@example.test"),
+            false,
+            "admin",
+            100,
+        )
+        .unwrap();
+        p.set_hosted_totp("portal-sub-1", Some(&[4, 5, 6]), true, 101)
+            .unwrap();
+        p.add_hosted_passkey(
+            "cred-1",
+            "portal-sub-1",
+            "YubiKey",
+            "home.wrendns.cloud",
+            "EdDSA",
+            &[9u8; 32],
+            3,
+            102,
+        )
+        .unwrap();
+
+        let r = State::in_memory().unwrap();
+        r.upsert_hosted_subject(
+            "local-only-sub",
+            "https://cloud.wrendns.com",
+            "viewer",
+            None,
+            false,
+            "local-admin",
+            50,
+        )
+        .unwrap();
+        let doc = p.export_identities().unwrap();
+        r.import_identities(&doc).unwrap();
+
+        let got = r.hosted_subject("portal-sub-1").unwrap().unwrap();
+        assert_eq!(got.role, "operator");
+        assert!(got.totp_enabled);
+        assert_eq!(got.totp_secret.as_deref(), Some(&[4, 5, 6][..]));
+        assert_eq!(got.origin, "cluster");
+        let pks = r.list_hosted_passkeys("portal-sub-1").unwrap();
+        assert_eq!(pks.len(), 1);
+        assert_eq!(pks[0].credential_id, "cred-1");
+        assert_eq!(pks[0].sign_count, 3);
+        assert!(
+            r.hosted_subject("local-only-sub").unwrap().is_some(),
+            "local hosted mapping survives replication"
+        );
+
+        // Removing the hosted subject on the primary removes it and its passkeys on the replica.
+        p.delete_hosted_subject("portal-sub-1").unwrap();
+        r.import_identities(&p.export_identities().unwrap())
+            .unwrap();
+        assert!(r.hosted_subject("portal-sub-1").unwrap().is_none());
+        assert_eq!(r.list_hosted_passkeys("portal-sub-1").unwrap().len(), 0);
     }
 }

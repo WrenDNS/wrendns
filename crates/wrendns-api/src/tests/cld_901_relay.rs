@@ -448,11 +448,14 @@ fn cld_901_per_account_step_up_lockout_across_ten_reported_ips() {
 #[tokio::test]
 async fn cld_901_audit_entries_record_relayed_and_correlation_id() {
     let (app, _) = app();
+    let (rcookie, rcsrf) = app.relayed_hosted_session(Role::Operator);
     let cid = [
         0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba,
         0x98,
     ];
-    let mut req = app.signed_in(
+    let mut req = with_session(
+        &rcookie,
+        &rcsrf,
         "POST",
         "/api/v1/blocking/pause",
         serde_json::json!({"minutes": 5}),
@@ -479,7 +482,13 @@ async fn cld_901_audit_entries_record_relayed_and_correlation_id() {
     );
 
     // Relayed without a correlation ID: relayed: true, no relayCorrelationId.
-    let mut req2 = app.signed_in("POST", "/api/v1/blocking/resume", serde_json::json!({}));
+    let mut req2 = with_session(
+        &rcookie,
+        &rcsrf,
+        "POST",
+        "/api/v1/blocking/resume",
+        serde_json::json!({}),
+    );
     req2.extensions_mut()
         .insert(relay([198, 51, 100, 43], None));
     let (s, _, v) = send(&app, req2).await;
@@ -558,6 +567,7 @@ async fn cld_901_mcp_refused_over_relay_and_through_tunnel() {
 #[tokio::test]
 async fn cld_901_guarded_updates_secrets_backups_refused_over_relay() {
     let (app, _) = app();
+    let (rcookie, rcsrf) = app.relayed_hosted_session(Role::Admin);
     let ctx = relay([198, 51, 100, 77], Some([0x33; 16]));
 
     let cases: Vec<(&str, &str, serde_json::Value)> = vec![
@@ -611,7 +621,7 @@ async fn cld_901_guarded_updates_secrets_backups_refused_over_relay() {
     ];
 
     for (method, uri, body) in cases {
-        let mut req = app.signed_in(method, uri, body);
+        let mut req = with_session(&rcookie, &rcsrf, method, uri, body);
         req.extensions_mut().insert(ctx);
         let (s, _, v) = send(&app, req).await;
         assert_eq!(
@@ -642,6 +652,7 @@ async fn cld_901_guarded_updates_secrets_backups_refused_over_relay() {
 #[tokio::test]
 async fn cld_901_users_tokens_totp_setup_refused_over_relay() {
     let (app, _) = app();
+    let (rcookie, rcsrf) = app.relayed_hosted_session(Role::Admin);
     let ctx = relay([198, 51, 100, 77], Some([0x33; 16]));
 
     let cases: Vec<(&str, &str, serde_json::Value)> = vec![
@@ -669,7 +680,7 @@ async fn cld_901_users_tokens_totp_setup_refused_over_relay() {
     ];
 
     for (method, uri, body) in cases {
-        let mut req = app.signed_in(method, uri, body);
+        let mut req = with_session(&rcookie, &rcsrf, method, uri, body);
         req.extensions_mut().insert(ctx);
         let (s, _, v) = send(&app, req).await;
         assert_eq!(

@@ -3518,6 +3518,16 @@ impl Backend for ApiBackend {
                 .platform
                 .health_reasons(self.src.cloud.is_linked(), self.src.cloud.now_unix()),
         ));
+        // REQ: API-004, CLD-902 (T36.6 AC 8, ADR-1051 point 6) — unacknowledged CT alert raises
+        // severe health and blocks relayed sign-in until acknowledged on the LAN (DNS unaffected).
+        if let Some(auth) = self.src.auth.get()
+            && let Ok(hs) = auth.hosted_settings()
+            && hs.ct_alert_active
+        {
+            reasons.push(crate::health::cloud_ct_alert_reason(
+                hs.ct_alert_reason.as_deref(),
+            ));
+        }
         // REQ: OPS-010 — a standalone node in maintenance leaves its own conditions out (in a
         // cluster, the federated health does it from every node's heartbeats).
         let mut maintenance = Vec::new();

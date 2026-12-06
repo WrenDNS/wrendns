@@ -180,7 +180,19 @@ pub(crate) fn oidc_inputs(
                 .collect(),
             default_role: p.default_role.map(role),
             require_verified_email: p.require_verified_email,
+            hosted: None,
         });
+    }
+    // REQ: API-004, API-016, CLD-902 (T36.6, ADR-1049, ADR-1065, ADR-1067) — when linked to
+    // WrenDNS Cloud (and not unlinking), register the hosted portal issuer as a node-managed OIDC
+    // provider with allowlisted redirect URIs (`<slug>.<suffix>` and `<node>.<slug>.<suffix>`).
+    // Group claims are always ignored for this provider; roles come solely from `hosted_subjects`.
+    if !providers
+        .iter()
+        .any(|p| p.id == wrendns_api::auth::HOSTED_PROVIDER_ID)
+        && let Some(hosted) = hosted_oidc_provider(cfg)
+    {
+        providers.push(hosted);
     }
     // REQ: AGT-008 (T7.4) — MCP clients sign in through one provider.
     let mcp = (!o.mcp_provider.is_empty()).then(|| McpOAuth {
@@ -199,6 +211,43 @@ pub(crate) fn oidc_inputs(
         },
         skipped,
     )
+}
+
+fn hosted_oidc_provider(cfg: &Config) -> Option<wrendns_api::auth::oidc::ProviderSettings> {
+    let cloud_kind = crate::cloud::identity::NodeKind {
+        witness: false,
+        ephemeral: cfg.cluster.ephemeral,
+    };
+    let id =
+        crate::cloud::identity::Identity::open(Path::new(cfg.node.data_dir.as_str()), cloud_kind)
+            .ok()?;
+    let bf = id.load_binding().ok()??;
+    if bf.state.unlink.is_some() {
+        return None;
+    }
+    let node_name = (!cfg.node.name.is_empty())
+        .then(|| cfg.node.name.as_str().trim().to_ascii_lowercase())
+        .filter(|n| !n.is_empty());
+    Some(wrendns_api::auth::oidc::ProviderSettings {
+        id: wrendns_api::auth::HOSTED_PROVIDER_ID.to_owned(),
+        name: wrendns_api::auth::hosted::HOSTED_PROVIDER_NAME.to_owned(),
+        issuer: bf.state.binding.issuer_url.clone(),
+        client_id: format!("wrendns-node-{}", bf.state.binding.tenant_id),
+        client_secret: None,
+        scopes: vec!["openid".into(), "email".into()],
+        username_claim: "email".into(),
+        groups_claim: String::new(),
+        roles: Vec::new(),
+        default_role: None,
+        require_verified_email: false,
+        hosted: Some(wrendns_api::auth::HostedProviderConfig {
+            tenant_id: bf.state.binding.tenant_id,
+            slug: bf.state.binding.slug,
+            suffix: bf.state.binding.suffix,
+            node_name,
+            scheme: "https".to_owned(),
+        }),
+    })
 }
 
 /// How long after a change the applier waits for more (a reload and the secret it needs arrive
