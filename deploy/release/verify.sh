@@ -10,8 +10,9 @@ set -eu
 v=${1:?usage: verify.sh <X.Y.Z>}
 repo=${GITHUB_REPOSITORY:-nbacheller/wrendns}
 owner=${repo%%/*}
-image="ghcr.io/$owner/wrendns"
-chart="oci://ghcr.io/$owner/charts/wrendns"
+owner_lower=$(printf '%s' "$owner" | tr '[:upper:]' '[:lower:]')
+image="ghcr.io/$owner_lower/wrendns"
+chart="oci://ghcr.io/$owner_lower/charts/wrendns"
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
