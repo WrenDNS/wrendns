@@ -11,8 +11,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use wrendns_dhcp::rules::checked::{
-    HeadCompareCtx, HeadTracker, checked_predicate_iter_with_mut, compare_peer_heads_with_mut,
-    grant_checked_flag_with_mut, is_checked_with_mut, recheck_on_unseen_active_with_mut,
+    CheckedState, HeadCompareCtx, HeadTracker, checked_predicate_iter_with_mut,
+    compare_peer_heads_with_mut, grant_checked_flag_with_mut, is_checked_with_mut,
+    recheck_on_unseen_active_with_mut,
 };
 use wrendns_dhcp::rules::clock as prod_clock;
 use wrendns_dhcp::rules::contact::{
@@ -34,7 +35,7 @@ use wrendns_dhcp::rules::record::{AdoptOutcome, NewRecordInput, RecordEffect, Ta
 use wrendns_dhcp::rules::sim_mut::SimMut;
 use wrendns_dhcp::rules::start::is_store_lost_on_empty_with_mut;
 use wrendns_dhcp::rules::wait::{WaitBook, w_len_with_mut, widest_iter_with_mut, wl_len_with_mut};
-use wrendns_dhcp::types::{BootMs, NodeId as ProdNodeId, NodeRecord};
+use wrendns_dhcp::types::{BootMs, NodeHeads, NodeId as ProdNodeId, NodeRecord};
 
 use crate::bridge;
 use crate::rng::Rng;
@@ -684,7 +685,7 @@ pub struct Msg {
     /// The sender's own n at the send ("every *n* written before the send").
     pub n_at_send: u64,
     /// The sender's heads, its own current G always included.
-    pub heads: Heads,
+    pub heads: NodeHeads,
     /// Rule 6: whether the sender is settled (its store is readable and its settle deadline passed).
     pub settled: bool,
     /// Rule 2 (F5): how long its settle deadline still lies ahead, as a duration (zero if settled).
@@ -692,7 +693,7 @@ pub struct Msg {
     /// The sender's stored record: (e, v, automatic, voters).
     pub rec_info: Option<(u64, u64, bool, u32)>,
     /// The versions the sender sends (it travels on the lease stream).
-    pub recs: Vec<Record>,
+    pub recs: Vec<NodeRecord>,
     /// The body.
     pub body: Body,
 }
@@ -984,7 +985,7 @@ pub struct Elect {
 #[derive(Clone, Debug, Default)]
 pub struct Peer {
     /// Its last heads.
-    pub heads: Heads,
+    pub heads: NodeHeads,
     /// Its stored record (e, v, automatic, voters).
     pub rec: Option<(u64, u64, bool, u32)>,
     /// When a message of it last arrived (local).
@@ -1377,20 +1378,23 @@ impl Node {
 
     /// Rule 6: "Every message carries the sender's heads, its own current *G* always included,
     /// at *n* = 0 before its first write".
-    fn my_heads(&self, cx: &Cx) -> Heads {
+    fn my_heads(&self, cx: &Cx) -> NodeHeads {
         let gens = bridge::gens_to_prod(self);
-        bridge::prod_to_heads(
-            &self
-                .disk
-                .store
-                .tracker
-                .my_heads_with_mut(&gens, cx.mu.sim_mut()),
-        )
+        self.disk
+            .store
+            .tracker
+            .my_heads_with_mut(&gens, cx.mu.sim_mut())
     }
 
     /// Rule 6: compares peer heads against local generation chain & held heads (driving
     /// `wrendns_dhcp::rules::checked::compare_peer_heads_with_mut`).
-    fn compare_heads(&mut self, cx: &mut Cx, from: NodeId, heads: &Heads, sender_settled: bool) {
+    fn compare_heads(
+        &mut self,
+        cx: &mut Cx,
+        from: NodeId,
+        peer_heads: &NodeHeads,
+        sender_settled: bool,
+    ) {
         let now = self.now(cx);
         let members: Vec<u32> = cx
             .cfg
@@ -1398,11 +1402,18 @@ impl Node {
             .iter()
             .map(|&m| bridge::node_to_prod(m))
             .collect();
-        let removed_until = bridge::removed_until_to_boot(&self.disk.removed_until);
+        let removed_until = if self.disk.removed_until.is_empty() {
+            BTreeMap::new()
+        } else {
+            bridge::removed_until_to_boot(&self.disk.removed_until)
+        };
         let is_active = self.is_active(cx);
-        let peer_heads = bridge::heads_to_prod(heads);
         let mut gens = bridge::gens_to_prod(self);
-        let mut checked = bridge::checked_to_prod(self);
+        let mut checked = CheckedState {
+            confirmed: std::mem::take(&mut self.prod_confirmed),
+            checked: self.checked,
+            counted: std::mem::take(&mut self.prod_counted),
+        };
         let out = {
             let ctx = HeadCompareCtx {
                 own: bridge::node_to_prod(self.id),
@@ -1417,15 +1428,25 @@ impl Node {
             };
             compare_peer_heads_with_mut(
                 &ctx,
-                &peer_heads,
+                peer_heads,
                 &mut gens,
                 &mut self.disk.store.tracker,
                 &mut checked,
                 cx.mu.sim_mut(),
             )
         };
-        bridge::apply_prod_gens(self, &gens);
-        bridge::apply_prod_checked(self, &checked);
+        if gens.chain.len() != self.disk.store.chain.len()
+            || gens
+                .chain
+                .iter()
+                .zip(&self.disk.store.chain)
+                .any(|(a, b)| a.superseded != b.superseded)
+        {
+            bridge::apply_prod_gens(self, &gens);
+        }
+        self.prod_confirmed = checked.confirmed;
+        self.checked = checked.checked;
+        self.prod_counted = checked.counted;
         for f in out.older_findings {
             let g = bridge::prod_to_gen(f.g);
             self.log(cx, || {
@@ -2071,11 +2092,20 @@ impl Node {
         let now = self.now(cx);
         let active = self.is_active(cx);
         let recs = if active || self.primary {
-            let rs = bridge::record_state_from_node(self);
-            rs.outgoing_records_with_mut(BootMs::new(now), cx.mu.sim_mut())
-                .iter()
-                .map(bridge::prod_to_rec)
-                .collect()
+            if self.disk.pending.is_empty()
+                && self.disk.mclt_hist.is_empty()
+                && self.disk.l_hist.is_empty()
+                && self
+                    .disk
+                    .prod_rec
+                    .as_ref()
+                    .is_none_or(|r| r.mclt_win.is_empty() && r.l_win.is_empty())
+            {
+                self.disk.prod_rec.iter().cloned().collect()
+            } else {
+                let rs = bridge::record_state_from_node(self);
+                rs.outgoing_records_with_mut(BootMs::new(now), cx.mu.sim_mut())
+            }
         } else {
             Vec::new()
         };
@@ -2153,6 +2183,7 @@ impl Node {
                 }
             }
         }
+        let prev_rec_info = self.peers.get(&m.from).and_then(|p| p.rec);
         self.peers.insert(
             m.from,
             Peer {
@@ -2163,39 +2194,29 @@ impl Node {
                 settle_left: m.settle_left,
             },
         );
-        if let Some((e, v, automatic, voters)) = m.rec_info {
-            self.peer_recs.insert(
-                bridge::node_to_prod(m.from),
-                PeerRecordInfo {
-                    e,
-                    v,
-                    automatic,
-                    voters: bridge::voters_to_set(voters),
-                },
-            );
-        } else {
-            self.peer_recs.remove(&bridge::node_to_prod(m.from));
+        if prev_rec_info != m.rec_info {
+            if let Some((e, v, automatic, voters)) = m.rec_info {
+                self.peer_recs.insert(
+                    bridge::node_to_prod(m.from),
+                    PeerRecordInfo {
+                        e,
+                        v,
+                        automatic,
+                        voters: bridge::voters_to_set(voters),
+                    },
+                );
+            } else {
+                self.peer_recs.remove(&bridge::node_to_prod(m.from));
+            }
         }
         self.compare_heads(cx, m.from, &m.heads, m.settled);
         self.adopt_records(cx, &m);
         let from = m.from;
         match m.body {
-            Body::Ka => self.ack(
-                cx,
-                &Msg {
-                    body: Body::Ka,
-                    ..m
-                },
-            ),
+            Body::Ka => self.ack(cx, from, m.send_local, m.clock_id, m.n_at_send),
             Body::Update(ws) => {
                 self.apply_wires(cx, from, &ws, now, m.send_local);
-                self.ack(
-                    cx,
-                    &Msg {
-                        body: Body::Ka,
-                        ..m
-                    },
-                );
+                self.ack(cx, from, m.send_local, m.clock_id, m.n_at_send);
             }
             Body::Ack {
                 orig_send,
@@ -2208,7 +2229,7 @@ impl Node {
                     n_at_send: orig_n,
                     epoch: m.epoch,
                     active: m.active,
-                    heads: bridge::heads_to_prod(&m.heads),
+                    heads: m.heads,
                 };
                 if !record_ack_with_mut(
                     &mut self.prod_acks,
@@ -2287,37 +2308,27 @@ impl Node {
             return;
         }
         let now = self.now(cx);
-        let Some(p) = self.peers.get(&from).cloned() else {
-            return;
-        };
-        for (g, (_, h)) in &p.heads {
-            let mine = self
-                .disk
-                .store
-                .tracker
-                .head
-                .get(&bridge::gen_to_prod(*g))
-                .copied()
-                .unwrap_or(0);
-            if *h > mine {
-                let key = (from, *g);
-                if self.pulls.get(&key).is_none_or(|t| now - *t >= 3 * SEC) {
-                    self.pulls.insert(key, now);
-                    let msg = self.make_msg(
-                        cx,
-                        from,
-                        Body::PullReq {
-                            g: *g,
-                            from_n: mine + 1,
-                        },
-                    );
-                    cx.out.push(Out::Msg(msg));
+        let mut needed: Vec<(Gen, u64)> = Vec::new();
+        if let Some(p) = self.peers.get(&from) {
+            for (g, hp) in &p.heads {
+                let mine = self.disk.store.tracker.head.get(g).copied().unwrap_or(0);
+                if hp.held > mine {
+                    let sim_g = bridge::prod_to_gen(*g);
+                    let key = (from, sim_g);
+                    if self.pulls.get(&key).is_none_or(|t| now - *t >= 3 * SEC) {
+                        needed.push((sim_g, mine + 1));
+                    }
                 }
             }
         }
+        for (g, from_n) in needed {
+            self.pulls.insert((from, g), now);
+            let msg = self.make_msg(cx, from, Body::PullReq { g, from_n });
+            cx.out.push(Out::Msg(msg));
+        }
     }
 
-    fn ack(&mut self, cx: &mut Cx, m: &Msg) {
+    fn ack(&mut self, cx: &mut Cx, from: NodeId, send_local: Ms, clock_id: u64, n_at_send: u64) {
         // Rule 3: delegates to `wrendns_dhcp::rules::contact::should_ack_with_mut`.
         if !should_ack_with_mut(
             self.is_active(cx),
@@ -2330,11 +2341,11 @@ impl Node {
         }
         let msg = self.make_msg(
             cx,
-            m.from,
+            from,
             Body::Ack {
-                orig_send: m.send_local,
-                orig_clock: m.clock_id,
-                orig_n: m.n_at_send,
+                orig_send: send_local,
+                orig_clock: clock_id,
+                orig_n: n_at_send,
             },
         );
         cx.out.push(Out::Msg(msg));
@@ -2346,18 +2357,32 @@ impl Node {
     /// `wrendns_dhcp::rules::record::RecordState::adopt_with_mut` and
     /// `wrendns_dhcp::rules::checked::CheckedState::on_adopted_in_set`.
     fn adopt_records(&mut self, cx: &mut Cx, m: &Msg) {
+        if m.recs.is_empty() {
+            return;
+        }
         let now = self.now(cx);
         let mu = cx.mu.sim_mut();
-        for r in &m.recs {
-            let incoming = bridge::rec_to_prod(r);
+        let own = bridge::node_to_prod(self.id);
+        for incoming in &m.recs {
+            if incoming.writer == own {
+                continue;
+            }
+            let saw_rival = self.primary && incoming.e == self.epoch && !cx.cfg.single;
+            if !saw_rival
+                && let Some(mine) = self.disk.prod_rec.as_ref()
+                && (mine.e != incoming.e || mine.writer == incoming.writer)
+                && incoming.version() <= mine.version()
+            {
+                continue;
+            }
             let mut rs = bridge::record_state_from_node(self);
             let own_settle_left = self.settle_left(cx);
             let (outcome, eff) = rs.adopt_with_mut(
-                bridge::node_to_prod(self.id),
+                own,
                 self.epoch,
                 self.primary,
                 cx.cfg.single,
-                &incoming,
+                incoming,
                 own_settle_left,
                 BootMs::new(now),
                 mu,
@@ -2369,7 +2394,7 @@ impl Node {
                         self.log(cx, || {
                             format!(
                                 "sees n{}'s record at its own epoch {}: loses the right",
-                                r.writer, r.e
+                                incoming.writer, incoming.e
                             )
                         });
                     }
@@ -2381,8 +2406,8 @@ impl Node {
                     self.log(cx, || {
                         format!(
                             "does not acknowledge its removal (e{} v{}): settle deadline {:.0}s ahead, the version carries {:.0}s",
-                            r.e,
-                            r.v,
+                            incoming.e,
+                            incoming.v,
                             own_settle_left as f64 / 1000.0,
                             carried as f64 / 1000.0
                         )
@@ -2392,7 +2417,7 @@ impl Node {
                     self.log(cx, || {
                         format!(
                             "adopts record e{} v{} from n{}: active n{}, set {:?}",
-                            r.e, r.v, r.writer, r.active, r.set
+                            incoming.e, incoming.v, incoming.writer, incoming.active, incoming.set
                         )
                     });
                     bridge::apply_record_state_to_node(self, &rs);
@@ -2401,15 +2426,21 @@ impl Node {
                         self.disk.rec_mark = now;
                         self.apply_clear();
                     }
-                    let mut checked = bridge::checked_to_prod(self);
+                    let mut checked = CheckedState {
+                        confirmed: std::mem::take(&mut self.prod_confirmed),
+                        checked: self.checked,
+                        counted: std::mem::take(&mut self.prod_counted),
+                    };
                     checked.on_adopted_in_set(
-                        bridge::node_to_prod(self.id),
-                        &incoming,
+                        own,
+                        incoming,
                         was_in_set,
                         &self.disk.store.tracker,
                         self.disk.store_state == StoreState::Ok,
                     );
-                    bridge::apply_prod_checked(self, &checked);
+                    self.prod_confirmed = checked.confirmed;
+                    self.checked = checked.checked;
+                    self.prod_counted = checked.counted;
                 }
             }
         }
@@ -2431,7 +2462,8 @@ impl Node {
 
     /// Rule 2 (F6): delegates to `RecordState::prev_ready_with_mut`.
     pub fn prev_ready(&mut self, cx: &Cx) -> (bool, bool) {
-        if !self.is_active(cx) {
+        if !self.is_active(cx) || (self.disk.prev_lease.is_none() && self.disk.prev_mclt.is_none())
+        {
             return (false, false);
         }
         let now = BootMs::new(self.now(cx));
@@ -2497,6 +2529,9 @@ impl Node {
     /// Rule 2: delegates pending-version promotion and confirm-by rewrites directly to
     /// `RecordState::advance_pending_with_mut`.
     fn advance_pending(&mut self, cx: &mut Cx, now: Ms) {
+        if self.disk.pending.is_empty() {
+            return;
+        }
         let own_heads = bridge::record_heads_to_prod(&self.record_heads());
         let peer_settle = bridge::peer_settle_to_prod(&self.peers);
         let mut rs = bridge::record_state_from_node(self);
@@ -2587,7 +2622,11 @@ impl Node {
                         )
                     });
                     let wl = self.wl_len(cx);
-                    let mut checked = bridge::checked_to_prod(self);
+                    let mut checked = CheckedState {
+                        confirmed: std::mem::take(&mut self.prod_confirmed),
+                        checked: self.checked,
+                        counted: std::mem::take(&mut self.prod_counted),
+                    };
                     let mut book = WaitBook::default();
                     let until = recheck_on_unseen_active_with_mut(
                         &mut checked,
@@ -2596,7 +2635,9 @@ impl Node {
                         BootMs::new(now),
                         cx.mu.sim_mut(),
                     );
-                    bridge::apply_prod_checked(self, &checked);
+                    self.prod_confirmed = checked.confirmed;
+                    self.checked = checked.checked;
+                    self.prod_counted = checked.counted;
                     self.disk.store.waits.retain(|w| w.cause != NOT_CHECKED);
                     if !cx.mu.has(Mutation::NoWl) {
                         self.disk.store.waits.push(Wait {

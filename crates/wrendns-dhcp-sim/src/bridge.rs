@@ -9,20 +9,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
-use wrendns_dhcp::rules::checked::CheckedState;
 use wrendns_dhcp::rules::contact::ElectSnapshot;
 use wrendns_dhcp::rules::r#gen::GenState;
 use wrendns_dhcp::rules::lease::RequestKind;
 use wrendns_dhcp::rules::pull::WireWrite;
 use wrendns_dhcp::rules::record::{PendingVersion, RecordChange, RecordState};
 use wrendns_dhcp::types::{
-    BootMs, ChainEntry as ProdChainEntry, ClientKey, Gen as ProdGen, HeadPair, LeaseRow,
-    LeaseState, NodeHeads, NodeId as ProdNodeId, NodeRecord, RecordHeads, Stamp, WriteOrder,
+    BootMs, ChainEntry as ProdChainEntry, ClientKey, Gen as ProdGen, LeaseRow, LeaseState,
+    NodeId as ProdNodeId, NodeRecord, RecordHeads, Stamp, WriteOrder,
 };
 
 use crate::model::{
-    Addr, ChainEntry, Change, ClientId, Disk, Elect, Gen, Heads, Ms, Node, NodeId, Ordr, Peer,
-    Pend, Record, ReqKind, Row, State, Wire, WriteRec,
+    Addr, ChainEntry, Change, ClientId, Disk, Elect, Gen, Ms, Node, NodeId, Ordr, Peer, Pend,
+    Record, ReqKind, Row, State, Wire, WriteRec,
 };
 
 #[inline]
@@ -150,18 +149,6 @@ pub(crate) fn set_to_voters(set: &BTreeSet<ProdNodeId>) -> u32 {
         }
     }
     m
-}
-
-pub(crate) fn heads_to_prod(h: &Heads) -> NodeHeads {
-    h.iter()
-        .map(|(&g, &(a, held))| (gen_to_prod(g), HeadPair { announced: a, held }))
-        .collect()
-}
-
-pub(crate) fn prod_to_heads(h: &NodeHeads) -> Heads {
-    h.iter()
-        .map(|(&g, hp)| (prod_to_gen(g), (hp.announced, hp.held)))
-        .collect()
 }
 
 pub(crate) fn record_heads_to_prod(h: &BTreeMap<Gen, u64>) -> RecordHeads {
@@ -378,20 +365,6 @@ pub(crate) fn apply_prod_gens(n: &mut Node, gs: &GenState) {
             placeholder: c.placeholder,
         })
         .collect();
-}
-
-pub(crate) fn checked_to_prod(n: &Node) -> CheckedState {
-    CheckedState {
-        confirmed: n.prod_confirmed.clone(),
-        checked: n.checked,
-        counted: n.prod_counted.clone(),
-    }
-}
-
-pub(crate) fn apply_prod_checked(n: &mut Node, cs: &CheckedState) {
-    n.prod_confirmed.clone_from(&cs.confirmed);
-    n.checked = cs.checked;
-    n.prod_counted.clone_from(&cs.counted);
 }
 
 pub(crate) fn record_state_from_node(n: &Node) -> RecordState {
