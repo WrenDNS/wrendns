@@ -719,6 +719,12 @@ export const api = {
   rotateCompanionKeys: () => post<S['CompanionKeys']>('/companions/keys/rotate'),
   issueCompanionTicket: (id: string, body: S['CompanionTicketRequest']) =>
     post<S['CompanionTicketAnswer']>(`/companions/${enc(id)}/ticket`, body),
+  issueCompanionPass: (id: string, theme: 'light' | 'dark') =>
+    post<S['CompanionPassAnswer']>(`/companions/${enc(id)}/pass`, { theme }),
+  deleteCompanionPass: (id: string) =>
+    fetch(`/api/v1/companions/${enc(id)}/pass`, { method: 'DELETE', credentials: 'same-origin', keepalive: true, headers: csrf ? { 'X-CSRF-Token': csrf } : {} }).catch(() => {}),
+  stepUpCompanionPass: (id: string, body: S['CompanionPassStepUpRequest']) =>
+    post<S['CompanionPassStepUpAnswer']>(`/companions/${enc(id)}/pass/step-up`, body),
   putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string) =>
     putCfg(`/${path}/${enc(name)}`, body, dryRun, simulate),
   deleteEntry: (path: EntryPath, name: string, dryRun = false) => delCfg(`/${path}/${enc(name)}`, dryRun),

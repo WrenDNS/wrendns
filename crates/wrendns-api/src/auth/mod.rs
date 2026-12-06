@@ -13,7 +13,8 @@ pub mod oidc;
 pub mod routes;
 
 pub use companion::{
-    CompanionEndedEntry, CompanionGrant, companion_allows, companion_sid, valid_nonce,
+    CompanionEndedEntry, CompanionGrant, companion_allows, companion_sid, normalize_pass_ip,
+    valid_nonce,
 };
 
 use std::collections::HashMap;
@@ -213,6 +214,17 @@ pub struct SessionSnapshot {
     pub expires: u64,
     pub amr: Vec<String>,
     pub id_hash: Vec<u8>,
+}
+
+/// REQ: API-906 (T31.28, §8.12) — verified API-client token identity for `/c/<id>/a/<path>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompanionClientAuth {
+    /// `token:<token_id>`
+    pub sub: String,
+    pub owner_user_id: i64,
+    pub owner_name: String,
+    /// Lower of the owner's role and the `companion:<id>:<max_role>` scope cap.
+    pub role: Role,
 }
 
 /// REQ: API-906 (T31.21, §7.14.2, §7.13) — result of introspecting a node token on behalf of a
@@ -1278,9 +1290,10 @@ impl Auth {
         let cookie = crypto::random_secret();
         let csrf = crypto::random_secret();
         let expires = now.saturating_add(self.settings.session_ttl_secs);
+        let id_hash = crypto::secret_hash(&cookie);
         self.state
             .create_session(
-                &crypto::secret_hash(&cookie),
+                &id_hash,
                 user.id,
                 &csrf,
                 now,
@@ -1288,6 +1301,7 @@ impl Auth {
                 Some(&remote.to_string()),
             )
             .map_err(db)?;
+        self.companions.record_session_ip(&id_hash, remote, now);
         let _ = self
             .state
             .purge_sessions(now, now.saturating_sub(self.settings.session_idle_secs));
@@ -1314,6 +1328,7 @@ impl Auth {
         now: u64,
     ) -> Result<(), Problem> {
         self.state.delete_session(id_hash).map_err(db)?;
+        self.companions.clear_session_state(id_hash);
         self.companions
             .record_ended(&self.state, &[id_hash.to_vec()], now, reason);
         Ok(())
@@ -1322,6 +1337,9 @@ impl Auth {
     /// REQ: API-906 (T31.21, §7.14.6) — records ended interactive sessions (e.g. password change,
     /// role change, disable, delete) into the 24-hour companion ended-sessions ring.
     pub fn record_ended_sessions(&self, id_hashes: &[Vec<u8>], at: u64, reason: &str) {
+        for h in id_hashes {
+            self.companions.clear_session_state(h);
+        }
         self.companions
             .record_ended(&self.state, id_hashes, at, reason);
     }
@@ -1397,6 +1415,162 @@ impl Auth {
     ) -> Result<(), Problem> {
         self.companions
             .check_ticket_rate(session_key, companion_id, now)
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — per-(session, companion) 10/min pass rate limit.
+    pub fn check_companion_pass_rate(
+        &self,
+        session_key: &str,
+        companion_id: &str,
+        now: u64,
+    ) -> Result<(), Problem> {
+        self.companions
+            .check_pass_rate(session_key, companion_id, now)
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — records `ip` (normalized: IPv6 `/64`) as seen for
+    /// `session_hash` within the last hour (at most 4 distinct addresses).
+    pub fn record_session_ip(&self, session_hash: &[u8], ip: IpAddr, now: u64) {
+        self.companions.record_session_ip(session_hash, ip, now);
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — returns true when `ip` matches an address seen by
+    /// `session_hash` within the last hour (IPv6 `/64`).
+    pub fn session_ip_allowed(&self, session_hash: &[u8], ip: IpAddr, now: u64) -> bool {
+        self.companions.session_ip_allowed(session_hash, ip, now)
+    }
+
+    /// REQ: API-906 (T31.28, §7.6, §8.9) — updates the session's step-up `(auth_time, amr)` so
+    /// subsequent Stage 2 `WrenDNS-Assertion`s carry the fresh verification proof.
+    pub fn record_session_step_up(&self, session_hash: &[u8], auth_time: u64, amr: Vec<String>) {
+        self.companions
+            .record_session_step_up(session_hash, auth_time, amr);
+    }
+
+    /// REQ: API-906 (T31.27, T31.28, §8.3, §8.5) — verifies that an interactive session identified
+    /// by `id_hash` is still active and returns its live snapshot (including any fresher step-up
+    /// `auth_time`/`amr`). Blocking.
+    pub fn session_snapshot_by_hash(
+        &self,
+        id_hash: &[u8],
+        now: u64,
+    ) -> Result<Option<SessionSnapshot>, Problem> {
+        let Some(s) = self.state.session(id_hash).map_err(db)? else {
+            return Ok(None);
+        };
+        if s.display_token.is_some() {
+            return Ok(None);
+        }
+        let idle = now.saturating_sub(s.last_seen) > self.settings.session_idle_secs;
+        if s.expires <= now || idle {
+            let _ = self.state.delete_session(id_hash);
+            self.companions.clear_session_state(id_hash);
+            self.companions
+                .record_ended(&self.state, &[id_hash.to_vec()], now, "expired");
+            return Ok(None);
+        }
+        let Ok(user) = self.active_user(s.user_id) else {
+            return Ok(None);
+        };
+        let (created, amr) = match self.companions.session_step_up(id_hash) {
+            Some((step_at, step_amr)) if step_at >= s.created => (step_at, step_amr),
+            _ => {
+                let amr = if s.oidc_provider.is_some() {
+                    vec!["oidc".to_owned()]
+                } else if user.totp_enabled {
+                    vec!["pwd".to_owned(), "otp".to_owned()]
+                } else {
+                    vec!["pwd".to_owned()]
+                };
+                (s.created, amr)
+            }
+        };
+        Ok(Some(SessionSnapshot {
+            user_id: user.id,
+            username: user.username,
+            role: Role::parse(&user.role).unwrap_or(Role::Viewer),
+            created,
+            expires: s.expires,
+            amr,
+            id_hash: id_hash.to_vec(),
+        }))
+    }
+
+    /// REQ: API-906 (T31.28, §8.6, §8.12) — authenticates a Bearer node token (`tt_<id>_<secret>`)
+    /// on `/c/<id>/a/<path>` using this node's existing token verifier and address lockout.
+    /// Requires the scope `companion:<companion_id>:<max_role>` and caps `role` to the lower of
+    /// the owner's role and `max_role`. Blocking.
+    pub fn authenticate_companion_client_token(
+        &self,
+        companion_id: &str,
+        bearer: &str,
+        remote: IpAddr,
+        now: u64,
+    ) -> Result<CompanionClientAuth, Problem> {
+        let akey = format!("a:{remote}");
+        if let Some(wait) = self.locked(&akey, now) {
+            return Err(Problem::new(
+                Code::RateLimited,
+                format!("too many failed attempts; try again in {wait} s"),
+            )
+            .retry_after(wait));
+        }
+        let bad = |me: &Self| {
+            me.fail(&akey, now);
+            Problem::new(Code::Unauthorized, "invalid or expired API token")
+        };
+        let Some(rest) = bearer.trim().strip_prefix("tt_") else {
+            return Err(bad(self));
+        };
+        let Some((id, secret)) = rest.split_at_checked(16) else {
+            return Err(bad(self));
+        };
+        let Some(secret) = secret.strip_prefix('_') else {
+            return Err(bad(self));
+        };
+        let Some(token) = self.state.token(id).map_err(db)? else {
+            return Err(bad(self));
+        };
+        if !crypto::ct_eq(&crypto::secret_hash(secret), &token.secret_hash)
+            || token.expires.is_some_and(|e| e <= now)
+            || token.is_display()
+        {
+            return Err(bad(self));
+        }
+        let user = self
+            .active_user(token.user_id)
+            .inspect_err(|_| self.fail(&akey, now))?;
+        self.succeed(&akey);
+        let Some(scopes_raw) = token.agent_scopes.as_deref() else {
+            return Err(Problem::new(
+                Code::Forbidden,
+                format!("token lacks scope `companion:{companion_id}:<role>`"),
+            ));
+        };
+        let mut cap_role: Option<Role> = None;
+        for s in scopes_raw.split_whitespace() {
+            if let Some((target_id, max_role)) = agent::parse_companion_scope(s)
+                && target_id == companion_id
+            {
+                cap_role = Some(cap_role.map_or(max_role, |prev| prev.max(max_role)));
+            }
+        }
+        let Some(max_role) = cap_role else {
+            return Err(Problem::new(
+                Code::Forbidden,
+                format!("token lacks scope `companion:{companion_id}:<role>`"),
+            ));
+        };
+        if token.last_used.is_none_or(|t| now.saturating_sub(t) >= 60) {
+            let _ = self.state.touch_token(id, now);
+        }
+        let owner_role = Role::parse(&user.role).unwrap_or(Role::Viewer);
+        Ok(CompanionClientAuth {
+            sub: format!("token:{}", token.id),
+            owner_user_id: user.id,
+            owner_name: user.username,
+            role: owner_role.min(max_role),
+        })
     }
 
     /// REQ: API-906 (T31.21, §7.14.2) — 30-second cooldown between step-up dialogs per companion.
@@ -1692,6 +1866,10 @@ impl Auth {
             return self.by_display_session(&s, tid, id_hash, now, remote);
         }
         let user = self.active_user(s.user_id)?;
+        // Record this client address (normalized: IPv6 /64) for Stage 2 pass binding (§8.3).
+        if let Some(ip) = remote {
+            self.companions.record_session_ip(&id_hash, ip, now);
+        }
         // Touch at most once a minute: reads stay reads.
         if now.saturating_sub(s.last_seen) >= 60 {
             let _ = self.state.touch_session(&id_hash, now);

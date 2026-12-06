@@ -23,7 +23,7 @@ In Contract v1, companions run on their own HTTPS origin under the cluster's hom
 - **Same-site HTTPS shell (`open: "frame"`):** The WrenDNS shell frames the companion's own HTTPS origin (`/.well-known/wrendns-companion/v1/embed`) inside a sandboxed `<iframe>`, performs a one-time Ed25519 ticket handoff over `postMessage` bound to a companion-issued nonce and `__Host-` pre-session cookie, and lets the browser talk directly to the companion. No companion page traffic crosses the WrenDNS node.
 - **Cross-site HTTPS shell (`open: "tab_signin"`):** When the administrator opens WrenDNS on an IP address (e.g. `https://192.0.2.11:8053`), a `.local` name, or another domain, the shell opens the companion in a new tab and delivers the same single-use ticket via a form `POST` to `callback` (never in a URL).
 - **Plain HTTP shell or untrusted companion (`open: "tab"`):** The menu opens the companion's own address in a new tab with no ticket (the companion uses its own sign-in).
-- **Relayed shell away from home (`open: "home_only"`):** Version 1 shows *"Available at home"*. Remote access via the sandboxed pass-through (Option B4) is **Stage 2 — not in version 1** (see [Section 15](#15-stage-2--not-in-version-1-pass-through-b4-rules)).
+- **Relayed shell away from home (`open: "home_only"` or `"pass"`):** Companions with `allow_relay = false` (default) show *"Available at home"*. When `allow_relay = true`, relayed shells open the companion through the **Stage 2 sandboxed pass-through (Option B4)** (live; see [Section 15](#15-stage-2-pass-through-b4-rules-live)).
 
 ### 1.2 Normative Keywords and Terms
 
@@ -292,7 +292,7 @@ Maximum size 16 KiB. Unknown fields are ignored; invalid optional fields are dro
 | `icon_hint` | string | no | One of the published node icon names below |
 | `roles` | object | no | `{"viewer", "operator", "admin"}` -> display role names (preview only) |
 | `product` | string | no | `^[a-z][a-z0-9.-]{1,63}$` for licensed companions ([Section 14](#14-licensed-companions-and-entitlements)) |
-| `request_headers`, `blocked_paths` | arrays | no | **STAGE 2 only** — omit in version 1 |
+| `request_headers`, `blocked_paths` | arrays | no | **Stage 2 (B4 pass-through)** — optional extra `x-*` request headers and blocked path prefixes |
 
 **Published `icon_hint` names:** `dashboard`, `queries`, `explain`, `anomalies`, `clients`, `groups`, `networks`, `lists`, `upstreams`, `names`, `rules`, `cluster`, `settings`, `search`, `sun`, `moon`, `auto`, `menu`, `pause`, `cache`, `book`, `logout`, `analyze`, `traffic`, `map`, `world`, `heatmap`, `flow`, `wall`, `bell`, `inbox`, `health-healthy`, `health-degraded`, `health-severe`, `health-info`, `workload`, `x`, `chevron-right`, `chevron-down`, `check`, `alert`, `star`, `up`, `down`, `router`, `cmdb`, `inventory`, `wrench`.
 
@@ -803,9 +803,9 @@ Browser behaviour was measured across:
 
 ---
 
-## 15. STAGE 2 — Not in Version 1: Pass-Through (B4) Rules
+## 15. Stage 2 Pass-Through (B4) Rules (Live)
 
-> **STAGE 2 — NOT IN VERSION 1.** Remote companion access through the WrenDNS cloud relay using the sandboxed pass-through (Option B4) is deferred to Stage 2 (tasks T31.26–T31.29). Nothing in this section is active in Contract v1; version 1 companions omit `request_headers` and `blocked_paths` and ignore `prefix_shape`.
+> **Stage 2 (B4 pass-through) is live** for relayed shells when an administrator enables `allow_relay: true` (T31.26–T31.29). Stage 1 (Option A) remains the home-network default; companions that do not use remote pass-through may omit `request_headers` and `blocked_paths` and ignore `prefix_shape`.
 
 When Stage 2 is enabled for relayed shells (`allow_relay: true`):
 
@@ -818,10 +818,11 @@ When Stage 2 is enabled for relayed shells (`allow_relay: true`):
   3. Write explicit origin from `WrenDNS-Origin` in CSP `connect-src` / `base-uri` — never `'self'` (WebKit blocks `connect-src 'self'`). Send no `frame-ancestors` or `sandbox` (node strips them and appends its own).
   4. Keep no browser storage (`localStorage`, `sessionStorage`, `document.cookie`, IndexedDB all throw in opaque frames); key session state server-side by `sid` and preferences by user key.
   5. Keep at most **4 requests in flight** per page (SSE included); SSE heartbeats at least every 15 s; no WebSocket (`501 upgrade_unsupported`).
-  6. Static asset `Cache-Control` `max-age` <= 8 hours (pass lifetime). Handle `401` + `WrenDNS-Proxy-Error: pass_expired` with `reauth`.
+  6. Static asset `Cache-Control` `max-age` <= 8 hours (pass lifetime); note that under opaque `Origin: null`, Firefox reuses immutable assets across fetches while Chromium and WebKit refetch them (BT27). Handle `401` + `WrenDNS-Proxy-Error: pass_expired` with `reauth`.
   7. Declare local sign-in/setup prefixes in `blocked_paths` (max 8) and custom `x-*` headers in `request_headers` (max 8).
   8. Never leak `WrenDNS-Prefix` or `location.href` to third parties or relax `Referrer-Policy` (Safari Difference 4).
   9. Show the companion's own address (never `location.origin`) when giving clients connection URLs (MCP, CA cert).
+  10. Use server-streamed `Content-Disposition: attachment` responses for downloads (client-side `blob:` `<a download>` links fail in opaque frames in Firefox/WebKit, BT4/BT30), and provide a selectable text fallback when `navigator.clipboard.writeText` throws `NotAllowedError` (Chromium opaque frame, BT11).
 
 ---
 

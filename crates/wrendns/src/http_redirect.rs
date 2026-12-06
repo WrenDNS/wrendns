@@ -96,7 +96,9 @@ pub(crate) fn target(host_header: &str, api_port: u16, path_and_query: &str) -> 
     } else {
         format!(":{api_port}")
     };
-    let path = if path_and_query.starts_with('/') {
+    let path = if path_and_query.starts_with('/')
+        && !wrendns_api::auth::routes::targets_companion_prefix(path_and_query)
+    {
         path_and_query
     } else {
         "/"

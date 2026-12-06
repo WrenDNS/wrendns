@@ -74,8 +74,8 @@ pub(crate) fn body<T>(b: Result<Json<T>, JsonRejection>) -> Result<T, Problem> {
 /// The client's address. Behind a trusted proxy (`[api] trusted_proxies`: an ingress, a
 /// reverse proxy) it's the rightmost `X-Forwarded-For` entry that isn't itself a trusted
 /// proxy; entries further left are client-supplied and can be forged. Used for lockouts,
-/// break-glass networks, and audit entries.
-pub(crate) fn remote(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> IpAddr {
+/// break-glass networks, Stage 2 pass binding, and audit entries.
+pub fn remote(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> IpAddr {
     if let Some(o) = req_ext.get::<OnBehalfOf>() {
         return o.0;
     }
@@ -212,7 +212,7 @@ pub struct TlsConnection;
 /// TLS terminator on the same host), so a client talking plain HTTP can't claim HTTPS to send
 /// HTTP Basic credentials in the clear. The MCP server's in-process requests carry it only when
 /// their outer request qualified.
-pub(crate) fn is_https(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> bool {
+pub fn is_https(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> bool {
     if req_ext.get::<TlsConnection>().is_some() {
         return true;
     }
@@ -232,6 +232,54 @@ pub(crate) fn is_https(auth: &Auth, req_ext: &axum::http::Extensions, headers: &
                 .iter()
                 .any(|(n, l)| super::in_network(ip, *n, *l))
     })
+}
+
+/// REQ: API-906 (T31.27, §8.10) — strict loopback check for Stage 2 passes on plain HTTP:
+/// peer is loopback, `remote()` equals peer (no trusted proxy), NO forwarding headers
+/// (`X-Forwarded-For`, `X-Forwarded-Proto`, `Forwarded`), and `Host` host is `localhost`,
+/// `127.0.0.1`, or `[::1]`.
+pub fn is_strict_loopback(
+    auth: &Auth,
+    req_ext: &axum::http::Extensions,
+    headers: &HeaderMap,
+) -> bool {
+    let Some(peer) = req_ext
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip().to_canonical())
+    else {
+        return false;
+    };
+    if !peer.is_loopback() {
+        return false;
+    }
+    if remote(auth, req_ext, headers).to_canonical() != peer {
+        return false;
+    }
+    if headers.contains_key("x-forwarded-for")
+        || headers.contains_key("x-forwarded-proto")
+        || headers.contains_key("forwarded")
+    {
+        return false;
+    }
+    let Some(host_raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let h = host_raw.trim();
+    let host_only = if let Some(after) = h.strip_prefix('[') {
+        after.split(']').next().unwrap_or("")
+    } else {
+        h.split(':').next().unwrap_or("")
+    };
+    host_only.eq_ignore_ascii_case("localhost") || host_only == "127.0.0.1" || host_only == "::1"
+}
+
+/// REQ: API-906 (T31.27, §8.10) — returns true if the request carries any proxy forwarding header
+/// (`X-Forwarded-*` or `Forwarded`).
+pub fn has_forwarding_headers(headers: &HeaderMap) -> bool {
+    headers.contains_key("forwarded")
+        || headers
+            .keys()
+            .any(|k| k.as_str().starts_with("x-forwarded-"))
 }
 
 /// REQ: API-906 (T31.20, ADR-1121 point 7) — every session cookie pair in the request across all
@@ -493,22 +541,37 @@ pub async fn same_site_gate(
                 .into_response(),
             );
         }
-        if *req.method() != Method::GET
-            && let Some(origin) = req
-                .headers()
-                .get(header::ORIGIN)
-                .and_then(|v| v.to_str().ok())
+        // REQ: API-906 (T31.27, §8.3, §8.10) — refuse `Origin: null` on `/api/v1` and `/mcp` on
+        // EVERY method and EVERY scheme so an opaque pass-through frame can never reach the node's
+        // own API.
+        if let Some(origin) = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
         {
-            let expected = target_origin(&auth, req.extensions(), req.headers(), req.uri(), https);
-            if !origin_matches(origin, expected.as_deref()) {
+            if origin.trim().eq_ignore_ascii_case("null") {
                 return with_corp(
                     Problem::new(
-                        Code::OriginRefused,
-                        "request Origin does not match this node's shell origin",
+                        Code::OriginNull,
+                        "requests with Origin: null are refused on the node API",
                     )
-                    .hint("Send requests from this node's own web UI origin.")
+                    .hint("Companion frames must use relative URLs under their /c/<id>/p/<pass>/ prefix.")
                     .into_response(),
                 );
+            }
+            if *req.method() != Method::GET {
+                let expected =
+                    target_origin(&auth, req.extensions(), req.headers(), req.uri(), https);
+                if !origin_matches(origin, expected.as_deref()) {
+                    return with_corp(
+                        Problem::new(
+                            Code::OriginRefused,
+                            "request Origin does not match this node's shell origin",
+                        )
+                        .hint("Send requests from this node's own web UI origin.")
+                        .into_response(),
+                    );
+                }
             }
         }
     }
@@ -1871,9 +1934,27 @@ fn flow_cookie(value: &str, max_age: u64, https: bool) -> HeaderValue {
     .unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
+/// REQ: API-906 (T31.27, §8.10) — returns true if a relative redirect target would land under
+/// `/c` or `/c/` (including percent-encoded `/%63`), which node redirects must never target.
+#[must_use]
+pub fn targets_companion_prefix(path: &str) -> bool {
+    let before_q = path.split(['?', '#']).next().unwrap_or(path);
+    let lower = before_q.to_ascii_lowercase();
+    lower == "/c"
+        || lower.starts_with("/c/")
+        || lower == "/%63"
+        || lower.starts_with("/%63/")
+        || lower.starts_with("//c/")
+}
+
 pub(crate) fn to_ui(path: &str) -> Response {
+    let safe = if targets_companion_prefix(path) {
+        "/"
+    } else {
+        path
+    };
     let mut r = StatusCode::FOUND.into_response();
-    if let Ok(v) = HeaderValue::from_str(path) {
+    if let Ok(v) = HeaderValue::from_str(safe) {
         r.headers_mut().insert(header::LOCATION, v);
     }
     r

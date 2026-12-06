@@ -80,10 +80,10 @@ test('api_906 register, inspect managed record, disable, and remove companion wi
   await expect(card.getByTestId('companion-row-e2e-xdr')).toBeVisible({ timeout: 15_000 });
   await expect(card.getByTestId('companion-row-e2e-xdr')).toContainText('e2e-xdr.home.example.net');
 
-  // Dynamic shell CSP lists the enabled companion origin in both frame-src and form-action.
+  // Dynamic shell CSP lists `'self'` (Stage 2 pass-through) and the enabled companion origin.
   const cspRes = await page.request.get('/');
   const cspHdr = cspRes.headers()['content-security-policy'] ?? '';
-  expect(cspHdr).toContain('frame-src https://e2e-xdr.home.example.net');
+  expect(cspHdr).toContain("frame-src 'self' https://e2e-xdr.home.example.net");
   expect(cspHdr).toContain("form-action 'self' https://e2e-xdr.home.example.net");
 
   // Names on your network shows the managed record read-only (no Edit/Remove buttons).
@@ -626,5 +626,166 @@ test('api_906 t31_23 real Rust node interop with Contract v1 schemas and Ed25519
   } finally {
     await page.request.delete('/api/v1/companions/stub-live', { headers: h() }).catch(() => {});
     await page.request.delete('/api/v1/records/stub-live.home.example.net', { headers: h() }).catch(() => {});
+  }
+});
+
+// REQ: API-906 (T31.28 AC 1, AC 2) — Stage 2 pass-through shell mode on a relayed shell:
+// `allow_relay: true` opens via opaque sandboxed `/c/<id>/p/<pass>/` iframe (no `allow-same-origin`),
+// `allow_relay: false` shows "Available at home", `navigated` & `step_up` work, two `pass_other_node`
+// reauths stop reloading with the affinity message, and leaving calls `DELETE /pass`.
+test('api_906 Stage 2 pass-through shell mode handles opaque iframe, affinity stop, and pass teardown', async () => {
+  await page.goto('/#/');
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 15_000 });
+
+  let passCount = 0;
+  let deleteCount = 0;
+  let stepUpCalls = 0;
+
+  await page.route('**/api/v1/companions', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        homeDomain: 'home.example.net',
+        companions: [
+          {
+            id: 'xdr',
+            label: 'XDR Cloud',
+            icon: 'cmdb',
+            section: 'Companions',
+            pages: [{ id: 'alerts', label: 'Alerts', path: '/alerts' }],
+            origin: 'https://xdr.home.example.net',
+            open: 'pass',
+            allowRelay: true,
+            state: 'available',
+          },
+          {
+            id: 'lanonly',
+            label: 'LAN Only',
+            icon: 'inventory',
+            section: 'Companions',
+            pages: [{ id: 'home', label: 'Overview', path: '/' }],
+            origin: 'https://lan.home.example.net',
+            open: 'home_only',
+            allowRelay: false,
+            state: 'available',
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route('**/api/v1/companions/xdr/pass', async (route) => {
+    if (route.request().method() === 'POST') {
+      passCount += 1;
+      const nowS = Math.floor(Date.now() / 1000);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          prefix: `/c/xdr/p/node01.pass${passCount}/`,
+          expires: nowS + 3600,
+          maxExpires: nowS + 28800,
+        }),
+      });
+      return;
+    }
+    if (route.request().method() === 'DELETE') {
+      deleteCount += 1;
+      await route.fulfill({ status: 204, body: '' });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.route('**/api/v1/companions/xdr/pass/step-up', async (route) => {
+    stepUpCalls += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ authTime: Math.floor(Date.now() / 1000), amr: ['pwd'] }),
+    });
+  });
+
+  const frameHtml = `<!doctype html><html><body><div id="out">boot</div><script>
+    const out = document.getElementById('out');
+    window.addEventListener('message', (e) => {
+      const m = e.data || {};
+      if (m.type === 'init') {
+        out.textContent = 'init:' + m.via;
+        window.parent.postMessage({ wrendns: 1, type: 'navigated', doc_id: 'pass', path: '/alerts', query: 'sev=high', fragment: '', title: 'High Alerts' }, '*');
+      }
+      if (m.type === 'step_up_ok') {
+        out.textContent = 'stepped:' + (m.amr || []).join(',');
+      }
+    });
+    window.parent.postMessage({ wrendns: 1, type: 'hello', doc_id: 'pass', doc: 'app', contract: 1 }, '*');
+    window.__triggerStepUp = () => window.parent.postMessage({ wrendns: 1, type: 'step_up', doc_id: 'pass', request_id: 'su1', reason: 'Isolate endpoint' }, '*');
+    window.__triggerOtherNode = () => window.parent.postMessage({ wrendns: 1, type: 'reauth', doc_id: 'pass', reason: 'pass_other_node' }, '*');
+  </script></body></html>`;
+
+  await page.route('**/c/xdr/p/**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      body: frameHtml,
+    });
+  });
+
+  try {
+    await page.evaluate(() => window.dispatchEvent(new Event('wrendns:companions-changed')));
+    await expect(page.getByTestId('nav-companion-xdr-alerts')).toBeVisible({ timeout: 10_000 });
+
+    // 1. Companion with allow_relay=false shows "Available at home."
+    await page.goto('/#/c/lanonly');
+    await expect(page.getByTestId('companion-home-only')).toContainText('Available at home.');
+
+    // 2. Companion with allow_relay=true opens via opaque sandboxed pass-through iframe.
+    await page.goto('/#/c/xdr/alerts?sev=high');
+    await expect(page.getByTestId('companion-strip')).toContainText('Companion, passed through by');
+    const frame = page.getByTestId('companion-frame');
+    await expect(frame).toBeVisible();
+    const sandbox = (await frame.getAttribute('sandbox')) ?? '';
+    expect(sandbox).not.toContain('allow-same-origin');
+    expect(sandbox).toContain('allow-scripts');
+    expect(await frame.getAttribute('src')).toBe('/c/xdr/p/node01.pass1/alerts?sev=high');
+    expect(passCount).toBe(1);
+
+    // Frame receives `init` with via='relay' and mirrors `navigated` into title & hash.
+    await expect(frame.contentFrame().locator('#out')).toHaveText('init:relay');
+    await expect.poll(() => page.title()).toContain('XDR Cloud: High Alerts');
+
+    // 3. B4 step-up opens node dialog and calls `/pass/step-up`.
+    await frame.contentFrame().locator('body').evaluate(() => (window as unknown as { __triggerStepUp(): void }).__triggerStepUp());
+    await expect(page.getByTestId('companion-step-up-dialog')).toBeVisible();
+    await page.getByTestId('step-up-password').fill(ADMIN.pass);
+    await page.getByTestId('step-up-confirm').click();
+    await expect(page.getByTestId('companion-step-up-dialog')).toHaveCount(0);
+    expect(stepUpCalls).toBe(1);
+    await expect(frame.contentFrame().locator('#out')).toHaveText('stepped:pwd');
+
+    // 4. Two `pass_other_node` reauth messages within 60 s: first remints a pass and reloads;
+    //    second stops reloading with the affinity notice (§8.14).
+    await frame.contentFrame().locator('body').evaluate(() => {
+      (window as unknown as { __triggerOtherNode(): void }).__triggerOtherNode();
+    });
+    await expect.poll(() => passCount).toBe(2);
+    await expect(frame.contentFrame().locator('#out')).toHaveText('init:relay');
+    await frame.contentFrame().locator('body').evaluate(() => {
+      (window as unknown as { __triggerOtherNode(): void }).__triggerOtherNode();
+    });
+    await expect(page.getByTestId('companion-frame-error')).toContainText(
+      'The proxy in front of WrenDNS must keep each browser on one node.',
+    );
+
+    // 5. Navigating away calls DELETE /api/v1/companions/xdr/pass.
+    await page.goto('/#/');
+    await expect.poll(() => deleteCount).toBeGreaterThanOrEqual(1);
+  } finally {
+    await page.unroute('**/api/v1/companions');
+    await page.unroute('**/api/v1/companions/xdr/pass');
+    await page.unroute('**/api/v1/companions/xdr/pass/step-up');
+    await page.unroute('**/c/xdr/p/**');
   }
 });

@@ -31,6 +31,7 @@
   let tlsPin = $state('webpki');
   let pages = $state<S['CompanionPageInfo'][]>([{ id: 'home', label: 'Overview', path: '/' }]);
   let product = $state('');
+  let allowRelay = $state(false);
   let adoptExisting = $state(false);
   let discovery = $state<S['CompanionDiscovery'] | null>(null);
   let discoverBusy = $state(false);
@@ -92,8 +93,9 @@
       section,
       pages,
       min_role: minRole,
-      claims: ['name'],
+      claims: allowRelay ? ['name', 'address'] : ['name'],
       scopes: ['companion:self'],
+      allow_relay: allowRelay,
       ...(product.trim() ? { product: product.trim() } : {}),
       enabled: true,
     };
@@ -348,6 +350,10 @@
           </select>
         </label>
         <label class="small">TLS pin <input bind:value={tlsPin} placeholder="webpki" /></label>
+        <label class="small">
+          <input type="checkbox" bind:checked={allowRelay} data-testid="companion-allow-relay" />
+          Allow through WrenDNS Cloud relay
+        </label>
       </div>
 
       <GuardedChange

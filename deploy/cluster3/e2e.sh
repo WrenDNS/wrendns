@@ -1114,7 +1114,7 @@ pad = lambda s: s + "=" * (-len(s) % 4)
 hdr = json.loads(base64.urlsafe_b64decode(pad(parts[0])))
 claims = json.loads(base64.urlsafe_b64decode(pad(parts[1])))
 assert hdr["alg"] == "EdDSA" and hdr["typ"] == "wrendns-companion-ticket+jwt", hdr
-assert claims["nonce"] == expected_nonce and claims["aud"] == "https://c3-xdr.cluster3.test", claims
+assert claims["nonce"] == expected_nonce and claims["aud"] == "wrendns-companion:c3-xdr", claims
 match = [k for k in jwks["keys"] if k["kid"] == hdr["kid"] and k["node"] == claims["node"]]
 assert match, f"kid {hdr[\"kid\"]} not found for node {claims[\"node\"]} in JWKS"
 ' "$KEYS_JSON" "$rb" "$nonce" || bad "ticket from $node failed JWKS/claim check"
@@ -1123,10 +1123,26 @@ assert match, f"kid {hdr[\"kid\"]} not found for node {claims[\"node\"]} in JWKS
   verify_ticket replica-a BBBBBBBBBBBBBBBBBBBBBB
   verify_ticket replica-b CCCCCCCCCCCCCCCCCCCCCC
 
-  # Pause the primary: both replicas keep minting valid tickets and answering DNS throughout!
+  # Stage 2 (T31.29): a pass minted on primary presented to replica-a answers sealed 401
+  # `pass_other_node` (no-affinity detection), and a browser moved to replica-a mints its own pass.
+  PASS_OUT=$("${PY[@]}" pass-mint "http://127.0.0.1:${API[primary]}" "$E_PY/jar-primary.json" c3-xdr)
+  PASS_RS=$(printf '%s\n' "$PASS_OUT" | sed -n 1p)
+  PASS_RB=$(printf '%s\n' "$PASS_OUT" | sed '1d')
+  [ "$PASS_RS" = 200 ] || bad "pass mint on primary answered $PASS_RS: $PASS_RB"
+  PASS_PREFIX=$(printf '%s' "$PASS_RB" | python3 -c "import json,sys; print(json.load(sys.stdin)['prefix'])")
+  CROSS_OUT=$("${PY[@]}" pass-probe "http://127.0.0.1:${API[replica-a]}" "${PASS_PREFIX}health")
+  CROSS_RS=$(printf '%s\n' "$CROSS_OUT" | sed -n 1p)
+  CROSS_ERR=$(printf '%s\n' "$CROSS_OUT" | sed -n 2p)
+  CROSS_CSP=$(printf '%s\n' "$CROSS_OUT" | sed -n 3p)
+  [ "$CROSS_RS" = 401 ] && [ "$CROSS_ERR" = pass_other_node ] || bad "cross-node pass on replica-a answered $CROSS_RS ($CROSS_ERR), expected 401 pass_other_node"
+  printf '%s' "$CROSS_CSP" | grep -q 'sandbox ' || bad "cross-node 401 was not sealed: $CROSS_CSP"
+
+  # Pause the primary: both replicas keep minting valid tickets, passes, and answering DNS throughout!
   "${COMPOSE[@]}" pause primary >/dev/null
   verify_ticket replica-a DDDDDDDDDDDDDDDDDDDDDD
   verify_ticket replica-b EEEEEEEEEEEEEEEEEEEEEE
+  PASS_B=$("${PY[@]}" pass-mint "http://127.0.0.1:${API[replica-b]}" "$E_PY/jar-replica-b.json" c3-xdr)
+  [ "$(printf '%s\n' "$PASS_B" | sed -n 1p)" = 200 ] || { "${COMPOSE[@]}" unpause primary >/dev/null; bad "pass mint on replica-b while primary paused failed: $PASS_B"; }
   for r in replica-a replica-b; do
     [ "$(dnsans "$r" c3-xdr.cluster3.test)" = "NOERROR 192.0.2.88" ] || { "${COMPOSE[@]}" unpause primary >/dev/null; bad "$r stopped answering c3-xdr.cluster3.test while primary was paused"; }
   done
@@ -1134,7 +1150,7 @@ assert match, f"kid {hdr[\"kid\"]} not found for node {claims[\"node\"]} in JWKS
 
   # Clean up: delete the companion and confirm the managed record leaves all three nodes.
   call primary DELETE /api/v1/companions/c3-xdr
-  [ "$RS" = 200 ] || bad "deleting c3-xdr answered $RS: $RB"
+  [ "$RS" = 204 ] || [ "$RS" = 200 ] || bad "deleting c3-xdr answered $RS: $RB"
   for n in "${NODES[@]}"; do
     ok=
     for _ in $(seq 50); do

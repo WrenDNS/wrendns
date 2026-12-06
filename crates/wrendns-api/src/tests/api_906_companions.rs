@@ -83,7 +83,7 @@ async fn api_906_nothing_without_companions() {
         .to_str()
         .unwrap();
     assert!(
-        csp2.contains("frame-src https://xdr.home.example.net"),
+        csp2.contains("frame-src 'self' https://xdr.home.example.net"),
         "{csp2}"
     );
     assert!(

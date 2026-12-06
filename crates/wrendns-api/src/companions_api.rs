@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::Shared;
-use crate::auth::routes::{body, is_https, principal, reason, remote};
+use crate::auth::routes::{body, is_https, is_strict_loopback, principal, reason, remote};
 use crate::auth::{
     Auth, CompanionEndedEntry, CompanionIntrospectOutcome, Role, ThroughTunnel, Via, valid_nonce,
 };
@@ -393,6 +393,9 @@ pub struct CompanionPairingBundle {
     pub launch_origins: Vec<String>,
     pub shells: Vec<CompanionShellOrigins>,
     pub created_at: String,
+    /// REQ: API-906 (T31.27, §8.2) — Stage 2 pass-through prefix shape (`/c/<id>/p/{pass}/`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_shape: Option<String>,
 }
 
 /// Step-up re-authentication credentials supplied in `TicketRequest.reauth` (§7.14.2).
@@ -494,6 +497,60 @@ pub struct CompanionRotatedToken {
     pub token: String,
 }
 
+/// Request body of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionPassRequest {
+    #[serde(default)]
+    pub theme: Option<String>,
+}
+
+/// Answer of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionPassAnswer {
+    pub prefix: String,
+    pub expires: u64,
+    pub max_expires: u64,
+}
+
+/// Request body of `POST /api/v1/companions/{id}/pass/step-up` (Stage 2, §7.6, §8.9).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionPassStepUpRequest {
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub require_second_factor: Option<bool>,
+    #[serde(default)]
+    pub reauth: Option<CompanionTicketReauth>,
+}
+
+/// Answer of `POST /api/v1/companions/{id}/pass/step-up` (Stage 2, §7.6, §8.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionPassStepUpAnswer {
+    pub auth_time: u64,
+    pub amr: Vec<String>,
+}
+
+/// Verified pass creation inputs handed from the API layer to [`crate::Backend::companion_create_pass`].
+#[derive(Debug, Clone)]
+pub struct CompanionPassInput {
+    pub companion_id: String,
+    pub user_id: i64,
+    pub username: String,
+    pub role: Role,
+    pub amr: Vec<String>,
+    pub auth_time: u64,
+    pub session_exp: u64,
+    pub session_id_hash: Vec<u8>,
+    pub relayed: bool,
+    pub theme: String,
+    pub client_ip: IpAddr,
+    pub now: u64,
+}
+
 fn bare_host(host_hdr: &str) -> String {
     let trimmed = host_hdr.trim();
     let without_port = trimmed
@@ -556,8 +613,26 @@ pub fn same_site(host_a: &str, host_b: &str) -> bool {
 /// for a companion given the requesting shell's transport, host, and tunnel state.
 #[must_use]
 pub fn open_mode(req_https: bool, req_host: &str, through_tunnel: bool, upstream: &str) -> String {
+    open_mode_with_relay(req_https, req_host, through_tunnel, upstream, false)
+}
+
+/// REQ: API-906 (T31.20, T31.28, §7.14.2, §8.14) — computes `open` (`frame`, `pass`, `tab_signin`,
+/// `tab`, `home_only`) for a companion given the requesting shell's transport, host, tunnel state,
+/// and `allow_relay` flag.
+#[must_use]
+pub fn open_mode_with_relay(
+    req_https: bool,
+    req_host: &str,
+    through_tunnel: bool,
+    upstream: &str,
+    allow_relay: bool,
+) -> String {
     if through_tunnel {
-        return "home_only".to_owned();
+        return if allow_relay {
+            "pass".to_owned()
+        } else {
+            "home_only".to_owned()
+        };
     }
     let Ok(parsed) = wrendns_config::companion::parse_upstream(upstream) else {
         return "tab".to_owned();
@@ -628,6 +703,14 @@ pub(crate) fn read_routes(backend: Shared, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/companions/{id}/ticket",
             post(issue_companion_ticket),
+        )
+        .route(
+            "/api/v1/companions/{id}/pass",
+            post(issue_companion_pass).delete(delete_companion_pass),
+        )
+        .route(
+            "/api/v1/companions/{id}/pass/step-up",
+            post(step_up_companion_pass),
         )
         .route("/api/v1/companions/self", get(companion_self))
         .route("/api/v1/companions/self/keys", get(companion_self_keys))
@@ -722,7 +805,8 @@ pub(crate) async fn list_companions(
             continue;
         }
         let upstream_str = entry.upstream.as_deref().unwrap_or(&entry.origin);
-        entry.open = open_mode(https, &host, through_tunnel, upstream_str);
+        let allow_relay = entry.allow_relay.unwrap_or(false);
+        entry.open = open_mode_with_relay(https, &host, through_tunnel, upstream_str, allow_relay);
         if !is_admin {
             entry.upstream = None;
             entry.address = None;
@@ -1071,6 +1155,8 @@ pub(crate) async fn issue_companion_ticket(
         .await
         .unwrap_or_else(|e| Err(Problem::internal(format!("step-up worker failed: {e}"))))?;
         st.auth.record_companion_step_up(&session_key, &id, now);
+        st.auth
+            .record_session_step_up(&snap.id_hash, now, amr.clone());
         (Some(now), Some(amr), req.action)
     } else {
         (None, None, None)
@@ -1093,6 +1179,232 @@ pub(crate) async fn issue_companion_ticket(
     };
     let ans = st.backend.companion_sign_ticket(input).await?;
     Ok(Json(ans))
+}
+
+/// REQ: API-906 (T31.27, §8.3, §8.10) — mint a Stage 2 browser pass for `/c/<id>/p/<pass>/`.
+///
+/// Requires an interactive browser session, `Sec-Fetch-Site: same-origin`, a `Host` matching this
+/// node's shell origins (`421 misdirected_request` otherwise), HTTPS or strict loopback (`403
+/// companion_needs_https`), `allow_relay = true` on relayed streams (`403 companion_not_relayed`),
+/// `min_role`, live entitlement for licensed entries, and 10 passes/minute per `(session,
+/// companion)`. The previous pass for `(session, companion)` enters a 60-second grace window.
+#[utoipa::path(post, path = "/api/v1/companions/{id}/pass", tag = "config",
+    params(("id" = String, Path, description = "Companion identifier.")),
+    request_body = CompanionPassRequest,
+    responses(
+        (status = 200, body = CompanionPassAnswer, description = "Fresh pass prefix and rolling expiry."),
+        (status = 400, body = Problem, description = "Invalid theme value."),
+        (status = 403, body = Problem, description = "HTTPS/loopback required, cross-site refused, non-interactive session, below min_role, not relayed, or unlicensed."),
+        (status = 404, body = Problem, description = "Companion not found or disabled."),
+        (status = 421, body = Problem, description = "Request Host is not one of this node's shell origins."),
+        (status = 429, body = Problem, description = "Pass rate limit (10/min per session and companion).")
+    ))]
+pub(crate) async fn issue_companion_pass(
+    State(st): State<CompanionsState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    raw: Result<Json<CompanionPassRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<CompanionPassAnswer>, Problem> {
+    let p = principal(&ext)?;
+    let sfs = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase());
+    if sfs.as_deref() != Some("same-origin") {
+        return Err(Problem::new(
+            Code::CrossSiteRefused,
+            "companion passes require Sec-Fetch-Site: same-origin",
+        )
+        .hint("Open the companion from this node's own web UI in a supported browser."));
+    }
+    if p.display.is_some()
+        || p.agent.is_some()
+        || p.companion.is_some()
+        || !matches!(p.via, Via::Session { .. })
+    {
+        return Err(Problem::new(
+            Code::SessionNotInteractive,
+            "companion passes require an interactive browser session",
+        )
+        .hint(
+            "Sign in to the web UI; API tokens, HTTP Basic, and wall displays cannot mint passes.",
+        ));
+    }
+    let https = is_https(&st.auth, &ext, &headers);
+    let loopback = is_strict_loopback(&st.auth, &ext, &headers);
+    if !https && !loopback {
+        return Err(Problem::new(
+            Code::CompanionNeedsHttps,
+            "companion passes require an HTTPS shell origin or direct loopback",
+        )
+        .hint("Enable HTTPS on this node's UI listener or open WrenDNS over HTTPS."));
+    }
+    let relayed = ext.get::<ThroughTunnel>().is_some();
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !st.backend.companion_host_allowed(host, https, relayed) {
+        return Err(Problem::new(
+            Code::MisdirectedRequest,
+            "request Host is not one of this node's shell origins",
+        )
+        .hint("Open WrenDNS using a name listed on the node's certificate or relay address."));
+    }
+    let req = body(raw)?;
+    let theme = match req.theme.as_deref().unwrap_or("light") {
+        "light" => "light".to_owned(),
+        "dark" => "dark".to_owned(),
+        other => {
+            return Err(Problem::invalid(format!(
+                "`theme` must be `light` or `dark`, got `{other}`"
+            )));
+        }
+    };
+    let auth_for_snap = Arc::clone(&st.auth);
+    let p_for_snap = p.clone();
+    let snap = tokio::task::spawn_blocking(move || auth_for_snap.session_snapshot(&p_for_snap))
+        .await
+        .unwrap_or_else(|e| Err(Problem::internal(format!("session check failed: {e}"))))?
+        .ok_or_else(|| {
+            Problem::new(
+                Code::SessionNotInteractive,
+                "companion passes require an active interactive session",
+            )
+        })?;
+    let now = now_secs();
+    let client_ip = remote(&st.auth, &ext, &headers);
+    st.auth.record_session_ip(&snap.id_hash, client_ip, now);
+    st.backend
+        .companion_pass_precheck(&id, snap.role, relayed)?;
+    let session_key = Auth::session_key(&p).unwrap_or_default();
+    st.auth.check_companion_pass_rate(&session_key, &id, now)?;
+    let input = CompanionPassInput {
+        companion_id: id,
+        user_id: snap.user_id,
+        username: snap.username,
+        role: snap.role,
+        amr: snap.amr,
+        auth_time: snap.created,
+        session_exp: snap.expires,
+        session_id_hash: snap.id_hash,
+        relayed,
+        theme,
+        client_ip,
+        now,
+    };
+    let ans = st.backend.companion_create_pass(input)?;
+    Ok(Json(ans))
+}
+
+/// REQ: API-906 (T31.27, §8.3) — end this session's active pass(es) for `{id}` on route leave.
+#[utoipa::path(delete, path = "/api/v1/companions/{id}/pass", tag = "config",
+    params(("id" = String, Path, description = "Companion identifier.")),
+    responses(
+        (status = 204, description = "Active pass(es) for this session and companion ended."),
+        (status = 403, body = Problem, description = "Interactive session required.")
+    ))]
+pub(crate) async fn delete_companion_pass(
+    State(st): State<CompanionsState>,
+    Path(id): Path<String>,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    let p = principal(&ext)?;
+    let Via::Session { id_hash, .. } = &p.via else {
+        return Err(Problem::new(
+            Code::SessionNotInteractive,
+            "ending a companion pass requires an interactive browser session",
+        ));
+    };
+    st.backend.companion_delete_pass(&id, id_hash);
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// REQ: API-906 (T31.28, §7.6, §8.9) — step-up re-authentication for a Stage 2 pass-through frame.
+///
+/// Verifies fresh password/TOTP or OIDC re-auth proof and updates this session's `auth_time` and
+/// `amr` so subsequent `WrenDNS-Assertion` headers carry the fresh check (30 s cooldown per
+/// companion).
+#[utoipa::path(post, path = "/api/v1/companions/{id}/pass/step-up", tag = "config",
+    params(("id" = String, Path, description = "Companion identifier.")),
+    request_body = CompanionPassStepUpRequest,
+    responses(
+        (status = 200, body = CompanionPassStepUpAnswer, description = "Step-up recorded for subsequent assertions."),
+        (status = 403, body = Problem, description = "Step-up failed, no second factor, or below min_role."),
+        (status = 404, body = Problem, description = "Companion not found or disabled."),
+        (status = 429, body = Problem, description = "Step-up cooldown (30 s per companion).")
+    ))]
+pub(crate) async fn step_up_companion_pass(
+    State(st): State<CompanionsState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    raw: Result<Json<CompanionPassStepUpRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<CompanionPassStepUpAnswer>, Problem> {
+    let p = principal(&ext)?;
+    let sfs = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase());
+    if sfs.as_deref() != Some("same-origin") {
+        return Err(Problem::new(
+            Code::CrossSiteRefused,
+            "companion step-up requires Sec-Fetch-Site: same-origin",
+        ));
+    }
+    let Via::Session { id_hash, .. } = &p.via else {
+        return Err(Problem::new(
+            Code::SessionNotInteractive,
+            "companion step-up requires an interactive browser session",
+        ));
+    };
+    let https = is_https(&st.auth, &ext, &headers);
+    let loopback = is_strict_loopback(&st.auth, &ext, &headers);
+    if !https && !loopback {
+        return Err(Problem::new(
+            Code::CompanionNeedsHttps,
+            "companion step-up requires an HTTPS shell origin or direct loopback",
+        ));
+    }
+    let req = body(raw)?;
+    if let Some(r) = &req.reason
+        && !valid_step_up_reason(r)
+    {
+        return Err(Problem::invalid(
+            "`reason` must be 1 to 64 non-control characters",
+        ));
+    }
+    let relayed = ext.get::<ThroughTunnel>().is_some();
+    st.backend.companion_pass_precheck(&id, p.role, relayed)?;
+    let now = now_secs();
+    let session_key = Auth::session_key(&p).unwrap_or_default();
+    st.auth
+        .check_companion_step_up_cooldown(&session_key, &id, now)?;
+    let reauth = req.reauth.unwrap_or_default();
+    let req_2fa = req.require_second_factor.unwrap_or(false);
+    let client_ip = remote(&st.auth, &ext, &headers);
+    let auth_for_step = Arc::clone(&st.auth);
+    let p_for_step = p.clone();
+    let amr = tokio::task::spawn_blocking(move || {
+        auth_for_step.verify_companion_step_up(
+            &p_for_step,
+            reauth.password.as_deref(),
+            reauth.otp.as_deref(),
+            reauth.oidc_proof.as_deref(),
+            req_2fa,
+            client_ip,
+            now,
+        )
+    })
+    .await
+    .unwrap_or_else(|e| Err(Problem::internal(format!("step-up worker failed: {e}"))))?;
+    st.auth.record_companion_step_up(&session_key, &id, now);
+    st.auth.record_session_step_up(id_hash, now, amr.clone());
+    Ok(Json(CompanionPassStepUpAnswer {
+        auth_time: now,
+        amr,
+    }))
 }
 
 /// REQ: API-906 (T31.21, §7.14.2) — companion self-configuration and shell origins.

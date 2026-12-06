@@ -204,6 +204,19 @@ export function buildLaunchUrl(origin: string, returnOrigin: string, r: Companio
   return `${origin}/.well-known/wrendns-companion/v1/launch?return=${encodeURIComponent(returnOrigin)}&route=${encodeURIComponent(rel)}`;
 }
 
+/** REQ: API-906 (T31.28, §8.3) — builds a validated Stage 2 pass-through iframe URL under `prefix`. */
+export function buildPassFrameUrl(prefix: string, r: CompanionRoute): string | null {
+  const sub = r.path.replace(/^\/+/, '');
+  const rel = `${prefix}${sub}${r.query ? `?${r.query}` : ''}${r.fragment ? `#${r.fragment}` : ''}`;
+  try {
+    const resolved = new URL(rel, location.origin);
+    if (resolved.origin !== location.origin || !resolved.pathname.startsWith(prefix)) return null;
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Frozen list of 39 CSS custom properties exported to companions in `init` and `theme` (§8.11). */
 export const FROZEN_THEME_TOKENS: readonly string[] = [
   ...'surface,surface-raised,surface-sunken,line,line-strong,ink,ink-muted,sky,on-sky,sky-soft,sky-strong,on-sky-strong,ok,ok-soft,warn,warn-soft,alert,alert-soft,focus-ring,font-sans,font-mono'

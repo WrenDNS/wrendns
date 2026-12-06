@@ -1460,6 +1460,55 @@ pub trait Backend: Send + Sync + 'static {
     /// REQ: API-906 (T31.21, §8.5) — rotates companion tokens and queues empty `revoke` hints
     /// after a cluster member removal completes.
     fn companion_member_removed(&self) {}
+    /// REQ: API-906 (T31.27, §8.6) — returns true if `host` (under `https`/`relayed`) matches one
+    /// of this node's shell origins.
+    fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {
+        let _ = (host, https, relayed);
+        false
+    }
+    /// REQ: API-906 (T31.27, §8.3) — pre-checks companion existence, enabled state, `allow_relay`
+    /// when `relayed`, licensed status, and `min_role` before minting a browser pass.
+    fn companion_pass_precheck(
+        &self,
+        id: &str,
+        role: auth::Role,
+        relayed: bool,
+    ) -> Result<(), Problem> {
+        let _ = (id, role, relayed);
+        Err(Problem::new(
+            problem::Code::CompanionNotFound,
+            "companion passes aren't available on this node",
+        ))
+    }
+    /// REQ: API-906 (T31.27, §8.3) — creates a Stage 2 browser pass bound to the caller's session,
+    /// companion, node, tenant, relay state, theme, and client addresses.
+    fn companion_create_pass(
+        &self,
+        input: companions_api::CompanionPassInput,
+    ) -> Result<companions_api::CompanionPassAnswer, Problem> {
+        let _ = input;
+        Err(Problem::unavailable(
+            "companion passes aren't available on this node",
+        ))
+    }
+    /// REQ: API-906 (T31.27, §8.3) — ends active browser passes for `(session, companion)` on
+    /// route leave.
+    fn companion_delete_pass(&self, id: &str, session_id_hash: &[u8]) {
+        let _ = (id, session_id_hash);
+    }
+    /// REQ: API-906 (T31.27, §8.10) — returns this node's shell origins for narrowing the UI's
+    /// `script-src` and `style-src` to `<origin>/assets/` when companions are enabled and the
+    /// request's `(scheme, Host)` matches a verified shell origin with no untrusted proxy headers.
+    fn companion_shell_origins_for_csp(
+        &self,
+        host: &str,
+        https: bool,
+        relayed: bool,
+        has_forwarding: bool,
+    ) -> Vec<String> {
+        let _ = (host, https, relayed, has_forwarding);
+        Vec::new()
+    }
 }
 
 /// REQ: CLU-001 (ADR-155) — a request to remove a node, as the API checked it (and as it crosses
@@ -2282,7 +2331,7 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             Arc::clone(&auth),
             auth::routes::authenticate,
         ));
-    let backend_for_ui = Arc::clone(&backend);
+    let backend_for_ui = (Arc::clone(&backend), Arc::clone(&auth));
     Router::new()
         .route("/api/v1/openapi.json", get(openapi_json))
         // REQ: CLU-003 (ADR-049) — authenticated by its HMAC signature, not a session.
@@ -2313,16 +2362,29 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
 
 /// `/api/*` misses are problem+json; everything else is the web UI (REQ: API-005).
 async fn fallback(
-    State(backend): State<Shared>,
+    State((backend, auth)): State<(Shared, Arc<auth::Auth>)>,
     method: axum::http::Method,
     uri: axum::http::Uri,
     headers: axum::http::HeaderMap,
+    ext: axum::http::Extensions,
 ) -> Response {
     if uri.path() == "/api" || uri.path().starts_with("/api/") {
         not_found(&uri).into_response()
     } else {
         let origins = backend.companion_origins();
-        ui::serve_with_companions(&method, &uri, &headers, &origins)
+        let shells = if origins.is_empty() {
+            Vec::new()
+        } else {
+            let https = auth::routes::is_https(&auth, &ext, &headers);
+            let relayed = ext.get::<auth::ThroughTunnel>().is_some();
+            let has_fwd = auth::routes::has_forwarding_headers(&headers);
+            let host = headers
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            backend.companion_shell_origins_for_csp(host, https, relayed, has_fwd)
+        };
+        ui::serve_with_companions_and_shells(&method, &uri, &headers, &origins, &shells)
     }
 }
 /// The OpenAPI 3.1 document for every route above.
@@ -2359,7 +2421,9 @@ async fn fallback(
         companions_api::list_companions, companions_api::discover_companion,
         companions_api::patch_companion, companions_api::delete_companion,
         companions_api::issue_companion_token, companions_api::rotate_companion_keys,
-        companions_api::issue_companion_ticket, companions_api::companion_self,
+        companions_api::issue_companion_ticket, companions_api::issue_companion_pass,
+        companions_api::delete_companion_pass, companions_api::step_up_companion_pass,
+        companions_api::companion_self,
         companions_api::companion_self_keys, companions_api::companion_self_ended_sessions,
         companions_api::companion_self_introspect, companions_api::companion_self_rotated_token,
         companions_api::companion_self_entitlement
@@ -2393,7 +2457,9 @@ async fn fallback(
         companions_api::CompanionTicketReauth, companions_api::CompanionTicketRequest,
         companions_api::CompanionTicketAnswer, companions_api::CompanionEndedSessions,
         companions_api::CompanionIntrospectRequest, companions_api::CompanionIntrospectAnswer,
-        companions_api::CompanionRotatedToken, auth::CompanionEndedEntry
+        companions_api::CompanionRotatedToken, companions_api::CompanionPassRequest,
+        companions_api::CompanionPassAnswer, companions_api::CompanionPassStepUpRequest,
+        companions_api::CompanionPassStepUpAnswer, auth::CompanionEndedEntry
     )),
     modifiers(&Security),
     security(("session" = []), ("bearer" = []), ("basic" = [])),

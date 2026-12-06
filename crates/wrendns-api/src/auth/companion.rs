@@ -5,6 +5,7 @@
 //! ticket rate limits and 30 s step-up cooldowns, and OIDC step-up proof tokens.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Mutex, PoisonError};
 
 use axum::http::Method;
@@ -34,6 +35,12 @@ pub const ENDED_PAGE_LIMIT: usize = 500;
 const ENDED_MAX_STORED: usize = 20_000;
 /// Maximum ticket requests per minute per `(session, companion)` (§7.14.2).
 pub const TICKET_RATE_PER_MINUTE: usize = 10;
+/// Maximum pass requests per minute per `(session, companion)` (§8.3).
+pub const PASS_RATE_PER_MINUTE: usize = 10;
+/// Window over which a session's client addresses remain valid for pass binding (§8.3).
+pub const SESSION_IP_WINDOW_SECS: u64 = 3600;
+/// Maximum distinct normalized addresses retained per session for pass binding (§8.3).
+pub const SESSION_IP_MAX: usize = 4;
 /// Minimum seconds between step-up dialogs for the same `(session, companion)` (§7.14.2).
 pub const STEP_UP_COOLDOWN_SECS: u64 = 30;
 /// Lifetime of a single-use OIDC step-up proof returned to the shell (§7.14.2).
@@ -230,14 +237,38 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
     false
 }
 
-/// Companion token, ended-session, rate-limit, and step-up state attached to [`super::Auth`].
+type SessionStepUpMap = HashMap<Vec<u8>, (u64, Vec<String>)>;
+type SessionIpMap = HashMap<Vec<u8>, Vec<(IpAddr, u64)>>;
+
+/// Companion token, ended-session, rate-limit, step-up, and Stage 2 session-address state
+/// attached to [`super::Auth`].
 #[derive(Debug, Default)]
 pub(crate) struct CompanionAuthStore {
     tokens_lock: Mutex<()>,
     ended_lock: Mutex<()>,
     ticket_rates: Mutex<HashMap<(String, String), Vec<u64>>>,
+    pass_rates: Mutex<HashMap<(String, String), Vec<u64>>>,
     step_up_last: Mutex<HashMap<(String, String), u64>>,
+    /// Most recent step-up `(auth_time, amr)` per session hash so B4 assertions carry fresh
+    /// step-up proof after the node's dialog succeeds (§7.6, §8.9).
+    session_step_up: Mutex<SessionStepUpMap>,
+    /// Up to [`SESSION_IP_MAX`] normalized client addresses seen for each session in the last
+    /// [`SESSION_IP_WINDOW_SECS`] (§8.3 pass address binding).
+    session_ips: Mutex<SessionIpMap>,
     oidc_proofs: Mutex<HashMap<String, OidcStepUpProof>>,
+}
+
+/// REQ: API-906 (T31.27, §8.3) — normalizes a client IP for pass address binding: canonicalizes
+/// IPv4-mapped IPv6 addresses, leaves IPv4 intact, and masks IPv6 to its `/64` prefix.
+#[must_use]
+pub fn normalize_pass_ip(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            let masked = u128::from(v6) & !0xffff_ffff_ffff_ffff_u128;
+            IpAddr::V6(Ipv6Addr::from(masked))
+        }
+    }
 }
 
 #[allow(clippy::needless_pass_by_value)] // used as `.map_err(db_err)`
@@ -775,6 +806,126 @@ impl CompanionAuthStore {
             return None;
         }
         map.remove(token).map(|p| p.mfa)
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — records `ip` (normalized: IPv6 `/64`) as seen for
+    /// `session_hash` within the last hour (at most [`SESSION_IP_MAX`] distinct addresses).
+    pub(crate) fn record_session_ip(&self, session_hash: &[u8], ip: IpAddr, now: u64) {
+        let norm = normalize_pass_ip(ip);
+        let cutoff = now.saturating_sub(SESSION_IP_WINDOW_SECS);
+        let mut map = self
+            .session_ips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.len() > 4096 {
+            map.retain(|_, list| {
+                list.retain(|(_, ts)| *ts >= cutoff);
+                !list.is_empty()
+            });
+        }
+        let entry = map.entry(session_hash.to_vec()).or_default();
+        entry.retain(|(_, ts)| *ts >= cutoff);
+        if let Some(existing) = entry.iter_mut().find(|(addr, _)| *addr == norm) {
+            existing.1 = now;
+        } else {
+            if entry.len() >= SESSION_IP_MAX
+                && let Some((oldest_idx, _)) =
+                    entry.iter().enumerate().min_by_key(|(_, (_, ts))| *ts)
+            {
+                entry.remove(oldest_idx);
+            }
+            entry.push((norm, now));
+        }
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — returns true if `ip` (normalized: IPv6 `/64`) matches any
+    /// address authenticated by `session_hash` in the last hour.
+    pub(crate) fn session_ip_allowed(&self, session_hash: &[u8], ip: IpAddr, now: u64) -> bool {
+        let norm = normalize_pass_ip(ip);
+        let cutoff = now.saturating_sub(SESSION_IP_WINDOW_SECS);
+        let map = self
+            .session_ips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(session_hash)
+            .is_some_and(|list| list.iter().any(|(addr, ts)| *ts >= cutoff && *addr == norm))
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — clears tracked addresses and step-up metadata for an ended
+    /// session.
+    pub(crate) fn clear_session_state(&self, session_hash: &[u8]) {
+        self.session_ips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session_hash);
+        self.session_step_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session_hash);
+    }
+
+    /// REQ: API-906 (T31.28, §7.6, §8.9) — records a fresh step-up `(auth_time, amr)` for
+    /// `session_hash` so subsequent B4 assertions carry the updated `auth_time` and `amr`.
+    pub(crate) fn record_session_step_up(
+        &self,
+        session_hash: &[u8],
+        auth_time: u64,
+        amr: Vec<String>,
+    ) {
+        let mut map = self
+            .session_step_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.len() > 4096 {
+            map.clear();
+        }
+        map.insert(session_hash.to_vec(), (auth_time, amr));
+    }
+
+    /// REQ: API-906 (T31.28, §7.6, §8.9) — returns the freshest step-up `(auth_time, amr)` for
+    /// `session_hash`, if any.
+    pub(crate) fn session_step_up(&self, session_hash: &[u8]) -> Option<(u64, Vec<String>)> {
+        self.session_step_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session_hash)
+            .cloned()
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — enforces at most 10 passes a minute per `(session, companion)`.
+    pub(crate) fn check_pass_rate(
+        &self,
+        session_key: &str,
+        companion_id: &str,
+        now: u64,
+    ) -> Result<(), Problem> {
+        let mut map = self
+            .pass_rates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let cutoff = now.saturating_sub(60);
+        if map.len() > 4096 {
+            map.retain(|_, v| {
+                v.retain(|t| *t > cutoff);
+                !v.is_empty()
+            });
+        }
+        let key = (session_key.to_owned(), companion_id.to_owned());
+        let times = map.entry(key).or_default();
+        times.retain(|t| *t > cutoff);
+        if times.len() >= PASS_RATE_PER_MINUTE {
+            let wait = times
+                .first()
+                .map_or(60, |oldest| oldest.saturating_add(60).saturating_sub(now))
+                .max(1);
+            return Err(Problem::new(
+                Code::RateLimited,
+                format!("at most {PASS_RATE_PER_MINUTE} passes a minute per session and companion"),
+            )
+            .retry_after(wait));
+        }
+        times.push(now);
+        Ok(())
     }
 }
 

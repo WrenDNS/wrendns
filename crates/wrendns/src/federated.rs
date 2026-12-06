@@ -4216,6 +4216,36 @@ impl Backend for Federated {
     fn companion_member_removed(&self) {
         self.local.companion_member_removed();
     }
+    fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {
+        self.local.companion_host_allowed(host, https, relayed)
+    }
+    fn companion_pass_precheck(
+        &self,
+        id: &str,
+        role: wrendns_api::auth::Role,
+        relayed: bool,
+    ) -> Result<(), Problem> {
+        self.local.companion_pass_precheck(id, role, relayed)
+    }
+    fn companion_create_pass(
+        &self,
+        input: wrendns_api::companions_api::CompanionPassInput,
+    ) -> Result<wrendns_api::companions_api::CompanionPassAnswer, Problem> {
+        self.local.companion_create_pass(input)
+    }
+    fn companion_delete_pass(&self, id: &str, session_id_hash: &[u8]) {
+        self.local.companion_delete_pass(id, session_id_hash);
+    }
+    fn companion_shell_origins_for_csp(
+        &self,
+        host: &str,
+        https: bool,
+        relayed: bool,
+        has_forwarding: bool,
+    ) -> Vec<String> {
+        self.local
+            .companion_shell_origins_for_csp(host, https, relayed, has_forwarding)
+    }
 }
 
 /// REQ: API-015 (ADR-903 §4) — one member's references to stored secrets (`Read::SecretRefs`).

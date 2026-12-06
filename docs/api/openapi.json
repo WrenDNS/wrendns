@@ -6213,6 +6213,205 @@
         }
       }
     },
+    "/api/v1/companions/{id}/pass": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.27, §8.3, §8.10) — mint a Stage 2 browser pass for `/c/<id>/p/<pass>/`.",
+        "description": "Requires an interactive browser session, `Sec-Fetch-Site: same-origin`, a `Host` matching this\nnode's shell origins (`421 misdirected_request` otherwise), HTTPS or strict loopback (`403\ncompanion_needs_https`), `allow_relay = true` on relayed streams (`403 companion_not_relayed`),\n`min_role`, live entitlement for licensed entries, and 10 passes/minute per `(session,\ncompanion)`. The previous pass for `(session, companion)` enters a 60-second grace window.",
+        "operationId": "issue_companion_pass",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionPassRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Fresh pass prefix and rolling expiry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionPassAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid theme value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTPS/loopback required, cross-site refused, non-interactive session, below min_role, not relayed, or unlicensed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Companion not found or disabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "421": {
+            "description": "Request Host is not one of this node's shell origins.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Pass rate limit (10/min per session and companion).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.27, §8.3) — end this session's active pass(es) for `{id}` on route leave.",
+        "operationId": "delete_companion_pass",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Active pass(es) for this session and companion ended."
+          },
+          "403": {
+            "description": "Interactive session required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/pass/step-up": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.28, §7.6, §8.9) — step-up re-authentication for a Stage 2 pass-through frame.",
+        "description": "Verifies fresh password/TOTP or OIDC re-auth proof and updates this session's `auth_time` and\n`amr` so subsequent `WrenDNS-Assertion` headers carry the fresh check (30 s cooldown per\ncompanion).",
+        "operationId": "step_up_companion_pass",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionPassStepUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Step-up recorded for subsequent assertions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionPassStepUpAnswer"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Step-up failed, no second factor, or below min_role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Companion not found or disabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Step-up cooldown (30 s per companion).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/companions/{id}/ticket": {
       "post": {
         "tags": [
@@ -24547,7 +24746,18 @@
           "companion_removed",
           "token_already_pulled",
           "cursor_expired",
-          "not_in_version_1"
+          "not_in_version_1",
+          "origin_null",
+          "companion_not_relayed",
+          "misdirected_request",
+          "pass_expired",
+          "pass_other_node",
+          "bad_path",
+          "body_too_large",
+          "upgrade_unsupported",
+          "redirect_off_companion",
+          "companion_timeout",
+          "companion_busy"
         ]
       },
       "CompanionCertInfo": {
@@ -25314,6 +25524,13 @@
               "$ref": "#/components/schemas/CompanionMemberInfo"
             }
           },
+          "prefix_shape": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: API-906 (T31.27, §8.2) — Stage 2 pass-through prefix shape (`/c/<id>/p/{pass}/`)."
+          },
           "schema": {
             "type": "string"
           },
@@ -25328,6 +25545,91 @@
           },
           "upstream": {
             "type": "string"
+          }
+        }
+      },
+      "CompanionPassAnswer": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3).",
+        "required": [
+          "prefix",
+          "expires",
+          "maxExpires"
+        ],
+        "properties": {
+          "expires": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxExpires": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "prefix": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionPassRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3).",
+        "properties": {
+          "theme": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompanionPassStepUpAnswer": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/{id}/pass/step-up` (Stage 2, §7.6, §8.9).",
+        "required": [
+          "authTime",
+          "amr"
+        ],
+        "properties": {
+          "amr": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "authTime": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "CompanionPassStepUpRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/{id}/pass/step-up` (Stage 2, §7.6, §8.9).",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reauth": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionTicketReauth"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requireSecondFactor": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         }
       },

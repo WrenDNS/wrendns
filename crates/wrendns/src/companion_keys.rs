@@ -58,7 +58,9 @@ pub(crate) const ANNOUNCE_NEXT_SECS: u64 = 24 * 3600;
 pub(crate) const RETIRE_KEEP_SECS: u64 = 24 * 3600;
 /// Ticket lifetime: `exp = iat + 60` (§7.14.4).
 pub(crate) const TICKET_TTL_SECS: u64 = 60;
-/// Maximum serialized compact JWS ticket size: 4 KiB (§7.14.4).
+/// Stage 2 assertion lifetime: `exp = iat + 30` (§8.5).
+pub(crate) const ASSERTION_TTL_SECS: u64 = 30;
+/// Maximum serialized compact JWS ticket or assertion size: 4 KiB (§7.14.4, §8.5).
 pub(crate) const MAX_TICKET_BYTES: usize = 4096;
 
 const MAX_MEMBERS: usize = 32;
@@ -424,8 +426,37 @@ impl KeyStore {
         claims: &TicketClaims,
         now: u64,
     ) -> Result<String, Problem> {
+        self.sign_compact_jws(state, secrets, "wrendns-companion-ticket+jwt", claims, now)
+    }
+
+    /// REQ: API-906 (T31.28, §8.5) — signs a compact `EdDSA` JWS `WrenDNS-Assertion` right before
+    /// an upstream request is written (`typ: "wrendns-companion-assertion+jwt"`).
+    pub(crate) fn sign_compact_assertion(
+        &self,
+        state: &State,
+        secrets: &SecretStore,
+        claims: &AssertionClaims,
+        now: u64,
+    ) -> Result<String, Problem> {
+        self.sign_compact_jws(
+            state,
+            secrets,
+            "wrendns-companion-assertion+jwt",
+            claims,
+            now,
+        )
+    }
+
+    fn sign_compact_jws<T: Serialize>(
+        &self,
+        state: &State,
+        secrets: &SecretStore,
+        typ: &'static str,
+        claims: &T,
+        now: u64,
+    ) -> Result<String, Problem> {
         #[derive(Serialize)]
-        struct TicketHeader<'a> {
+        struct JwsHeader<'a> {
             alg: &'static str,
             typ: &'static str,
             kid: &'a str,
@@ -442,14 +473,14 @@ impl KeyStore {
         };
         let pair = Ed25519KeyPair::from_pkcs8(&pkcs8)
             .map_err(|_| Problem::internal("stored companion Ed25519 key failed to parse"))?;
-        let header_json = serde_json::to_vec(&TicketHeader {
+        let header_json = serde_json::to_vec(&JwsHeader {
             alg: "EdDSA",
-            typ: "wrendns-companion-ticket+jwt",
+            typ,
             kid: &kid,
         })
         .map_err(|e| Problem::internal(format!("encode JWS header: {e}")))?;
         let payload_json = serde_json::to_vec(claims)
-            .map_err(|e| Problem::internal(format!("encode ticket claims: {e}")))?;
+            .map_err(|e| Problem::internal(format!("encode JWS claims: {e}")))?;
         let header_b64 = URL_SAFE_NO_PAD.encode(&header_json);
         let payload_b64 = URL_SAFE_NO_PAD.encode(&payload_json);
         let signing_input = format!("{header_b64}.{payload_b64}");
@@ -458,12 +489,44 @@ impl KeyStore {
         let compact = format!("{signing_input}.{sig_b64}");
         if compact.len() > MAX_TICKET_BYTES {
             return Err(Problem::internal(format!(
-                "signed ticket exceeded {MAX_TICKET_BYTES} bytes ({})",
+                "signed companion JWS exceeded {MAX_TICKET_BYTES} bytes ({})",
                 compact.len()
             )));
         }
         Ok(compact)
     }
+}
+
+/// REQ: API-906 (T31.28, §8.5) — Exact Stage 2 `WrenDNS-Assertion` claim set.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AssertionClaims {
+    pub(crate) iss: String,
+    pub(crate) aud: String,
+    pub(crate) node: String,
+    pub(crate) via: String,
+    pub(crate) kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tenant: Option<String>,
+    pub(crate) sub: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cip: Option<String>,
+    pub(crate) role: String,
+    pub(crate) perms: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) amr: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) auth_time: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sid: Option<String>,
+    pub(crate) htm: String,
+    pub(crate) htu: String,
+    pub(crate) iat: u64,
+    pub(crate) exp: u64,
+    pub(crate) jti: String,
 }
 
 /// Exact version 1 ticket claim set (§7.14.4). No `cip`, `htm`, or `htu`.
@@ -526,9 +589,8 @@ pub(crate) fn node_name_of(src: &Sources) -> String {
     }
 }
 
-/// Reads the cluster's linked cloud tenant ID from `<data_dir>/cloud/binding.json`, if linked
-/// (and not unlinked). Never blocks DNS and never touches the network.
-pub(crate) fn cloud_tenant_of(src: &Sources) -> Option<String> {
+/// Reads the cluster's linked cloud `(tenant_id, slug, suffix)` from `<data_dir>/cloud/binding.json`.
+pub(crate) fn cloud_binding_of(src: &Sources) -> Option<(String, String, String)> {
     let cfg = src.config.load();
     let kind = crate::cloud::identity::NodeKind {
         witness: src
@@ -546,7 +608,163 @@ pub(crate) fn cloud_tenant_of(src: &Sources) -> Option<String> {
     if file.state.unlink.is_some() {
         return None;
     }
-    Some(file.state.binding.tenant_id)
+    Some((
+        file.state.binding.tenant_id,
+        file.state.binding.slug,
+        file.state.binding.suffix,
+    ))
+}
+
+/// Reads the cluster's linked cloud tenant ID from `<data_dir>/cloud/binding.json`, if linked
+/// (and not unlinked). Never blocks DNS and never touches the network.
+pub(crate) fn cloud_tenant_of(src: &Sources) -> Option<String> {
+    cloud_binding_of(src).map(|(tenant_id, _, _)| tenant_id)
+}
+
+fn format_origin_with_scheme(scheme: &str, host: &str, port: u16) -> Option<String> {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || h.contains('/') || h.contains('@') || h.contains(char::is_whitespace) {
+        return None;
+    }
+    let bracketed = if h.contains(':') && !h.starts_with('[') {
+        format!("[{h}]")
+    } else {
+        h
+    };
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    if port == default_port {
+        Some(format!("{scheme}://{bracketed}"))
+    } else {
+        Some(format!("{scheme}://{bracketed}:{port}"))
+    }
+}
+
+/// REQ: API-906 (T31.27, §8.6, §8.10) — collects this node's verified shell origins for `Host`
+/// checking on `/c/`, `frame-ancestors`, and `/assets/` CSP narrowing.
+pub(crate) fn shell_origins_of(src: &Sources, https: bool, relayed: bool) -> Vec<String> {
+    let cfg = src.config.load();
+    let node = node_name_of(src);
+    let mut set: BTreeSet<String> = BTreeSet::new();
+    let scheme = if https { "https" } else { "http" };
+    let port = cfg.api.listen.port();
+
+    if let Some((_, slug, suffix)) = cloud_binding_of(src)
+        && https
+    {
+        if let Some(o) = format_https_origin(&format!("{slug}.{suffix}"), 443) {
+            set.insert(o);
+        }
+        if let Some(o) = format_https_origin(&format!("{node}.{slug}.{suffix}"), 443) {
+            set.insert(o);
+        }
+    }
+    if relayed {
+        return set.into_iter().collect();
+    }
+
+    if let Some(pub_url) = cfg.api.public_url.as_deref()
+        && let Ok(parsed) = parse_upstream(pub_url.trim_end_matches('/'))
+        && parsed.https == https
+    {
+        set.insert(parsed.origin());
+    }
+    if https && let Some(tls) = &cfg.api.tls {
+        let cert_path = tls.cert.as_ref().map_or_else(
+            || {
+                crate::api_tls::self_signed_paths(std::path::Path::new(cfg.node.data_dir.as_str()))
+                    .0
+            },
+            |p| std::path::PathBuf::from(p.as_str()),
+        );
+        let (sans, _) = cert_sans_and_spki_pin(&cert_path);
+        for name in sans {
+            if let Some(o) = format_https_origin(&name, port) {
+                set.insert(o);
+            }
+        }
+    }
+    if let Some(dom) = cfg
+        .local
+        .device_domain
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+    {
+        let fqdn = format!("{node}.{}", dom.trim().trim_matches('.'));
+        if let Some(o) = format_origin_with_scheme(scheme, &fqdn, port) {
+            set.insert(o);
+        }
+    }
+    if let Some(o) = format_origin_with_scheme(scheme, &format!("{node}.local"), port) {
+        set.insert(o);
+    }
+    if !cfg.api.listen.ip().is_unspecified()
+        && let Some(o) = format_origin_with_scheme(scheme, &cfg.api.listen.ip().to_string(), port)
+    {
+        set.insert(o);
+    }
+    // Loopback names are always valid local shell origins on the listening port.
+    for lo in ["localhost", "127.0.0.1", "::1"] {
+        if let Some(o) = format_origin_with_scheme(scheme, lo, port) {
+            set.insert(o);
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// REQ: API-906 (T31.27, §8.6) — verifies `host_header` against this node's shell origins and
+/// returns the canonical origin (`scheme://host[:port]`) if matched, or `None` (`421`).
+pub(crate) fn verify_shell_origin(
+    src: &Sources,
+    host_header: &str,
+    https: bool,
+    relayed: bool,
+) -> Option<String> {
+    let raw = host_header.trim();
+    if raw.is_empty()
+        || raw.contains('/')
+        || raw.contains('@')
+        || raw.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return None;
+    }
+    let scheme = if https { "https" } else { "http" };
+    let default_port = if https { 443 } else { 80 };
+    let (host, port) = if let Some(after) = raw.strip_prefix('[') {
+        let (ip, rest) = after.split_once(']')?;
+        let port = match rest {
+            "" => default_port,
+            p => p.strip_prefix(':')?.parse::<u16>().ok()?,
+        };
+        (ip, port)
+    } else if let Some((h, p)) = raw.rsplit_once(':') {
+        let port = p.parse::<u16>().ok()?;
+        (h, port)
+    } else {
+        (raw, default_port)
+    };
+    let candidate = format_origin_with_scheme(scheme, host, port)?;
+    let allowed = shell_origins_of(src, https, relayed);
+    if allowed.iter().any(|o| o == &candidate) {
+        return Some(candidate);
+    }
+    // When `[api] listen` is on ephemeral port 0 (e.g. in tests), also accept loopback on any
+    // non-zero port if the configured listen port is 0.
+    let cfg = src.config.load();
+    if !relayed
+        && cfg.api.listen.port() == 0
+        && matches!(
+            host.trim_end_matches('.').to_ascii_lowercase().as_str(),
+            "localhost" | "127.0.0.1" | "::1"
+        )
+    {
+        return Some(candidate);
+    }
+    None
+}
+
+/// Generates a 22-char base64url random ID (16 random bytes) for `jti` / `WrenDNS-Request-Id`.
+pub(crate) fn random_id_22() -> Result<String, Problem> {
+    random_b64url_16()
 }
 
 /// Reads or creates the cluster's stable `registry_id` (16 random bytes, base64url, 22 chars).
@@ -1129,6 +1347,7 @@ pub(crate) async fn issue_pairing_bundle(
         launch_origins,
         shells,
         created_at: rfc3339_utc(now),
+        prefix_shape: Some(format!("/c/{}/p/{{pass}}/", entry.id)),
     })
 }
 

@@ -44,18 +44,49 @@ pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; 
     font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; \
     frame-ancestors 'none'";
 
-/// REQ: API-906 (T31.20 AC 1, T31.22, ADR-1121 point 5) — builds the shell CSP for the enabled
-/// HTTPS companion origins. With no enabled origins the string is byte-equal to [`CSP`].
+/// REQ: API-906 (T31.20 AC 1, T31.22, T31.27, ADR-1121 point 5, §8.10) — builds the shell CSP
+/// for the enabled HTTPS companion origins. With no enabled origins the string is byte-equal to
+/// [`CSP`].
 #[must_use]
 pub fn csp_for_companions(origins: &[String]) -> Cow<'static, str> {
+    csp_for_companions_with_shells(origins, &[])
+}
+
+/// REQ: API-906 (T31.27, §8.10) — builds the shell CSP when companions are enabled and the node's
+/// verified shell origins are known.
+///
+/// - With `origins` empty: byte-equal to [`CSP`].
+/// - With `shell_origins` non-empty (request's `(scheme, Host)` matched a verified node shell
+///   origin with no untrusted proxy headers): `script-src` and `style-src` are narrowed to
+///   `<origin>/assets/` so a node page can never execute or style itself from `/c/`, and
+///   `frame-src` allows `'self'` (Stage 2 pass-through frames) alongside enabled companion origins.
+/// - With `shell_origins` empty (request arrived on an unrecognised `Host` or through an untrusted
+///   proxy): `script-src` and `style-src` stay `'self'` so the UI keeps working (§8.10).
+#[must_use]
+pub fn csp_for_companions_with_shells(
+    origins: &[String],
+    shell_origins: &[String],
+) -> Cow<'static, str> {
     if origins.is_empty() {
         return Cow::Borrowed(CSP);
     }
     let list = origins.join(" ");
+    if shell_origins.is_empty() {
+        return Cow::Owned(format!(
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
+             font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
+             form-action 'self' {list}; frame-ancestors 'none'; frame-src 'self' {list}"
+        ));
+    }
+    let assets: Vec<String> = shell_origins
+        .iter()
+        .map(|o| format!("{}/assets/", o.trim_end_matches('/')))
+        .collect();
+    let asset_list = assets.join(" ");
     Cow::Owned(format!(
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
+        "default-src 'self'; script-src {asset_list}; style-src {asset_list}; img-src 'self' data:; \
          font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
-         form-action 'self' {list}; frame-ancestors 'none'; frame-src {list}"
+         form-action 'self' {list}; frame-ancestors 'none'; frame-src 'self' {list}"
     ))
 }
 
@@ -79,8 +110,13 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-fn security_headers(h: &mut HeaderMap, is_document: bool, companion_origins: &[String]) {
-    let csp = match csp_for_companions(companion_origins) {
+fn security_headers(
+    h: &mut HeaderMap,
+    is_document: bool,
+    companion_origins: &[String],
+    shell_origins: &[String],
+) {
+    let csp = match csp_for_companions_with_shells(companion_origins, shell_origins) {
         Cow::Borrowed(s) => HeaderValue::from_static(s),
         Cow::Owned(s) => {
             HeaderValue::from_str(&s).unwrap_or_else(|_| HeaderValue::from_static(CSP))
@@ -191,6 +227,18 @@ pub fn serve_with_companions(
     headers: &HeaderMap,
     companion_origins: &[String],
 ) -> Response {
+    serve_with_companions_and_shells(method, uri, headers, companion_origins, &[])
+}
+
+/// REQ: API-906 (T31.27, §8.10) — serves a UI file with Stage 2 `/assets/` `script-src`/`style-src`
+/// narrowing when `shell_origins` is non-empty and companions are enabled.
+pub fn serve_with_companions_and_shells(
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    companion_origins: &[String],
+    shell_origins: &[String],
+) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -253,7 +301,7 @@ pub fn serve_with_companions(
     let is_html = std::path::Path::new(path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html"));
-    security_headers(h, is_html, companion_origins);
+    security_headers(h, is_html, companion_origins, shell_origins);
     resp
 }
 

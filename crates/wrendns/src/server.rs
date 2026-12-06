@@ -1316,8 +1316,11 @@ async fn start_http(
             },
         };
         let bound = match &tls {
-            Some(t) => crate::api_tls::serve(addr, app, t, stopped(stop.clone())).await,
-            None => http::serve(addr, app, stopped(stop.clone())).await,
+            Some(t) => {
+                crate::api_tls::serve_api(addr, app, t, Arc::clone(sources), stopped(stop.clone()))
+                    .await
+            }
+            None => http::serve_api(addr, app, Arc::clone(sources), stopped(stop.clone())).await,
         }
         .map_err(|e| io::Error::new(e.kind(), format!("api {addr}: {e}")))?;
         let scheme = if tls.is_some() { "https" } else { "http" };

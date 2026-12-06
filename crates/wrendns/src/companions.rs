@@ -8,7 +8,9 @@
 //! `wrendns-companion` thread does not run.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -76,6 +78,9 @@ enum Command {
         companion: Box<CompanionConfig>,
         member_ips: Vec<IpAddr>,
     },
+    /// REQ: API-906 (T31.27, §8.7) — executes a Stage 2 pass-through upstream exchange on the
+    /// lowered-priority `wrendns-companion` thread.
+    RunProxy(Pin<Box<dyn Future<Output = ()> + Send>>),
     Stop,
 }
 
@@ -90,13 +95,14 @@ impl std::fmt::Debug for WorkerHandle {
     }
 }
 
-/// REQ: API-906, CLU-004 (T31.20, T31.21) — lazy `wrendns-companion` background runtime and
-/// sealed per-node Ed25519 signing key store.
+/// REQ: API-906, CLU-004 (T31.20, T31.21, T31.27) — lazy `wrendns-companion` background runtime,
+/// sealed per-node Ed25519 signing key store, and Stage 2 pass-through proxy state.
 #[derive(Debug, Default)]
 pub(crate) struct Runtime {
     snapshots: Arc<ArcSwap<BTreeMap<String, ProbeSnapshot>>>,
     worker: Mutex<Option<WorkerHandle>>,
     pub(crate) keys: crate::companion_keys::KeyStore,
+    pub(crate) proxy: Arc<crate::companion_proxy::ProxyState>,
 }
 
 impl Runtime {
@@ -109,8 +115,17 @@ impl Runtime {
             .filter(|c| c.enabled)
             .cloned()
             .collect();
+        // End any Stage 2 passes for disabled or removed companions (§8.3).
+        for c in &cfg.companion {
+            if !c.enabled {
+                self.proxy.passes.revoke_for_companion(c.id.as_str());
+            }
+        }
         let mut guard = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
         if enabled.is_empty() {
+            for c in &cfg.companion {
+                self.proxy.passes.revoke_for_companion(c.id.as_str());
+            }
             if let Some(handle) = guard.take() {
                 let _ = handle.tx.send(Command::Stop);
                 // Detach join off any async caller; thread exits cleanly on Command::Stop.
@@ -141,6 +156,16 @@ impl Runtime {
     /// Lock-free read of the latest per-companion probe states.
     pub(crate) fn snapshots(&self) -> Arc<BTreeMap<String, ProbeSnapshot>> {
         self.snapshots.load_full()
+    }
+
+    /// REQ: API-906 (T31.27, §8.7) — runs an upstream Stage 2 proxy exchange on the dedicated
+    /// nice-10 `wrendns-companion` thread. Returns `false` if the worker thread is not running.
+    pub(crate) fn spawn_on_worker(&self, fut: Pin<Box<dyn Future<Output = ()> + Send>>) -> bool {
+        let tx = {
+            let guard = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.as_ref().map(|h| h.tx.clone())
+        };
+        tx.is_some_and(|tx| tx.send(Command::RunProxy(fut)).is_ok())
     }
 
     /// REQ: API-906 (T31.21, §7.14.3, §8.5) — queues an empty `revoke` refresh hint to every
@@ -189,6 +214,7 @@ impl Runtime {
                 u8::from(up),
             );
         }
+        self.proxy.render_metrics(w);
     }
 
     /// Runs `POST /api/v1/companions/discover` on the `wrendns-companion` thread (or a one-shot
@@ -339,6 +365,9 @@ async fn worker_loop(
                         last_revoke.insert(id, now);
                         send_one_revoke_hint(&companion, &ips).await;
                     }
+                }
+                Some(Command::RunProxy(fut)) => {
+                    tokio::spawn(fut);
                 }
                 Some(Command::Stop) | None => break,
             }
@@ -506,7 +535,7 @@ fn parse_typed_addresses(raw: &[String], member_ips: &[IpAddr]) -> Result<Vec<Ip
     Ok(out)
 }
 
-async fn resolve_target_ips(
+pub(crate) async fn resolve_target_ips(
     parsed: &ParsedUpstream,
     typed: &[IpAddr],
     member_ips: &[IpAddr],
@@ -608,23 +637,27 @@ impl ServerCertVerifier for CaptureVerifier {
 }
 
 #[derive(Debug)]
-struct PinnedVerifier {
-    provider: Arc<rustls::crypto::CryptoProvider>,
+pub(crate) struct PinnedVerifier {
+    pub(crate) provider: Arc<rustls::crypto::CryptoProvider>,
     webpki: Option<Arc<dyn ServerCertVerifier>>,
     ca_spkis: Vec<String>,
+    leaf_spkis: Vec<String>,
     chain: Arc<Mutex<Option<Vec<Vec<u8>>>>>,
 }
 
 impl PinnedVerifier {
-    fn new(pins: &[SafeString]) -> Result<Self, String> {
+    pub(crate) fn new(pins: &[SafeString]) -> Result<Self, String> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut use_webpki = false;
         let mut ca_spkis = Vec::new();
+        let mut leaf_spkis = Vec::new();
         for p in pins {
             if p.as_str() == "webpki" {
                 use_webpki = true;
             } else if let Some(hex) = p.as_str().strip_prefix("ca_spki:") {
                 ca_spkis.push(hex.to_ascii_lowercase());
+            } else if let Some(hex) = p.as_str().strip_prefix("leaf_spki:") {
+                leaf_spkis.push(hex.to_ascii_lowercase());
             }
         }
         let webpki = if use_webpki {
@@ -636,6 +669,7 @@ impl PinnedVerifier {
             provider,
             webpki,
             ca_spkis,
+            leaf_spkis,
             chain: Arc::new(Mutex::new(None)),
         })
     }
@@ -708,7 +742,7 @@ impl ServerCertVerifier for PinnedVerifier {
             return Ok(ServerCertVerified::assertion());
         }
 
-        if !self.ca_spkis.is_empty() {
+        if !self.ca_spkis.is_empty() || !self.leaf_spkis.is_empty() {
             let (_, leaf) = X509Certificate::from_der(end_entity.as_ref()).map_err(|_| {
                 rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
             })?;
@@ -729,6 +763,18 @@ impl ServerCertVerifier for PinnedVerifier {
                 return Err(rustls::Error::InvalidCertificate(
                     rustls::CertificateError::NotValidForName,
                 ));
+            }
+            if !self.leaf_spkis.is_empty() {
+                let leaf_spki_hash = hex_lower(
+                    ring::digest::digest(
+                        &ring::digest::SHA256,
+                        leaf.tbs_certificate.subject_pki.raw,
+                    )
+                    .as_ref(),
+                );
+                if self.leaf_spkis.iter().any(|pin| pin == &leaf_spki_hash) {
+                    return Ok(ServerCertVerified::assertion());
+                }
             }
             for ca_der in intermediates.iter().chain(std::iter::once(end_entity)) {
                 let Ok((_, ca)) = X509Certificate::from_der(ca_der.as_ref()) else {
@@ -1050,7 +1096,7 @@ fn discover_tls_from_chain(
     })
 }
 
-fn host_header_for(parsed: &ParsedUpstream) -> String {
+pub(crate) fn host_header_for(parsed: &ParsedUpstream) -> String {
     let default_port = if parsed.https { 443 } else { 80 };
     if parsed.port == default_port {
         parsed.host.clone()

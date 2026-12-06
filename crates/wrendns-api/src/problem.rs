@@ -286,6 +286,37 @@ pub enum Code {
     /// T36.18).
     #[serde(rename = "not_in_version_1")]
     NotInVersion1,
+    /// REQ: API-906 (T31.27, §8.3, §8.10) — `/api/v1` and `/mcp` refuse `Origin: null` on every
+    /// method and scheme so an opaque pass-through frame can never reach the node's own API.
+    OriginNull,
+    /// REQ: API-906 (T31.27, §8.3, §8.14) — companion pass or API-client request arrived over a
+    /// relayed stream for an entry with `allow_relay = false`.
+    CompanionNotRelayed,
+    /// REQ: API-906 (T31.27, §8.6) — request `Host` is not one of this node's shell origins.
+    MisdirectedRequest,
+    /// REQ: API-906 (T31.27, §8.3, §8.8) — browser pass is unknown, expired, idle, ended, or
+    /// mismatched on companion, session, address, relay flag, or tenant.
+    PassExpired,
+    /// REQ: API-906 (T31.27, §8.3, §8.14) — browser pass carries another cluster member's node tag
+    /// (front-end proxy lacks session affinity).
+    PassOtherNode,
+    /// REQ: API-906 (T31.27, §8.3) — path under `/c/` contains forbidden encoded slashes, dots,
+    /// backslashes, semicolons, empty segments, or control characters.
+    BadPath,
+    /// REQ: API-906 (T31.27, §8.7) — request body exceeds the 8 MiB pass-through cap.
+    BodyTooLarge,
+    /// REQ: API-906 (T31.27, §8.4, §8.7) — protocol upgrades (WebSocket) are not supported over
+    /// `/c/`.
+    UpgradeUnsupported,
+    /// REQ: API-906 (T31.27, §8.6) — upstream redirect targeted a URL outside this companion's
+    /// prefix.
+    RedirectOffCompanion,
+    /// REQ: API-906 (T31.27, §8.7) — upstream companion did not return headers within
+    /// `header_timeout_s`.
+    CompanionTimeout,
+    /// REQ: API-906 (T31.27, §8.7) — pass-through concurrency cap (per pass, companion, node, or
+    /// relay) reached after queue wait.
+    CompanionBusy,
 }
 
 impl Code {
@@ -406,6 +437,17 @@ impl Code {
             Self::TokenAlreadyPulled => "https://wrendns.com/problems/token_already_pulled",
             Self::CursorExpired => "https://wrendns.com/problems/cursor_expired",
             Self::NotInVersion1 => "https://wrendns.com/problems/not_in_version_1",
+            Self::OriginNull => "https://wrendns.com/problems/origin_null",
+            Self::CompanionNotRelayed => "https://wrendns.com/problems/companion_not_relayed",
+            Self::MisdirectedRequest => "https://wrendns.com/problems/misdirected_request",
+            Self::PassExpired => "https://wrendns.com/problems/pass_expired",
+            Self::PassOtherNode => "https://wrendns.com/problems/pass_other_node",
+            Self::BadPath => "https://wrendns.com/problems/bad_path",
+            Self::BodyTooLarge => "https://wrendns.com/problems/body_too_large",
+            Self::UpgradeUnsupported => "https://wrendns.com/problems/upgrade_unsupported",
+            Self::RedirectOffCompanion => "https://wrendns.com/problems/redirect_off_companion",
+            Self::CompanionTimeout => "https://wrendns.com/problems/companion_timeout",
+            Self::CompanionBusy => "https://wrendns.com/problems/companion_busy",
         }
     }
 
@@ -519,6 +561,17 @@ impl Code {
             Self::TokenAlreadyPulled => "Rotated token was already pulled",
             Self::CursorExpired => "Ended-sessions cursor expired",
             Self::NotInVersion1 => "Not available in version 1",
+            Self::OriginNull => "Opaque origin refused",
+            Self::CompanionNotRelayed => "Companion is not available through WrenDNS Cloud",
+            Self::MisdirectedRequest => "Unknown host for this node",
+            Self::PassExpired => "Companion pass expired",
+            Self::PassOtherNode => "Companion pass belongs to another node",
+            Self::BadPath => "Malformed companion path",
+            Self::BodyTooLarge => "Request body too large",
+            Self::UpgradeUnsupported => "Protocol upgrades are not supported",
+            Self::RedirectOffCompanion => "Companion redirected outside its prefix",
+            Self::CompanionTimeout => "Companion timed out",
+            Self::CompanionBusy => "Companion proxy is busy",
         }
     }
 
@@ -529,7 +582,8 @@ impl Code {
             | Self::UnsupportedScope
             | Self::DuplicateSessionCookie
             | Self::BadUpstream
-            | Self::BadNonce => StatusCode::BAD_REQUEST,
+            | Self::BadNonce
+            | Self::BadPath => StatusCode::BAD_REQUEST,
             Self::NotFound
             | Self::NodeUnknown
             | Self::VersionUnknown
@@ -539,14 +593,20 @@ impl Code {
             Self::Unavailable
             | Self::NodeUnreachable
             | Self::SecretsLocked
-            | Self::ProviderUnreachable => StatusCode::SERVICE_UNAVAILABLE,
-            Self::CompanionUnreachable => StatusCode::BAD_GATEWAY,
+            | Self::ProviderUnreachable
+            | Self::CompanionBusy => StatusCode::SERVICE_UNAVAILABLE,
+            Self::CompanionUnreachable | Self::RedirectOffCompanion => StatusCode::BAD_GATEWAY,
+            Self::CompanionTimeout => StatusCode::GATEWAY_TIMEOUT,
+            Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::UpgradeUnsupported => StatusCode::NOT_IMPLEMENTED,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Unauthorized
             | Self::TotpRequired
             | Self::TokenInvalid
             | Self::TokenRotated
-            | Self::CompanionRemoved => StatusCode::UNAUTHORIZED,
+            | Self::CompanionRemoved
+            | Self::PassExpired
+            | Self::PassOtherNode => StatusCode::UNAUTHORIZED,
             Self::Forbidden
             | Self::CsrfRejected
             | Self::InsecureTransport
@@ -557,6 +617,8 @@ impl Code {
             | Self::RemoteNotAllowed
             | Self::CrossSiteRefused
             | Self::OriginRefused
+            | Self::OriginNull
+            | Self::CompanionNotRelayed
             | Self::CompanionNeedsCloudLink
             | Self::CompanionNotLicensed
             | Self::CompanionNeedsHttps
@@ -609,7 +671,7 @@ impl Code {
             | Self::NameTaken
             | Self::TokenAlreadyPulled
             | Self::SecretInUse => StatusCode::CONFLICT,
-            Self::NotPrimary => StatusCode::MISDIRECTED_REQUEST,
+            Self::NotPrimary | Self::MisdirectedRequest => StatusCode::MISDIRECTED_REQUEST,
             Self::RateLimited
             | Self::MapStreamsBusy
             | Self::TooManyAttempts

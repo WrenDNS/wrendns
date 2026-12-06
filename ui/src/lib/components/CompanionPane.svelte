@@ -11,6 +11,7 @@
   import {
     buildEmbedUrl,
     buildLaunchUrl,
+    buildPassFrameUrl,
     companionShellHash,
     companionsState,
     consumeRouteFrom,
@@ -65,6 +66,7 @@
   let reloadSeq = $state(0);
   let embedRoute = $state<CompanionRoute>({ path: '/', query: '', fragment: '' });
   let currentRoute = $state<CompanionRoute>({ path: '/', query: '', fragment: '' });
+  let passPrefix = $state<string | null>(null);
   let frameError = $state<string | null>(null);
   let stripNote = $state<string | null>(null);
   let droppedCount = $state(0);
@@ -85,6 +87,7 @@
   let lastSid: string | null = null;
   let lastReauthAt = 0;
   let lastStepUpAt = 0;
+  let otherNodeHits: number[] = [];
   let helloTimer: ReturnType<typeof setTimeout> | null = null;
   let expiringTimer: ReturnType<typeof setTimeout> | null = null;
   let navTimer: ReturnType<typeof setTimeout> | null = null;
@@ -101,9 +104,15 @@
     }
   });
   const homeName = $derived(homeShellLabel(nodeName, homeDomain));
+  const isPassMode = $derived(companion.open === 'pass');
+  const isHttpsShell = $derived(typeof location !== 'undefined' && location.protocol === 'https:');
   const frameSrc = $derived.by(() => {
     void reloadSeq;
     const theme = readCompanionTheme().scheme;
+    if (isPassMode) {
+      if (!passPrefix) return '';
+      return buildPassFrameUrl(passPrefix, embedRoute) ?? passPrefix;
+    }
     return buildEmbedUrl(companion.origin, embedRoute, theme);
   });
 
@@ -112,9 +121,31 @@
     if (!win) return;
     try {
       // Unwrap Svelte 5 `$state` proxies so structured clone never throws DataCloneError.
-      win.postMessage($state.snapshot({ wrendns: 1, ...msg }), companion.origin);
+      // Stage 2 opaque pass-through frames use `targetOrigin "*"` and never receive secrets (§8.9).
+      const targetOrigin = isPassMode ? '*' : companion.origin;
+      win.postMessage($state.snapshot({ wrendns: 1, ...msg }), targetOrigin);
     } catch {
       // Frame detached or navigating.
+    }
+  }
+
+  async function requestPassForFrame() {
+    frameError = null;
+    passPrefix = null;
+    try {
+      const ans = await api.issueCompanionPass(companion.id, readCompanionTheme().scheme);
+      passPrefix = ans.prefix;
+      scheduleExpiring(ans.maxExpires);
+      startHelloTimer(Date.now());
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'companion_needs_https') {
+        frameError = `Open WrenDNS over HTTPS to see ${companion.label} here.`;
+      } else if (err instanceof ApiError && err.code === 'companion_not_relayed') {
+        frameError = `${companion.label} is not available through WrenDNS Cloud.`;
+      } else {
+        const mapped = mapTicketError(err);
+        handleRefusalUi(mapped.code, true);
+      }
     }
   }
 
@@ -305,7 +336,7 @@
   }
 
   function onMessage(e: MessageEvent) {
-    if (companion.open !== 'frame') return;
+    if (companion.open !== 'frame' && companion.open !== 'pass') return;
     if (!iframeEl?.contentWindow || e.source !== iframeEl.contentWindow) {
       // Only count companion-shaped messages from wrong sources; ignore unrelated browser extensions.
       if (typeof e.data === 'object' && e.data !== null && (e.data as { wrendns?: unknown }).wrendns === 1) {
@@ -313,7 +344,8 @@
       }
       return;
     }
-    if (e.origin !== companion.origin) {
+    const expectedOrigin = isPassMode ? 'null' : companion.origin;
+    if (e.origin !== expectedOrigin) {
       droppedCount += 1;
       return;
     }
@@ -333,20 +365,26 @@
       return;
     }
     const msg = e.data as Record<string, unknown>;
-    if (msg.wrendns !== 1 || typeof msg.type !== 'string' || typeof msg.doc_id !== 'string') {
+    if (msg.wrendns !== 1 || typeof msg.type !== 'string') {
       droppedCount += 1;
       return;
     }
-    const docId = msg.doc_id;
-    if (docId.length === 0 || docId.length > 64) {
+    const docId =
+      typeof msg.doc_id === 'string' && msg.doc_id.length > 0 && msg.doc_id.length <= 64
+        ? msg.doc_id
+        : isPassMode
+          ? 'pass'
+          : '';
+    if (!docId) {
       droppedCount += 1;
       return;
     }
 
     if (msg.type === 'hello') {
       const contract = msg.contract;
-      const docKind = msg.doc;
-      if (typeof contract !== 'number' || !Number.isInteger(contract) || (docKind !== 'embed' && docKind !== 'app')) {
+      const docKind =
+        msg.doc === 'embed' || msg.doc === 'app' ? msg.doc : isPassMode ? 'app' : null;
+      if (typeof contract !== 'number' || !Number.isInteger(contract) || !docKind) {
         droppedCount += 1;
         return;
       }
@@ -379,14 +417,14 @@
         companion: companion.id,
         label: companion.label,
         node: nodeName,
-        via: 'lan',
+        via: isPassMode ? 'relay' : 'lan',
         route: currentRoute,
         route_from: routeFrom,
         theme: readCompanionTheme(),
         locale: navigator.language || 'en',
       });
 
-      if (docKind === 'embed' && typeof msg.nonce === 'string' && !state.ticketRequested) {
+      if (!isPassMode && docKind === 'embed' && typeof msg.nonce === 'string' && !state.ticketRequested) {
         state.ticketRequested = true;
         void requestTicket(docId, null, { nonce: msg.nonce, purpose: 'signin' }, true);
       }
@@ -421,13 +459,31 @@
         return;
       }
       case 'reauth': {
+        const now = Date.now();
+        if (isPassMode) {
+          // §8.14: detect round-robin proxy without session affinity (`pass_other_node` twice in 60 s).
+          if (msg.reason === 'pass_other_node') {
+            otherNodeHits = otherNodeHits.filter((t) => now - t < 60_000);
+            otherNodeHits.push(now);
+            if (otherNodeHits.length >= 2) {
+              frameError = 'The proxy in front of WrenDNS must keep each browser on one node.';
+              passPrefix = null;
+              return;
+            }
+          }
+          if (now - lastReauthAt < 60_000) return;
+          lastReauthAt = now;
+          resetFrameState(currentRoute, 'load');
+          reloadSeq += 1;
+          void requestPassForFrame();
+          return;
+        }
         const nonce = typeof msg.nonce === 'string' ? msg.nonce : '';
         const reqId = typeof msg.request_id === 'string' ? msg.request_id : '';
         if (!nonce || !REQUEST_ID_RE.test(reqId)) {
           droppedCount += 1;
           return;
         }
-        const now = Date.now();
         if (now - lastReauthAt < 60_000) {
           const retryAfter = Math.max(1, Math.ceil((60_000 - (now - lastReauthAt)) / 1000));
           postToFrame({
@@ -445,11 +501,11 @@
       }
       case 'step_up': {
         const nonce = typeof msg.nonce === 'string' ? msg.nonce : '';
-        const reqId = typeof msg.request_id === 'string' ? msg.request_id : '';
+        const reqId = typeof msg.request_id === 'string' ? msg.request_id : isPassMode ? 'pass' : '';
         const reason = typeof msg.reason === 'string' ? msg.reason.trim() : '';
         const action = typeof msg.action === 'string' ? msg.action : undefined;
         const requireSecondFactor = msg.require_second_factor === true;
-        if (!nonce || !REQUEST_ID_RE.test(reqId) || !reason || reason.length > 64) {
+        if ((!isPassMode && !nonce) || !REQUEST_ID_RE.test(reqId) || !reason || reason.length > 64) {
           droppedCount += 1;
           return;
         }
@@ -497,7 +553,7 @@
   }
 
   function onFrameLoad() {
-    if (companion.open === 'frame' && !frameError) {
+    if ((companion.open === 'frame' || companion.open === 'pass') && !frameError) {
       startHelloTimer(Date.now());
     }
   }
@@ -505,10 +561,19 @@
   function reloadFrame() {
     resetFrameState(currentRoute, 'load');
     reloadSeq += 1;
-    if (companion.open === 'frame') startHelloTimer(Date.now());
+    if (companion.open === 'pass') {
+      void requestPassForFrame();
+    } else if (companion.open === 'frame') {
+      startHelloTimer(Date.now());
+    }
   }
 
   function openInNewTab() {
+    if (companion.open === 'pass') {
+      // §8.3: pass-through "Open in new tab" opens the same shell route (never a pass URL).
+      window.open(`${location.origin}/${companionShellHash(companion.id, currentRoute)}`, '_blank', 'noopener,noreferrer');
+      return;
+    }
     const url =
       companion.open === 'tab_signin'
         ? buildLaunchUrl(companion.origin, location.origin, currentRoute)
@@ -523,6 +588,22 @@
     stepBusy = true;
     stepError = null;
     try {
+      if (isPassMode) {
+        const ans = await api.stepUpCompanionPass(companion.id, {
+          reason: prompt.reason,
+          requireSecondFactor: prompt.requireSecondFactor,
+          reauth: {
+            password: stepPassword,
+            otp: stepOtp.trim() ? stepOtp.trim() : undefined,
+          },
+        });
+        lastStepUpAt = Date.now();
+        stepUp = null;
+        stepPassword = '';
+        stepOtp = '';
+        postToFrame({ type: 'step_up_ok', doc_id: prompt.docId, auth_time: ans.authTime, amr: ans.amr });
+        return;
+      }
       const ans = await mintTicketWithTimeout({
         nonce: prompt.nonce,
         purpose: 'step_up',
@@ -580,7 +661,10 @@
     const initial = untrack(() => targetRoute);
     const from = consumeRouteFrom();
     resetFrameState(initial, from);
-    if (open === 'frame') {
+    if (open === 'pass') {
+      otherNodeHits = [];
+      void requestPassForFrame();
+    } else if (open === 'frame') {
       startHelloTimer(Date.now());
     }
     const stopTheme = watchTheme(() => {
@@ -591,7 +675,10 @@
     companionsState.activeFrame = {
       id,
       sendSignedOut: () => {
-        if (activeDocId && lastSid) {
+        if (open === 'pass') {
+          postToFrame({ type: 'signed_out', doc_id: activeDocId ?? 'pass' });
+          void api.deleteCompanionPass(id);
+        } else if (activeDocId && lastSid) {
           postToFrame({ type: 'signed_out', doc_id: activeDocId, sid: lastSid });
         }
       },
@@ -599,6 +686,7 @@
     window.addEventListener('message', onMessage);
     return () => {
       window.removeEventListener('message', onMessage);
+      if (open === 'pass') void api.deleteCompanionPass(id);
       stopTheme();
       clearHelloTimer();
       if (expiringTimer !== null) clearTimeout(expiringTimer);
@@ -618,7 +706,7 @@
     currentRoute = targetRoute;
     lastSentRouteKey = relKey;
     companionsState.activePath = targetRoute.path;
-    if (companion.open === 'frame' && activeDocId) {
+    if ((companion.open === 'frame' || companion.open === 'pass') && activeDocId) {
       postToFrame({
         type: 'route',
         doc_id: activeDocId,
@@ -635,13 +723,19 @@
   <header class="card comp-strip" data-testid="companion-strip">
     <div class="row">
       <strong>{companion.label}</strong>
-      <span class="muted small mono">Companion at {companionHost}</span>
+      <span class="muted small mono">
+        {#if isPassMode}
+          Companion, passed through by {nodeName || 'this node'}
+        {:else}
+          Companion at {companionHost}
+        {/if}
+      </span>
       <span class="badge" data-testid="companion-state">{companion.state}</span>
       {#if companion.reason}
         <span class="muted small">({companion.reason})</span>
       {/if}
       <span class="spacer"></span>
-      {#if companion.open === 'frame'}
+      {#if companion.open === 'frame' || companion.open === 'pass'}
         <button class="small" onclick={reloadFrame} data-testid="companion-reload">Reload</button>
       {/if}
       {#if companion.open !== 'home_only'}
@@ -690,11 +784,19 @@
         <button class="small" onclick={openInNewTab}>Open in new tab</button>
       </div>
     </div>
+  {:else if isPassMode && !frameSrc}
+    <div class="card notice" data-testid="companion-pass-loading">
+      <p class="muted small">Connecting to {companion.label}…</p>
+    </div>
   {:else}
     <iframe
       bind:this={iframeEl}
       src={frameSrc}
-      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+      sandbox={isPassMode
+        ? isHttpsShell
+          ? 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads'
+          : 'allow-scripts allow-forms allow-popups allow-downloads'
+        : 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads'}
       allow="clipboard-write"
       referrerpolicy="no-referrer"
       title={companion.label}

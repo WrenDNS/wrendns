@@ -5366,6 +5366,69 @@ impl Backend for ApiBackend {
         crate::companion_keys::on_member_removed(&self.src);
     }
 
+    fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {
+        crate::companion_keys::verify_shell_origin(&self.src, host, https, relayed).is_some()
+    }
+
+    fn companion_pass_precheck(
+        &self,
+        id: &str,
+        role: wrendns_api::auth::Role,
+        relayed: bool,
+    ) -> Result<(), Problem> {
+        crate::companion_keys::ticket_precheck(&self.src, id, role)?;
+        if relayed {
+            let cfg = self.src.config.load();
+            let allowed = cfg
+                .companion
+                .iter()
+                .find(|c| c.id.as_str() == id && c.enabled)
+                .is_some_and(|c| c.allow_relay);
+            if !allowed {
+                return Err(Problem::new(
+                    wrendns_api::problem::Code::CompanionNotRelayed,
+                    format!("companion `{id}` is not enabled through WrenDNS Cloud"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn companion_create_pass(
+        &self,
+        input: wrendns_api::companions_api::CompanionPassInput,
+    ) -> Result<wrendns_api::companions_api::CompanionPassAnswer, Problem> {
+        self.companion_pass_precheck(&input.companion_id, input.role, input.relayed)?;
+        let tenant = crate::companion_keys::cloud_tenant_of(&self.src);
+        self.src.companions.proxy.passes.create(input, tenant)
+    }
+
+    fn companion_delete_pass(&self, id: &str, session_id_hash: &[u8]) {
+        self.src
+            .companions
+            .proxy
+            .passes
+            .revoke_for_session_companion(id, session_id_hash);
+    }
+
+    fn companion_shell_origins_for_csp(
+        &self,
+        host: &str,
+        https: bool,
+        relayed: bool,
+        has_forwarding: bool,
+    ) -> Vec<String> {
+        // §8.10: if forwarding headers arrive when no proxy public_url is listed, or if Host is
+        // not a verified shell origin, fall back to today's CSP so the UI keeps working.
+        if has_forwarding && self.src.config.load().api.public_url.is_none() {
+            return Vec::new();
+        }
+        if crate::companion_keys::verify_shell_origin(&self.src, host, https, relayed).is_none() {
+            return Vec::new();
+        }
+        crate::companion_keys::shell_origins_of(&self.src, https, relayed)
+    }
+
     // REQ: OPS-004 (ADR-046) — "Check now" in Settings.
     fn check_updates(
         &self,
