@@ -11,6 +11,7 @@ mod api_910_updates;
 mod flt_901_content;
 mod obs_901_map;
 mod obs_902_geoip;
+mod ops_008_dhcp_mcp;
 
 /// Records what it was asked for; returns fixed data.
 #[derive(Default)]
@@ -49,6 +50,11 @@ struct Fake {
     oidc_returns: Mutex<Vec<crate::updates_api::UpdateOidcCallback>>,
     oidc_answer: Mutex<Option<Result<crate::updates_api::UpdateOidcReturn, Problem>>>,
     code_calls: Mutex<Vec<crate::updates_api::UpdateCodeCall>>,
+    /// REQ: OPS-008, AGT-007 (T51.9) — controllable DHCP state and privacy level for MCP tests.
+    dhcp_privacy: std::sync::atomic::AtomicU8,
+    dhcp_leases_override: Mutex<Option<Vec<DhcpLease>>>,
+    dhcp_status_override: Mutex<Option<crate::dhcp_api::DhcpStatusResponse>>,
+    dhcp_obs_override: Mutex<Option<crate::dhcp_api::DhcpObservationsResponse>>,
 }
 
 /// What the fake's primary did: the rollout `r1`, performed on `pi-a` for `pi-b`.
@@ -89,6 +95,30 @@ const NOW: u64 = 1_791_072_000;
 impl Backend for Fake {
     fn now_unix_seconds(&self) -> u64 {
         NOW
+    }
+    fn privacy_level(&self) -> u8 {
+        self.dhcp_privacy.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn dhcp_leases(&self) -> Vec<DhcpLease> {
+        self.dhcp_leases_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default()
+    }
+    fn dhcp_status(&self) -> crate::dhcp_api::DhcpStatusResponse {
+        self.dhcp_status_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default()
+    }
+    fn dhcp_observations(&self) -> crate::dhcp_api::DhcpObservationsResponse {
+        self.dhcp_obs_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default()
     }
     // REQ: API-910 (T43.6) - the update routes: the call is recorded and answered as performed.
     fn update_operate(
@@ -345,7 +375,7 @@ impl Backend for Fake {
             "managed {:?} {} {}{}",
             w.kind,
             w.name,
-            w.body.map(|b| b.to_string()).unwrap_or_default(),
+            w.body.as_ref().map(ToString::to_string).unwrap_or_default(),
             w.expect
                 .map_or_else(String::new, |v| format!(" expect={v}"))
         ));
@@ -383,6 +413,25 @@ impl Backend for Fake {
                     after: None,
                     recent_queries: 0,
                     impact: String::new(),
+                    warnings: Vec::new(),
+                    keep_in_git: None,
+                    simulation: None,
+                    node: None,
+                })
+            });
+        }
+        // REQ: OPS-008, AGT-007 (T51.9) — DHCP reservation plan/apply test support.
+        if w.kind == crate::ManagedKind::DhcpReservation {
+            let applied = !w.dry_run;
+            let after = w.body.clone();
+            return Box::pin(async move {
+                Ok(crate::model::ConfigChange {
+                    applied,
+                    config_version: 7,
+                    before: None,
+                    after,
+                    recent_queries: 0,
+                    impact: "Stored and shared by the cluster with no restart.".into(),
                     warnings: Vec::new(),
                     keep_in_git: None,
                     simulation: None,

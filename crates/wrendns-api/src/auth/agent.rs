@@ -92,6 +92,16 @@ pub const SCOPES: &[(&str, &str)] = &[
         "config:write:local",
         "change the device-name settings (device domain, TTLs, auto PTR, device mDNS names)",
     ),
+    // REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — DHCPv4 reads (non-default, named after
+    // `discovery:read`) and plan-only reservations (admin owner only, never in default or wildcard).
+    (
+        "dhcp:read",
+        "read DHCPv4 pool status, active leases (shaped by privacy level), reservations, observations, and cluster serving state",
+    ),
+    (
+        "config:write:dhcp",
+        "plan adding, changing, or removing DHCPv4 reservations (admin owner only; never pools or guarded DHCP actions)",
+    ),
     ("ops:pause", "pause and resume blocking"),
     ("ops:cache", "flush the cache"),
     (
@@ -144,7 +154,7 @@ pub const NODE_TOKEN_ONLY: &[&str] = &["cmdb:observe"];
 
 /// The role a scope needs from the token's owner (a token never exceeds its owner).
 fn scope_role(scope: &str) -> Role {
-    if scope == "cluster:admin" || scope == "ops:discovery_test" {
+    if scope == "cluster:admin" || scope == "ops:discovery_test" || scope == "config:write:dhcp" {
         Role::Admin
     } else if scope.starts_with("config:write:")
         || scope.starts_with("ops:")
@@ -159,7 +169,8 @@ fn scope_role(scope: &str) -> Role {
     }
 }
 
-/// Parses requested scopes: known names only; `config:write:*` means every write area.
+/// Parses requested scopes: known names only; `config:write:*` means every operator write area
+/// (excluding admin-only `config:write:dhcp`, REQ: OPS-008, T51.9).
 pub fn parse_scopes(list: &[String]) -> Result<BTreeSet<String>, Problem> {
     let mut out = BTreeSet::new();
     for s in list {
@@ -168,7 +179,7 @@ pub fn parse_scopes(list: &[String]) -> Result<BTreeSet<String>, Problem> {
             out.extend(
                 SCOPES
                     .iter()
-                    .filter(|(n, _)| n.starts_with("config:write:"))
+                    .filter(|(n, _)| n.starts_with("config:write:") && *n != "config:write:dhcp")
                     .map(|(n, _)| (*n).to_owned()),
             );
         } else if SCOPES.iter().any(|(n, _)| *n == s) {
@@ -200,6 +211,8 @@ pub enum Need {
     /// Any agent (its own identity).
     Any,
     Scope(&'static str),
+    /// Any one of the listed scopes suffices (e.g. `dhcp:read` or `config:read` for `/api/v1/dhcp/leases`).
+    AnyOf(&'static [&'static str]),
     /// Not for agents: users, tokens, passwords, backups, the audit log.
     Forbidden,
 }
@@ -223,8 +236,6 @@ pub fn required(method: &Method, path: &str) -> Need {
             | "/api/v1/system/health"
             | "/api/v1/system/probes"
             | "/api/v1/cluster"
-            // REQ: CLU-903, API-901, AGT-001 (T51.6) — cluster DHCP serving record and replication state.
-            | "/api/v1/dhcp/cluster"
             | "/api/v1/explain"
             // REQ: DNS-904 — the recursor's lookup trace.
             | "/api/v1/recursor/trace"
@@ -278,8 +289,7 @@ pub fn required(method: &Method, path: &str) -> Need {
             | "/api/v1/map-settings/default"
             // REQ: OBS-902 (T26.4) - the GeoIP database's status (no setting, no URL).
             | "/api/v1/map/geoip"
-            // REQ: API-013 (T22.2) — the device inventory and the networks it sits in.
-            | "/api/v1/dhcp/leases"
+            // REQ: API-013 (T22.2) — the networks inventory.
             | "/api/v1/networks"
             // REQ: API-015, AGT-001 (ADR-903 §5) — stored secrets' metadata, never a value.
             // REQ: API-016 (T23.7) — router settings and status (secrets as names only).
@@ -303,6 +313,24 @@ pub fn required(method: &Method, path: &str) -> Need {
             | "/api/v1/observations/snapshot"
             | "/api/v1/observations/status" => {
                 return Need::Scope("cmdb:observe");
+            }
+            // REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — DHCPv4 read routes (`dhcp:read`, non-default).
+            // `/api/v1/dhcp/leases` also accepts `config:read` (for `list_networks`), and
+            // `/api/v1/dhcp/cluster` also accepts `analytics:read` (T51.6).
+            "/api/v1/dhcp/leases" => {
+                return Need::AnyOf(&["dhcp:read", "config:read"]);
+            }
+            "/api/v1/dhcp/cluster" => {
+                return Need::AnyOf(&["dhcp:read", "analytics:read"]);
+            }
+            "/api/v1/dhcp/status"
+            | "/api/v1/dhcp/observations"
+            | "/api/v1/dhcp/pools"
+            | "/api/v1/dhcp/reservations" => {
+                return Need::Scope("dhcp:read");
+            }
+            _ if under("/api/v1/dhcp/pools") || under("/api/v1/dhcp/reservations") => {
+                return Need::Scope("dhcp:read");
             }
             // REQ: OBS-034 — a device's names bin by bin reads like its query log.
             _ if timeline_path(p) => return Need::Scope("querylog:read"),
@@ -419,6 +447,15 @@ pub fn required(method: &Method, path: &str) -> Need {
         if under("/api/v1/local-settings") {
             return Need::Scope("config:write:local");
         }
+        // REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — plan-only DHCPv4 reservation writes need
+        // `config:write:dhcp` (admin owner only, never default or wildcard). Pools stay forbidden
+        // (`never_for_agents`, 403 `agent_not_allowed`).
+        if under("/api/v1/dhcp/reservations") {
+            return Need::Scope("config:write:dhcp");
+        }
+        if under("/api/v1/dhcp/pools") {
+            return Need::Forbidden;
+        }
         // REQ: CLU-013 (T13.2) — what every node serves.
         if under("/api/v1/cluster/rollout-settings") {
             return Need::Scope("cluster:admin");
@@ -475,10 +512,11 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // proof routes: an admin's click with a proof, never an agent's, whatever its scopes.
     let updates =
         p.starts_with("/api/v1/updates/rollout") || p.starts_with("/api/v1/updates/proof");
-    // REQ: OPS-905, OPS-008 (T51.3 stage 3) — active DHCP Check now probe and lease release:
-    // admin only, never agent tokens whatever their scopes.
+    // REQ: OPS-905, OPS-008 (T51.3 stage 3, T51.9) — active DHCP Check now probe, lease release,
+    // and pool writes: admin only, never agent tokens whatever their scopes.
     let dhcp_actions = p == "/api/v1/dhcp/check"
-        || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"));
+        || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"))
+        || ((p == "/api/v1/dhcp/pools" || p.starts_with("/api/v1/dhcp/pools/")) && write);
     ((secret || pihole || providers) && write)
         || updates
         || dhcp_actions
@@ -793,7 +831,14 @@ pub fn check(
             )
             .hint("Create an agent token with that scope (POST /api/v1/tokens with kind = agent)."));
         }
-        Need::Any | Need::Scope(_) => {}
+        Need::AnyOf(scopes) if !scopes.iter().any(|s| grant.scopes.contains(*s)) => {
+            return Err(Problem::new(
+                Code::Forbidden,
+                format!("this needs one of these scopes: {}", scopes.join(", ")),
+            )
+            .hint("Create an agent token with one of those scopes (POST /api/v1/tokens with kind = agent)."));
+        }
+        Need::Any | Need::Scope(_) | Need::AnyOf(_) => {}
     }
     if let Some(g) = &grant.group
         && !group_aware(method, path)
@@ -1451,5 +1496,144 @@ mod tests {
         assert!(put(&grant(&["config:write:clients"], None)).is_err());
         assert!(put(&grant(&["cmdb:writeback"], Some("kids"))).is_err());
         assert!(!group_aware(&Method::PUT, path));
+    }
+
+    /// REQ: OPS-008, AGT-007 (T51.9 AC1, ADR-1132) — `dhcp:read` (Viewer, non-default) and
+    /// `config:write:dhcp` (Admin, non-default, excluded from `config:write:*`) gate DHCP reads
+    /// and reservation plans; every guarded/typed DHCP route and pool write returns
+    /// `agent_not_allowed` even for an agent holding every scope.
+    #[test]
+    #[allow(clippy::too_many_lines)] // checks dhcp:read, config:write:dhcp, and every guarded DHCP route
+    fn ops_008_agt_007_dhcp_scopes_and_guarded_routes_refuse_agents() {
+        assert!(!DEFAULT_SCOPES.contains(&"dhcp:read"));
+        assert!(!DEFAULT_SCOPES.contains(&"config:write:dhcp"));
+        let wild = parse_scopes(&["config:write:*".into()]).unwrap();
+        assert!(!wild.contains("config:write:dhcp"));
+        assert!(!wild.contains("dhcp:read"));
+        assert_eq!(
+            implied_role(&parse_scopes(&["dhcp:read".into()]).unwrap()),
+            Role::Viewer
+        );
+        assert_eq!(
+            implied_role(&parse_scopes(&["config:write:dhcp".into()]).unwrap()),
+            Role::Admin
+        );
+
+        let p = Policy::default();
+        let all_scopes: Vec<&str> = SCOPES.iter().map(|(n, _)| *n).collect();
+        let all = grant(&all_scopes, None);
+        let dhcp_read = grant(&["dhcp:read"], None);
+        let dhcp_write = grant(&["config:write:dhcp"], None);
+        let config_read = grant(&["config:read"], None);
+
+        // Read routes with dhcp:read (and backwards-compatible scopes for leases/cluster).
+        for path in [
+            "/api/v1/dhcp/status",
+            "/api/v1/dhcp/observations",
+            "/api/v1/dhcp/pools",
+            "/api/v1/dhcp/pools/lan",
+            "/api/v1/dhcp/reservations",
+            "/api/v1/dhcp/reservations/aa:bb:cc:dd:ee:01",
+            "/api/v1/dhcp/leases",
+            "/api/v1/dhcp/cluster",
+        ] {
+            assert!(
+                check(&p, &dhcp_read, "t", &Method::GET, path, None, Some(0)).is_ok(),
+                "dhcp:read should allow GET {path}"
+            );
+        }
+        assert!(
+            check(
+                &p,
+                &config_read,
+                "t",
+                &Method::GET,
+                "/api/v1/dhcp/leases",
+                None,
+                Some(0)
+            )
+            .is_ok(),
+            "list_networks keeps config:read access to /api/v1/dhcp/leases"
+        );
+        assert!(
+            check(
+                &p,
+                &config_read,
+                "t",
+                &Method::GET,
+                "/api/v1/dhcp/status",
+                None,
+                Some(0)
+            )
+            .is_err(),
+            "config:read alone must not reach /api/v1/dhcp/status"
+        );
+
+        // Reservation writes require config:write:dhcp + reason.
+        for m in [Method::PUT, Method::DELETE] {
+            let path = "/api/v1/dhcp/reservations/aa:bb:cc:dd:ee:01";
+            assert!(
+                check(
+                    &p,
+                    &dhcp_write,
+                    "t",
+                    &m,
+                    path,
+                    Some("reserve printer"),
+                    Some(0)
+                )
+                .is_ok()
+            );
+            assert!(
+                check(
+                    &p,
+                    &dhcp_read,
+                    "t",
+                    &m,
+                    path,
+                    Some("reserve printer"),
+                    Some(0)
+                )
+                .is_err()
+            );
+            assert!(check(&p, &dhcp_write, "t", &m, path, None, Some(0)).is_err());
+        }
+
+        // AC1: EVERY guarded/typed DHCP route and pool write returns `agent_not_allowed`,
+        // even for a token holding every scope.
+        let forbidden_for_agents: &[(Method, &str)] = &[
+            (Method::POST, "/api/v1/dhcp/check"),
+            (
+                Method::POST,
+                "/api/v1/dhcp/leases/aa:bb:cc:dd:ee:01/release",
+            ),
+            (Method::PUT, "/api/v1/dhcp/pools/lan"),
+            (Method::DELETE, "/api/v1/dhcp/pools/lan"),
+            (Method::POST, "/api/v1/guarded/dhcp-serve/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-serve"),
+            (Method::POST, "/api/v1/guarded/dhcp-store-restored/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-store-restored"),
+            (Method::POST, "/api/v1/guarded/dhcp-wait-end/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-wait-end"),
+            (
+                Method::POST,
+                "/api/v1/guarded/dhcp-member-remove-statement/preview",
+            ),
+            (Method::POST, "/api/v1/guarded/dhcp-member-remove-statement"),
+            (Method::POST, "/api/v1/guarded/dhcp-record-new/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-record-new"),
+            (Method::POST, "/api/v1/guarded/pending/p1/cancel"),
+            (Method::GET, "/api/v1/guarded/pending/p1"),
+        ];
+        for (method, path) in forbidden_for_agents {
+            let err = check(&p, &all, "t", method, path, Some("reason"), Some(0))
+                .expect_err(&format!("{method} {path} must refuse agent tokens"));
+            assert_eq!(
+                err.code,
+                Code::AgentNotAllowed,
+                "{method} {path} should return agent_not_allowed, got {:?}",
+                err.code
+            );
+        }
     }
 }

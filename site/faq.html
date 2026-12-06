@@ -33,7 +33,7 @@
     <dt id="q-replace">Is it a replacement for Pi-hole or AdGuard Home with Unbound?</dt>
     <dd>
       <p>Yes, it can replace that combination. It filters with blocklists and per-device groups, and it can also resolve names itself from the root servers, so there is no second program to run.</p>
-      <p>Two things to know. There is no DHCP server (<a href="#q-dhcp">below</a>), and the importers cover Pi-hole (<code>wrendns import pihole</code>) and Technitium but not AdGuard Home, so you would add those lists again. Lists written in AdGuard syntax work as they are. <a href="guide-upgrades.html">Upgrades, backups, and moving in</a> walks through it.</p>
+      <p>Two things to know. The built-in DHCPv4 server is opt-in and off by default (<a href="#q-dhcp">below</a>), and the importers cover Pi-hole (<code>wrendns import pihole</code>) and Technitium but not AdGuard Home, so you would add those lists again. Lists written in AdGuard syntax work as they are. <a href="guide-upgrades.html">Upgrades, backups, and moving in</a> walks through it.</p>
     </dd>
 
     <dt id="q-alongside">Can I run it next to my existing DNS server instead of replacing it?</dt>
@@ -53,7 +53,7 @@
 
     <dt id="q-dhcp">Does it include a DHCP server?</dt>
     <dd>
-      <p>No, on purpose. DHCP stays on your router or another server. WrenDNS reads device names from your router's lease list (UniFi and OPNsense) and from mDNS, so devices still show up by name. See <a href="#q-naming">how devices get their names</a>.</p>
+      <p><b>Opt-in, off by default.</b> If your router already serves DHCP well, leave it there: WrenDNS reads device names from UniFi, OPNsense, Home Assistant, and mDNS. When you want WrenDNS to hand out addresses (for example moving off Pi-hole DHCP or replacing a limited ISP router), switch on its DHCPv4 server on native Linux or Docker Compose on the host network, with passive listen-only guards, relayed VLAN pools, and clustered failover across three voters or a pair plus a witness. See the <a href="guide-dhcp.html">DHCPv4 server guide</a> and <a href="#q-naming">how devices get their names</a>.</p>
     </dd>
 
     <dt id="q-firewall">Is it a firewall or a network monitor?</dt>
@@ -166,7 +166,7 @@ upstream_group = "lan"</code></pre>
 
     <dt id="q-naming">How does it name my devices?</dt>
     <dd>
-      <p>In order: names you give them, then your router's DHCP leases (UniFi and OPNsense, read through their APIs every few minutes), then the names devices announce over mDNS. <b>Clients → Discovered</b> lists everything found. See <a href="guide-devices.html">Groups, devices, and VLANs</a>.</p>
+      <p>In order: names you give them, then DHCP leases (WrenDNS's own opt-in DHCPv4 server, or your router's leases from UniFi and OPNsense read through their APIs every few minutes), then the names devices announce over mDNS. <b>Clients → Discovered</b> lists everything found. See <a href="guide-devices.html">Groups, devices, and VLANs</a> and <a href="guide-dhcp.html">DHCPv4 server</a>.</p>
       <p>Two things it doesn't do yet: look up a device's reverse (PTR) record to name it, and accept dynamic DNS updates (RFC 2136) from a DHCP server. Names you give and names your router or Home Assistant knows can also be answered as DNS names under your home domain (<code>kitchen-tablet.home.arpa</code>), once you turn on <b>Device names in DNS</b> (<a href="guide-devices.html#local">how</a>). <span class="pill planned">Coming in 1.1</span> <a href="guide-devices.html#locations">Locations</a> give a site, a lab or a VLAN its own names. If you need either of the two things above, an issue describing your setup helps.</p>
     </dd>
 

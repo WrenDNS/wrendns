@@ -301,6 +301,36 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Read-only. Active DHCPv4 leases served by WrenDNS and per-pool lease counts (`active`, `total`, `state`, `rangeStart`, `rangeEnd`). At privacy level 0 returns clear host names; at privacy level 1 host names are hashed with the cluster privacy key (MACs and IPs stay clear); at privacy level 2 and above returns pool counts only (`rowsHidden: true`, no per-lease rows or host names). Needs the dhcp:read scope (never in default scopes).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "list_dhcp_leases"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read-only. DHCPv4 runtime status: whether DHCP is enabled, bind errors, serving refusal reason, section 1.1 service-impact summary, per-pool state (`off`, `listen_only`, `serving`), active/total lease counts, running safety waits (`W`/`Wl`), unanswered and renewed-in-wait counts, passive observations (foreign DHCP servers, router overlaps, and aggregate conflict/claim counts; per-device rows are hidden at privacy level 2 and above), and cluster DHCP serving record and replication state. There are no tools for guarded or typed DHCP actions (switch-on, Check now, lease release, end of Wl, removal statement, new record, store restored): an admin performs those in the web UI. Needs the dhcp:read scope (never in default scopes).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "get_dhcp_status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Read-only. The network inventory: the LANs and VLANs the routers report (subnet, VLAN, gateway, DHCP pool, domain), and client groups' networks no router reported, each with the group that covers it, its host addresses, the known devices in it, how full it is, and how many devices sit outside the DHCP pool; then every device found by the routers, Home Assistant, and mDNS (MAC, IP, the name the router or Home Assistant gave it, which [[router]] named it, its name in WrenDNS, and with [local] device_domain the name it answers as in DNS). Needs config:read.",
     "inputSchema": {
       "additionalProperties": false,
@@ -2698,6 +2728,58 @@
       "type": "object"
     },
     "name": "plan_unpin"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Plans a change (nothing changes until apply_plan). Adds, updates, or removes a DHCPv4 reservation keyed by MAC address (`[[dhcp.reservation]]`). Give `mac` and `ip` (inside a configured pool) to add or update a reservation, with optional `hostname`, `client` (existing `[[client]]` id — never changes the client's group or writes the CMDB), and `note`; or set `remove: true` to plan removing the reservation for `mac`. File-defined reservations are read-only. Never changes DHCP pools, serving state, or guarded/typed DHCP actions. Needs the config:write:dhcp scope (admin-owned agent token only; never in default scopes or config:write:*).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "client": {
+          "description": "Optional [[client]] registry id to link this reservation to; never changes the client's group.",
+          "type": "string"
+        },
+        "hostname": {
+          "description": "Optional host name sent in DHCP option 12 (one DNS label).",
+          "type": "string"
+        },
+        "ip": {
+          "description": "Reserved IPv4 address inside a configured pool (required unless remove is true).",
+          "type": "string"
+        },
+        "mac": {
+          "description": "Client MAC address (e.g. aa:bb:cc:dd:ee:ff).",
+          "type": "string"
+        },
+        "note": {
+          "description": "Optional operator note (at most 128 characters).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",
+          "type": "string"
+        },
+        "remove": {
+          "description": "Set true to plan removing the reservation for `mac` instead of setting it.",
+          "type": "boolean"
+        },
+        "simulate": {
+          "description": "Optional: also replay the query log over this window (\"24h\", \"7d\"; at most 7 days) and show in preview.simulation what the change would have done to those queries: newly blocked, newly allowed, changed route, changed answer, by name, device, and group. Plans don't simulate unless you pass it (or an operator turned on plans_by_default). Takes seconds; needs the querylog:read scope.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mac",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "plan_set_dhcp_reservation"
   },
   {
     "annotations": {
