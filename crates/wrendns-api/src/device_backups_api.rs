@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1134) — encrypted
+//! REQ: DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1135) — encrypted
 //! configuration backups of external devices (UniFi first): sorted canonical JSON, secret-field
 //! omission from diffs, ChaCha20-Poly1305 sealing under the node's stored-secrets key, admin-only
 //! read/diff/snapshot routes, never open to agents, never restored.
@@ -26,10 +26,10 @@ use crate::auth::{Auth, Role};
 use crate::problem::{Code, Problem};
 
 /// BLAKE3 `derive_key` context for deriving the device-backup AEAD subkey from the node's
-/// stored-secrets `NodeKey` (ADR-903 §3, ADR-1134 point 4).
+/// stored-secrets `NodeKey` (ADR-903 §3, ADR-1135 point 4).
 pub const BACKUP_AEAD_CONTEXT: &str = "wrendns device config backup aead v1";
 
-/// Maximum stored versions per `(router, device_key)` (T50.1 AC3, ADR-1134 point 4).
+/// Maximum stored versions per `(router, device_key)` (T50.1 AC3, ADR-1135 point 4).
 pub const MAX_VERSIONS_PER_DEVICE: usize = wrendns_store::state::MAX_DEVICE_BACKUP_VERSIONS;
 
 /// AAD prefix version byte for encrypted device configuration backups.
@@ -43,7 +43,7 @@ const DIFF_CONTEXT: usize = 3;
 
 type Ctx = (Arc<dyn Backend>, Arc<Auth>);
 
-/// REQ: DSC-001 (T50.1 AC1, ADR-1134 point 3) — exact/substring secret-field detector.
+/// REQ: DSC-001 (T50.1 AC1, ADR-1135 point 3) — exact/substring secret-field detector.
 ///
 /// UniFi prefixes secret configuration keys with `x_` (`x_passphrase`, `x_ssh_password`,
 /// `x_iapp_key`, `x_radius_secret`, `x_ipsec_pre_shared_key`, `x_wireguard_private_key`, etc.).
@@ -83,7 +83,7 @@ pub fn is_secret_field(key: &str) -> bool {
     SECRET_FIELD_TOKENS.iter().any(|tok| lower.contains(tok))
 }
 
-/// REQ: DSC-001 (T50.1 AC2, ADR-1134 point 2) — volatile runtime telemetry/counter fields that
+/// REQ: DSC-001 (T50.1 AC2, ADR-1135 point 2) — volatile runtime telemetry/counter fields that
 /// change on every poll even when device configuration is unchanged. Stripped before sorting,
 /// hashing, and storing so an unchanged configuration never produces a new version.
 pub fn is_volatile_field(key: &str) -> bool {
@@ -152,7 +152,7 @@ fn array_item_sort_key(v: &Value) -> String {
     format!("1:{}", serde_json::to_string(v).unwrap_or_default())
 }
 
-/// REQ: DSC-001 (T50.1 AC2, ADR-1134 point 2) — strips volatile runtime fields, recursively sorts
+/// REQ: DSC-001 (T50.1 AC2, ADR-1135 point 2) — strips volatile runtime fields, recursively sorts
 /// every object's keys, and deterministically sorts arrays of objects.
 pub fn canonicalize_unifi_config(raw: &Value) -> Value {
     match raw {
@@ -181,7 +181,7 @@ pub fn canonicalize_unifi_config(raw: &Value) -> Value {
     }
 }
 
-/// REQ: DSC-001 (T50.1 AC1, ADR-1134 point 3) — recursively removes every object key matching
+/// REQ: DSC-001 (T50.1 AC1, ADR-1135 point 3) — recursively removes every object key matching
 /// [`is_secret_field`] so no secret field key or value can ever appear in a diff.
 pub fn strip_secret_fields(canonical: &Value) -> Value {
     match canonical {
@@ -265,7 +265,7 @@ fn backup_aad(router: &str, device_key: &str, version: u64, content_hash: &[u8])
     aad
 }
 
-/// REQ: OPS-014, DSC-001 (T50.1, ADR-1134 point 4) — seals plaintext snapshot bytes with
+/// REQ: OPS-014, DSC-001 (T50.1, ADR-1135 point 4) — seals plaintext snapshot bytes with
 /// ChaCha20-Poly1305 under `subkey` and random 96-bit nonce, binding `(router, device_key,
 /// version, content_hash)` as AAD. Returns `(nonce, ciphertext)`.
 pub fn seal_backup(
@@ -294,7 +294,7 @@ pub fn seal_backup(
     Ok((nonce_bytes.to_vec(), buf))
 }
 
-/// REQ: OPS-014, DSC-001 (T50.1, ADR-1134 point 4) — decrypts and verifies a sealed device backup.
+/// REQ: OPS-014, DSC-001 (T50.1, ADR-1135 point 4) — decrypts and verifies a sealed device backup.
 pub fn open_backup(
     subkey: &[u8; 32],
     router: &str,
@@ -344,7 +344,7 @@ pub struct ComputedDiff {
     pub truncated: bool,
 }
 
-/// REQ: DSC-001 (T50.1 AC1, ADR-1134 point 3) — computes a context-trimmed unified line diff
+/// REQ: DSC-001 (T50.1 AC1, ADR-1135 point 3) — computes a context-trimmed unified line diff
 /// between two canonical snapshots after completely stripping all secret fields from both inputs.
 pub fn diff_redacted_json(from_canonical: &Value, to_canonical: &Value) -> ComputedDiff {
     let secrets_changed =
@@ -661,7 +661,7 @@ pub(crate) fn admin_routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router
 
 /// List stored encrypted configuration backup versions for a UniFi router.
 ///
-/// DSC-001, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1134). Admin only; never open to agent
+/// DSC-001, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1135). Admin only; never open to agent
 /// tokens. Returns version metadata only (never decrypted secrets).
 #[utoipa::path(
     get,
@@ -690,7 +690,7 @@ pub(crate) async fn list_router_config_backups(
 
 /// Diff two stored configuration backup versions for a UniFi router/device (secret fields omitted).
 ///
-/// DSC-001, API-901 (T50.1 AC1, T50.2; ADR-1134). Admin only; never open to agent tokens. Secret
+/// DSC-001, API-901 (T50.1 AC1, T50.2; ADR-1135). Admin only; never open to agent tokens. Secret
 /// fields are stripped completely before computing the diff; `secretsChanged` indicates whether
 /// any omitted secret changed.
 #[utoipa::path(
@@ -734,7 +734,7 @@ pub(crate) async fn diff_router_config_backups(
 
 /// Take an on-demand read-only encrypted configuration snapshot of a UniFi router.
 ///
-/// DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1134). Admin only; never open to agent tokens.
+/// DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1135). Admin only; never open to agent tokens.
 /// Unchanged configurations store no new version; at most 50 versions are kept per device.
 /// Audited as `router.config_backup.snapshot`.
 #[utoipa::path(
@@ -781,7 +781,7 @@ pub(crate) async fn snapshot_router_config_backup(
 
 /// Delete all stored encrypted configuration backups for a router on this node.
 ///
-/// DSC-001, API-901 (T50.1, ADR-1134). Admin only; never open to agent tokens. Audited as
+/// DSC-001, API-901 (T50.1, ADR-1135). Admin only; never open to agent tokens. Audited as
 /// `router.config_backup.delete`.
 #[utoipa::path(
     delete,
@@ -826,7 +826,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// REQ: DSC-001 (T50.1 AC1, ADR-1134 point 3) — no secret field key or value ever appears in
+    /// REQ: DSC-001 (T50.1 AC1, ADR-1135 point 3) — no secret field key or value ever appears in
     /// a diff, even when secret values change, while `secrets_changed` reports the change safely.
     #[test]
     fn dsc_001_t50_1_ac1_no_secret_field_shown_in_diff() {
@@ -908,7 +908,7 @@ mod tests {
         assert_eq!(diff_no_secret.added_lines, 1);
     }
 
-    /// REQ: DSC-001 (T50.1 AC2, ADR-1134 point 2) — key order, array order, and volatile runtime
+    /// REQ: DSC-001 (T50.1 AC2, ADR-1135 point 2) — key order, array order, and volatile runtime
     /// fields produce identical canonical hashes so an unchanged config stores no new version.
     #[test]
     fn dsc_001_t50_1_ac2_canonical_sorting_and_volatile_stripping_are_stable() {
@@ -943,7 +943,7 @@ mod tests {
         assert_eq!(sec_a, sec_b);
     }
 
-    /// REQ: OPS-014, DSC-001 (T50.1, ADR-1134 point 4) — ChaCha20-Poly1305 seal/open round-trips
+    /// REQ: OPS-014, DSC-001 (T50.1, ADR-1135 point 4) — ChaCha20-Poly1305 seal/open round-trips
     /// cleanly and rejects tampered ciphertext or mismatched AAD metadata.
     #[test]
     fn ops_014_t50_1_seal_and_open_verify_aad_and_tamper() {

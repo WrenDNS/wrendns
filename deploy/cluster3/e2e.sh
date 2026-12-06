@@ -53,6 +53,11 @@
 #      git archive <commit before the rename> | tar -x -C <dir>; docker build -t telltale:pre-rename <dir>
 #      (--build-arg PROFILE=bench-fast --build-arg CARGO_FEATURES=e2e --build-arg TELLTALE_BUILD_CHANNEL=dev).
 # rebrand:keep-end
+#   m. (T31.25, API-906, ADR-1121) companions across three nodes: a companion and its managed DNS
+#      record written through a replica reach every member and answer on every member's DNS; the
+#      JWKS returned by any member holds all three members' Ed25519 keys; every member mints a valid
+#      handoff ticket signed by its own key; and while the primary is paused, both replicas keep
+#      minting tickets and answering DNS (ONLY=companions runs the bring-up, (a) and (m) alone).
 # And, between a and b, a2: in manual failover each replica reports the other as up (relayed by the
 # primary), then `set-failover auto` on the running primary is adopted with no restart: it holds a
 # lease, keeps its role and its epoch, and no replica stands for 45 s.
@@ -260,7 +265,7 @@ done
 [ "$(connected_count primary)" = 3 ] || bad "the primary doesn't list three connected nodes"
 pass "$(connected_count primary) connected nodes"
 
-if [ "${ONLY:-}" != upgrade ] && [ "${ONLY:-}" != prerename ]; then
+if [ "${ONLY:-}" != upgrade ] && [ "${ONLY:-}" != prerename ] && [ "${ONLY:-}" != companions ]; then
 step "a2. automatic failover is turned on under the running cluster: no restart, no deposition"
 # Manual mode first: a replica has a stream only to its primary, and reports the other replica up
 # from the heartbeats the primary relays (T21.5 open (1)).
@@ -832,8 +837,8 @@ list_is() { # node present|absent name
 }
 
 step "j. a cluster upgraded from an older version keeps its API entries (T24.40)"
-if [ "${ONLY:-}" = prerename ]; then
-  echo "SKIP: ONLY=prerename"
+if [ "${ONLY:-}" = prerename ] || [ "${ONLY:-}" = companions ]; then
+  echo "SKIP: ONLY=$ONLY"
 elif ! docker image inspect "$OLD_IMAGE" >/dev/null 2>&1; then
   if [ "${REQUIRE_UPGRADE:-}" = 1 ]; then bad "the older image $OLD_IMAGE is not here (build one from a commit before ADR-1016)"; fi
   echo "SKIP: the older image $OLD_IMAGE is not here (set OLD_IMAGE, or build wrendns:lapse-base from a commit before ADR-1016)"
@@ -961,7 +966,9 @@ probe_stop() {
 }
 
 step "l. a rolling upgrade from the pre-rename image keeps the cluster whole and DNS answering (T33.2)"
-if ! docker image inspect "$PRE_IMAGE" >/dev/null 2>&1; then
+if [ "${ONLY:-}" = companions ]; then
+  echo "SKIP: ONLY=companions"
+elif ! docker image inspect "$PRE_IMAGE" >/dev/null 2>&1; then
   if [ "${REQUIRE_PRERENAME:-}" = 1 ]; then bad "the pre-rename image $PRE_IMAGE is not here (build it from the commit before the rename)"; fi
   echo "SKIP: the pre-rename image $PRE_IMAGE is not here (set PRE_RENAME_IMAGE, or build telltale:pre-rename from the commit before the rename)"
 else
@@ -1052,5 +1059,108 @@ else
   pass "pre-rename image, then the renamed one (replicas first); $N1 primary; $rounds DNS samples, always two or more answering; sessions, token and entries kept"
 fi
 # rebrand:keep-end
+
+if [ -z "${ONLY:-}" ] || [ "${ONLY:-}" = companions ]; then
+  step "m. companion registry, managed DNS record, and per-member Ed25519 handoff tickets (T31.25, API-906)"
+  # Guarded companion write sent to replica-a forwards to the primary and replicates to all three members.
+  COMP_VAL='{"companion":[{"id":"c3-xdr","upstream":"https://c3-xdr.cluster3.test","address":["192.0.2.88"],"record":"managed","tls_pin":"webpki","label":"C3 XDR","icon":"inventory","section":"Companions","pages":[{"id":"home","label":"Overview","path":"/"}],"min_role":"viewer","claims":["name"],"scopes":["companion:self"],"enabled":true}]}'
+  put_json comp-prev.json "{\"value\":$COMP_VAL}"
+  call replica-a POST /api/v1/guarded/companions/preview "$E/comp-prev.json"
+  [ "$RS" = 200 ] || bad "guarded companions preview on replica-a answered $RS: $RB"
+  PREV_ID=$(jget 'd["previewId"]')
+  PHRASE=$(jget 'd["phrase"]')
+  [ -n "$PREV_ID" ] && [ -n "$PHRASE" ] || bad "companions preview missing previewId or phrase: $RB"
+  put_json comp-apply.json "{\"previewId\":\"$PREV_ID\",\"confirm\":\"$PHRASE\",\"value\":$COMP_VAL}"
+  call replica-a POST /api/v1/guarded/companions "$E/comp-apply.json"
+  [ "$RS" = 200 ] || bad "guarded companions confirm on replica-a answered $RS: $RB"
+
+  # Every member sees the companion and answers its managed DNS record (192.0.2.88).
+  for n in "${NODES[@]}"; do
+    await_dns 10000 "$n" c3-xdr.cluster3.test 192.0.2.88 || bad "$n does not answer managed companion DNS record c3-xdr.cluster3.test"
+    call "$n" GET /api/v1/companions
+    [ "$RS" = 200 ] && has '"c3-xdr"' || bad "$n does not list companion c3-xdr ($RS): $RB"
+  done
+
+  # Issue pairing bundle on primary; fetch JWKS on replica-b with the companion token and verify all 3 members appear.
+  call primary POST /api/v1/companions/c3-xdr/token
+  [ "$RS" = 200 ] || bad "issuing companion pairing token on primary answered $RS: $RB"
+  CTOK=$(jget 'd["token"]')
+  [ -n "$CTOK" ] || bad "empty companion pairing token"
+  KEYS_JSON=$(curl -sS --max-time 10 -H "Authorization: Bearer $CTOK" "http://127.0.0.1:${API[replica-b]}/api/v1/companions/self/keys")
+  python3 -c '
+import json, sys
+jwks = json.loads(sys.argv[1])
+nodes = {k["node"] for k in jwks.get("keys", []) if k.get("status") == "current"}
+assert len(nodes) == 3, f"expected 3 member current keys in JWKS, got {nodes}"
+' "$KEYS_JSON" || bad "JWKS on replica-b did not include all 3 members: $KEYS_JSON"
+
+  # Mint a ticket on each of the 3 members and confirm each signs with its own kid in the shared JWKS.
+  verify_ticket() {
+    local node=$1 nonce=$2
+    local out rs rb
+    out=$("${PY[@]}" ticket "http://127.0.0.1:${API[$node]}" "$E_PY/jar-$node.json" c3-xdr "$nonce")
+    rs=$(printf '%s\n' "$out" | sed -n 1p)
+    rb=$(printf '%s\n' "$out" | sed '1d')
+    [ "$rs" = 200 ] || bad "ticket on $node answered $rs: $rb"
+    python3 -c '
+import base64, json, sys
+jwks = json.loads(sys.argv[1])
+ans = json.loads(sys.argv[2])
+expected_nonce = sys.argv[3]
+tok = ans["ticket"]
+parts = tok.split(".")
+assert len(parts) == 3, "ticket is not 3-part JWS"
+pad = lambda s: s + "=" * (-len(s) % 4)
+hdr = json.loads(base64.urlsafe_b64decode(pad(parts[0])))
+claims = json.loads(base64.urlsafe_b64decode(pad(parts[1])))
+assert hdr["alg"] == "EdDSA" and hdr["typ"] == "wrendns-companion-ticket+jwt", hdr
+assert claims["nonce"] == expected_nonce and claims["aud"] == "wrendns-companion:c3-xdr", claims
+match = [k for k in jwks["keys"] if k["kid"] == hdr["kid"] and k["node"] == claims["node"]]
+assert match, f"kid {hdr[\"kid\"]} not found for node {claims[\"node\"]} in JWKS"
+' "$KEYS_JSON" "$rb" "$nonce" || bad "ticket from $node failed JWKS/claim check"
+  }
+  verify_ticket primary AAAAAAAAAAAAAAAAAAAAAA
+  verify_ticket replica-a BBBBBBBBBBBBBBBBBBBBBB
+  verify_ticket replica-b CCCCCCCCCCCCCCCCCCCCCC
+
+  # Stage 2 (T31.29): a pass minted on primary presented to replica-a answers sealed 401
+  # `pass_other_node` (no-affinity detection), and a browser moved to replica-a mints its own pass.
+  PASS_OUT=$("${PY[@]}" pass-mint "http://127.0.0.1:${API[primary]}" "$E_PY/jar-primary.json" c3-xdr)
+  PASS_RS=$(printf '%s\n' "$PASS_OUT" | sed -n 1p)
+  PASS_RB=$(printf '%s\n' "$PASS_OUT" | sed '1d')
+  [ "$PASS_RS" = 200 ] || bad "pass mint on primary answered $PASS_RS: $PASS_RB"
+  PASS_PREFIX=$(printf '%s' "$PASS_RB" | python3 -c "import json,sys; print(json.load(sys.stdin)['prefix'])")
+  CROSS_OUT=$("${PY[@]}" pass-probe "http://127.0.0.1:${API[replica-a]}" "${PASS_PREFIX}health")
+  CROSS_RS=$(printf '%s\n' "$CROSS_OUT" | sed -n 1p)
+  CROSS_ERR=$(printf '%s\n' "$CROSS_OUT" | sed -n 2p)
+  CROSS_CSP=$(printf '%s\n' "$CROSS_OUT" | sed -n 3p)
+  [ "$CROSS_RS" = 401 ] && [ "$CROSS_ERR" = pass_other_node ] || bad "cross-node pass on replica-a answered $CROSS_RS ($CROSS_ERR), expected 401 pass_other_node"
+  grep -q 'sandbox ' <<<"$CROSS_CSP" || bad "cross-node 401 was not sealed: $CROSS_CSP"
+
+  # Pause the primary: both replicas keep minting valid tickets, passes, and answering DNS throughout!
+  "${COMPOSE[@]}" pause primary >/dev/null
+  verify_ticket replica-a DDDDDDDDDDDDDDDDDDDDDD
+  verify_ticket replica-b EEEEEEEEEEEEEEEEEEEEEE
+  PASS_B=$("${PY[@]}" pass-mint "http://127.0.0.1:${API[replica-b]}" "$E_PY/jar-replica-b.json" c3-xdr)
+  [ "$(printf '%s\n' "$PASS_B" | sed -n 1p)" = 200 ] || { "${COMPOSE[@]}" unpause primary >/dev/null; bad "pass mint on replica-b while primary paused failed: $PASS_B"; }
+  for r in replica-a replica-b; do
+    [ "$(dnsans "$r" c3-xdr.cluster3.test)" = "NOERROR 192.0.2.88" ] || { "${COMPOSE[@]}" unpause primary >/dev/null; bad "$r stopped answering c3-xdr.cluster3.test while primary was paused"; }
+  done
+  "${COMPOSE[@]}" unpause primary >/dev/null
+
+  # Clean up: delete the companion and confirm the managed record leaves all three nodes.
+  call primary DELETE /api/v1/companions/c3-xdr
+  [ "$RS" = 204 ] || [ "$RS" = 200 ] || bad "deleting c3-xdr answered $RS: $RB"
+  for n in "${NODES[@]}"; do
+    ok=
+    for _ in $(seq 50); do
+      [ "$(dnsans "$n" c3-xdr.cluster3.test)" != "NOERROR 192.0.2.88" ] && { ok=1; break; }
+      sleep 0.2
+    done
+    [ -n "$ok" ] || bad "$n still answers removed managed record c3-xdr.cluster3.test"
+  done
+  pass "replica write replicated; 3-member JWKS; tickets from all 3 nodes and from replicas with primary paused; DNS throughout"
+  [ "${ONLY:-}" != companions ] || { echo "== all checks passed (ONLY=companions: the bring-up, a and m)"; exit 0; }
+fi
 
 echo "== all checks passed"

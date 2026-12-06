@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1134) — encrypted
+//! REQ: DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1135) — encrypted
 //! read-only UniFi configuration backups: fetches site settings and adopted hardware config
 //! slices over the router's existing TLS/auth config, canonicalizes sorted JSON, encrypts at rest
 //! with the node's stored-secrets `NodeKey` (`BACKUP_AEAD_CONTEXT`), deduplicates unchanged
@@ -280,7 +280,7 @@ fn decrypt_row(keys: &Keys, row: &DeviceBackupRow) -> Result<Value, Problem> {
         .map_err(|e| Problem::internal(format!("corrupt device backup JSON: {e}")))
 }
 
-/// REQ: DSC-001, API-901 (T50.1, T50.2; ADR-1134) — list backup versions for `router`.
+/// REQ: DSC-001, API-901 (T50.1, T50.2; ADR-1135) — list backup versions for `router`.
 pub(crate) fn list(src: &Sources, router: &str) -> Result<DeviceBackupListResponse, Problem> {
     let rc = router_config(src, router)?;
     let state = state_of(src)?;
@@ -325,7 +325,7 @@ pub(crate) fn list(src: &Sources, router: &str) -> Result<DeviceBackupListRespon
     })
 }
 
-/// REQ: DSC-001, API-901 (T50.1 AC1, T50.2; ADR-1134) — decrypts `from` and `to`, omits every
+/// REQ: DSC-001, API-901 (T50.1 AC1, T50.2; ADR-1135) — decrypts `from` and `to`, omits every
 /// secret field, and returns the unified diff.
 pub(crate) fn diff(
     src: &Sources,
@@ -371,7 +371,7 @@ pub(crate) fn diff(
     })
 }
 
-/// REQ: DSC-001, OPS-014 (T50.1, T50.2; ADR-1134) — on-demand admin snapshot of a UniFi router.
+/// REQ: DSC-001, OPS-014 (T50.1, T50.2; ADR-1135) — on-demand admin snapshot of a UniFi router.
 pub(crate) async fn snapshot_router(
     src: Arc<Sources>,
     router: String,

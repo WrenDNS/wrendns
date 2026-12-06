@@ -1852,6 +1852,239 @@
         }
       }
     },
+    "/api/v1/auth/hosted/passkeys/begin": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Begin node-held passkey registration for the signed-in hosted user.",
+        "description": "Issues a single-use `WebAuthn` registration challenge scoped to the tenant's `<slug>.<suffix>`\nRelying Party ID; requires a session created directly on the local network and refuses agents.",
+        "operationId": "self_passkey_begin",
+        "responses": {
+          "200": {
+            "description": "WebAuthn registration options scoped to `<slug>.<suffix>`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyRegisterBeginResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/passkeys/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Finish node-held passkey registration for the signed-in hosted user.",
+        "description": "Verifies the `WebAuthn` registration response (`ES256` or `EdDSA`) against the pending challenge\nand stores the public key on the node for relayed sign-ins; requires a LAN session.",
+        "operationId": "self_passkey_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyRegisterFinishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedPasskeyInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid passkey payload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/totp/enable": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Enable node-held TOTP for the signed-in hosted user.",
+        "description": "Verifies a 6-digit TOTP code against the staged secret and activates TOTP as a node-held second\nfactor for future relayed sign-ins; requires a LAN session and refuses agents.",
+        "operationId": "self_totp_enable",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "TOTP enabled."
+          },
+          "401": {
+            "description": "Wrong or reused TOTP code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/totp/setup": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Start node-held TOTP enrollment for the signed-in hosted user.",
+        "description": "Generates a fresh TOTP secret and `otpauth://` URI for the signed-in hosted subject; requires\na session created directly on the local network (`session_made_on_lan`) and refuses agents.",
+        "operationId": "self_totp_setup",
+        "responses": {
+          "200": {
+            "description": "Secret and otpauth URL; confirm with `/api/v1/auth/hosted/totp/enable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpSetup"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/verify": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Complete relayed hosted sign-in with a node-held second factor.",
+        "description": "Verifies a node-enrolled TOTP code or `WebAuthn` passkey assertion against the single-use\nchallenge issued by the hosted OIDC callback (bound by the `__Host-wrendns_factor` cookie).\nEnforces per-account relayed step-up lockout across rotating client addresses and refuses while\nan unacknowledged CT alert is active. Sets the relayed session cookie on success.",
+        "operationId": "hosted_verify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verified: relayed session cookie set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedVerifyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Expired challenge, wrong browser binding, or invalid TOTP/passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused (for example, `ct_alert_active` or disabled subject).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed second-factor attempts for this account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -2017,8 +2250,28 @@
           }
         ],
         "responses": {
+          "202": {
+            "description": "Relayed hosted sign-in requires verifying a node-held second factor (`Accept: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedFactorChallenge"
+                }
+              }
+            }
+          },
           "302": {
             "description": "Signed in (to the UI), or back to sign-in with `loginError`; for an update proof, to `/#/cluster?update=done|code|failed`."
+          },
+          "403": {
+            "description": "Hosted sign-in refused (`pending_approval`, `node_factor_required`, or `ct_alert_active` when `Accept: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -2054,6 +2307,16 @@
         "responses": {
           "302": {
             "description": "To the provider's sign-in page."
+          },
+          "403": {
+            "description": "Refused (for example, an active CT alert blocks relayed sign-in).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "404": {
             "description": "Not found.",
@@ -4052,6 +4315,1156 @@
         }
       }
     },
+    "/api/v1/cloud/hosted": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Inspect hosted sign-in mappings, pending approvals, settings, and CT-alert state (admin only).",
+        "description": "Refused for agent tokens (`403 agent_not_allowed`).",
+        "operationId": "get_hosted_state",
+        "responses": {
+          "200": {
+            "description": "Current hosted sign-in state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedAuthState"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required; refused for agents.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/ct-alert/ack": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Acknowledge an active Certificate Transparency alert on the LAN.",
+        "description": "Clears the unacknowledged CT-alert block and re-enables relayed hosted sign-in after a local\nadministrator inspects the certificate event (REQ: API-004, CLD-902; T36.6 AC 8).",
+        "operationId": "ack_ct_alert",
+        "requestBody": {
+          "description": "Optional acknowledgement note.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CtAlertAckRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "CT alert acknowledged; relayed sign-in re-enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedAuthState"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/pending/{subject}": {
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Reject and remove a pending hosted subject.",
+        "description": "Deletes an unapproved hosted subject from the node's pending queue without creating any local\naccount or role mapping; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "reject_pending",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/pending/{subject}/approve": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Approve a pending hosted subject and assign a local role.",
+        "description": "Moves an unmapped hosted subject out of the pending queue into the node's subject-to-role\ntable with the chosen local role; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "approve_pending",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovePendingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Approved and mapped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedSubjectInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session (`lan_session_required`, `remote_not_allowed`, or `agent_not_allowed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No unexpired pending entry for that subject.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/settings": {
+      "put": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Update node-local hosted sign-in settings.",
+        "description": "Updates node-local `maxRole`, `verifiedCustomHosts`, and `syncAllowlist` controlling hosted\nrole caps and hosted-name write guards; requires an interactive LAN admin session.",
+        "operationId": "update_hosted_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedSettingsUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated hosted sign-in state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedAuthState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid hostname or sync kind.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}": {
+      "put": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Create or update a hosted subject-to-role mapping.",
+        "description": "Maps a portal-minted subject ID (`sub`) to a local role (capped by `maxRole`) or disables an\nexisting subject; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "upsert_subject",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertHostedSubjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedSubjectInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid subject or missing issuer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Revoke a hosted subject mapping, its node factors, and its active sessions.",
+        "description": "Removes the subject from the node's approval table, deletes its TOTP secret and passkeys, and\nimmediately ends all sessions belonging to that subject; requires a LAN admin session.",
+        "operationId": "delete_subject",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/begin": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Begin passkey registration for a mapped hosted subject.",
+        "description": "Issues a single-use `WebAuthn` registration challenge scoped to `<slug>.<suffix>` for an\napproved hosted subject; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_passkey_begin",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "WebAuthn registration options.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyRegisterBeginResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/finish": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Complete passkey registration for a mapped hosted subject.",
+        "description": "Verifies the `WebAuthn` registration response (`ES256` or `EdDSA`) and stores the public key on\nthis node; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_passkey_finish",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyRegisterFinishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedPasskeyInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid passkey payload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/{credential_id}": {
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Revoke a registered passkey for a mapped hosted subject.",
+        "description": "Removes the named passkey credential from this node and ends relayed sessions if the subject\nno longer holds any node factor; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "admin_subject_passkey_delete",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "credential_id",
+            "in": "path",
+            "description": "Passkey credential ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Passkey removed."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/totp": {
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Revoke TOTP for a mapped hosted subject.",
+        "description": "Clears the subject's node-held TOTP secret and ends relayed sessions if no other node-held\nfactor remains enrolled; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_totp_disable",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "TOTP disabled."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/totp/enable": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Confirm and enable TOTP for a mapped hosted subject.",
+        "description": "Verifies a 6-digit TOTP code against the subject's staged secret and enables node-held TOTP\nfor relayed sign-ins; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_totp_enable",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "TOTP enabled."
+          },
+          "401": {
+            "description": "Wrong or reused TOTP code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/totp/setup": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Start TOTP enrollment for a mapped hosted subject.",
+        "description": "Generates a fresh node-held TOTP secret and `otpauth://` URI for an approved hosted subject;\nrequires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_totp_setup",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "TOTP secret and otpauth URL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpSetup"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/key/new": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Generate a fresh Ed25519 cloud key on this node (\"Make a new cloud key\").",
+        "description": "Manual recovery for `cloud_node_removed` or `key_in_use` (`spec/14` §4, §8.2): replaces the\nnode-local key and deletes the mismatched certificate. On a replica whose primary holds a\nconfirmed lease, requests a `first` certificate through the primary (`pending` until confirmed\nin the portal); on a primary or sole member, instructs the admin to link again by device code.\nNever automatic, admin interactive LAN session only, never for agent tokens.",
+        "operationId": "cloud_new_key",
+        "requestBody": {
+          "description": "Optional confirmation phrase and audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New cloud key generated; returns its grouped 8x8 fingerprint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudNewKeyResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Node is a witness or ephemeral pod.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/link/poll/{attempt_id}": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Poll the progress of an active WrenDNS Cloud device-code link attempt.",
+        "description": "Returns `pending`, `complete`, `expired`, or `error` (with typed portal error codes and whether\n\"Make a new cloud key\" is offered). Admin interactive LAN session only; never reachable by\nagent tokens (`403 agent_not_allowed`) or over the cloud relay without explicit opt-in.",
+        "operationId": "cloud_link_poll",
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "description": "Attempt identifier returned by POST /api/v1/cloud/link/start.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current status of the device-code link attempt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudLinkPollResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No link attempt with that ID (unknown or cleared by restart).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/link/start": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Start an RFC 8628 device-code link attempt with WrenDNS Cloud.",
+        "description": "Runs on the cluster primary (refuses standalone nodes, replicas, emergency primaries, witnesses,\nand clusters with a member missing the `cloud` gate feature). Queries reachable full members\nfor their cloud SPKI fingerprints, requests a device code from the portal, and polls in the\nbackground until confirmed, declined, or expired. Admin interactive LAN session only; refused\nfor agent tokens (`403 agent_not_allowed`) and over the cloud relay (`403 remote_not_allowed`)\nunless explicitly opted in.",
+        "operationId": "cloud_link_start",
+        "requestBody": {
+          "description": "Optional staging portal URL override and audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudLinkStartRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Device code and member key fingerprints to confirm in the portal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudLinkStartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid portal URL or malformed request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Cluster cannot link now (standalone, replica, emergency primary, upgrade gate holding, or another attempt is running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/move-slug": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Confirm or decline a standing WrenDNS Cloud Move slug request.",
+        "description": "Sends `MoveSlugConfirm` (`confirm` or `decline`) up this confirmed member's tunnel (`spec/14`\n§4.5). When the broker answers `move_applied`, records the `slug_moved` unlink marker in\n`cloud_binding` through the primary. Admin interactive LAN session only; never reachable by\nagent tokens (`403 agent_not_allowed`).",
+        "operationId": "cloud_move_slug",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudMoveSlugRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "MoveSlugConfirm queued on the tunnel.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudMoveSlugResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid move_id or decision (must be `confirm` or `decline`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No matching standing MoveSlugRequest on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/retry": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Trigger an immediate WrenDNS Cloud retry (\"Retry now\").",
+        "description": "Clears wait gates for `csr_refused` / `countersign_refused` certificate requests and wakes a\nbacked-off or stopped tunnel (`cloud_node_removed`) to attempt a fresh dial immediately\n(`spec/14` §4.5, §8.2). Admin interactive LAN session only; never reachable by agent tokens\n(`403 agent_not_allowed`).",
+        "operationId": "cloud_retry",
+        "requestBody": {
+          "description": "Optional audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Retry triggered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudRetryResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Node is not linked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/settings": {
+      "put": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Update guarded WrenDNS Cloud settings (`[cloud] lan_networks` and node-local relay opt-ins).",
+        "description": "Updates the replicated `[cloud] lan_networks` list (stored as `cloud_settings` behind the\n`Feature::Cloud` upgrade gate; config files win when they set `cloud.lan_networks`) and/or\nthis node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin\ninteractive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the\ncloud relay (`403 remote_not_allowed`) unless opted in.",
+        "operationId": "cloud_update_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated WrenDNS Cloud settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSettingsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid CIDR or prefix shorter than IPv4 /8 or IPv6 /32.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Config files set `cloud.lan_networks`, node is not primary, or a cluster member lacks `Feature::Cloud`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/status": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Read WrenDNS Cloud link, tunnel, certificate, removal, and node-name status.",
+        "description": "Returns whether this node is linked to WrenDNS Cloud, tunnel health and cipher suite, grouped\n8x8 cloud key fingerprint, certificate validity and two-thirds-life renewal timestamp, lease\nverdict, pending disconnects or slug moves, member removals, node-name sync results, configured\nLAN refusal networks, and node-local relay opt-ins. Never returns private keys, tokens, or raw\nDER bytes. Readable by viewers and by agents with the `cloud:read` scope (MCP `cloud_status`).",
+        "operationId": "cloud_status",
+        "responses": {
+          "200": {
+            "description": "Current WrenDNS Cloud status on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent token lacks the `cloud:read` scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/unlink": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Unlink this cluster from WrenDNS Cloud.",
+        "description": "Commits the `unlink` marker to `cloud_binding` on the primary (allowed on an emergency primary\ntoo) so every full member sends `Disconnect{unlink}` on its tunnel and deletes its local cloud\nkey only once the broker confirms denial (`Close{removed}` or `certificate_revoked`). Admin\ninteractive LAN session only; never reachable by agent tokens (`403 agent_not_allowed`).",
+        "operationId": "cloud_unlink",
+        "requestBody": {
+          "description": "Optional confirmation phrase and audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Unlink marker committed and Disconnect queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudUnlinkResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Node is not linked or not the primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cluster": {
       "get": {
         "tags": [
@@ -5672,6 +7085,907 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CmdbStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — list registered companion pages.",
+        "description": "Returns enabled companion menu entries permitted for the caller's role, with `open` computed\nfor the requesting shell origin and transport. Administrators also receive configuration,\ncertificate status, and per-node reachability details. Tokens are never returned.",
+        "operationId": "list_companions",
+        "responses": {
+          "200": {
+            "description": "Registered companion pages for the caller's role and shell origin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionsList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/discover": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — probe a candidate companion's manifest and TLS certificate.",
+        "description": "Connects to the candidate companion on the background `wrendns-companion` thread without\ntouching the DNS hot path, reads `/.well-known/wrendns-companion.json`, inspects the TLS\ncertificate and SPKI fingerprints, and checks whether the proposed managed DNS name collides\nwith an existing record. Interactive admin sessions only; refused to agent tokens and over the\nremote tunnel.",
+        "operationId": "discover_companion",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionDiscoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Discovery result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionDiscovery"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed upstream URL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required; refused to agents.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused address class or member address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Companion unreachable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/keys/rotate": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §8.5) — rotate this node's Ed25519 companion ticket signing key on demand.",
+        "description": "Promotes the next signing key (or generates a fresh Ed25519 key in the sealed secret store),\nkeeps the retired key in the JWKS for 24 hours, and returns the updated JWKS and member list.\nInteractive administrator sessions only; refused to agent tokens and over the remote tunnel.",
+        "operationId": "rotate_companion_keys",
+        "responses": {
+          "200": {
+            "description": "Updated JWKS and member list after rotation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionKeys"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required; refused to agents and over the relay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node secrets store is locked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2) — companion self-configuration and shell origins.",
+        "description": "Authenticated by a companion token (`wdt_…`). Returns this companion's registry entry, issuer,\nanswering node name, whether the cluster is linked to WrenDNS Cloud, and the node-filtered\n`frame_origins` (same-site HTTPS shells), `launch_origins` (all HTTPS shells), and per-member\n`shells`.",
+        "operationId": "companion_self",
+        "responses": {
+          "200": {
+            "description": "Companion self view and shell origins.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionSelf"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/ended-sessions": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.6) — poll ended interactive node sessions for revocation.",
+        "description": "Authenticated by a companion token (`wdt_…`). Returns up to 500 ended-session entries from the\nlast 24 hours (`sid`, `at`, `reason`), oldest first, starting after `since`. A cursor older\nthan 24 hours answers `410 cursor_expired` so the companion resets by calling without `since`.",
+        "operationId": "companion_self_ended_sessions",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Opaque sequence cursor from the previous ended-sessions response; omit on first poll or after 410 `cursor_expired`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ended session entries and next cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionEndedSessions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Cursor expired (older than 24 hours).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/entitlement": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §7.14.13, §8.18) — fetch this companion's\ncloud-signed entitlement.",
+        "description": "Authenticated by a companion token (`wdt_…`). For a licensed companion (`product` declared)\nwith an active or in-grace platform entitlement, returns `200 OK` with the signed platform\nenvelope, base64 payload, parsed statement, evaluated status, and current root-signed key\nmanifest. Returns `403 companion_needs_cloud_link` or `403 companion_not_licensed` when the\ncluster is unlinked or holds no valid entitlement, and `404 not_in_version_1` for unlicensed\ncompanions (`product` unset).",
+        "operationId": "companion_self_entitlement",
+        "responses": {
+          "200": {
+            "description": "Verified cloud-signed entitlement bundle and key manifest for this licensed companion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionEntitlementAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required, cluster not linked (`companion_needs_cloud_link`), or no active entitlement (`companion_not_licensed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unlicensed companion (no `product` declared).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/introspect": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.13, §7.14.2, Q8) — introspect a companion-scoped API-client token.",
+        "description": "Authenticated by a companion token (`wdt_…`). Returns `active: true` with `sub`, `owner`,\n`name`, capped `role`, and optional `exp` ONLY when `token` is a valid WrenDNS API token whose\nsole scope is `companion:<calling_companion_id>:<max_role>`. Every other token returns\n`{\"active\": false}`.",
+        "operationId": "companion_self_introspect",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionIntrospectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Introspection verdict.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionIntrospectAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/keys": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.5) — cluster Ed25519 JWKS and member list for companions.",
+        "description": "Authenticated by a companion token (`wdt_…`). Returns the Ed25519 public signing keys for this\nnode and reachable cluster members together with the sorted `members` list (`node`, `api`,\n`tls_pins`) so the companion can verify tickets and refresh member membership by majority rule.",
+        "operationId": "companion_self_keys",
+        "responses": {
+          "200": {
+            "description": "Cluster Ed25519 JWKS and member list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionKeys"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node secrets store is locked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/token/rotated": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.5, §8.5) — pull a rotated companion token once.",
+        "description": "Authenticated once with the previous companion token within 24 hours after a cluster member\nremoval. Returns the replacement token once. A second call with the old token revokes both the\nold and new tokens and answers `409 token_already_pulled`.",
+        "operationId": "companion_self_rotated_token",
+        "responses": {
+          "200": {
+            "description": "New companion token (returned once).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionRotatedToken"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rotated token was already pulled; both tokens revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}": {
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — remove a registered companion entry.",
+        "description": "Removes the companion entry and its managed local DNS record from the cluster configuration.\nPass `keepRecord=true` to preserve the managed A/AAAA record as an ordinary local DNS record\nafter unregistration. Interactive admin sessions only; refused to agent tokens and over the\nremote tunnel.",
+        "operationId": "delete_companion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "keepRecord",
+            "in": "query",
+            "description": "Keep the managed DNS record as an ordinary record after removing the companion (default\n`false`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Companion removed."
+          },
+          "404": {
+            "description": "No companion with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — update non-weakening fields of a companion entry.",
+        "description": "Allows an interactive administrator session to rename, disable, reorder pages, or adjust\ntimeouts and certificate warning thresholds on a registered companion. Any change that widens\ntrust, reachability, roles, or re-enables a companion is refused with `409`\n`weakening_needs_guarded` and must go through `/api/v1/guarded/companions`.",
+        "operationId": "patch_companion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated companion entry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionEntry"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No companion with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Weakening change must go through /api/v1/guarded/companions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/pass": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.27, §8.3, §8.10) — mint a Stage 2 browser pass for `/c/<id>/p/<pass>/`.",
+        "description": "Requires an interactive browser session, `Sec-Fetch-Site: same-origin`, a `Host` matching this\nnode's shell origins (`421 misdirected_request` otherwise), HTTPS or strict loopback (`403\ncompanion_needs_https`), `allow_relay = true` on relayed streams (`403 companion_not_relayed`),\n`min_role`, live entitlement for licensed entries, and 10 passes/minute per `(session,\ncompanion)`. The previous pass for `(session, companion)` enters a 60-second grace window.",
+        "operationId": "issue_companion_pass",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionPassRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Fresh pass prefix and rolling expiry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionPassAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid theme value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTPS/loopback required, cross-site refused, non-interactive session, below min_role, not relayed, or unlicensed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Companion not found or disabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "421": {
+            "description": "Request Host is not one of this node's shell origins.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Pass rate limit (10/min per session and companion).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.27, §8.3) — end this session's active pass(es) for `{id}` on route leave.",
+        "description": "Immediately revokes every Stage 2 pass-through URL token issued for the caller's interactive\nbrowser session and companion `{id}`, preventing further proxied requests once the pane closes.",
+        "operationId": "delete_companion_pass",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Active pass(es) for this session and companion ended."
+          },
+          "403": {
+            "description": "Interactive session required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/pass/step-up": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.28, §7.6, §8.9) — step-up re-authentication for a Stage 2 pass-through frame.",
+        "description": "Verifies fresh password/TOTP or OIDC re-auth proof and updates this session's `auth_time` and\n`amr` so subsequent `WrenDNS-Assertion` headers carry the fresh check (30 s cooldown per\ncompanion).",
+        "operationId": "step_up_companion_pass",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionPassStepUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Step-up recorded for subsequent assertions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionPassStepUpAnswer"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Step-up failed, no second factor, or below min_role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Companion not found or disabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Step-up cooldown (30 s per companion).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/ticket": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.4, §7.14.6) — mint a short-lived signed handoff ticket.",
+        "description": "Issues a 60-second compact `EdDSA` JWS ticket bound to the companion's pre-session `nonce` for an\ninteractive browser session over HTTPS (`Sec-Fetch-Site: same-origin` required). Supports\n`purpose: \"signin\"` and `purpose: \"step_up\"` (verifying fresh password/TOTP or OIDC re-auth\nproof, enforcing the 30-second step-up cooldown and 10/minute per-session ticket rate limit).",
+        "operationId": "issue_companion_ticket",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionTicketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed handoff ticket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionTicketAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request or invalid 22-char base64url nonce.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTPS required, non-interactive credential, below min_role, step-up failed, or unlicensed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Companion not found or disabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Ticket rate limit (10/min) or 30 s step-up cooldown.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node secrets store is locked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/token": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.5) — issue or rotate a companion's pairing bundle.",
+        "description": "Generates a new companion token (`wdt_…`), immediately invalidating any previous token for\nthat companion, and returns the version 1 pairing bundle once (including the cluster's current\nmember list, Ed25519 JWKS, `frame_origins`, `launch_origins`, and per-member `shells`).\nInteractive administrator sessions only; refused to agent tokens and over the remote tunnel.",
+        "operationId": "issue_companion_token",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fresh version 1 pairing bundle (shown once).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionPairingBundle"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required; refused to agents and over the relay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No companion with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node secrets store is locked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -14479,7 +16793,7 @@
           "routers"
         ],
         "summary": "List stored encrypted configuration backup versions for a UniFi router.",
-        "description": "DSC-001, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1134). Admin only; never open to agent\ntokens. Returns version metadata only (never decrypted secrets).",
+        "description": "DSC-001, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1135). Admin only; never open to agent\ntokens. Returns version metadata only (never decrypted secrets).",
         "operationId": "list_router_config_backups",
         "parameters": [
           {
@@ -14530,7 +16844,7 @@
           "routers"
         ],
         "summary": "Delete all stored encrypted configuration backups for a router on this node.",
-        "description": "DSC-001, API-901 (T50.1, ADR-1134). Admin only; never open to agent tokens. Audited as\n`router.config_backup.delete`.",
+        "description": "DSC-001, API-901 (T50.1, ADR-1135). Admin only; never open to agent tokens. Audited as\n`router.config_backup.delete`.",
         "operationId": "delete_router_config_backups",
         "parameters": [
           {
@@ -14573,7 +16887,7 @@
           "routers"
         ],
         "summary": "Diff two stored configuration backup versions for a UniFi router/device (secret fields omitted).",
-        "description": "DSC-001, API-901 (T50.1 AC1, T50.2; ADR-1134). Admin only; never open to agent tokens. Secret\nfields are stripped completely before computing the diff; `secretsChanged` indicates whether\nany omitted secret changed.",
+        "description": "DSC-001, API-901 (T50.1 AC1, T50.2; ADR-1135). Admin only; never open to agent tokens. Secret\nfields are stripped completely before computing the diff; `secretsChanged` indicates whether\nany omitted secret changed.",
         "operationId": "diff_router_config_backups",
         "parameters": [
           {
@@ -14667,7 +16981,7 @@
           "routers"
         ],
         "summary": "Take an on-demand read-only encrypted configuration snapshot of a UniFi router.",
-        "description": "DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1134). Admin only; never open to agent tokens.\nUnchanged configurations store no new version; at most 50 versions are kept per device.\nAudited as `router.config_backup.snapshot`.",
+        "description": "DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1135). Admin only; never open to agent tokens.\nUnchanged configurations store no new version; at most 50 versions are kept per device.\nAudited as `router.config_backup.snapshot`.",
         "operationId": "snapshot_router_config_backup",
         "parameters": [
           {
@@ -20037,6 +22351,19 @@
           }
         }
       },
+      "ApprovePendingRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/hosted/pending/{subject}/approve`.",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "additionalProperties": false
+      },
       "AttributionBudget": {
         "type": "object",
         "description": "REQ: OBS-027 — the budget over the window.",
@@ -22067,6 +24394,900 @@
           }
         }
       },
+      "CloudActionRequest": {
+        "type": "object",
+        "description": "Request body for admin-only cloud actions (`unlink`, `key/new`, `retry`).",
+        "properties": {
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudLinkMemberPreview": {
+        "type": "object",
+        "description": "Member fingerprint summary shown while confirming a device-code link attempt (`spec/14` §4.4).",
+        "required": [
+          "nodeId",
+          "name"
+        ],
+        "properties": {
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Grouped 8x8 SHA-256 fingerprint of the member's cloud key, or null if it did not answer."
+          },
+          "name": {
+            "type": "string",
+            "description": "Validated node name label, or empty if invalid/colliding."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID."
+          }
+        }
+      },
+      "CloudLinkPollResponse": {
+        "type": "object",
+        "description": "Response body for `GET /api/v1/cloud/link/poll/{attempt_id}`.",
+        "required": [
+          "attemptId",
+          "status",
+          "offersNewKey"
+        ],
+        "properties": {
+          "attemptId": {
+            "type": "string",
+            "description": "Attempt identifier from `POST /api/v1/cloud/link/start`."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable error text when `status` is `expired` or `error`."
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Typed error code when `status` is `expired` or `error` (e.g. `access_denied`, `key_in_use`)."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudMemberStatus"
+            },
+            "description": "Per-member states returned by the portal once `status == \"complete\"`."
+          },
+          "notice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest non-fatal progress notice (e.g. waiting for confirmation or portal rate-limit wait)."
+          },
+          "offersNewKey": {
+            "type": "boolean",
+            "description": "True when the error calls for the admin-only \"Make a new cloud key\" action (`key_denied` or\n`key_in_use`)."
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound slug once `status == \"complete\"`."
+          },
+          "status": {
+            "type": "string",
+            "description": "Attempt state: `pending`, `complete`, `expired`, or `error`."
+          },
+          "suffix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound suffix once `status == \"complete\"`."
+          },
+          "tenantId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound tenant ID once `status == \"complete\"`."
+          },
+          "tunnelHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound tunnel host once `status == \"complete\"`."
+          }
+        }
+      },
+      "CloudLinkStartRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/link/start`.",
+        "properties": {
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase (`<node> cloud-link`)."
+          },
+          "portalBase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional non-production portal base HTTPS URL (host name, ending in `/`)."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudLinkStartResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/link/start`.",
+        "required": [
+          "attemptId",
+          "userCode",
+          "verificationUri",
+          "verificationUriComplete",
+          "expiresIn",
+          "interval",
+          "fingerprint",
+          "members"
+        ],
+        "properties": {
+          "attemptId": {
+            "type": "string",
+            "description": "Opaque identifier used to poll `GET /api/v1/cloud/link/poll/{attempt_id}`."
+          },
+          "expiresIn": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lifetime of the user code in seconds (1..=600).",
+            "minimum": 0
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "Grouped 8x8 SHA-256 fingerprint of the linking primary's cloud key."
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Recommended polling interval in seconds.",
+            "minimum": 0
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudLinkMemberPreview"
+            },
+            "description": "Cluster full members included in the link request and any fingerprints they reported."
+          },
+          "userCode": {
+            "type": "string",
+            "description": "Verbatim RFC 8628 user code to enter in the portal confirmation page."
+          },
+          "verificationUri": {
+            "type": "string",
+            "description": "Verification URL to open in a browser."
+          },
+          "verificationUriComplete": {
+            "type": "string",
+            "description": "Verification URL pre-filled with the user code."
+          }
+        }
+      },
+      "CloudMemberStatus": {
+        "type": "object",
+        "description": "Observed cloud registration state for one cluster member (`spec/14` §4 \"The register\").",
+        "required": [
+          "nodeId",
+          "state"
+        ],
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID."
+          },
+          "state": {
+            "type": "string",
+            "description": "Registration state (`confirmed`, `named`, `pending`, `denied`, `needs_new_key`, or\n`unknown (<state>)`)."
+          }
+        }
+      },
+      "CloudMoveSlugRequestBody": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/move-slug`.",
+        "required": [
+          "moveId",
+          "decision"
+        ],
+        "properties": {
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase (`<node> cloud-move-slug`)."
+          },
+          "decision": {
+            "type": "string",
+            "description": "Administrator decision: `\"confirm\"` or `\"decline\"`."
+          },
+          "moveId": {
+            "type": "string",
+            "description": "32-character lowercase hexadecimal `move_id` from the standing `MoveSlugRequest`."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudMoveSlugResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/move-slug`.",
+        "required": [
+          "moveId",
+          "decision",
+          "queued",
+          "message"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "description": "Decision submitted (`confirm` or `decline`)."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable summary."
+          },
+          "moveId": {
+            "type": "string",
+            "description": "32-character lowercase hexadecimal `move_id`."
+          },
+          "queued": {
+            "type": "boolean",
+            "description": "True once `MoveSlugConfirm` has been queued on the tunnel."
+          }
+        }
+      },
+      "CloudNewKeyResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/key/new` (\"Make a new cloud key\").",
+        "required": [
+          "fingerprint",
+          "requestedFirst",
+          "needsRelink",
+          "message"
+        ],
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "description": "Grouped 8x8 SHA-256 fingerprint of the newly generated cloud key."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable next step for the administrator."
+          },
+          "needsRelink": {
+            "type": "boolean",
+            "description": "True when this node is the primary or sole member and must link again by device code."
+          },
+          "requestedFirst": {
+            "type": "boolean",
+            "description": "True when this replica immediately requested a `first` certificate through the primary."
+          }
+        }
+      },
+      "CloudNodeNameStatus": {
+        "type": "object",
+        "description": "Name-sync status for one full cluster member (`spec/14` §4 \"Node names\", §4.5).",
+        "required": [
+          "nodeId",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Member label sent for `<node>.<slug>.<suffix>`, or empty when invalid/colliding."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID."
+          },
+          "result": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest per-entry result code (`name_applied`, `name_invalid`, `name_reserved`,\n`name_taken`, `name_unknown`, `name_removed`, or `unknown (<code>)`), or null if pending."
+          }
+        }
+      },
+      "CloudPendingMoveSlug": {
+        "type": "object",
+        "description": "Standing `MoveSlugRequest` waiting for a node admin's confirmation or decline (`spec/14` §4.5).",
+        "required": [
+          "moveId",
+          "slug",
+          "targetClusterId",
+          "targetClusterName",
+          "expiresAt"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix timestamp in seconds when this move notice expires by this node's clock.",
+            "minimum": 0
+          },
+          "moveId": {
+            "type": "string",
+            "description": "32-character lowercase hexadecimal move identifier minted by the portal."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Slug requested to move away from this cluster."
+          },
+          "targetClusterId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal cluster ID of the destination cluster."
+          },
+          "targetClusterName": {
+            "type": "string",
+            "description": "Human-readable display name of the destination cluster (untrusted input; escape on render)."
+          }
+        }
+      },
+      "CloudPlatformEntitlement": {
+        "type": "object",
+        "description": "Compact summary of one verified companion entitlement (`API-906`, `ADR-1121` point 17).",
+        "required": [
+          "product",
+          "edition",
+          "state",
+          "notAfter"
+        ],
+        "properties": {
+          "daysLeft": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Remaining days in the current paid or grace window, when applicable.",
+            "minimum": 0
+          },
+          "edition": {
+            "type": "string",
+            "description": "Subscription edition named in the signed statement."
+          },
+          "notAfter": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Paid-through Unix timestamp in seconds (`not_after`).",
+            "minimum": 0
+          },
+          "product": {
+            "type": "string",
+            "description": "Licensed companion product identifier (e.g. `wrenhub`)."
+          },
+          "state": {
+            "type": "string",
+            "description": "Evaluated licence state (`licensed`, `fetch_needed`, `billing_grace`, `offline_grace`,\n`revoked_billing_grace`, `ended`, `needs_cloud_link`, `not_licensed`)."
+          }
+        }
+      },
+      "CloudPlatformStatus": {
+        "type": "object",
+        "description": "Compact summary of the verified ADR-1062 platform channel state (`CLD-912`, `API-906`).",
+        "required": [
+          "rootKeysConfigured",
+          "manifestExpired",
+          "activeKeys",
+          "revokedKeys",
+          "freshness",
+          "entitlementsCount"
+        ],
+        "properties": {
+          "activeKeys": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of active (non-revoked, within validity window) delegated keys in the manifest.",
+            "minimum": 0
+          },
+          "entitlements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudPlatformEntitlement"
+            },
+            "description": "Compact per-product status summaries for stored companion entitlements."
+          },
+          "entitlementsCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of verified companion entitlements stored for this cluster.",
+            "minimum": 0
+          },
+          "freshness": {
+            "type": "string",
+            "description": "Timestamp freshness state (`unconfigured`, `none`, `fresh`, `stale`)."
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest non-fatal platform refresh error message, if any."
+          },
+          "lastFetchUnix": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix timestamp of the latest platform manifest/timestamp fetch attempt, if any.",
+            "minimum": 0
+          },
+          "manifestExpired": {
+            "type": "boolean",
+            "description": "True when the held key manifest has expired (`platform_keys_expired`)."
+          },
+          "manifestExpires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Held key manifest expiry Unix timestamp in seconds, if any.",
+            "minimum": 0
+          },
+          "manifestSeq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequence number of the currently held verified key manifest, if any.",
+            "minimum": 0
+          },
+          "revokedKeys": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of revoked key entries in the held manifest.",
+            "minimum": 0
+          },
+          "rootKeysConfigured": {
+            "type": "boolean",
+            "description": "True when offline root public keys are configured in this build."
+          },
+          "staleReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Specific staleness reason code when `freshness == \"stale\"`, if any."
+          },
+          "timestampExpires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Expiry Unix timestamp of the freshest verified timestamp statement, if any.",
+            "minimum": 0
+          },
+          "timestampIssued": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Issued Unix timestamp of the freshest verified timestamp statement, if any.",
+            "minimum": 0
+          }
+        }
+      },
+      "CloudRemovalStatus": {
+        "type": "object",
+        "description": "Latest cloud answer recorded for a member removed from the cluster registry (`spec/14` §9).",
+        "required": [
+          "nodeId"
+        ],
+        "properties": {
+          "latestAnswer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest `MemberRemovedResult` code (`removal_applied`, `removal_held`, `removal_refused`,\n`removal_unknown`, `store_unavailable`), or null while unanswered."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID of the removed member."
+          }
+        }
+      },
+      "CloudRetryResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/retry`.",
+        "required": [
+          "retried",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Human-readable summary."
+          },
+          "retried": {
+            "type": "boolean",
+            "description": "True when a retry or immediate redial was triggered."
+          }
+        }
+      },
+      "CloudSettingsRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/cloud/settings`.",
+        "properties": {
+          "allowRemoteAdmin": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Node-local opt-in allowing non-guarded admin routes over the cloud relay. Omit to leave\nunchanged."
+          },
+          "allowRemoteGuarded": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Node-local opt-in allowing guarded actions over the cloud relay. Omit to leave unchanged."
+          },
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase (`<node> cloud-settings`)."
+          },
+          "lanNetworks": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Replicated `[cloud] lan_networks` CIDRs refused on relayed streams (IPv4 `/8..=32`, IPv6\n`/32..=128`, up to 64 entries). Omit to leave unchanged."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudSettingsResponse": {
+        "type": "object",
+        "description": "Response body for `PUT /api/v1/cloud/settings`.",
+        "required": [
+          "lanNetworks",
+          "effectiveLanNetworks",
+          "allowRemoteAdmin",
+          "allowRemoteGuarded"
+        ],
+        "properties": {
+          "allowRemoteAdmin": {
+            "type": "boolean",
+            "description": "Active node-local `allow_remote_admin` opt-in."
+          },
+          "allowRemoteGuarded": {
+            "type": "boolean",
+            "description": "Active node-local `allow_remote_guarded` opt-in."
+          },
+          "effectiveLanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`)."
+          },
+          "lanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Stored `[cloud] lan_networks` CIDRs."
+          }
+        }
+      },
+      "CloudStatus": {
+        "type": "object",
+        "description": "Current WrenDNS Cloud status on this node (`GET /api/v1/cloud/status`, MCP `cloud_status`).\n\nContains metadata, health, tunnel metrics, and grouped key fingerprints only; never contains\nprivate keys, enrolment tokens, or raw DER material.",
+        "required": [
+          "linked",
+          "nonProductionCloud",
+          "tunnelUp",
+          "tunnelState",
+          "renewOnly",
+          "healthReasons",
+          "pendingDisconnect",
+          "removals",
+          "nodeNames",
+          "members",
+          "lanNetworks",
+          "effectiveLanNetworks",
+          "allowRemoteAdmin",
+          "allowRemoteGuarded"
+        ],
+        "properties": {
+          "allowRemoteAdmin": {
+            "type": "boolean",
+            "description": "Node-local opt-in allowing non-guarded admin routes over the cloud relay (default false)."
+          },
+          "allowRemoteGuarded": {
+            "type": "boolean",
+            "description": "Node-local opt-in allowing guarded actions over the cloud relay (default false)."
+          },
+          "certNotAfter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Leaf cloud certificate `notAfter` in Unix seconds, when a certificate is stored.",
+            "minimum": 0
+          },
+          "certNotBefore": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Leaf cloud certificate `notBefore` in Unix seconds, when a certificate is stored.",
+            "minimum": 0
+          },
+          "clockOffsetSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Broker clock minus this node's clock in seconds (display only; never used to sign)."
+          },
+          "effectiveLanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`)."
+          },
+          "healthReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Active cloud health reason codes (always degraded, never severe; DNS unaffected)."
+          },
+          "keyFingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars."
+          },
+          "lanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Configured `[cloud] lan_networks` CIDRs refused on relayed streams."
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest human-readable cloud error or status detail, when any."
+          },
+          "leaseStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest `HeartbeatAck.lease_status` code from the broker (`ok`, `unconfirmed`, or refusal)."
+          },
+          "linked": {
+            "type": "boolean",
+            "description": "True when this node holds a stored cluster binding to WrenDNS Cloud."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudMemberStatus"
+            },
+            "description": "Full cluster members and their cloud enrolment states."
+          },
+          "nodeNames": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudNodeNameStatus"
+            },
+            "description": "Per-member `<node>` label sync results from the latest `NodeNamesResult`."
+          },
+          "nonProductionCloud": {
+            "type": "boolean",
+            "description": "True when `portalBase` points to a non-production staging cloud (`spec/14` §4.4)."
+          },
+          "pendingDisconnect": {
+            "type": "boolean",
+            "description": "True when a `Disconnect` is queued waiting for broker confirmation before key deletion."
+          },
+          "pendingMoveSlug": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudPendingMoveSlug",
+                "description": "Active `MoveSlugRequest` waiting for an admin's confirm or decline, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "platform": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudPlatformStatus",
+                "description": "Verified ADR-1062 platform keys, timestamp freshness, and companion entitlements summary."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "portalBase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Portal base URL used for linking (`https://dns.wrendns.com/link/v1/` in production)."
+          },
+          "removals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudRemovalStatus"
+            },
+            "description": "Member removals reported to the cloud and their latest answers."
+          },
+          "renewAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Scheduled two-thirds-life renewal timestamp in Unix seconds, when a certificate is stored.",
+            "minimum": 0
+          },
+          "renewOnly": {
+            "type": "boolean",
+            "description": "True when the tunnel is currently operating in renew-only mode (`spec/14` §4.1)."
+          },
+          "roundTripMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Latest heartbeat round-trip time in milliseconds (`spec/14` §5, §13).",
+            "minimum": 0
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Cluster slug bound in WrenDNS Cloud when linked."
+          },
+          "suffix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tenant domain suffix (e.g. `wrendns.net`) when linked."
+          },
+          "suite": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Negotiated TLS 1.3 cipher suite name when connected (`spec/14` §2.1, §13)."
+          },
+          "tenantId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "32-character lowercase hexadecimal tenant ID when linked."
+          },
+          "tunnelHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Outbound tunnel host (`tunnel.<suffix>`) when linked."
+          },
+          "tunnelState": {
+            "type": "string",
+            "description": "Tunnel lifecycle state (`off`, `connecting`, `up`, `backoff`, `stopped`)."
+          },
+          "tunnelUp": {
+            "type": "boolean",
+            "description": "True while the outbound tunnel is up and heartbeating."
+          }
+        }
+      },
+      "CloudUnlinkResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/unlink`.",
+        "required": [
+          "unlinking",
+          "slug",
+          "disconnectPending",
+          "message"
+        ],
+        "properties": {
+          "disconnectPending": {
+            "type": "boolean",
+            "description": "True while this node waits for the broker to confirm `Disconnect` before deleting its key."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable summary of what happened."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Slug being unlinked."
+          },
+          "unlinking": {
+            "type": "boolean",
+            "description": "True once the `unlink` marker is committed to `cloud_binding`."
+          }
+        }
+      },
       "ClusterCheck": {
         "type": "object",
         "description": "One health check with a plain-language fix when it fails.",
@@ -24091,8 +27312,1367 @@
           "not_primary",
           "owned_by_category",
           "budget_refused",
-          "confirm_required"
+          "confirm_required",
+          "session_not_relayed",
+          "pending_approval",
+          "node_factor_required",
+          "ct_alert_active",
+          "signing_required",
+          "lan_session_required",
+          "duplicate_session_cookie",
+          "cross_site_refused",
+          "origin_refused",
+          "managed_by_companion",
+          "weakening_needs_guarded",
+          "companion_not_found",
+          "bad_upstream",
+          "address_refused",
+          "companion_unreachable",
+          "bad_manifest",
+          "name_taken",
+          "companion_needs_cloud_link",
+          "companion_not_licensed",
+          "bad_nonce",
+          "companion_needs_https",
+          "session_not_interactive",
+          "below_min_role",
+          "step_up_failed",
+          "no_second_factor",
+          "step_up_too_soon",
+          "companion_token_refused",
+          "token_invalid",
+          "token_rotated",
+          "companion_removed",
+          "token_already_pulled",
+          "cursor_expired",
+          "not_in_version_1",
+          "origin_null",
+          "companion_not_relayed",
+          "misdirected_request",
+          "pass_expired",
+          "pass_other_node",
+          "bad_path",
+          "body_too_large",
+          "upgrade_unsupported",
+          "redirect_off_companion",
+          "companion_timeout",
+          "companion_busy"
         ]
+      },
+      "CompanionCertInfo": {
+        "type": "object",
+        "description": "Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4).",
+        "required": [
+          "issuer",
+          "notBefore",
+          "notAfter",
+          "daysLeft",
+          "warn"
+        ],
+        "properties": {
+          "daysLeft": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "notAfter": {
+            "type": "string"
+          },
+          "notBefore": {
+            "type": "string"
+          },
+          "warn": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CompanionDiscoverManifest": {
+        "type": "object",
+        "description": "Parsed manifest returned by discovery (§7.14.12).",
+        "required": [
+          "schema",
+          "contract",
+          "id",
+          "name",
+          "version",
+          "publisher",
+          "pages"
+        ],
+        "properties": {
+          "contract": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "iconHint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionPageInfo"
+            }
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "roles": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "schema": {
+            "type": "string"
+          },
+          "sectionHint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionDiscoverRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/discover`.",
+        "required": [
+          "upstream"
+        ],
+        "properties": {
+          "address": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "upstream": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionDiscoverTls": {
+        "type": "object",
+        "description": "TLS certificate metadata returned by discovery (§7.14.2).",
+        "required": [
+          "verifiedByName",
+          "names",
+          "issuer",
+          "notBefore",
+          "notAfter",
+          "daysLeft",
+          "leafSpkiSha256"
+        ],
+        "properties": {
+          "caSpkiSha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "daysLeft": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "leafSpkiSha256": {
+            "type": "string"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notAfter": {
+            "type": "string"
+          },
+          "notBefore": {
+            "type": "string"
+          },
+          "verifiedByName": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CompanionDiscovery": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/discover` (§7.14.2).",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionDiscoverManifest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manifestErrors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "nameHolder": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionNameHolder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposedName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "tls": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionDiscoverTls"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CompanionEndedEntry": {
+        "type": "object",
+        "description": "One ended-session entry rendered for `GET /api/v1/companions/self/ended-sessions` (§7.14.2).",
+        "required": [
+          "sid",
+          "at",
+          "reason"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
+          },
+          "sid": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionEndedSessions": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions/self/ended-sessions` (§7.14.2).",
+        "required": [
+          "node",
+          "cursor",
+          "more",
+          "ended"
+        ],
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "ended": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionEndedEntry"
+            }
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "node": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionEntitlementAnswer": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions/self/entitlement` (`REQ: API-906, CLD-912`,\n`docs/design/companion-plugins.md` §7.14.2, §7.14.13, §8.18).",
+        "required": [
+          "schema",
+          "status",
+          "signed",
+          "payload",
+          "statement"
+        ],
+        "properties": {
+          "days_left": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "manifest": {
+            "description": "Currently held root-signed platform key manifest for offline verification by the companion."
+          },
+          "payload": {
+            "type": "string",
+            "description": "Standard base64 of the exact verified `EntitlementStatement` bytes matching\n`signed.envelope.sha256`."
+          },
+          "schema": {
+            "type": "string"
+          },
+          "signed": {
+            "description": "Raw cloud-signed platform `SignedEnvelope` (`envelope`, `key_id`, `signature`)."
+          },
+          "statement": {
+            "$ref": "#/components/schemas/CompanionEntitlementStatement",
+            "description": "Parsed verified entitlement statement (frozen `snake_case` field names)."
+          },
+          "status": {
+            "type": "string",
+            "description": "Evaluated licence state: `\"licensed\"`, `\"fetch_needed\"`, `\"billing_grace\"`,\n`\"offline_grace\"`, or `\"revoked_billing_grace\"`."
+          }
+        }
+      },
+      "CompanionEntitlementStatement": {
+        "type": "object",
+        "description": "Verified entitlement statement payload carried inside a cloud-signed platform envelope\n(`REQ: API-906, CLD-912`, `ADR-1121` point 17, `docs/design/companion-plugins.md` §8.18).",
+        "required": [
+          "id",
+          "scope",
+          "tenant",
+          "product",
+          "edition",
+          "not_after",
+          "billing_grace_days",
+          "offline_grace_days",
+          "sequence"
+        ],
+        "properties": {
+          "billing_grace_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "clusters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "edition": {
+            "type": "string"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "limits": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "not_after": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "offline_grace_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "product": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tenant": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionEntry": {
+        "type": "object",
+        "description": "One registered companion (`GET /api/v1/companions`, §7.14.2). Viewers and operators receive\nthe menu view (enabled entries within their `min_role`); admins also receive configuration and\nper-node reachability fields. Tokens are never included.",
+        "required": [
+          "id",
+          "label",
+          "icon",
+          "section",
+          "pages",
+          "origin",
+          "open",
+          "state"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowRelay": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "cert": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionCertInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "certWarnDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "checkedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "claims": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "headerTimeoutS": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "managedName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "minRole": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nodes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CompanionNodeHealth"
+            }
+          },
+          "open": {
+            "type": "string",
+            "description": "Computed by the node for the requesting shell origin: `frame`, `tab_signin`, `tab`, or\n`home_only`."
+          },
+          "origin": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionPageInfo"
+            }
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "record": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "section": {
+            "type": "string"
+          },
+          "skewSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "state": {
+            "type": "string",
+            "description": "`available`, `degraded`, `unavailable`, or `licence_ended`."
+          },
+          "tlsPin": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "upstream": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Admin-only fields below (omitted for viewer/operator callers)."
+          }
+        }
+      },
+      "CompanionIntrospectAnswer": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/self/introspect` (§7.14.2).",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "exp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sub": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompanionIntrospectRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/self/introspect` (§7.14.2).",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionJwk": {
+        "type": "object",
+        "description": "One Ed25519 OKP JWK entry in `Keys` and `Pairing` (§7.14.5).",
+        "required": [
+          "kty",
+          "crv",
+          "x",
+          "kid",
+          "alg",
+          "use",
+          "node",
+          "status"
+        ],
+        "properties": {
+          "alg": {
+            "type": "string"
+          },
+          "crv": {
+            "type": "string"
+          },
+          "kid": {
+            "type": "string"
+          },
+          "kty": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "use": {
+            "type": "string"
+          },
+          "x": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionJwks": {
+        "type": "object",
+        "description": "Nested JWK Set inside a pairing bundle (§7.14.5).",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionJwk"
+            }
+          }
+        }
+      },
+      "CompanionKeys": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions/self/keys` and `POST /api/v1/companions/keys/rotate`\n(§7.14.5).",
+        "required": [
+          "schema",
+          "node",
+          "keys",
+          "members",
+          "time"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionJwk"
+            }
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionMemberInfo"
+            }
+          },
+          "node": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "time": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionMemberInfo": {
+        "type": "object",
+        "description": "One cluster member entry in `Keys` and `Pairing` (§7.14.5).",
+        "required": [
+          "node",
+          "api",
+          "tls_pins"
+        ],
+        "properties": {
+          "api": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "node": {
+            "type": "string"
+          },
+          "tls_pins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CompanionNameHolder": {
+        "type": "object",
+        "description": "Existing holder of a proposed managed DNS name (§7.14.2, P3).",
+        "required": [
+          "kind",
+          "detail",
+          "adoptable"
+        ],
+        "properties": {
+          "adoptable": {
+            "type": "boolean",
+            "description": "True only when an ordinary configured A/AAAA record matches the typed `address` and can be\nadopted in the same guarded write (P3)."
+          },
+          "detail": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`record`, `zone`, `hosts`, `device`, `companion`, or `node`."
+          }
+        }
+      },
+      "CompanionNodeHealth": {
+        "type": "object",
+        "description": "Per-node health reading for a companion (T31.20 §8.2).",
+        "required": [
+          "node",
+          "state"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skewSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "state": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionPageInfo": {
+        "type": "object",
+        "description": "A companion menu entry as exposed by `GET /api/v1/companions` and discovery manifests.",
+        "required": [
+          "id",
+          "label",
+          "path"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionPairingBundle": {
+        "type": "object",
+        "description": "Pairing bundle returned once by `POST /api/v1/companions/{id}/token` (§7.14.5).",
+        "required": [
+          "schema",
+          "contract",
+          "companion_id",
+          "label",
+          "issuer",
+          "token",
+          "upstream",
+          "members",
+          "jwks",
+          "frame_origins",
+          "launch_origins",
+          "shells",
+          "created_at"
+        ],
+        "properties": {
+          "companion_id": {
+            "type": "string"
+          },
+          "contract": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "frame_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "jwks": {
+            "$ref": "#/components/schemas/CompanionJwks"
+          },
+          "label": {
+            "type": "string"
+          },
+          "launch_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionMemberInfo"
+            }
+          },
+          "prefix_shape": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: API-906 (T31.27, §8.2) — Stage 2 pass-through prefix shape (`/c/<id>/p/{pass}/`)."
+          },
+          "schema": {
+            "type": "string"
+          },
+          "shells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionShellOrigins"
+            }
+          },
+          "token": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionPassAnswer": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3).",
+        "required": [
+          "prefix",
+          "expires",
+          "maxExpires"
+        ],
+        "properties": {
+          "expires": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxExpires": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "prefix": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionPassRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3).",
+        "properties": {
+          "theme": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompanionPassStepUpAnswer": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/{id}/pass/step-up` (Stage 2, §7.6, §8.9).",
+        "required": [
+          "authTime",
+          "amr"
+        ],
+        "properties": {
+          "amr": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "authTime": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "CompanionPassStepUpRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/{id}/pass/step-up` (Stage 2, §7.6, §8.9).",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reauth": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionTicketReauth"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requireSecondFactor": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompanionPatch": {
+        "type": "object",
+        "description": "Request body of `PATCH /api/v1/companions/{id}` — non-weakening changes only (§7.14.2, §8.2).\nSending any weakening field (or `enabled: true`) is refused with `409 weakening_needs_guarded`.",
+        "properties": {
+          "address": {},
+          "allowRelay": {},
+          "blockedPaths": {},
+          "certWarnDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "claims": {},
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "headerTimeoutS": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "minRole": {},
+          "pages": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CompanionPageInfo"
+            }
+          },
+          "product": {},
+          "record": {},
+          "requestHeaders": {},
+          "scopes": {},
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tlsPin": {},
+          "upstream": {}
+        }
+      },
+      "CompanionRotatedToken": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/self/token/rotated` (§7.14.2).",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionSelf": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions/self` (§7.14.2).",
+        "required": [
+          "schema",
+          "contract",
+          "companion_id",
+          "label",
+          "issuer",
+          "node",
+          "enabled",
+          "upstream",
+          "record",
+          "min_role",
+          "claims",
+          "scopes",
+          "linked",
+          "frame_origins",
+          "launch_origins",
+          "shells",
+          "time"
+        ],
+        "properties": {
+          "claims": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "companion_id": {
+            "type": "string"
+          },
+          "contract": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "frame_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "launch_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "linked": {
+            "type": "boolean"
+          },
+          "min_role": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` in version 1 (entitlements wait for T36.18, §7.14.13)."
+          },
+          "record": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "shells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionShellOrigins"
+            }
+          },
+          "time": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionShellOrigins": {
+        "type": "object",
+        "description": "Per-member shell origins exposed in `Self` and `Pairing` (§7.14.2, §7.14.5).",
+        "required": [
+          "node",
+          "frame",
+          "launch"
+        ],
+        "properties": {
+          "frame": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "launch": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "node": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionTicketAnswer": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/{id}/ticket` (§7.14.2).",
+        "required": [
+          "ticket",
+          "sid",
+          "expires_at",
+          "session_exp"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "session_exp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sid": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionTicketReauth": {
+        "type": "object",
+        "description": "Step-up re-authentication credentials supplied in `TicketRequest.reauth` (§7.14.2).",
+        "properties": {
+          "oidc_proof": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "otp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompanionTicketRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/{id}/ticket` (§7.14.2).",
+        "required": [
+          "nonce",
+          "purpose"
+        ],
+        "properties": {
+          "action": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reauth": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionTicketReauth"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "require_second_factor": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompanionsList": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions`.",
+        "required": [
+          "companions"
+        ],
+        "properties": {
+          "companions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionEntry"
+            }
+          },
+          "homeDomain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cluster's home domain (when configured) so the UI knows whether managed names can be\nproposed."
+          }
+        }
       },
       "ConfigChange": {
         "type": "object",
@@ -24461,6 +29041,59 @@
           "reason": {
             "type": "string",
             "description": "Why it isn't read."
+          }
+        }
+      },
+      "CtAlertAckRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/hosted/ct-alert/ack`.",
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CtAlertInfo": {
+        "type": "object",
+        "description": "Certificate Transparency alert state blocking relayed sign-in until acknowledged on the LAN.",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "acknowledgedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "acknowledgedUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sinceUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -30020,6 +34653,15 @@
           }
         }
       },
+      "HostClass": {
+        "type": "string",
+        "description": "Trust classification of the hostname a request or session uses (REQ: API-004, CLD-902;\nT36.6 AC 3, AC 10; ADR-1049).",
+        "enum": [
+          "direct",
+          "hosted",
+          "custom_verified"
+        ]
+      },
       "HostInfo": {
         "type": "object",
         "description": "One host sample, with sizes in bytes and shares in percent.",
@@ -30363,6 +35005,376 @@
           },
           "latest": {
             "$ref": "#/components/schemas/HostInfo"
+          }
+        }
+      },
+      "HostedAuthState": {
+        "type": "object",
+        "description": "Complete hosted sign-in state returned by `GET /api/v1/cloud/hosted`.",
+        "required": [
+          "maxRole",
+          "ctAlert",
+          "verifiedCustomHosts",
+          "syncAllowlist",
+          "subjects",
+          "pending"
+        ],
+        "properties": {
+          "ctAlert": {
+            "$ref": "#/components/schemas/CtAlertInfo"
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxRole": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostedPendingInfo"
+            }
+          },
+          "rpId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subjects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostedSubjectInfo"
+            }
+          },
+          "syncAllowlist": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "verifiedCustomHosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "HostedFactorChallenge": {
+        "type": "object",
+        "description": "Challenge returned when relayed hosted sign-in requires verifying a node-held second factor.",
+        "required": [
+          "factorRequired",
+          "challenge",
+          "subject",
+          "rpId",
+          "totpAvailable",
+          "passkeyIds",
+          "returnTo",
+          "expiresUnixSeconds"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "expiresUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "factorRequired": {
+            "type": "boolean"
+          },
+          "passkeyIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "returnTo": {
+            "type": "string"
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "totpAvailable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "HostedPasskeyInfo": {
+        "type": "object",
+        "description": "Registered passkey metadata shown in the admin API (never includes private material).",
+        "required": [
+          "credentialId",
+          "label",
+          "rpId",
+          "alg",
+          "signCount",
+          "createdUnixSeconds"
+        ],
+        "properties": {
+          "alg": {
+            "type": "string"
+          },
+          "createdUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "lastUsedUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "signCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "HostedPendingInfo": {
+        "type": "object",
+        "description": "An unmapped hosted subject awaiting LAN administrator approval.",
+        "required": [
+          "subject",
+          "issuer",
+          "emailLabel",
+          "firstSeenUnixSeconds",
+          "lastSeenUnixSeconds",
+          "expiresUnixSeconds"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "emailLabel": {
+            "type": "string",
+            "description": "Always `\"unverified, from the cloud\"`."
+          },
+          "expiresUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "firstSeenUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "lastSeenUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": "string"
+          }
+        }
+      },
+      "HostedSettingsUpdateRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/cloud/hosted/settings`.",
+        "properties": {
+          "maxRole": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "syncAllowlist": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "verifiedCustomHosts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "HostedSubjectInfo": {
+        "type": "object",
+        "description": "An approved hosted subject mapping in `GET /api/v1/cloud/hosted`.",
+        "required": [
+          "subject",
+          "issuer",
+          "role",
+          "effectiveRole",
+          "disabled",
+          "approvedBy",
+          "approvedUnixSeconds",
+          "updatedUnixSeconds",
+          "totpEnabled",
+          "passkeys",
+          "hasNodeFactor"
+        ],
+        "properties": {
+          "approvedBy": {
+            "type": "string"
+          },
+          "approvedUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "effectiveRole": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Effective role after applying `maxRole`."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "emailLabel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Always `\"unverified, from the cloud\"` when `email` is present."
+          },
+          "hasNodeFactor": {
+            "type": "boolean"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "passkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostedPasskeyInfo"
+            }
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Assigned local role before applying `maxRole`."
+          },
+          "subject": {
+            "type": "string"
+          },
+          "totpEnabled": {
+            "type": "boolean"
+          },
+          "updatedUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "HostedVerifyRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/auth/hosted/verify`.",
+        "required": [
+          "challenge"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "passkey": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PasskeyAssertionInput",
+                "description": "`WebAuthn`/passkey assertion signed by a node-registered credential."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "totp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "6-digit TOTP code from the user's node-enrolled authenticator app."
+          }
+        },
+        "additionalProperties": false
+      },
+      "HostedVerifyResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/auth/hosted/verify`.",
+        "required": [
+          "subject",
+          "role",
+          "csrfToken",
+          "expiresUnixSeconds",
+          "returnTo",
+          "factor"
+        ],
+        "properties": {
+          "csrfToken": {
+            "type": "string"
+          },
+          "expiresUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "factor": {
+            "type": "string"
+          },
+          "returnTo": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "subject": {
+            "type": "string"
           }
         }
       },
@@ -31946,6 +36958,13 @@
                 "source"
               ],
               "properties": {
+                "managedBy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named\ncompanion entry and cannot be edited or deleted through `/api/v1/records`."
+                },
                 "name": {
                   "type": "string",
                   "example": "nas.home.arpa"
@@ -34524,6 +39543,13 @@
           "source"
         ],
         "properties": {
+          "managedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named\ncompanion entry and cannot be edited or deleted through `/api/v1/records`."
+          },
           "name": {
             "type": "string",
             "example": "nas.home.arpa"
@@ -36988,6 +42014,121 @@
             "minimum": 0
           }
         }
+      },
+      "PasskeyAssertionInput": {
+        "type": "object",
+        "description": "`WebAuthn`/passkey assertion payload for `POST /api/v1/auth/hosted/verify`.",
+        "required": [
+          "credentialId",
+          "clientDataJson",
+          "authenticatorData",
+          "signature"
+        ],
+        "properties": {
+          "authenticatorData": {
+            "type": "string",
+            "description": "Base64url-encoded `WebAuthn` `authenticatorData` bytes."
+          },
+          "clientDataJson": {
+            "type": "string",
+            "description": "Base64url-encoded `clientDataJSON` bytes."
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string",
+            "description": "Base64url-encoded signature bytes (ASN.1 DER for ES256, 64-byte raw for `EdDSA`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasskeyRegisterBeginResponse": {
+        "type": "object",
+        "description": "Response body for beginning node-held passkey registration on the LAN.",
+        "required": [
+          "challenge",
+          "rpId",
+          "rpName",
+          "userId",
+          "userName",
+          "timeoutMs",
+          "pubKeyCredParams"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "pubKeyCredParams": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Supported COSE algorithm identifiers (`-7` ES256, `-8` `EdDSA`)."
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "rpName": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "userId": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          }
+        }
+      },
+      "PasskeyRegisterFinishRequest": {
+        "type": "object",
+        "description": "Request body for finishing node-held passkey registration on the LAN.",
+        "required": [
+          "challenge",
+          "credentialId",
+          "label",
+          "alg",
+          "publicKey",
+          "clientDataJson"
+        ],
+        "properties": {
+          "alg": {
+            "type": "string",
+            "description": "`\"ES256\"` (65-byte uncompressed P-256 point) or `\"EdDSA\"` (32-byte Ed25519 public key)."
+          },
+          "authenticatorData": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional base64url-encoded `authenticatorData` bytes (checked for RP ID hash and UP flag)."
+          },
+          "challenge": {
+            "type": "string"
+          },
+          "clientDataJson": {
+            "type": "string",
+            "description": "Base64url-encoded `clientDataJSON` bytes (`type: \"webauthn.create\"`)."
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-readable credential name (e.g. `\"YubiKey 5\"`)."
+          },
+          "publicKey": {
+            "type": "string",
+            "description": "Base64url-encoded raw public key bytes."
+          }
+        },
+        "additionalProperties": false
       },
       "PasswordChange": {
         "type": "object",
@@ -39463,6 +44604,24 @@
             "example": "TikTok"
           }
         }
+      },
+      "SessionAuthKind": {
+        "type": "string",
+        "description": "Which sign-in mechanism opened a UI session (REQ: API-004, API-016).",
+        "enum": [
+          "password",
+          "oidc",
+          "hosted_oidc",
+          "display"
+        ]
+      },
+      "SessionOrigin": {
+        "type": "string",
+        "description": "Where a UI session was opened (REQ: API-004, API-016; T36.6 AC 6).",
+        "enum": [
+          "lan",
+          "relayed"
+        ]
       },
       "SetupRequest": {
         "type": "object",
@@ -42261,6 +47420,37 @@
           }
         }
       },
+      "UpsertHostedSubjectRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/cloud/hosted/subjects/{subject}`.",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "additionalProperties": false
+      },
       "UpstreamChecks": {
         "type": "object",
         "description": "REQ: OBS-019 (ADR-108) — one node's view of its upstreams' answers: second opinions\n(sampled, `[upstream_check]`), DNSSEC verdicts, and the EDE codes they returned.",
@@ -43311,6 +48501,10 @@
     {
       "name": "dhcp",
       "description": "REQ: OPS-008 (T51.3, ADR-1132) - the DHCPv4 server's configuration: pools and reservations. This build stores and validates them; it serves no address."
+    },
+    {
+      "name": "cloud",
+      "description": "REQ: CLD-901, CLD-902 (T36.4, T36.5; ADR-1047, ADR-1048, ADR-1120) — WrenDNS Cloud status (`cloud:read` for MCP) and guarded LAN-only admin actions (Link, Unlink, Make a new cloud key, MoveSlugConfirm, Retry, `[cloud]` settings); never for agent tokens."
     },
     {
       "name": "agents",

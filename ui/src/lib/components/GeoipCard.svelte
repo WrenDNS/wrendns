@@ -15,7 +15,8 @@
   import AllowOwnFetch from './AllowOwnFetch.svelte';
   import { route, navigate } from '../router.svelte';
   import { HOME_COUNTRY_LINK } from '../home-link';
-  import { STATE_WORDS, ERROR_WORDS, when, size, percent, EDITIONS } from '../geoip';
+  import { STATE_WORDS, errorWord, when, size, percent, EDITIONS } from '../geoip';
+  import { ensureUiData } from '../ui-data.svelte';
   import GeoipEdition from './GeoipEdition.svelte';
 
   type Status = S['GeoipStatus'];
@@ -36,6 +37,7 @@
   // REQ: OBS-902, OBS-901 — `onsaved` tells the page the `[map]` entry changed, so the Network
   // map card beside this one (T26.6) re-reads it instead of saving a stale copy over `geoip`.
   let { onsaved }: { onsaved?: () => void } = $props();
+  $effect(() => { ensureUiData(); });
   let status = $state<Status | null>(null);
   let map = $state<Record<string, unknown> | null>(null);
   // Set once the first read has finished, whether or not it worked.
@@ -256,7 +258,7 @@
         <dd class="warn-text" data-testid="geoip-error"><code>{status.lastError}</code>: <AllowOwnFetch host={status.blockedHost} list={status.blockedList} testid="geoip-own-block" /> The previous database, if there is one, is kept.</dd>
       {:else if status.lastError}
         <dt>Last error</dt>
-        <dd class="warn-text" data-testid="geoip-error"><code>{status.lastError}</code>: {ERROR_WORDS[status.lastError] ?? 'not accepted'}.{#if status.lastErrorDetail} <span data-testid="geoip-error-detail">{status.lastErrorDetail}.</span>{/if} The previous database, if there is one, is kept.</dd>
+        <dd class="warn-text" data-testid="geoip-error"><code>{status.lastError}</code>: {errorWord(status.lastError) ?? 'not accepted'}.{#if status.lastErrorDetail} <span data-testid="geoip-error-detail">{status.lastErrorDetail}.</span>{/if} The previous database, if there is one, is kept.</dd>
       {/if}
     </dl>
   {:else if !error}
@@ -280,7 +282,7 @@
       {#if checked.ok}
         <dd data-testid="geoip-check-verdict">The install can go ahead: press Download.</dd>
       {:else}
-        <dd class="warn-text" data-testid="geoip-check-verdict"><code>{checked.code ?? 'failed'}</code>: {ERROR_WORDS[checked.code ?? ''] ?? 'the install would not be accepted'}.{#if checked.detail} {checked.detail}.{/if}</dd>
+        <dd class="warn-text" data-testid="geoip-check-verdict"><code>{checked.code ?? 'failed'}</code>: {errorWord(checked.code) ?? 'the install would not be accepted'}.{#if checked.detail} {checked.detail}.{/if}</dd>
       {/if}
     </dl>
   {/if}

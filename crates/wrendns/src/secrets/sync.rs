@@ -298,6 +298,7 @@ pub(crate) fn audit(
             kind: "system",
             remote: None,
             reason: Some(reason.to_owned()),
+            relay: None,
         };
         auth.record(&actor, action, target, detail);
     }

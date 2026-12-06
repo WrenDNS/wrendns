@@ -1,0 +1,146 @@
+{
+  "geoipErrorWords": {
+    "not_found": "the source doesn't have the file (404)",
+    "http_error": "the source answered with an error",
+    "redirect_refused": "the source redirected to plain HTTP, which is refused",
+    "too_many_redirects": "the source redirected too many times",
+    "too_large": "the file is larger than the limit (the largest file below, or 96 MiB once unpacked for the country file)",
+    "no_space": "the volume doesn't have room for the install",
+    "needs_download": "the new file is of another size than the last one, so it waits for you: press Download",
+    "dir_unwritable": "this node can't write in the database folder",
+    "unsupported_format": "the file is not a gzip file of the kind this database reads (the country file is a gzip CSV; the city and network owner files are gzipped MaxMind-format files)",
+    "tls_failed": "the source's certificate or TLS handshake was not accepted",
+    "dns_failed": "the source's host name did not resolve",
+    "timeout": "no data arrived for 60 seconds, or the download took longer than its time limit (it resumes where it stopped)",
+    "corrupt_download": "the file is truncated or its checksum is wrong",
+    "malformed_row": "a row of the file is not start,end,country; the source must be the country-level CSV",
+    "overlapping_ranges": "ranges in the file overlap",
+    "too_few_rows": "the file has too few rows to be the database",
+    "too_few_countries": "the file has too few countries",
+    "missing_family": "the file lacks IPv4 or IPv6 ranges",
+    "size_changed": "the file differs from the database it replaces by more than 30%",
+    "digest_mismatch": "the file's SHA-256 is not the pinned one",
+    "write_failed": "the database couldn't be written to the data directory",
+    "not_https": "the source is not an HTTPS URL",
+    "address_refused": "the source is a link-local or cloud-metadata address",
+    "download_failed": "the download failed",
+    "blocked_by_own_list": "one of this node's own block lists blocks the source's host",
+    "mmdb_no_marker": "the file is not a MaxMind-format database (no metadata at its end)",
+    "mmdb_bad_metadata": "the file's metadata is missing a key, has a value out of range, or names another kind of database than this edition's",
+    "mmdb_bad_record_size": "the file's record size is not 24, 28 or 32 bits",
+    "mmdb_bad_version": "the file is of a format version this node does not read, or of an unknown IP version",
+    "mmdb_tree_out_of_bounds": "the file's search tree is longer than the file",
+    "mmdb_empty_data": "the file has no data section",
+    "mmdb_too_large": "the file is larger than the limit (the largest file below)",
+    "mmdb_bad_pointer": "a record of the file points outside its data",
+    "mmdb_pointer_loop": "a pointer of the file points to a pointer",
+    "mmdb_too_deep": "the file's data is nested deeper than this node reads",
+    "mmdb_too_big": "a value in the file is larger than this node reads",
+    "mmdb_bad_utf8": "the file holds text that is not UTF-8",
+    "mmdb_bad_type": "the file holds a data type this node does not read",
+    "mmdb_bad_size": "a value in the file has a size its type does not allow",
+    "mmdb_corrupt": "the file is damaged (a value runs past the end of its data)",
+    "mmdb_unreadable": "the file couldn't be read"
+  },
+  "tuning": {
+    "slo": {
+      "fields": [
+        { "key": "enabled", "label": "Track the objectives", "type": "bool", "initial": true },
+        { "key": "availability_target", "label": "Answers that must not fail (%)", "type": "number", "min": 50, "max": 99.999, "initial": 99.9, "help": "SERVFAIL answers count against it; queries dropped by a rate limit do not. Below 100: 100 leaves no budget to burn." },
+        { "key": "latency_target", "label": "Answers that must be fast enough (%)", "type": "number", "min": 50, "max": 99.999, "initial": 99, "help": "Below 100, as above." },
+        { "key": "latency_ms", "label": "Fast enough means within (ms)", "type": "number", "min": 1, "max": 5000, "initial": 250, "help": "One of 1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500 or 5000 ms (the histogram bounds of /metrics)." },
+        { "key": "window_days", "label": "Error budget window (days)", "type": "number", "min": 1, "max": 90, "initial": 30, "help": "The burn-rate alerts are tuned for 30." }
+      ]
+    },
+    "probe": {
+      "fields": [
+        { "key": "enabled", "label": "Check the listeners", "type": "bool", "initial": true },
+        { "key": "interval_secs", "label": "Seconds between rounds", "type": "number", "min": 5, "max": 86400, "initial": 30 },
+        { "key": "timeout_ms", "label": "Timeout per check (ms)", "type": "number", "min": 100, "max": 10000, "initial": 2000 },
+        { "key": "cert_warn_days", "label": "Warn when a certificate expires within (days)", "type": "number", "min": 1, "max": 365, "initial": 14 },
+        { "key": "targets", "label": "Extra addresses to check", "type": "lines", "placeholder": "udp://10.50.5.112:53\ntls://10.50.5.112:853", "help": "A load balancer or another address, one per line. Certificates aren’t verified for these." }
+      ]
+    },
+    "upstream_check": {
+      "fields": [
+        { "key": "sample_every", "label": "One answer in this many gets a second opinion (0 is off)", "type": "number", "min": 0, "max": 1000000, "initial": 0, "help": "The second upstream sees the sampled names." },
+        { "key": "reference", "label": "Reference group (optional)", "type": "text", "placeholder": "quad9", "help": "The upstream group asked for second opinions. Empty: another upstream of the same group." },
+        { "key": "keep", "label": "Disagreements kept", "type": "number", "min": 1, "max": 1000, "initial": 100 }
+      ]
+    },
+    "anomaly": {
+      "fields": [
+        { "key": "enabled", "label": "Detect anomalies", "type": "bool", "initial": true },
+        { "key": "learning_days", "label": "Learning period (days)", "type": "number", "min": 1, "max": 90, "initial": 7, "help": "A device can raise a finding only after this long." },
+        { "key": "sensitivity", "label": "Sensitivity", "type": "select", "options": ["low", "normal", "high"], "initial": "normal" },
+        { "key": "max_clients", "label": "Devices with state", "type": "number", "min": 1, "max": 100000, "initial": 1024 },
+        { "key": "ignore_domains", "label": "Domains never reported", "type": "lines", "placeholder": "connectivitycheck.gstatic.com" },
+        { "key": "nxdomain_per_minute", "label": "NXDOMAIN storm: answers a minute", "type": "number", "min": 1, "max": 100000, "initial": 30 },
+        { "key": "nxdomain_percent", "label": "NXDOMAIN storm: percent of queries", "type": "number", "min": 1, "max": 100, "initial": 50 }
+      ]
+    },
+    "qlog": {
+      "fields": [
+        { "key": "enabled", "label": "Keep the query log", "type": "bool", "initial": true },
+        { "key": "retention_days", "label": "Keep for (days)", "type": "number", "min": 1, "max": 3650, "initial": 30 },
+        { "key": "retention_bytes", "label": "Keep at most (size)", "type": "text", "placeholder": "2GiB", "help": "A size such as 500MiB or 2GiB. The oldest segments go first." },
+        { "key": "privacy_level", "label": "Privacy level (0 to 3)", "type": "number", "min": 0, "max": 3, "initial": 0, "help": "0 full; 1 hides domains; 2 hides domains and devices; 3 keeps aggregates only." },
+        { "key": "record_answers", "label": "Keep the address each answer pointed at", "type": "bool", "initial": true, "help": "Each A or AAAA lookup keeps the first address the answer carried, so you can see where a device’s lookups led and search by it. Only at privacy level 0; the live map keeps address prefixes either way. Applies from the next query, with no restart." },
+        { "key": "fsync", "label": "Flush each block to disk (fsync)", "type": "bool", "initial": false },
+        { "key": "flush_interval_secs", "label": "Flush the open block after (s)", "type": "number", "min": 1, "max": 3600, "initial": 10 }
+      ]
+    },
+    "metrics": {
+      "fields": [
+        { "key": "per_client", "label": "Export a series per device", "type": "bool", "initial": false, "help": "High cardinality: one series per device. Off by default." },
+        { "key": "per_client_cap", "label": "Devices with their own series", "type": "number", "min": 1, "max": 10000, "initial": 100, "help": "The rest are counted as “other”." }
+      ]
+    },
+    "dnstap": {
+      "note": "dnstap is read when a node starts: a saved change takes effect after the node it was made on restarts (restart needed). Turning it on, pointing it at another socket or address, copying more kinds of exchange or sampling more often copies more of the clients’ queries out of the process, so Check sends it to the review: a preview, a phrase you type and a sign-in from the last 10 minutes. The settings are each node’s own: a change here is for the node you are on, and judged against what that node will run. Going back to the file’s values when they copy more is the review’s too.",
+      "fields": [
+        { "key": "socket", "label": "Unix socket of the reader", "type": "text", "placeholder": "/run/dnstap.sock", "help": "Leave the socket and the address empty for no tap." },
+        { "key": "address", "label": "Or a TCP reader", "type": "text", "placeholder": "tcp://host:port" },
+        { "key": "sample_every", "label": "Copy one query in", "type": "number", "min": 1, "initial": 1, "help": "1 copies every query." },
+        { "key": "buffer", "label": "Copies held while the reader is slow", "type": "number", "min": 100, "initial": 10000, "help": "From 100 to 1,000,000 (a file may hold more)." },
+        { "key": "forwarder", "label": "Also copy queries to upstreams and their answers", "type": "bool", "initial": false },
+        { "key": "resolver", "label": "Also copy the recursive resolver’s queries and answers", "type": "bool", "initial": false }
+      ]
+    }
+  },
+  "settingsFields": {
+    "rateLimit": [
+      { "key": "enabled", "label": "Limit queries per client", "type": "bool", "initial": true },
+      { "key": "queries", "label": "Queries allowed per window", "type": "number", "placeholder": "1000", "help": "Per client; short bursts up to this are fine. A client over it gets the action below until its allowance refills." },
+      { "key": "window_secs", "label": "Window (seconds)", "type": "number", "placeholder": "60" },
+      { "key": "action", "label": "When over the limit", "type": "select", "options": ["refused", "drop"], "help": "refused answers REFUSED; drop answers nothing." },
+      { "key": "exempt", "label": "Never limited", "type": "lines", "placeholder": "127.0.0.0/8\n192.168.1.1/32", "help": "Addresses or networks, one per line (a router that forwards for the whole network, say). Replaces the list from the config file, so keep 127.0.0.0/8 and ::1/128." },
+      { "key": "ipv4_prefix", "label": "IPv4: count clients per /N", "type": "number", "advanced": true, "placeholder": "32", "help": "32 counts each address on its own." },
+      { "key": "ipv6_prefix", "label": "IPv6: count clients per /N", "type": "number", "advanced": true, "placeholder": "64", "help": "64 groups a device's rotating privacy addresses." }
+    ],
+    "exclusion": [
+      { "key": "enabled", "label": "Leave these out of the log and stats", "type": "bool", "initial": true, "help": "Off keeps the lists below but logs everything again." },
+      { "key": "names", "label": "Names", "type": "lines", "placeholder": "connectivitycheck.gstatic.com\nntp.org", "help": "One per line; each covers its subdomains too. Noise like connectivity checks, time servers, or a monitoring probe." },
+      { "key": "clients", "label": "Devices", "type": "lines", "placeholder": "192.168.1.10\n10.20.0.0/24", "help": "Addresses or networks, one per line (a monitoring host, say)." },
+      { "key": "log.own_lookups", "label": "Leave this node's own lookups out of the query log", "type": "bool", "initial": false, "help": "Loopback (127.0.0.1, ::1) and this node's own addresses: a health check, a watchdog, programs on the host. They are answered and counted in the statistics; only the log skips them." },
+      { "key": "log.clients", "label": "Log only: devices", "type": "lines", "placeholder": "kitchen-tablet\n192.168.1.10\n10.20.0.0/24", "help": "Addresses, networks or device names (as named under Clients), one per line, kept out of the query log, the live view and event sinks. Still counted in the dashboard and top lists." },
+      { "key": "log.domains", "label": "Log only: domains", "type": "lines", "placeholder": "localhost\n*.lan", "help": "One per line. localhost is that name only; *.lan is every name under lan (not lan itself). Still counted in the dashboard and top lists." }
+    ],
+    "simulate": [
+      { "key": "enabled", "label": "Allow change simulations", "type": "bool", "initial": true, "help": "The \"What would this have done?\" button, the simulate parameter of dry runs, and simulate_change for agents." },
+      { "key": "plans_by_default", "label": "Agents' plans simulate by default", "type": "bool", "initial": false, "help": "Off: a plan simulates only when the agent asks (simulate: \"24h\"). On: every plan replays the query log, which costs CPU on each node." },
+      { "key": "default_window", "label": "Default window", "type": "text", "placeholder": "24h", "help": "How far back a simulation replays when no window is given: 30m, 24h, up to 7d." },
+      { "key": "max_secs", "label": "Time limit per node (seconds)", "type": "number", "placeholder": "20", "advanced": true, "help": "1 to 300. A node that runs out of time answers with what it read so far (partial)." },
+      { "key": "max_rows", "label": "Most logged queries read per node", "type": "number", "placeholder": "2000000", "advanced": true, "help": "At least 1,000. Newest first." }
+    ],
+    "special": [
+      { "key": "block_icloud_private_relay", "label": "Block iCloud Private Relay names", "type": "bool", "initial": true, "help": "mask.icloud.com and mask-h2.icloud.com answer NXDOMAIN. Apple devices then turn Private Relay off on this network and keep using this resolver, so the filters apply (Pi-hole's default)." },
+      { "key": "single_label_nxdomain", "label": "Keep one-label names off the internet", "type": "bool", "initial": false, "help": "A name with no dot (nas) that nothing local answers gets NXDOMAIN, instead of a lookup on the internet. A route for it still applies." },
+      { "key": "block_firefox_canary", "label": "Answer Firefox's DoH canary NXDOMAIN", "type": "bool", "initial": true, "advanced": true, "help": "use-application-dns.net. Firefox then keeps the network's DNS instead of switching to its own encrypted resolver." },
+      { "key": "private_ptr_nxdomain", "label": "Private reverse lookups get NXDOMAIN", "type": "bool", "initial": true, "advanced": true, "help": "Reverse lookups for private addresses don't go to the internet, unless a local record or a route covers them (RFC 6303)." },
+      { "key": "refuse_chaos", "label": "Refuse CHAOS queries", "type": "bool", "initial": true, "advanced": true, "help": "version.bind, id.server, and the like get REFUSED." },
+      { "key": "localhost", "label": "Answer localhost", "type": "bool", "initial": true, "advanced": true, "help": "localhost and *.localhost answer 127.0.0.1 and ::1." },
+      { "key": "ddr_name", "label": "Encrypted DNS name (DDR)", "type": "text", "placeholder": "dns.example.com", "admin": true, "help": "The name on this node's encrypted listeners' certificates. Windows 11, iOS, and macOS then find those listeners by themselves. Only an admin sets it: it is one name for the whole cluster." }
+    ]
+  }
+}

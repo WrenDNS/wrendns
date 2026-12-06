@@ -96,6 +96,10 @@ opt-level = "s"
 [profile.release.package.wrendns-tunnel]
 opt-level = "s"
 
+# REQ: CLD-912 — the platform channel verifier runs off the DNS path: size, not speed.
+[profile.release.package.wrendns-platform]
+opt-level = "s"
+
 [profile.release.package.utoipa]
 opt-level = "s"
 

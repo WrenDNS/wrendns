@@ -2864,6 +2864,26 @@
       "docs": "recovery"
     },
     {
+      "id": "wrendns-cloud",
+      "title": "Connect a cluster to WrenDNS Cloud",
+      "term": "WrenDNS Cloud",
+      "summary": "Links a WrenDNS cluster to WrenDNS Cloud over an outbound mutually authenticated tunnel for encrypted remote access, certificate renewal, and multi-site management. Local DNS answering never depends on the cloud tunnel.",
+      "when": "You want encrypted remote access to your cluster UI or roaming DNS through WrenDNS Cloud without opening inbound firewall ports.",
+      "example": "On the cluster primary under Settings -> WrenDNS Cloud, select Link to WrenDNS Cloud, compare the grouped 8x8 cloud key fingerprint with the portal confirmation page, and confirm the code.",
+      "caution": "Linking, unlinking, key recovery, slug moves, and cloud settings are admin-only and LAN-only by default (refused over the cloud relay and refused to agent tokens). Replace a cloud key only for manual recovery after removal or key_in_use; losing the cloud raises degraded health only and never interrupts local DNS.",
+      "docs": "wrendns-cloud"
+    },
+    {
+      "id": "wrendns-cloud-hosted-signin",
+      "title": "Hosted sign-in, subject approvals, and node factors",
+      "term": "Hosted sign-in",
+      "summary": "Maps WrenDNS Cloud portal users to local node roles without trusting cloud group claims. Every new subject waits in the pending queue with its cloud email labelled unverified, from the cloud until an administrator on the local network approves it and assigns a role.",
+      "when": "You linked your cluster to WrenDNS Cloud and want approved people to sign in remotely over the cloud relay with a node-held second factor.",
+      "example": "On your local network under Settings -> WrenDNS Cloud, approve a pending subject as viewer or operator, enroll a node-held TOTP authenticator or passkey for that subject, and keep maximum hosted role at operator.",
+      "caution": "Relayed sign-in is refused without an enrolled node-held TOTP or passkey and is blocked whenever an unacknowledged Certificate Transparency alert is active. All hosted sign-in approvals, role changes, factor enrolments, settings, and CT-alert acknowledgements require a session created directly on the LAN and are never available to agent tokens.",
+      "docs": "wrendns-cloud"
+    },
+    {
       "id": "dhcp-service-impact",
       "title": "DHCP service impact and safety waits",
       "term": "Service impact",
@@ -2881,6 +2901,16 @@
       "when": "Serving DHCP for VLANs that WrenDNS is not directly attached to, or running DHCP behind a relay agent in Kubernetes (relay-only and untested).",
       "example": "Set relay_agents = [\"10.20.0.1\"] on pool vlan20 (10.20.0.0/24) and point your router's DHCP relay at each serving node's own IPv4 address (never a floating VIP).",
       "caution": "Direct LAN pools leave relay_agents empty. Kubernetes deployments can only serve DHCP through a relay (host-network broadcast is not used) and remain untested; every cluster member must run a build announcing dhcp_relay before saving a relayed pool.",
+      "docs": "running"
+    },
+    {
+      "id": "companions",
+      "title": "Register companion pages",
+      "term": "Companion pages",
+      "summary": "Registers companion tools (such as CMDB or WrenHub) in cluster-wide shared configuration so they appear in the WrenDNS shell under their own trusted HTTPS hostname, with optional WrenDNS-managed local A/AAAA DNS records and background health checks.",
+      "when": "You want another home-network service to open inside WrenDNS's navigation with managed local DNS and shared sign-in, without ever touching the DNS query path.",
+      "example": "Register https://xdr.home.example.net at 192.0.2.20: WrenDNS creates the managed A record, probes health off the DNS path, and refuses edits to that name on the Names page.",
+      "caution": "Adding a companion or widening its upstream, TLS pin, role, claims, or scopes requires the guarded confirmation phrase and a recent admin sign-in; agent tokens and relayed shells are refused. Licensed companions (with a product ID) require a linked WrenDNS Cloud entitlement before enabling.",
       "docs": "running"
     },
     {

@@ -227,13 +227,13 @@ jobs:
           cargo test --release -p wrendns --bin wrendns -- --ignored --nocapture obs_902_mmdb_synthetic_install | tee synth.txt
           grep '^SYNTH' synth.txt >> "$GITHUB_STEP_SUMMARY"
 
-  # REQ: CLU-903, T51.1 — the DHCP failover simulator's 20,000 random schedules (seeds 1 to 20,000) on
-  # 8 threads; 120 min leaves room for 4-vCPU ubuntu-latest runners and a cold release build. The test
-  # fails on an unclassified violation or an H1 one (crates/wrendns-dhcp-sim/tests/random.rs); the
-  # listed exceptions (KNOWN-C18 and the others) pass and are counted in the RANDOM line.
+  # REQ: CLU-903, T51.1, ADR-1134 — the DHCP failover simulator's 20,000 random schedules (seeds 1 to
+  # 20,000) on 8 threads on 4-vCPU ARM64; 120 min leaves generous headroom for a cold release build.
+  # The test fails on an unclassified violation or an H1 one (crates/wrendns-dhcp-sim/tests/random.rs);
+  # the listed exceptions (KNOWN-C18 and the others) pass and are counted in the RANDOM line.
   dhcp-sim-20k:
     if: github.event.schedule != '17 5 * * 1'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     permissions:
       contents: read
@@ -313,7 +313,7 @@ jobs:
   # pattern or the matched text (scripts/check-private.py). Only on the project's own repository:
   # a fork has no list.
   privacy-full:
-    if: github.event.schedule != '17 5 * * 1' && github.repository == 'nbacheller/wrendns'
+    if: github.event.schedule != '17 5 * * 1' && (github.repository == 'WrenDNS/wrendns' || github.repository == 'nbacheller/wrendns')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

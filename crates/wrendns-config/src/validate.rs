@@ -63,6 +63,9 @@ pub(crate) fn validate(
     for (path, msg) in crate::dns_provider::problems(cfg) {
         r.err(path, msg);
     }
+    for (path, msg) in crate::companion::problems(cfg) {
+        r.err(path, msg);
+    }
     watchdog(cfg, &mut r);
     alerts(cfg, &mut r);
     slo(cfg, &mut r);
@@ -103,7 +106,47 @@ pub(crate) fn validate(
         r.err(path, msg);
     }
     r.warnings.extend(dhcp_warnings);
+    // REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — `[cloud]`.
+    cloud(cfg, &mut r);
     r.warnings
+}
+
+/// REQ: CLD-902, CLD-901 (`spec/14` §12.2) — validates one `[cloud] lan_networks` CIDR against
+/// the same prefix floor as `wrendns_tunnel::relay::Net::parse`: IPv4 `/8..=32`, IPv6 `/32..=128`.
+pub fn cloud_lan_network_ok(s: &str) -> Result<(), String> {
+    let (a, p) = s
+        .split_once('/')
+        .ok_or_else(|| "expected address/prefix (e.g. 203.0.113.0/24)".to_owned())?;
+    let addr: std::net::IpAddr = a.parse().map_err(|_| "not an IP address".to_owned())?;
+    if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("not a prefix length".to_owned());
+    }
+    let prefix: u8 = p.parse().map_err(|_| "not a prefix length".to_owned())?;
+    let (min, max) = if addr.is_ipv4() { (8, 32) } else { (32, 128) };
+    if prefix > max {
+        return Err(format!("prefix longer than /{max} is refused"));
+    }
+    if prefix < min {
+        return Err(format!("prefix shorter than /{min} is refused"));
+    }
+    Ok(())
+}
+
+// REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2) — `[cloud] lan_networks`: up to 64 CIDRs,
+// each matching the tunnel relay prefix floor (IPv4 /8..=32, IPv6 /32..=128).
+fn cloud(cfg: &Config, r: &mut Report<'_>) {
+    let nets = &cfg.cloud.lan_networks;
+    if nets.len() > crate::schema::MAX_CLOUD_LAN_NETWORKS {
+        r.err(
+            "cloud.lan_networks",
+            format!("at most {} networks", crate::schema::MAX_CLOUD_LAN_NETWORKS),
+        );
+    }
+    for (i, entry) in nets.iter().enumerate() {
+        if let Err(why) = cloud_lan_network_ok(entry) {
+            r.err(format!("cloud.lan_networks[{i}]"), why);
+        }
+    }
 }
 
 // REQ: UPS-011 (T7.16) — TLS settings only for TLS upstreams; both halves of a client
@@ -424,7 +467,7 @@ fn routers(cfg: &Config, r: &mut Report<'_>) {
                 "at most 365 days (0: only the connected clients)",
             );
         }
-        // REQ: DSC-001 (T50.1, ADR-1131 point 16, ADR-1134) — configuration backups are UniFi only.
+        // REQ: DSC-001 (T50.1, ADR-1131 point 16, ADR-1135) — configuration backups are UniFi only.
         if x.config_backup && x.kind != crate::schema::RouterKind::Unifi {
             r.err(
                 format!("{p}.config_backup"),
@@ -3603,5 +3646,71 @@ mod tests {
                 "{shown}: {e:?}"
             );
         }
+    }
+
+    // REQ: CLD-902, CLD-901 (`spec/14` §12.2) — `[cloud] lan_networks` enforces IPv4 /8..=32,
+    // IPv6 /32..=128, CIDR syntax, unknown-field denial, and the 64-entry cap.
+    #[test]
+    fn cld_902_cloud_lan_networks_validation() {
+        let ok = crate::Loader::new()
+            .toml_str(
+                "t",
+                "[cloud]\nlan_networks = [\"198.51.100.0/24\", \"10.0.0.0/8\", \"203.0.113.5/32\", \"2001:db8::/32\", \"2001:db8::1/128\"]\n",
+            )
+            .load()
+            .expect("valid CIDRs within prefix floors");
+        assert_eq!(ok.config.cloud.lan_networks.len(), 5);
+        assert!(ok.config.file_set.iter().any(|k| k == "cloud.lan_networks"));
+
+        for bad in [
+            "198.51.100.1",       // bare IP without prefix
+            "0.0.0.0/0",          // IPv4 prefix < 8
+            "198.0.0.0/7",        // IPv4 prefix < 8
+            "198.51.100.0/33",    // IPv4 prefix > 32
+            "2001:db8::/31",      // IPv6 prefix < 32
+            "::/0",               // IPv6 prefix < 32
+            "2001:db8::/129",     // IPv6 prefix > 128
+            "198.51.100.0/+24",   // non-digit prefix
+            "not-an-ip/24",       // malformed IP
+            "198.51.100.0/24/16", // extra slash
+        ] {
+            let toml = format!("[cloud]\nlan_networks = [\"{bad}\"]\n");
+            let errs = crate::Loader::new()
+                .toml_str("t", &toml)
+                .load()
+                .unwrap_err();
+            assert!(
+                errs.iter().any(|e| e.path == "cloud.lan_networks[0]"),
+                "expected error for `{bad}`, got {errs:?}"
+            );
+        }
+
+        // Unknown field in `[cloud]` is rejected (`deny_unknown_fields`).
+        let unknown = crate::Loader::new()
+            .toml_str("t", "[cloud]\nallow_relay = true\n")
+            .load()
+            .unwrap_err();
+        assert!(
+            unknown
+                .iter()
+                .any(|e| e.to_string().contains("allow_relay")),
+            "{unknown:?}"
+        );
+
+        // Cap at 64 entries: 64 passes, 65 fails.
+        let ok64: Vec<String> = (0..64).map(|i| format!("\"198.51.100.{i}/32\"")).collect();
+        let toml64 = format!("[cloud]\nlan_networks = [{}]\n", ok64.join(", "));
+        assert!(crate::Loader::new().toml_str("t", &toml64).load().is_ok());
+
+        let bad65: Vec<String> = (0..65).map(|i| format!("\"198.51.100.{i}/32\"")).collect();
+        let toml65 = format!("[cloud]\nlan_networks = [{}]\n", bad65.join(", "));
+        let errs = crate::Loader::new()
+            .toml_str("t", &toml65)
+            .load()
+            .unwrap_err();
+        assert!(
+            errs.iter().any(|e| e.path == "cloud.lan_networks"),
+            "{errs:?}"
+        );
     }
 }

@@ -7,8 +7,12 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 const seen = new Map();
 const cssHash = ({ hash, css }) => {
   const full = hash(css);
-  let short = full.slice(0, 4);
-  if (seen.has(short) && seen.get(short) !== full) short = full;
+  let len = 2;
+  let short = full.slice(0, len);
+  while (seen.has(short) && seen.get(short) !== full && len < full.length) {
+    len += 1;
+    short = full.slice(0, len);
+  }
   seen.set(short, full);
   return `s${short}`;
 };

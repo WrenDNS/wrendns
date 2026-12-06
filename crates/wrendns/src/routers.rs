@@ -727,7 +727,7 @@ async fn read_unifi(
     })
 }
 
-/// REQ: DSC-001 (T50.1, ADR-1134) — authenticates to a UniFi OS console or Network application
+/// REQ: DSC-001 (T50.1, ADR-1135) — authenticates to a UniFi OS console or Network application
 /// (API key or local user cookie) and returns a ready [`UnifiSession`].
 pub(crate) async fn unifi_connect(
     client: &wrendns_filter::fetch::Client,

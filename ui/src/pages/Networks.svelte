@@ -13,7 +13,7 @@
   import LocationBadge from '../lib/components/LocationBadge.svelte';
   import LocationFilter from '../lib/components/LocationFilter.svelte';
   import { loadLocations, locationOfAddress, locationOfNetwork } from '../lib/locations.svelte';
-  import { isHashed } from '../lib/icons/map';
+  import { isHashed } from '../lib/icons/brands.svelte';
 
   type Net = S['NetworkInfo'];
   let networks = $state<Net[]>([]);

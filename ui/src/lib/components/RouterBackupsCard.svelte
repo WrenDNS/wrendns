@@ -1,6 +1,6 @@
 <script lang="ts">
   // SPDX-License-Identifier: AGPL-3.0-or-later
-  // REQ: DSC-001, API-901 (T50.2; ADR-1131 point 16, ADR-1134) — admin-only encrypted UniFi
+  // REQ: DSC-001, API-901 (T50.2; ADR-1131 point 16, ADR-1135) — admin-only encrypted UniFi
   // configuration backup card and secret-omitted diff viewer (read-only, never restored).
   import { api, ApiError, type S } from '../api';
   import { dateTime } from '../format';

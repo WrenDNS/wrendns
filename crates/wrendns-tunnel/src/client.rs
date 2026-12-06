@@ -21,15 +21,21 @@ use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsConnector;
 
 use crate::backoff;
-use crate::conn::{BlobSink, ClusterView, Config, Conn, End, NoBlobs, RelayAcceptor, Shared};
+use crate::conn::{
+    BlobSink, ClusterView, Config, Conn, End, IdentityEvent, NoBlobs, RelayAcceptor, Shared,
+};
 use crate::frame::{Decoder, encode};
 use crate::proto::{
-    self, BrokerHello, Fault, Heartbeat, NodeHello, TunnelFrame, check_blob_done, check_blob_offer,
-    check_broker_hello, check_close, check_heartbeat_ack, frame, reason,
+    self, BrokerHello, CloudCert, CloudCertRenew, Disconnect, Fault, Heartbeat, NodeHello,
+    TunnelFrame, check_blob_done, check_blob_offer, check_broker_hello, check_close,
+    check_heartbeat_ack, frame, reason,
 };
+use crate::relay::AddressTable;
+use crate::requests::{QueueError, UpQueue};
 use crate::status::{Metrics, State, Status, health};
 use crate::streams;
 use crate::tls::{PinSet, Rollover, TunnelVerifier, client_config, provider, suite_name};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 /// The protocol version this build speaks (§3). While 1 is the only version, `min_protocol` is 1.
 pub const PROTOCOL: u32 = 1;
@@ -71,8 +77,20 @@ impl Tunnel {
     ) -> Self {
         let status = Arc::new(Status::new(State::Connecting));
         let (stop_tx, stop_rx) = watch::channel(false);
+        let init_identity = (cfg.chain.clone(), cfg.key.clone_key());
+        let init_table = cfg.table.clone();
+        let init_renew = cfg.initial_renew_only.clone();
         let sh = Arc::new(Shared {
             cfg,
+            identity: std::sync::Mutex::new(init_identity),
+            identity_gen: std::sync::atomic::AtomicU64::new(0),
+            table: std::sync::RwLock::new(init_table),
+            own_name: std::sync::RwLock::new(None),
+            renew_only: std::sync::Mutex::new(init_renew),
+            up_queue: std::sync::Mutex::new(UpQueue::default()),
+            up_wake: tokio::sync::Notify::new(),
+            redial_now: tokio::sync::Notify::new(),
+            identity_tx: std::sync::Mutex::new(None),
             pins: std::sync::Mutex::new(pins),
             status: Arc::clone(&status),
             view,
@@ -131,6 +149,119 @@ impl Tunnel {
             .ok_or(())?;
         streams::offer_out(&c, kind, bytes).await
     }
+
+    /// Replaces the relayed-stream address sanity table without reconnecting (T36.5 step B1).
+    pub fn set_address_table(&self, table: AddressTable) {
+        if let Ok(mut g) = self.shared.table.write() {
+            *g = table;
+        }
+    }
+
+    /// Sets this node's own `<node>` label for `<node>.<slug>.<suffix>` classification without
+    /// reconnecting (§6.1, ADR-1117 p61).
+    pub fn set_own_name(&self, name: Option<String>) {
+        if let Ok(mut g) = self.shared.own_name.write() {
+            *g = name;
+        }
+    }
+
+    /// Subscribes to `identity-v1` and lifecycle events from the tunnel (T36.5 step B1).
+    #[must_use]
+    pub fn identity_events(&self) -> mpsc::UnboundedReceiver<IdentityEvent> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        if let Ok(mut g) = self.shared.identity_tx.lock() {
+            *g = Some(tx);
+        }
+        rx
+    }
+
+    /// Hot-swaps the node's cloud certificate and key (§4.1, §4.5).
+    ///
+    /// Returns `false` and opens no new tunnel if the leaf certificate DER equals the one already
+    /// held. When changed, clears any renew-only request and immediately triggers a superseding
+    /// full tunnel with the same `instance`.
+    pub fn swap_cert(
+        &self,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> bool {
+        let changed = if let Ok(mut g) = self.shared.identity.lock() {
+            let same_leaf =
+                g.0.first()
+                    .zip(chain.first())
+                    .is_some_and(|(cur, next)| cur.as_ref() == next.as_ref());
+            if same_leaf {
+                false
+            } else {
+                *g = (chain, key);
+                true
+            }
+        } else {
+            false
+        };
+        if changed {
+            if let Ok(mut r) = self.shared.renew_only.lock() {
+                *r = None;
+            }
+            self.shared.identity_gen.fetch_add(1, Ordering::AcqRel);
+            self.shared.redial_now.notify_waiters();
+        }
+        changed
+    }
+
+    /// Arms or disarms renew-only dial mode (§4.1, ADR-1117 p24) and wakes a backed-off tunnel.
+    pub fn set_renew_only(&self, req: Option<CloudCertRenew>) {
+        if let Ok(mut g) = self.shared.renew_only.lock() {
+            *g = req;
+        }
+        self.shared.redial_now.notify_waiters();
+    }
+
+    /// Updates the armed renew-only request for the next scheduled dial without cancelling the
+    /// current backoff or `Stopped` timer (§4.1: refreshing an expiring countersignature during
+    /// `renew_pending` / `overloaded` backoff, or disarming past the 180-day grace).
+    pub fn update_renew_only_quietly(&self, req: Option<CloudCertRenew>) {
+        if let Ok(mut g) = self.shared.renew_only.lock() {
+            *g = req;
+        }
+    }
+
+    /// Wakes a backed-off or stopped tunnel to attempt a fresh dial immediately (admin "Retry
+    /// now", §8.2).
+    pub fn retry_now(&self) {
+        self.shared.redial_now.notify_waiters();
+    }
+
+    /// Enqueues an `identity-v1` up request (§4.5, §7.2: bounded at 64, rate-limited at 20/60 s,
+    /// re-sent on new full tunnel and every 5 minutes with the same `request_id`).
+    pub fn send_identity(&self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        let (id, qlen) = {
+            let mut q = self
+                .shared
+                .up_queue
+                .lock()
+                .map_err(|_| QueueError::InvalidFrame)?;
+            let id = q.push(f)?;
+            (id, q.len())
+        };
+        self.shared.status.set_identity_queue_len(qlen);
+        self.shared.up_wake.notify_one();
+        Ok(id)
+    }
+
+    /// Enqueues a standing `Disconnect` request to be sent on a full tunnel until confirmed by
+    /// `Close{removed}` or TLS `certificate_revoked`, after which the tunnel stops permanently.
+    pub fn disconnect(&self, req: Disconnect) {
+        let qlen = if let Ok(mut q) = self.shared.up_queue.lock() {
+            q.set_disconnect(req);
+            q.len()
+        } else {
+            0
+        };
+        self.shared.status.set_disconnect_pending(true);
+        self.shared.status.set_identity_queue_len(qlen);
+        self.shared.up_wake.notify_one();
+    }
 }
 
 /// Eight bytes from the system CSPRNG, drawn for the tunnel alone (§0, ADR-1117 p53).
@@ -156,20 +287,61 @@ async fn run(sh: Arc<Shared>) {
     let mut attempts: u32 = 0;
     let mut stop = sh.stop.clone();
     let mut first = true;
+    // §4.1: after a successful renew-only tunnel stores a new certificate (`swap_cert`), dial full
+    // once immediately without backoff and with `attempts` unchanged; a second consecutive
+    // renew-only answer without a full tunnel completing hellos backs off normally.
+    let mut immediate_post_renew = false;
     'main: loop {
         if *stop.borrow() {
             break;
         }
         sh.status.set_state(State::Connecting);
         let started = Instant::now();
-        let (end, was_up) = connect_once(&sh).await;
+        let dial_gen = sh.identity_gen.load(Ordering::Acquire);
+        let (mut end, was_up) = connect_once(&sh).await;
         sh.status.metrics.up.store(false, Ordering::Relaxed);
         if !first {
             Metrics::bump(&sh.status.metrics.reconnects);
         }
         first = false;
-        if end == End::Stopped {
+        // Pending `Disconnect` is confirmed by `Close{removed}` or TLS `certificate_revoked`.
+        if matches!(end, End::Removed) {
+            let confirmed = sh.up_queue.lock().is_ok_and(|mut q| q.clear_disconnect());
+            if confirmed {
+                let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                sh.status.set_disconnect_pending(false);
+                sh.status.set_identity_queue_len(qlen);
+                end = End::Disconnected;
+            }
+        }
+        if matches!(end, End::Stopped) {
             break;
+        }
+        if matches!(end, End::Disconnected) {
+            sh.status.clear_all();
+            sh.status.set_error("");
+            sh.emit_identity(IdentityEvent::Disconnected);
+            break;
+        }
+        if matches!(end, End::Superseded) {
+            immediate_post_renew = false;
+            continue;
+        }
+        if was_up.is_some() {
+            immediate_post_renew = false;
+        }
+        if matches!(end, End::Renewed) {
+            // If the caller already validated, stored, and swapped in the renewed certificate,
+            // dial a full tunnel immediately once with `attempts` unchanged (§4.1).
+            if sh.identity_gen.load(Ordering::Acquire) != dial_gen && !immediate_post_renew {
+                immediate_post_renew = true;
+                continue;
+            }
+        }
+        if matches!(end, End::KeyReplaced) {
+            sh.emit_identity(IdentityEvent::KeyReplaced);
+        } else if matches!(end, End::Removed) {
+            sh.emit_identity(IdentityEvent::Removed);
         }
         // The attempt count resets only after a full tunnel has stayed up with its hellos for 60 s.
         if was_up.is_some_and(|up| up.elapsed() >= sh.cfg.timeouts.reset_after) {
@@ -180,16 +352,47 @@ async fn run(sh: Arc<Shared>) {
         // 60 s, whatever ended the connection (a reset, a dead path, a refused or timed-out dial)
         // and during the backoff; it is cleared by the next acknowledgement.
         let mut flagged = !matches!(end, End::Failed(_) | End::Unreachable);
+        let prev_attempts = attempts;
         let (wait, state) = after(&sh, &end, attempts);
         attempts = attempts.saturating_add(1);
         sh.status.set_attempts(attempts);
         sh.status.set_state(state);
         let sleep = tokio::time::sleep(wait);
         tokio::pin!(sleep);
+        let mut redial = Box::pin(sh.redial_now.notified());
         loop {
+            // Re-check before sleeping in case `swap_cert` fired right after `connect_once`.
+            if matches!(end, End::Renewed)
+                && sh.identity_gen.load(Ordering::Acquire) != dial_gen
+                && !immediate_post_renew
+            {
+                immediate_post_renew = true;
+                attempts = prev_attempts;
+                sh.status.set_attempts(attempts);
+                break;
+            }
             let at = sh.status.last_ack() + sh.cfg.timeouts.liveness;
             tokio::select! {
                 () = &mut sleep => break,
+                () = &mut redial => {
+                    if matches!(end, End::Renewed) {
+                        if sh.identity_gen.load(Ordering::Acquire) != dial_gen
+                            && !immediate_post_renew
+                        {
+                            // Caller stored the renewed cert: immediate dial with `attempts`
+                            // unchanged (§4.1).
+                            immediate_post_renew = true;
+                            attempts = prev_attempts;
+                            sh.status.set_attempts(attempts);
+                            break;
+                        }
+                        // Second renew-only in a row, or non-cert wakeup: keep normal backoff.
+                        redial = Box::pin(sh.redial_now.notified());
+                    } else {
+                        attempts = 0;
+                        break;
+                    }
+                }
                 r = stop.changed() => {
                     // A closed stop channel is a stop too, never a reason to redial at once.
                     if r.is_err() { break 'main; }
@@ -211,7 +414,7 @@ fn after(sh: &Shared, end: &End, attempts: u32) -> (Duration, State) {
     let cap = |d: Duration| sh.cfg.timeouts.backoff_cap.map_or(d, |c| d.min(c));
     let normal = |retry: u32| cap(backoff::draw(attempts, retry));
     match end {
-        End::Stopped => (Duration::ZERO, State::Off),
+        End::Stopped | End::Disconnected | End::Superseded => (Duration::ZERO, State::Off),
         End::Untrusted(why) => {
             st.set_error(format!(
                 "the cloud's tunnel is not trusted: {why}. Link the node again."
@@ -225,10 +428,31 @@ fn after(sh: &Shared, end: &End, attempts: u32) -> (Duration, State) {
             st.raise(health::NODE_REMOVED);
             (sh.cfg.timeouts.stopped_retry, State::Stopped)
         }
+        End::KeyReplaced => {
+            st.set_error("the node's cloud key was replaced. Waiting for a new key.");
+            st.raise(health::NODE_REMOVED);
+            (sh.cfg.timeouts.stopped_retry, State::Stopped)
+        }
         End::CertExpired => {
             st.set_error("the node's cloud certificate has expired. Link it again.");
             st.raise(health::CERTIFICATE_EXPIRED);
             (sh.cfg.timeouts.stopped_retry, State::Stopped)
+        }
+        End::Renewed => (normal(0), State::Backoff),
+        End::RenewRefused(msg) => {
+            st.set_error(if msg.is_empty() {
+                "the cloud refused renewal of the expired certificate".to_owned()
+            } else {
+                format!("the cloud refused renewal: {msg}")
+            });
+            st.raise(health::CERTIFICATE_EXPIRED);
+            Metrics::bump(&st.metrics.failed_attempts);
+            (normal(0), State::Backoff)
+        }
+        End::RenewPending => {
+            st.set_error("certificate renewal is waiting for approval in the portal");
+            st.raise(health::CERTIFICATE_EXPIRED);
+            (normal(0), State::Backoff)
         }
         End::VersionUnsupported => {
             st.set_error("the cloud does not support this version. Update the node.");
@@ -298,19 +522,23 @@ async fn connect_once(sh: &Arc<Shared>) -> (End, Option<Instant>) {
         .map(|p| p.accepted(now_unix()))
         .unwrap_or_default();
     let (verifier, outcome) = TunnelVerifier::new(accepted, provider(sh.cfg.has_aes));
-    let cc = match client_config(
-        verifier,
-        sh.cfg.chain.clone(),
-        sh.cfg.key.clone_key(),
-        sh.cfg.has_aes,
-    ) {
+    let (chain, key, dial_identity_gen) = {
+        let g = sh.identity.lock().ok();
+        let id_gen = sh.identity_gen.load(Ordering::Acquire);
+        match g {
+            Some(id) => (id.0.clone(), id.1.clone_key(), id_gen),
+            None => (sh.cfg.chain.clone(), sh.cfg.key.clone_key(), id_gen),
+        }
+    };
+    let dial_renew = sh.renew_only.lock().ok().and_then(|g| g.clone());
+    let cc = match client_config(verifier, chain, key, sh.cfg.has_aes) {
         Ok(c) => c,
         Err(e) => return (End::Failed(format!("TLS configuration: {e}")), None),
     };
     let Ok(name) = ServerName::try_from(sh.cfg.server_name.clone()) else {
         return (End::Failed("bad server name".into()), None);
     };
-    let tcp = match tokio::time::timeout(t.connect, TcpStream::connect(&sh.cfg.connect)).await {
+    let tcp = match tokio::time::timeout(t.connect, dial_tcp(sh)).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => return (End::Failed(format!("connect: {e}")), None),
         Err(_) => return (End::Failed("connect timed out".into()), None),
@@ -357,7 +585,13 @@ async fn connect_once(sh: &Arc<Shared>) -> (End, Option<Instant>) {
     let slot = outcome.matched();
 
     let (out_tx, out_rx) = mpsc::channel::<TunnelFrame>(16);
-    let conn = Conn::new(Arc::clone(sh), out_tx, out_rx);
+    let conn = Conn::new(
+        Arc::clone(sh),
+        out_tx,
+        out_rx,
+        dial_renew,
+        dial_identity_gen,
+    );
     if let Ok(mut g) = conn.slot.lock() {
         *g = slot;
     }
@@ -447,6 +681,11 @@ async fn connect_once(sh: &Arc<Shared>) -> (End, Option<Instant>) {
             _ = stop.changed() => {
                 conn.close_with(reason::SHUTDOWN, End::Stopped).await;
             }
+            () = sh.redial_now.notified() => {
+                if sh.identity_gen.load(Ordering::Acquire) != conn.dial_identity_gen {
+                    conn.close_with(reason::SHUTDOWN, End::Superseded).await;
+                }
+            }
             () = async { if let Some(w) = control_wait.as_mut() { w.await } else { std::future::pending().await } } => {
                 break End::Failed("the broker opened no control stream within 10 s".into());
             }
@@ -475,8 +714,11 @@ fn persist(sh: &Shared, p: &PinSet) {
 /// How a `Close` from the broker ends the connection (§9).
 fn end_of_close(c: &proto::Close) -> End {
     match c.reason.as_str() {
-        reason::REMOVED | reason::KEY_REPLACED => End::Removed,
+        reason::REMOVED => End::Removed,
+        reason::KEY_REPLACED => End::KeyReplaced,
         reason::VERSION_UNSUPPORTED => End::VersionUnsupported,
+        reason::RENEW_REFUSED => End::RenewRefused(c.message.clone()),
+        reason::RENEW_PENDING => End::RenewPending,
         // `suspended` is treated as `draining`.
         r => End::Closed {
             reason: if r == reason::SUSPENDED {
@@ -502,6 +744,10 @@ struct Ctl {
     expect_unsupported: bool,
     /// When `BrokerHello{protocol: 0}` arrived: the `Close` must follow within the hello wait.
     v0_at: Option<Instant>,
+    /// True when the tunnel entered renew-only mode (§4.1).
+    in_renew_only: bool,
+    renew_deadline: Option<Instant>,
+    renew_cert: Option<CloudCert>,
     seq: u64,
     next_hb: Instant,
     last_ack: Instant,
@@ -552,6 +798,9 @@ pub(crate) async fn control_task(
         got_hello: false,
         expect_unsupported: false,
         v0_at: None,
+        in_renew_only: false,
+        renew_deadline: None,
+        renew_cert: None,
         seq: 0,
         next_hb: now,
         last_ack: now,
@@ -587,6 +836,11 @@ pub(crate) async fn control_task(
                     }
                 }
             },
+            () = sh.up_wake.notified() => {
+                if conn.hello_done.load(Ordering::Acquire) && !c.in_renew_only && !c.is_closing() {
+                    c.flush_up_queue().await;
+                }
+            }
             () = tokio::time::sleep_until(deadline.into()) => {
                 if let Flow::Stop = c.on_timer(hello_deadline).await { return; }
             }
@@ -608,8 +862,18 @@ impl Ctl {
         }
         if !self.got_hello {
             d = d.min(self.hello_sent + hello_wait);
+        } else if self.in_renew_only {
+            if let Some(rd) = self.renew_deadline {
+                d = d.min(rd);
+            }
         } else if self.conn.hello_done.load(Ordering::Acquire) {
             d = d.min(self.next_hb).min(self.last_ack + t.liveness);
+            let now = Instant::now();
+            if let Ok(mut q) = self.conn.sh.up_queue.lock()
+                && let Some(due) = q.next_due(now, t.identity_resend)
+            {
+                d = d.min(due);
+            }
         } else if let Some(at) = self.v0_at {
             d = d.min(at + hello_wait);
         }
@@ -645,6 +909,20 @@ impl Ctl {
                 return Flow::Stop;
             }
         }
+        if self.in_renew_only {
+            if let Some(rd) = self.renew_deadline
+                && now >= rd
+            {
+                self.conn
+                    .close_with(
+                        reason::SHUTDOWN,
+                        End::Failed("renew-only tunnel timed out".into()),
+                    )
+                    .await;
+                return Flow::Stop;
+            }
+            return Flow::Go;
+        }
         if self.conn.hello_done.load(Ordering::Acquire) {
             if now >= self.last_ack + t.liveness {
                 // Gone after three missed intervals: close and reconnect (§5).
@@ -657,6 +935,7 @@ impl Ctl {
                 self.heartbeat();
                 self.next_hb = now + t.heartbeat;
             }
+            self.flush_up_queue().await;
         }
         // Blob offers: the receiver's 5 minutes, the offerer's slot at 6.
         let expired: Vec<[u8; 32]> = self
@@ -686,6 +965,21 @@ impl Ctl {
                 .retain(|_, o| !(o.ended && now >= o.deadline + t.blob_free));
         }
         Flow::Go
+    }
+
+    async fn flush_up_queue(&mut self) {
+        let now = Instant::now();
+        let resend_after = self.conn.sh.cfg.timeouts.identity_resend;
+        let due = self
+            .conn
+            .sh
+            .up_queue
+            .lock()
+            .map(|mut q| q.take_due(now, resend_after))
+            .unwrap_or_default();
+        for f in due {
+            self.conn.send(f).await;
+        }
     }
 
     fn heartbeat(&mut self) {
@@ -741,7 +1035,7 @@ impl Ctl {
                 }
                 proto::Body::Close(c) if check_close(c).is_ok() => {
                     let e = end_of_close(c);
-                    if matches!(e, End::Removed | End::VersionUnsupported) {
+                    if matches!(e, End::Removed | End::KeyReplaced | End::VersionUnsupported) {
                         conn.override_end(e);
                     }
                 }
@@ -783,8 +1077,7 @@ impl Ctl {
                 Flow::Go
             }
             proto::Body::NodeHello(_) | proto::Body::Heartbeat(_) => Flow::Go,
-            // T36.5's frames (§4.5): decoded and checked, no behaviour yet. The node lists no
-            // `identity-v1` feature, so a frame of the group is ignored and counted.
+            // T36.5's frames (`identity-v1`, §4.5).
             other => {
                 // The broker's first frame is its hello or a Close (§3.1).
                 if !self.got_hello {
@@ -795,7 +1088,90 @@ impl Ctl {
                     conn.protocol_error(w).await;
                     return Flow::Stop;
                 }
-                Metrics::bump(&conn.metrics().frames_ignored);
+                if self.in_renew_only {
+                    // On a renew-only tunnel, only `CloudCert` carrying a certificate chain is
+                    // accepted; a `CloudCert` with a refusal is a protocol error (§4.1), and
+                    // other well-formed frames are ignored and counted (ADR-1117 p37).
+                    match other {
+                        proto::Body::CloudCert(cc) => {
+                            if !cc.refusal.is_empty() || cc.certificate_chain.is_empty() {
+                                conn.protocol_error("CloudCert refusal on renew-only tunnel")
+                                    .await;
+                                return Flow::Stop;
+                            }
+                            self.renew_cert = Some(cc);
+                        }
+                        _ => {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
+                    return Flow::Go;
+                }
+                let sh = &conn.sh;
+                let has_identity = sh
+                    .cfg
+                    .features
+                    .iter()
+                    .any(|feat| feat == proto::IDENTITY_V1);
+                if !has_identity || !conn.hello_done.load(Ordering::Acquire) {
+                    Metrics::bump(&conn.metrics().frames_ignored);
+                    return Flow::Go;
+                }
+                match other {
+                    proto::Body::CloudCert(cc) => {
+                        let matched = sh.up_queue.lock().is_ok_and(|mut q| q.ack(&cc.request_id));
+                        if matched {
+                            let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                            sh.status.set_identity_queue_len(qlen);
+                            sh.emit_identity(IdentityEvent::CloudCert(cc));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
+                    proto::Body::MemberRemovedResult(r) => {
+                        let matched = sh.up_queue.lock().is_ok_and(|mut q| q.ack(&r.request_id));
+                        if matched {
+                            let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                            sh.status.set_identity_queue_len(qlen);
+                            sh.emit_identity(IdentityEvent::MemberRemovedResult(r));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
+                    proto::Body::MoveSlugResult(r) => {
+                        let matched = sh.up_queue.lock().is_ok_and(|mut q| q.ack(&r.request_id));
+                        if matched {
+                            let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                            sh.status.set_identity_queue_len(qlen);
+                            sh.emit_identity(IdentityEvent::MoveSlugResult(r));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
+                    proto::Body::NodeNamesResult(r) => {
+                        let matched = sh.up_queue.lock().is_ok_and(|mut q| q.ack(&r.request_id));
+                        if matched {
+                            let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                            sh.status.set_identity_queue_len(qlen);
+                            sh.emit_identity(IdentityEvent::NodeNamesResult(r));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
+                    proto::Body::MoveSlugRequest(r) => {
+                        // §4.5: ignore unless it names our slug and targets another cluster.
+                        if r.slug.eq_ignore_ascii_case(&sh.cfg.binding.slug)
+                            && r.target_cluster_id != sh.cfg.ids.cluster_id
+                        {
+                            sh.emit_identity(IdentityEvent::MoveSlugRequest(r));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
+                    _ => {
+                        Metrics::bump(&conn.metrics().frames_ignored);
+                    }
+                }
                 Flow::Go
             }
         }
@@ -859,7 +1235,18 @@ impl Ctl {
             }
         }
         if h.renew_only {
+            if let Some(req) = conn.dial_renew.clone() {
+                // Renew-only tunnel (§4.1): no heartbeat; send the single `CloudCertRenew` frame
+                // and wait up to `timeouts.renew_only` (30 s) for `CloudCert` + `Close{renewed}`.
+                self.in_renew_only = true;
+                self.renew_deadline = Some(Instant::now() + sh.cfg.timeouts.renew_only);
+                sh.status.set_renew_only(true);
+                sh.status.set_state(State::Connecting);
+                conn.send(frame(proto::Body::CloudCertRenew(req))).await;
+                return Flow::Go;
+            }
             // The node dialled a full tunnel and the broker disagrees about expiry (§4.1).
+            sh.emit_identity(IdentityEvent::RenewOnlyDisagreement);
             conn.close_with(reason::SHUTDOWN, End::RenewOnlyDisagreement)
                 .await;
             return Flow::Stop;
@@ -879,6 +1266,11 @@ impl Ctl {
         // The first heartbeat goes at once, not after 20 s.
         self.heartbeat();
         self.next_hb = now + sh.cfg.timeouts.heartbeat;
+        // Re-send every standing `identity-v1` up request on a newly established full tunnel (§4.5).
+        if let Ok(mut q) = sh.up_queue.lock() {
+            q.on_new_full_tunnel();
+        }
+        self.flush_up_queue().await;
         Flow::Go
     }
 
@@ -925,11 +1317,74 @@ impl Ctl {
         }
         self.closing = true;
         let r = c.reason.as_str();
-        let end = end_of_close(&c);
+        let end = if r == reason::RENEWED {
+            if let Some(cc) = self.renew_cert.take() {
+                conn.sh.emit_identity(IdentityEvent::RenewCertReceived {
+                    request_id: cc.request_id,
+                    node_id: cc.node_id,
+                    certificate_chain: cc.certificate_chain,
+                });
+                End::Renewed
+            } else {
+                End::Failed("Close{renewed} received without CloudCert".into())
+            }
+        } else {
+            if r == reason::RENEW_REFUSED {
+                conn.sh.emit_identity(IdentityEvent::RenewRefused {
+                    message: c.message.clone(),
+                });
+            } else if r == reason::RENEW_PENDING {
+                conn.sh.emit_identity(IdentityEvent::RenewPending {
+                    message: c.message.clone(),
+                });
+            }
+            end_of_close(&c)
+        };
         if self.expect_unsupported && r != reason::VERSION_UNSUPPORTED {
             tracing::debug!("Close after BrokerHello with protocol 0 had another reason");
         }
         conn.finish(end);
         Flow::Go
     }
+}
+
+/// Connects to `sh.cfg.connect`, using the configured custom [`crate::conn::HostResolver`] when
+/// `connect` is a hostname (REQ: UPS-009) and connecting directly for numeric `SocketAddr`s.
+async fn dial_tcp(sh: &Shared) -> std::io::Result<TcpStream> {
+    if let Ok(addr) = sh.cfg.connect.parse::<std::net::SocketAddr>() {
+        return TcpStream::connect(addr).await;
+    }
+    let Some(resolver) = &sh.cfg.resolver else {
+        return TcpStream::connect(&sh.cfg.connect).await;
+    };
+    let (host, port) = split_host_port(&sh.cfg.connect)?;
+    let addrs = resolver.resolve(host, port).await?;
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect(addr).await {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            "no addresses resolved",
+        )
+    }))
+}
+
+fn split_host_port(s: &str) -> std::io::Result<(&str, u16)> {
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad host:port");
+    let (host, port_str) = if let Some(rest) = s.strip_prefix('[') {
+        let (h, tail) = rest.split_once("]:").ok_or_else(invalid)?;
+        (h, tail)
+    } else {
+        s.rsplit_once(':').ok_or_else(invalid)?
+    };
+    let port: u16 = port_str.parse().map_err(|_| invalid())?;
+    if host.is_empty() {
+        return Err(invalid());
+    }
+    Ok((host, port))
 }
