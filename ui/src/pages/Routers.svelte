@@ -11,6 +11,7 @@
   import { dateTime } from '../lib/format';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
+  import RouterBackupsCard from '../lib/components/RouterBackupsCard.svelte';
   import SecretField from '../lib/components/SecretField.svelte';
   import { href } from '../lib/router.svelte';
 
@@ -68,6 +69,7 @@
     tls_server_name: string;
     interval_secs: number;
     offline_days: number;
+    config_backup: boolean;
   };
   let form = $state<Form | null>(null);
   let formError = $state('');
@@ -82,7 +84,7 @@
   const anySecretDirty = $derived(Object.values(secretDirty).some(Boolean));
 
   function blank(): Form {
-    return { original: null, name: '', kind: 'unifi', url: 'https://', site: 'default', username: '', api_key_ref: undefined, api_secret_ref: undefined, password_ref: undefined, tls_ca_pem: '', tls_server_name: '', interval_secs: 300, offline_days: 30 };
+    return { original: null, name: '', kind: 'unifi', url: 'https://', site: 'default', username: '', api_key_ref: undefined, api_secret_ref: undefined, password_ref: undefined, tls_ca_pem: '', tls_server_name: '', interval_secs: 300, offline_days: 30, config_backup: false };
   }
 
   function openAdd() {
@@ -111,6 +113,7 @@
       tls_server_name: s('tls_server_name') ?? '',
       interval_secs: typeof d.interval_secs === 'number' ? d.interval_secs : 300,
       offline_days: typeof d.offline_days === 'number' ? d.offline_days : 30,
+      config_backup: d.config_backup === true,
     };
     formError = '';
     checkOut = null;
@@ -133,6 +136,7 @@
       if (f.username.trim()) b.username = f.username.trim();
       // REQ: T8.2 (ADR-166) — the offline clients kept: the window, 0 for connected clients only.
       b.offline_days = f.offline_days;
+      if (f.config_backup) b.config_backup = true;
       if (f.password_ref) b.password_ref = f.password_ref;
     }
     if (f.kind === 'opnsense' && f.api_secret_ref) b.api_secret_ref = f.api_secret_ref;
@@ -315,6 +319,10 @@
             <span>Keep offline clients' names (days) <HelpButton id="router-offline-clients" /></span>
             <input type="number" min="0" max="365" step="1" bind:value={form.offline_days} aria-label="Keep offline clients' names (days)" />
           </label>
+          <label>
+            <span>Automatic configuration backups (encrypted, diff only)</span>
+            <input type="checkbox" bind:checked={form.config_backup} aria-label="Automatic configuration backups" />
+          </label>
         {/if}
         <label>
           <span>Read every (seconds)</span>
@@ -431,6 +439,9 @@
             <button type="button" class="btn danger" data-testid="router-delete" onclick={() => (confirmDelete = e.name)}>Remove</button>
           {/if}
         </div>
+      {/if}
+      {#if e.kind === 'unifi' && isAdmin}
+        <RouterBackupsCard router={e.name} />
       {/if}
     </section>
   {/each}

@@ -462,6 +462,7 @@ async fn ops_905_unreadable_gateway_policy() {
         tls_insecure_skip_verify: false,
         interval_secs: 60,
         offline_days: 0,
+        config_backup: false,
     }];
     let mut statuses = HashMap::new();
     statuses.insert(

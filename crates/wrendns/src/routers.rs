@@ -727,26 +727,23 @@ async fn read_unifi(
     })
 }
 
-/// One poll of a UniFi console or Network application.
-async fn poll_unifi(
+/// REQ: DSC-001 (T50.1, ADR-1134) — authenticates to a UniFi OS console or Network application
+/// (API key or local user cookie) and returns a ready [`UnifiSession`].
+pub(crate) async fn unifi_connect(
     client: &wrendns_filter::fetch::Client,
     c: &RouterConfig,
     store: &crate::secrets::SecretStore,
-    keep: Keep,
-) -> Result<Polled, String> {
+) -> Result<UnifiSession, String> {
     let base = c.url.trim_end_matches('/');
     let site = c.site.as_deref().unwrap_or("default");
     if let Some(key) = secret(c.api_key_file.as_ref(), c.api_key_ref.as_ref(), store)? {
-        return read_unifi(
-            client,
-            &UnifiAuth::Key(zeroize::Zeroizing::new(key.expose().to_owned())),
-            &format!("{base}/proxy/network"),
-            site,
-            &c.name,
-            c.offline_days,
-            keep,
-        )
-        .await;
+        return Ok(UnifiSession {
+            root: format!("{base}/proxy/network"),
+            site: site.to_owned(),
+            auth: Arc::new(UnifiAuth::Key(zeroize::Zeroizing::new(
+                key.expose().to_owned(),
+            ))),
+        });
     }
     let user = c
         .username
@@ -774,20 +771,41 @@ async fn poll_unifi(
                 "{base}{login}: HTTP {status} (check the username and password)"
             ));
         }
-        return read_unifi(
-            client,
-            &UnifiAuth::Cookie(zeroize::Zeroizing::new(cookies(&headers))),
-            &format!("{base}{prefix}"),
-            site,
-            &c.name,
-            c.offline_days,
-            keep,
-        )
-        .await;
+        return Ok(UnifiSession {
+            root: format!("{base}{prefix}"),
+            site: site.to_owned(),
+            auth: Arc::new(UnifiAuth::Cookie(zeroize::Zeroizing::new(cookies(
+                &headers,
+            )))),
+        });
     }
     Err(format!(
         "{base}: neither a UniFi OS console nor a Network application"
     ))
+}
+
+/// One poll of a UniFi console or Network application.
+async fn poll_unifi(
+    client: &wrendns_filter::fetch::Client,
+    c: &RouterConfig,
+    store: &crate::secrets::SecretStore,
+    keep: Keep,
+) -> Result<Polled, String> {
+    let session = unifi_connect(client, c, store).await?;
+    let keep_with_backup = Keep {
+        share: keep.share || c.config_backup,
+        raw_clients: keep.raw_clients,
+    };
+    read_unifi(
+        client,
+        &session.auth,
+        &session.root,
+        &session.site,
+        &c.name,
+        c.offline_days,
+        keep_with_backup,
+    )
+    .await
 }
 
 /// One poll of an OPNsense box.
@@ -1647,9 +1665,28 @@ pub(crate) async fn run(
         tokio::select! {
             _ = stop.changed() => return,
             Some(d) = done_rx.recv() => {
-                finish(&mut slots, d, Instant::now());
-                while let Ok(d) = done_rx.try_recv() {
-                    finish(&mut slots, d, Instant::now());
+                let mut completed = vec![d];
+                while let Ok(more) = done_rx.try_recv() {
+                    completed.push(more);
+                }
+                let now_done = Instant::now();
+                for d in completed {
+                    let name = d.name.clone();
+                    let ok_routed = matches!(d.result, Ok(Read::Routed(_)));
+                    finish(&mut slots, d, now_done);
+                    if ok_routed
+                        && let Some(slot) = slots.get(&name)
+                        && slot.config.kind == RouterKind::Unifi
+                        && slot.config.config_backup
+                        && let Some(session) = slot.part.session.clone()
+                    {
+                        tokio::spawn(crate::device_backups::auto_snapshot(
+                            Arc::clone(&src),
+                            slot.config.clone(),
+                            session,
+                            Arc::clone(&resolver),
+                        ));
+                    }
                 }
             }
             () = src.routers_changed.notified() => { poked = true; }

@@ -2882,6 +2882,16 @@
       "example": "Set relay_agents = [\"10.20.0.1\"] on pool vlan20 (10.20.0.0/24) and point your router's DHCP relay at each serving node's own IPv4 address (never a floating VIP).",
       "caution": "Direct LAN pools leave relay_agents empty. Kubernetes deployments can only serve DHCP through a relay (host-network broadcast is not used) and remain untested; every cluster member must run a build announcing dhcp_relay before saving a relayed pool.",
       "docs": "running"
+    },
+    {
+      "id": "unifi-config-backups",
+      "title": "Encrypted UniFi configuration backups",
+      "term": "UniFi configuration backups",
+      "summary": "Read-only sorted JSON snapshots of your UniFi controller settings and hardware configs, stored encrypted on this node under its stored-secrets key. Keeps up to 50 versions per device and skips unchanged snapshots.",
+      "when": "You want a local change history and diff view of your UniFi gateway and switch settings without granting WrenDNS any write access to the controller.",
+      "example": "Take a snapshot before editing VLAN or firewall rules, then compare two versions to review exactly what changed.",
+      "caution": "Admin only (never open to agents). Secret fields (Wi-Fi passphrases, RADIUS/VPN secrets, SSH passwords, SNMP communities) are omitted from diffs. Backups are diff-only and never restored onto devices.",
+      "docs": "routers"
     }
   ]
 }

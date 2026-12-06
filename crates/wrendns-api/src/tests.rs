@@ -8,6 +8,7 @@ use tower::ServiceExt;
 use super::*;
 
 mod api_910_updates;
+mod dsc_001_device_backups;
 mod flt_901_content;
 mod obs_901_map;
 mod obs_902_geoip;
@@ -55,6 +56,9 @@ struct Fake {
     dhcp_leases_override: Mutex<Option<Vec<DhcpLease>>>,
     dhcp_status_override: Mutex<Option<crate::dhcp_api::DhcpStatusResponse>>,
     dhcp_obs_override: Mutex<Option<crate::dhcp_api::DhcpObservationsResponse>>,
+    /// REQ: DSC-001 (T50.1, T50.2) — mock UniFi config backups in tests.
+    device_backup_list: Mutex<Option<crate::device_backups_api::DeviceBackupListResponse>>,
+    device_backup_diff: Mutex<Option<crate::device_backups_api::DeviceBackupDiffResponse>>,
 }
 
 /// What the fake's primary did: the rollout `r1`, performed on `pi-a` for `pi-b`.
@@ -119,6 +123,60 @@ impl Backend for Fake {
             .unwrap()
             .clone()
             .unwrap_or_default()
+    }
+    fn list_device_backups(
+        &self,
+        router: &str,
+    ) -> BoxFuture<Result<crate::device_backups_api::DeviceBackupListResponse, Problem>> {
+        let resp = self
+            .device_backup_list
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| crate::device_backups_api::DeviceBackupListResponse {
+                router: router.to_owned(),
+                max_versions: 50,
+                ..Default::default()
+            });
+        Box::pin(std::future::ready(Ok(resp)))
+    }
+    fn diff_device_backups(
+        &self,
+        router: &str,
+        device_key: &str,
+        from: u64,
+        to: u64,
+    ) -> BoxFuture<Result<crate::device_backups_api::DeviceBackupDiffResponse, Problem>> {
+        let resp = self
+            .device_backup_diff
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| crate::device_backups_api::DeviceBackupDiffResponse {
+                router: router.to_owned(),
+                device_key: device_key.to_owned(),
+                from_version: from,
+                to_version: to,
+                ..Default::default()
+            });
+        Box::pin(std::future::ready(Ok(resp)))
+    }
+    fn snapshot_device_backups(
+        &self,
+        router: &str,
+    ) -> BoxFuture<Result<crate::device_backups_api::DeviceBackupSnapshotResponse, Problem>> {
+        let r = router.to_owned();
+        Box::pin(std::future::ready(Ok(
+            crate::device_backups_api::DeviceBackupSnapshotResponse {
+                router: r,
+                stored_count: 1,
+                unchanged_count: 0,
+                controller_version: Some(1),
+            },
+        )))
+    }
+    fn delete_device_backups(&self, _router: &str) -> BoxFuture<Result<u64, Problem>> {
+        Box::pin(std::future::ready(Ok(2)))
     }
     // REQ: API-910 (T43.6) - the update routes: the call is recorded and answered as performed.
     fn update_operate(
@@ -2598,7 +2656,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 231 with OPS-008/OPS-905's /dhcp/status and /dhcp/observations (T51.3 stage 2).
     // 233 with OPS-905/OPS-008's /dhcp/check and /dhcp/leases/{mac}/release (T51.3 stage 3).
     // 234 with CLU-903/API-901's GET /dhcp/cluster (T51.6 stage 3).
-    assert_eq!(paths.len(), 234);
+    // 237 with DSC-001/API-901's /routers/{name}/config-backups, /diff and /snapshot (T50.1/T50.2).
+    assert_eq!(paths.len(), 237);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

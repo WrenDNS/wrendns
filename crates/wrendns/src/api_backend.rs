@@ -3780,6 +3780,77 @@ impl Backend for ApiBackend {
     }
     // REQ: OPS-905, ADR-907 (T51.3 stage 3, AC14) — the ONLY caller of
     // `AdminPress::from_admin_route()` and the ONLY sender of `ThreadMsg::CheckNow`.
+    fn list_device_backups(
+        &self,
+        router: &str,
+    ) -> wrendns_api::BoxFuture<
+        Result<
+            wrendns_api::device_backups_api::DeviceBackupListResponse,
+            wrendns_api::problem::Problem,
+        >,
+    > {
+        let src = Arc::clone(&self.src);
+        let name = router.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::device_backups::list(&src, &name))
+                .await
+                .map_err(|e| wrendns_api::problem::Problem::internal(e.to_string()))?
+        })
+    }
+
+    fn diff_device_backups(
+        &self,
+        router: &str,
+        device_key: &str,
+        from: u64,
+        to: u64,
+    ) -> wrendns_api::BoxFuture<
+        Result<
+            wrendns_api::device_backups_api::DeviceBackupDiffResponse,
+            wrendns_api::problem::Problem,
+        >,
+    > {
+        let src = Arc::clone(&self.src);
+        let name = router.to_owned();
+        let dk = device_key.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                crate::device_backups::diff(&src, &name, &dk, from, to)
+            })
+            .await
+            .map_err(|e| wrendns_api::problem::Problem::internal(e.to_string()))?
+        })
+    }
+
+    fn snapshot_device_backups(
+        &self,
+        router: &str,
+    ) -> wrendns_api::BoxFuture<
+        Result<
+            wrendns_api::device_backups_api::DeviceBackupSnapshotResponse,
+            wrendns_api::problem::Problem,
+        >,
+    > {
+        let src = Arc::clone(&self.src);
+        let name = router.to_owned();
+        Box::pin(async move { crate::device_backups::snapshot_router(src, name).await })
+    }
+
+    fn delete_device_backups(
+        &self,
+        router: &str,
+    ) -> wrendns_api::BoxFuture<Result<u64, wrendns_api::problem::Problem>> {
+        let src = Arc::clone(&self.src);
+        let name = router.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                crate::device_backups::delete_for_router(&src, &name)
+            })
+            .await
+            .map_err(|e| wrendns_api::problem::Problem::internal(e.to_string()))?
+        })
+    }
+
     fn dhcp_check_now(
         &self,
     ) -> wrendns_api::BoxFuture<

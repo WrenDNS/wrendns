@@ -210,6 +210,26 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE users ADD COLUMN totp_enrolled_at INTEGER;
     INSERT OR IGNORE INTO meta (key, value)
         VALUES ('totp_enrolled_baseline', CAST(strftime('%s', 'now') AS TEXT));",
+    // 17: REQ: DSC-001, OPS-014 (T50.1, ADR-1131 point 16, ADR-1134) — encrypted configuration
+    // backups of external devices (UniFi first), node-local, diff-only, never restored, at most
+    // 50 versions per `(router, device_key)`.
+    "CREATE TABLE device_config_backups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        router TEXT NOT NULL,
+        device_key TEXT NOT NULL,
+        device_label TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        taken_at INTEGER NOT NULL,
+        content_hash BLOB NOT NULL,
+        secrets_hash BLOB NOT NULL,
+        redacted_bytes INTEGER NOT NULL,
+        key_id BLOB NOT NULL,
+        nonce BLOB NOT NULL,
+        ciphertext BLOB NOT NULL,
+        UNIQUE (router, device_key, version)
+    );
+    CREATE INDEX device_config_backups_lookup
+        ON device_config_backups(router, device_key, version DESC);",
 ];
 
 /// REQ: API-910 (T43.6, ADR-1124 point 18) — the `meta` key holding when this node first ran a
@@ -361,6 +381,32 @@ pub struct PiholeApiRow {
     pub last_used: Option<u64>,
     /// The longest pause a request may ask for, in minutes (1 to 1,440).
     pub max_pause_minutes: u32,
+}
+
+/// REQ: DSC-001 (T50.1 AC3, ADR-1134) — at most 50 versions kept per `(router, device_key)`.
+pub const MAX_DEVICE_BACKUP_VERSIONS: usize = 50;
+
+/// REQ: DSC-001, OPS-014 (T50.1, ADR-1134) — metadata of one stored encrypted device config
+/// snapshot (no ciphertext or secret bytes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceBackupMeta {
+    pub router: String,
+    pub device_key: String,
+    pub device_label: String,
+    pub version: u64,
+    pub taken_at: u64,
+    pub content_hash: Vec<u8>,
+    pub secrets_hash: Vec<u8>,
+    pub redacted_bytes: u64,
+    pub key_id: Vec<u8>,
+}
+
+/// REQ: DSC-001, OPS-014 (T50.1, ADR-1134) — one encrypted device configuration backup row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceBackupRow {
+    pub meta: DeviceBackupMeta,
+    pub nonce: Vec<u8>,
+    pub ciphertext: Vec<u8>,
 }
 
 /// Errors from the state database.
@@ -1137,6 +1183,181 @@ impl State {
             .map(|n| n == 1)
         })
     }
+
+    // -- Device configuration backups (REQ: DSC-001, OPS-014; T50.1, ADR-1134) --------------------
+
+    /// Returns `(latest_version, latest_content_hash)` for `(router, device_key)`, or `None` when
+    /// no backup has been stored yet.
+    pub fn latest_device_backup_head(
+        &self,
+        router: &str,
+        device_key: &str,
+    ) -> Result<Option<(u64, Vec<u8>)>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT version, content_hash FROM device_config_backups
+                 WHERE router = ?1 AND device_key = ?2
+                 ORDER BY version DESC LIMIT 1",
+                params![router, device_key],
+                |r| {
+                    let v: i64 = r.get(0)?;
+                    let h: Vec<u8> = r.get(1)?;
+                    Ok((u(v), h))
+                },
+            )
+            .optional()
+        })
+    }
+
+    /// Inserts an encrypted device config backup atomically if `content_hash` differs from the
+    /// latest stored version (T50.1 AC2) and prunes older versions beyond `max_versions` (T50.1
+    /// AC3, default [`MAX_DEVICE_BACKUP_VERSIONS`] = 50). Returns `Ok(true)` if stored, `Ok(false)`
+    /// if unchanged.
+    pub fn insert_device_backup(&self, row: &DeviceBackupRow, max_versions: usize) -> Result<bool> {
+        let cap = max_versions.max(1);
+        let mut c = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let latest: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT content_hash FROM device_config_backups
+                 WHERE router = ?1 AND device_key = ?2
+                 ORDER BY version DESC LIMIT 1",
+                params![row.meta.router, row.meta.device_key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if latest.as_deref() == Some(row.meta.content_hash.as_slice()) {
+            tx.commit()?;
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO device_config_backups (
+                router, device_key, device_label, version, taken_at,
+                content_hash, secrets_hash, redacted_bytes, key_id, nonce, ciphertext
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                row.meta.router,
+                row.meta.device_key,
+                row.meta.device_label,
+                i(row.meta.version),
+                i(row.meta.taken_at),
+                row.meta.content_hash,
+                row.meta.secrets_hash,
+                i(row.meta.redacted_bytes),
+                row.meta.key_id,
+                row.nonce,
+                row.ciphertext,
+            ],
+        )?;
+        let keep = i64::try_from(cap).unwrap_or(50);
+        tx.execute(
+            "DELETE FROM device_config_backups
+             WHERE router = ?1 AND device_key = ?2
+               AND version NOT IN (
+                   SELECT version FROM device_config_backups
+                   WHERE router = ?1 AND device_key = ?2
+                   ORDER BY version DESC LIMIT ?3
+               )",
+            params![row.meta.router, row.meta.device_key, keep],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Lists stored backup versions (newest first) for `router`, optionally filtered to one
+    /// `device_key`.
+    pub fn list_device_backups(
+        &self,
+        router: &str,
+        device_key: Option<&str>,
+    ) -> Result<Vec<DeviceBackupMeta>> {
+        self.with(|c| {
+            let mut out = Vec::new();
+            let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<DeviceBackupMeta> {
+                Ok(DeviceBackupMeta {
+                    router: r.get(0)?,
+                    device_key: r.get(1)?,
+                    device_label: r.get(2)?,
+                    version: u(r.get(3)?),
+                    taken_at: u(r.get(4)?),
+                    content_hash: r.get(5)?,
+                    secrets_hash: r.get(6)?,
+                    redacted_bytes: u(r.get(7)?),
+                    key_id: r.get(8)?,
+                })
+            };
+            if let Some(dk) = device_key {
+                let mut st = c.prepare(
+                    "SELECT router, device_key, device_label, version, taken_at,
+                            content_hash, secrets_hash, redacted_bytes, key_id
+                     FROM device_config_backups
+                     WHERE router = ?1 AND device_key = ?2
+                     ORDER BY version DESC",
+                )?;
+                for item in st.query_map(params![router, dk], map_row)? {
+                    out.push(item?);
+                }
+            } else {
+                let mut st = c.prepare(
+                    "SELECT router, device_key, device_label, version, taken_at,
+                            content_hash, secrets_hash, redacted_bytes, key_id
+                     FROM device_config_backups
+                     WHERE router = ?1
+                     ORDER BY device_key ASC, version DESC",
+                )?;
+                for item in st.query_map(params![router], map_row)? {
+                    out.push(item?);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Fetches one encrypted device backup row by `(router, device_key, version)`.
+    pub fn get_device_backup(
+        &self,
+        router: &str,
+        device_key: &str,
+        version: u64,
+    ) -> Result<Option<DeviceBackupRow>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT router, device_key, device_label, version, taken_at,
+                        content_hash, secrets_hash, redacted_bytes, key_id, nonce, ciphertext
+                 FROM device_config_backups
+                 WHERE router = ?1 AND device_key = ?2 AND version = ?3",
+                params![router, device_key, i(version)],
+                |r| {
+                    Ok(DeviceBackupRow {
+                        meta: DeviceBackupMeta {
+                            router: r.get(0)?,
+                            device_key: r.get(1)?,
+                            device_label: r.get(2)?,
+                            version: u(r.get(3)?),
+                            taken_at: u(r.get(4)?),
+                            content_hash: r.get(5)?,
+                            secrets_hash: r.get(6)?,
+                            redacted_bytes: u(r.get(7)?),
+                            key_id: r.get(8)?,
+                        },
+                        nonce: r.get(9)?,
+                        ciphertext: r.get(10)?,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    /// Deletes all stored encrypted configuration backups for `router`. Returns deleted row count.
+    pub fn delete_device_backups(&self, router: &str) -> Result<usize> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM device_config_backups WHERE router = ?1",
+                params![router],
+            )
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1605,5 +1826,75 @@ mod tests {
         );
         let end = State::open(&path).unwrap().config_version().unwrap();
         assert_eq!(end, start + threads * rounds);
+    }
+
+    /// REQ: DSC-001 (T50.1 AC2 & AC3, ADR-1134) — an unchanged configuration stores no new
+    /// version, and at most 50 versions are kept per `(router, device_key)`.
+    #[test]
+    fn dsc_001_t50_1_device_backups_dedup_and_cap_50() {
+        let s = State::in_memory().unwrap();
+        let make = |ver: u64, hash_byte: u8| DeviceBackupRow {
+            meta: DeviceBackupMeta {
+                router: "udm".into(),
+                device_key: "controller".into(),
+                device_label: "UniFi controller (default)".into(),
+                version: ver,
+                taken_at: 1_700_000_000 + ver,
+                content_hash: vec![hash_byte; 32],
+                secrets_hash: vec![1u8; 32],
+                redacted_bytes: 128,
+                key_id: vec![2u8; 8],
+            },
+            nonce: vec![3u8; 12],
+            ciphertext: vec![4u8; 64],
+        };
+
+        // AC2: first insert stores version 1; repeating same hash stores nothing.
+        assert!(
+            s.insert_device_backup(&make(1, 0xaa), MAX_DEVICE_BACKUP_VERSIONS)
+                .unwrap()
+        );
+        assert!(
+            !s.insert_device_backup(&make(2, 0xaa), MAX_DEVICE_BACKUP_VERSIONS)
+                .unwrap(),
+            "unchanged config must not store a new version"
+        );
+        let list = s.list_device_backups("udm", Some("controller")).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].version, 1);
+
+        // AC3: insert 59 more distinct versions (total 60) -> strictly capped at 50 (v11..=v60).
+        for v in 2u64..=60 {
+            #[allow(clippy::cast_possible_truncation)]
+            let inserted = s
+                .insert_device_backup(&make(v, v as u8), MAX_DEVICE_BACKUP_VERSIONS)
+                .unwrap();
+            assert!(inserted, "version {v} must be inserted");
+        }
+        let list = s.list_device_backups("udm", Some("controller")).unwrap();
+        assert_eq!(list.len(), MAX_DEVICE_BACKUP_VERSIONS);
+        assert_eq!(list.first().unwrap().version, 60);
+        assert_eq!(list.last().unwrap().version, 11);
+        assert!(
+            s.get_device_backup("udm", "controller", 10)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            s.get_device_backup("udm", "controller", 11)
+                .unwrap()
+                .is_some()
+        );
+
+        // Another device_key on the same router has its own independent 50-version cap.
+        let mut other = make(1, 0xff);
+        other.meta.device_key = "aa:bb:cc:dd:ee:01".into();
+        assert!(
+            s.insert_device_backup(&other, MAX_DEVICE_BACKUP_VERSIONS)
+                .unwrap()
+        );
+        assert_eq!(s.list_device_backups("udm", None).unwrap().len(), 51);
+        assert_eq!(s.delete_device_backups("udm").unwrap(), 51);
+        assert_eq!(s.list_device_backups("udm", None).unwrap().len(), 0);
     }
 }

@@ -38,6 +38,7 @@ mod credential_rules_tests;
 mod credential_tests;
 mod ctl;
 mod datadir;
+mod device_backups;
 mod device_dns;
 mod devices;
 mod dhcp;

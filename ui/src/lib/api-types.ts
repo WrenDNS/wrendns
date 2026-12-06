@@ -4743,6 +4743,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/routers/{name}/config-backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List stored encrypted configuration backup versions for a UniFi router.
+         * @description DSC-001, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1134). Admin only; never open to agent
+         *     tokens. Returns version metadata only (never decrypted secrets).
+         */
+        get: operations["list_router_config_backups"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete all stored encrypted configuration backups for a router on this node.
+         * @description DSC-001, API-901 (T50.1, ADR-1134). Admin only; never open to agent tokens. Audited as
+         *     `router.config_backup.delete`.
+         */
+        delete: operations["delete_router_config_backups"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routers/{name}/config-backups/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Diff two stored configuration backup versions for a UniFi router/device (secret fields omitted).
+         * @description DSC-001, API-901 (T50.1 AC1, T50.2; ADR-1134). Admin only; never open to agent tokens. Secret
+         *     fields are stripped completely before computing the diff; `secretsChanged` indicates whether
+         *     any omitted secret changed.
+         */
+        get: operations["diff_router_config_backups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routers/{name}/config-backups/snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take an on-demand read-only encrypted configuration snapshot of a UniFi router.
+         * @description DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1134). Admin only; never open to agent tokens.
+         *     Unchanged configurations store no new version; at most 50 versions are kept per device.
+         *     Audited as `router.config_backup.snapshot`.
+         */
+        post: operations["snapshot_router_config_backup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/rules": {
         parameters: {
             query?: never;
@@ -8401,6 +8471,103 @@ export interface components {
             field: string;
             /** @description Why it isn't read. */
             reason: string;
+        };
+        /** @description Response for `DELETE /api/v1/routers/{name}/config-backups`. */
+        DeviceBackupDeleteResponse: {
+            /** Format: int64 */
+            deleted: number;
+            router: string;
+        };
+        /** @description Summary of one device's backup history under a router. */
+        DeviceBackupDeviceSummary: {
+            deviceKey: string;
+            deviceLabel: string;
+            /** Format: int64 */
+            latestTakenAt: number;
+            /** Format: int64 */
+            latestVersion: number;
+            /** Format: int32 */
+            versionCount: number;
+        };
+        /** @description One line in a redacted configuration backup diff. */
+        DeviceBackupDiffLine: {
+            /** @description `context`, `add`, `remove`, or `hunk`. */
+            kind: string;
+            /** @description Line text (never contains any secret field). */
+            text: string;
+        };
+        /** @description Response for `GET /api/v1/routers/{name}/config-backups/diff`. */
+        DeviceBackupDiffResponse: {
+            /** Format: int32 */
+            addedLines: number;
+            deviceKey: string;
+            /** Format: int64 */
+            fromTakenAt: number;
+            /** Format: int64 */
+            fromVersion: number;
+            lines?: components["schemas"]["DeviceBackupDiffLine"][];
+            /** Format: int32 */
+            removedLines: number;
+            router: string;
+            /** @description True if any omitted secret field changed between the two snapshots (values are never shown). */
+            secretsChanged: boolean;
+            /** Format: int64 */
+            toTakenAt: number;
+            /** Format: int64 */
+            toVersion: number;
+            truncated: boolean;
+        };
+        /** @description Response for `GET /api/v1/routers/{name}/config-backups`. */
+        DeviceBackupListResponse: {
+            configBackupEnabled: boolean;
+            devices?: components["schemas"]["DeviceBackupDeviceSummary"][];
+            /** Format: int32 */
+            maxVersions: number;
+            router: string;
+            secretsLocked: boolean;
+            versions?: components["schemas"]["DeviceBackupVersionInfo"][];
+        };
+        /** @description Response for `POST /api/v1/routers/{name}/config-backups/snapshot`. */
+        DeviceBackupSnapshotResponse: {
+            /**
+             * Format: int64
+             * @description Latest controller version number after the snapshot, if available.
+             */
+            controllerVersion?: number | null;
+            router: string;
+            /**
+             * Format: int32
+             * @description Number of devices (including the controller) whose configuration changed and stored a new
+             *     version.
+             */
+            storedCount: number;
+            /**
+             * Format: int32
+             * @description Number of devices checked whose configuration was unchanged (no new version stored).
+             */
+            unchangedCount: number;
+        };
+        /** @description Metadata for one stored encrypted device configuration version. */
+        DeviceBackupVersionInfo: {
+            /** @description Device key (`"controller"` for the UniFi site settings, or normalized MAC). */
+            deviceKey: string;
+            /** @description Human-readable device label. */
+            deviceLabel: string;
+            /**
+             * Format: int64
+             * @description Approximate byte size of the redacted JSON snapshot.
+             */
+            redactedBytes: number;
+            /**
+             * Format: int64
+             * @description Unix timestamp (seconds) when the snapshot was stored.
+             */
+            takenAt: number;
+            /**
+             * Format: int64
+             * @description Monotonic version number for this `(router, deviceKey)`.
+             */
+            version: number;
         };
         /**
          * @description REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,
@@ -27249,6 +27416,195 @@ export interface operations {
             };
             /** @description `set_by_file`: the config files define it. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_router_config_backups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Configured UniFi router name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Backup versions for this router. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBackupListResponse"];
+                };
+            };
+            /** @description Admin only; agents get `agent_not_allowed`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No router with that name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_router_config_backups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Configured router name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted backup count. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBackupDeleteResponse"];
+                };
+            };
+            /** @description Admin only; agents get `agent_not_allowed`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    diff_router_config_backups: {
+        parameters: {
+            query: {
+                /** @description Device key (`"controller"` by default). */
+                device?: string;
+                /** @description Earlier version number. */
+                from: number;
+                /** @description Later version number. */
+                to: number;
+            };
+            header?: never;
+            path: {
+                /** @description Configured UniFi router name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redacted unified diff between the two versions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBackupDiffResponse"];
+                };
+            };
+            /** @description Admin only; agents get `agent_not_allowed`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Router or backup version not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Secrets store is locked. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    snapshot_router_config_backup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Configured UniFi router name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Snapshot result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBackupSnapshotResponse"];
+                };
+            };
+            /** @description Admin only; agents get `agent_not_allowed`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Router not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Router is not a UniFi router. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Secrets store locked or UniFi controller unreachable. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

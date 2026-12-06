@@ -424,6 +424,13 @@ fn routers(cfg: &Config, r: &mut Report<'_>) {
                 "at most 365 days (0: only the connected clients)",
             );
         }
+        // REQ: DSC-001 (T50.1, ADR-1131 point 16, ADR-1134) — configuration backups are UniFi only.
+        if x.config_backup && x.kind != crate::schema::RouterKind::Unifi {
+            r.err(
+                format!("{p}.config_backup"),
+                "configuration backups are only supported for UniFi routers (`type = \"unifi\"`)",
+            );
+        }
         if x.tls_insecure_skip_verify {
             r.warn(format!("{p}.tls_insecure_skip_verify: the router's certificate isn't checked (prefer tls_ca, with tls_server_name if the certificate doesn't name the address)"));
         }

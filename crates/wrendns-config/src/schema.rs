@@ -1538,6 +1538,11 @@ pub struct RouterConfig {
         skip_serializing_if = "is_default_offline_days"
     )]
     pub offline_days: u32,
+    /// REQ: DSC-001 (T50.1, ADR-1131 point 16, ADR-1134) — UniFi only: take encrypted read-only
+    /// configuration snapshots (sorted JSON, diff only, never restored, at most 50 versions per
+    /// device) during router polls. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub config_backup: bool,
 }
 
 const fn default_router_interval() -> u32 {

@@ -517,9 +517,13 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     let dhcp_actions = p == "/api/v1/dhcp/check"
         || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"))
         || ((p == "/api/v1/dhcp/pools" || p.starts_with("/api/v1/dhcp/pools/")) && write);
+    // REQ: DSC-001, OPS-014 (T50.1, ADR-1134) — encrypted device configuration backups hold
+    // device secrets: admin only, never agent tokens whatever their scopes or HTTP method.
+    let device_backups = p.starts_with("/api/v1/routers/") && p.contains("/config-backups");
     ((secret || pihole || providers) && write)
         || updates
         || dhcp_actions
+        || device_backups
         || provider_records
         || (guarded && *method != Method::GET && *method != Method::HEAD)
         // The read of one pending change (T27.14b) names the staged addresses and probe errors.
