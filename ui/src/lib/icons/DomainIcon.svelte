@@ -13,8 +13,8 @@
   // at a glance; monograms are the brand's quiet neutrals (T33.6, ADR-1042), so the
   // rest recedes. Near-black marks flip to a light tile in the dark theme, where black would
   // vanish. A blocked name wears the same mark with most of its colour drained.
-  import { brandFor, brandTitle, registrable, letterOf, isInternal, isHashed, inkFor, luminance } from './map';
-  import { brandData, ensureBrands } from './brands.svelte';
+  import { registrable, letterOf, isInternal, isHashed, inkFor, luminance } from './map';
+  import { brandData, ensureBrands, lookupBrand, lookupBrandTitle } from './brands.svelte';
   import { iconPrefs } from './prefs.svelte';
   import { ICON_PX } from './prefs';
 
@@ -22,10 +22,11 @@
 
   const shown = $derived(iconPrefs.style !== 'off' && !isHashed(name));
   const size = $derived(ICON_PX[iconPrefs.size]);
-  const slug = $derived(shown && iconPrefs.style === 'brand' ? brandFor(name) : null);
+  const wantsBrand = $derived(shown && iconPrefs.style === 'brand');
   $effect(() => {
-    if (slug) ensureBrands();
+    if (wantsBrand) ensureBrands();
   });
+  const slug = $derived(wantsBrand && brandData.ready ? lookupBrand(name) : null);
   const glyph = $derived(slug ? brandData.data[slug] : undefined);
   const reg = $derived(registrable(name));
   const letter = $derived(letterOf(reg));
@@ -52,7 +53,7 @@
     style:--s="{size}px"
     style:--bg={'#' + hex}
     style:--ink={inkFor(hex)}
-    title={slug ? brandTitle(slug) : undefined}
+    title={slug ? lookupBrandTitle(slug) : undefined}
     aria-hidden="true"
   >
     {#if kind === 'brand' && glyph}

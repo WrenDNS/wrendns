@@ -29,6 +29,10 @@ const GLOSSARY_PATH: &str = "help/topics.json";
 /// first brand icon is drawn.
 static BRANDS: &[u8] = include_bytes!("../../../ui/src/lib/icons/brands.json");
 const BRANDS_PATH: &str = "icons/brands.json";
+/// Domain-to-brand map and display titles (REQ: OBS-039, NFR-008; ADR-1020 amendment): served
+/// beside [`BRANDS_PATH`] outside `ui/dist` and fetched lazily when brand icons are enabled.
+static BRAND_MAP: &[u8] = include_bytes!("../../../ui/src/lib/icons/brand-map.json");
+const BRAND_MAP_PATH: &str = "icons/brand-map.json";
 /// World-view static land mask and country coordinates (REQ: OBS-902, API-005; ADR-1020 amendment):
 /// served outside `ui/dist` and fetched lazily by the World page.
 static WORLD_DATA: &[u8] = include_bytes!("../../../ui/src/lib/world-data.json");
@@ -169,6 +173,7 @@ pub fn serve(method: &Method, uri: &Uri, headers: &HeaderMap) -> Response {
     let (body, encoded): (Cow<'static, [u8]>, bool) = match Assets::get(&format!("{path}.gz")) {
         _ if path == GLOSSARY_PATH => (Cow::Borrowed(GLOSSARY), false),
         _ if path == BRANDS_PATH => (Cow::Borrowed(BRANDS), false),
+        _ if path == BRAND_MAP_PATH => (Cow::Borrowed(BRAND_MAP), false),
         _ if path == WORLD_DATA_PATH => (Cow::Borrowed(WORLD_DATA), false),
         // A client that accepts gzip gets the stored file; any other gets it inflated.
         Some(f) if accepts_gzip(headers) => (f.data, true),
@@ -194,7 +199,11 @@ pub fn serve(method: &Method, uri: &Uri, headers: &HeaderMap) -> Response {
         header::CACHE_CONTROL,
         HeaderValue::from_static(if path.starts_with("assets/") {
             "public, max-age=31536000, immutable"
-        } else if path == GLOSSARY_PATH || path == BRANDS_PATH || path == WORLD_DATA_PATH {
+        } else if path == GLOSSARY_PATH
+            || path == BRANDS_PATH
+            || path == BRAND_MAP_PATH
+            || path == WORLD_DATA_PATH
+        {
             "public, max-age=3600"
         } else {
             "no-cache"
@@ -281,6 +290,22 @@ mod tests {
                 .values()
                 .all(|g| g[0].is_string() && g[1].is_string())
         );
+    }
+
+    // REQ: OBS-039, NFR-008 (ADR-1020 amendment) — the domain-to-brand map is served beside
+    // `/icons/brands.json` outside `ui/dist` with the UI's security headers.
+    #[test]
+    fn obs_039_brand_map_is_served_from_the_binary() {
+        let uri: Uri = "/icons/brand-map.json?v=0".parse().unwrap();
+        let resp = serve(&Method::GET, &uri, &HeaderMap::new());
+        assert_eq!(resp.status(), StatusCode::OK);
+        let h = resp.headers();
+        assert_eq!(h[header::CONTENT_TYPE], "application/json");
+        assert!(h.contains_key(header::CONTENT_SECURITY_POLICY));
+        assert_eq!(h[header::CACHE_CONTROL], "public, max-age=3600");
+        let v: serde_json::Value = serde_json::from_slice(BRAND_MAP).unwrap();
+        assert!(v["of"].as_object().unwrap().len() > 200);
+        assert!(v["title"].as_object().unwrap().len() > 80);
     }
 
     // REQ: OBS-902, API-005 (ADR-1020 amendment) — the world atlas is served outside `ui/dist`
