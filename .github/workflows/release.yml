@@ -28,7 +28,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # REQ: CLU-903, T51.1, ADR-1134 — full 10,000-schedule DHCP failover simulation before tagging a
+  # stable release version (PR and main builds run 2,000 schedules in parallel; nightly runs 20,000).
+  dhcp-sim-10k:
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+        with:
+          toolchain: "1.99.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: wrendns-dhcp-sim (10k schedules, release)
+        env:
+          DHCP_SIM_SCHEDULES: "10000"
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release -p wrendns-dhcp-sim --test random -- --nocapture 2>&1 | tee "$RUNNER_TEMP/test.log"
+
   release:
+    needs: dhcp-sim-10k
     runs-on: ubuntu-latest
     permissions:
       contents: write
