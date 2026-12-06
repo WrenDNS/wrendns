@@ -1299,6 +1299,7 @@ mod tests {
     /// unicast T1 renewals (`giaddr == 0`) for bound relayed clients, and attributes listen-only
     /// relayed traffic to the matching relayed pool.
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn ops_008_t51_8_ac1_ac2_relayed_pool_grants_and_replies_to_giaddr_67() {
         let mut vlan20_cfg = sample_pool_cfg();
         vlan20_cfg.name = SafeString::new("vlan20").unwrap();
@@ -1478,7 +1479,7 @@ mod tests {
             ack.dest,
             std::net::SocketAddrV4::new(Ipv4Addr::new(10, 20, 0, 1), 67)
         );
-        assert!(!ack_out.effects.is_empty());
+        assert_ne!(ack_out.effects.len(), 0);
 
         // RFC 2131 T1 direct unicast renewal from the bound relayed client (`giaddr == 0`,
         // `ciaddr == yiaddr`, unicast `incoming_dst == server_ip`) still matches vlan20 and replies
