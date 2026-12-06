@@ -313,7 +313,7 @@ jobs:
   # pattern or the matched text (scripts/check-private.py). Only on the project's own repository:
   # a fork has no list.
   privacy-full:
-    if: github.event.schedule != '17 5 * * 1' && github.repository == 'nbacheller/wrendns'
+    if: github.event.schedule != '17 5 * * 1' && (github.repository == 'WrenDNS/wrendns' || github.repository == 'nbacheller/wrendns')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
