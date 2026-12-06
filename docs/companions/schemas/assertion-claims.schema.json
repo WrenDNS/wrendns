@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.wrendns.com/schemas/companions/v1/assertion-claims.schema.json",
+  "title": "WrenDNS Companion Per-Request Assertion Claims (STAGE 2 — not in v1)",
+  "description": "STAGE 2 (B4 pass-through, not live in version 1): JWS payload claims for WrenDNS-Assertion (typ=wrendns-companion-assertion+jwt, EdDSA, exp - iat <= 30). Contract v1 §8.5 (API-906, ADR-1121).",
+  "type": "object",
+  "required": [
+    "iss", "aud", "node", "via", "kind", "sub", "role", "perms",
+    "amr", "auth_time", "sid", "htm", "htu", "iat", "exp", "jti"
+  ],
+  "properties": {
+    "iss": {
+      "type": "string",
+      "pattern": "^wrendns:reg:[A-Za-z0-9_-]{1,64}$"
+    },
+    "aud": {
+      "type": "string",
+      "pattern": "^wrendns-companion:[a-z][a-z0-9-]{1,31}$"
+    },
+    "node": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "via": {
+      "type": "string",
+      "enum": ["lan", "relay"]
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["user", "client"]
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "sub": {
+      "type": "string",
+      "pattern": "^(?:user|token):[A-Za-z0-9._-]{1,128}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "email": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 254
+    },
+    "cip": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 45,
+      "description": "Client IPv4 dotted or RFC 5952 IPv6 address text; only when claims includes address."
+    },
+    "role": {
+      "type": "string",
+      "enum": ["viewer", "operator", "admin"]
+    },
+    "perms": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_.-]+:[a-z0-9_.-]+$"
+      }
+    },
+    "amr": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": ["pwd", "otp", "oidc", "mfa", "token"]
+      }
+    },
+    "auth_time": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sid": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22}$"
+    },
+    "htm": {
+      "type": "string",
+      "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+    },
+    "htu": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192,
+      "pattern": "^/",
+      "description": "Exact raw request-target bytes sent on the upstream request line (origin-form, no trailing ? for empty query)."
+    },
+    "iat": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "exp": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "jti": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22}$"
+    }
+  },
+  "additionalProperties": true
+}

@@ -38,6 +38,9 @@ pub(crate) const DHCP_POOL: &str = "dhcp_pool";
 /// REQ: OPS-008, DSC-919 (T51.3, ADR-1132) - DHCP reservations made through the API, by MAC
 /// (lowercase, colons): the body is a `[[dhcp.reservation]]` (the files' reservations win).
 pub(crate) const DHCP_RESERVATION: &str = "dhcp_reservation";
+/// REQ: API-906 (T31.20, ADR-1121 point 2) - companion pages registered through the guarded API,
+/// by ID: the body is a `[[companion]]` (the files' companions win).
+pub(crate) const COMPANION: &str = "companion";
 /// Quick rules (T6.12, ADR-067), stored by ID.
 pub(crate) const RULE: &str = "rule";
 /// T7.5 (ADR-069): these may override or hide the files' entry of the same name.
@@ -254,6 +257,8 @@ pub(crate) struct Entries {
     pub(crate) dhcp_pools: Vec<(String, wrendns_config::DhcpPoolConfig)>,
     /// REQ: OPS-008, DSC-919 (T51.3) - the DHCP reservations made through the API, by MAC.
     pub(crate) dhcp_reservations: Vec<(String, wrendns_config::DhcpReservation)>,
+    /// REQ: API-906 (T31.20, ADR-1121) - the companions registered through the guarded API, by ID.
+    pub(crate) companions: Vec<(String, wrendns_config::CompanionConfig)>,
     pub(crate) rules: Vec<wrendns_config::RuleConfig>,
     pub(crate) upstreams: Vec<(String, Ovr<Upstream>)>,
     pub(crate) upstream_groups: Vec<(String, Ovr<UpstreamGroup>)>,
@@ -515,6 +520,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         dns_providers: decode(state, DNS_PROVIDER),
         dhcp_pools: decode(state, DHCP_POOL),
         dhcp_reservations: decode(state, DHCP_RESERVATION),
+        companions: decode(state, COMPANION),
         rules: decode::<wrendns_config::RuleConfig>(state, RULE)
             .into_iter()
             .map(|(_, r)| r)
@@ -901,6 +907,14 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
             continue;
         }
         cfg.dhcp.reservation.push(r.clone());
+    }
+    // REQ: API-906 (T31.20, ADR-1121) - companions registered through the guarded API; one the
+    // files define wins by ID.
+    for (_, c) in &e.companions {
+        if file.companion.iter().any(|f| f.id == c.id) {
+            continue;
+        }
+        cfg.companion.push(c.clone());
     }
     if let Err(v) = wrendns_config::validate_config(&cfg) {
         errs.extend(v.iter().map(ToString::to_string));

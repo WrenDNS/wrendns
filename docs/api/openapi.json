@@ -5679,6 +5679,905 @@
         }
       }
     },
+    "/api/v1/companions": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — list registered companion pages.",
+        "description": "Returns enabled companion menu entries permitted for the caller's role, with `open` computed\nfor the requesting shell origin and transport. Administrators also receive configuration,\ncertificate status, and per-node reachability details. Tokens are never returned.",
+        "operationId": "list_companions",
+        "responses": {
+          "200": {
+            "description": "Registered companion pages for the caller's role and shell origin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionsList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/discover": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — probe a candidate companion's manifest and TLS certificate.",
+        "description": "Connects to the candidate companion on the background `wrendns-companion` thread without\ntouching the DNS hot path, reads `/.well-known/wrendns-companion.json`, inspects the TLS\ncertificate and SPKI fingerprints, and checks whether the proposed managed DNS name collides\nwith an existing record. Interactive admin sessions only; refused to agent tokens and over the\nremote tunnel.",
+        "operationId": "discover_companion",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionDiscoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Discovery result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionDiscovery"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed upstream URL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required; refused to agents.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused address class or member address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Companion unreachable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/keys/rotate": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §8.5) — rotate this node's Ed25519 companion ticket signing key on demand.",
+        "description": "Promotes the next signing key (or generates a fresh Ed25519 key in the sealed secret store),\nkeeps the retired key in the JWKS for 24 hours, and returns the updated JWKS and member list.\nInteractive administrator sessions only; refused to agent tokens and over the remote tunnel.",
+        "operationId": "rotate_companion_keys",
+        "responses": {
+          "200": {
+            "description": "Updated JWKS and member list after rotation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionKeys"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required; refused to agents and over the relay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node secrets store is locked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2) — companion self-configuration and shell origins.",
+        "description": "Authenticated by a companion token (`wdt_…`). Returns this companion's registry entry, issuer,\nanswering node name, whether the cluster is linked to WrenDNS Cloud, and the node-filtered\n`frame_origins` (same-site HTTPS shells), `launch_origins` (all HTTPS shells), and per-member\n`shells`.",
+        "operationId": "companion_self",
+        "responses": {
+          "200": {
+            "description": "Companion self view and shell origins.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionSelf"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/ended-sessions": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.6) — poll ended interactive node sessions for revocation.",
+        "description": "Authenticated by a companion token (`wdt_…`). Returns up to 500 ended-session entries from the\nlast 24 hours (`sid`, `at`, `reason`), oldest first, starting after `since`. A cursor older\nthan 24 hours answers `410 cursor_expired` so the companion resets by calling without `since`.",
+        "operationId": "companion_self_ended_sessions",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Opaque sequence cursor from the previous `ended-sessions` response; omit on first poll or after `410 cursor_expired`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ended session entries and next cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionEndedSessions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Cursor expired (older than 24 hours).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/entitlement": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.13) — fetch this companion's cloud-signed entitlement.",
+        "description": "Authenticated by a companion token (`wdt_…`). Answers `404 not_in_version_1` until the T36.18\nplatform-channel entitlement statements are wired.",
+        "operationId": "companion_self_entitlement",
+        "responses": {
+          "200": {
+            "description": "Cloud-signed companion entitlement statement (active once T36.18 platform channel is wired).",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not active in version 1 (entitlements wait for T36.18).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/introspect": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.13, §7.14.2, Q8) — introspect a companion-scoped API-client token.",
+        "description": "Authenticated by a companion token (`wdt_…`). Returns `active: true` with `sub`, `owner`,\n`name`, capped `role`, and optional `exp` ONLY when `token` is a valid WrenDNS API token whose\nsole scope is `companion:<calling_companion_id>:<max_role>`. Every other token returns\n`{\"active\": false}`.",
+        "operationId": "companion_self_introspect",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionIntrospectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Introspection verdict.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionIntrospectAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/keys": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.5) — cluster Ed25519 JWKS and member list for companions.",
+        "description": "Authenticated by a companion token (`wdt_…`). Returns the Ed25519 public signing keys for this\nnode and reachable cluster members together with the sorted `members` list (`node`, `api`,\n`tls_pins`) so the companion can verify tickets and refresh member membership by majority rule.",
+        "operationId": "companion_self_keys",
+        "responses": {
+          "200": {
+            "description": "Cluster Ed25519 JWKS and member list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionKeys"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node secrets store is locked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/token/rotated": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.5, §8.5) — pull a rotated companion token once.",
+        "description": "Authenticated once with the previous companion token within 24 hours after a cluster member\nremoval. Returns the replacement token once. A second call with the old token revokes both the\nold and new tokens and answers `409 token_already_pulled`.",
+        "operationId": "companion_self_rotated_token",
+        "responses": {
+          "200": {
+            "description": "New companion token (returned once).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionRotatedToken"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rotated token was already pulled; both tokens revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}": {
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — remove a registered companion entry.",
+        "description": "Removes the companion entry and its managed local DNS record from the cluster configuration.\nPass `keepRecord=true` to preserve the managed A/AAAA record as an ordinary local DNS record\nafter unregistration. Interactive admin sessions only; refused to agent tokens and over the\nremote tunnel.",
+        "operationId": "delete_companion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "keepRecord",
+            "in": "query",
+            "description": "Keep the managed DNS record as an ordinary record after removing the companion (default\n`false`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Companion removed."
+          },
+          "404": {
+            "description": "No companion with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.20) — update non-weakening fields of a companion entry.",
+        "description": "Allows an interactive administrator session to rename, disable, reorder pages, or adjust\ntimeouts and certificate warning thresholds on a registered companion. Any change that widens\ntrust, reachability, roles, or re-enables a companion is refused with `409`\n`weakening_needs_guarded` and must go through `/api/v1/guarded/companions`.",
+        "operationId": "patch_companion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated companion entry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionEntry"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No companion with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Weakening change must go through /api/v1/guarded/companions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/pass": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.27, §8.3, §8.10) — mint a Stage 2 browser pass for `/c/<id>/p/<pass>/`.",
+        "description": "Requires an interactive browser session, `Sec-Fetch-Site: same-origin`, a `Host` matching this\nnode's shell origins (`421 misdirected_request` otherwise), HTTPS or strict loopback (`403\ncompanion_needs_https`), `allow_relay = true` on relayed streams (`403 companion_not_relayed`),\n`min_role`, live entitlement for licensed entries, and 10 passes/minute per `(session,\ncompanion)`. The previous pass for `(session, companion)` enters a 60-second grace window.",
+        "operationId": "issue_companion_pass",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionPassRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Fresh pass prefix and rolling expiry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionPassAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid theme value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTPS/loopback required, cross-site refused, non-interactive session, below min_role, not relayed, or unlicensed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Companion not found or disabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "421": {
+            "description": "Request Host is not one of this node's shell origins.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Pass rate limit (10/min per session and companion).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.27, §8.3) — end this session's active pass(es) for `{id}` on route leave.",
+        "description": "Immediately revokes every Stage 2 pass-through URL token issued for the caller's interactive\nbrowser session and companion `{id}`, preventing further proxied requests once the pane closes.",
+        "operationId": "delete_companion_pass",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Active pass(es) for this session and companion ended."
+          },
+          "403": {
+            "description": "Interactive session required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/pass/step-up": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.28, §7.6, §8.9) — step-up re-authentication for a Stage 2 pass-through frame.",
+        "description": "Verifies fresh password/TOTP or OIDC re-auth proof and updates this session's `auth_time` and\n`amr` so subsequent `WrenDNS-Assertion` headers carry the fresh check (30 s cooldown per\ncompanion).",
+        "operationId": "step_up_companion_pass",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionPassStepUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Step-up recorded for subsequent assertions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionPassStepUpAnswer"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Step-up failed, no second factor, or below min_role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Companion not found or disabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Step-up cooldown (30 s per companion).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/ticket": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.4, §7.14.6) — mint a short-lived signed handoff ticket.",
+        "description": "Issues a 60-second compact `EdDSA` JWS ticket bound to the companion's pre-session `nonce` for an\ninteractive browser session over HTTPS (`Sec-Fetch-Site: same-origin` required). Supports\n`purpose: \"signin\"` and `purpose: \"step_up\"` (verifying fresh password/TOTP or OIDC re-auth\nproof, enforcing the 30-second step-up cooldown and 10/minute per-session ticket rate limit).",
+        "operationId": "issue_companion_ticket",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionTicketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed handoff ticket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionTicketAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request or invalid 22-char base64url nonce.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTPS required, non-interactive credential, below min_role, step-up failed, or unlicensed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Companion not found or disabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Ticket rate limit (10/min) or 30 s step-up cooldown.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node secrets store is locked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/token": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.5) — issue or rotate a companion's pairing bundle.",
+        "description": "Generates a new companion token (`wdt_…`), immediately invalidating any previous token for\nthat companion, and returns the version 1 pairing bundle once (including the cluster's current\nmember list, Ed25519 JWKS, `frame_origins`, `launch_origins`, and per-member `shells`).\nInteractive administrator sessions only; refused to agent tokens and over the remote tunnel.",
+        "operationId": "issue_companion_token",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fresh version 1 pairing bundle (shown once).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionPairingBundle"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required; refused to agents and over the relay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No companion with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node secrets store is locked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/config/entries": {
       "get": {
         "tags": [
@@ -23830,8 +24729,1241 @@
           "not_primary",
           "owned_by_category",
           "budget_refused",
-          "confirm_required"
+          "confirm_required",
+          "duplicate_session_cookie",
+          "cross_site_refused",
+          "origin_refused",
+          "managed_by_companion",
+          "weakening_needs_guarded",
+          "companion_not_found",
+          "bad_upstream",
+          "address_refused",
+          "companion_unreachable",
+          "bad_manifest",
+          "name_taken",
+          "companion_needs_cloud_link",
+          "companion_not_licensed",
+          "bad_nonce",
+          "companion_needs_https",
+          "session_not_interactive",
+          "below_min_role",
+          "step_up_failed",
+          "no_second_factor",
+          "step_up_too_soon",
+          "companion_token_refused",
+          "token_invalid",
+          "token_rotated",
+          "companion_removed",
+          "token_already_pulled",
+          "cursor_expired",
+          "not_in_version_1",
+          "origin_null",
+          "companion_not_relayed",
+          "misdirected_request",
+          "pass_expired",
+          "pass_other_node",
+          "bad_path",
+          "body_too_large",
+          "upgrade_unsupported",
+          "redirect_off_companion",
+          "companion_timeout",
+          "companion_busy"
         ]
+      },
+      "CompanionCertInfo": {
+        "type": "object",
+        "description": "Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4).",
+        "required": [
+          "issuer",
+          "notBefore",
+          "notAfter",
+          "daysLeft",
+          "warn"
+        ],
+        "properties": {
+          "daysLeft": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "notAfter": {
+            "type": "string"
+          },
+          "notBefore": {
+            "type": "string"
+          },
+          "warn": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CompanionDiscoverManifest": {
+        "type": "object",
+        "description": "Parsed manifest returned by discovery (§7.14.12).",
+        "required": [
+          "schema",
+          "contract",
+          "id",
+          "name",
+          "version",
+          "publisher",
+          "pages"
+        ],
+        "properties": {
+          "contract": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "iconHint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionPageInfo"
+            }
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "roles": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "schema": {
+            "type": "string"
+          },
+          "sectionHint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionDiscoverRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/discover`.",
+        "required": [
+          "upstream"
+        ],
+        "properties": {
+          "address": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "upstream": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionDiscoverTls": {
+        "type": "object",
+        "description": "TLS certificate metadata returned by discovery (§7.14.2).",
+        "required": [
+          "verifiedByName",
+          "names",
+          "issuer",
+          "notBefore",
+          "notAfter",
+          "daysLeft",
+          "leafSpkiSha256"
+        ],
+        "properties": {
+          "caSpkiSha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "daysLeft": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "leafSpkiSha256": {
+            "type": "string"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notAfter": {
+            "type": "string"
+          },
+          "notBefore": {
+            "type": "string"
+          },
+          "verifiedByName": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CompanionDiscovery": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/discover` (§7.14.2).",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionDiscoverManifest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manifestErrors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "nameHolder": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionNameHolder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposedName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "tls": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionDiscoverTls"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CompanionEndedEntry": {
+        "type": "object",
+        "description": "One ended-session entry rendered for `GET /api/v1/companions/self/ended-sessions` (§7.14.2).",
+        "required": [
+          "sid",
+          "at",
+          "reason"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
+          },
+          "sid": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionEndedSessions": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions/self/ended-sessions` (§7.14.2).",
+        "required": [
+          "node",
+          "cursor",
+          "more",
+          "ended"
+        ],
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "ended": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionEndedEntry"
+            }
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "node": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionEntry": {
+        "type": "object",
+        "description": "One registered companion (`GET /api/v1/companions`, §7.14.2). Viewers and operators receive\nthe menu view (enabled entries within their `min_role`); admins also receive configuration and\nper-node reachability fields. Tokens are never included.",
+        "required": [
+          "id",
+          "label",
+          "icon",
+          "section",
+          "pages",
+          "origin",
+          "open",
+          "state"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowRelay": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "cert": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionCertInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "certWarnDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "checkedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "claims": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "headerTimeoutS": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "managedName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "minRole": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nodes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CompanionNodeHealth"
+            }
+          },
+          "open": {
+            "type": "string",
+            "description": "Computed by the node for the requesting shell origin: `frame`, `tab_signin`, `tab`, or\n`home_only`."
+          },
+          "origin": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionPageInfo"
+            }
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "record": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "section": {
+            "type": "string"
+          },
+          "skewSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "state": {
+            "type": "string",
+            "description": "`available`, `degraded`, `unavailable`, or `licence_ended`."
+          },
+          "tlsPin": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "upstream": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Admin-only fields below (omitted for viewer/operator callers)."
+          }
+        }
+      },
+      "CompanionIntrospectAnswer": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/self/introspect` (§7.14.2).",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "exp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sub": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompanionIntrospectRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/self/introspect` (§7.14.2).",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionJwk": {
+        "type": "object",
+        "description": "One Ed25519 OKP JWK entry in `Keys` and `Pairing` (§7.14.5).",
+        "required": [
+          "kty",
+          "crv",
+          "x",
+          "kid",
+          "alg",
+          "use",
+          "node",
+          "status"
+        ],
+        "properties": {
+          "alg": {
+            "type": "string"
+          },
+          "crv": {
+            "type": "string"
+          },
+          "kid": {
+            "type": "string"
+          },
+          "kty": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "use": {
+            "type": "string"
+          },
+          "x": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionJwks": {
+        "type": "object",
+        "description": "Nested JWK Set inside a pairing bundle (§7.14.5).",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionJwk"
+            }
+          }
+        }
+      },
+      "CompanionKeys": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions/self/keys` and `POST /api/v1/companions/keys/rotate`\n(§7.14.5).",
+        "required": [
+          "schema",
+          "node",
+          "keys",
+          "members",
+          "time"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionJwk"
+            }
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionMemberInfo"
+            }
+          },
+          "node": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "time": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionMemberInfo": {
+        "type": "object",
+        "description": "One cluster member entry in `Keys` and `Pairing` (§7.14.5).",
+        "required": [
+          "node",
+          "api",
+          "tls_pins"
+        ],
+        "properties": {
+          "api": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "node": {
+            "type": "string"
+          },
+          "tls_pins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CompanionNameHolder": {
+        "type": "object",
+        "description": "Existing holder of a proposed managed DNS name (§7.14.2, P3).",
+        "required": [
+          "kind",
+          "detail",
+          "adoptable"
+        ],
+        "properties": {
+          "adoptable": {
+            "type": "boolean",
+            "description": "True only when an ordinary configured A/AAAA record matches the typed `address` and can be\nadopted in the same guarded write (P3)."
+          },
+          "detail": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`record`, `zone`, `hosts`, `device`, `companion`, or `node`."
+          }
+        }
+      },
+      "CompanionNodeHealth": {
+        "type": "object",
+        "description": "Per-node health reading for a companion (T31.20 §8.2).",
+        "required": [
+          "node",
+          "state"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skewSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "state": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionPageInfo": {
+        "type": "object",
+        "description": "A companion menu entry as exposed by `GET /api/v1/companions` and discovery manifests.",
+        "required": [
+          "id",
+          "label",
+          "path"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionPairingBundle": {
+        "type": "object",
+        "description": "Pairing bundle returned once by `POST /api/v1/companions/{id}/token` (§7.14.5).",
+        "required": [
+          "schema",
+          "contract",
+          "companion_id",
+          "label",
+          "issuer",
+          "token",
+          "upstream",
+          "members",
+          "jwks",
+          "frame_origins",
+          "launch_origins",
+          "shells",
+          "created_at"
+        ],
+        "properties": {
+          "companion_id": {
+            "type": "string"
+          },
+          "contract": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "frame_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "jwks": {
+            "$ref": "#/components/schemas/CompanionJwks"
+          },
+          "label": {
+            "type": "string"
+          },
+          "launch_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionMemberInfo"
+            }
+          },
+          "prefix_shape": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: API-906 (T31.27, §8.2) — Stage 2 pass-through prefix shape (`/c/<id>/p/{pass}/`)."
+          },
+          "schema": {
+            "type": "string"
+          },
+          "shells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionShellOrigins"
+            }
+          },
+          "token": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionPassAnswer": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3).",
+        "required": [
+          "prefix",
+          "expires",
+          "maxExpires"
+        ],
+        "properties": {
+          "expires": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxExpires": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "prefix": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionPassRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3).",
+        "properties": {
+          "theme": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompanionPassStepUpAnswer": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/{id}/pass/step-up` (Stage 2, §7.6, §8.9).",
+        "required": [
+          "authTime",
+          "amr"
+        ],
+        "properties": {
+          "amr": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "authTime": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "CompanionPassStepUpRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/{id}/pass/step-up` (Stage 2, §7.6, §8.9).",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reauth": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionTicketReauth"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requireSecondFactor": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompanionPatch": {
+        "type": "object",
+        "description": "Request body of `PATCH /api/v1/companions/{id}` — non-weakening changes only (§7.14.2, §8.2).\nSending any weakening field (or `enabled: true`) is refused with `409 weakening_needs_guarded`.",
+        "properties": {
+          "address": {},
+          "allowRelay": {},
+          "blockedPaths": {},
+          "certWarnDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "claims": {},
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "headerTimeoutS": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "minRole": {},
+          "pages": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CompanionPageInfo"
+            }
+          },
+          "product": {},
+          "record": {},
+          "requestHeaders": {},
+          "scopes": {},
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tlsPin": {},
+          "upstream": {}
+        }
+      },
+      "CompanionRotatedToken": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/self/token/rotated` (§7.14.2).",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionSelf": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions/self` (§7.14.2).",
+        "required": [
+          "schema",
+          "contract",
+          "companion_id",
+          "label",
+          "issuer",
+          "node",
+          "enabled",
+          "upstream",
+          "record",
+          "min_role",
+          "claims",
+          "scopes",
+          "linked",
+          "frame_origins",
+          "launch_origins",
+          "shells",
+          "time"
+        ],
+        "properties": {
+          "claims": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "companion_id": {
+            "type": "string"
+          },
+          "contract": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "frame_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "launch_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "linked": {
+            "type": "boolean"
+          },
+          "min_role": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "product": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` in version 1 (entitlements wait for T36.18, §7.14.13)."
+          },
+          "record": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "shells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionShellOrigins"
+            }
+          },
+          "time": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionShellOrigins": {
+        "type": "object",
+        "description": "Per-member shell origins exposed in `Self` and `Pairing` (§7.14.2, §7.14.5).",
+        "required": [
+          "node",
+          "frame",
+          "launch"
+        ],
+        "properties": {
+          "frame": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "launch": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "node": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionTicketAnswer": {
+        "type": "object",
+        "description": "Answer of `POST /api/v1/companions/{id}/ticket` (§7.14.2).",
+        "required": [
+          "ticket",
+          "sid",
+          "expires_at",
+          "session_exp"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "session_exp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sid": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionTicketReauth": {
+        "type": "object",
+        "description": "Step-up re-authentication credentials supplied in `TicketRequest.reauth` (§7.14.2).",
+        "properties": {
+          "oidc_proof": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "otp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompanionTicketRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/companions/{id}/ticket` (§7.14.2).",
+        "required": [
+          "nonce",
+          "purpose"
+        ],
+        "properties": {
+          "action": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reauth": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionTicketReauth"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "require_second_factor": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompanionsList": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions`.",
+        "required": [
+          "companions"
+        ],
+        "properties": {
+          "companions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionEntry"
+            }
+          },
+          "homeDomain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cluster's home domain (when configured) so the UI knows whether managed names can be\nproposed."
+          }
+        }
       },
       "ConfigChange": {
         "type": "object",
@@ -31429,6 +33561,13 @@
                 "source"
               ],
               "properties": {
+                "managedBy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named\ncompanion entry and cannot be edited or deleted through `/api/v1/records`."
+                },
                 "name": {
                   "type": "string",
                   "example": "nas.home.arpa"
@@ -34007,6 +36146,13 @@
           "source"
         ],
         "properties": {
+          "managedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named\ncompanion entry and cannot be edited or deleted through `/api/v1/records`."
+          },
           "name": {
             "type": "string",
             "example": "nas.home.arpa"

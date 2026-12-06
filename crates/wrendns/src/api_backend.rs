@@ -5255,6 +5255,180 @@ impl Backend for ApiBackend {
         self.src.guarded.get().and_then(|e| e.pending_proxies())
     }
 
+    // REQ: API-906 (T31.20; ADR-1121) — enabled companion origins for shell CSP `frame-src`.
+    fn companion_origins(&self) -> Vec<String> {
+        self.src
+            .config
+            .load()
+            .companion
+            .iter()
+            .filter(|c| c.enabled)
+            .filter_map(wrendns_config::CompanionConfig::upstream_origin)
+            .collect()
+    }
+
+    fn companions(&self, is_admin: bool) -> wrendns_api::companions_api::CompanionsList {
+        crate::companions::list_for_api(&self.src, is_admin)
+    }
+
+    fn companion_discover(
+        &self,
+        req: wrendns_api::companions_api::CompanionDiscoverRequest,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionDiscovery, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move {
+            let cfg = src.config.load_full();
+            let file_cfg = src.file_config.load_full();
+            let device_names = src.pipeline.device_names.load_full();
+            let member_ips = crate::companions::member_ips_of(&src);
+            src.companions
+                .discover(req, &cfg, &file_cfg, &device_names, member_ips)
+                .await
+        })
+    }
+
+    fn companion_patch(
+        &self,
+        id: String,
+        patch: wrendns_api::companions_api::CompanionPatch,
+        by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionEntry, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companions::patch_companion(&src, id, patch, by).await })
+    }
+
+    fn companion_delete(
+        &self,
+        id: String,
+        keep_record: bool,
+        by: String,
+    ) -> BoxFuture<Result<(), Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(
+            async move { crate::companions::delete_companion(&src, id, keep_record, by).await },
+        )
+    }
+
+    fn companion_ticket_precheck(
+        &self,
+        id: &str,
+        role: wrendns_api::auth::Role,
+    ) -> Result<(), Problem> {
+        crate::companion_keys::ticket_precheck(&self.src, id, role)
+    }
+
+    fn companion_sign_ticket(
+        &self,
+        req: wrendns_api::companions_api::CompanionTicketSignInput,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionTicketAnswer, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::sign_ticket(&src, req) })
+    }
+
+    fn companion_self(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionSelf, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::build_self(&src, &id).await })
+    }
+
+    fn companion_keys(
+        &self,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::build_keys(&src).await })
+    }
+
+    fn companion_rotate_keys(
+        &self,
+        _by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::rotate_keys(&src).await })
+    }
+
+    fn companion_issue_token(
+        &self,
+        id: String,
+        _by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionPairingBundle, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::issue_pairing_bundle(&src, &id).await })
+    }
+
+    fn companion_registry_id(&self) -> Option<(String, String)> {
+        let id = crate::companion_keys::ensure_registry_id(&self.src).ok()?;
+        Some((crate::companion_keys::node_name_of(&self.src), id))
+    }
+
+    fn companion_member_removed(&self) {
+        crate::companion_keys::on_member_removed(&self.src);
+    }
+
+    fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {
+        crate::companion_keys::verify_shell_origin(&self.src, host, https, relayed).is_some()
+    }
+
+    fn companion_pass_precheck(
+        &self,
+        id: &str,
+        role: wrendns_api::auth::Role,
+        relayed: bool,
+    ) -> Result<(), Problem> {
+        crate::companion_keys::ticket_precheck(&self.src, id, role)?;
+        if relayed {
+            let cfg = self.src.config.load();
+            let allowed = cfg
+                .companion
+                .iter()
+                .find(|c| c.id.as_str() == id && c.enabled)
+                .is_some_and(|c| c.allow_relay);
+            if !allowed {
+                return Err(Problem::new(
+                    wrendns_api::problem::Code::CompanionNotRelayed,
+                    format!("companion `{id}` is not enabled through WrenDNS Cloud"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn companion_create_pass(
+        &self,
+        input: wrendns_api::companions_api::CompanionPassInput,
+    ) -> Result<wrendns_api::companions_api::CompanionPassAnswer, Problem> {
+        self.companion_pass_precheck(&input.companion_id, input.role, input.relayed)?;
+        let tenant = crate::companion_keys::cloud_tenant_of(&self.src);
+        self.src.companions.proxy.passes.create(input, tenant)
+    }
+
+    fn companion_delete_pass(&self, id: &str, session_id_hash: &[u8]) {
+        self.src
+            .companions
+            .proxy
+            .passes
+            .revoke_for_session_companion(id, session_id_hash);
+    }
+
+    fn companion_shell_origins_for_csp(
+        &self,
+        host: &str,
+        https: bool,
+        relayed: bool,
+        has_forwarding: bool,
+    ) -> Vec<String> {
+        // §8.10: if forwarding headers arrive when no proxy public_url is listed, or if Host is
+        // not a verified shell origin, fall back to today's CSP so the UI keeps working.
+        if has_forwarding && self.src.config.load().api.public_url.is_none() {
+            return Vec::new();
+        }
+        if crate::companion_keys::verify_shell_origin(&self.src, host, https, relayed).is_none() {
+            return Vec::new();
+        }
+        crate::companion_keys::shell_origins_of(&self.src, https, relayed)
+    }
+
     // REQ: OPS-004 (ADR-046) — "Check now" in Settings.
     fn check_updates(
         &self,
@@ -7276,6 +7450,23 @@ fn plan_managed(
         return Err(Problem::invalid("the name is empty"));
     }
     let file = plan_files(src);
+    // REQ: API-906 (T31.20, §7.3) — a local DNS name owned by a managed `[[companion]]` cannot be
+    // edited or deleted through `/api/v1/records/{name}` (`409 managed_by_companion`).
+    if w.kind == ManagedKind::Record {
+        let running = src.config.load();
+        if let Some(comp) = running.companion.iter().find(|c| {
+            c.record == wrendns_config::CompanionRecord::Managed
+                && !c.address.is_empty()
+                && c.upstream_host()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&name))
+        }) {
+            return Err(Problem::new(
+                Code::ManagedByCompanion,
+                format!("`{name}` is managed by companion `{}`", comp.label),
+            )
+            .hint("Edit or remove this companion in Settings → Companions."));
+        }
+    }
     let in_files = match w.kind {
         ManagedKind::Record => file
             .record
@@ -9171,8 +9362,41 @@ impl ApiBackend {
                     } else {
                         "file".into()
                     },
+                    managed_by: None,
                 }),
             }
+        }
+        // REQ: API-906 (T31.20, §7.3) — surface companion-managed A/AAAA records read-only on the
+        // Names page (`Managed by companion <label>`).
+        for c in &cfg.companion {
+            if c.record != wrendns_config::CompanionRecord::Managed || c.address.is_empty() {
+                continue;
+            }
+            let Some(host) = c.upstream_host() else {
+                continue;
+            };
+            if out.iter().any(|n| n.name.eq_ignore_ascii_case(&host)) {
+                continue;
+            }
+            let records = c
+                .address
+                .iter()
+                .map(|ip| RecordInput {
+                    rtype: match ip {
+                        std::net::IpAddr::V4(_) => "A".into(),
+                        std::net::IpAddr::V6(_) => "AAAA".into(),
+                    },
+                    value: ip.to_string(),
+                    ttl: Some(300),
+                    node_only: false,
+                })
+                .collect();
+            out.push(LocalName {
+                name: host,
+                records,
+                source: "companion".into(),
+                managed_by: Some(c.label.to_string()),
+            });
         }
         out
     }

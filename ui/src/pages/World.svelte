@@ -28,7 +28,8 @@
     upstreamsOnly,
     whyUnavailable,
     type World,
-  } from '../lib/world';
+  } from '../lib/world-core';
+  import { ensureWorldAtlas, worldAtlas } from '../lib/world-atlas.svelte';
   import { HOME_COUNTRY_LINK } from '../lib/home-link';
 
   const nodeFilter = $derived(route.params.get('node') ?? '');
@@ -97,14 +98,22 @@
     };
   });
 
-  const land = landPath();
+  $effect(() => {
+    ensureWorldAtlas();
+  });
+
+  const land = $derived(worldAtlas.ready ? landPath() : '');
   const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined;
   const w = $derived<World | null>(
     raw ? { ...raw, regions: raw.regions.filter((r) => !healthFilter || r.health === healthFilter) } : null,
   );
-  const placed = $derived(w ? place(w, { maxAnimated: animatedBudget(cores) }) : null);
+  const placed = $derived(worldAtlas.ready && w ? place(w, { maxAnimated: animatedBudget(cores) }) : null);
   // The upstreams in three groups (on a country, anycast, not placed); one point per country.
-  const groups = $derived(groupUpstreams(w && showUpstreams ? w.markers.filter((m) => !healthFilter || m.health === healthFilter) : []));
+  const groups = $derived(
+    worldAtlas.ready
+      ? groupUpstreams(w && showUpstreams ? w.markers.filter((m) => !healthFilter || m.health === healthFilter) : [])
+      : { countries: [], anycast: [], unplaced: [] },
+  );
   const markers = $derived(placed ? placeMarkers(groups, placed.arcs.map((a) => a.cc)) : []);
   const anyUpstreams = $derived(groups.countries.length + groups.anycast.length + groups.unplaced.length > 0);
   let activeCc = $state('');
@@ -122,7 +131,7 @@
   const anyCities = $derived(!!w && w.regions.some((r) => (r.cities ?? []).length > 0));
   const cities = $derived(w ? cityRows(w) : []);
   const owners = $derived(raw?.owners ?? []);
-  const drawable = $derived(!!raw && (raw.available || raw.markers.length > 0));
+  const drawable = $derived(worldAtlas.ready && !!raw && (raw.available || raw.markers.length > 0));
 </script>
 
 <div class="page worldpage">
@@ -419,9 +428,6 @@
 </div>
 
 <style>
-  .filters {
-    gap: 10px;
-  }
   .worldscroll {
     overflow-x: auto;
     padding-bottom: 4px;
@@ -487,9 +493,6 @@
     cursor: pointer;
     text-align: left;
   }
-  .worldfig figcaption {
-    margin-bottom: 6px;
-  }
   svg {
     display: block;
     width: 100%;
@@ -504,44 +507,6 @@
     fill: none;
     stroke: var(--border);
     stroke-width: 1.2;
-  }
-  .pulse {
-    fill: none;
-    stroke-linecap: round;
-    opacity: 0.95;
-  }
-  .pulse.green {
-    stroke: var(--ok);
-  }
-  .pulse.yellow {
-    stroke: var(--warn);
-  }
-  .pulse.red {
-    stroke: var(--bad);
-  }
-  .pulse.idle {
-    stroke: var(--muted);
-  }
-  .pulse.run {
-    animation: worldflow var(--secs) linear infinite;
-    animation-delay: var(--delay);
-  }
-  .paused .pulse.run {
-    animation-play-state: paused;
-  }
-  @keyframes worldflow {
-    from {
-      stroke-dashoffset: 0;
-    }
-    to {
-      stroke-dashoffset: calc(var(--period) * -1);
-    }
-  }
-  /* Reduced motion: nothing moves, whatever the script thinks. */
-  @media (prefers-reduced-motion: reduce) {
-    .pulse.run {
-      animation: none;
-    }
   }
   /* The drawing is scaled to the page's width; --k undoes that for text, so a label is the page's
      label size (not a size that grows with the window) and its halo keeps the same width. */
@@ -602,64 +567,11 @@
   .marker.idle .diamond {
     stroke: var(--muted);
   }
-  .legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 14px;
-    align-items: center;
-    margin: 10px 0 0;
-  }
-  .lg {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-  .lg path {
-    fill: none;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke: currentColor;
-  }
   .lg svg {
     min-width: 0;
   }
-  .lg.green {
-    color: var(--ok-strong);
-  }
-  .lg.yellow {
-    color: var(--warn-strong);
-  }
-  .lg.red {
-    color: var(--bad-strong);
-  }
-  .lg.idle,
   .lg.marker-lg {
     color: var(--muted);
-  }
-  .tabletitle {
-    font-size: 14px;
-    margin: 4px 0 8px;
-  }
-  .tablewrap {
-    overflow-x: auto;
-    margin-bottom: 14px;
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-    min-width: 0;
-  }
-  th,
-  td {
-    text-align: left;
-    padding: 5px 8px;
-    border-bottom: 1px solid var(--surface-2);
-  }
-  .num {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
   }
   .attribution {
     margin: 12px 0 0;

@@ -502,9 +502,6 @@
       grid-template-columns: minmax(0, 1fr) 320px;
     }
   }
-  .filters {
-    gap: 10px;
-  }
   .pill-field input {
     border: 0;
     border-radius: var(--radius-full);
@@ -520,9 +517,6 @@
   }
   .mapfig {
     margin: 0;
-  }
-  .mapfig figcaption {
-    margin-bottom: 6px;
   }
   /* Only the map itself: the legend's and the panel's icons keep their own 16 px (fork #25). */
   .mapscroll > svg {
@@ -544,44 +538,6 @@
   }
   .track.structural {
     stroke-dasharray: 2 4;
-  }
-  .pulse {
-    fill: none;
-    stroke-linecap: round;
-    opacity: 0.95;
-  }
-  .pulse.green {
-    stroke: var(--ok);
-  }
-  .pulse.yellow {
-    stroke: var(--warn);
-  }
-  .pulse.red {
-    stroke: var(--bad);
-  }
-  .pulse.idle {
-    stroke: var(--muted);
-  }
-  .pulse.run {
-    animation: mapflow var(--secs) linear infinite;
-    animation-delay: var(--delay);
-  }
-  .paused .pulse.run {
-    animation-play-state: paused;
-  }
-  @keyframes mapflow {
-    from {
-      stroke-dashoffset: 0;
-    }
-    to {
-      stroke-dashoffset: calc(var(--period) * -1);
-    }
-  }
-  /* Reduced motion: nothing moves, whatever the script thinks. */
-  @media (prefers-reduced-motion: reduce) {
-    .pulse.run {
-      animation: none;
-    }
   }
   .ratelabel {
     font-size: 12px;
@@ -657,24 +613,11 @@
     font-size: 12px;
     fill: var(--muted);
   }
-  .legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 14px;
-    align-items: center;
-    margin: 10px 0 0;
-  }
-  .lg {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
   .hicon {
     width: 16px;
     height: 16px;
     flex: none;
   }
-  .lg path,
   .hbadge path {
     fill: none;
     stroke-width: 1.8;
@@ -682,19 +625,15 @@
     stroke-linejoin: round;
     stroke: currentColor;
   }
-  .lg.green,
   .hbadge.green {
     color: var(--ok-strong);
   }
-  .lg.yellow,
   .hbadge.yellow {
     color: var(--warn-strong);
   }
-  .lg.red,
   .hbadge.red {
     color: var(--bad-strong);
   }
-  .lg.idle,
   .hbadge.idle {
     color: var(--muted);
   }
@@ -704,29 +643,6 @@
     gap: 4px;
     font-weight: 600;
     margin-right: 8px;
-  }
-  .tabletitle {
-    font-size: 14px;
-    margin: 4px 0 8px;
-  }
-  .tablewrap {
-    overflow-x: auto;
-    margin-bottom: 14px;
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-  }
-  th,
-  td {
-    text-align: left;
-    padding: 5px 8px;
-    border-bottom: 1px solid var(--surface-2);
-  }
-  .num {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
   }
   .nodepanel h3 {
     font-size: 13px;

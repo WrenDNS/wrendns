@@ -1010,6 +1010,7 @@ impl Auth {
                 client: None,
             }),
             display: None,
+            companion: None,
         })
     }
 

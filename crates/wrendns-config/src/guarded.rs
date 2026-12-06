@@ -289,7 +289,21 @@ static REAL: &[Row] = &[
         weakens: always,
         test_only: false,
     },
+    // REQ: API-906, API-902 (T31.20; ADR-1121 point 3, amends ADR-956 point 5) — cluster-wide
+    // companion registry: adding an entry or widening upstream/pin/scopes/claims/role/relay.
+    Row {
+        id: COMPANIONS,
+        label: "Companion pages",
+        paths: &["companion"],
+        mode: Mode::Immediate,
+        proof: None,
+        weakens: crate::companion::companion_widened,
+        test_only: false,
+    },
 ];
+
+/// The ID of the cluster-wide companion registry row (T31.20, API-906).
+pub const COMPANIONS: &str = "companions";
 
 /// The ID of the DHCP serving switch-on row (T51.3 stage 3, OPS-905).
 pub const DHCP_SERVE: &str = "dhcp-serve";

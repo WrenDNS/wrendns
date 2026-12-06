@@ -1,0 +1,936 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: API-906 (T31.21, ADR-1121 points 6, 8, 12; §7.14.2–7.14.6, §8.5, §8.12) — Companion
+//! token lifecycle (`wdt_<id>_<secret>`), 30-day removal tombstones, member-removal rotation &
+//! single-use pull, 24-hour ended-sessions cursor ring, deterministic `sid` derivation, per-session
+//! ticket rate limits and 30 s step-up cooldowns, and OIDC step-up proof tokens.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::{IpAddr, Ipv6Addr};
+use std::sync::{Mutex, PoisonError};
+
+use axum::http::Method;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ring::digest::{SHA256, digest};
+use serde::{Deserialize, Serialize};
+use wrendns_store::state::State;
+
+use super::{Principal, Role, Via, crypto};
+use crate::problem::{Code, Problem};
+
+/// Meta key storing active companion tokens and 30-day removal tombstones in `state.db`.
+const TOKENS_META_KEY: &str = "companion.tokens";
+/// Meta key storing the 24-hour ended-sessions ring in `state.db`.
+const ENDED_META_KEY: &str = "companion.ended_sessions";
+
+/// How long an old token stays valid solely for `POST /api/v1/companions/self/token/rotated` (§8.5).
+pub const ROTATED_PULL_WINDOW_SECS: u64 = 24 * 3600;
+/// How long a removed companion's token hash is kept as a tombstone (§7.14.12).
+pub const TOMBSTONE_TTL_SECS: u64 = 30 * 86_400;
+/// How long ended session records are kept for `GET /api/v1/companions/self/ended-sessions` (§7.14.2).
+pub const ENDED_RETENTION_SECS: u64 = 24 * 3600;
+/// Maximum entries returned in one `ended-sessions` response (§7.14.2).
+pub const ENDED_PAGE_LIMIT: usize = 500;
+/// Safety bound on retained ended-session entries in `state.db`.
+const ENDED_MAX_STORED: usize = 20_000;
+/// Maximum ticket requests per minute per `(session, companion)` (§7.14.2).
+pub const TICKET_RATE_PER_MINUTE: usize = 10;
+/// Maximum pass requests per minute per `(session, companion)` (§8.3).
+pub const PASS_RATE_PER_MINUTE: usize = 10;
+/// Window over which a session's client addresses remain valid for pass binding (§8.3).
+pub const SESSION_IP_WINDOW_SECS: u64 = 3600;
+/// Maximum distinct normalized addresses retained per session for pass binding (§8.3).
+pub const SESSION_IP_MAX: usize = 4;
+/// Minimum seconds between step-up dialogs for the same `(session, companion)` (§7.14.2).
+pub const STEP_UP_COOLDOWN_SECS: u64 = 30;
+/// Lifetime of a single-use OIDC step-up proof returned to the shell (§7.14.2).
+pub const OIDC_STEP_UP_PROOF_TTL_SECS: u64 = 60;
+
+/// Built-in companion token principal grant (`companion:<id>`, role Operator; §8.2, §8.12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompanionGrant {
+    pub companion_id: String,
+    pub scopes: BTreeSet<String>,
+    /// True when the presented bearer is a rotated-out token within its 24h pull window:
+    /// allowed ONLY on `POST /api/v1/companions/self/token/rotated`; every other route answers
+    /// `401 token_rotated`.
+    pub rotated_pull_only: bool,
+}
+
+/// One ended-session entry rendered for `GET /api/v1/companions/self/ended-sessions` (§7.14.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct CompanionEndedEntry {
+    pub sid: String,
+    pub at: u64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredTokens {
+    /// Active companion token records keyed by `companion_id`.
+    #[serde(default)]
+    entries: BTreeMap<String, StoredTokenEntry>,
+    /// 30-day tombstones for removed companions: `(token_id, secret_hash_hex, expires_at)`.
+    #[serde(default)]
+    tombstones: Vec<StoredTombstone>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredTokenEntry {
+    token_id: String,
+    secret_hash: Vec<u8>,
+    scopes: Vec<String>,
+    created_at: u64,
+    /// When rotated by a member removal: old token credentials valid only for one pull within 24h.
+    #[serde(default)]
+    rotated_old_id: Option<String>,
+    #[serde(default)]
+    rotated_old_hash: Option<Vec<u8>>,
+    #[serde(default)]
+    rotated_expires: u64,
+    #[serde(default)]
+    rotated_pulled: bool,
+    /// Cleared immediately once pulled (or when expired/revoked).
+    #[serde(default)]
+    pending_new_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredTombstone {
+    token_id: String,
+    secret_hash: Vec<u8>,
+    expires_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredEnded {
+    #[serde(default)]
+    next_seq: u64,
+    /// Highest sequence dropped by retention pruning; any `since < floor_seq` returns 410.
+    #[serde(default)]
+    floor_seq: u64,
+    #[serde(default)]
+    entries: Vec<StoredEndedRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredEndedRow {
+    seq: u64,
+    /// Raw session `id_hash` bytes (never the cookie).
+    session_hash: Vec<u8>,
+    at: u64,
+    reason: String,
+}
+
+#[derive(Debug, Clone)]
+struct OidcStepUpProof {
+    user_id: i64,
+    session_hash: Vec<u8>,
+    mfa: bool,
+    expires: u64,
+}
+
+/// REQ: API-906 (T31.21, §8.5) — deterministic 22-character unpadded base64url session identifier
+/// scoped to `(registry_id, companion_id, session_id_hash)`.
+#[must_use]
+pub fn companion_sid(registry_id: &str, companion_id: &str, session_id_hash: &[u8]) -> String {
+    let mut input = Vec::with_capacity(
+        b"wrendns/companion/sid/v1".len()
+            + registry_id.len()
+            + companion_id.len()
+            + session_id_hash.len()
+            + 2,
+    );
+    input.extend_from_slice(b"wrendns/companion/sid/v1");
+    input.extend_from_slice(registry_id.as_bytes());
+    input.push(0);
+    input.extend_from_slice(companion_id.as_bytes());
+    input.push(0);
+    input.extend_from_slice(session_id_hash);
+    let d = digest(&SHA256, &input);
+    URL_SAFE_NO_PAD.encode(&d.as_ref()[..16])
+}
+
+/// REQ: API-906 (T31.21, §7.14.1, §7.14.2) — checks that `nonce` is exactly 22 unpadded base64url
+/// characters decoding to 16 bytes.
+#[must_use]
+pub fn valid_nonce(nonce: &str) -> bool {
+    if nonce.len() != 22
+        || !nonce
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return false;
+    }
+    URL_SAFE_NO_PAD
+        .decode(nonce)
+        .is_ok_and(|bytes| bytes.len() == 16)
+}
+
+/// REQ: API-906 (T31.21, §7.14.2, §8.12) — whether a companion token is permitted to call
+/// `method path`. Everything outside `/api/v1/companions/self*` and the companion's granted scopes
+/// is refused with `403 companion_token_refused`.
+#[must_use]
+pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> bool {
+    let p = path.trim_end_matches('/');
+    if grant.rotated_pull_only {
+        return *method == Method::POST && p == "/api/v1/companions/self/token/rotated";
+    }
+    let read = *method == Method::GET || *method == Method::HEAD;
+    if read
+        && matches!(
+            p,
+            "/api/v1/companions/self"
+                | "/api/v1/companions/self/keys"
+                | "/api/v1/companions/self/ended-sessions"
+                | "/api/v1/companions/self/entitlement"
+        )
+    {
+        return true;
+    }
+    if *method == Method::POST
+        && matches!(
+            p,
+            "/api/v1/companions/self/introspect" | "/api/v1/companions/self/token/rotated"
+        )
+    {
+        return true;
+    }
+    if read
+        && grant.scopes.contains("dns:queries:read")
+        && matches!(
+            p,
+            "/api/v1/queries" | "/api/v1/queries/stream" | "/api/v1/analytics/vqlog"
+        )
+    {
+        return true;
+    }
+    if read
+        && grant.scopes.contains("cmdb:observe")
+        && matches!(
+            p,
+            "/api/v1/observations"
+                | "/api/v1/observations/snapshot"
+                | "/api/v1/observations/status"
+        )
+    {
+        return true;
+    }
+    if *method == Method::PUT
+        && grant.scopes.contains("cmdb:writeback")
+        && p.strip_prefix("/api/v1/clients/")
+            .and_then(|r| r.strip_suffix("/cmdb-hint"))
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        return true;
+    }
+    if read && grant.scopes.contains("ops:cmdb_export") && p == "/api/v1/cmdb/export" {
+        return true;
+    }
+    if *method == Method::POST
+        && grant.companion_id == "cmdb"
+        && grant.scopes.contains("cmdb:alert")
+        && p == "/api/v1/alerts/companion"
+    {
+        return true;
+    }
+    false
+}
+
+type SessionStepUpMap = HashMap<Vec<u8>, (u64, Vec<String>)>;
+type SessionIpMap = HashMap<Vec<u8>, Vec<(IpAddr, u64)>>;
+
+/// Companion token, ended-session, rate-limit, step-up, and Stage 2 session-address state
+/// attached to [`super::Auth`].
+#[derive(Debug, Default)]
+pub(crate) struct CompanionAuthStore {
+    tokens_lock: Mutex<()>,
+    ended_lock: Mutex<()>,
+    ticket_rates: Mutex<HashMap<(String, String), Vec<u64>>>,
+    pass_rates: Mutex<HashMap<(String, String), Vec<u64>>>,
+    step_up_last: Mutex<HashMap<(String, String), u64>>,
+    /// Most recent step-up `(auth_time, amr)` per session hash so B4 assertions carry fresh
+    /// step-up proof after the node's dialog succeeds (§7.6, §8.9).
+    session_step_up: Mutex<SessionStepUpMap>,
+    /// Up to [`SESSION_IP_MAX`] normalized client addresses seen for each session in the last
+    /// [`SESSION_IP_WINDOW_SECS`] (§8.3 pass address binding).
+    session_ips: Mutex<SessionIpMap>,
+    oidc_proofs: Mutex<HashMap<String, OidcStepUpProof>>,
+}
+
+/// REQ: API-906 (T31.27, §8.3) — normalizes a client IP for pass address binding: canonicalizes
+/// IPv4-mapped IPv6 addresses, leaves IPv4 intact, and masks IPv6 to its `/64` prefix.
+#[must_use]
+pub fn normalize_pass_ip(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            let masked = u128::from(v6) & !0xffff_ffff_ffff_ffff_u128;
+            IpAddr::V6(Ipv6Addr::from(masked))
+        }
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)] // used as `.map_err(db_err)`
+fn db_err(e: wrendns_store::state::StateError) -> Problem {
+    Problem::internal(format!("{e}"))
+}
+
+fn load_tokens(state: &State) -> Result<StoredTokens, Problem> {
+    let raw = state.meta_get(TOKENS_META_KEY).map_err(db_err)?;
+    match raw {
+        None => Ok(StoredTokens::default()),
+        Some(text) => serde_json::from_str(&text)
+            .map_err(|e| Problem::internal(format!("corrupt companion token metadata: {e}"))),
+    }
+}
+
+fn save_tokens(state: &State, stored: &StoredTokens) -> Result<(), Problem> {
+    let text = serde_json::to_string(stored)
+        .map_err(|e| Problem::internal(format!("serialize companion tokens: {e}")))?;
+    state.meta_set(TOKENS_META_KEY, Some(&text)).map_err(db_err)
+}
+
+fn load_ended(state: &State) -> Result<StoredEnded, Problem> {
+    let raw = state.meta_get(ENDED_META_KEY).map_err(db_err)?;
+    match raw {
+        None => Ok(StoredEnded::default()),
+        Some(text) => serde_json::from_str(&text)
+            .map_err(|e| Problem::internal(format!("corrupt ended-sessions metadata: {e}"))),
+    }
+}
+
+fn save_ended(state: &State, stored: &StoredEnded) -> Result<(), Problem> {
+    let text = serde_json::to_string(stored)
+        .map_err(|e| Problem::internal(format!("serialize ended sessions: {e}")))?;
+    state.meta_set(ENDED_META_KEY, Some(&text)).map_err(db_err)
+}
+
+fn parse_wdt(presented: &str) -> Option<(&str, &str)> {
+    let rest = presented.trim().strip_prefix("wdt_")?;
+    let (id, secret) = rest.split_at_checked(16)?;
+    let secret = secret.strip_prefix('_')?;
+    if secret.is_empty() {
+        return None;
+    }
+    Some((id, secret))
+}
+
+fn prune_ended(stored: &mut StoredEnded, now: u64) {
+    let cutoff = now.saturating_sub(ENDED_RETENTION_SECS);
+    while stored.entries.first().is_some_and(|e| e.at < cutoff) {
+        let dropped = stored.entries.remove(0);
+        stored.floor_seq = stored.floor_seq.max(dropped.seq);
+    }
+    if stored.entries.len() > ENDED_MAX_STORED {
+        let drop_n = stored.entries.len() - ENDED_MAX_STORED;
+        if let Some(last_dropped) = stored.entries.get(drop_n - 1) {
+            stored.floor_seq = stored.floor_seq.max(last_dropped.seq);
+        }
+        stored.entries.drain(0..drop_n);
+    }
+}
+
+impl CompanionAuthStore {
+    /// Generates and stores a new companion token (`wdt_<id>_<secret>`), invalidating any prior
+    /// token immediately (admin registration or `POST /api/v1/companions/{id}/token`).
+    pub(crate) fn issue_token(
+        &self,
+        state: &State,
+        companion_id: &str,
+        scopes: &[String],
+        now: u64,
+    ) -> Result<String, Problem> {
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stored = load_tokens(state)?;
+        stored.tombstones.retain(|t| t.expires_at > now);
+        let token_id = crypto::random_id();
+        let secret = crypto::random_secret();
+        let raw = format!("wdt_{token_id}_{secret}");
+        let entry = StoredTokenEntry {
+            token_id,
+            secret_hash: crypto::secret_hash(&secret),
+            scopes: normalize_scopes(scopes),
+            created_at: now,
+            rotated_old_id: None,
+            rotated_old_hash: None,
+            rotated_expires: 0,
+            rotated_pulled: false,
+            pending_new_token: None,
+        };
+        stored.entries.insert(companion_id.to_owned(), entry);
+        save_tokens(state, &stored)?;
+        Ok(raw)
+    }
+
+    /// Updates a companion's granted scopes without rotating its token (guarded non-rotation edit).
+    pub(crate) fn update_scopes(
+        &self,
+        state: &State,
+        companion_id: &str,
+        scopes: &[String],
+    ) -> Result<(), Problem> {
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stored = load_tokens(state)?;
+        if let Some(entry) = stored.entries.get_mut(companion_id) {
+            entry.scopes = normalize_scopes(scopes);
+            save_tokens(state, &stored)?;
+        }
+        Ok(())
+    }
+
+    /// REQ: API-906 (T31.21, §8.5) — rotates a companion's token after a cluster member removal,
+    /// keeping the previous token valid solely for one `POST /self/token/rotated` pull for 24h.
+    pub(crate) fn rotate_on_member_removal(
+        &self,
+        state: &State,
+        companion_id: &str,
+        scopes: &[String],
+        now: u64,
+    ) -> Result<Option<String>, Problem> {
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stored = load_tokens(state)?;
+        stored.tombstones.retain(|t| t.expires_at > now);
+        let Some(prev) = stored.entries.get(companion_id).cloned() else {
+            return Ok(None);
+        };
+        let token_id = crypto::random_id();
+        let secret = crypto::random_secret();
+        let raw = format!("wdt_{token_id}_{secret}");
+        let entry = StoredTokenEntry {
+            token_id,
+            secret_hash: crypto::secret_hash(&secret),
+            scopes: normalize_scopes(scopes),
+            created_at: now,
+            rotated_old_id: Some(prev.token_id),
+            rotated_old_hash: Some(prev.secret_hash),
+            rotated_expires: now.saturating_add(ROTATED_PULL_WINDOW_SECS),
+            rotated_pulled: false,
+            pending_new_token: Some(raw.clone()),
+        };
+        stored.entries.insert(companion_id.to_owned(), entry);
+        save_tokens(state, &stored)?;
+        Ok(Some(raw))
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.5, §8.5) — handles `POST /api/v1/companions/self/token/rotated`.
+    /// Returns the new token once; if already pulled (a removed member raced the pull), revokes
+    /// BOTH old and new tokens and returns `409 token_already_pulled`.
+    pub(crate) fn pull_rotated_token(
+        &self,
+        state: &State,
+        companion_id: &str,
+        now: u64,
+    ) -> Result<String, Problem> {
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stored = load_tokens(state)?;
+        let Some(entry) = stored.entries.get_mut(companion_id) else {
+            return Err(Problem::new(
+                Code::TokenInvalid,
+                "no active token for this companion",
+            ));
+        };
+        if entry.rotated_pulled {
+            // §8.5: "If the call fails because the old token was already used (the removed node
+            // raced it), the card says so and offers a new pairing bundle, and the old and new
+            // tokens are both revoked."
+            stored.entries.remove(companion_id);
+            save_tokens(state, &stored)?;
+            return Err(Problem::new(
+                Code::TokenAlreadyPulled,
+                "the rotated companion token was already pulled; both old and new tokens have been revoked",
+            )
+            .hint("Generate a new pairing bundle in Settings -> Companions and import it on the companion."));
+        }
+        if entry.rotated_expires <= now {
+            entry.pending_new_token = None;
+            save_tokens(state, &stored)?;
+            return Err(Problem::new(
+                Code::TokenRotated,
+                "the 24-hour rotated-token pull window has expired",
+            )
+            .hint("Generate a new pairing bundle in Settings -> Companions."));
+        }
+        let Some(new_token) = entry.pending_new_token.take() else {
+            return Err(Problem::new(
+                Code::TokenInvalid,
+                "no rotated token is waiting to be pulled",
+            ));
+        };
+        entry.rotated_pulled = true;
+        save_tokens(state, &stored)?;
+        Ok(new_token)
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.12) — removes the companion's active token and keeps 30-day
+    /// tombstones so callers still holding it receive `401 companion_removed`.
+    pub(crate) fn tombstone_companion(
+        &self,
+        state: &State,
+        companion_id: &str,
+        now: u64,
+    ) -> Result<(), Problem> {
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stored = load_tokens(state)?;
+        stored.tombstones.retain(|t| t.expires_at > now);
+        let expires_at = now.saturating_add(TOMBSTONE_TTL_SECS);
+        if let Some(entry) = stored.entries.remove(companion_id) {
+            stored.tombstones.push(StoredTombstone {
+                token_id: entry.token_id,
+                secret_hash: entry.secret_hash,
+                expires_at,
+            });
+            if let (Some(old_id), Some(old_hash)) = (entry.rotated_old_id, entry.rotated_old_hash) {
+                stored.tombstones.push(StoredTombstone {
+                    token_id: old_id,
+                    secret_hash: old_hash,
+                    expires_at,
+                });
+            }
+            if stored.tombstones.len() > 256 {
+                let excess = stored.tombstones.len() - 256;
+                stored.tombstones.drain(0..excess);
+            }
+            save_tokens(state, &stored)?;
+        }
+        Ok(())
+    }
+
+    /// Authenticates a `wdt_<id>_<secret>` bearer token (§7.14.5).
+    pub(crate) fn authenticate_token(
+        &self,
+        state: &State,
+        presented: &str,
+        now: u64,
+    ) -> Result<Principal, Problem> {
+        let invalid = || {
+            Problem::new(
+                Code::TokenInvalid,
+                "the companion token is invalid or has been replaced",
+            )
+            .hint("Generate and import a fresh pairing bundle from Settings -> Companions.")
+        };
+        let Some((id, secret)) = parse_wdt(presented) else {
+            return Err(invalid());
+        };
+        let hash = crypto::secret_hash(secret);
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let stored = load_tokens(state)?;
+        for (comp_id, entry) in &stored.entries {
+            if entry.token_id == id && crypto::ct_eq(&hash, &entry.secret_hash) {
+                let scopes: BTreeSet<String> = entry.scopes.iter().cloned().collect();
+                return Ok(Principal {
+                    user_id: 0,
+                    username: format!("companion:{comp_id}"),
+                    role: Role::Operator,
+                    via: Via::Token { id: id.to_owned() },
+                    agent: None,
+                    display: None,
+                    companion: Some(CompanionGrant {
+                        companion_id: comp_id.clone(),
+                        scopes,
+                        rotated_pull_only: false,
+                    }),
+                });
+            }
+            if entry.rotated_old_id.as_deref() == Some(id)
+                && entry
+                    .rotated_old_hash
+                    .as_deref()
+                    .is_some_and(|h| crypto::ct_eq(&hash, h))
+            {
+                if entry.rotated_expires > now {
+                    // Within 24h window: allow reaching `POST /self/token/rotated` (which handles
+                    // first pull -> 200 or second pull -> 409 token_already_pulled + revoke both).
+                    // Every other route rejects `rotated_pull_only` with `401 token_rotated`.
+                    return Ok(Principal {
+                        user_id: 0,
+                        username: format!("companion:{comp_id}"),
+                        role: Role::Operator,
+                        via: Via::Token { id: id.to_owned() },
+                        agent: None,
+                        display: None,
+                        companion: Some(CompanionGrant {
+                            companion_id: comp_id.clone(),
+                            scopes: BTreeSet::new(),
+                            rotated_pull_only: true,
+                        }),
+                    });
+                }
+                return Err(Problem::new(
+                    Code::TokenRotated,
+                    "this companion token was rotated after a member removal and its pull window expired",
+                )
+                .hint("Generate a new pairing bundle in Settings -> Companions."));
+            }
+        }
+        for tomb in &stored.tombstones {
+            if tomb.expires_at > now
+                && tomb.token_id == id
+                && crypto::ct_eq(&hash, &tomb.secret_hash)
+            {
+                return Err(Problem::new(
+                    Code::CompanionRemoved,
+                    "this companion was removed from WrenDNS",
+                ));
+            }
+        }
+        Err(invalid())
+    }
+
+    /// Records ended interactive node sessions into the 24-hour ring (§7.14.2, §7.14.6).
+    pub(crate) fn record_ended(&self, state: &State, id_hashes: &[Vec<u8>], at: u64, reason: &str) {
+        if id_hashes.is_empty() {
+            return;
+        }
+        let _g = self
+            .ended_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Ok(mut stored) = load_ended(state) else {
+            return;
+        };
+        prune_ended(&mut stored, at);
+        for h in id_hashes {
+            stored.next_seq = stored.next_seq.saturating_add(1);
+            stored.entries.push(StoredEndedRow {
+                seq: stored.next_seq,
+                session_hash: h.clone(),
+                at,
+                reason: reason.to_owned(),
+            });
+        }
+        prune_ended(&mut stored, at);
+        let _ = save_ended(state, &stored);
+    }
+
+    /// Queries ended sessions for `companion_id` since `since` (§7.14.2).
+    pub(crate) fn ended_sessions(
+        &self,
+        state: &State,
+        registry_id: &str,
+        companion_id: &str,
+        since: Option<&str>,
+        now: u64,
+    ) -> Result<(String, bool, Vec<CompanionEndedEntry>), Problem> {
+        let _g = self
+            .ended_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stored = load_ended(state)?;
+        let before_len = stored.entries.len();
+        prune_ended(&mut stored, now);
+        if stored.entries.len() != before_len {
+            let _ = save_ended(state, &stored);
+        }
+        let start_seq = match since.filter(|s| !s.trim().is_empty()) {
+            None => 0u64,
+            Some(raw) => {
+                let parsed = raw.trim().parse::<u64>().map_err(|_| {
+                    Problem::new(
+                        Code::CursorExpired,
+                        "invalid or expired ended-sessions cursor",
+                    )
+                    .hint("Call GET /api/v1/companions/self/ended-sessions without `since`.")
+                })?;
+                if parsed < stored.floor_seq || parsed > stored.next_seq {
+                    return Err(Problem::new(
+                        Code::CursorExpired,
+                        "ended-sessions cursor is older than the 24-hour retention window",
+                    )
+                    .hint("Call GET /api/v1/companions/self/ended-sessions without `since`."));
+                }
+                parsed
+            }
+        };
+        let matching: Vec<&StoredEndedRow> = stored
+            .entries
+            .iter()
+            .filter(|e| e.seq > start_seq)
+            .collect();
+        let more = matching.len() > ENDED_PAGE_LIMIT;
+        let page = &matching[..matching.len().min(ENDED_PAGE_LIMIT)];
+        let cursor_seq = page.last().map_or(stored.next_seq, |e| e.seq);
+        let ended = page
+            .iter()
+            .map(|e| CompanionEndedEntry {
+                sid: companion_sid(registry_id, companion_id, &e.session_hash),
+                at: e.at,
+                reason: e.reason.clone(),
+            })
+            .collect();
+        Ok((cursor_seq.to_string(), more, ended))
+    }
+
+    /// Enforces at most 10 tickets per minute per `(session_key, companion_id)` (§7.14.2).
+    pub(crate) fn check_ticket_rate(
+        &self,
+        session_key: &str,
+        companion_id: &str,
+        now: u64,
+    ) -> Result<(), Problem> {
+        let mut map = self
+            .ticket_rates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let cutoff = now.saturating_sub(60);
+        if map.len() > 4096 {
+            map.retain(|_, v| {
+                v.retain(|t| *t > cutoff);
+                !v.is_empty()
+            });
+        }
+        let key = (session_key.to_owned(), companion_id.to_owned());
+        let times = map.entry(key).or_default();
+        times.retain(|t| *t > cutoff);
+        if times.len() >= TICKET_RATE_PER_MINUTE {
+            let wait = times
+                .first()
+                .map_or(60, |oldest| oldest.saturating_add(60).saturating_sub(now))
+                .max(1);
+            return Err(Problem::new(
+                Code::RateLimited,
+                format!(
+                    "at most {TICKET_RATE_PER_MINUTE} tickets a minute per session and companion"
+                ),
+            )
+            .retry_after(wait));
+        }
+        times.push(now);
+        Ok(())
+    }
+
+    /// Checks the 30-second cooldown between step-up tickets for `(session_key, companion_id)`.
+    pub(crate) fn check_step_up_cooldown(
+        &self,
+        session_key: &str,
+        companion_id: &str,
+        now: u64,
+    ) -> Result<(), Problem> {
+        let map = self
+            .step_up_last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = (session_key.to_owned(), companion_id.to_owned());
+        if let Some(last) = map.get(&key) {
+            let elapsed = now.saturating_sub(*last);
+            if elapsed < STEP_UP_COOLDOWN_SECS {
+                let wait = STEP_UP_COOLDOWN_SECS.saturating_sub(elapsed).max(1);
+                return Err(Problem::new(
+                    Code::StepUpTooSoon,
+                    format!("step-up verification is limited to once every {STEP_UP_COOLDOWN_SECS} seconds per companion"),
+                )
+                .retry_after(wait));
+            }
+        }
+        Ok(())
+    }
+
+    /// Records a successful step-up timestamp for `(session_key, companion_id)`.
+    pub(crate) fn record_step_up(&self, session_key: &str, companion_id: &str, now: u64) {
+        let mut map = self
+            .step_up_last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.len() > 4096 {
+            let cutoff = now.saturating_sub(STEP_UP_COOLDOWN_SECS * 2);
+            map.retain(|_, t| *t > cutoff);
+        }
+        map.insert((session_key.to_owned(), companion_id.to_owned()), now);
+    }
+
+    /// Issues a single-use 60-second OIDC step-up proof bound to `(user_id, session_hash)` (§7.14.2).
+    pub(crate) fn mint_oidc_step_up_proof(
+        &self,
+        user_id: i64,
+        session_hash: Vec<u8>,
+        mfa: bool,
+        now: u64,
+    ) -> String {
+        let token = crypto::random_secret();
+        let mut map = self
+            .oidc_proofs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.retain(|_, v| v.expires > now);
+        if map.len() > 2048 {
+            map.clear();
+        }
+        map.insert(
+            token.clone(),
+            OidcStepUpProof {
+                user_id,
+                session_hash,
+                mfa,
+                expires: now.saturating_add(OIDC_STEP_UP_PROOF_TTL_SECS),
+            },
+        );
+        token
+    }
+
+    /// Consumes a single-use OIDC step-up proof for `(user_id, session_hash)`, returning `Some(mfa)`.
+    pub(crate) fn consume_oidc_step_up_proof(
+        &self,
+        token: &str,
+        user_id: i64,
+        session_hash: &[u8],
+        now: u64,
+    ) -> Option<bool> {
+        let mut map = self
+            .oidc_proofs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.retain(|_, v| v.expires > now);
+        let matched = map.get(token).is_some_and(|p| {
+            p.user_id == user_id && crypto::ct_eq(&p.session_hash, session_hash) && p.expires > now
+        });
+        if !matched {
+            return None;
+        }
+        map.remove(token).map(|p| p.mfa)
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — records `ip` (normalized: IPv6 `/64`) as seen for
+    /// `session_hash` within the last hour (at most [`SESSION_IP_MAX`] distinct addresses).
+    pub(crate) fn record_session_ip(&self, session_hash: &[u8], ip: IpAddr, now: u64) {
+        let norm = normalize_pass_ip(ip);
+        let cutoff = now.saturating_sub(SESSION_IP_WINDOW_SECS);
+        let mut map = self
+            .session_ips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.len() > 4096 {
+            map.retain(|_, list| {
+                list.retain(|(_, ts)| *ts >= cutoff);
+                !list.is_empty()
+            });
+        }
+        let entry = map.entry(session_hash.to_vec()).or_default();
+        entry.retain(|(_, ts)| *ts >= cutoff);
+        if let Some(existing) = entry.iter_mut().find(|(addr, _)| *addr == norm) {
+            existing.1 = now;
+        } else {
+            if entry.len() >= SESSION_IP_MAX
+                && let Some((oldest_idx, _)) =
+                    entry.iter().enumerate().min_by_key(|(_, (_, ts))| *ts)
+            {
+                entry.remove(oldest_idx);
+            }
+            entry.push((norm, now));
+        }
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — returns true if `ip` (normalized: IPv6 `/64`) matches any
+    /// address authenticated by `session_hash` in the last hour.
+    pub(crate) fn session_ip_allowed(&self, session_hash: &[u8], ip: IpAddr, now: u64) -> bool {
+        let norm = normalize_pass_ip(ip);
+        let cutoff = now.saturating_sub(SESSION_IP_WINDOW_SECS);
+        let map = self
+            .session_ips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(session_hash)
+            .is_some_and(|list| list.iter().any(|(addr, ts)| *ts >= cutoff && *addr == norm))
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — clears tracked addresses and step-up metadata for an ended
+    /// session.
+    pub(crate) fn clear_session_state(&self, session_hash: &[u8]) {
+        self.session_ips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session_hash);
+        self.session_step_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session_hash);
+    }
+
+    /// REQ: API-906 (T31.28, §7.6, §8.9) — records a fresh step-up `(auth_time, amr)` for
+    /// `session_hash` so subsequent B4 assertions carry the updated `auth_time` and `amr`.
+    pub(crate) fn record_session_step_up(
+        &self,
+        session_hash: &[u8],
+        auth_time: u64,
+        amr: Vec<String>,
+    ) {
+        let mut map = self
+            .session_step_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.len() > 4096 {
+            map.clear();
+        }
+        map.insert(session_hash.to_vec(), (auth_time, amr));
+    }
+
+    /// REQ: API-906 (T31.28, §7.6, §8.9) — returns the freshest step-up `(auth_time, amr)` for
+    /// `session_hash`, if any.
+    pub(crate) fn session_step_up(&self, session_hash: &[u8]) -> Option<(u64, Vec<String>)> {
+        self.session_step_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session_hash)
+            .cloned()
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — enforces at most 10 passes a minute per `(session, companion)`.
+    pub(crate) fn check_pass_rate(
+        &self,
+        session_key: &str,
+        companion_id: &str,
+        now: u64,
+    ) -> Result<(), Problem> {
+        let mut map = self
+            .pass_rates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let cutoff = now.saturating_sub(60);
+        if map.len() > 4096 {
+            map.retain(|_, v| {
+                v.retain(|t| *t > cutoff);
+                !v.is_empty()
+            });
+        }
+        let key = (session_key.to_owned(), companion_id.to_owned());
+        let times = map.entry(key).or_default();
+        times.retain(|t| *t > cutoff);
+        if times.len() >= PASS_RATE_PER_MINUTE {
+            let wait = times
+                .first()
+                .map_or(60, |oldest| oldest.saturating_add(60).saturating_sub(now))
+                .max(1);
+            return Err(Problem::new(
+                Code::RateLimited,
+                format!("at most {PASS_RATE_PER_MINUTE} passes a minute per session and companion"),
+            )
+            .retry_after(wait));
+        }
+        times.push(now);
+        Ok(())
+    }
+}
+
+fn normalize_scopes(scopes: &[String]) -> Vec<String> {
+    let mut set: BTreeSet<String> = scopes.iter().cloned().collect();
+    set.insert("companion:self".to_owned());
+    set.into_iter().collect()
+}

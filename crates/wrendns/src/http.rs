@@ -145,6 +145,9 @@ pub(crate) struct Sources {
     /// REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database on this node: fetched only when an
     /// admin turned `[map.geoip]` on, never on the query path.
     pub(crate) geoip: Arc<crate::geoip::GeoIp>,
+    /// REQ: API-906 (T31.20; ADR-1121) - the companion pages runtime (`wrendns-companion` thread),
+    /// started only while at least one companion is enabled, never on the DNS query path.
+    pub(crate) companions: Arc<crate::companions::Runtime>,
 }
 
 impl Sources {
@@ -218,19 +221,65 @@ pub(crate) fn api_router(src: Arc<Sources>, auth: Arc<wrendns_api::auth::Auth>) 
         .layer(middleware::from_fn_with_state(src, only_allowed))
 }
 
-/// Serves `app` until `shutdown` resolves.
+/// Serves `app` until `shutdown` resolves, intercepting `/c/` before the router with a sealed 404.
 pub(crate) async fn serve(
     addr: SocketAddr,
     app: HttpRouter,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<SocketAddr> {
+    serve_plain_inner(addr, app, None, shutdown).await
+}
+
+/// REQ: API-906 (T31.27, §8.6) — serves the plain-HTTP API listener through the shared pre-router
+/// `/c/` companion choke point (`api_tls::serve_http1`).
+pub(crate) async fn serve_api(
+    addr: SocketAddr,
+    app: HttpRouter,
+    companions: Arc<Sources>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<SocketAddr> {
+    serve_plain_inner(addr, app, Some(companions), shutdown).await
+}
+
+async fn serve_plain_inner(
+    addr: SocketAddr,
+    app: HttpRouter,
+    companions: Option<Arc<Sources>>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<SocketAddr> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
-    let app = app.into_make_service_with_connect_info::<SocketAddr>();
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown)
-            .await;
+        shutdown.await;
+        let _ = stop_tx.send(true);
+    });
+    tokio::spawn(async move {
+        let mut stopping = stop.clone();
+        loop {
+            let accepted = tokio::select! {
+                r = listener.accept() => r,
+                _ = stopping.wait_for(|s| *s) => return,
+            };
+            let Ok((tcp, peer)) = accepted else {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                continue;
+            };
+            let (app, stop, comp) = (app.clone(), stop.clone(), companions.clone());
+            tokio::spawn(async move {
+                crate::api_tls::serve_http1(
+                    hyper_util::rt::TokioIo::new(tcp),
+                    peer,
+                    app,
+                    false,
+                    false,
+                    false,
+                    comp,
+                    stop,
+                )
+                .await;
+            });
+        }
     });
     Ok(bound)
 }
@@ -878,6 +927,8 @@ pub(crate) fn render(src: &Sources) -> String {
     src.cmdb.feed().render_metrics(&mut w);
     // REQ: OPS-008, OPS-905 (T51.3 stage 2) — DHCP listen-only & safety wait gauges, when on.
     crate::dhcp::metrics::render(&mut w);
+    // REQ: API-906 (T31.20, §8.8) — per-companion health gauge, when configured.
+    src.companions.render_metrics(&src.config.load(), &mut w);
     crate::simulate::render(&mut w);
     src.identify.render(&mut w);
     // REQ: FLT-017 — the workload table's size, age, and the watcher's errors.

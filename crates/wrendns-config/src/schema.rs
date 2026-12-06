@@ -54,6 +54,11 @@ pub struct Config {
     /// know the table (the compatibility gate). A provider is written to only through the write
     /// engine: dry run until the first successful test, an ownership ledger, per-entry rate limits.
     pub dns_provider: Vec<crate::dns_provider::DnsProviderConfig>,
+    /// REQ: API-906 (T31.20, ADR-1121 point 2) — companion products framed inside the WrenDNS
+    /// shell under their own trusted HTTPS name. Shared by the cluster; the first entry waits for
+    /// every member's build to announce the `companions` feature (CLU-010).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companion: Vec<crate::companion::CompanionConfig>,
     /// REQ: OBS-038 (ADR-161) — kinds of anomaly finding muted for devices or groups. Shared by
     /// the cluster (the `[telemetry]` section is not), so one entry reaches every node.
     pub anomaly_mute: Vec<AnomalyMuteConfig>,
@@ -197,6 +202,7 @@ impl Default for Config {
             schedule: Vec::new(),
             location: Vec::new(),
             dns_provider: Vec::new(),
+            companion: Vec::new(),
             anomaly_mute: Vec::new(),
             zone: Vec::new(),
             alerts: AlertsConfig::default(),

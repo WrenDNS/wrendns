@@ -329,6 +329,7 @@ fn api_910_the_update_guard_per_credential() {
         via,
         agent: None,
         display: None,
+        companion: None,
     };
     let none = axum::http::Extensions::new();
     let code = |p: &Principal, ext: &axum::http::Extensions| {

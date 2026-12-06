@@ -54,6 +54,9 @@ pub(crate) struct Settings {
     pub(crate) domain: String,
     pub(crate) ttl: u32,
     pub(crate) mdns: bool,
+    /// REQ: API-906 (T31.20, §7.3) — lowercase DNS hostnames owned by managed `[[companion]]`
+    /// entries so device names never shadow or steal a companion's name.
+    pub(crate) reserved: Vec<String>,
 }
 
 impl Settings {
@@ -65,10 +68,23 @@ impl Settings {
             .map(|d| d.trim().trim_end_matches('.').to_ascii_lowercase())
             .unwrap_or_default();
         // REQ: DSC-908 - locations name devices too, so they turn the table on.
-        (!domain.is_empty() || !cfg.location.is_empty()).then(|| Self {
-            domain,
-            ttl: cfg.local.device_ttl.max(1),
-            mdns: cfg.local.device_mdns && cfg.clients.mdns,
+        (!domain.is_empty() || !cfg.location.is_empty()).then(|| {
+            let mut reserved: Vec<String> = cfg
+                .companion
+                .iter()
+                .filter(|c| {
+                    c.record == wrendns_config::CompanionRecord::Managed && !c.address.is_empty()
+                })
+                .filter_map(wrendns_config::CompanionConfig::upstream_host)
+                .collect();
+            reserved.sort();
+            reserved.dedup();
+            Self {
+                domain,
+                ttl: cfg.local.device_ttl.max(1),
+                mdns: cfg.local.device_mdns && cfg.clients.mdns,
+                reserved,
+            }
         })
     }
 }
@@ -337,8 +353,21 @@ pub(crate) struct Composed {
 /// ADR-901's order (a named device, then a router's name, then mDNS, then the lowest address), the
 /// first claimant keeping a name and every other getting nothing at it: a device that loses its
 /// own name has none, one that loses only its flat alias keeps its location name.
+#[cfg(test)]
 #[allow(clippy::too_many_lines)] // one pass: candidates, ranking, claims
 pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located<'_>>) -> Composed {
+    compose_with_reserved(inputs, domain, located, &[])
+}
+
+/// REQ: API-906 (T31.20, §7.3) — [`compose`] with extra reserved DNS names (such as managed
+/// `[[companion]]` hostnames) that devices may not claim.
+#[allow(clippy::too_many_lines)] // one pass: candidates, ranking, claims
+pub(crate) fn compose_with_reserved(
+    inputs: &Inputs<'_>,
+    domain: &str,
+    located: Option<Located<'_>>,
+    reserved: &[String],
+) -> Composed {
     /// The best name per address: its rank, name, `[[client]] location` pin, and whether it came
     /// from an own DHCPv4 lease.
     type Best = (u8, String, Option<String>, bool);
@@ -408,8 +437,9 @@ pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located
     ranked.sort_by(|a, b| (a.0, u32::from(a.1)).cmp(&(b.0, u32::from(b.1))));
     // Every name a device may answer as: the first claimant keeps it.
     let mut taken: HashMap<String, (Ipv4Addr, bool)> = HashMap::new();
-    // A location's subtree apex is the location's, whatever device label equals it.
-    let apexes: HashSet<String> = located
+    // A location's subtree apex and managed companion names are reserved, whatever device label
+    // equals them.
+    let mut apexes: HashSet<String> = located
         .map(|l| {
             l.plan
                 .locs
@@ -418,6 +448,9 @@ pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located
                 .collect()
         })
         .unwrap_or_default();
+    for r in reserved {
+        apexes.insert(r.clone());
+    }
     // One IPv6 address, one name: the better-ranked device keeps it (as for an IPv4 address).
     let mut v6_taken: HashSet<Ipv6Addr> = HashSet::new();
     let mut out: Vec<Named> = Vec::new();
@@ -722,13 +755,14 @@ pub(crate) async fn run(
             let nets = pipeline.router_networks.load();
             Resolved::resolve(&plan, &nets, &own_nets)
         };
-        let composed = compose(
+        let composed = compose_with_reserved(
             &inputs,
             &settings.domain,
             (!plan.is_empty()).then_some(Located {
                 plan: &plan,
                 resolved: &resolved,
             }),
+            &settings.reserved,
         );
         let now = Built {
             settings,
@@ -968,7 +1002,8 @@ mod tests {
             Some(Settings {
                 domain: "home.arpa".into(),
                 ttl: 60,
-                mdns: false
+                mdns: false,
+                reserved: Vec::new(),
             })
         );
         assert_eq!(

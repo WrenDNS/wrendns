@@ -31,8 +31,15 @@ pub(crate) fn reason(headers: &HeaderMap) -> Option<String> {
         .map(|r| r.chars().take(500).collect())
 }
 
-/// The session cookie's name.
+/// The session cookie's name on plain HTTP.
 pub const COOKIE: &str = "wrendns_session";
+/// REQ: API-906 (T31.20, ADR-1121 point 7) — the host-only session cookie's name on HTTPS
+/// (`Secure`, `Path=/`, no `Domain`). A sibling host under the same home domain cannot plant or
+/// shadow it.
+pub const HOST_COOKIE: &str = "__Host-wrendns_session";
+/// REQ: API-906 (T31.20, ADR-1121 point 7) — requests whose headers exceed 16 KiB get a 431 page
+/// explaining how to clear site cookies (cookie-flood defence).
+pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 const ISSUER: &str = "WrenDNS";
 
 type AuthState = Arc<Auth>;
@@ -67,8 +74,8 @@ pub(crate) fn body<T>(b: Result<Json<T>, JsonRejection>) -> Result<T, Problem> {
 /// The client's address. Behind a trusted proxy (`[api] trusted_proxies`: an ingress, a
 /// reverse proxy) it's the rightmost `X-Forwarded-For` entry that isn't itself a trusted
 /// proxy; entries further left are client-supplied and can be forged. Used for lockouts,
-/// break-glass networks, and audit entries.
-pub(crate) fn remote(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> IpAddr {
+/// break-glass networks, Stage 2 pass binding, and audit entries.
+pub fn remote(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> IpAddr {
     if let Some(o) = req_ext.get::<OnBehalfOf>() {
         return o.0;
     }
@@ -205,7 +212,7 @@ pub struct TlsConnection;
 /// TLS terminator on the same host), so a client talking plain HTTP can't claim HTTPS to send
 /// HTTP Basic credentials in the clear. The MCP server's in-process requests carry it only when
 /// their outer request qualified.
-pub(crate) fn is_https(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> bool {
+pub fn is_https(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> bool {
     if req_ext.get::<TlsConnection>().is_some() {
         return true;
     }
@@ -227,10 +234,370 @@ pub(crate) fn is_https(auth: &Auth, req_ext: &axum::http::Extensions, headers: &
     })
 }
 
-fn presented(headers: &HeaderMap) -> (Option<String>, Option<String>, Option<(String, String)>) {
-    let session = cookie(headers, COOKIE)
-        .or_else(|| cookie(headers, crate::legacy::SESSION_COOKIE))
-        .map(str::to_owned);
+/// REQ: API-906 (T31.27, §8.10) — strict loopback check for Stage 2 passes on plain HTTP:
+/// peer is loopback, `remote()` equals peer (no trusted proxy), NO forwarding headers
+/// (`X-Forwarded-For`, `X-Forwarded-Proto`, `Forwarded`), and `Host` host is `localhost`,
+/// `127.0.0.1`, or `[::1]`.
+pub fn is_strict_loopback(
+    auth: &Auth,
+    req_ext: &axum::http::Extensions,
+    headers: &HeaderMap,
+) -> bool {
+    let Some(peer) = req_ext
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip().to_canonical())
+    else {
+        return false;
+    };
+    if !peer.is_loopback() {
+        return false;
+    }
+    if remote(auth, req_ext, headers).to_canonical() != peer {
+        return false;
+    }
+    if headers.contains_key("x-forwarded-for")
+        || headers.contains_key("x-forwarded-proto")
+        || headers.contains_key("forwarded")
+    {
+        return false;
+    }
+    let Some(host_raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let h = host_raw.trim();
+    let host_only = if let Some(after) = h.strip_prefix('[') {
+        after.split(']').next().unwrap_or("")
+    } else {
+        h.split(':').next().unwrap_or("")
+    };
+    host_only.eq_ignore_ascii_case("localhost") || host_only == "127.0.0.1" || host_only == "::1"
+}
+
+/// REQ: API-906 (T31.27, §8.10) — returns true if the request carries any proxy forwarding header
+/// (`X-Forwarded-*` or `Forwarded`).
+pub fn has_forwarding_headers(headers: &HeaderMap) -> bool {
+    headers.contains_key("forwarded")
+        || headers
+            .keys()
+            .any(|k| k.as_str().starts_with("x-forwarded-"))
+}
+
+/// REQ: API-906 (T31.20, ADR-1121 point 7) — every session cookie pair in the request across all
+/// three names (`__Host-wrendns_session`, `wrendns_session`, `telltale_session`), preserving
+/// duplicates.
+pub(crate) fn session_cookies_in(headers: &HeaderMap) -> Vec<(&str, &str)> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .map(|(k, v)| (k.trim(), v.trim()))
+        .filter(|(k, _)| *k == HOST_COOKIE || *k == COOKIE || *k == crate::legacy::SESSION_COOKIE)
+        .collect()
+}
+
+/// REQ: API-906 (T31.20, BT-A12, ADR-1121 point 7) — `Set-Cookie` headers that expire every
+/// session cookie name: `__Host-wrendns_session` host-only on `Path=/`, and `wrendns_session` /
+/// `telltale_session` host-only plus every parent domain down to the registrable domain, across
+/// every prefix of `path`.
+pub(crate) fn clearing_session_cookies(host: &str, path: &str, https: bool) -> Vec<HeaderValue> {
+    let bare_host = host
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.split(']').next())
+        .unwrap_or_else(|| host.trim().split(':').next().unwrap_or(""))
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let mut domains: Vec<Option<String>> = vec![None];
+    if !bare_host.is_empty()
+        && bare_host.parse::<IpAddr>().is_err()
+        && bare_host.contains('.')
+        && bare_host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        let labels: Vec<&str> = bare_host.split('.').filter(|l| !l.is_empty()).collect();
+        if labels.len() >= 2 {
+            // Walk host and each parent down to two labels (capped at 8).
+            let max_i = labels.len().saturating_sub(2);
+            for i in 0..=max_i.min(7) {
+                domains.push(Some(labels[i..].join(".")));
+            }
+        }
+    }
+    let clean_path = path.split('?').next().unwrap_or("/");
+    let mut paths: Vec<String> = vec!["/".to_owned()];
+    let mut cur = String::new();
+    for seg in clean_path.split('/').filter(|s| !s.is_empty()).take(7) {
+        if seg.bytes().any(|b| b == b';' || b.is_ascii_control()) {
+            break;
+        }
+        cur.push('/');
+        cur.push_str(seg);
+        paths.push(cur.clone());
+    }
+    let secure = if https { "; Secure" } else { "" };
+    let mut out = Vec::with_capacity(1 + 2 * domains.len() * paths.len());
+    out.push(clear_host_cookie());
+    for name in [COOKIE, crate::legacy::SESSION_COOKIE] {
+        for dom in &domains {
+            for p in &paths {
+                let d_attr = dom
+                    .as_deref()
+                    .map_or_else(String::new, |d| format!("; Domain={d}"));
+                if let Ok(v) = HeaderValue::from_str(&format!(
+                    "{name}=; Max-Age=0; Path={p}; HttpOnly; SameSite=Strict{secure}{d_attr}"
+                )) {
+                    out.push(v);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn header_bytes(headers: &HeaderMap) -> usize {
+    headers
+        .iter()
+        .map(|(k, v)| k.as_str().len() + v.as_bytes().len() + 4)
+        .sum()
+}
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn cookie_flood_response(host: &str) -> Response {
+    let domain = host
+        .trim()
+        .split(':')
+        .next()
+        .filter(|h| !h.is_empty())
+        .map_or_else(|| "this domain".to_owned(), escape_html);
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <title>WrenDNS: too many cookies</title></head><body>\
+         <h1>Too many cookies</h1>\
+         <p>A site under {domain} set too many cookies for this browser, so WrenDNS cannot read its sign-in.</p>\
+         <p>To clear them: open your browser's settings, find site data for {domain}, and remove it. Then sign in to WrenDNS again.</p>\
+         </body></html>"
+    );
+    (
+        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'none'"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// Normalizes `scheme://host[:port]` (dropping `:443` on https and `:80` on http) for exact
+/// `Origin` comparison.
+fn normalize_origin(scheme: &str, authority: &str) -> Option<String> {
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let auth = authority.trim().to_ascii_lowercase();
+    if auth.is_empty() || auth.contains('/') || auth.contains('@') {
+        return None;
+    }
+    let default_port = if scheme == "https" { ":443" } else { ":80" };
+    let stripped = auth.strip_suffix(default_port).unwrap_or(&auth);
+    Some(format!("{scheme}://{stripped}"))
+}
+
+fn target_origin(
+    auth: &Auth,
+    req_ext: &axum::http::Extensions,
+    headers: &HeaderMap,
+    uri: &axum::http::Uri,
+    https: bool,
+) -> Option<String> {
+    let trusted_proxy = req_ext.get::<ConnectInfo<SocketAddr>>().is_some_and(|c| {
+        let ip = c.0.ip().to_canonical();
+        ip.is_loopback() || is_trusted_proxy(auth, ip)
+    });
+    let host = trusted_proxy
+        .then(|| {
+            headers
+                .get("x-forwarded-host")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(',').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .flatten()
+        .or_else(|| {
+            headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| uri.authority().map(axum::http::uri::Authority::as_str))?;
+    normalize_origin(if https { "https" } else { "http" }, host)
+}
+
+fn origin_matches(origin_hdr: &str, expected: Option<&str>) -> bool {
+    let Some(expected) = expected else {
+        return false;
+    };
+    let Some((scheme, rest)) = origin_hdr.trim().split_once("://") else {
+        return false;
+    };
+    normalize_origin(scheme, rest).as_deref() == Some(expected)
+}
+
+fn is_api_or_mcp(path: &str) -> bool {
+    path == "/api/v1" || path.starts_with("/api/v1/") || path == "/mcp" || path.starts_with("/mcp/")
+}
+
+fn with_corp(mut resp: Response) -> Response {
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    resp
+}
+
+/// REQ: API-906 (T31.20 AC 6 & AC 7, ADR-1121 point 7) — mandatory same-site protections on the
+/// node's HTTP surface:
+/// 1. 431 cookie-flood page when headers exceed 16 KiB.
+/// 2. 400 `duplicate_session_cookie` when more than one session cookie arrives, clearing every
+///    session cookie name across host, parent domains, and path prefixes (BT-A12).
+/// 3. On `/api/v1` and `/mcp`: Fetch Metadata gate (`Sec-Fetch-Site` / `Sec-Fetch-Dest`), non-GET
+///    `Origin` check, and `Cross-Origin-Resource-Policy: same-origin` on every response.
+pub async fn same_site_gate(
+    State(auth): State<AuthState>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if header_bytes(req.headers()) > MAX_HEADER_BYTES {
+        return cookie_flood_response(host);
+    }
+    let path = req.uri().path().to_owned();
+    let api_or_mcp = is_api_or_mcp(&path);
+    let https = is_https(&auth, req.extensions(), req.headers());
+    if session_cookies_in(req.headers()).len() > 1 {
+        let mut resp = Problem::new(
+            Code::DuplicateSessionCookie,
+            "multiple session cookies were sent on the same request",
+        )
+        .hint("Your session cookies have been cleared; sign in again.")
+        .into_response();
+        for c in clearing_session_cookies(host, &path, https) {
+            resp.headers_mut().append(header::SET_COOKIE, c);
+        }
+        return if api_or_mcp { with_corp(resp) } else { resp };
+    }
+    if api_or_mcp {
+        let hdr_lower = |name: &str| {
+            req.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_ascii_lowercase())
+        };
+        let sfs = hdr_lower("sec-fetch-site");
+        let sfd = hdr_lower("sec-fetch-dest");
+        let sfm = hdr_lower("sec-fetch-mode");
+        let nav_doc = *req.method() == Method::GET
+            && sfm.as_deref() == Some("navigate")
+            && sfd.as_deref() == Some("document");
+        let bad_site = matches!(sfs.as_deref(), Some("same-site" | "cross-site")) && !nav_doc;
+        let bad_dest = matches!(
+            sfd.as_deref(),
+            Some("iframe" | "frame" | "object" | "embed")
+        );
+        if bad_site || bad_dest {
+            return with_corp(
+                Problem::new(
+                    Code::CrossSiteRefused,
+                    "cross-site or framed browser requests to the API are refused",
+                )
+                .hint("Open WrenDNS directly at its own origin.")
+                .into_response(),
+            );
+        }
+        // REQ: API-906 (T31.27, §8.3, §8.10) — refuse `Origin: null` on `/api/v1` and `/mcp` on
+        // EVERY method and EVERY scheme so an opaque pass-through frame can never reach the node's
+        // own API.
+        if let Some(origin) = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+        {
+            if origin.trim().eq_ignore_ascii_case("null") {
+                return with_corp(
+                    Problem::new(
+                        Code::OriginNull,
+                        "requests with Origin: null are refused on the node API",
+                    )
+                    .hint("Companion frames must use relative URLs under their /c/<id>/p/<pass>/ prefix.")
+                    .into_response(),
+                );
+            }
+            if *req.method() != Method::GET {
+                let expected =
+                    target_origin(&auth, req.extensions(), req.headers(), req.uri(), https);
+                if !origin_matches(origin, expected.as_deref()) {
+                    return with_corp(
+                        Problem::new(
+                            Code::OriginRefused,
+                            "request Origin does not match this node's shell origin",
+                        )
+                        .hint("Send requests from this node's own web UI origin.")
+                        .into_response(),
+                    );
+                }
+            }
+        }
+    }
+    let resp = next.run(req).await;
+    if api_or_mcp { with_corp(resp) } else { resp }
+}
+
+fn presented(
+    headers: &HeaderMap,
+    https: bool,
+) -> (Option<String>, Option<String>, Option<(String, String)>) {
+    // REQ: API-906 (T31.20 AC 6, ADR-1121 point 7) — on HTTPS only `__Host-wrendns_session` is
+    // accepted (old names `wrendns_session` and `telltale_session` are refused there); plain HTTP
+    // keeps `wrendns_session` (and pre-rename `telltale_session`). Multiple session cookies of any
+    // name are rejected (and cleared) by `same_site_gate` and never accepted here either.
+    let cookies = session_cookies_in(headers);
+    let session = if cookies.len() == 1 {
+        let (name, val) = cookies[0];
+        if https {
+            (name == HOST_COOKIE).then(|| val.to_owned())
+        } else {
+            (name == COOKIE || name == crate::legacy::SESSION_COOKIE).then(|| val.to_owned())
+        }
+    } else {
+        None
+    };
     let authz = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -285,6 +652,7 @@ fn csrf_rejected(principal: &Principal, method: &Method, headers: &HeaderMap) ->
 
 /// Authenticates every request to the routes it wraps; puts the [`Principal`] in the
 /// request extensions. Session-authenticated changes need the `X-CSRF-Token` header.
+#[allow(clippy::too_many_lines)] // sequential credential, display, companion, CSRF, audit & agent checks
 pub async fn authenticate(
     State(auth): State<AuthState>,
     mut req: axum::extract::Request,
@@ -295,12 +663,15 @@ pub async fn authenticate(
     let ip = remote(&auth, req.extensions(), &headers);
     // A proxied request that isn't trusted can't be break-glass: no address to check (ADR-944).
     let ip = (!break_glass_proxied(&auth, req.extensions(), &headers)).then_some(ip);
-    let (session, bearer, basic) = presented(&headers);
+    let (session, bearer, basic) = presented(&headers, https);
     // REQ: AGT-008 (T7.4) — an OAuth access token from the MCP sign-in provider (a JWT, not a
-    // WrenDNS token) is verified against the provider first.
+    // WrenDNS token or companion token) is verified against the provider first.
     let oauth = match (&bearer, auth.oidc()) {
         (Some(t), Some(o))
-            if o.mcp().is_some() && !t.starts_with("tt_") && t.split('.').count() == 3 =>
+            if o.mcp().is_some()
+                && !t.starts_with("tt_")
+                && !t.starts_with("wdt_")
+                && t.split('.').count() == 3 =>
         {
             Some(o.verify_access_token(t, now()).await.map(|c| (o, c)))
         }
@@ -334,8 +705,39 @@ pub async fn authenticate(
         Err(p) => return challenge(&auth, &path, presented_token, p.into_response()),
     };
     let method = req.method().clone();
+    // REQ: API-906 (T31.21, §7.14.2, §7.14.5, §8.12) — companion tokens (`wdt_…`) are strictly
+    // confined to `/api/v1/companions/self*` and the routes their granted scopes name. A rotated
+    // old token is allowed only on `POST /api/v1/companions/self/token/rotated` (else 401
+    // `token_rotated`).
+    if let Some(comp) = &principal.companion
+        && !super::companion_allows(&method, &path, comp)
+    {
+        if comp.rotated_pull_only {
+            return Problem::new(
+                Code::TokenRotated,
+                "this companion token was rotated; pull the new token once at POST /api/v1/companions/self/token/rotated",
+            )
+            .into_response();
+        }
+        return Problem::new(
+            Code::CompanionTokenRefused,
+            format!("companion token cannot call {method} {path}"),
+        )
+        .hint("Companion tokens may only access /api/v1/companions/self* and routes matching their granted scopes.")
+        .into_response();
+    }
     // REQ: OBS-035 (T14.13) — a display session reads only what the wall shows.
+    // REQ: API-906 (T31.21, §7.14.2) — a wall display calling a companion ticket route gets 403
+    // `session_not_interactive`.
     if principal.display.is_some() && !super::display_allows(&method, &path) {
+        let trimmed = path.trim_end_matches('/');
+        if trimmed.starts_with("/api/v1/companions/") && trimmed.ends_with("/ticket") {
+            return Problem::new(
+                Code::SessionNotInteractive,
+                "companion tickets require an interactive user session, not a wall display",
+            )
+            .into_response();
+        }
         return Problem::new(Code::Forbidden, "a wall display can only show the wall")
             .hint("Sign in as a user for the rest of WrenDNS.")
             .into_response();
@@ -403,7 +805,8 @@ pub async fn authenticate_optional(
     req: axum::extract::Request,
     next: Next,
 ) -> Response {
-    let (session, bearer, basic) = presented(req.headers());
+    let https = is_https(&auth, req.extensions(), req.headers());
+    let (session, bearer, basic) = presented(req.headers(), https);
     if session.is_none() && bearer.is_none() && basic.is_none() {
         return next.run(req).await;
     }
@@ -435,7 +838,8 @@ pub async fn authenticate_confirm(
             .unwrap_or(false);
     // Only a session cookie is set aside: a bearer token or Basic credentials are still checked
     // (an agent's token is refused here as everywhere else).
-    let (_, bearer, basic) = presented(&parts.headers);
+    let https = is_https(&auth, &parts.extensions, &parts.headers);
+    let (_, bearer, basic) = presented(&parts.headers, https);
     let req = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
     if token && bearer.is_none() && basic.is_none() {
         return next.run(req).await;
@@ -520,12 +924,24 @@ pub(crate) fn principal(ext: &axum::http::Extensions) -> Result<Principal, Probl
 }
 
 fn session_cookie(s: &NewSession, ttl: u64, https: bool) -> HeaderValue {
-    let secure = if https { "; Secure" } else { "" };
+    // REQ: API-906 (T31.20 AC 6, ADR-1121 point 7) — `__Host-wrendns_session` on HTTPS (Secure,
+    // Path=/, no Domain); `wrendns_session` on plain HTTP.
+    let (name, secure) = if https {
+        (HOST_COOKIE, "; Secure")
+    } else {
+        (COOKIE, "")
+    };
     HeaderValue::from_str(&format!(
-        "{COOKIE}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age={ttl}{secure}",
+        "{name}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age={ttl}{secure}",
         s.cookie
     ))
     .unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+fn clear_host_cookie() -> HeaderValue {
+    HeaderValue::from_static(
+        "__Host-wrendns_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure",
+    )
 }
 
 fn clear_cookie() -> HeaderValue {
@@ -1069,8 +1485,8 @@ pub(crate) async fn status(
     headers: HeaderMap,
     req_ext: axum::http::Extensions,
 ) -> Result<Json<AuthStatus>, Problem> {
-    let (session, bearer, basic) = presented(&headers);
     let https = is_https(&auth, &req_ext, &headers);
+    let (session, bearer, basic) = presented(&headers, https);
     let ip = remote(&auth, &req_ext, &headers);
     let proxied = break_glass_proxied(&auth, &req_ext, &headers);
     let p_ip = (!proxied).then_some(ip);
@@ -1487,11 +1903,12 @@ pub(crate) async fn logout(
             .session(&id_hash)
             .map_err(db)?
             .and_then(|s| s.oidc_provider);
-        auth.end_session(&id_hash)?;
+        auth.end_session_with_reason(&id_hash, "signed_out", now())?;
         Ok(provider.and_then(|id| auth.oidc()?.logout_url(&id)))
     })
     .await?;
     let cookie = axum::response::AppendHeaders([
+        (header::SET_COOKIE, clear_host_cookie()),
         (header::SET_COOKIE, clear_cookie()),
         (header::SET_COOKIE, crate::legacy::clear_session_cookie()),
     ]);
@@ -1517,9 +1934,27 @@ fn flow_cookie(value: &str, max_age: u64, https: bool) -> HeaderValue {
     .unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
+/// REQ: API-906 (T31.27, §8.10) — returns true if a relative redirect target would land under
+/// `/c` or `/c/` (including percent-encoded `/%63`), which node redirects must never target.
+#[must_use]
+pub fn targets_companion_prefix(path: &str) -> bool {
+    let before_q = path.split(['?', '#']).next().unwrap_or(path);
+    let lower = before_q.to_ascii_lowercase();
+    lower == "/c"
+        || lower.starts_with("/c/")
+        || lower == "/%63"
+        || lower.starts_with("/%63/")
+        || lower.starts_with("//c/")
+}
+
 pub(crate) fn to_ui(path: &str) -> Response {
+    let safe = if targets_companion_prefix(path) {
+        "/"
+    } else {
+        path
+    };
     let mut r = StatusCode::FOUND.into_response();
-    if let Ok(v) = HeaderValue::from_str(path) {
+    if let Ok(v) = HeaderValue::from_str(safe) {
         r.headers_mut().insert(header::LOCATION, v);
     }
     r
@@ -1693,7 +2128,12 @@ pub(crate) async fn change_password(
             Via::Session { id_hash, .. } => Some(id_hash.as_slice()),
             _ => None,
         };
+        let ended = auth
+            .state()
+            .user_session_hashes(u.id, keep)
+            .unwrap_or_default();
         auth.state().delete_user_sessions(u.id, keep).map_err(db)?;
+        auth.record_ended_sessions(&ended, now(), "password_changed");
         auth.forget_basic(u.id);
         auth.record(
             &auth.actor(&p, ip, why),
@@ -2184,26 +2624,37 @@ pub(crate) async fn update_user(
             return Err(Problem::new(Code::Conflict, "this is the last admin")
                 .hint("Make another user an admin first."));
         }
+        let ts = now();
         if let Some(pw) = &r.password {
             super::valid_password(pw)?;
             let hash = crypto::hash_password(pw).map_err(Problem::internal)?;
-            st.set_password(id, &hash, now()).map_err(db)?;
+            st.set_password(id, &hash, ts).map_err(db)?;
+            let ended = st.user_session_hashes(id, None).unwrap_or_default();
             st.delete_user_sessions(id, None).map_err(db)?;
+            auth.record_ended_sessions(&ended, ts, "password_changed");
         }
         if r.reset_totp == Some(true) {
-            st.set_totp(id, None, false, now()).map_err(db)?;
+            st.set_totp(id, None, false, ts).map_err(db)?;
             st.set_recovery_codes(id, &[]).map_err(db)?;
         }
         st.update_user(id, r.role.map(Role::as_str), r.disabled, r.allow_basic_api)
             .map_err(db)?;
         if r.disabled == Some(true) {
+            let ended = st.user_session_hashes(id, None).unwrap_or_default();
             st.delete_user_sessions(id, None).map_err(db)?;
+            auth.record_ended_sessions(&ended, ts, "user_disabled");
         }
         auth.forget_basic(id);
         let after = st
             .user(id)
             .map_err(db)?
             .ok_or_else(|| Problem::not_found(format!("no user {id}")))?;
+        // REQ: API-906 (T31.21, §7.14.6) — a role change ends companion sessions for this user's
+        // live node sessions even though the node sessions themselves may continue.
+        if after.role != u.role {
+            let active = st.user_session_hashes(id, None).unwrap_or_default();
+            auth.record_ended_sessions(&active, ts, "role_changed");
+        }
         // What changed, as {field: {from, to}} (passwords and secrets only as "changed").
         let mut changes = serde_json::Map::new();
         let mut diff = |k: &str, a: serde_json::Value, b: serde_json::Value| {
@@ -2263,7 +2714,9 @@ pub(crate) async fn delete_user(
             return Err(Problem::new(Code::Conflict, "this is the last admin")
                 .hint("Make another user an admin first."));
         }
+        let ended = st.user_session_hashes(id, None).unwrap_or_default();
         st.delete_user(id).map_err(db)?;
+        auth.record_ended_sessions(&ended, now(), "user_deleted");
         auth.forget_basic(id);
         auth.record(
             &auth.actor(&p, ip, why),
@@ -2403,17 +2856,29 @@ mod legacy_tests {
         h
     }
 
-    /// REQ: API-003 (ADR-1028) — an open session survives the rename: the old cookie name is
-    /// still read, and the new one wins when both arrive.
+    /// REQ: API-003, API-906 (ADR-1028, ADR-1121 point 7) — on plain HTTP a single pre-rename
+    /// cookie is still read; on HTTPS only `__Host-wrendns_session` is accepted (old names are
+    /// refused); and two session cookies of any name are rejected.
     #[test]
     fn api_003_the_pre_rename_session_cookie_is_still_read() {
         let old = format!("{}=abc; other=1", crate::legacy::SESSION_COOKIE);
-        let (s, _, _) = presented(&headers(&[("cookie", old.as_str())]));
+        let (s, _, _) = presented(&headers(&[("cookie", old.as_str())]), false);
         assert_eq!(s.as_deref(), Some("abc"));
+        // On HTTPS, old cookie names are refused; only `__Host-wrendns_session` is accepted.
+        let (s, _, _) = presented(&headers(&[("cookie", old.as_str())]), true);
+        assert_eq!(s, None);
+        let plain = format!("{COOKIE}=abc");
+        let (s, _, _) = presented(&headers(&[("cookie", plain.as_str())]), true);
+        assert_eq!(s, None);
+        let host = format!("{HOST_COOKIE}=xyz");
+        let (s, _, _) = presented(&headers(&[("cookie", host.as_str())]), true);
+        assert_eq!(s.as_deref(), Some("xyz"));
+        // Two session cookies of any combination are never accepted (same_site_gate returns 400
+        // duplicate_session_cookie and clears them).
         let both = format!("{}=old; {COOKIE}=new", crate::legacy::SESSION_COOKIE);
-        let (s, _, _) = presented(&headers(&[("cookie", both.as_str())]));
-        assert_eq!(s.as_deref(), Some("new"));
-        let (s, _, _) = presented(&headers(&[]));
+        let (s, _, _) = presented(&headers(&[("cookie", both.as_str())]), false);
+        assert_eq!(s, None);
+        let (s, _, _) = presented(&headers(&[]), false);
         assert_eq!(s, None);
     }
 

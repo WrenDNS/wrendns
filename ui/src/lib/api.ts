@@ -709,6 +709,22 @@ export const api = {
   // REQ: OPS-905, OPS-008, ADR-907 (T51.3 stage 3) — admin Check now probe and lease release (RESET).
   dhcpCheckNow: () => post<S['DhcpCheckResponse']>('/dhcp/check'),
   dhcpReleaseLease: (mac: string) => post<S['DhcpReleaseResponse']>(`/dhcp/leases/${enc(mac)}/release`),
+  // REQ: API-906 (T31.20, T31.21, ADR-1121) — companion pages registry, pairing bundles, key rotation, and tickets.
+  companions: () => get<S['CompanionsList']>('/companions'),
+  discoverCompanion: (body: S['CompanionDiscoverRequest']) => post<S['CompanionDiscovery']>('/companions/discover', body),
+  patchCompanion: (id: string, body: S['CompanionPatch']) => call<S['CompanionEntry']>('PATCH', `/companions/${enc(id)}`, { body }),
+  deleteCompanion: (id: string, keepRecord = false) =>
+    call<void>('DELETE', `/companions/${enc(id)}`, { query: keepRecord ? { keepRecord: true } : undefined }),
+  issueCompanionToken: (id: string) => post<S['CompanionPairingBundle']>(`/companions/${enc(id)}/token`),
+  rotateCompanionKeys: () => post<S['CompanionKeys']>('/companions/keys/rotate'),
+  issueCompanionTicket: (id: string, body: S['CompanionTicketRequest']) =>
+    post<S['CompanionTicketAnswer']>(`/companions/${enc(id)}/ticket`, body),
+  issueCompanionPass: (id: string, theme: 'light' | 'dark') =>
+    post<S['CompanionPassAnswer']>(`/companions/${enc(id)}/pass`, { theme }),
+  deleteCompanionPass: (id: string) =>
+    fetch(`/api/v1/companions/${enc(id)}/pass`, { method: 'DELETE', credentials: 'same-origin', keepalive: true, headers: csrf ? { 'X-CSRF-Token': csrf } : {} }).catch(() => {}),
+  stepUpCompanionPass: (id: string, body: S['CompanionPassStepUpRequest']) =>
+    post<S['CompanionPassStepUpAnswer']>(`/companions/${enc(id)}/pass/step-up`, body),
   putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string) =>
     putCfg(`/${path}/${enc(name)}`, body, dryRun, simulate),
   deleteEntry: (path: EntryPath, name: string, dryRun = false) => delCfg(`/${path}/${enc(name)}`, dryRun),

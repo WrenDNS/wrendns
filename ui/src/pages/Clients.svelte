@@ -6,7 +6,7 @@
   import { href, navigate, route } from '../lib/router.svelte';
   import { ago, num } from '../lib/format';
   import { can, session } from '../lib/session.svelte';
-  import { isHashed } from '../lib/icons/map';
+  import { isHashed } from '../lib/icons/brands.svelte';
   import { copyText as writeClipboard } from '../lib/theme';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import ClientChip from '../lib/components/ClientChip.svelte';

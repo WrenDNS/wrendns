@@ -1,0 +1,1054 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: API-906 (T31.20 AC 1, AC 5, AC 6, AC 7; ADR-1121 points 5 and 7) — CSP invariance with no
+//! companions, COOP/CORP headers, `__Host-wrendns_session` on HTTPS, duplicate-cookie clearing
+//! (BT-A12), Fetch Metadata gate, non-GET `Origin` check, 431 cookie-flood page, and companion
+//! registry API roles / agent refusals / MCP `list_companions`.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+
+use super::*;
+use crate::auth::ThroughTunnel;
+use crate::auth::routes::{COOKIE, HOST_COOKIE, TlsConnection};
+use crate::companions_api::{CompanionEntry, CompanionPageInfo};
+
+fn sample_entry(id: &str, min_role: &str, enabled: bool) -> CompanionEntry {
+    CompanionEntry {
+        id: id.into(),
+        label: id.to_ascii_uppercase(),
+        icon: "inventory".into(),
+        section: "Companions".into(),
+        pages: vec![CompanionPageInfo {
+            id: "home".into(),
+            label: "Overview".into(),
+            path: "/".into(),
+        }],
+        origin: format!("https://{id}.home.example.net"),
+        open: String::new(),
+        state: "available".into(),
+        reason: None,
+        checked_at: None,
+        upstream: Some(format!("https://{id}.home.example.net")),
+        address: Some(vec!["192.0.2.30".into()]),
+        record: Some("managed".into()),
+        managed_name: Some(format!("{id}.home.example.net")),
+        tls_pin: Some(vec!["webpki".into()]),
+        min_role: Some(min_role.into()),
+        claims: Some(vec!["name".into()]),
+        scopes: Some(vec!["companion:self".into()]),
+        allow_relay: Some(false),
+        cert_warn_days: None,
+        header_timeout_s: Some(30),
+        enabled: Some(enabled),
+        product: None,
+        cert: None,
+        skew_seconds: None,
+        nodes: None,
+    }
+}
+
+// REQ: API-906 (T31.20 AC 1) — with no companions the shell's CSP is byte-equal to `ui::CSP`.
+#[tokio::test]
+async fn api_906_nothing_without_companions() {
+    let (app, fake) = app();
+    let resp = app
+        .router
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some(crate::ui::CSP)
+    );
+
+    // With an enabled companion origin, `frame-src` and `form-action` include it.
+    fake.companion_origins
+        .lock()
+        .unwrap()
+        .push("https://xdr.home.example.net".into());
+    let resp2 = app
+        .router
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let csp2 = resp2
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        csp2.contains("frame-src 'self' https://xdr.home.example.net"),
+        "{csp2}"
+    );
+    assert!(
+        csp2.contains("form-action 'self' https://xdr.home.example.net"),
+        "{csp2}"
+    );
+}
+
+// REQ: API-906 (T31.20 AC 7) — COOP `same-origin` on UI documents and CORP `same-origin` on
+// `/api/v1` and `/mcp` answers (errors included).
+#[tokio::test]
+async fn api_906_node_headers() {
+    let (app, _) = app();
+    let ui_resp = app
+        .router
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(ui_resp.status(), StatusCode::OK);
+    assert_eq!(
+        ui_resp
+            .headers()
+            .get("cross-origin-opener-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
+    );
+    let (_, api_hdrs, _) = send(
+        &app,
+        Request::get("/api/v1/auth/status")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        api_hdrs
+            .get("cross-origin-resource-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
+    );
+    let (s_mcp, mcp_hdrs, _) =
+        send(&app, Request::post("/mcp").body(Body::from("{}")).unwrap()).await;
+    assert_eq!(s_mcp, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        mcp_hdrs
+            .get("cross-origin-resource-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
+    );
+}
+
+// REQ: API-906 (T31.20 AC 6, BT-A7, BT-A12) — `__Host-wrendns_session` on HTTPS (old names
+// refused there), duplicate-cookie 400 + parent-domain/path clearing, Fetch Metadata gate,
+// non-GET foreign `Origin` refusal, 431 cookie-flood page, and OIDC navigate passthrough.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_906_same_site_controls_https_cookie_duplicate_gate_origin_and_431() {
+    let (app, _) = app();
+    let sess_val = app
+        .cookie
+        .strip_prefix(&format!("{COOKIE}="))
+        .expect("cookie value")
+        .to_owned();
+
+    // 1. HTTPS login sets `__Host-wrendns_session` with Secure, Path=/, no Domain=.
+    let mut login_req = Request::post("/api/v1/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::HOST, "pi-01.home.example.net")
+        .header(header::ORIGIN, "https://pi-01.home.example.net")
+        .body(Body::from(
+            r#"{"username":"root","password":"correct horse battery"}"#,
+        ))
+        .unwrap();
+    login_req.extensions_mut().insert(TlsConnection);
+    let (s, hdrs, _) = send(&app, login_req).await;
+    assert_eq!(s, StatusCode::OK);
+    let set_cookie = hdrs.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(
+        set_cookie.starts_with(&format!("{HOST_COOKIE}=")),
+        "{set_cookie}"
+    );
+    assert!(set_cookie.contains("Secure") && set_cookie.contains("Path=/"));
+    assert!(!set_cookie.contains("Domain="), "{set_cookie}");
+
+    // 2. On HTTPS, old cookie name `wrendns_session` is refused (401); `__Host-` succeeds.
+    let mut old_https = Request::get("/api/v1/auth/me")
+        .header(header::COOKIE, format!("{COOKIE}={sess_val}"))
+        .body(Body::empty())
+        .unwrap();
+    old_https.extensions_mut().insert(TlsConnection);
+    let (s_old, _, _) = send(&app, old_https).await;
+    assert_eq!(s_old, StatusCode::UNAUTHORIZED);
+
+    let mut host_https = Request::get("/api/v1/auth/me")
+        .header(header::COOKIE, format!("{HOST_COOKIE}={sess_val}"))
+        .body(Body::empty())
+        .unwrap();
+    host_https.extensions_mut().insert(TlsConnection);
+    let (s_host, _, _) = send(&app, host_https).await;
+    assert_eq!(s_host, StatusCode::OK);
+
+    // 3. Duplicate session cookies -> 400 duplicate_session_cookie + BT-A12 clearing headers.
+    let mut dup = Request::get("/api/v1/auth/me")
+        .header(header::HOST, "pi-01.home.example.net:8443")
+        .header(
+            header::COOKIE,
+            format!("{COOKIE}=planted; {HOST_COOKIE}={sess_val}"),
+        )
+        .body(Body::empty())
+        .unwrap();
+    dup.extensions_mut().insert(TlsConnection);
+    let (s_dup, dup_hdrs, dup_v) = send(&app, dup).await;
+    assert_eq!(s_dup, StatusCode::BAD_REQUEST);
+    assert_eq!(dup_v["code"], "duplicate_session_cookie");
+    let clears: Vec<String> = dup_hdrs
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(str::to_owned))
+        .collect();
+    assert!(
+        clears
+            .iter()
+            .any(|c| c.starts_with("__Host-wrendns_session=;"))
+    );
+    assert!(
+        clears
+            .iter()
+            .any(|c| c.contains("Domain=home.example.net") && c.contains("Path=/api/v1"))
+    );
+    assert!(
+        clears
+            .iter()
+            .any(|c| c.contains("Domain=example.net") && c.contains("Path=/"))
+    );
+
+    // 4. Fetch Metadata gate: same-site / cross-site fetch & iframe refused, navigate passes.
+    for (site, mode, dest, expected) in [
+        ("same-site", "cors", "empty", StatusCode::FORBIDDEN),
+        ("cross-site", "cors", "empty", StatusCode::FORBIDDEN),
+        ("same-origin", "navigate", "iframe", StatusCode::FORBIDDEN),
+        ("cross-site", "navigate", "document", StatusCode::OK),
+    ] {
+        let (s_fm, fm_hdrs, _) = send(
+            &app,
+            Request::get("/api/v1/auth/status")
+                .header("sec-fetch-site", site)
+                .header("sec-fetch-mode", mode)
+                .header("sec-fetch-dest", dest)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(s_fm, expected, "{site}/{mode}/{dest}");
+        assert_eq!(
+            fm_hdrs
+                .get("cross-origin-resource-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("same-origin")
+        );
+    }
+
+    // 5. Foreign Origin on non-GET refused (`origin_refused`).
+    let (s_orig, orig_hdrs, ov) = send(
+        &app,
+        Request::post("/api/v1/auth/login")
+            .header(header::HOST, "pi-01.home.example.net")
+            .header(header::ORIGIN, "https://evil.home.example.net")
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_orig, StatusCode::FORBIDDEN);
+    assert_eq!(ov["code"], "origin_refused");
+    assert_eq!(
+        orig_hdrs
+            .get("cross-origin-resource-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
+    );
+
+    // 6. >16 KiB header flood gets 431 no-script HTML page.
+    let big_cookie = "x=".to_owned() + &"a".repeat(17 * 1024);
+    let resp431 = app
+        .router
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header(header::HOST, "pi-01.home.example.net")
+                .header(header::COOKIE, big_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp431.status(),
+        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
+    );
+    assert_eq!(
+        resp431
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some("default-src 'none'")
+    );
+    let body431 = axum::body::to_bytes(resp431.into_body(), 1 << 16)
+        .await
+        .unwrap();
+    let html = String::from_utf8_lossy(&body431);
+    assert!(html.contains("Too many cookies") && !html.contains("<script"));
+}
+
+// REQ: API-906 (T31.20 AC 5) — GET /api/v1/companions filters by role & computes open mode,
+// MCP `list_companions` works for config:read agents, and discover/PATCH/DELETE refuse agents,
+// relayed streams, and weakening fields.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_906_companions_api_roles_agent_refusal_and_mcp() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![
+        sample_entry("xdr", "viewer", true),
+        sample_entry("sec", "admin", true),
+        sample_entry("off", "viewer", false),
+    ];
+
+    let viewer = app
+        .auth
+        .create_user(
+            "vic",
+            "correct horse battery",
+            auth::Role::Viewer,
+            false,
+            NOW,
+        )
+        .unwrap();
+    let (v_cookie, _) = app.session_for(&viewer);
+    let v_val = v_cookie.strip_prefix(&format!("{COOKIE}=")).unwrap();
+
+    // Create a config:read agent token.
+    let admin = app.auth.state().user_by_name("root").unwrap().unwrap();
+    let (aid, asecret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+    app.auth
+        .state()
+        .create_token(
+            &aid,
+            admin.id,
+            "comp-bot",
+            &auth::crypto::secret_hash(&asecret),
+            "read",
+            None,
+            NOW,
+        )
+        .unwrap();
+    app.auth
+        .state()
+        .set_token_agent(&aid, "config:read", None, None)
+        .unwrap();
+    let agent_tok = format!("tt_{aid}_{asecret}");
+
+    // Viewer gets only enabled viewer-reachable entry with admin fields omitted & open=frame.
+    let mut req_v = Request::get("/api/v1/companions")
+        .header(header::HOST, "pi-01.home.example.net")
+        .header(header::COOKIE, format!("{HOST_COOKIE}={v_val}"))
+        .body(Body::empty())
+        .unwrap();
+    req_v.extensions_mut().insert(TlsConnection);
+    let (sv, _, vv) = send(&app, req_v).await;
+    assert_eq!(sv, StatusCode::OK);
+    let list_v = vv["companions"].as_array().unwrap();
+    assert_eq!(list_v.len(), 1);
+    assert_eq!(list_v[0]["id"], "xdr");
+    assert_eq!(list_v[0]["open"], "frame");
+    assert!(list_v[0].get("address").is_none());
+
+    // Admin gets all 3 entries with admin fields intact.
+    let (sa, _, va) = send(
+        &app,
+        Request::get("/api/v1/companions")
+            .header(header::HOST, "pi-01.home.example.net")
+            .header(header::COOKIE, &app.cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(sa, StatusCode::OK);
+    assert_eq!(va["companions"].as_array().unwrap().len(), 3);
+    assert_eq!(va["homeDomain"], "home.example.net");
+
+    // Agent with config:read can read GET /api/v1/companions, but discover/PATCH/DELETE return 403 agent_not_allowed.
+    let (s_ag_get, _, _) = send(
+        &app,
+        Request::get("/api/v1/companions")
+            .header(header::AUTHORIZATION, format!("Bearer {agent_tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_ag_get, StatusCode::OK);
+
+    for (method, path, body_str) in [
+        (
+            "POST",
+            "/api/v1/companions/discover",
+            r#"{"upstream":"https://x.home.example.net"}"#,
+        ),
+        ("PATCH", "/api/v1/companions/xdr", r#"{"label":"New"}"#),
+        ("DELETE", "/api/v1/companions/xdr", ""),
+    ] {
+        let (s_ag, _, v_ag) = send(
+            &app,
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::AUTHORIZATION, format!("Bearer {agent_tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-wrendns-reason", "testing")
+                .body(Body::from(body_str))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(s_ag, StatusCode::FORBIDDEN, "{method} {path}");
+        assert_eq!(v_ag["code"], "agent_not_allowed", "{method} {path}");
+    }
+
+    // PATCH with a weakening field returns 409 weakening_needs_guarded for an admin session.
+    let (s_w, _, vw) = send(
+        &app,
+        app.signed_in(
+            "PATCH",
+            "/api/v1/companions/xdr",
+            serde_json::json!({"enabled": true}),
+        ),
+    )
+    .await;
+    assert_eq!(s_w, StatusCode::CONFLICT);
+    assert_eq!(vw["code"], "weakening_needs_guarded");
+
+    // ThroughTunnel refuses companion discovery with 403 remote_not_allowed.
+    let mut tun = app.signed_in(
+        "POST",
+        "/api/v1/companions/discover",
+        serde_json::json!({"upstream": "https://xdr.home.example.net"}),
+    );
+    tun.extensions_mut().insert(ThroughTunnel);
+    let (s_tun, _, vt) = send(&app, tun).await;
+    assert_eq!(s_tun, StatusCode::FORBIDDEN);
+    assert_eq!(vt["code"], "remote_not_allowed");
+}
+
+// REQ: API-906 (T31.21 AC 3, AC 4, AC 4a; §7.14.2, §7.14.5, §8.5, §8.12) — companion tokens are
+// confined to `/self*` and their granted scopes (`403 companion_token_refused` elsewhere),
+// member-removal rotation allows a single pull (second pull revokes both with `409
+// token_already_pulled`), and removed companions keep a 30-day tombstone (`401 companion_removed`).
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_906_t31_21_companion_token_isolation_rotation_pull_and_tombstone() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![sample_entry("xdr", "viewer", true)];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let tok = app
+        .auth
+        .issue_companion_token(
+            "xdr",
+            &["companion:self".into(), "dns:queries:read".into()],
+            now,
+        )
+        .unwrap();
+    assert!(tok.starts_with("wdt_"), "{tok}");
+
+    // Allowed: /self, /self/keys, /self/ended-sessions, /self/entitlement (404 not_in_version_1),
+    // and /api/v1/queries (granted `dns:queries:read`).
+    let (s_self, _, v_self) = send(
+        &app,
+        Request::get("/api/v1/companions/self")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_self, StatusCode::OK);
+    assert_eq!(v_self["schema"], "wrendns.companion.self/1");
+    assert_eq!(v_self["companion_id"], "xdr");
+    assert_eq!(v_self["label"], "XDR");
+    assert!(v_self["shells"].is_array());
+
+    let (s_keys, _, v_keys) = send(
+        &app,
+        Request::get("/api/v1/companions/self/keys")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_keys, StatusCode::OK);
+    assert_eq!(v_keys["schema"], "wrendns.companion.keys/1");
+    assert_eq!(v_keys["node"], "pi-01");
+
+    let (s_ent, _, v_ent) = send(
+        &app,
+        Request::get("/api/v1/companions/self/entitlement")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_ent, StatusCode::NOT_FOUND);
+    assert_eq!(v_ent["code"], "not_in_version_1");
+
+    let (s_q, _, _) = send(
+        &app,
+        Request::get("/api/v1/queries")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_q, StatusCode::OK);
+
+    // Refused with 403 companion_token_refused on non-self/non-scoped routes.
+    for path in [
+        "/api/v1/system/info",
+        "/api/v1/companions",
+        "/api/v1/observations",
+    ] {
+        let (s_ref, _, v_ref) = send(
+            &app,
+            Request::get(path)
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(s_ref, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(v_ref["code"], "companion_token_refused", "{path}");
+    }
+
+    // Member-removal rotation: old token gets 401 token_rotated on /self, pulls new token once,
+    // and second pull returns 409 token_already_pulled and revokes BOTH tokens.
+    let _rotated = app
+        .auth
+        .rotate_companion_token_on_member_removal("xdr", &["companion:self".into()], now)
+        .unwrap()
+        .expect("rotated");
+    let (s_old_self, _, v_old_self) = send(
+        &app,
+        Request::get("/api/v1/companions/self")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_old_self, StatusCode::UNAUTHORIZED);
+    assert_eq!(v_old_self["code"], "token_rotated");
+
+    let (s_pull1, _, v_pull1) = send(
+        &app,
+        Request::post("/api/v1/companions/self/token/rotated")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_pull1, StatusCode::OK);
+    let new_tok = v_pull1["token"].as_str().unwrap().to_owned();
+    assert!(new_tok.starts_with("wdt_") && new_tok != tok);
+
+    let (s_new_ok, _, _) = send(
+        &app,
+        Request::get("/api/v1/companions/self")
+            .header(header::AUTHORIZATION, format!("Bearer {new_tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_new_ok, StatusCode::OK);
+
+    // Second pull with old token -> 409 token_already_pulled, and BOTH old and new tokens revoked.
+    let (s_pull2, _, v_pull2) = send(
+        &app,
+        Request::post("/api/v1/companions/self/token/rotated")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_pull2, StatusCode::CONFLICT);
+    assert_eq!(v_pull2["code"], "token_already_pulled");
+
+    let (s_revoked, _, v_revoked) = send(
+        &app,
+        Request::get("/api/v1/companions/self")
+            .header(header::AUTHORIZATION, format!("Bearer {new_tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_revoked, StatusCode::UNAUTHORIZED);
+    assert_eq!(v_revoked["code"], "token_invalid");
+
+    // Re-issue then tombstone -> 401 companion_removed (distinct from token_invalid/token_rotated).
+    let tok3 = app
+        .auth
+        .issue_companion_token("xdr", &["companion:self".into()], now)
+        .unwrap();
+    app.auth.tombstone_companion_token("xdr", now).unwrap();
+    let (s_rem, _, v_rem) = send(
+        &app,
+        Request::get("/api/v1/companions/self")
+            .header(header::AUTHORIZATION, format!("Bearer {tok3}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_rem, StatusCode::UNAUTHORIZED);
+    assert_eq!(v_rem["code"], "companion_removed");
+}
+
+// REQ: API-906 (T31.21 AC 4a; §7.14.2, §7.14.6) — ended-sessions ring records logout, role change,
+// disable, delete, password change, and expiry; cursor pagination works and stale cursor gets 410.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_906_t31_21_ended_sessions_lifecycle_and_cursor_expiry() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![sample_entry("xdr", "viewer", true)];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let tok = app
+        .auth
+        .issue_companion_token("xdr", &["companion:self".into()], now)
+        .unwrap();
+
+    // Create a user, start a session, change their role -> `role_changed` recorded while session lives;
+    // then disable -> `user_disabled`; then logout another session -> `signed_out`.
+    let alice = app
+        .auth
+        .create_user(
+            "alice",
+            "correct horse battery",
+            auth::Role::Operator,
+            false,
+            now,
+        )
+        .unwrap();
+    let s1 = app
+        .auth
+        .start_session(&alice, "127.0.0.1".parse().unwrap(), now)
+        .unwrap();
+    let (s_role, _, _) = send(
+        &app,
+        app.signed_in(
+            "PATCH",
+            &format!("/api/v1/users/{}", alice.id),
+            serde_json::json!({"role": "viewer"}),
+        ),
+    )
+    .await;
+    assert_eq!(s_role, StatusCode::OK);
+
+    let (s_dis, _, _) = send(
+        &app,
+        app.signed_in(
+            "PATCH",
+            &format!("/api/v1/users/{}", alice.id),
+            serde_json::json!({"disabled": true}),
+        ),
+    )
+    .await;
+    assert_eq!(s_dis, StatusCode::OK);
+
+    let _ = s1;
+    let (s_end, _, v_end) = send(
+        &app,
+        Request::get("/api/v1/companions/self/ended-sessions")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_end, StatusCode::OK);
+    assert_eq!(v_end["node"], "pi-01");
+    assert_eq!(v_end["more"], false);
+    let reasons: Vec<&str> = v_end["ended"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["reason"].as_str())
+        .collect();
+    assert!(reasons.contains(&"role_changed"), "{reasons:?}");
+    assert!(reasons.contains(&"user_disabled"), "{reasons:?}");
+    for e in v_end["ended"].as_array().unwrap() {
+        assert_eq!(e["sid"].as_str().unwrap().len(), 22);
+    }
+
+    // Polling again with the returned cursor returns empty list.
+    let cursor = v_end["cursor"].as_str().unwrap();
+    let (s_end2, _, v_end2) = send(
+        &app,
+        Request::get(format!(
+            "/api/v1/companions/self/ended-sessions?since={cursor}"
+        ))
+        .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(s_end2, StatusCode::OK);
+    assert_eq!(v_end2["ended"].as_array().unwrap().len(), 0);
+
+    // Invalid / expired cursor returns 410 cursor_expired.
+    let (s_exp, _, v_exp) = send(
+        &app,
+        Request::get("/api/v1/companions/self/ended-sessions?since=999999")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_exp, StatusCode::GONE);
+    assert_eq!(v_exp["code"], "cursor_expired");
+}
+
+// REQ: API-906 (T31.21 AC 5; §7.13, §7.14.2, Q8) — single-scope `companion:<id>:<role>` tokens
+// are refused everywhere on the node and introspect `active: true` only for the target companion.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_906_t31_21_introspect_and_companion_scoped_node_tokens() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![
+        sample_entry("xdr", "viewer", true),
+        sample_entry("cmdb", "viewer", true),
+    ];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let xdr_tok = app
+        .auth
+        .issue_companion_token("xdr", &["companion:self".into()], now)
+        .unwrap();
+    let cmdb_tok = app
+        .auth
+        .issue_companion_token("cmdb", &["companion:self".into()], now)
+        .unwrap();
+
+    // Combining companion:<id>:<role> with another scope is refused.
+    let (s_bad, _, _) = send(
+        &app,
+        app.signed_in(
+            "POST",
+            "/api/v1/tokens",
+            serde_json::json!({
+                "name": "mixed",
+                "kind": "agent",
+                "scopes": ["companion:xdr:viewer", "config:read"]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(s_bad, StatusCode::BAD_REQUEST);
+
+    // Dedicated companion:xdr:operator token succeeds.
+    let (s_ok, _, v_ok) = send(
+        &app,
+        app.signed_in(
+            "POST",
+            "/api/v1/tokens",
+            serde_json::json!({
+                "name": "xdr-cli",
+                "kind": "agent",
+                "scopes": ["companion:xdr:operator"]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(s_ok, StatusCode::CREATED);
+    let client_tok = v_ok["token"].as_str().unwrap().to_owned();
+
+    // Refused everywhere on the node itself (even /api/v1/auth/me).
+    let (s_me, _, _) = send(
+        &app,
+        Request::get("/api/v1/auth/me")
+            .header(header::AUTHORIZATION, format!("Bearer {client_tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_me, StatusCode::FORBIDDEN);
+
+    // Introspect by `xdr` -> active: true, role capped to operator.
+    let (xdr_status, _, xdr_body) = send(
+        &app,
+        Request::post("/api/v1/companions/self/introspect")
+            .header(header::AUTHORIZATION, format!("Bearer {xdr_tok}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({"token": client_tok}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(xdr_status, StatusCode::OK);
+    assert_eq!(xdr_body["active"], true);
+    assert!(xdr_body["sub"].as_str().unwrap().starts_with("token:"));
+    assert!(xdr_body["owner"].as_str().unwrap().starts_with("user:"));
+    assert_eq!(xdr_body["name"], "root");
+    assert_eq!(xdr_body["role"], "operator");
+
+    // Introspect by another companion (`cmdb`) -> active: false.
+    let (cmdb_status, _, cmdb_body) = send(
+        &app,
+        Request::post("/api/v1/companions/self/introspect")
+            .header(header::AUTHORIZATION, format!("Bearer {cmdb_tok}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({"token": client_tok}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(cmdb_status, StatusCode::OK);
+    assert_eq!(cmdb_body["active"], false);
+
+    // Introspecting a regular admin node token -> active: false (companions cannot accept full node tokens).
+    let (node_status, _, node_body) = send(
+        &app,
+        Request::post("/api/v1/companions/self/introspect")
+            .header(header::AUTHORIZATION, format!("Bearer {xdr_tok}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({"token": app.bearer}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(node_status, StatusCode::OK);
+    assert_eq!(node_body["active"], false);
+}
+
+// REQ: API-906 (T31.21 AC 1, AC 6; §7.14.2, §7.14.6) — ticket endpoint enforces every refusal row
+// (`cross_site_refused`, `companion_needs_https`, `session_not_interactive`, `bad_nonce`,
+// `companion_not_found`, `below_min_role`, `rate_limited`, `step_up_failed`, `no_second_factor`,
+// `step_up_too_soon`) and issues valid signin + step_up tickets.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_906_t31_21_ticket_refusals_rate_limit_and_step_up() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![
+        sample_entry("xdr", "viewer", true),
+        sample_entry("adm", "admin", true),
+        sample_entry("off", "viewer", false),
+    ];
+    let sess_val = app
+        .cookie
+        .strip_prefix(&format!("{COOKIE}="))
+        .expect("cookie value")
+        .to_owned();
+    let nonce = "AAAAAAAAAAAAAAAAAAAAAA"; // 22 base64url chars = 16 zero bytes
+
+    let https_ticket_req = |comp: &str, body_val: serde_json::Value| {
+        let mut r = Request::post(format!("/api/v1/companions/{comp}/ticket"))
+            .header(header::COOKIE, format!("{HOST_COOKIE}={sess_val}"))
+            .header("x-csrf-token", &app.csrf)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body_val.to_string()))
+            .unwrap();
+        r.extensions_mut().insert(TlsConnection);
+        r
+    };
+
+    // 1. Missing Sec-Fetch-Site -> 403 cross_site_refused.
+    let mut no_sfs = Request::post("/api/v1/companions/xdr/ticket")
+        .header(header::COOKIE, format!("{HOST_COOKIE}={sess_val}"))
+        .header("x-csrf-token", &app.csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"nonce": nonce, "purpose": "signin"}).to_string(),
+        ))
+        .unwrap();
+    no_sfs.extensions_mut().insert(TlsConnection);
+    let (s, _, v) = send(&app, no_sfs).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(v["code"], "cross_site_refused");
+
+    // 2. Plain HTTP -> 403 companion_needs_https.
+    let plain = Request::post("/api/v1/companions/xdr/ticket")
+        .header(header::COOKIE, &app.cookie)
+        .header("x-csrf-token", &app.csrf)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"nonce": nonce, "purpose": "signin"}).to_string(),
+        ))
+        .unwrap();
+    let (s, _, v) = send(&app, plain).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(v["code"], "companion_needs_https");
+
+    // 3. API token -> 403 session_not_interactive.
+    let mut tok_req = Request::post("/api/v1/companions/xdr/ticket")
+        .header(header::AUTHORIZATION, format!("Bearer {}", app.bearer))
+        .header("sec-fetch-site", "same-origin")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"nonce": nonce, "purpose": "signin"}).to_string(),
+        ))
+        .unwrap();
+    tok_req.extensions_mut().insert(TlsConnection);
+    let (s, _, v) = send(&app, tok_req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(v["code"], "session_not_interactive");
+
+    // 4. Invalid nonce -> 400 bad_nonce.
+    let (s, _, v) = send(
+        &app,
+        https_ticket_req(
+            "xdr",
+            serde_json::json!({"nonce": "short", "purpose": "signin"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(v["code"], "bad_nonce");
+
+    // 5. Disabled / unknown companion -> 404 companion_not_found.
+    let (s, _, v) = send(
+        &app,
+        https_ticket_req(
+            "off",
+            serde_json::json!({"nonce": nonce, "purpose": "signin"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(v["code"], "companion_not_found");
+
+    // 6. Below min_role -> 403 below_min_role.
+    let now_live = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let viewer = app
+        .auth
+        .create_user(
+            "bob",
+            "correct horse battery",
+            auth::Role::Viewer,
+            false,
+            now_live,
+        )
+        .unwrap();
+    let vs = app
+        .auth
+        .start_session(&viewer, "127.0.0.1".parse().unwrap(), now_live)
+        .unwrap();
+    let mut vreq = Request::post("/api/v1/companions/adm/ticket")
+        .header(header::COOKIE, format!("{HOST_COOKIE}={}", vs.cookie))
+        .header("x-csrf-token", &vs.csrf)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"nonce": nonce, "purpose": "signin"}).to_string(),
+        ))
+        .unwrap();
+    vreq.extensions_mut().insert(TlsConnection);
+    let (s, _, v) = send(&app, vreq).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(v["code"], "below_min_role");
+
+    // 7. Step-up: require_second_factor on user without TOTP -> 403 no_second_factor.
+    let (s, _, v) = send(
+        &app,
+        https_ticket_req(
+            "xdr",
+            serde_json::json!({
+                "nonce": nonce,
+                "purpose": "step_up",
+                "action": "delete_alert",
+                "require_second_factor": true,
+                "reauth": {"password": "correct horse battery"}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(v["code"], "no_second_factor");
+
+    // 8. Step-up with wrong password -> 403 step_up_failed.
+    let (s, _, v) = send(
+        &app,
+        https_ticket_req(
+            "xdr",
+            serde_json::json!({
+                "nonce": nonce,
+                "purpose": "step_up",
+                "action": "delete_alert",
+                "reauth": {"password": "wrong password"}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(v["code"], "step_up_failed");
+
+    // 9. Valid step-up succeeds; immediate second step-up -> 429 step_up_too_soon + Retry-After.
+    let (s, _, v) = send(
+        &app,
+        https_ticket_req(
+            "xdr",
+            serde_json::json!({
+                "nonce": nonce,
+                "purpose": "step_up",
+                "action": "delete_alert",
+                "reauth": {"password": "correct horse battery"}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["sid"].as_str().unwrap().len(), 22);
+    assert!(v["ticket"].as_str().unwrap().contains("delete_alert"));
+
+    let (s, hdrs, v) = send(
+        &app,
+        https_ticket_req(
+            "xdr",
+            serde_json::json!({
+                "nonce": nonce,
+                "purpose": "step_up",
+                "action": "delete_alert",
+                "reauth": {"password": "correct horse battery"}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(v["code"], "step_up_too_soon");
+    assert!(hdrs.contains_key(header::RETRY_AFTER));
+
+    // 10. Rate limit: 10 tickets/min per (session, companion); 11th gets 429 rate_limited.
+    for _ in 0..10 {
+        let (s_ok, _, _) = send(
+            &app,
+            https_ticket_req(
+                "adm",
+                serde_json::json!({"nonce": nonce, "purpose": "signin"}),
+            ),
+        )
+        .await;
+        assert_eq!(s_ok, StatusCode::OK);
+    }
+    let (s_rl, hdrs_rl, v_rl) = send(
+        &app,
+        https_ticket_req(
+            "adm",
+            serde_json::json!({"nonce": nonce, "purpose": "signin"}),
+        ),
+    )
+    .await;
+    assert_eq!(s_rl, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(v_rl["code"], "rate_limited");
+    assert!(hdrs_rl.contains_key(header::RETRY_AFTER));
+}

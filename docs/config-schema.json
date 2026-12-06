@@ -150,6 +150,13 @@
       "description": "REQ: DSC-918 (T31.9b, ADR-1118 point 4) — the observation feed the CMDB companion pulls\n(`[cmdb_feed]`): off by default, produced on the node `[discovery]` designates, admin-only\nwrites. Serialized only when set (CLU-010).",
       "$ref": "#/$defs/CmdbFeedConfig"
     },
+    "companion": {
+      "description": "REQ: API-906 (T31.20, ADR-1121 point 2) — companion products framed inside the WrenDNS\nshell under their own trusted HTTPS name. Shared by the cluster; the first entry waits for\nevery member's build to announce the `companions` feature (CLU-010).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CompanionConfig"
+      }
+    },
     "config_version": {
       "description": "Schema version of this file (currently 1).",
       "type": "integer",
@@ -1765,6 +1772,209 @@
         }
       },
       "additionalProperties": false
+    },
+    "CompanionConfig": {
+      "description": "One registered companion entry (`[[companion]]`, ADR-1121 point 2).",
+      "type": "object",
+      "properties": {
+        "address": {
+          "description": "IPv4/IPv6 addresses of the companion host (used for the managed DNS record and checked\nagainst forbidden address classes and cluster member addresses).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ip"
+          }
+        },
+        "allow_relay": {
+          "description": "Whether the companion is reachable over a relayed shell (stage 2; off by default).",
+          "type": "boolean"
+        },
+        "blocked_paths": {
+          "description": "Up to 8 path prefixes blocked by the stage 2 proxy.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "cert_warn_days": {
+          "description": "Optional certificate expiry warning threshold in days (1..=60; default is 1/3 lifetime).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "claims": {
+          "description": "Optional claims carried in handoff tickets (`name`, `email`, `address`).",
+          "type": "array",
+          "default": [
+            "name"
+          ],
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "enabled": {
+          "description": "Whether this companion is active (disabled keeps the entry and its managed DNS record).",
+          "type": "boolean"
+        },
+        "header_timeout_s": {
+          "description": "Upstream response-header timeout in seconds (5..=120, default 30).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "icon": {
+          "description": "Node icon name from `Icon.svelte` (never supplied as an image by the companion).",
+          "type": "string",
+          "default": "inventory",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "id": {
+          "description": "Unique identifier (`^[a-z][a-z0-9-]{1,31}$`).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "label": {
+          "description": "Display label in the shell navigation (1..=32 ASCII chars).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "min_role": {
+          "description": "Minimum WrenDNS role required to see and open this companion.",
+          "$ref": "#/$defs/CompanionRole"
+        },
+        "pages": {
+          "description": "Up to 16 menu pages exposed by the companion.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CompanionPage"
+          }
+        },
+        "product": {
+          "description": "Product ID for a licensed companion (`^[a-z][a-z0-9.-]{1,63}$`). Requires a linked cluster\nand a valid cloud-signed entitlement (T36.18 / T31.21) before enabling.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "record": {
+          "description": "Whether WrenDNS manages the local DNS record for `upstream`'s host (`managed` or `own`).",
+          "$ref": "#/$defs/CompanionRecord"
+        },
+        "request_headers": {
+          "description": "Extra request headers forwarded in stage 2 (`^x-[a-z0-9-]{1,40}$`).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "scopes": {
+          "description": "Scopes granted to this companion's token from the closed allow-list.",
+          "type": "array",
+          "default": [
+            "companion:self"
+          ],
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "section": {
+          "description": "Navigation section in the shell menu.",
+          "$ref": "#/$defs/CompanionSection"
+        },
+        "tls_pin": {
+          "description": "TLS trust pin(s) for `https://` upstreams: `webpki` (default) or `ca_spki:<64-hex>`.",
+          "type": "array",
+          "default": [
+            "webpki"
+          ],
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "upstream": {
+          "description": "Companion origin (`https://host[:port]`, or `http://host[:port]` as a weakening for\nnon-framed health/tab-only entries). No path, userinfo, query or fragment; IP literals are\nrefused under option A.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "upstream",
+        "label"
+      ]
+    },
+    "CompanionPage": {
+      "description": "One navigation entry exposed by a companion inside the shell (§7.14.12, §8.2).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Stable page ID (`^[a-z][a-z0-9-]{0,31}$`).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "label": {
+          "description": "ASCII menu label (1 to 32 chars from `[A-Za-z0-9 \\-_.&()]`).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "path": {
+          "description": "Companion path starting with `/` (at most 256 bytes, no query/control/`..`).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "path"
+      ]
+    },
+    "CompanionRecord": {
+      "description": "How the companion's hostname resolves on the home network (§7.2, §7.3).",
+      "oneOf": [
+        {
+          "description": "WrenDNS creates and maintains a managed local A/AAAA (+ PTR) record for the companion's\nhostname pointing to `address`.",
+          "type": "string",
+          "const": "managed"
+        },
+        {
+          "description": "The admin manages DNS for the companion's hostname externally; WrenDNS creates no record.",
+          "type": "string",
+          "const": "own"
+        }
+      ]
+    },
+    "CompanionRole": {
+      "description": "Minimum WrenDNS role required to see and open a companion (§8.2).",
+      "type": "string",
+      "enum": [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    },
+    "CompanionSection": {
+      "description": "Which navigation section of the WrenDNS shell holds the companion's entries (§8.2).",
+      "type": "string",
+      "enum": [
+        "Monitor",
+        "Devices",
+        "Filtering & DNS",
+        "System",
+        "Companions"
+      ]
     },
     "ContentLevel": {
       "description": "REQ: FLT-902 (ADR-994) — a group's filtering level.",

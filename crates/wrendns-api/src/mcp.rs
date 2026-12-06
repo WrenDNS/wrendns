@@ -363,6 +363,14 @@ pub fn tools() -> Vec<Tool> {
                 )])
             },
         },
+        // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (read-only, no tokens; no
+        // tool adds, edits, discovers or removes a companion).
+        Tool {
+            name: "list_companions",
+            description: "Read-only. The registered companion pages visible to this caller: each companion's id, label, section, pages, origin, health state, and open mode (never any companion token). There is no tool to discover, register, edit, or remove a companion: an administrator does that in Settings, Companions. Needs config:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("companions".into(), "/api/v1/companions".into())]),
+        },
         // REQ: API-016 (T23.11, ADR-984) - event sinks and the OTLP export, tokens by name only; no
         // tool sets one (admin-only, no agent scope).
         Tool {
