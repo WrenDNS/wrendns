@@ -499,7 +499,7 @@
   .worldfig figcaption {
     margin-bottom: 6px;
   }
-  svg {
+  .worldscroll > svg {
     display: block;
     width: 100%;
     min-width: 640px;
