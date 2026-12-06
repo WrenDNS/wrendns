@@ -41,6 +41,7 @@
       .then((res) => {
         list = res;
         error = null;
+        window.dispatchEvent(new CustomEvent('wrendns:companions-changed'));
       })
       .catch((e) => (error = e));
   }

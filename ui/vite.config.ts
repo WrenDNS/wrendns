@@ -12,10 +12,15 @@ const api = process.env.WRENDNS_API ?? 'http://127.0.0.1:8053';
 const helpVersion = createHash('sha256').update(readFileSync('../docs/help/topics.json')).digest('hex').slice(0, 12);
 // The brand glyphs are served the same way (ADR-1125 point 25), with their own hash.
 const brandsVersion = createHash('sha256').update(readFileSync('src/lib/icons/brands.json')).digest('hex').slice(0, 12);
+const brandMapVersion = createHash('sha256').update(readFileSync('src/lib/icons/brand-map.json')).digest('hex').slice(0, 12);
 
 export default defineConfig({
   plugins: [svelte()],
-  define: { __HELP_VERSION__: JSON.stringify(helpVersion), __BRANDS_VERSION__: JSON.stringify(brandsVersion) },
+  define: {
+    __HELP_VERSION__: JSON.stringify(helpVersion),
+    __BRANDS_VERSION__: JSON.stringify(brandsVersion),
+    __BRAND_MAP_VERSION__: JSON.stringify(brandMapVersion),
+  },
   base: '/',
   build: {
     outDir: 'dist',

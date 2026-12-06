@@ -1,6 +1,7 @@
 // Who is signed in. Loaded from GET /auth/status on start and after sign-in/out.
 
 import { api, setCsrf, whenSignedOut, type S } from './api';
+import { notifyCompanionSignedOut } from './companions.svelte';
 
 export const session = $state({
   loaded: false,
@@ -37,6 +38,8 @@ export function signedIn(r: S['LoginResponse']) {
 }
 
 export async function signOut() {
+  // REQ: API-906 (T31.22, S6) — tell any open companion frame to end its session before logout.
+  notifyCompanionSignedOut();
   let next: string | undefined;
   try {
     // REQ: API-004 — OIDC sessions also sign out at the provider.
@@ -49,6 +52,7 @@ export async function signOut() {
 }
 
 whenSignedOut(() => {
+  notifyCompanionSignedOut();
   setCsrf(undefined);
   session.user = null;
 });

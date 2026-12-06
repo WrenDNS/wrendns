@@ -283,6 +283,10 @@ fs.mkdirSync(OUT, { recursive: true });
 // header: the provenance is in this script), fetched when the first brand icon is drawn.
 fs.writeFileSync(path.join(OUT, 'brands.json'), `${JSON.stringify(sorted(brands))}\n`);
 fs.writeFileSync(
+  path.join(OUT, 'brand-map.json'),
+  `${JSON.stringify({ of: sorted(map), title: sorted(titles) })}\n`,
+);
+fs.writeFileSync(
   path.join(OUT, 'map.data.ts'),
   `${head}/** A domain (or host) a brand owns -> its slug. The longest matching suffix of a name wins. */\nexport const BRAND_OF: Record<string, string> = ${JSON.stringify(sorted(map))};\nexport const BRAND_TITLE: Record<string, string> = ${JSON.stringify(sorted(titles))};\n`,
 );
