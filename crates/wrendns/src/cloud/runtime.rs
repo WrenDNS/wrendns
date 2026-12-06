@@ -30,7 +30,8 @@ use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::response::IntoResponse;
 use hyper::body::Incoming;
 use hyper::service::Service as _;
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto as hyper_auto;
 use hyper_util::service::TowerToHyperService;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use ring::signature::Ed25519KeyPair;
@@ -81,6 +82,15 @@ use crate::http::Sources;
 const UI_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// HTTP/1.1 header read timeout on a relayed UI stream.
 const UI_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+/// REQ: CLD-901 (T36.6a; ADR-1117 p69) — per-connection HTTP/2 limits on a relayed UI stream.
+const UI_H2_MAX_CONCURRENT_STREAMS: u32 = 64;
+const UI_H2_MAX_HEADER_LIST_SIZE: u32 = 64 * 1024;
+const UI_H2_STREAM_WINDOW: u32 = 64 * 1024;
+const UI_H2_CONN_WINDOW: u32 = 256 * 1024;
+const UI_H2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+const UI_H2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
+const UI_H2_MAX_PENDING_RESET_STREAMS: usize = 64;
+const UI_H2_MAX_LOCAL_ERROR_RESET_STREAMS: usize = 256;
 /// Default HTTPS port of the tunnel edge (`spec/14` §2.1).
 const TUNNEL_PORT: u16 = 443;
 /// Primary lease lifetime in seconds (`spec/14` §5).
@@ -1510,9 +1520,11 @@ fn build_relay_acceptor(
             .ok()
     });
     let ui_store = ui_setup.as_ref().map(|s| Arc::clone(&s.store));
+    // REQ: CLD-901 (T36.6a; ADR-1117 p69) — offer HTTP/2 (`h2`) ahead of `http/1.1` on relayed
+    // UI/API/MCP streams so one browser holds one relayed stream per host name.
     let ui_tls = ui_setup.and_then(|s| {
         s.store
-            .server_config(&[b"http/1.1"])
+            .server_config(&[b"h2", b"http/1.1"])
             .map(|sc| (tokio_rustls::TlsAcceptor::from(sc), s.hsts))
             .map_err(|e| warn!("cloud: relayed UI TLS config failed: {e}"))
             .ok()
@@ -1634,9 +1646,10 @@ fn relay_meta(guard: &RelayGuard) -> Relay {
     }
 }
 
-/// Serves one relayed UI/API/MCP HTTPS connection over an in-memory `PipeIo` (`spec/14` §6.1,
-/// §12.2). Enforces `check_sni`, refuses `/dns-query` with 404, and injects `TlsConnection`,
-/// `ThroughTunnel`, and `RelayContext` on every request.
+/// Serves one relayed UI/API/MCP HTTPS connection (HTTP/2 or HTTP/1.1 via ALPN, `REQ: CLD-901`,
+/// T36.6a; `spec/14` §6.1, §12.2) over an in-memory `PipeIo`. Enforces `check_sni`, refuses
+/// `/dns-query` with 404, and injects `TlsConnection`, `ThroughTunnel`, and `RelayContext` on
+/// every request.
 async fn serve_relayed_ui(
     io: PipeIo,
     guard: RelayGuard,
@@ -1648,7 +1661,13 @@ async fn serve_relayed_ui(
     let Ok(Ok(tls)) = tokio::time::timeout(UI_HANDSHAKE_TIMEOUT, acceptor.accept(io)).await else {
         return;
     };
-    let sni = tls.get_ref().1.server_name().map(str::to_owned);
+    let (sni, alpn) = {
+        let conn = tls.get_ref().1;
+        (
+            conn.server_name().map(str::to_owned),
+            conn.alpn_protocol().map(<[u8]>::to_vec),
+        )
+    };
     if !guard.check_sni(sni.as_deref()) {
         return;
     }
@@ -1680,10 +1699,30 @@ async fn serve_relayed_ui(
             Ok(resp)
         }
     });
-    let conn = hyper::server::conn::http1::Builder::new()
+    // REQ: CLD-901 (T36.6a; ADR-1117 p69) — configure both HTTP/1.1 and hardened HTTP/2 limits
+    // on `hyper_util::server::conn::auto::Builder`, binding the protocol to the negotiated ALPN.
+    let mut builder = hyper_auto::Builder::new(TokioExecutor::new());
+    builder
+        .http1()
         .timer(TokioTimer::new())
-        .header_read_timeout(UI_HEADER_TIMEOUT)
-        .serve_connection(TokioIo::new(tls), svc);
+        .header_read_timeout(UI_HEADER_TIMEOUT);
+    builder
+        .http2()
+        .timer(TokioTimer::new())
+        .max_concurrent_streams(UI_H2_MAX_CONCURRENT_STREAMS)
+        .max_header_list_size(UI_H2_MAX_HEADER_LIST_SIZE)
+        .initial_stream_window_size(UI_H2_STREAM_WINDOW)
+        .initial_connection_window_size(UI_H2_CONN_WINDOW)
+        .keep_alive_interval(UI_H2_KEEPALIVE_INTERVAL)
+        .keep_alive_timeout(UI_H2_KEEPALIVE_TIMEOUT)
+        .max_pending_accept_reset_streams(UI_H2_MAX_PENDING_RESET_STREAMS)
+        .max_local_error_reset_streams(UI_H2_MAX_LOCAL_ERROR_RESET_STREAMS);
+    let builder = match alpn.as_deref() {
+        Some(b"h2") => builder.http2_only(),
+        Some(b"http/1.1") => builder.http1_only(),
+        _ => builder,
+    };
+    let conn = builder.serve_connection(TokioIo::new(tls), svc);
     tokio::pin!(conn);
     tokio::select! {
         _ = conn.as_mut() => {}
@@ -1692,7 +1731,7 @@ async fn serve_relayed_ui(
             let _ = conn.await;
         }
     }
-    // Keep `guard` alive until the HTTP/1.1 connection closes so the UI stream budget holds.
+    // Keep `guard` alive until the HTTP/2 or HTTP/1.1 connection closes so the UI stream budget holds.
     drop(guard);
 }
 

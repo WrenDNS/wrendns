@@ -28,7 +28,9 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 # port) serves connections itself; hyper and hyper-util are already in the tree (axum,
 # wrendns-net, wrendns-cluster).
 hyper = { version = "1.11.1", default-features = false, features = ["server", "http1", "http2"] }
-hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "service"] }
+# REQ: CLD-901 (T36.6a; ADR-1117 p69) — `server-auto` enables HTTP/2 + HTTP/1.1 auto-serving on
+# the relayed UI/API/MCP acceptor without adding any external crate to Cargo.lock.
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "service", "server-auto"] }
 # REQ: API-003 (ADR-149) — the API's self-signed certificate; already in the tree
 # (wrendns-cluster's PKI).
 rcgen = "0.14.10"
@@ -139,6 +141,8 @@ time = "0.3.55"
 tokio = { version = "1.53.1", features = ["io-util", "test-util"] }
 # REQ: OPS-006 (T10.6) — health endpoint tests call the router directly.
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
+# REQ: CLD-901 (T36.6a) — HTTP/2 + HTTP/1.1 client handshakes for relayed UI acceptor tests.
+hyper = { version = "1.11.1", default-features = false, features = ["client", "http1", "http2"] }
 # REQ: CLD-901 — integration tests drive the real tunnel runtime against the in-process fake broker.
 # Never in `[dependencies]` or `[features]`; tested by `cld_901_fake_broker_never_in_runtime_deps`.
 wrendns-tunnel = { version = "1.1.0", path = "../wrendns-tunnel", features = ["fake-broker-dev"] }

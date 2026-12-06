@@ -945,3 +945,482 @@ fn cld_902_validate_node_name_and_signing() {
         cs_payload
     );
 }
+
+async fn collect_hyper_resp(
+    resp: http::Response<hyper::body::Incoming>,
+) -> (http::StatusCode, http::HeaderMap, String) {
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = axum::body::to_bytes(axum::body::Body::new(resp.into_body()), 128 * 1024)
+        .await
+        .unwrap();
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
+/// REQ: CLD-901 (T36.6a; ADR-1117 p69; `spec/14` §6.1, §12.2) — verifies the relayed UI/API/MCP
+/// acceptor negotiates HTTP/2 (`h2`) over ALPN, multiplexes concurrent UI/API/MCP requests over a
+/// single relayed stream while preserving `ThroughTunnel`, `RelayContext`, HSTS, and `/dns-query`
+/// 404, and continues to serve HTTP/1.1-only clients with the exact same relay refusals.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // full h2 multiplexed + http/1.1 end-to-end verification
+async fn cld_901_relayed_ui_http2_alpn_multiplexed_and_http11_enforces_through_tunnel() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut base = crate::http::tests::sources_in(dir.path());
+    let mut cfg = (**base.config.load()).clone();
+    cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    cfg.access.allowed_networks = vec![Cidr::parse("203.0.113.0/24").unwrap()];
+    base.allowed = ArcSwap::from_pointee(cfg.access.allowed_networks.clone());
+    base.config = ArcSwap::from_pointee(cfg.clone());
+    base.file_config = ArcSwap::from_pointee(cfg.clone());
+    let src = Arc::new(base);
+
+    let now = crate::pipeline::unix_now();
+    let state = Arc::new(wrendns_store::state::State::in_memory().unwrap());
+    let auth = Arc::new(Auth::new(
+        state,
+        auth::Settings {
+            admin_networks: vec![(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 0)), 24)],
+            ..auth::Settings::default()
+        },
+    ));
+    let admin = auth
+        .create_user(
+            "root",
+            "correct horse battery",
+            auth::Role::Admin,
+            false,
+            now,
+        )
+        .unwrap();
+    let (tok_id, tok_secret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+    auth.state()
+        .create_token(
+            &tok_id,
+            admin.id,
+            "h2-relay-test",
+            &auth::crypto::secret_hash(&tok_secret),
+            "admin",
+            None,
+            now,
+        )
+        .unwrap();
+    let bearer = format!("tt_{tok_id}_{tok_secret}");
+    assert!(src.auth.set(Arc::clone(&auth)).is_ok());
+
+    let ca = Arc::new(TestCa::new(KeyType::Ed25519));
+    let host = format!("tunnel.{SUFFIX}");
+    let mut broker =
+        FakeBroker::start(BrokerOpts::new(Arc::clone(&ca), Arc::clone(&ca), &host)).await;
+
+    let ids = proto::CertIds {
+        tenant_id: decode_hex_16(TENANT_HEX).unwrap(),
+        cluster_id: decode_hex_8(CLUSTER_HEX).unwrap(),
+        node_id: decode_hex_8(NODE_HEX).unwrap(),
+    };
+    let (leaf_cert, leaf_key) = ca.client_cert(&ids, 30);
+    let identity = Identity::open(
+        dir.path(),
+        NodeKind {
+            witness: false,
+            ephemeral: false,
+        },
+    )
+    .unwrap();
+    std::fs::create_dir_all(identity.dir()).unwrap();
+    write_atomic(&identity.dir().join(layout::KEY), leaf_key.secret_der()).unwrap();
+    let pins = PinSet::new(CaKey::from_spki(&ca.spki()).unwrap(), None);
+    identity.save_pins(&pins).unwrap();
+    identity
+        .store_certificate(&[leaf_cert.to_vec(), ca.cert.to_vec()], &pins, &SystemClock)
+        .unwrap();
+    let binding = BindingFile::new(
+        1,
+        1,
+        CloudState {
+            binding: LinkBinding {
+                tenant_id: TENANT_HEX.into(),
+                slug: SLUG.into(),
+                suffix: SUFFIX.into(),
+                tunnel_host: host,
+                issuer_url: "https://issuer.wrendns.net/".into(),
+            },
+            portal_base: None,
+            linked_at: now,
+            linked_by: NODE_HEX.into(),
+            needs_new_key: vec![],
+            removals: vec![],
+            names_seq: 0,
+            names_result: None,
+            unlink: None,
+        },
+    );
+    identity.save_binding(&binding).unwrap();
+
+    let (inner_store, inner_root) = make_inner_tls(dir.path());
+    let (stop_tx, stop_rx) = watch::channel(false);
+    assert!(
+        src.cloud
+            .start_with_options(
+                &src,
+                &cfg,
+                RuntimeOptions {
+                    connect_override: Some(broker.addr.to_string()),
+                    table_override: Some(AddressTable::for_tests(vec![])),
+                    timeouts: Some(test_timeouts()),
+                    ids_override: Some((ids.cluster_id, ids.node_id)),
+                    ui_tls: Some(ApiTlsSetup {
+                        store: Arc::clone(&inner_store),
+                        hsts: true,
+                        self_signed: true,
+                    }),
+                    dns_tls: Some(inner_store),
+                    ..RuntimeOptions::default()
+                },
+                stop_rx,
+            )
+            .unwrap()
+    );
+
+    let mut conn = broker.accept().await;
+    let mut ctrl = conn.open_control().await;
+    let _ = ctrl.recv().await.expect("NodeHello");
+    ctrl.send(&TunnelFrame {
+        body: Some(Body::BrokerHello(BrokerHello {
+            protocol: 1,
+            tenant_id: ids.tenant_id.to_vec(),
+            slug: SLUG.into(),
+            ca_rollover: None,
+            renew_only: false,
+        })),
+    })
+    .await;
+    let hb = ctrl.recv().await.expect("Heartbeat");
+    let seq = match hb.body {
+        Some(Body::Heartbeat(h)) => h.seq,
+        other => panic!("expected Heartbeat, got {other:?}"),
+    };
+    ctrl.send(&TunnelFrame {
+        body: Some(Body::HeartbeatAck(HeartbeatAck {
+            seq,
+            broker_time: now * 1000,
+            lease_status: "ok".into(),
+        })),
+    })
+    .await;
+    for _ in 0..40 {
+        if src
+            .cloud
+            .status_snapshot()
+            .is_some_and(|s| s.state == State::Up)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(src.cloud.status_snapshot().unwrap().state, State::Up);
+
+    let ui_host = format!("{SLUG}.{SUFFIX}");
+    let caller_ip: SocketAddr = format!("{REPORTED_IP}:41000").parse().unwrap();
+    let corr_h2: [u8; 16] = [0x42; 16];
+
+    // 1. HTTP/2 over a SINGLE relayed UI stream (AC 1, 3, 4): client offers `h2` + `http/1.1`,
+    //    server negotiates `h2`, and 6 concurrent multiplexed requests run on that 1 stream.
+    {
+        let r = conn
+            .relay(proxy_header(caller_ip, 443, &ui_host, corr_h2, 1), &[])
+            .await;
+        assert_eq!(r.status, http::StatusCode::OK);
+        let connector = tokio_rustls::TlsConnector::from(tls_client_config(
+            inner_root.clone(),
+            &[b"h2", b"http/1.1"],
+        ));
+        let tls = connector
+            .connect(
+                ServerName::try_from(ui_host.clone()).unwrap(),
+                r.into_duplex(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            tls.get_ref().1.alpn_protocol(),
+            Some(b"h2".as_slice()),
+            "relayed UI acceptor must negotiate HTTP/2 when client offers h2"
+        );
+        assert_eq!(
+            src.cloud.status_snapshot().unwrap().streams_ui,
+            1,
+            "all multiplexed HTTP/2 requests must share 1 relayed UI stream"
+        );
+
+        let (h2_send, h2_conn) = hyper::client::conn::http2::handshake(
+            hyper_util::rt::TokioExecutor::new(),
+            hyper_util::rt::TokioIo::new(tls),
+        )
+        .await
+        .unwrap();
+        let driver = tokio::spawn(async move {
+            let _ = h2_conn.await;
+        });
+
+        let mut s_info = h2_send.clone();
+        let mut s_cloud = h2_send.clone();
+        let mut s_doh = h2_send.clone();
+        let mut s_rollout = h2_send.clone();
+        let mut s_mcp = h2_send.clone();
+        let mut s_login = h2_send.clone();
+
+        let req_info = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(format!("https://{ui_host}/api/v1/system/info"))
+            .header(http::header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let req_cloud = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(format!("https://{ui_host}/api/v1/cloud/status"))
+            .header(http::header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let req_doh = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(format!(
+                "https://{ui_host}/dns-query?dns=AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA29yZwAAAQAB"
+            ))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let req_rollout = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(format!("https://{ui_host}/api/v1/updates/rollout"))
+            .header(http::header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        let req_mcp = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(format!("https://{ui_host}/mcp"))
+            .header(http::header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            ))
+            .unwrap();
+        let req_login = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(format!("https://{ui_host}/api/v1/auth/login"))
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(
+                r#"{"username":"root","password":"correct horse battery"}"#,
+            ))
+            .unwrap();
+
+        let (r_info, r_cloud, r_doh, r_rollout, r_mcp, r_login) = tokio::join!(
+            async { collect_hyper_resp(s_info.send_request(req_info).await.unwrap()).await },
+            async { collect_hyper_resp(s_cloud.send_request(req_cloud).await.unwrap()).await },
+            async { collect_hyper_resp(s_doh.send_request(req_doh).await.unwrap()).await },
+            async { collect_hyper_resp(s_rollout.send_request(req_rollout).await.unwrap()).await },
+            async { collect_hyper_resp(s_mcp.send_request(req_mcp).await.unwrap()).await },
+            async { collect_hyper_resp(s_login.send_request(req_login).await.unwrap()).await },
+        );
+
+        assert_eq!(
+            r_info.0,
+            http::StatusCode::OK,
+            "h2 system/info: {}",
+            r_info.2
+        );
+        assert!(
+            r_info
+                .1
+                .contains_key(http::header::STRICT_TRANSPORT_SECURITY)
+        );
+        assert!(r_info.2.contains("version"), "h2 system/info: {}", r_info.2);
+
+        assert_eq!(
+            r_cloud.0,
+            http::StatusCode::OK,
+            "h2 cloud/status: {}",
+            r_cloud.2
+        );
+        assert!(
+            r_cloud.2.contains("linked"),
+            "h2 cloud/status: {}",
+            r_cloud.2
+        );
+
+        assert_eq!(
+            r_doh.0,
+            http::StatusCode::NOT_FOUND,
+            "h2 /dns-query on UI host must return 404 (spec/14 §6.1)"
+        );
+
+        assert_eq!(
+            r_rollout.0,
+            http::StatusCode::FORBIDDEN,
+            "h2 POST /api/v1/updates/rollout must be refused: {}",
+            r_rollout.2
+        );
+        assert!(
+            r_rollout.2.contains("remote_not_allowed"),
+            "h2 rollout refusal must be remote_not_allowed: {}",
+            r_rollout.2
+        );
+
+        assert_eq!(
+            r_mcp.0,
+            http::StatusCode::FORBIDDEN,
+            "h2 POST /mcp must be refused: {}",
+            r_mcp.2
+        );
+        assert!(
+            r_mcp.2.contains("remote_not_allowed"),
+            "h2 /mcp refusal must be remote_not_allowed: {}",
+            r_mcp.2
+        );
+
+        assert_eq!(
+            r_login.0,
+            http::StatusCode::FORBIDDEN,
+            "h2 POST /api/v1/auth/login must be refused: {}",
+            r_login.2
+        );
+        assert!(
+            r_login.2.contains("remote_not_allowed"),
+            "h2 login refusal must be remote_not_allowed: {}",
+            r_login.2
+        );
+
+        // Still exactly 1 relayed UI stream used for all 6 multiplexed requests.
+        assert_eq!(src.cloud.status_snapshot().unwrap().streams_ui, 1);
+
+        drop((s_info, s_cloud, s_doh, s_rollout, s_mcp, s_login, h2_send));
+        let _ = tokio::time::timeout(Duration::from_secs(3), driver).await;
+    }
+
+    // 2. HTTP/1.1-only client (AC 2, 4): negotiates `http/1.1` and enforces identical relay
+    //    refusals on `/dns-query`, `/api/v1/updates/rollout`, and `/mcp`.
+    {
+        let corr_h1: [u8; 16] = [0x11; 16];
+        let r = conn
+            .relay(proxy_header(caller_ip, 443, &ui_host, corr_h1, 1), &[])
+            .await;
+        assert_eq!(r.status, http::StatusCode::OK);
+        let connector =
+            tokio_rustls::TlsConnector::from(tls_client_config(inner_root.clone(), &[b"http/1.1"]));
+        let tls = connector
+            .connect(
+                ServerName::try_from(ui_host.clone()).unwrap(),
+                r.into_duplex(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            tls.get_ref().1.alpn_protocol(),
+            Some(b"http/1.1".as_slice()),
+            "HTTP/1.1-only client must negotiate http/1.1"
+        );
+
+        let (mut h1_send, h1_conn) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls))
+                .await
+                .unwrap();
+        let driver = tokio::spawn(async move {
+            let _ = h1_conn.await;
+        });
+
+        let (st_info, _, body_info) = collect_hyper_resp(
+            h1_send
+                .send_request(
+                    http::Request::builder()
+                        .method(http::Method::GET)
+                        .uri("/api/v1/system/info")
+                        .header(http::header::HOST, &ui_host)
+                        .header(http::header::AUTHORIZATION, format!("Bearer {bearer}"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_info, http::StatusCode::OK, "h1 system/info: {body_info}");
+
+        let (st_doh, _, _) = collect_hyper_resp(
+            h1_send
+                .send_request(
+                    http::Request::builder()
+                        .method(http::Method::GET)
+                        .uri("/dns-query")
+                        .header(http::header::HOST, &ui_host)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_doh, http::StatusCode::NOT_FOUND);
+
+        let (st_rollout, _, body_rollout) = collect_hyper_resp(
+            h1_send
+                .send_request(
+                    http::Request::builder()
+                        .method(http::Method::POST)
+                        .uri("/api/v1/updates/rollout")
+                        .header(http::header::HOST, &ui_host)
+                        .header(http::header::AUTHORIZATION, format!("Bearer {bearer}"))
+                        .header(http::header::CONTENT_TYPE, "application/json")
+                        .body(axum::body::Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_rollout, http::StatusCode::FORBIDDEN);
+        assert!(body_rollout.contains("remote_not_allowed"));
+
+        let (st_mcp, _, body_mcp) = collect_hyper_resp(
+            h1_send
+                .send_request(
+                    http::Request::builder()
+                        .method(http::Method::POST)
+                        .uri("/mcp")
+                        .header(http::header::HOST, &ui_host)
+                        .header(http::header::AUTHORIZATION, format!("Bearer {bearer}"))
+                        .header(http::header::CONTENT_TYPE, "application/json")
+                        .body(axum::body::Body::from(
+                            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st_mcp, http::StatusCode::FORBIDDEN);
+        assert!(body_mcp.contains("remote_not_allowed"));
+
+        drop(h1_send);
+        let _ = tokio::time::timeout(Duration::from_secs(3), driver).await;
+    }
+
+    // 3. UI stream budget returns to 0 once both HTTP/2 and HTTP/1.1 connections close.
+    for _ in 0..60 {
+        if src.cloud.status_snapshot().unwrap().streams_ui == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        src.cloud.status_snapshot().unwrap().streams_ui,
+        0,
+        "UI stream budget must release after HTTP/2 and HTTP/1.1 connections close"
+    );
+
+    let _ = stop_tx.send(true);
+    src.cloud.stop().await;
+}
