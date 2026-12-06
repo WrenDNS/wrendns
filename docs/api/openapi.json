@@ -6310,6 +6310,7 @@
           "config"
         ],
         "summary": "REQ: API-906 (T31.27, §8.3) — end this session's active pass(es) for `{id}` on route leave.",
+        "description": "Immediately revokes every Stage 2 pass-through URL token issued for the caller's interactive\nbrowser session and companion `{id}`, preventing further proxied requests once the pane closes.",
         "operationId": "delete_companion_pass",
         "parameters": [
           {

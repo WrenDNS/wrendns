@@ -1299,6 +1299,9 @@ pub(crate) async fn issue_companion_pass(
 }
 
 /// REQ: API-906 (T31.27, §8.3) — end this session's active pass(es) for `{id}` on route leave.
+///
+/// Immediately revokes every Stage 2 pass-through URL token issued for the caller's interactive
+/// browser session and companion `{id}`, preventing further proxied requests once the pane closes.
 #[utoipa::path(delete, path = "/api/v1/companions/{id}/pass", tag = "config",
     params(("id" = String, Path, description = "Companion identifier.")),
     responses(

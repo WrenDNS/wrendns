@@ -2393,7 +2393,11 @@ export interface paths {
          *     companion)`. The previous pass for `(session, companion)` enters a 60-second grace window.
          */
         post: operations["issue_companion_pass"];
-        /** REQ: API-906 (T31.27, §8.3) — end this session's active pass(es) for `{id}` on route leave. */
+        /**
+         * REQ: API-906 (T31.27, §8.3) — end this session's active pass(es) for `{id}` on route leave.
+         * @description Immediately revokes every Stage 2 pass-through URL token issued for the caller's interactive
+         *     browser session and companion `{id}`, preventing further proxied requests once the pane closes.
+         */
         delete: operations["delete_companion_pass"];
         options?: never;
         head?: never;
