@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.wrendns.com/schemas/companions/v1/ended-sessions.schema.json",
+  "title": "WrenDNS Companion Ended Sessions v1",
+  "description": "Response body for GET /api/v1/companions/self/ended-sessions?since=<cursor> (max 500 entries per response, oldest first, 24 h retention). Contract v1 §7.14.2 (API-906, ADR-1121).",
+  "type": "object",
+  "required": ["node", "cursor", "more", "ended"],
+  "properties": {
+    "node": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "cursor": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "more": {
+      "type": "boolean"
+    },
+    "ended": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "required": ["sid", "at", "reason"],
+        "properties": {
+          "sid": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{22}$"
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "NumericDate (integer Unix seconds) when the node session ended or changed."
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "signed_out",
+              "expired",
+              "revoked",
+              "password_changed",
+              "role_changed",
+              "user_disabled",
+              "user_deleted"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

@@ -5,10 +5,12 @@
   import ConfigEditor from './ConfigEditor.svelte';
   import HelpButton from './HelpButton.svelte';
   import { TUNING, type TuningKey } from '../tuning';
+  import { ensureUiData, uiData } from '../ui-data.svelte';
   import { guarded, watchGuarded } from '../guarded.svelte';
 
   let { which, onclose }: { which: TuningKey; onclose?: () => void } = $props();
   const spec = $derived(TUNING[which]);
+  const meta = $derived(uiData.tuning[which]);
   let open = $state(false);
   // REQ: OBS-007, API-905 (T40.13) - a dnstap change confirmed through the guarded review is staged for
   // the next start: the card says "restart needed" while the node lists it as pending a restart.
@@ -18,11 +20,13 @@
   const displaced = $derived(which === 'dnstap' && !!guarded.nodes[0]?.settings.find((s) => s.id === spec.guardedId)?.displacedByFile);
   // An ordinary saved value the file now outgrows is removed at the node's next start.
   const dropped = $derived(which === 'dnstap' && !!guarded.nodes[0]?.settings.find((s) => s.id === spec.guardedId)?.droppedAtNextStart);
+  $effect(() => { ensureUiData(); });
   $effect(() => (which === 'dnstap' && open ? watchGuarded(3_000) : undefined));
 </script>
 
 <details class="tuning" data-testid={`tuning-${which}`} ontoggle={(e) => {
     open = e.currentTarget.open;
+    if (open) ensureUiData();
     if (!open) onclose?.();
   }}>
   <summary>
@@ -35,16 +39,16 @@
     {:else if which === 'dnstap'}<HelpButton id="dnstap-settings" />
     {:else}<HelpButton id="metrics-settings" />{/if}
   </summary>
-  {#if open}
+  {#if open && uiData.ready}
     <ConfigEditor
       kind={spec.kind}
       path={spec.path}
       singleton
       title={spec.title}
       noun={spec.noun}
-      fields={spec.fields}
+      fields={meta?.fields ?? []}
       summary={spec.describe}
-      note={spec.note ? () => spec.note! : undefined}
+      note={meta?.note ? () => meta.note! : undefined}
       role={spec.role}
       guardedId={spec.guardedId}
       validate={spec.validate}

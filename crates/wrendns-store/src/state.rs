@@ -210,6 +210,64 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE users ADD COLUMN totp_enrolled_at INTEGER;
     INSERT OR IGNORE INTO meta (key, value)
         VALUES ('totp_enrolled_baseline', CAST(strftime('%s', 'now') AS TEXT));",
+    // 17: REQ: API-004, API-016, CLD-902 (T36.6, ADR-1049, ADR-1065, ADR-1067) — session provenance
+    // (`session_origin`, `auth_kind`, `host_class`, `node_factor_verified`, `made_on_lan`,
+    // `hosted_subject`), the hosted subject-to-role table, pending approvals, node-held passkeys,
+    // and node-local hosted settings (`max_role`, CT-alert block, custom hosts, sync allowlist).
+    "ALTER TABLE sessions ADD COLUMN session_origin TEXT NOT NULL DEFAULT 'lan';
+    ALTER TABLE sessions ADD COLUMN auth_kind TEXT NOT NULL DEFAULT 'password';
+    ALTER TABLE sessions ADD COLUMN host_class TEXT NOT NULL DEFAULT 'direct';
+    ALTER TABLE sessions ADD COLUMN node_factor_verified INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sessions ADD COLUMN made_on_lan INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE sessions ADD COLUMN hosted_subject TEXT;
+    CREATE TABLE hosted_subjects (
+        subject TEXT PRIMARY KEY,
+        issuer TEXT NOT NULL,
+        role TEXT NOT NULL,
+        email TEXT,
+        disabled INTEGER NOT NULL DEFAULT 0,
+        approved_by TEXT NOT NULL,
+        approved_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        totp_secret BLOB,
+        totp_enabled INTEGER NOT NULL DEFAULT 0,
+        totp_last_step INTEGER NOT NULL DEFAULT 0,
+        totp_enrolled_at INTEGER,
+        origin TEXT NOT NULL DEFAULT 'local'
+    );
+    CREATE TABLE hosted_pending (
+        subject TEXT PRIMARY KEY,
+        issuer TEXT NOT NULL,
+        email TEXT,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        remote TEXT
+    );
+    CREATE TABLE hosted_passkeys (
+        credential_id TEXT PRIMARY KEY,
+        subject TEXT NOT NULL REFERENCES hosted_subjects(subject) ON DELETE CASCADE,
+        label TEXT NOT NULL,
+        rp_id TEXT NOT NULL,
+        alg TEXT NOT NULL,
+        public_key BLOB NOT NULL,
+        sign_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER
+    );
+    CREATE INDEX hosted_passkeys_subject ON hosted_passkeys(subject);
+    CREATE TABLE hosted_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        max_role TEXT NOT NULL DEFAULT 'operator',
+        ct_alert_active INTEGER NOT NULL DEFAULT 0,
+        ct_alert_reason TEXT,
+        ct_alert_since INTEGER,
+        ct_alert_acked_by TEXT,
+        ct_alert_acked_at INTEGER,
+        verified_custom_hosts TEXT NOT NULL DEFAULT '[]',
+        sync_allowlist TEXT NOT NULL DEFAULT '[\"rule\",\"group\",\"list\",\"schedule\",\"alert_rule\",\"special\"]'
+    );
+    INSERT INTO hosted_settings (id) VALUES (1);",
 ];
 
 /// REQ: API-910 (T43.6, ADR-1124 point 18) — the `meta` key holding when this node first ran a
@@ -271,12 +329,19 @@ fn write_tx(conn: &Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
 
 pub mod acks;
 pub mod audit;
+pub mod hosted;
 pub mod identity;
 pub mod managed;
 pub mod secrets;
 pub use acks::AnomalyAck;
 pub use audit::{AuditEntry, NewAudit, Verify};
-pub use identity::{IdRecovery, IdToken, IdUser, Identities, ImportReport};
+pub use hosted::{
+    DEFAULT_SYNC_ALLOWLIST, HostedPasskey, HostedPending, HostedSettings, HostedSubject,
+    SessionMeta,
+};
+pub use identity::{
+    IdHostedPasskey, IdHostedSubject, IdRecovery, IdToken, IdUser, Identities, ImportReport,
+};
 pub use managed::{Managed, ManagedError, Replay};
 pub use secrets::{SecretRow, Stamp};
 
@@ -317,8 +382,22 @@ pub struct Session {
     pub last_seen: u64,
     /// The OIDC provider this session came from, if any.
     pub oidc_provider: Option<String>,
+    /// The OIDC issuer this session came from, if any.
+    pub oidc_issuer: Option<String>,
     /// REQ: OBS-035 (T14.13) — a display session: the display token it was opened with.
     pub display_token: Option<String>,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — `"lan"` or `"relayed"`.
+    pub session_origin: String,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — `"password"`, `"oidc"`, `"hosted_oidc"`, or `"display"`.
+    pub auth_kind: String,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — `"direct"`, `"hosted"`, or `"custom_verified"`.
+    pub host_class: String,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — whether a node-held second factor was verified.
+    pub node_factor_verified: bool,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — true only when created directly on the LAN.
+    pub made_on_lan: bool,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — portal-minted subject for hosted OIDC sessions.
+    pub hosted_subject: Option<String>,
 }
 
 /// An API token row (the secret is never stored, only its hash).
@@ -838,11 +917,50 @@ impl State {
         expires: u64,
         remote: Option<&str>,
     ) -> Result<()> {
+        self.create_session_with_meta(
+            id_hash,
+            user_id,
+            csrf,
+            now,
+            expires,
+            remote,
+            SessionMeta::default(),
+        )
+    }
+
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — inserts a session recording how and where it was
+    /// created (`SessionMeta`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_session_with_meta(
+        &self,
+        id_hash: &[u8],
+        user_id: i64,
+        csrf: &str,
+        now: u64,
+        expires: u64,
+        remote: Option<&str>,
+        meta: SessionMeta<'_>,
+    ) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO sessions (id_hash, user_id, csrf, created, expires, last_seen, remote)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?6)",
-                params![id_hash, user_id, csrf, i(now), i(expires), remote],
+                "INSERT INTO sessions (id_hash, user_id, csrf, created, expires, last_seen, remote,
+                     session_origin, auth_kind, host_class, node_factor_verified, made_on_lan,
+                     hosted_subject)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    id_hash,
+                    user_id,
+                    csrf,
+                    i(now),
+                    i(expires),
+                    remote,
+                    meta.origin,
+                    meta.auth_kind,
+                    meta.host_class,
+                    i64::from(meta.node_factor_verified),
+                    i64::from(meta.made_on_lan),
+                    meta.hosted_subject
+                ],
             )
             .map(|_| ())
         })
@@ -851,7 +969,9 @@ impl State {
     pub fn session(&self, id_hash: &[u8]) -> Result<Option<Session>> {
         self.with(|c| {
             c.query_row(
-                "SELECT user_id, csrf, created, expires, last_seen, oidc_provider, display_token
+                "SELECT user_id, csrf, created, expires, last_seen, oidc_provider, oidc_issuer,
+                        display_token, session_origin, auth_kind, host_class,
+                        node_factor_verified, made_on_lan, hosted_subject
                  FROM sessions WHERE id_hash = ?1",
                 [id_hash],
                 |r| {
@@ -862,7 +982,14 @@ impl State {
                         expires: u(r.get(3)?),
                         last_seen: u(r.get(4)?),
                         oidc_provider: r.get(5)?,
-                        display_token: r.get(6)?,
+                        oidc_issuer: r.get(6)?,
+                        display_token: r.get(7)?,
+                        session_origin: r.get(8)?,
+                        auth_kind: r.get(9)?,
+                        host_class: r.get(10)?,
+                        node_factor_verified: r.get::<_, i64>(11)? != 0,
+                        made_on_lan: r.get::<_, i64>(12)? != 0,
+                        hosted_subject: r.get(13)?,
                     })
                 },
             )
@@ -927,6 +1054,33 @@ impl State {
             )
         })
         .map(|n| n as u64)
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.6) — returns the `id_hash` values of a user's active
+    /// non-display sessions (excluding `keep` if given), so the companion ended-sessions ring can
+    /// record them on password change, role change, disable, or user deletion.
+    pub fn user_session_hashes(&self, user_id: i64, keep: Option<&[u8]>) -> Result<Vec<Vec<u8>>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id_hash FROM sessions WHERE user_id = ?1 AND (?2 IS NULL OR id_hash != ?2)
+                     AND display_token IS NULL",
+            )?;
+            let rows = st.query_map(params![user_id, keep], |r| r.get::<_, Vec<u8>>(0))?;
+            rows.collect()
+        })
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.6) — returns the `id_hash` values of non-display sessions that
+    /// are expired or idle as of `now`/`idle_before`, before [`Self::purge_sessions`] deletes them.
+    pub fn expired_session_hashes(&self, now: u64, idle_before: u64) -> Result<Vec<Vec<u8>>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id_hash FROM sessions WHERE display_token IS NULL
+                     AND (expires <= ?1 OR last_seen < ?2)",
+            )?;
+            let rows = st.query_map(params![i(now), i(idle_before)], |r| r.get::<_, Vec<u8>>(0))?;
+            rows.collect()
+        })
     }
 
     /// REQ: API-016 (T23.10) — ends every session that was opened through OIDC provider

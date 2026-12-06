@@ -30,6 +30,11 @@ mod cmdb;
 #[cfg(test)]
 mod cmdb_credential_tests;
 mod cmdb_hint;
+mod companion_keys;
+mod companion_proxy;
+mod companions;
+#[cfg(test)]
+mod companions_tests;
 mod config_paths;
 mod credential_rules;
 #[cfg(test)]
@@ -348,6 +353,15 @@ enum Command {
         token_file: Option<PathBuf>,
         /// Config files (same defaults as `wrendns run`), to find the API address.
         #[arg(short, long = "config")]
+        config: Vec<PathBuf>,
+    },
+    /// REQ: CLD-902 (T36.5; `spec/14` §4.4, §9) — link, inspect, or unlink this cluster from
+    /// WrenDNS Cloud.
+    Cloud {
+        #[command(subcommand)]
+        command: cloud::cli::CloudCommand,
+        /// Config files (same defaults as `wrendns run`).
+        #[arg(short, long = "config", global = true)]
         config: Vec<PathBuf>,
     },
     /// Drive a running node from the shell through its API (status, the query log, top
@@ -1189,6 +1203,7 @@ fn main() -> ExitCode {
             config,
         } => Ok(run_mcp(stdio, url, ca_file, token_file.as_deref(), config)),
         Command::Cluster { command, config } => Ok(run_cluster(command, config)),
+        Command::Cloud { command, config } => Ok(cloud::cli::run(command, &config_files(config))),
         Command::Ctl {
             command,
             url,

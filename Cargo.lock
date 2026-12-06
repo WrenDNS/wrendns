@@ -3361,6 +3361,7 @@ dependencies = [
  "dhat",
  "hickory-net",
  "http",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "mimalloc",
@@ -3383,6 +3384,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
  "webpki-roots",
  "wrendns-api",
  "wrendns-cache",
@@ -3393,6 +3395,7 @@ dependencies = [
  "wrendns-git",
  "wrendns-net",
  "wrendns-observation",
+ "wrendns-platform",
  "wrendns-policy",
  "wrendns-proto",
  "wrendns-snmp",
@@ -3581,6 +3584,17 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "wrendns-platform"
+version = "1.1.0"
+dependencies = [
+ "base64",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

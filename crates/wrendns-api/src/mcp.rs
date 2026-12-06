@@ -363,6 +363,14 @@ pub fn tools() -> Vec<Tool> {
                 )])
             },
         },
+        // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (read-only, no tokens; no
+        // tool adds, edits, discovers or removes a companion).
+        Tool {
+            name: "list_companions",
+            description: "Read-only. The registered companion pages visible to this caller: each companion's id, label, section, pages, origin, health state, and open mode (never any companion token). There is no tool to discover, register, edit, or remove a companion: an administrator does that in Settings, Companions. Needs config:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("companions".into(), "/api/v1/companions".into())]),
+        },
         // REQ: API-016 (T23.11, ADR-984) - event sinks and the OTLP export, tokens by name only; no
         // tool sets one (admin-only, no agent scope).
         Tool {
@@ -1024,6 +1032,13 @@ pub fn tools() -> Vec<Tool> {
             description: "Read-only. Updates from the web UI: every cluster member's version, install type (native, container, helm), release channel and update helper (absent, present, unreachable, off with what turns it off, units_outdated), its last update job, the newest verified release, and the current or last update rollout with each node's step. Starting, retrying, continuing or cancelling an update is an admin's click in the web UI, never an agent's. Needs config:read.",
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("updates".into(), "/api/v1/updates".into())]),
+        },
+        // REQ: CLD-901, CLD-902, CLD-912, API-906 (T36.4, T36.5, T36.18; `spec/13` §3.1, §3.2; `spec/14` §13)
+        Tool {
+            name: "cloud_status",
+            description: "Read-only. WrenDNS Cloud link, tunnel, certificate, cluster, and ADR-1062 platform channel state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, relay opt-ins, and verified platform key manifest, timestamp freshness, and companion entitlements summary. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("cloud".into(), "/api/v1/cloud/status".into())]),
         },
         Tool {
             name: "plan_update_cluster",
@@ -2775,6 +2790,8 @@ pub struct Mcp {
     /// cloud's tunnel ([`crate::auth::ThroughTunnel`]); its in-process REST calls carry the same
     /// marker, so a refusal for the tunnel holds for a tool too.
     pub through_tunnel: bool,
+    /// REQ: CLD-901 (`spec/14` §12.2) — when present, carried onto in-process REST calls.
+    pub relay_context: Option<crate::auth::RelayContext>,
 }
 
 /// Who called: their plans key and how the audit log names them.
@@ -2962,6 +2979,9 @@ impl Mcp {
         }
         if self.through_tunnel {
             req = req.extension(crate::auth::ThroughTunnel);
+        }
+        if let Some(relay) = self.relay_context {
+            req = req.extension(relay);
         }
         let req = match body {
             Some(b) => req
@@ -3676,12 +3696,22 @@ pub async fn post(
     ext: axum::http::Extensions,
     body: axum::body::Bytes,
 ) -> Response {
+    // REQ: CLD-901 (`spec/14` §12.2; T36.6a AC 4) — remote MCP is off by default.
+    if crate::auth::is_relayed(&ext) {
+        return crate::problem::Problem::new(
+            crate::problem::Code::RemoteNotAllowed,
+            "remote MCP is off by default",
+        )
+        .hint("Use MCP on your local network.")
+        .into_response();
+    }
     // REQ: AGT-005 — every REST call made for this request carries its client address.
     let ip = crate::auth::routes::remote(&mcp.auth, &ext, &headers);
     let mcp = Mcp {
         on_behalf_of: Some(ip),
         forwarded_https: crate::auth::routes::is_https(&mcp.auth, &ext, &headers),
-        through_tunnel: ext.get::<crate::auth::ThroughTunnel>().is_some(),
+        through_tunnel: crate::auth::is_relayed(&ext),
+        relay_context: ext.get::<crate::auth::RelayContext>().copied(),
         ..mcp
     };
     // The caller, for plans (AGT-007): the session or token, and its audit name.
@@ -3759,7 +3789,16 @@ fn fill_from_device(body: &mut serde_json::Map<String, Value>, d: &Value) {
     }
 }
 
-pub async fn get() -> Response {
+pub async fn get(ext: axum::http::Extensions) -> Response {
+    // REQ: CLD-901 (`spec/14` §12.2; T36.6a AC 4) — remote MCP is off by default.
+    if crate::auth::is_relayed(&ext) {
+        return crate::problem::Problem::new(
+            crate::problem::Code::RemoteNotAllowed,
+            "remote MCP is off by default",
+        )
+        .hint("Use MCP on your local network.")
+        .into_response();
+    }
     (StatusCode::METHOD_NOT_ALLOWED, [("allow", "POST")]).into_response()
 }
 
@@ -4114,6 +4153,7 @@ mod api_910_tunnel_tests {
                 on_behalf_of: None,
                 forwarded_https: false,
                 through_tunnel: tunnel,
+                relay_context: None,
             };
             let (status, _) = m.get_status("/probe").await;
             assert_eq!(status, want, "through the tunnel: {tunnel}");

@@ -7,11 +7,22 @@
 //! First run: no default password, a one-time setup token creates the first admin.
 
 pub mod agent;
+pub mod companion;
 pub mod crypto;
+pub mod hosted;
 pub mod oidc;
 pub mod routes;
 
-use std::collections::HashMap;
+pub use companion::{
+    CompanionEndedEntry, CompanionGrant, companion_allows, companion_sid, normalize_pass_ip,
+    valid_nonce,
+};
+pub use hosted::{
+    HOSTED_PROVIDER_ID, HostClass, HostedProviderConfig, ListenerMeta, RelayedSni, SessionAuthKind,
+    SessionOrigin, SessionProvenance,
+};
+
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -153,6 +164,38 @@ pub enum CodeRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThroughTunnel;
 
+/// REQ: CLD-901 (`spec/14` §2.3, §12.2; ADR-1047) — request extension set by the relayed UI
+/// acceptor on every HTTP request arriving through the cloud tunnel. Never set from any client
+/// header.
+///
+/// The reported address is used ONLY for rate limits, lockouts, and audit logs — never to
+/// authorize. A request with `RelayContext` is always remote: never loopback, never inside
+/// `allowed_admin_networks`, never break-glass, and never reads `X-Forwarded-For`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelayContext {
+    /// Caller IP address reported in the broker's PROXY v2 header.
+    pub reported_ip: IpAddr,
+    /// 16-byte relay correlation ID from `PP2_TYPE_UNIQUE_ID` (`0x05`), when present.
+    pub correlation_id: Option<[u8; 16]>,
+    /// Bit 0 of the broker's marks TLV (`0xE0`): caller source equals a tenant tunnel address.
+    pub from_tunnel_address: bool,
+}
+
+impl RelayContext {
+    /// Lowercase 32-character hexadecimal correlation ID, when present (`spec/14` §2.3).
+    #[must_use]
+    pub fn correlation_hex(&self) -> Option<String> {
+        self.correlation_id.map(|id| crypto::hex(&id))
+    }
+}
+
+/// REQ: CLD-901, API-910 — true when this request arrived through the cloud tunnel, whether
+/// marked with [`RelayContext`] or the legacy [`ThroughTunnel`] marker.
+#[must_use]
+pub fn is_relayed(ext: &axum::http::Extensions) -> bool {
+    ext.get::<RelayContext>().is_some() || ext.get::<ThroughTunnel>().is_some()
+}
+
 /// How a request authenticated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Via {
@@ -192,6 +235,53 @@ pub struct Principal {
     /// REQ: OBS-035 (T14.13) — a display session: its display token's name. It may only read
     /// what the wall shows ([`display_allows`]).
     pub display: Option<String>,
+    /// REQ: CLD-901 (`spec/14` §12.2) — set by the auth middleware when the request carries
+    /// [`RelayContext`], so audit records carry `relayed: true` and `relayCorrelationId`.
+    pub relay: Option<RelayContext>,
+    /// REQ: API-004, API-016, CLD-902 (T36.6, ADR-1049) — provenance recorded when this UI
+    /// session was created (`None` for tokens and HTTP Basic).
+    pub session: Option<SessionProvenance>,
+    /// REQ: API-906 (T31.21, ADR-1121) — a built-in companion token (`companion:<id>`), allowed
+    /// only on `/api/v1/companions/self*` and the routes its scopes name ([`companion_allows`]).
+    pub companion: Option<CompanionGrant>,
+}
+
+/// REQ: API-906 (T31.21, §7.14.4) — snapshot of an interactive session for signing a companion
+/// handoff ticket.
+#[derive(Debug, Clone)]
+pub struct SessionSnapshot {
+    pub user_id: i64,
+    pub username: String,
+    pub role: Role,
+    pub created: u64,
+    pub expires: u64,
+    pub amr: Vec<String>,
+    pub id_hash: Vec<u8>,
+}
+
+/// REQ: API-906 (T31.28, §8.12) — verified API-client token identity for `/c/<id>/a/<path>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompanionClientAuth {
+    /// `token:<token_id>`
+    pub sub: String,
+    pub owner_user_id: i64,
+    pub owner_name: String,
+    /// Lower of the owner's role and the `companion:<id>:<max_role>` scope cap.
+    pub role: Role,
+}
+
+/// REQ: API-906 (T31.21, §7.14.2, §7.13) — result of introspecting a node token on behalf of a
+/// companion (`POST /api/v1/companions/self/introspect`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompanionIntrospectOutcome {
+    Inactive,
+    Active {
+        sub: String,
+        owner: String,
+        name: String,
+        role: Role,
+        exp: Option<u64>,
+    },
 }
 
 /// REQ: OBS-035 (T14.13) — what a display session may do: read what the wall shows (the
@@ -272,6 +362,10 @@ pub struct Actor {
     pub remote: Option<String>,
     /// From the `X-Wrendns-Reason` header, when sent.
     pub reason: Option<String>,
+    /// REQ: CLD-901 (`spec/14` §12.2) — set when the request arrived through the cloud relay;
+    /// [`Auth::record`] adds `"relayed": true` and `"relayCorrelationId"` (when present) to the
+    /// audit detail JSON.
+    pub relay: Option<RelayContext>,
 }
 
 impl Actor {
@@ -281,8 +375,41 @@ impl Actor {
             kind: "system",
             remote: None,
             reason: None,
+            relay: None,
         }
     }
+
+    /// Attaches relay context to this actor for audit attribution (REQ: CLD-901).
+    #[must_use]
+    pub fn with_relay(mut self, relay: Option<RelayContext>) -> Self {
+        self.relay = relay;
+        self
+    }
+}
+
+/// REQ: CLD-901 (`spec/14` §12.2) — serializes an audit detail JSON value, adding
+/// `"relayed": true` and `"relayCorrelationId"` (32 lowercase hex chars, when present) whenever
+/// the actor came through the cloud relay.
+#[must_use]
+pub fn audit_detail_with_relay(detail: &serde_json::Value, relay: Option<&RelayContext>) -> String {
+    let Some(r) = relay else {
+        return detail.to_string();
+    };
+    let mut map = match detail {
+        serde_json::Value::Object(m) => m.clone(),
+        other => {
+            let mut m = serde_json::Map::new();
+            if !other.is_null() {
+                m.insert("value".into(), other.clone());
+            }
+            m
+        }
+    };
+    map.insert("relayed".into(), serde_json::Value::Bool(true));
+    if let Some(hex) = r.correlation_hex() {
+        map.insert("relayCorrelationId".into(), serde_json::Value::String(hex));
+    }
+    serde_json::Value::Object(map).to_string()
 }
 
 /// Settings from `[auth]`.
@@ -347,7 +474,10 @@ impl Default for Settings {
             totp_required_roles: Vec::new(),
             setup_token_file: None,
             disable_local_login: false,
-            admin_networks: Vec::new(),
+            admin_networks: vec![
+                (IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 0)), 8),
+                (IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), 128),
+            ],
             break_glass_default: false,
             trusted_proxies: Vec::new(),
         }
@@ -358,6 +488,15 @@ impl Default for Settings {
 /// attempt waits `30 s × 2^(n - FREE)`, at most 15 minutes. Counts reset after 15 quiet minutes
 /// or a successful login.
 const FREE_ATTEMPTS: u32 = 5;
+/// REQ: CLD-901 (T36.4 AC 2) — five failed local-password sign-in attempts over the relay lock
+/// out that reported address (attempt 6+ gets 429).
+pub const RELAY_LOGIN_ATTEMPTS: u32 = 5;
+/// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — 10 failed second-factor / step-up attempts for an
+/// account over the relay within 15 minutes lock that account's relayed sign-in for 15 minutes,
+/// regardless of reported client addresses.
+pub const RELAY_STEP_UP_MAX_FAILURES: u32 = 10;
+pub const RELAY_STEP_UP_WINDOW_SECS: u64 = 900;
+pub const RELAY_STEP_UP_LOCK_SECS: u64 = 900;
 const MAX_LOCK_SECS: u64 = 900;
 const BASIC_CACHE_SECS: u64 = 60;
 /// REQ: API-003, `02 §8` — password checks run at most this many at a time: each Argon2id
@@ -368,6 +507,14 @@ const MAX_PASSWORD_CHECKS: u32 = 4;
 struct Failures {
     count: u32,
     last: u64,
+    locked_until: u64,
+}
+
+/// Per-account sliding-window lockout state for relayed second-factor / step-up attempts
+/// (REQ: CLD-901, `spec/14` §12.2).
+#[derive(Debug, Default, Clone)]
+struct RelayedStepUp {
+    attempts: VecDeque<u64>,
     locked_until: u64,
 }
 
@@ -382,6 +529,9 @@ pub struct Auth {
     /// The one-time first-run token, while no user exists.
     setup_token: Mutex<Option<String>>,
     failures: Mutex<HashMap<String, Failures>>,
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — per-account relayed step-up lockout
+    /// (independent of per-IP limits).
+    relayed_step_up: Mutex<HashMap<String, RelayedStepUp>>,
     /// Verified Basic credentials: hash → (user ID, expiry), so scrapes don't pay Argon2.
     basic_cache: Mutex<HashMap<Vec<u8>, (i64, u64)>>,
     basic_salt: [u8; 16],
@@ -416,6 +566,12 @@ pub struct Auth {
     /// REQ: API-910 (ADR-1125 point 29a) — the browser bindings this node's update proof begins
     /// issued, by hash, until a return uses them or they are 5 minutes old.
     update_bindings: crate::updates_api::IssuedBindings,
+    /// REQ: API-004, CLD-902 (T36.6) — single-use challenges for relayed hosted second-factor
+    /// verification and LAN passkey registration.
+    hosted_challenges: hosted::HostedChallenges,
+    /// REQ: API-906 (T31.21, ADR-1121) — companion token store, 24h ended-sessions ring,
+    /// per-session ticket rate limits, step-up cooldowns, and OIDC step-up proofs.
+    companions: companion::CompanionAuthStore,
 }
 
 /// A slot for one password check; given back when dropped.
@@ -481,6 +637,8 @@ pub struct Presented<'a> {
     pub https: bool,
     /// The client's address (break-glass checks and lockouts for HTTP Basic).
     pub remote: Option<IpAddr>,
+    /// REQ: CLD-901 (`spec/14` §12.2) — the request arrived through the cloud relay.
+    pub relayed: bool,
 }
 
 impl Auth {
@@ -492,6 +650,7 @@ impl Auth {
             settings,
             setup_token: Mutex::new(None),
             failures: Mutex::new(HashMap::new()),
+            relayed_step_up: Mutex::new(HashMap::new()),
             basic_cache: Mutex::new(HashMap::new()),
             basic_salt: rand::random(),
             oidc: arc_swap::ArcSwapOption::empty(),
@@ -506,6 +665,8 @@ impl Auth {
             audit_gap: Mutex::new(None),
             update_plans: crate::updates_api::PlanCallers::default(),
             update_bindings: crate::updates_api::IssuedBindings::default(),
+            hosted_challenges: hosted::HostedChallenges::default(),
+            companions: companion::CompanionAuthStore::default(),
         }
     }
 
@@ -588,15 +749,20 @@ impl Auth {
         self.trusted_proxies.store(Arc::new(list));
     }
 
+    /// REQ: API-004, API-016 (T36.6 AC 11, ADR-1049) — true when `ip` lies inside the node's
+    /// configured `allowed_admin_networks`.
+    #[must_use]
+    pub fn in_allowed_admin_networks(&self, ip: IpAddr) -> bool {
+        self.settings
+            .admin_networks
+            .iter()
+            .any(|(n, l)| in_network(ip, *n, *l))
+    }
+
     /// Password sign-in (and HTTP Basic) may be tried from `ip`: always, unless local
     /// sign-in is off, then only from the break-glass admin networks.
     pub fn local_login_allowed(&self, ip: IpAddr) -> bool {
-        !self.settings.disable_local_login
-            || self
-                .settings
-                .admin_networks
-                .iter()
-                .any(|(n, l)| in_network(ip, *n, *l))
+        !self.settings.disable_local_login || self.in_allowed_admin_networks(ip)
     }
 
     /// The refusal for password sign-in from an address outside the break-glass networks.
@@ -683,11 +849,14 @@ impl Auth {
         }
     }
 
-    /// Ends expired and idle sessions. Blocking.
+    /// Ends expired and idle sessions, recording them in the companion ended-sessions ring. Blocking.
     pub fn purge_sessions(&self, now: u64) -> Result<u64, Problem> {
-        self.state
-            .purge_sessions(now, now.saturating_sub(self.settings.session_idle_secs))
-            .map_err(db)
+        let idle_before = now.saturating_sub(self.settings.session_idle_secs);
+        if let Ok(expired) = self.state.expired_session_hashes(now, idle_before) {
+            self.companions
+                .record_ended(&self.state, &expired, now, "expired");
+        }
+        self.state.purge_sessions(now, idle_before).map_err(db)
     }
 
     /// Creates a user (validates, hashes the password). Blocking.
@@ -763,6 +932,10 @@ impl Auth {
     }
 
     pub(crate) fn fail(&self, key: &str, now: u64) {
+        self.fail_at(key, FREE_ATTEMPTS + 1, None, now);
+    }
+
+    fn fail_at(&self, key: &str, lock_at: u32, relay: Option<&RelayContext>, now: u64) {
         let locked = {
             let mut map = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
             let f = map.entry(key.to_owned()).or_default();
@@ -772,8 +945,8 @@ impl Auth {
             f.count += 1;
             f.last = now;
             let mut locked = None;
-            if f.count > FREE_ATTEMPTS {
-                let exp = (f.count - FREE_ATTEMPTS - 1).min(10);
+            if f.count >= lock_at {
+                let exp = (f.count - lock_at).min(10);
                 f.locked_until = now.saturating_add((30u64 << exp).min(MAX_LOCK_SECS));
                 locked = Some((f.count, f.locked_until - now));
             }
@@ -792,16 +965,181 @@ impl Auth {
             locked
         };
         // REQ: API-006 — the first lock of a run is audited (not every failed attempt).
-        if let Some((count, secs)) = locked.filter(|(c, _)| *c == FREE_ATTEMPTS + 1) {
+        if let Some((count, secs)) = locked.filter(|(c, _)| *c == lock_at) {
             let (field, value) = key.split_once(':').map_or(("key", key), |(k, v)| {
                 (if k == "u" { "username" } else { "address" }, v)
             });
+            let mut who = Actor::system("lockout").with_relay(relay.copied());
+            if let Some(r) = relay {
+                who.remote = Some(r.reported_ip.to_string());
+            }
             self.record(
-                &Actor::system("lockout"),
+                &who,
                 "auth.lockout",
                 value,
                 &serde_json::json!({ field: value, "failures": count, "lockedSeconds": secs }),
             );
+        }
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 2, AC 3) — handles a local-password sign-in attempt
+    /// arriving through the cloud relay. Counts failures by the reported IP address alone (never
+    /// by username, so a remote probe cannot lock out a LAN user or other addresses). Five failed
+    /// attempts are refused as relayed (`403 remote_not_allowed`) and lock out that address so
+    /// further attempts from it answer `429 rate_limited` with `Retry-After`.
+    pub fn relayed_login_refusal(
+        &self,
+        ip: IpAddr,
+        relay: Option<&RelayContext>,
+        now: u64,
+    ) -> Problem {
+        let akey = format!("a:{ip}");
+        if let Some(wait) = self.locked(&akey, now) {
+            return Problem::new(
+                Code::RateLimited,
+                format!("too many failed sign-ins; try again in {wait} s"),
+            )
+            .retry_after(wait);
+        }
+        self.fail_at(&akey, RELAY_LOGIN_ATTEMPTS, relay, now);
+        Problem::new(
+            Code::RemoteNotAllowed,
+            "local password sign-in is refused through the remote connection",
+        )
+        .hint(
+            "Sign in with your hosted account, or use the node's own web UI on your local network.",
+        )
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — seconds until `account`'s relayed step-up
+    /// lock expires, if locked.
+    #[must_use]
+    pub fn relayed_step_up_locked(&self, account: &str, now: u64) -> Option<u64> {
+        let key = account.to_lowercase();
+        let map = self
+            .relayed_step_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(&key)
+            .filter(|s| s.locked_until > now)
+            .map(|s| s.locked_until - now)
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — refuses relayed step-up for `account` with
+    /// `429 too_many_attempts` while its per-account lock holds.
+    pub fn check_relayed_step_up(&self, account: &str, now: u64) -> Result<(), Problem> {
+        if let Some(wait) = self.relayed_step_up_locked(account, now) {
+            return Err(Problem::new(
+                Code::TooManyAttempts,
+                format!(
+                    "too many failed second-factor attempts for this account over the remote connection; try again in {wait} s"
+                ),
+            )
+            .retry_after(wait));
+        }
+        Ok(())
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — records one failed relayed second-factor /
+    /// step-up attempt for `account`, regardless of the reported client address. On the 10th
+    /// failure within 15 minutes, locks the account's relayed step-up for 15 minutes and audits
+    /// `auth.lockout`. Returns `Some(lock_secs)` when this failure triggered the lock.
+    pub fn record_relayed_step_up_failure(
+        &self,
+        account: &str,
+        relay: Option<&RelayContext>,
+        now: u64,
+    ) -> Option<u64> {
+        let key = account.to_lowercase();
+        let locked_secs = {
+            let mut map = self
+                .relayed_step_up
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let entry = map.entry(key.clone()).or_default();
+            let cutoff = now.saturating_sub(RELAY_STEP_UP_WINDOW_SECS);
+            while entry.attempts.front().is_some_and(|t| *t <= cutoff) {
+                entry.attempts.pop_front();
+            }
+            entry.attempts.push_back(now);
+            let triggered = if entry.attempts.len() >= RELAY_STEP_UP_MAX_FAILURES as usize {
+                entry.locked_until = now.saturating_add(RELAY_STEP_UP_LOCK_SECS);
+                entry.attempts.clear();
+                Some(RELAY_STEP_UP_LOCK_SECS)
+            } else {
+                None
+            };
+            if map.len() > 10_000 {
+                map.retain(|_, v| {
+                    v.locked_until > now || v.attempts.back().is_some_and(|t| *t > cutoff)
+                });
+            }
+            if map.len() > 20_000 {
+                map.retain(|_, v| v.locked_until > now);
+            }
+            triggered
+        };
+        if let Some(secs) = locked_secs {
+            let mut who = Actor::system("lockout").with_relay(relay.copied());
+            if let Some(r) = relay {
+                who.remote = Some(r.reported_ip.to_string());
+            }
+            self.record(
+                &who,
+                "auth.lockout",
+                &key,
+                &serde_json::json!({
+                    "account": key,
+                    "scope": "relayed_step_up",
+                    "failures": RELAY_STEP_UP_MAX_FAILURES,
+                    "lockedSeconds": secs,
+                }),
+            );
+        }
+        locked_secs
+    }
+
+    /// Clears the per-account relayed step-up failure window after a successful verification.
+    pub fn clear_relayed_step_up(&self, account: &str) {
+        let key = account.to_lowercase();
+        self.relayed_step_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — verifies a second-factor step-up code
+    /// (`totp` or `recovery`) for `username` over a relayed connection, enforcing the per-account
+    /// relayed step-up lockout independent of reported IP addresses. Blocking.
+    pub fn verify_relayed_step_up(
+        &self,
+        username: &str,
+        totp: Option<&str>,
+        recovery: Option<&str>,
+        relay: &RelayContext,
+        now: u64,
+    ) -> Result<(), Problem> {
+        self.check_relayed_step_up(username, now)?;
+        let user = self
+            .state
+            .user_by_name(username)
+            .map_err(db)?
+            .filter(|u| !u.disabled);
+        let Some(user) = user else {
+            self.record_relayed_step_up_failure(username, Some(relay), now);
+            return Err(Problem::new(Code::Unauthorized, "wrong or reused code"));
+        };
+        match self.second_factor(&user, totp, recovery, now) {
+            Ok(()) => {
+                self.clear_relayed_step_up(username);
+                Ok(())
+            }
+            Err(e) => {
+                if e.code != Code::TotpRequired {
+                    self.record_relayed_step_up_failure(username, Some(relay), now);
+                }
+                Err(e)
+            }
         }
     }
 
@@ -1233,19 +1571,38 @@ impl Auth {
         remote: IpAddr,
         now: u64,
     ) -> Result<NewSession, Problem> {
+        let meta = wrendns_store::state::SessionMeta {
+            made_on_lan: self.in_allowed_admin_networks(remote),
+            ..wrendns_store::state::SessionMeta::default()
+        };
+        self.start_session_with_meta(user, remote, now, meta)
+    }
+
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — starts a UI session for `user` recording explicit
+    /// provenance (`SessionMeta`). Blocking.
+    pub fn start_session_with_meta(
+        &self,
+        user: &User,
+        remote: IpAddr,
+        now: u64,
+        meta: wrendns_store::state::SessionMeta<'_>,
+    ) -> Result<NewSession, Problem> {
         let cookie = crypto::random_secret();
         let csrf = crypto::random_secret();
         let expires = now.saturating_add(self.settings.session_ttl_secs);
+        let id_hash = crypto::secret_hash(&cookie);
         self.state
-            .create_session(
-                &crypto::secret_hash(&cookie),
+            .create_session_with_meta(
+                &id_hash,
                 user.id,
                 &csrf,
                 now,
                 expires,
                 Some(&remote.to_string()),
+                meta,
             )
             .map_err(db)?;
+        self.companions.record_session_ip(&id_hash, remote, now);
         let _ = self
             .state
             .purge_sessions(now, now.saturating_sub(self.settings.session_idle_secs));
@@ -1257,16 +1614,506 @@ impl Auth {
     }
 
     pub fn end_session(&self, id_hash: &[u8]) -> Result<(), Problem> {
-        self.state.delete_session(id_hash).map_err(db)
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.end_session_with_reason(id_hash, "revoked", now)
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.6) — ends a session and records `reason` in the 24-hour
+    /// companion ended-sessions ring.
+    pub fn end_session_with_reason(
+        &self,
+        id_hash: &[u8],
+        reason: &str,
+        now: u64,
+    ) -> Result<(), Problem> {
+        self.state.delete_session(id_hash).map_err(db)?;
+        self.companions.clear_session_state(id_hash);
+        self.companions
+            .record_ended(&self.state, &[id_hash.to_vec()], now, reason);
+        Ok(())
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.6) — records ended interactive sessions (e.g. password change,
+    /// role change, disable, delete) into the 24-hour companion ended-sessions ring.
+    pub fn record_ended_sessions(&self, id_hashes: &[Vec<u8>], at: u64, reason: &str) {
+        for h in id_hashes {
+            self.companions.clear_session_state(h);
+        }
+        self.companions
+            .record_ended(&self.state, id_hashes, at, reason);
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.2) — lists ended sessions for `companion_id` since `since`.
+    pub fn ended_sessions_for(
+        &self,
+        registry_id: &str,
+        companion_id: &str,
+        since: Option<&str>,
+        now: u64,
+    ) -> Result<(String, bool, Vec<CompanionEndedEntry>), Problem> {
+        self.companions
+            .ended_sessions(&self.state, registry_id, companion_id, since, now)
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.5) — issues or admin-rotates a companion token (`wdt_…`).
+    pub fn issue_companion_token(
+        &self,
+        companion_id: &str,
+        scopes: &[String],
+        now: u64,
+    ) -> Result<String, Problem> {
+        self.companions
+            .issue_token(&self.state, companion_id, scopes, now)
+    }
+
+    /// REQ: API-906 (T31.21) — updates a companion's granted scopes without rotating its token.
+    pub fn update_companion_token_scopes(
+        &self,
+        companion_id: &str,
+        scopes: &[String],
+    ) -> Result<(), Problem> {
+        self.companions
+            .update_scopes(&self.state, companion_id, scopes)
+    }
+
+    /// REQ: API-906 (T31.21, §8.5) — rotates a companion token after a cluster member removal,
+    /// leaving the old token valid solely for one `POST /self/token/rotated` pull for 24h.
+    pub fn rotate_companion_token_on_member_removal(
+        &self,
+        companion_id: &str,
+        scopes: &[String],
+        now: u64,
+    ) -> Result<Option<String>, Problem> {
+        self.companions
+            .rotate_on_member_removal(&self.state, companion_id, scopes, now)
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.5, §8.5) — completes a single-use rotated token pull.
+    pub fn pull_rotated_companion_token(
+        &self,
+        companion_id: &str,
+        now: u64,
+    ) -> Result<String, Problem> {
+        self.companions
+            .pull_rotated_token(&self.state, companion_id, now)
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.12) — removes a companion's active token and keeps a 30-day
+    /// tombstone so callers receive `401 companion_removed`.
+    pub fn tombstone_companion_token(&self, companion_id: &str, now: u64) -> Result<(), Problem> {
+        self.companions
+            .tombstone_companion(&self.state, companion_id, now)
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.2) — per-(session, companion) 10/min ticket rate limit.
+    pub fn check_companion_ticket_rate(
+        &self,
+        session_key: &str,
+        companion_id: &str,
+        now: u64,
+    ) -> Result<(), Problem> {
+        self.companions
+            .check_ticket_rate(session_key, companion_id, now)
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — per-(session, companion) 10/min pass rate limit.
+    pub fn check_companion_pass_rate(
+        &self,
+        session_key: &str,
+        companion_id: &str,
+        now: u64,
+    ) -> Result<(), Problem> {
+        self.companions
+            .check_pass_rate(session_key, companion_id, now)
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — records `ip` (normalized: IPv6 `/64`) as seen for
+    /// `session_hash` within the last hour (at most 4 distinct addresses).
+    pub fn record_session_ip(&self, session_hash: &[u8], ip: IpAddr, now: u64) {
+        self.companions.record_session_ip(session_hash, ip, now);
+    }
+
+    /// REQ: API-906 (T31.27, §8.3) — returns true when `ip` matches an address seen by
+    /// `session_hash` within the last hour (IPv6 `/64`).
+    pub fn session_ip_allowed(&self, session_hash: &[u8], ip: IpAddr, now: u64) -> bool {
+        self.companions.session_ip_allowed(session_hash, ip, now)
+    }
+
+    /// REQ: API-906 (T31.28, §7.6, §8.9) — updates the session's step-up `(auth_time, amr)` so
+    /// subsequent Stage 2 `WrenDNS-Assertion`s carry the fresh verification proof.
+    pub fn record_session_step_up(&self, session_hash: &[u8], auth_time: u64, amr: Vec<String>) {
+        self.companions
+            .record_session_step_up(session_hash, auth_time, amr);
+    }
+
+    /// REQ: API-906 (T31.27, T31.28, §8.3, §8.5) — verifies that an interactive session identified
+    /// by `id_hash` is still active and returns its live snapshot (including any fresher step-up
+    /// `auth_time`/`amr`). Blocking.
+    pub fn session_snapshot_by_hash(
+        &self,
+        id_hash: &[u8],
+        now: u64,
+    ) -> Result<Option<SessionSnapshot>, Problem> {
+        let Some(s) = self.state.session(id_hash).map_err(db)? else {
+            return Ok(None);
+        };
+        if s.display_token.is_some() {
+            return Ok(None);
+        }
+        let idle = now.saturating_sub(s.last_seen) > self.settings.session_idle_secs;
+        if s.expires <= now || idle {
+            let _ = self.state.delete_session(id_hash);
+            self.companions.clear_session_state(id_hash);
+            self.companions
+                .record_ended(&self.state, &[id_hash.to_vec()], now, "expired");
+            return Ok(None);
+        }
+        let Ok(user) = self.active_user(s.user_id) else {
+            return Ok(None);
+        };
+        let (created, amr) = match self.companions.session_step_up(id_hash) {
+            Some((step_at, step_amr)) if step_at >= s.created => (step_at, step_amr),
+            _ => {
+                let amr = if s.oidc_provider.is_some() {
+                    vec!["oidc".to_owned()]
+                } else if user.totp_enabled {
+                    vec!["pwd".to_owned(), "otp".to_owned()]
+                } else {
+                    vec!["pwd".to_owned()]
+                };
+                (s.created, amr)
+            }
+        };
+        Ok(Some(SessionSnapshot {
+            user_id: user.id,
+            username: user.username,
+            role: Role::parse(&user.role).unwrap_or(Role::Viewer),
+            created,
+            expires: s.expires,
+            amr,
+            id_hash: id_hash.to_vec(),
+        }))
+    }
+
+    /// REQ: API-906 (T31.28, §8.6, §8.12) — authenticates a Bearer node token (`tt_<id>_<secret>`)
+    /// on `/c/<id>/a/<path>` using this node's existing token verifier and address lockout.
+    /// Requires the scope `companion:<companion_id>:<max_role>` and caps `role` to the lower of
+    /// the owner's role and `max_role`. Blocking.
+    pub fn authenticate_companion_client_token(
+        &self,
+        companion_id: &str,
+        bearer: &str,
+        remote: IpAddr,
+        now: u64,
+    ) -> Result<CompanionClientAuth, Problem> {
+        let akey = format!("a:{remote}");
+        if let Some(wait) = self.locked(&akey, now) {
+            return Err(Problem::new(
+                Code::RateLimited,
+                format!("too many failed attempts; try again in {wait} s"),
+            )
+            .retry_after(wait));
+        }
+        let bad = |me: &Self| {
+            me.fail(&akey, now);
+            Problem::new(Code::Unauthorized, "invalid or expired API token")
+        };
+        let Some(rest) = bearer.trim().strip_prefix("tt_") else {
+            return Err(bad(self));
+        };
+        let Some((id, secret)) = rest.split_at_checked(16) else {
+            return Err(bad(self));
+        };
+        let Some(secret) = secret.strip_prefix('_') else {
+            return Err(bad(self));
+        };
+        let Some(token) = self.state.token(id).map_err(db)? else {
+            return Err(bad(self));
+        };
+        if !crypto::ct_eq(&crypto::secret_hash(secret), &token.secret_hash)
+            || token.expires.is_some_and(|e| e <= now)
+            || token.is_display()
+        {
+            return Err(bad(self));
+        }
+        let user = self
+            .active_user(token.user_id)
+            .inspect_err(|_| self.fail(&akey, now))?;
+        self.succeed(&akey);
+        let Some(scopes_raw) = token.agent_scopes.as_deref() else {
+            return Err(Problem::new(
+                Code::Forbidden,
+                format!("token lacks scope `companion:{companion_id}:<role>`"),
+            ));
+        };
+        let mut cap_role: Option<Role> = None;
+        for s in scopes_raw.split_whitespace() {
+            if let Some((target_id, max_role)) = agent::parse_companion_scope(s)
+                && target_id == companion_id
+            {
+                cap_role = Some(cap_role.map_or(max_role, |prev| prev.max(max_role)));
+            }
+        }
+        let Some(max_role) = cap_role else {
+            return Err(Problem::new(
+                Code::Forbidden,
+                format!("token lacks scope `companion:{companion_id}:<role>`"),
+            ));
+        };
+        if token.last_used.is_none_or(|t| now.saturating_sub(t) >= 60) {
+            let _ = self.state.touch_token(id, now);
+        }
+        let owner_role = Role::parse(&user.role).unwrap_or(Role::Viewer);
+        Ok(CompanionClientAuth {
+            sub: format!("token:{}", token.id),
+            owner_user_id: user.id,
+            owner_name: user.username,
+            role: owner_role.min(max_role),
+        })
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.2) — 30-second cooldown between step-up dialogs per companion.
+    pub fn check_companion_step_up_cooldown(
+        &self,
+        session_key: &str,
+        companion_id: &str,
+        now: u64,
+    ) -> Result<(), Problem> {
+        self.companions
+            .check_step_up_cooldown(session_key, companion_id, now)
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.2) — records a completed step-up for cooldown tracking.
+    pub fn record_companion_step_up(&self, session_key: &str, companion_id: &str, now: u64) {
+        self.companions
+            .record_step_up(session_key, companion_id, now);
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.2) — mints a 60 s single-use OIDC step-up proof for a session.
+    pub fn mint_oidc_step_up_proof(
+        &self,
+        user_id: i64,
+        session_hash: Vec<u8>,
+        mfa: bool,
+        now: u64,
+    ) -> String {
+        self.companions
+            .mint_oidc_step_up_proof(user_id, session_hash, mfa, now)
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.4) — loads the interactive session metadata needed to mint a
+    /// companion handoff ticket. Returns `None` for non-session or wall-display principals.
+    pub fn session_snapshot(&self, p: &Principal) -> Result<Option<SessionSnapshot>, Problem> {
+        if p.display.is_some() || p.agent.is_some() || p.companion.is_some() {
+            return Ok(None);
+        }
+        let Via::Session { id_hash, .. } = &p.via else {
+            return Ok(None);
+        };
+        let Some(s) = self.state.session(id_hash).map_err(db)? else {
+            return Ok(None);
+        };
+        if s.display_token.is_some() {
+            return Ok(None);
+        }
+        let user = self.active_user(s.user_id)?;
+        let amr = if s.oidc_provider.is_some() {
+            vec!["oidc".to_owned()]
+        } else if user.totp_enabled {
+            vec!["pwd".to_owned(), "otp".to_owned()]
+        } else {
+            vec!["pwd".to_owned()]
+        };
+        Ok(Some(SessionSnapshot {
+            user_id: user.id,
+            username: user.username,
+            role: Role::parse(&user.role).unwrap_or(Role::Viewer),
+            created: s.created,
+            expires: s.expires,
+            amr,
+            id_hash: id_hash.clone(),
+        }))
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.2, §7.14.6, P2) — verifies step-up re-authentication for a
+    /// companion ticket (`password` + `otp` for local users, or `oidc_proof` for OIDC users).
+    /// Failures count toward the node's sign-in lockout (`u:<user>` and `a:<remote>`). Blocking.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_companion_step_up(
+        &self,
+        p: &Principal,
+        password: Option<&str>,
+        otp: Option<&str>,
+        oidc_proof: Option<&str>,
+        require_second_factor: bool,
+        remote: IpAddr,
+        now: u64,
+    ) -> Result<Vec<String>, Problem> {
+        let Via::Session { id_hash, .. } = &p.via else {
+            return Err(Problem::new(
+                Code::SessionNotInteractive,
+                "step-up requires an interactive browser session",
+            ));
+        };
+        let user = self.active_user(p.user_id)?;
+        if let Some(proof) = oidc_proof.filter(|s| !s.trim().is_empty()) {
+            let Some(mfa) =
+                self.companions
+                    .consume_oidc_step_up_proof(proof.trim(), user.id, id_hash, now)
+            else {
+                return Err(Problem::new(
+                    Code::StepUpFailed,
+                    "the OIDC re-authentication proof is invalid or expired",
+                ));
+            };
+            if require_second_factor && !mfa {
+                return Err(Problem::new(
+                    Code::NoSecondFactor,
+                    "this action requires a second factor on your account",
+                )
+                .hint("Enable multi-factor authentication at your sign-in provider."));
+            }
+            return Ok(if mfa {
+                vec!["oidc".to_owned(), "mfa".to_owned()]
+            } else {
+                vec!["oidc".to_owned()]
+            });
+        }
+        if require_second_factor && !user.totp_enabled {
+            return Err(Problem::new(
+                Code::NoSecondFactor,
+                "this action requires two-factor authentication on your WrenDNS account",
+            )
+            .hint("Enable two-factor sign-in under Settings -> Account, then try again."));
+        }
+        let ukey = format!("u:{}", user.username.to_lowercase());
+        let akey = format!("a:{remote}");
+        if let Some(wait) = self.locked(&ukey, now).max(self.locked(&akey, now)) {
+            return Err(Problem::new(
+                Code::RateLimited,
+                format!("too many failed attempts; try again in {wait} s"),
+            )
+            .retry_after(wait));
+        }
+        let Some(pw) = password.filter(|s| !s.is_empty()) else {
+            return Err(Problem::new(
+                Code::StepUpFailed,
+                "confirm with your password to continue",
+            ));
+        };
+        let ok = {
+            let _slot = self.password_check()?;
+            crypto::verify_password(pw, &user.password_hash)
+        };
+        if !ok {
+            self.fail(&ukey, now);
+            self.fail(&akey, now);
+            return Err(Problem::new(Code::StepUpFailed, "the password is wrong"));
+        }
+        let amr = if user.totp_enabled {
+            let secret = user.totp_secret.as_deref().unwrap_or_default();
+            let code = otp.map_or("", str::trim);
+            let valid = (!code.is_empty())
+                .then(|| crypto::totp_step(secret, code, now))
+                .flatten()
+                .is_some_and(|step| self.state.advance_totp_step(user.id, step).unwrap_or(false));
+            if !valid {
+                self.fail(&ukey, now);
+                self.fail(&akey, now);
+                return Err(Problem::new(
+                    Code::StepUpFailed,
+                    "the authenticator code is missing, wrong, or already used",
+                ));
+            }
+            vec!["pwd".to_owned(), "otp".to_owned()]
+        } else {
+            vec!["pwd".to_owned()]
+        };
+        self.succeed(&ukey);
+        self.succeed(&akey);
+        Ok(amr)
+    }
+
+    /// REQ: API-906 (T31.21, §7.13, §7.14.2, Q8) — introspects a node API token on behalf of
+    /// `caller_companion_id`. Returns `Active` ONLY when the token is valid, unexpired, its owner
+    /// is active, and its ONLY scope is `companion:<caller_companion_id>:<max_role>`. Blocking.
+    pub fn introspect_companion_token(
+        &self,
+        caller_companion_id: &str,
+        presented: &str,
+        now: u64,
+    ) -> Result<CompanionIntrospectOutcome, Problem> {
+        let Some(rest) = presented.trim().strip_prefix("tt_") else {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        };
+        let Some((id, secret)) = rest.split_at_checked(16) else {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        };
+        let Some(secret) = secret.strip_prefix('_') else {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        };
+        let Some(token) = self.state.token(id).map_err(db)? else {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        };
+        if !crypto::ct_eq(&crypto::secret_hash(secret), &token.secret_hash)
+            || token.expires.is_some_and(|e| e <= now)
+            || token.is_display()
+        {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        }
+        let Some(scopes_raw) = token.agent_scopes.as_deref() else {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        };
+        let scopes: Vec<&str> = scopes_raw.split_whitespace().collect();
+        if scopes.len() != 1 {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        }
+        let Some((target_id, max_role)) = agent::parse_companion_scope(scopes[0]) else {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        };
+        if target_id != caller_companion_id {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        }
+        let Ok(user) = self.active_user(token.user_id) else {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        };
+        if token.last_used.is_none_or(|t| now.saturating_sub(t) >= 60) {
+            let _ = self.state.touch_token(id, now);
+        }
+        let owner_role = Role::parse(&user.role).unwrap_or(Role::Viewer);
+        Ok(CompanionIntrospectOutcome::Active {
+            sub: format!("token:{}", token.id),
+            owner: format!("user:{}", user.id),
+            name: user.username,
+            role: owner_role.min(max_role),
+            exp: token.expires,
+        })
     }
 
     /// Who presented these credentials (`None`: no credentials at all). Bearer and Basic
     /// take precedence over a session cookie. Blocking.
     pub fn authenticate(&self, p: &Presented<'_>, now: u64) -> Result<Option<Principal>, Problem> {
         if let Some(t) = p.bearer {
+            if t.trim().starts_with("wdt_") {
+                return self
+                    .companions
+                    .authenticate_token(&self.state, t, now)
+                    .map(Some);
+            }
             return self.by_token(t, now).map(Some);
         }
         if let Some((user, pass)) = &p.basic {
+            // REQ: CLD-901 (`spec/14` §12.2) — HTTP Basic is refused over the relay by default,
+            // even from loopback or break-glass networks.
+            if p.relayed {
+                return Err(Problem::new(
+                    Code::RemoteNotAllowed,
+                    "HTTP Basic is refused through the remote connection",
+                )
+                .hint("Sign in on your local network or use an API token."));
+            }
             if self.settings.disable_local_login
                 && !p.remote.is_some_and(|ip| self.local_login_allowed(ip))
             {
@@ -1279,7 +2126,7 @@ impl Auth {
             return Ok(Some(who));
         }
         match p.session {
-            Some(c) => self.by_session(c, now, p.remote),
+            Some(c) => self.by_session(c, now, p.remote, p.relayed),
             None => Ok(None),
         }
     }
@@ -1304,11 +2151,13 @@ impl Auth {
         Ok(user)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn by_session(
         &self,
         cookie: &str,
         now: u64,
         remote: Option<IpAddr>,
+        relayed: bool,
     ) -> Result<Option<Principal>, Problem> {
         let id_hash = crypto::secret_hash(cookie);
         let Some(s) = self.state.session(&id_hash).map_err(db)? else {
@@ -1319,19 +2168,91 @@ impl Auth {
             && now.saturating_sub(s.last_seen) > self.settings.session_idle_secs;
         if s.expires <= now || idle {
             let _ = self.state.delete_session(&id_hash);
+            if s.display_token.is_none() {
+                self.companions
+                    .record_ended(&self.state, &[id_hash], now, "expired");
+            }
             return Ok(None);
         }
         if let Some(tid) = &s.display_token {
-            return self.by_display_session(&s, tid, id_hash, now, remote);
+            return self.by_display_session(&s, tid, id_hash, now, remote, relayed);
+        }
+        let origin = SessionOrigin::parse(&s.session_origin);
+        let auth_kind = SessionAuthKind::parse(&s.auth_kind);
+        let host_class = HostClass::parse(&s.host_class);
+        // REQ: API-004, API-016, CLD-902 (T36.6 AC 6, AC 8; ADR-1049) — relayed requests are
+        // blocked while a CT alert is active, and NEVER accept a LAN-made session (only sessions
+        // created over the relay with the hosted issuer and a verified node factor).
+        if relayed {
+            let settings = self.hosted_settings()?;
+            if settings.ct_alert_active {
+                return Err(Problem::new(
+                    Code::CtAlertActive,
+                    "relayed sessions are blocked while an unacknowledged Certificate Transparency alert is active",
+                )
+                .hint("Inspect and acknowledge the CT alert on your local network."));
+            }
+            if origin != SessionOrigin::Relayed {
+                return Err(Problem::new(
+                    Code::SessionNotRelayed,
+                    "a session created on the local network cannot be used over the remote connection",
+                )
+                .hint("Sign in through WrenDNS Cloud on this connection."));
+            }
+            if auth_kind != SessionAuthKind::HostedOidc || !s.node_factor_verified {
+                return Err(Problem::new(
+                    Code::NodeFactorRequired,
+                    "relayed sessions require hosted sign-in with a verified node-held second factor",
+                )
+                .hint("Sign in again through WrenDNS Cloud and complete your node second factor."));
+            }
         }
         let user = self.active_user(s.user_id)?;
+        let mut role = Role::parse(&user.role).unwrap_or(Role::Viewer);
+        // REQ: API-004, CLD-902 (T36.6 AC 1, AC 2, AC 5) — for hosted OIDC sessions, dynamically
+        // enforce the subject-to-role mapping, `max_role` cap, disabled state, and factor presence.
+        if auth_kind == SessionAuthKind::HostedOidc {
+            let Some(sub) = s.hosted_subject.as_deref() else {
+                let _ = self.state.delete_session(&id_hash);
+                return Ok(None);
+            };
+            let Some(hs) = self.state.hosted_subject(sub).map_err(db)? else {
+                let _ = self.state.delete_session(&id_hash);
+                return Err(Problem::new(
+                    Code::PendingApproval,
+                    "this hosted account is no longer approved on this node",
+                ));
+            };
+            if hs.disabled {
+                let _ = self.state.delete_session(&id_hash);
+                return Err(Problem::new(
+                    Code::Forbidden,
+                    "this hosted account is disabled on this node",
+                ));
+            }
+            if relayed && !self.state.hosted_subject_has_factor(sub).map_err(db)? {
+                let _ = self.state.delete_session(&id_hash);
+                return Err(Problem::new(
+                    Code::NodeFactorRequired,
+                    "this hosted account no longer has an enrolled node-held second factor",
+                ));
+            }
+            let settings = self.hosted_settings()?;
+            let mapped_role = Role::parse(&hs.role).unwrap_or(Role::Viewer);
+            let max_role = Role::parse(&settings.max_role).unwrap_or(Role::Operator);
+            role = mapped_role.min(max_role);
+        }
+        // Record this client address (normalized: IPv6 /64) for Stage 2 pass binding (§8.3).
+        if let Some(ip) = remote {
+            self.companions.record_session_ip(&id_hash, ip, now);
+        }
         // Touch at most once a minute: reads stay reads.
         if now.saturating_sub(s.last_seen) >= 60 {
             let _ = self.state.touch_session(&id_hash, now);
         }
         Ok(Some(Principal {
             user_id: user.id,
-            role: Role::parse(&user.role).unwrap_or(Role::Viewer),
+            role,
             username: user.username,
             via: Via::Session {
                 id_hash,
@@ -1339,6 +2260,17 @@ impl Auth {
             },
             agent: None,
             display: None,
+            relay: None,
+            session: Some(SessionProvenance {
+                origin,
+                auth_kind,
+                host_class,
+                node_factor_verified: s.node_factor_verified,
+                made_on_lan: s.made_on_lan,
+                hosted_subject: s.hosted_subject,
+                oidc_issuer: s.oidc_issuer,
+            }),
+            companion: None,
         }))
     }
 
@@ -1351,7 +2283,17 @@ impl Auth {
         id_hash: Vec<u8>,
         now: u64,
         remote: Option<IpAddr>,
+        relayed: bool,
     ) -> Result<Option<Principal>, Problem> {
+        // REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 8) — a relayed request never satisfies a wall
+        // display's network binding and wall displays cannot be used over the relay.
+        if relayed {
+            return Err(Problem::new(
+                Code::RemoteNotAllowed,
+                "wall displays can't be used through the remote connection",
+            )
+            .hint("Open the wall display on your local network."));
+        }
         let token = self
             .state
             .token(token_id)
@@ -1385,6 +2327,17 @@ impl Auth {
             },
             agent: None,
             display: Some(token.name),
+            relay: None,
+            session: Some(SessionProvenance {
+                origin: SessionOrigin::Lan,
+                auth_kind: SessionAuthKind::Display,
+                host_class: HostClass::Direct,
+                node_factor_verified: false,
+                made_on_lan: false,
+                hosted_subject: None,
+                oidc_issuer: None,
+            }),
+            companion: None,
         }))
     }
 
@@ -1523,6 +2476,9 @@ impl Auth {
             via: Via::Token { id: id.to_owned() },
             agent,
             display: None,
+            relay: None,
+            session: None,
+            companion: None,
         })
     }
 
@@ -1623,11 +2579,23 @@ impl Auth {
             via: Via::Basic,
             agent: None,
             display: None,
+            relay: None,
+            session: None,
+            companion: None,
         })
     }
 
     /// The audit actor for a request (token actors name the token and its owner).
     pub fn actor(&self, p: &Principal, remote: IpAddr, reason: Option<String>) -> Actor {
+        if let Some(c) = &p.companion {
+            return Actor {
+                name: format!("companion:{}", c.companion_id),
+                kind: "companion",
+                remote: Some(remote.to_string()),
+                reason,
+                relay: p.relay,
+            };
+        }
         let (name, kind) = match (&p.via, &p.agent) {
             // REQ: AGT-005 — `agent:<token> (owner: <user>)`, and the agent software.
             (_, Some(g)) => {
@@ -1641,7 +2609,16 @@ impl Auth {
                     "agent",
                 )
             }
-            (Via::Session { .. }, None) => (p.username.clone(), "session"),
+            (Via::Session { .. }, None) => {
+                if let Some(prov) = &p.session
+                    && prov.auth_kind == SessionAuthKind::HostedOidc
+                    && let (Some(iss), Some(sub)) = (&prov.oidc_issuer, &prov.hosted_subject)
+                {
+                    (hosted::hosted_actor_name(iss, sub), "oidc")
+                } else {
+                    (p.username.clone(), "session")
+                }
+            }
             (Via::Basic, None) => (p.username.clone(), "basic"),
             (Via::Token { id }, None) => {
                 let token = self
@@ -1658,6 +2635,7 @@ impl Auth {
             kind,
             remote: Some(remote.to_string()),
             reason,
+            relay: p.relay,
         }
     }
 
@@ -1711,7 +2689,7 @@ impl Auth {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let detail = detail.to_string();
+        let detail = audit_detail_with_relay(detail, who.relay.as_ref());
         let entry = NewAudit {
             ts: now,
             actor: &who.name,

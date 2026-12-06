@@ -399,6 +399,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                     kind: "cluster",
                     remote: Some(format!("node {peer}")),
                     reason: None,
+                    relay: None,
                 };
                 // REQ: API-014 — the second audit record is redacted like the first.
                 let detail = match kind {
@@ -439,6 +440,7 @@ async fn apply_ack(
             kind: "cluster",
             remote: Some(format!("node {peer}")),
             reason: None,
+            relay: None,
         };
         let target = match ids.as_slice() {
             [one] => one.clone(),
@@ -482,6 +484,7 @@ async fn apply_lists_refresh(
             remote: Some(format!("node {peer}")),
             // REQ: AGT-005 — the reason the user gave on the entry node.
             reason,
+            relay: None,
         };
         auth.record(
             &actor,
@@ -517,6 +520,7 @@ async fn apply_snmp_test(
             kind: "cluster",
             remote: Some(format!("node {peer}")),
             reason,
+            relay: None,
         };
         auth.record(
             &actor,
@@ -560,6 +564,7 @@ async fn apply_cmdb_hint(
             kind: "cluster",
             remote: Some(format!("node {peer}")),
             reason: None,
+            relay: None,
         };
         auth.record(
             &actor,

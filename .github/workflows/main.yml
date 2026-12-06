@@ -217,14 +217,38 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release -p wrendns-cluster --test sim -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/test.log"
-      # REQ: CLU-903, T51.1 — the DHCP failover simulator's random schedules (the release default,
-      # 10,000). The 20,000-schedule run is nightly.yml's; this one runs on every main build.
-      - name: wrendns-dhcp-sim (10k schedules, release)
+      # Job logs need a token to read; annotations don't. Surface failing tests there.
+      - name: Annotate failing tests
+        if: failure()
+        shell: bash
+        run: |
+          grep -E "panicked at|^test .* \.\.\. FAILED|^    [a-z0-9_]+(::[a-z0-9_]+)+$" "$RUNNER_TEMP/test.log" \
+            | head -20 | while IFS= read -r line; do echo "::error title=test failure::$line"; done
+
+  # REQ: CLU-903, T51.1, ADR-1134 — parallel 2,000-schedule DHCP failover simulation on ARM64
+  # (~2-3 min) on every main build. Full 10,000 schedules run on tagged releases (release.yml) and
+  # 20,000 schedules run nightly (nightly.yml).
+  dhcp-sim:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+        with:
+          toolchain: "1.99.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: wrendns-dhcp-sim (2k schedules, release)
+        env:
+          DHCP_SIM_SCHEDULES: "2000"
         shell: bash
         run: |
           set -o pipefail
-          cargo test --release -p wrendns-dhcp-sim --test random -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/test.log"
-      # Job logs need a token to read; annotations don't. Surface failing tests there.
+          cargo test --release -p wrendns-dhcp-sim --test random -- --nocapture 2>&1 | tee "$RUNNER_TEMP/test.log"
       - name: Annotate failing tests
         if: failure()
         shell: bash
@@ -320,7 +344,7 @@ jobs:
       - run: python3 scripts/check-private.py
         env:
           WRENDNS_PRIVACY_DENYLIST_TEXT: ${{ secrets.PRIVACY_DENYLIST }}
-          WRENDNS_PRIVACY_REQUIRED: ${{ github.repository == 'nbacheller/wrendns' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+          WRENDNS_PRIVACY_REQUIRED: ${{ (github.repository == 'WrenDNS/wrendns' || github.repository == 'nbacheller/wrendns') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
       # REQ: OBS-005 — the Grafana dashboard is regenerated from deploy/grafana/build.py.
       - run: python3 deploy/grafana/build.py --check
       # T10.6 — every P0 requirement has tests or evidence, and docs/v1-requirements.md is current.

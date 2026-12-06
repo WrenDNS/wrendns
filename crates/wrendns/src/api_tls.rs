@@ -42,23 +42,49 @@ const TLS_HANDSHAKE_RECORD: u8 = 0x16;
 const PLAIN_PATHS: [&str; 3] = ["/livez", "/healthz", "/readyz"];
 
 /// Serves `app` on `addr` over TLS (and the redirect for plain HTTP) until `shutdown`.
+/// Requests under `/c/` receive a sealed 404 (use [`serve_api`] for the main API listener).
+#[cfg(test)]
 pub(crate) async fn serve(
     addr: SocketAddr,
     app: HttpRouter,
     tls: &ApiTlsSetup,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<SocketAddr> {
-    serve_with(addr, app, tls, shutdown, !tls.self_signed).await
+    serve_inner(addr, app, tls, shutdown, !tls.self_signed, None).await
+}
+
+/// REQ: API-906 (T31.27, §8.6) — serves the main API listener over TLS with the pre-router `/c/`
+/// companion pass-through choke point wrapped outside the Axum router.
+pub(crate) async fn serve_api(
+    addr: SocketAddr,
+    app: HttpRouter,
+    tls: &ApiTlsSetup,
+    companions: Arc<crate::http::Sources>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> io::Result<SocketAddr> {
+    serve_inner(addr, app, tls, shutdown, !tls.self_signed, Some(companions)).await
 }
 
 /// [`serve`], with whether to watch the certificate files for a change (the listener of a guarded
-/// confirmation window lives minutes and doesn't).
+/// confirmation window lives minutes and doesn't; it always answers `/c/` with a sealed 404 and
+/// never calls the companion handler, §8.6).
 pub(crate) async fn serve_with(
     addr: SocketAddr,
     app: HttpRouter,
     tls: &ApiTlsSetup,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     watch: bool,
+) -> io::Result<SocketAddr> {
+    serve_inner(addr, app, tls, shutdown, watch, None).await
+}
+
+async fn serve_inner(
+    addr: SocketAddr,
+    app: HttpRouter,
+    tls: &ApiTlsSetup,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    watch: bool,
+    companions: Option<Arc<crate::http::Sources>>,
 ) -> io::Result<SocketAddr> {
     let listener = TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
@@ -84,9 +110,14 @@ pub(crate) async fn serve_with(
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
-            let (app, acceptor, stop) = (app.clone(), acceptor.clone(), stop.clone());
+            let (app, acceptor, stop, comp) = (
+                app.clone(),
+                acceptor.clone(),
+                stop.clone(),
+                companions.clone(),
+            );
             tokio::spawn(async move {
-                let _ = connection(tcp, peer, app, acceptor, hsts, stop).await;
+                let _ = connection(tcp, peer, app, acceptor, hsts, comp, stop).await;
             });
         }
     });
@@ -100,6 +131,7 @@ async fn connection(
     app: HttpRouter,
     acceptor: tokio_rustls::TlsAcceptor,
     hsts: bool,
+    companions: Option<Arc<crate::http::Sources>>,
     stop: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let mut first = [0u8; 1];
@@ -113,33 +145,75 @@ async fn connection(
         let s = tokio::time::timeout(HANDSHAKE, acceptor.accept(tcp))
             .await
             .map_err(|_| io::ErrorKind::TimedOut)??;
-        http1(TokioIo::new(s), peer, app, true, hsts, stop).await;
+        serve_http1(
+            TokioIo::new(s),
+            peer,
+            app,
+            true,
+            true,
+            hsts,
+            companions,
+            stop,
+        )
+        .await;
     } else {
-        http1(TokioIo::new(tcp), peer, app, false, false, stop).await;
+        serve_http1(TokioIo::new(tcp), peer, app, false, true, false, None, stop).await;
     }
     Ok(())
 }
 
-/// Serves HTTP/1.1 on `io`, with the peer's address (and, over TLS, the [`TlsConnection`]
-/// marker) on every request, as `axum::serve` would.
-async fn http1<I>(
+/// REQ: API-906 (T31.27, §8.6) — ONE outermost HTTP/1.1 service wrapper shared by every listener
+/// (`api_tls` HTTPS, `http::serve` plain HTTP, and guarded confirmation windows).
+///
+/// Inspects the raw request path BEFORE decoding and BEFORE entering the Axum router:
+/// `/c` and `/c/...` go exclusively to [`crate::companion_proxy::handle_c_request`] (or a sealed
+/// 404 on listeners without companions) and leave through [`crate::companion_proxy::seal::seal`].
+/// Only the HSTS line runs after it, never touching any sealed header.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_http1<I>(
     io: I,
     peer: SocketAddr,
     app: HttpRouter,
     tls: bool,
+    redirect_plain_to_https: bool,
     hsts: bool,
+    companions: Option<Arc<crate::http::Sources>>,
     mut stop: watch::Receiver<bool>,
 ) where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
     let svc = hyper::service::service_fn(move |mut req: Request<Incoming>| {
         let app = TowerToHyperService::new(app.clone());
+        let comp = companions.clone();
         async move {
+            if !tls && redirect_plain_to_https && !PLAIN_PATHS.contains(&req.uri().path()) {
+                return Ok::<_, Infallible>(redirect(&req));
+            }
+            // REQ: API-906 (T31.27, §8.6) — pre-router `/c/` choke point on the raw path.
+            if crate::companion_proxy::is_companion_proxy_path(req.uri().path()) {
+                let mut resp = match comp {
+                    Some(src) => crate::companion_proxy::handle_c_request(
+                        src,
+                        peer,
+                        tls,
+                        false,
+                        req.map(Body::new),
+                    )
+                    .await
+                    .into_response(),
+                    None => crate::companion_proxy::sealed_404(req.headers(), None).into_response(),
+                };
+                if hsts {
+                    resp.headers_mut().insert(
+                        header::STRICT_TRANSPORT_SECURITY,
+                        HeaderValue::from_static("max-age=31536000"),
+                    );
+                }
+                return Ok::<_, Infallible>(resp);
+            }
             req.extensions_mut().insert(ConnectInfo(peer));
             if tls {
                 req.extensions_mut().insert(TlsConnection);
-            } else if !PLAIN_PATHS.contains(&req.uri().path()) {
-                return Ok::<_, Infallible>(redirect(&req));
             }
             let mut resp = app.call(req.map(Body::new)).await?;
             if hsts {
@@ -181,7 +255,13 @@ fn redirect<B>(req: &Request<B>) -> Response {
     let Some(host) = host else {
         return (StatusCode::BAD_REQUEST, "use https://\n").into_response();
     };
-    let path = req.uri().path_and_query().map_or("/", |p| p.as_str());
+    let raw_pq = req.uri().path_and_query().map_or("/", |p| p.as_str());
+    // REQ: API-906 (T31.27, §8.10) — no node redirect may target `/c` or `/c/`.
+    let path = if wrendns_api::auth::routes::targets_companion_prefix(raw_pq) {
+        "/"
+    } else {
+        raw_pq
+    };
     let to = format!("https://{host}{path}");
     match HeaderValue::from_str(&to) {
         Ok(v) => (

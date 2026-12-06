@@ -54,6 +54,11 @@ pub struct Config {
     /// know the table (the compatibility gate). A provider is written to only through the write
     /// engine: dry run until the first successful test, an ownership ledger, per-entry rate limits.
     pub dns_provider: Vec<crate::dns_provider::DnsProviderConfig>,
+    /// REQ: API-906 (T31.20, ADR-1121 point 2) — companion products framed inside the WrenDNS
+    /// shell under their own trusted HTTPS name. Shared by the cluster; the first entry waits for
+    /// every member's build to announce the `companions` feature (CLU-010).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companion: Vec<crate::companion::CompanionConfig>,
     /// REQ: OBS-038 (ADR-161) — kinds of anomaly finding muted for devices or groups. Shared by
     /// the cluster (the `[telemetry]` section is not), so one entry reaches every node.
     pub anomaly_mute: Vec<AnomalyMuteConfig>,
@@ -127,6 +132,11 @@ pub struct Config {
     /// stage. Serialized only when set (CLU-010).
     #[serde(default, skip_serializing_if = "crate::dhcp::DhcpConfig::is_default")]
     pub dhcp: crate::dhcp::DhcpConfig,
+    /// REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay
+    /// settings (`[cloud]`): replicated configuration holding `lan_networks` only. Serialized
+    /// only when set (CLU-010).
+    #[serde(default, skip_serializing_if = "CloudConfig::is_default")]
+    pub cloud: CloudConfig,
     /// Response cache.
     pub cache: CacheConfig,
     /// DNSSEC validation of forwarded answers (DNS-011).
@@ -197,6 +207,7 @@ impl Default for Config {
             schedule: Vec::new(),
             location: Vec::new(),
             dns_provider: Vec::new(),
+            companion: Vec::new(),
             anomaly_mute: Vec::new(),
             zone: Vec::new(),
             alerts: AlertsConfig::default(),
@@ -221,6 +232,7 @@ impl Default for Config {
             cmdb: crate::cmdb::CmdbConfig::default(),
             cmdb_feed: crate::cmdb_feed::CmdbFeedConfig::default(),
             dhcp: crate::dhcp::DhcpConfig::default(),
+            cloud: CloudConfig::default(),
             file_set: Vec::new(),
             client_stored: Vec::new(),
             client_id_from_map: Vec::new(),
@@ -3731,6 +3743,29 @@ pub enum UserRole {
     Operator,
     /// Everything.
     Admin,
+}
+
+/// Most entries `[cloud] lan_networks` may hold (`spec/14` §12.2).
+pub const MAX_CLOUD_LAN_NETWORKS: usize = 64;
+
+/// REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay
+/// configuration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's
+/// cloud binding is cluster state replicated outside the configuration manifest, and the relay
+/// opt-ins stay node-local guarded settings.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct CloudConfig {
+    /// Additional CIDRs refused as relayed source addresses (`spec/14` §12.2), beyond the
+    /// built-in non-global ranges: IPv4 `/8` to `/32` and IPv6 `/32` to `/128`, at most 64.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_networks: Vec<String>,
+}
+
+impl CloudConfig {
+    /// True when the section is left at its defaults (it is then not serialized, CLU-010).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Prometheus endpoint (OBS-005).
