@@ -168,7 +168,7 @@ async function call<T>(
     const p = (json ?? {}) as Partial<Problem>;
     const wait = Number(res.headers.get('retry-after'));
     const err = new ApiError({ ...p, status: res.status, detail: p.detail ?? (text || res.statusText), retryAfter: wait > 0 ? wait : undefined });
-    if (res.status === 401 && err.code === 'unauthorized' && !path.startsWith('/auth/')) onSignedOut?.();
+    if (res.status === 401 && err.code === 'unauthorized' && !path.startsWith('/auth/') && !/\/(totp\/enable|passkeys\/finish)$/.test(path)) onSignedOut?.();
     throw err;
   }
   return json as T;
@@ -250,6 +250,7 @@ async function callFile(method: string, path: string, body: unknown): Promise<Re
 }
 
 const enc = encodeURIComponent;
+const hs = (s: string, p = '') => `/cloud/hosted/subjects/${enc(s)}${p}`;
 const get = <T>(path: string, query?: Query) => call<T>('GET', path, { query });
 const post = <T>(path: string, body?: unknown) => call<T>('POST', path, { body: body ?? {} });
 const del = <T>(path: string, query?: Query) => call<T>('DELETE', path, { query });
@@ -718,6 +719,22 @@ export const api = {
   cloudMoveSlug: (b: S['CloudMoveSlugRequestBody']) => post<S['CloudMoveSlugResponse']>('/cloud/move-slug', b),
   cloudRetry: (b: S['CloudActionRequest'] = {}) => post<S['CloudRetryResponse']>('/cloud/retry', b),
   cloudUpdateSettings: (b: S['CloudSettingsRequest']) => call<S['CloudSettingsResponse']>('PUT', '/cloud/settings', { body: b }),
+  // REQ: API-004, API-016, CLD-902 (T36.6) — hosted sign-in approvals, node factors, settings, and relayed verification.
+  hostedVerify: (b: S['HostedVerifyRequest']) => post<S['HostedVerifyResponse']>('/auth/hosted/verify', b),
+  hostedTotpSetup: (sub?: string) => post<S['TotpSetup']>(sub ? hs(sub, '/totp/setup') : '/auth/hosted/totp/setup'),
+  hostedTotpEnable: (code: string, sub?: string) => post<void>(sub ? hs(sub, '/totp/enable') : '/auth/hosted/totp/enable', { code }),
+  hostedTotpDisable: (sub: string) => del<void>(hs(sub, '/totp')),
+  hostedPasskeyBegin: (sub?: string) => post<S['PasskeyRegisterBeginResponse']>(sub ? hs(sub, '/passkeys/begin') : '/auth/hosted/passkeys/begin'),
+  hostedPasskeyFinish: (b: S['PasskeyRegisterFinishRequest'], sub?: string) =>
+    post<S['HostedPasskeyInfo']>(sub ? hs(sub, '/passkeys/finish') : '/auth/hosted/passkeys/finish', b),
+  hostedPasskeyDelete: (sub: string, id: string) => del<void>(hs(sub, `/passkeys/${enc(id)}`)),
+  hostedAuth: () => get<S['HostedAuthState']>('/cloud/hosted'),
+  hostedApprovePending: (sub: string, role: S['Role']) => post<S['HostedSubjectInfo']>(`/cloud/hosted/pending/${enc(sub)}/approve`, { role }),
+  hostedRejectPending: (sub: string) => del<void>(`/cloud/hosted/pending/${enc(sub)}`),
+  hostedUpsertSubject: (sub: string, b: S['UpsertHostedSubjectRequest']) => call<S['HostedSubjectInfo']>('PUT', hs(sub), { body: b }),
+  hostedDeleteSubject: (sub: string) => del<void>(hs(sub)),
+  hostedUpdateSettings: (b: S['HostedSettingsUpdateRequest']) => call<S['HostedAuthState']>('PUT', '/cloud/hosted/settings', { body: b }),
+  hostedAckCtAlert: (note?: string) => post<S['HostedAuthState']>('/cloud/hosted/ct-alert/ack', note ? { note } : {}),
   putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string) =>
     putCfg(`/${path}/${enc(name)}`, body, dryRun, simulate),
   deleteEntry: (path: EntryPath, name: string, dryRun = false) => delCfg(`/${path}/${enc(name)}`, dryRun),

@@ -7,6 +7,7 @@
   import { poll } from '../poll';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
+  import HostedAuthCard from './HostedAuthCard.svelte';
 
   const isAdmin = $derived(can('admin'));
   let status = $state<S['CloudStatus'] | null>(null);
@@ -251,6 +252,11 @@
       return 'fingerprint' in r ? `${r.message} Fingerprint: ${r.fingerprint}` : r.message;
     });
   };
+  const saveRemoteAdmin = async (v: boolean) => {
+    const r = await api.cloudUpdateSettings({ allowRemoteAdmin: v });
+    if (status) status = { ...status, ...r };
+    allowRemoteAdmin = r.allowRemoteAdmin;
+  };
   const saveSettings = (e: SubmitEvent) => {
     e.preventDefault();
     void run(async () => {
@@ -381,3 +387,4 @@
     {/if}
   {/if}
 </section>
+<HostedAuthCard allowRemoteAdmin={status?.allowRemoteAdmin ?? false} onRemoteAdminSave={saveRemoteAdmin} />
