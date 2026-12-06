@@ -184,9 +184,135 @@ impl EntitlementStore {
         self.link.is_some()
     }
 
+    /// Returns the linked `(tenant_id, cluster_id)` pair when bound.
+    pub fn link_ids(&self) -> Option<(&str, &str)> {
+        self.link
+            .as_ref()
+            .map(|l| (l.tenant.as_str(), l.cluster_id.as_str()))
+    }
+
+    /// Binds this store to `(node_tenant, node_cluster_id)`. If the tenant or cluster ID changed
+    /// from an earlier link, any stored entitlements for the previous binding are cleared so
+    /// licences never leak across tenants or clusters.
+    pub fn set_link(&mut self, node_tenant: impl Into<String>, node_cluster_id: impl Into<String>) {
+        let tenant = node_tenant.into();
+        let cluster_id = node_cluster_id.into();
+        let changed = self
+            .link
+            .as_ref()
+            .is_some_and(|l| l.tenant != tenant || l.cluster_id != cluster_id);
+        if changed {
+            self.entitlements.clear();
+        }
+        self.link = Some(ClusterLink { tenant, cluster_id });
+    }
+
+    /// Clears the cluster link binding and drops stored entitlements (`ADR-1121` point 17).
+    pub fn clear_link(&mut self) {
+        self.link = None;
+        self.entitlements.clear();
+    }
+
+    /// Returns the number of stored companion entitlements.
+    pub fn len(&self) -> usize {
+        self.entitlements.len()
+    }
+
+    /// Returns `true` when no companion entitlements are stored.
+    pub fn is_empty(&self) -> bool {
+        self.entitlements.is_empty()
+    }
+
+    /// Iterates over all stored `(product, StoredEntitlement)` entries in product order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &StoredEntitlement)> {
+        self.entitlements.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
     /// Returns the stored entitlement record for `product`, if any.
     pub fn get(&self, product: &str) -> Option<&StoredEntitlement> {
         self.entitlements.get(product)
+    }
+
+    /// Re-verifies and restores a previously persisted entitlement from local state.
+    ///
+    /// Unlike [`EntitlementStore::apply`], an expired envelope or expired manifest is permitted so
+    /// billing grace, offline grace, and `Ended` states survive process restarts accurately.
+    /// Cryptographic integrity (signature when the key is listed in `manifest_store`, exact
+    /// payload length, constant-time SHA-256, tenant, and cluster binding) is always checked.
+    pub fn restore_stored(
+        &mut self,
+        signed: SignedEnvelope,
+        raw_payload: Vec<u8>,
+        revoked_at: Option<u64>,
+        manifest_store: &ManifestStore,
+        now: u64,
+    ) -> Result<&StoredEntitlement, PlatformError> {
+        let link = self.link.as_ref().ok_or(PlatformError::ClusterNotLinked)?;
+        let env = &signed.envelope;
+        if env.scope != PlatformScope::Entitlement {
+            return Err(PlatformError::ScopeMismatch {
+                expected: PlatformScope::Entitlement.to_string(),
+                actual: env.scope.to_string(),
+            });
+        }
+        if env.tenant == "*" {
+            return Err(PlatformError::EntitlementForbidsWildcardTenant);
+        }
+        if env.tenant != link.tenant {
+            return Err(PlatformError::TenantMismatch {
+                expected: link.tenant.clone(),
+                actual: env.tenant.clone(),
+            });
+        }
+        if env.expires <= env.issued {
+            return Err(PlatformError::InvalidValidityWindow {
+                start: env.issued,
+                end: env.expires,
+            });
+        }
+        let actual_size = u64::try_from(raw_payload.len()).unwrap_or(u64::MAX);
+        if actual_size != env.size {
+            return Err(PlatformError::PayloadSizeMismatch {
+                expected: env.size,
+                actual: actual_size,
+            });
+        }
+        let expected_hash = crate::crypto::decode_sha256_hex(&env.sha256)?;
+        let actual_hash = crate::crypto::sha256(&raw_payload);
+        if !crate::crypto::ct_eq_32(&expected_hash, &actual_hash) {
+            return Err(PlatformError::PayloadHashMismatch);
+        }
+
+        let manifest = manifest_store
+            .current()
+            .ok_or(PlatformError::ManifestMissing)?;
+        let is_revoked = manifest_store.revoked_after(&signed.key_id).is_some();
+        if manifest.keys.iter().any(|k| k.id == signed.key_id) {
+            let canonical = crate::jcs::canonical_json_of(env)?;
+            manifest_store.verify_persisted_with_scope(
+                &signed.key_id,
+                &PlatformScope::Entitlement,
+                crate::jcs::CONTENT_DOMAIN,
+                &canonical,
+                &signed.signature,
+            )?;
+        }
+
+        let effective_revoked_at = if is_revoked {
+            revoked_at.or(Some(now))
+        } else {
+            revoked_at
+        };
+        let product = {
+            let entry = self.commit_verified_entitlement(signed, raw_payload, None)?;
+            entry.statement.product.clone()
+        };
+        if let Some(entry) = self.entitlements.get_mut(&product) {
+            entry.revoked_at = effective_revoked_at;
+        }
+        self.entitlements.get(&product).ok_or_else(|| {
+            PlatformError::InvalidEntitlementField("store restore failed".to_owned())
+        })
     }
 
     /// Verifies and stores a cloud-signed entitlement envelope and its strict I-JSON payload.

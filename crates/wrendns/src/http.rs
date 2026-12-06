@@ -148,6 +148,9 @@ pub(crate) struct Sources {
     /// REQ: CLD-901, CLD-902 (T36.4, T36.5) — outbound WrenDNS Cloud tunnel runtime; started
     /// lazily only when linked, zero cost when unlinked, never on the DNS query path.
     pub(crate) cloud: Arc<crate::cloud::runtime::CloudRuntime>,
+    /// REQ: CLD-912, API-906 (T36.18, ADR-1062, ADR-1121 point 17) — verified platform key
+    /// manifest, timestamp freshness, content store, and companion entitlements; off the DNS path.
+    pub(crate) platform: Arc<crate::cloud::platform::PlatformService>,
 }
 
 impl Sources {

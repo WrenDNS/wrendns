@@ -298,6 +298,7 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         });
     let slug_moved_notice = sources.cloud.slug_may_have_moved();
 
+    let now = sources.cloud.now_unix();
     let Some(file) = disk_binding else {
         let mut status = CloudStatus::unlinked();
         status.key_fingerprint = fp.map(Fingerprint::display_groups);
@@ -311,6 +312,12 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
             status.health_reasons = s.reasons.into_iter().map(str::to_owned).collect();
             status.last_error = (!s.last_error.is_empty()).then_some(s.last_error);
         }
+        for code in sources.platform.health_reason_codes(false, now) {
+            if !status.health_reasons.iter().any(|r| r == code) {
+                status.health_reasons.push(code.to_owned());
+            }
+        }
+        status.platform = Some(sources.platform.status_summary(false, now));
         return Ok(status);
     };
 
@@ -428,6 +435,14 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
             .then(|| "the slug moved to another cluster; link again to use another slug".to_owned())
         });
 
+    let mut health_reasons = health_reasons;
+    for code in sources.platform.health_reason_codes(true, now) {
+        if !health_reasons.iter().any(|r| r == code) {
+            health_reasons.push(code.to_owned());
+        }
+    }
+    let platform = Some(sources.platform.status_summary(true, now));
+
     Ok(CloudStatus {
         linked: true,
         tenant_id: Some(state.binding.tenant_id),
@@ -460,6 +475,7 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         allow_remote_admin: policy.allow_remote_admin,
         allow_remote_guarded: policy.allow_remote_guarded,
         last_error,
+        platform,
     })
 }
 

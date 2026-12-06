@@ -400,6 +400,86 @@ impl ManifestStore {
         Ok(root_slot)
     }
 
+    /// Returns the number of currently active (non-revoked, within validity window) delegated keys.
+    pub fn active_key_count(&self, now: u64) -> usize {
+        let Some(manifest) = self.current() else {
+            return 0;
+        };
+        manifest
+            .keys
+            .iter()
+            .filter(|k| {
+                self.revoked_after(&k.id).is_none() && now >= k.not_before && now < k.not_after
+            })
+            .count()
+    }
+
+    /// Re-verifies and restores a previously persisted [`SignedManifest`] from local state.
+    ///
+    /// Unlike [`ManifestStore::apply`], an already-expired manifest is retained so the node keeps
+    /// raising `platform_keys_expired` and continues verifying release keys inside their own
+    /// validity window across restarts (`ADR-1062` point 2). Root signature, structure, and
+    /// monotonic sequence checks are always enforced.
+    pub fn restore_signed(&mut self, signed: SignedManifest) -> Result<RootSlot, PlatformError> {
+        let canonical = canonical_json_of(&signed.manifest)?;
+        let sig_bytes = decode_base64(&signed.signature)?;
+        let signing_input = domain_input(MANIFEST_DOMAIN, &canonical);
+        let root_slot = self
+            .roots
+            .verify(&signed.key_id, &signing_input, &sig_bytes)?;
+
+        let manifest = &signed.manifest;
+        if let Some(cur) = self.current()
+            && manifest.seq <= cur.seq
+        {
+            return Err(PlatformError::ManifestRollback {
+                current_seq: cur.seq,
+                incoming_seq: manifest.seq,
+            });
+        }
+        if manifest.expires <= manifest.issued {
+            return Err(PlatformError::InvalidValidityWindow {
+                start: manifest.issued,
+                end: manifest.expires,
+            });
+        }
+        validate_manifest_contents(manifest)?;
+
+        self.current = Some(signed);
+        Ok(root_slot)
+    }
+
+    /// Verifies a previously persisted object's signature and authorized scope against a key
+    /// present in the held manifest, without rejecting an expired manifest or a key whose
+    /// `not_before` shifted in a later manifest (used only during local state restore so
+    /// frozen/expired or revoked-grace objects survive restart with cryptographic verification).
+    pub(crate) fn verify_persisted_with_scope(
+        &self,
+        key_id: &str,
+        scope: &PlatformScope,
+        domain: &str,
+        canonical_payload: &[u8],
+        signature_b64: &str,
+    ) -> Result<&ManifestKey, PlatformError> {
+        let manifest = self.current().ok_or(PlatformError::ManifestMissing)?;
+        let key = manifest
+            .keys
+            .iter()
+            .find(|k| k.id == key_id)
+            .ok_or_else(|| PlatformError::UnknownSigningKey {
+                key_id: key_id.to_owned(),
+            })?;
+        if !key.scopes.contains(scope) {
+            return Err(PlatformError::ScopeNotAuthorized {
+                key_id: key_id.to_owned(),
+                scope: scope.to_string(),
+            });
+        }
+        let message = domain_input(domain, canonical_payload);
+        key.verify_signature(&message, signature_b64)?;
+        Ok(key)
+    }
+
     /// Looks up a delegated signing key authorized for `scope` at timestamp `now`.
     ///
     /// Under `ADR-1062` point 2:

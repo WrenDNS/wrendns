@@ -239,6 +239,7 @@ fn sample_linked_status() -> CloudStatus {
         allow_remote_admin: false,
         allow_remote_guarded: false,
         last_error: None,
+        platform: None,
     }
 }
 

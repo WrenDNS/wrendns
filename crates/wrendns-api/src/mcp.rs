@@ -1025,10 +1025,10 @@ pub fn tools() -> Vec<Tool> {
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("updates".into(), "/api/v1/updates".into())]),
         },
-        // REQ: CLD-901, CLD-902 (T36.4, T36.5; `spec/13` §3.1, §3.2; `spec/14` §13)
+        // REQ: CLD-901, CLD-902, CLD-912, API-906 (T36.4, T36.5, T36.18; `spec/13` §3.1, §3.2; `spec/14` §13)
         Tool {
             name: "cloud_status",
-            description: "Read-only. WrenDNS Cloud link, tunnel, certificate, and cluster state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, and relay opt-ins. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
+            description: "Read-only. WrenDNS Cloud link, tunnel, certificate, cluster, and ADR-1062 platform channel state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, relay opt-ins, and verified platform key manifest, timestamp freshness, and companion entitlements summary. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("cloud".into(), "/api/v1/cloud/status".into())]),
         },

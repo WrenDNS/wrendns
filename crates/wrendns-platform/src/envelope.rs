@@ -523,6 +523,25 @@ struct StreamRecord {
     cleared_by_revocation: bool,
 }
 
+/// Serializable snapshot of one stored content version for local persistence (`state.db`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedContentEntry {
+    pub signed: SignedEnvelope,
+    pub payload_b64: String,
+}
+
+/// Serializable snapshot of one `(scope, stream)` record in [`ContentStore`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedContentStream {
+    pub scope: PlatformScope,
+    pub stream: String,
+    pub highest_seq: u64,
+    pub cleared_by_revocation: bool,
+    pub history: Vec<PersistedContentEntry>,
+}
+
 /// Stateful verified content store enforcing monotonic sequence numbers, the freeze rule on
 /// expiry, and revocation rollback (`compromised_after`).
 #[derive(Debug, Clone, Default)]
@@ -534,6 +553,120 @@ impl ContentStore {
     /// Creates an empty [`ContentStore`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Number of tracked `(scope, stream)` entries in this store.
+    pub fn stream_count(&self) -> usize {
+        self.streams.len()
+    }
+
+    /// Captures a serializable snapshot of all tracked streams and their rollback history.
+    pub fn snapshot_streams(&self) -> Vec<PersistedContentStream> {
+        use base64::Engine as _;
+        self.streams
+            .iter()
+            .map(|(k, rec)| PersistedContentStream {
+                scope: k.scope.clone(),
+                stream: k.stream.clone(),
+                highest_seq: rec.highest_seq,
+                cleared_by_revocation: rec.cleared_by_revocation,
+                history: rec
+                    .history
+                    .iter()
+                    .map(|item| PersistedContentEntry {
+                        signed: item.signed.clone(),
+                        payload_b64: base64::engine::general_purpose::STANDARD
+                            .encode(&item.payload),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Re-verifies and restores persisted content streams from local state, enforcing payload
+    /// size/SHA-256 integrity, signature verification, and current manifest revocations.
+    pub fn restore_streams(
+        &mut self,
+        streams: Vec<PersistedContentStream>,
+        manifest_store: &ManifestStore,
+    ) -> Result<Vec<RevocationOutcome>, PlatformError> {
+        let manifest = manifest_store
+            .current()
+            .ok_or(PlatformError::ManifestMissing)?;
+        for persisted in streams {
+            if !is_content_scope(&persisted.scope) {
+                return Err(PlatformError::ForbiddenContentScope {
+                    scope: persisted.scope.to_string(),
+                });
+            }
+            validate_stream_name(&persisted.stream)?;
+            let mut restored_history =
+                Vec::with_capacity(persisted.history.len().min(MAX_STREAM_HISTORY));
+            let start = persisted.history.len().saturating_sub(MAX_STREAM_HISTORY);
+            for item in persisted.history.into_iter().skip(start) {
+                let env = &item.signed.envelope;
+                if env.scope != persisted.scope {
+                    return Err(PlatformError::ScopeMismatch {
+                        expected: persisted.scope.to_string(),
+                        actual: env.scope.to_string(),
+                    });
+                }
+                if env.stream != persisted.stream {
+                    return Err(PlatformError::InvalidStreamName(env.stream.clone()));
+                }
+                if env.expires <= env.issued {
+                    return Err(PlatformError::InvalidValidityWindow {
+                        start: env.issued,
+                        end: env.expires,
+                    });
+                }
+                let payload = crate::crypto::decode_base64(&item.payload_b64)?;
+                let actual_size = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+                if actual_size != env.size {
+                    return Err(PlatformError::PayloadSizeMismatch {
+                        expected: env.size,
+                        actual: actual_size,
+                    });
+                }
+                let expected_hash = decode_sha256_hex(&env.sha256)?;
+                let actual_hash = sha256(&payload);
+                if !ct_eq_32(&expected_hash, &actual_hash) {
+                    return Err(PlatformError::PayloadHashMismatch);
+                }
+                if manifest.keys.iter().any(|k| k.id == item.signed.key_id) {
+                    let canonical = canonical_json_of(env)?;
+                    manifest_store.verify_persisted_with_scope(
+                        &item.signed.key_id,
+                        &env.scope,
+                        CONTENT_DOMAIN,
+                        &canonical,
+                        &item.signed.signature,
+                    )?;
+                }
+                restored_history.push(StoredContent {
+                    signed: item.signed,
+                    payload,
+                });
+            }
+            let max_history_seq = restored_history
+                .iter()
+                .map(|c| c.signed.envelope.seq)
+                .max()
+                .unwrap_or(0);
+            let key = StreamKey {
+                scope: persisted.scope,
+                stream: persisted.stream,
+            };
+            self.streams.insert(
+                key,
+                StreamRecord {
+                    history: restored_history,
+                    highest_seq: persisted.highest_seq.max(max_history_seq),
+                    cleared_by_revocation: persisted.cleared_by_revocation,
+                },
+            );
+        }
+        Ok(self.apply_manifest_revocations(manifest_store))
     }
 
     /// Verifies and stores a new content version for `(expected_scope, signed.envelope.stream)`.

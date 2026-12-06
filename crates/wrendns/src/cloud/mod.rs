@@ -18,6 +18,7 @@ mod cluster_ops_tests;
 pub(crate) mod identity;
 #[allow(dead_code)]
 pub(crate) mod link;
+pub(crate) mod platform;
 pub(crate) mod renewal;
 #[allow(dead_code)]
 pub(crate) mod requests;
@@ -33,6 +34,8 @@ mod identity_tests;
 mod link_tests;
 #[cfg(test)]
 mod link_vectors;
+#[cfg(test)]
+mod platform_tests;
 #[cfg(test)]
 mod renewal_tests;
 #[cfg(test)]

@@ -3511,6 +3511,13 @@ impl Backend for ApiBackend {
         // REQ: CLD-901 (`spec/14` §13) — cloud tunnel health reasons (degraded, DNS unaffected);
         // empty when unlinked.
         reasons.extend(self.src.cloud.health_reasons());
+        // REQ: CLD-912 (T36.18, ADR-1062 point 2) — platform key manifest expiry and timestamp
+        // freshness staleness (degraded, DNS unaffected; empty on unlinked offline first boot).
+        reasons.extend(crate::health::platform_reasons(
+            self.src
+                .platform
+                .health_reasons(self.src.cloud.is_linked(), self.src.cloud.now_unix()),
+        ));
         // REQ: OPS-010 — a standalone node in maintenance leaves its own conditions out (in a
         // cluster, the federated health does it from every node's heartbeats).
         let mut maintenance = Vec::new();

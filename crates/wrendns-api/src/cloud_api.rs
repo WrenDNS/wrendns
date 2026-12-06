@@ -91,6 +91,66 @@ pub struct CloudMemberStatus {
     pub state: String,
 }
 
+/// Compact summary of one verified companion entitlement (`API-906`, `ADR-1121` point 17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudPlatformEntitlement {
+    /// Licensed companion product identifier (e.g. `wrenhub`).
+    pub product: String,
+    /// Subscription edition named in the signed statement.
+    pub edition: String,
+    /// Evaluated licence state (`licensed`, `fetch_needed`, `billing_grace`, `offline_grace`,
+    /// `revoked_billing_grace`, `ended`, `needs_cloud_link`, `not_licensed`).
+    pub state: String,
+    /// Paid-through Unix timestamp in seconds (`not_after`).
+    pub not_after: u64,
+    /// Remaining days in the current paid or grace window, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_left: Option<u64>,
+}
+
+/// Compact summary of the verified ADR-1062 platform channel state (`CLD-912`, `API-906`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudPlatformStatus {
+    /// True when offline root public keys are configured in this build.
+    pub root_keys_configured: bool,
+    /// Sequence number of the currently held verified key manifest, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_seq: Option<u64>,
+    /// Held key manifest expiry Unix timestamp in seconds, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_expires: Option<u64>,
+    /// True when the held key manifest has expired (`platform_keys_expired`).
+    pub manifest_expired: bool,
+    /// Number of active (non-revoked, within validity window) delegated keys in the manifest.
+    pub active_keys: u32,
+    /// Number of revoked key entries in the held manifest.
+    pub revoked_keys: u32,
+    /// Timestamp freshness state (`unconfigured`, `none`, `fresh`, `stale`).
+    pub freshness: String,
+    /// Specific staleness reason code when `freshness == "stale"`, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_reason: Option<String>,
+    /// Issued Unix timestamp of the freshest verified timestamp statement, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_issued: Option<u64>,
+    /// Expiry Unix timestamp of the freshest verified timestamp statement, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_expires: Option<u64>,
+    /// Number of verified companion entitlements stored for this cluster.
+    pub entitlements_count: u32,
+    /// Compact per-product status summaries for stored companion entitlements.
+    #[serde(default)]
+    pub entitlements: Vec<CloudPlatformEntitlement>,
+    /// Unix timestamp of the latest platform manifest/timestamp fetch attempt, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_fetch_unix: Option<u64>,
+    /// Latest non-fatal platform refresh error message, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
 /// Current WrenDNS Cloud status on this node (`GET /api/v1/cloud/status`, MCP `cloud_status`).
 ///
 /// Contains metadata, health, tunnel metrics, and grouped key fingerprints only; never contains
@@ -172,6 +232,9 @@ pub struct CloudStatus {
     /// Latest human-readable cloud error or status detail, when any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Verified ADR-1062 platform keys, timestamp freshness, and companion entitlements summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<CloudPlatformStatus>,
 }
 
 impl CloudStatus {
@@ -208,6 +271,7 @@ impl CloudStatus {
             allow_remote_admin: false,
             allow_remote_guarded: false,
             last_error: None,
+            platform: None,
         }
     }
 }

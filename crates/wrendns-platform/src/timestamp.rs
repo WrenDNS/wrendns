@@ -204,6 +204,67 @@ impl TimestampStore {
         Ok(())
     }
 
+    /// Restores a previously persisted [`SignedTimestamp`] and authenticated clock floor from
+    /// local state (`ADR-1062` point 2).
+    ///
+    /// Re-verifies the timestamp signature against `manifest_store` at `statement.issued` without
+    /// rejecting an already-expired timestamp so `platform_stale` persists across restarts. If the
+    /// signing key has since been revoked (`issued >= compromised_after`), `freshest` is dropped
+    /// while preserving `clock_floor`.
+    pub fn restore_persisted(
+        &mut self,
+        freshest: Option<SignedTimestamp>,
+        clock_floor: Option<u64>,
+        manifest_store: &ManifestStore,
+    ) -> Result<(), PlatformError> {
+        if let Some(floor) = clock_floor {
+            self.clock_floor = Some(self.clock_floor.map_or(floor, |cur| cur.max(floor)));
+        }
+        let Some(signed) = freshest else {
+            return Ok(());
+        };
+        let stmt = &signed.statement;
+        if stmt.expires <= stmt.issued {
+            return Err(PlatformError::InvalidValidityWindow {
+                start: stmt.issued,
+                end: stmt.expires,
+            });
+        }
+        let lifetime = stmt.expires - stmt.issued;
+        if lifetime > MAX_TIMESTAMP_LIFETIME_SECS {
+            return Err(PlatformError::TimestampLifetimeExceeded {
+                lifetime_secs: lifetime,
+                max_secs: MAX_TIMESTAMP_LIFETIME_SECS,
+            });
+        }
+        let manifest = manifest_store
+            .current()
+            .ok_or(PlatformError::ManifestMissing)?;
+        if manifest_store
+            .revoked_after(&signed.key_id)
+            .is_some_and(|compromised_after| stmt.issued >= compromised_after)
+        {
+            self.freshest = None;
+            return Ok(());
+        }
+        if manifest.keys.iter().any(|k| k.id == signed.key_id) {
+            let canonical = canonical_json_of(stmt)?;
+            manifest_store.verify_persisted_with_scope(
+                &signed.key_id,
+                &PlatformScope::Timestamp,
+                TIMESTAMP_DOMAIN,
+                &canonical,
+                &signed.signature,
+            )?;
+        }
+        self.clock_floor = Some(
+            self.clock_floor
+                .map_or(stmt.issued, |floor| floor.max(stmt.issued)),
+        );
+        self.freshest = Some(signed);
+        Ok(())
+    }
+
     /// Drops the held timestamp if its signing key was revoked in `manifest_store` with
     /// `issued >= compromised_after`. Returns `true` if a held timestamp was dropped.
     pub fn apply_manifest_revocations(&mut self, manifest_store: &ManifestStore) -> bool {

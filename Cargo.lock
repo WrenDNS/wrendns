@@ -3393,6 +3393,7 @@ dependencies = [
  "wrendns-git",
  "wrendns-net",
  "wrendns-observation",
+ "wrendns-platform",
  "wrendns-policy",
  "wrendns-proto",
  "wrendns-snmp",

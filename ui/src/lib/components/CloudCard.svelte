@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // REQ: CLD-901, CLD-902, API-901 (T36.5; spec/14 §4.4, §4.5, §9, §12.2, §13) — Settings → WrenDNS Cloud.
+  // REQ: CLD-901, CLD-902, CLD-912, API-901, API-906 (T36.5, T36.18) — Settings → WrenDNS Cloud.
   import { api, type S } from '../api';
   import { can } from '../session.svelte';
   import { ago, dateTime } from '../format';
@@ -35,11 +35,8 @@
     stopped: ['bad', 'Stopped'],
   };
   const CONFIRM = {
-    unlink: ['Unlink cluster', 'Marks cluster unlinking and sends Disconnect; local key stays until confirmed. Local DNS is unaffected.'],
-    'new-key': [
-      'Replace cloud key',
-      'Replaces this node cloud key and deletes its certificate (manual recovery for key_in_use or cloud_node_removed). A primary must link again; a replica needs portal confirmation.',
-    ],
+    unlink: ['Unlink cluster', 'Marks cluster unlinking and sends Disconnect; key stays until confirmed.'],
+    'new-key': ['Replace cloud key', 'Replaces cloud key and deletes cert (recovery for key_in_use or cloud_node_removed). Primary must link again.'],
   } as const;
 
   const stopLinkPoll = () => {
@@ -77,10 +74,10 @@
     if (notice) out.push(['ok', 'status', 'cloud-notice', notice]);
     const s = status;
     if (!s) return out;
-    if (s.nonProductionCloud) out.push(['warn', 'status', 'cloud-nonprod-banner', `Not the production cloud: ${s.portalBase ?? 'custom portal'}.`]);
-    if (s.renewOnly) out.push(['warn', 'status', 'cloud-renew-only', 'Tunnel is in renew-only mode for expired certificate renewal.']);
-    if (s.pendingDisconnect) out.push(['warn', 'status', 'cloud-pending-disconnect', 'Unlink pending: waiting for broker Disconnect confirmation before deleting cloud key.']);
-    if (s.healthReasons.length) out.push(['warn', 'status', 'cloud-health-reasons', `Degraded cloud health (local DNS unaffected): ${s.healthReasons.join(', ')}.`]);
+    if (s.nonProductionCloud) out.push(['warn', 'status', 'cloud-nonprod-banner', `Non-production cloud: ${s.portalBase ?? 'custom'}.`]);
+    if (s.renewOnly) out.push(['warn', 'status', 'cloud-renew-only', 'Tunnel in renew-only mode.']);
+    if (s.pendingDisconnect) out.push(['warn', 'status', 'cloud-pending-disconnect', 'Unlink pending broker Disconnect confirmation.']);
+    if (s.healthReasons.length) out.push(['warn', 'status', 'cloud-health-reasons', `Degraded health: ${s.healthReasons.join(', ')}.`]);
     if (s.lastError) out.push(['bad', 'alert', 'cloud-last-error', s.lastError]);
     return out;
   });
@@ -88,8 +85,9 @@
   const statusRows = $derived.by(() => {
     const s = status;
     if (!s) return [];
-    const M = 'mono break-all';
-    const join = (xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(' · ');
+    const M = 'mono break-all', S = 'small';
+    const join = (xs: (string | false | 0 | null | undefined)[]) => xs.filter(Boolean).join(' · ');
+    const p = s.platform;
     return (
       [
         ['State', s.linked ? 'Linked' : 'Not linked', 'cloud-link-state', ''],
@@ -102,40 +100,61 @@
           'Tunnel',
           join([s.tunnelState, s.suite, s.roundTripMs != null && `${s.roundTripMs} ms RTT`, s.clockOffsetSecs != null && `clock offset ${s.clockOffsetSecs} s`, s.leaseStatus && `lease ${s.leaseStatus}`]),
           'cloud-tunnel-detail',
-          'small',
+          S,
         ],
         !!s.keyFingerprint && ['Cloud key fingerprint', s.keyFingerprint, 'cloud-fingerprint', M],
         s.certNotAfter != null && [
           'Certificate',
           join([`Expires ${dateTime(s.certNotAfter)} (${ago(s.certNotAfter)})`, s.certNotBefore != null && `issued ${dateTime(s.certNotBefore)}`, s.renewAt != null && `renews ${dateTime(s.renewAt)}`]),
           'cloud-cert',
-          'small',
+          S,
         ],
-        ['Effective LAN networks', s.effectiveLanNetworks.join(', ') || 'none', 'cloud-effective-lan', `${M} small`],
-        ['Configured LAN networks', s.lanNetworks.join(', ') || 'none', 'cloud-configured-lan', `${M} small`],
-        ['Relay opt-ins', `Remote admin: ${s.allowRemoteAdmin ? 'on' : 'off'} · Remote guarded: ${s.allowRemoteGuarded ? 'on' : 'off'}`, 'cloud-relay-policy', 'small'],
+        !!p && [
+          'Platform keys',
+          join([
+            p.manifestSeq != null ? `v${p.manifestSeq}${p.manifestExpired ? ' (expired)' : ''}` : p.rootKeysConfigured ? 'none' : 'unconfigured',
+            p.activeKeys && `${p.activeKeys} active`,
+            p.revokedKeys && `${p.revokedKeys} revoked`,
+            p.staleReason ? `${p.freshness} (${p.staleReason})` : p.freshness,
+            p.lastError,
+          ]),
+          'cloud-platform-keys',
+          S,
+        ],
+        !!p && [
+          'Entitlements',
+          p.entitlements?.length
+            ? p.entitlements.map((e) => `${e.product}: ${e.state}${e.daysLeft != null ? ` (${e.daysLeft}d)` : ''}`).join(', ')
+            : `${p.entitlementsCount}`,
+          'cloud-platform-entitlements',
+          S,
+        ],
+        ['Effective LAN networks', s.effectiveLanNetworks.join(', ') || 'none', 'cloud-effective-lan', `${M} ${S}`],
+        ['Configured LAN networks', s.lanNetworks.join(', ') || 'none', 'cloud-configured-lan', `${M} ${S}`],
+        ['Relay opt-ins', `Remote admin: ${s.allowRemoteAdmin ? 'on' : 'off'} · Remote guarded: ${s.allowRemoteGuarded ? 'on' : 'off'}`, 'cloud-relay-policy', S],
       ] as ([string, string, string, string] | false)[]
     ).filter((x): x is [string, string, string, string] => Boolean(x));
   });
 
+  const NOTES: Record<string, string> = {
+    name_applied: 'applied',
+    name_removed: 'removed in the cloud',
+    name_unknown: 'waiting for registration',
+    removal_held: 'waiting for portal confirmation',
+    removal_refused: 'retried every 10 min',
+    store_unavailable: 'retried every 10 min',
+    removal_unknown: 'not in register',
+  };
   const noteFor = (r?: string | null) =>
     !r
       ? 'pending'
-      : r === 'name_applied'
-        ? 'applied'
+      : r in NOTES
+        ? r[0] === 'n'
+          ? NOTES[r]
+          : `${r}: ${NOTES[r]}`
         : /^name_(invalid|reserved|taken)$/.test(r)
           ? `${r}: rename this node`
-          : r === 'name_removed'
-            ? 'removed in the cloud'
-            : r === 'name_unknown'
-              ? 'waiting for registration'
-              : r === 'removal_held'
-                ? `${r}: waiting for portal confirmation`
-                : r === 'removal_refused' || r === 'store_unavailable'
-                  ? `${r}: retried every 10 min`
-                  : r === 'removal_unknown'
-                    ? `${r}: not in register`
-                    : r;
+          : r;
 
   const memberRows = $derived.by(() => {
     if (!status) return [];
@@ -158,11 +177,11 @@
 
   const pollText = $derived.by(() => {
     if (!linkPoll) return '';
-    if (linkPoll.status === 'pending') return linkPoll.notice ?? 'Waiting for confirmation in the portal…';
+    if (linkPoll.status === 'pending') return linkPoll.notice ?? 'Waiting for portal confirmation…';
     if (linkPoll.status === 'complete')
       return `Link confirmed${linkPoll.slug && linkPoll.suffix ? ` for ${linkPoll.slug}.${linkPoll.suffix}` : ''}.`;
     const err = linkPoll.error ?? linkPoll.errorCode ?? linkPoll.status;
-    return linkPoll.offersNewKey ? `${err} — use Make a new cloud key to recover.` : err;
+    return linkPoll.offersNewKey ? `${err} — use Make a new cloud key.` : err;
   });
   const pollFailed = $derived(Boolean(linkPoll && linkPoll.status !== 'pending' && linkPoll.status !== 'complete'));
 
@@ -264,7 +283,7 @@
     <h2>WrenDNS Cloud<HelpButton id="wrendns-cloud" /></h2>
     <span class="badge {badge[0]}" data-testid="cloud-tunnel-badge">{badge[1]}</span>
   </div>
-  <p class="muted small">Optional encrypted remote access through WrenDNS Cloud. Local DNS never depends on the cloud tunnel.</p>
+  <p class="muted small">Optional encrypted remote access. Local DNS never depends on Cloud.</p>
 
   <ErrorNote {error} />
   {#each alerts as [tone, role, tid, text] (tid)}<div class="notice {tone} my2" {role} data-testid={tid}>{text}</div>{/each}
@@ -272,7 +291,7 @@
   {#if status?.pendingMoveSlug}
     {@const m = status.pendingMoveSlug}
     <div class="notice warn my2" role="status" data-testid="cloud-move-slug">
-      <div>A tenant admin asks to move slug <strong>{m.slug}</strong> to cluster <strong>{m.targetClusterName}</strong> (<code class="mono">{m.targetClusterId}</code>). Expires {dateTime(m.expiresAt)}.</div>
+      <div>Move slug <strong>{m.slug}</strong> to <strong>{m.targetClusterName}</strong> (<code class="mono">{m.targetClusterId}</code>). Expires {dateTime(m.expiresAt)}.</div>
       {#if isAdmin}
         <div class="row mt2">
           <button type="button" class="danger" disabled={busy} onclick={() => move(m.moveId, 'confirm')} data-testid="cloud-move-confirm">Confirm move</button>
@@ -319,9 +338,9 @@
       </div>
 
       <details class="my2">
-        <summary class="small muted">Advanced: custom portal URL</summary>
+        <summary class="small muted">Custom portal URL</summary>
         <div class="field-stack">
-          <label class="field">Portal base URL (HTTPS host ending in /)
+          <label class="field">Portal base URL (HTTPS ending in /)
             <input type="text" inputmode="url" placeholder="https://dns.wrendns.com/link/v1/" bind:value={portalBase} data-testid="cloud-portal-input" />
           </label>
         </div>
@@ -350,15 +369,15 @@
 
       <form class="stack my3" onsubmit={saveSettings} data-testid="cloud-settings-form">
         <h3>Cloud access settings</h3>
-        <label class="field">Additional LAN networks refused over relay (comma-separated CIDRs; IPv4 /8–/32, IPv6 /32–/128)
+        <label class="field">Additional LAN CIDRs refused over relay (comma-separated)
           <input type="text" bind:value={lanInput} oninput={() => (dirty = true)} placeholder="192.0.2.0/24, 2001:db8:1::/48" data-testid="cloud-lan-input" />
         </label>
-        <label class="switch small"><input type="checkbox" role="switch" bind:checked={allowRemoteAdmin} onchange={() => (dirty = true)} data-testid="cloud-remote-admin" />Allow non-guarded admin routes over relay (node-local)</label>
-        <label class="switch small"><input type="checkbox" role="switch" bind:checked={allowRemoteGuarded} onchange={() => (dirty = true)} data-testid="cloud-remote-guarded" />Allow guarded actions over relay (node-local)</label>
+        <label class="switch small"><input type="checkbox" role="switch" bind:checked={allowRemoteAdmin} onchange={() => (dirty = true)} data-testid="cloud-remote-admin" />Allow non-guarded admin routes over relay</label>
+        <label class="switch small"><input type="checkbox" role="switch" bind:checked={allowRemoteGuarded} onchange={() => (dirty = true)} data-testid="cloud-remote-guarded" />Allow guarded actions over relay</label>
         <div><button type="submit" class="primary" disabled={busy || !dirty} data-testid="cloud-settings-save">Save cloud settings</button></div>
       </form>
     {:else}
-      <p class="muted small my2" data-testid="cloud-readonly">Only a LAN admin can manage WrenDNS Cloud.</p>
+      <p class="muted small my2" data-testid="cloud-readonly">Only a LAN admin can manage Cloud.</p>
     {/if}
   {/if}
 </section>

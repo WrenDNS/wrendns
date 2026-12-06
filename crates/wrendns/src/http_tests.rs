@@ -103,6 +103,7 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         guarded: crate::guarded::Slot::new(),
         geoip: Arc::default(),
         cloud: Arc::default(),
+        platform: Arc::default(),
         secrets: Arc::new(crate::secrets::SecretStore::with_env(
             &cfg,
             Arc::new(|_: &str| None),

@@ -21,10 +21,11 @@ pub use envelope::{
     ClassMapMatchKind, ClassMapRule, ContentEnvelope, ContentHealth, ContentStore,
     MAX_CLASS_MAP_CLASSES, MAX_CLASS_MAP_PATTERNS, MAX_UNHELD_PATTERN_GROWTH,
     PATTERN_HOLD_DURATION_SECS, PROTECTED_PARENT_DENYLIST, PUBLIC_SUFFIX_DENYLIST,
-    PatternHoldDecision, PatternHoldState, RevocationOutcome, SignedEnvelope, StoredContent,
-    TenantExpectation, evaluate_pattern_hold, is_content_scope, reject_change_assertion_value,
-    reject_content_envelope_as_change, validate_class_map_domain, validate_class_map_rules,
-    validate_platform_list_usage, verify_envelope, verify_envelope_json,
+    PatternHoldDecision, PatternHoldState, PersistedContentEntry, PersistedContentStream,
+    RevocationOutcome, SignedEnvelope, StoredContent, TenantExpectation, evaluate_pattern_hold,
+    is_content_scope, reject_change_assertion_value, reject_content_envelope_as_change,
+    validate_class_map_domain, validate_class_map_rules, validate_platform_list_usage,
+    verify_envelope, verify_envelope_json,
 };
 pub use error::PlatformError;
 pub use jcs::{

@@ -90,6 +90,9 @@ wrendns-dhcp = { version = "1.1.0", path = "../wrendns-dhcp" }
 # REQ: CLD-902 (T36.5) — the cloud identity reuses the tunnel crate's pin file and key parsing; a
 # workspace crate, not a new package.
 wrendns-tunnel = { version = "1.1.0", path = "../wrendns-tunnel" }
+# REQ: CLD-912, API-906 (T36.18, ADR-1062, ADR-1121 point 17) — verified platform channel and
+# licensed companion entitlement verifier; a workspace crate, not a new package.
+wrendns-platform = { version = "1.1.0", path = "../wrendns-platform" }
 wrendns-net = { version = "1.1.0", path = "../wrendns-net" }
 wrendns-policy = { version = "1.1.0", path = "../wrendns-policy" }
 wrendns-proto = { version = "1.1.0", path = "../wrendns-proto" }

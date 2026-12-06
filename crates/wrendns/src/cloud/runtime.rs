@@ -793,6 +793,14 @@ impl CloudRuntime {
 
         *self.active.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&active));
 
+        // REQ: CLD-912, API-906 — bind platform entitlements to this linked (tenant, cluster) and
+        // wake the background hourly refresh loop if offline root keys are configured.
+        sources.platform.sync_cluster_link(Some((
+            &active.binding.state.binding.tenant_id,
+            &hex_bytes(&cluster_id),
+        )));
+        sources.platform.trigger_refresh();
+
         let task = tokio::spawn(run_identity_hooks(
             Arc::clone(&active),
             Arc::clone(sources),
@@ -1770,6 +1778,7 @@ async fn run_identity_hooks(
     }
 }
 
+#[allow(clippy::too_many_lines)] // dispatches all tunnel identity-v1 lifecycle events
 async fn handle_identity_event(
     active: &Arc<ActiveRuntime>,
     sources: &Arc<Sources>,
@@ -1808,6 +1817,7 @@ async fn handle_identity_event(
             })
             .await;
             sources.cloud.clear_if_same(active);
+            sources.platform.sync_cluster_link(None);
         }
         IdentityEvent::KeyReplaced => {
             // REQ: CLD-902 (`spec/14` §8.2) — a non-primary member generates a new cloud key and

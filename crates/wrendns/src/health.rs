@@ -361,6 +361,16 @@ pub(crate) fn anchor_reasons(items: Vec<(&'static str, String)>) -> Vec<HealthRe
         .collect()
 }
 
+/// REQ: CLD-912 (T36.18, ADR-1062 point 2) — an expired platform key manifest
+/// (`platform_keys_expired`) or stale platform freshness (`platform_stale`): degraded, DNS
+/// unaffected. Never raised on an unlinked offline node on first boot.
+pub(crate) fn platform_reasons(items: Vec<(&'static str, String)>) -> Vec<HealthReason> {
+    items
+        .into_iter()
+        .map(|(code, text)| reason(DEGRADED, code, text, "#/settings?tab=cloud"))
+        .collect()
+}
+
 fn reason(level: &str, code: &str, summary: String, link: &str) -> HealthReason {
     HealthReason {
         level: level.to_owned(),

@@ -22646,6 +22646,155 @@
           }
         }
       },
+      "CloudPlatformEntitlement": {
+        "type": "object",
+        "description": "Compact summary of one verified companion entitlement (`API-906`, `ADR-1121` point 17).",
+        "required": [
+          "product",
+          "edition",
+          "state",
+          "notAfter"
+        ],
+        "properties": {
+          "daysLeft": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Remaining days in the current paid or grace window, when applicable.",
+            "minimum": 0
+          },
+          "edition": {
+            "type": "string",
+            "description": "Subscription edition named in the signed statement."
+          },
+          "notAfter": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Paid-through Unix timestamp in seconds (`not_after`).",
+            "minimum": 0
+          },
+          "product": {
+            "type": "string",
+            "description": "Licensed companion product identifier (e.g. `wrenhub`)."
+          },
+          "state": {
+            "type": "string",
+            "description": "Evaluated licence state (`licensed`, `fetch_needed`, `billing_grace`, `offline_grace`,\n`revoked_billing_grace`, `ended`, `needs_cloud_link`, `not_licensed`)."
+          }
+        }
+      },
+      "CloudPlatformStatus": {
+        "type": "object",
+        "description": "Compact summary of the verified ADR-1062 platform channel state (`CLD-912`, `API-906`).",
+        "required": [
+          "rootKeysConfigured",
+          "manifestExpired",
+          "activeKeys",
+          "revokedKeys",
+          "freshness",
+          "entitlementsCount"
+        ],
+        "properties": {
+          "activeKeys": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of active (non-revoked, within validity window) delegated keys in the manifest.",
+            "minimum": 0
+          },
+          "entitlements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudPlatformEntitlement"
+            },
+            "description": "Compact per-product status summaries for stored companion entitlements."
+          },
+          "entitlementsCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of verified companion entitlements stored for this cluster.",
+            "minimum": 0
+          },
+          "freshness": {
+            "type": "string",
+            "description": "Timestamp freshness state (`unconfigured`, `none`, `fresh`, `stale`)."
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest non-fatal platform refresh error message, if any."
+          },
+          "lastFetchUnix": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix timestamp of the latest platform manifest/timestamp fetch attempt, if any.",
+            "minimum": 0
+          },
+          "manifestExpired": {
+            "type": "boolean",
+            "description": "True when the held key manifest has expired (`platform_keys_expired`)."
+          },
+          "manifestExpires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Held key manifest expiry Unix timestamp in seconds, if any.",
+            "minimum": 0
+          },
+          "manifestSeq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequence number of the currently held verified key manifest, if any.",
+            "minimum": 0
+          },
+          "revokedKeys": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of revoked key entries in the held manifest.",
+            "minimum": 0
+          },
+          "rootKeysConfigured": {
+            "type": "boolean",
+            "description": "True when offline root public keys are configured in this build."
+          },
+          "staleReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Specific staleness reason code when `freshness == \"stale\"`, if any."
+          },
+          "timestampExpires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Expiry Unix timestamp of the freshest verified timestamp statement, if any.",
+            "minimum": 0
+          },
+          "timestampIssued": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Issued Unix timestamp of the freshest verified timestamp statement, if any.",
+            "minimum": 0
+          }
+        }
+      },
       "CloudRemovalStatus": {
         "type": "object",
         "description": "Latest cloud answer recorded for a member removed from the cluster registry (`spec/14` §9).",
@@ -22890,6 +23039,17 @@
               {
                 "$ref": "#/components/schemas/CloudPendingMoveSlug",
                 "description": "Active `MoveSlugRequest` waiting for an admin's confirm or decline, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "platform": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudPlatformStatus",
+                "description": "Verified ADR-1062 platform keys, timestamp freshness, and companion entitlements summary."
               },
               {
                 "type": "null"

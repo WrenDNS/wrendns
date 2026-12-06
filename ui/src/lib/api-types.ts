@@ -7677,6 +7677,83 @@ export interface components {
             /** @description Human-readable display name of the destination cluster (untrusted input; escape on render). */
             targetClusterName: string;
         };
+        /** @description Compact summary of one verified companion entitlement (`API-906`, `ADR-1121` point 17). */
+        CloudPlatformEntitlement: {
+            /**
+             * Format: int64
+             * @description Remaining days in the current paid or grace window, when applicable.
+             */
+            daysLeft?: number | null;
+            /** @description Subscription edition named in the signed statement. */
+            edition: string;
+            /**
+             * Format: int64
+             * @description Paid-through Unix timestamp in seconds (`not_after`).
+             */
+            notAfter: number;
+            /** @description Licensed companion product identifier (e.g. `wrenhub`). */
+            product: string;
+            /**
+             * @description Evaluated licence state (`licensed`, `fetch_needed`, `billing_grace`, `offline_grace`,
+             *     `revoked_billing_grace`, `ended`, `needs_cloud_link`, `not_licensed`).
+             */
+            state: string;
+        };
+        /** @description Compact summary of the verified ADR-1062 platform channel state (`CLD-912`, `API-906`). */
+        CloudPlatformStatus: {
+            /**
+             * Format: int32
+             * @description Number of active (non-revoked, within validity window) delegated keys in the manifest.
+             */
+            activeKeys: number;
+            /** @description Compact per-product status summaries for stored companion entitlements. */
+            entitlements?: components["schemas"]["CloudPlatformEntitlement"][];
+            /**
+             * Format: int32
+             * @description Number of verified companion entitlements stored for this cluster.
+             */
+            entitlementsCount: number;
+            /** @description Timestamp freshness state (`unconfigured`, `none`, `fresh`, `stale`). */
+            freshness: string;
+            /** @description Latest non-fatal platform refresh error message, if any. */
+            lastError?: string | null;
+            /**
+             * Format: int64
+             * @description Unix timestamp of the latest platform manifest/timestamp fetch attempt, if any.
+             */
+            lastFetchUnix?: number | null;
+            /** @description True when the held key manifest has expired (`platform_keys_expired`). */
+            manifestExpired: boolean;
+            /**
+             * Format: int64
+             * @description Held key manifest expiry Unix timestamp in seconds, if any.
+             */
+            manifestExpires?: number | null;
+            /**
+             * Format: int64
+             * @description Sequence number of the currently held verified key manifest, if any.
+             */
+            manifestSeq?: number | null;
+            /**
+             * Format: int32
+             * @description Number of revoked key entries in the held manifest.
+             */
+            revokedKeys: number;
+            /** @description True when offline root public keys are configured in this build. */
+            rootKeysConfigured: boolean;
+            /** @description Specific staleness reason code when `freshness == "stale"`, if any. */
+            staleReason?: string | null;
+            /**
+             * Format: int64
+             * @description Expiry Unix timestamp of the freshest verified timestamp statement, if any.
+             */
+            timestampExpires?: number | null;
+            /**
+             * Format: int64
+             * @description Issued Unix timestamp of the freshest verified timestamp statement, if any.
+             */
+            timestampIssued?: number | null;
+        };
         /** @description Latest cloud answer recorded for a member removed from the cluster registry (`spec/14` §9). */
         CloudRemovalStatus: {
             /**
@@ -7773,6 +7850,7 @@ export interface components {
             /** @description True when a `Disconnect` is queued waiting for broker confirmation before key deletion. */
             pendingDisconnect: boolean;
             pendingMoveSlug?: components["schemas"]["CloudPendingMoveSlug"] | null;
+            platform?: components["schemas"]["CloudPlatformStatus"] | null;
             /** @description Portal base URL used for linking (`https://dns.wrendns.com/link/v1/` in production). */
             portalBase?: string | null;
             /** @description Member removals reported to the cloud and their latest answers. */

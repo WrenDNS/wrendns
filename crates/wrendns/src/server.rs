@@ -1640,6 +1640,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
             crate::geoip::GeoIp::jitter_of(&crate::http::node_name(&cfg)),
         )),
         cloud: Arc::default(),
+        platform: Arc::default(),
     });
     // REQ: DSC-001 (T25.2, ADR-907) — the network inventory starts here only if `[discovery]` is
     // on and this node is the designated one (ephemeral pods and witnesses never are).
@@ -1859,6 +1860,21 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     sources
         .cloud
         .start_if_linked(&sources, &cfg, api_tls, http_stopped.clone());
+    // REQ: CLD-912, API-906, UPS-009, CLU-004 (T36.18, ADR-1062, ADR-1121 point 17) — attach
+    // `state.db` to the platform service to reload verified manifest/timestamp/entitlements and
+    // run the hourly HTTPS refresh loop completely off the DNS hot path.
+    if let Some(auth) = sources.auth.get() {
+        let platform = Arc::clone(&sources.platform);
+        let db_state = Arc::clone(auth.state());
+        let now = crate::cloud::platform::unix_now();
+        if let Err(why) = tokio::task::spawn_blocking(move || platform.attach_store(db_state, now))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+        {
+            warn!("platform: failed to load persisted state: {why}");
+        }
+    }
+    Arc::clone(&sources.platform).spawn_hourly_refresh(Arc::clone(&sources), http_stopped.clone());
     let neighbors =
         neighbor_refresh.map(|every| spawn_neighbor_refresh(Arc::clone(&pipeline), every));
     // Every listener is bound: ready for traffic (OPS-006), unless in maintenance (OPS-010).
