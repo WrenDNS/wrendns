@@ -1,0 +1,167 @@
+{
+  "schema": "wrendns.companion.assertion-vectors/1",
+  "stage": "stage-2-not-in-v1",
+  "contract": 1,
+  "now": 1795860000,
+  "now_rfc3339": "2026-11-28T10:00:00.000Z",
+  "issuer": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+  "companion_id": "xdr",
+  "members": [
+    {
+      "node": "pi-01",
+      "api": [
+        "https://pi-01.home.example.net:8443"
+      ],
+      "tls_pins": [
+        "webpki"
+      ]
+    },
+    {
+      "node": "pi-02",
+      "api": [
+        "https://pi-02.home.example.net:8443"
+      ],
+      "tls_pins": [
+        "webpki"
+      ]
+    }
+  ],
+  "jwks": {
+    "keys": [
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "FlBktFQepOVqHXSeW97W2LjXlgN2iDIXuauL_yFQO9U",
+        "kid": "jHFfFidIV0hem3Z5C1QDuQ",
+        "alg": "EdDSA",
+        "use": "sig",
+        "node": "pi-01",
+        "status": "current"
+      },
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "xVS7WIwvzKXoKEVh3Dmwz4QAvxs2bQD455w2_6UnMBk",
+        "kid": "uSBowTPwM81sK40jMUPuIg",
+        "alg": "EdDSA",
+        "use": "sig",
+        "node": "pi-02",
+        "status": "current"
+      },
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "Pjh7WTK5iYbOX6QPrXQ5xuxsbXz91L-ELoMEv3AnNv8",
+        "kid": "t4_q2dW36eU0_aCGNKuPDg",
+        "alg": "EdDSA",
+        "use": "sig",
+        "node": "node-a",
+        "status": "current"
+      }
+    ]
+  },
+  "vectors": [
+    {
+      "id": "stage2_valid_user_relay",
+      "description": "STAGE 2: valid relayed browser assertion with exact raw htu",
+      "expect": {
+        "ok": true
+      },
+      "request": {
+        "method": "GET",
+        "target": "/api/alerts?q=a%2Fb"
+      },
+      "assertion": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLWFzc2VydGlvbitqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoicmVsYXkiLCJraW5kIjoidXNlciIsInRlbmFudCI6InRlbl9leGFtcGxlXzAxIiwic3ViIjoidXNlcjp1c3JfMDEiLCJuYW1lIjoiYWxpY2UiLCJjaXAiOiIxOTguNTEuMTAwLjQyIiwicm9sZSI6Im9wZXJhdG9yIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTcwMCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsImh0bSI6IkdFVCIsImh0dSI6Ii9hcGkvYWxlcnRzP3E9YSUyRmIiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDAzMCwianRpIjoiTmtVWXl3Nnh0X3paM0JjWHh2R2hudyJ9.vSIbIkDH7-ZUZRFUZiAHVnJg8JY6depI00f4ND7JPPmsNnQr8DfMyK0_-Z0qZzUTGP-mRADuoq_udENIB82oAw"
+    },
+    {
+      "id": "stage2_valid_api_client_lan",
+      "description": "STAGE 2: valid API-client path assertion (kind=client, sub=token:..., no trailing ? on empty query)",
+      "expect": {
+        "ok": true
+      },
+      "request": {
+        "method": "POST",
+        "target": "/api/incidents"
+      },
+      "assertion": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLWFzc2VydGlvbitqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6ImNsaWVudCIsInRlbmFudCI6InRlbl9leGFtcGxlXzAxIiwic3ViIjoidG9rZW46dG9rXzAxIiwibmFtZSI6ImFsaWNlIiwiY2lwIjoiMjAwMTpkYjg6OjEwIiwicm9sZSI6Im9wZXJhdG9yIiwicGVybXMiOltdLCJhbXIiOlsidG9rZW4iXSwiYXV0aF90aW1lIjoxNzk1ODU5NzAwLCJzaWQiOiJGZ1BLbnU2RkQ3ZDBxOU9POGp3dHNBIiwiaHRtIjoiUE9TVCIsImh0dSI6Ii9hcGkvaW5jaWRlbnRzIiwiaWF0IjoxNzk1ODYwMDAwLCJleHAiOjE3OTU4NjAwMzAsImp0aSI6Ilk1UXBVRWFqaUUwdk1IbzV2c1dFSWcifQ.ZSwsDR3z4JbDaTKgcWb0Rzs6EgqUOqlYI2XbBbSyvvCgs3uvotRqvF_4pTsCVRb0ZY0LU9SIVXFsRJAJTvtfCA"
+    },
+    {
+      "id": "stage2_fail_wrong_typ",
+      "description": "STAGE 2: ticket typ presented where assertion typ is required",
+      "expect": {
+        "ok": false,
+        "code": "assertion_invalid"
+      },
+      "request": {
+        "method": "GET",
+        "target": "/api/alerts?q=a%2Fb"
+      },
+      "assertion": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoicmVsYXkiLCJraW5kIjoidXNlciIsInRlbmFudCI6InRlbl9leGFtcGxlXzAxIiwic3ViIjoidXNlcjp1c3JfMDEiLCJuYW1lIjoiYWxpY2UiLCJjaXAiOiIxOTguNTEuMTAwLjQyIiwicm9sZSI6Im9wZXJhdG9yIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTcwMCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsImh0bSI6IkdFVCIsImh0dSI6Ii9hcGkvYWxlcnRzP3E9YSUyRmIiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDAzMCwianRpIjoiWmwtakhlY2toUk5uZUxRczZBcnRTZyJ9.nqhguJbbAu0fmSFY_9qP1fFMW3djXM_3NRrkF24V4UECKB5MS1F3iOl0Ciivg44LZb48btCguU5w32NaAXHRCQ"
+    },
+    {
+      "id": "stage2_fail_wrong_htm",
+      "description": "STAGE 2: htm does not match HTTP method",
+      "expect": {
+        "ok": false,
+        "code": "assertion_invalid"
+      },
+      "request": {
+        "method": "DELETE",
+        "target": "/api/alerts?q=a%2Fb"
+      },
+      "assertion": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLWFzc2VydGlvbitqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoicmVsYXkiLCJraW5kIjoidXNlciIsInRlbmFudCI6InRlbl9leGFtcGxlXzAxIiwic3ViIjoidXNlcjp1c3JfMDEiLCJuYW1lIjoiYWxpY2UiLCJjaXAiOiIxOTguNTEuMTAwLjQyIiwicm9sZSI6Im9wZXJhdG9yIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTcwMCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsImh0bSI6IkdFVCIsImh0dSI6Ii9hcGkvYWxlcnRzP3E9YSUyRmIiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDAzMCwianRpIjoiU2lOaldyZlE0OERlaGlka2w3bXB0ZyJ9.dFrBcWfois3vg-Jzzzini3woK36jkRg4ffeTHO_qVBV9EIO31luWMl7ehR5HWpNk9eBR0fahiYW_kxhPDRF1Bw"
+    },
+    {
+      "id": "stage2_fail_wrong_htu",
+      "description": "STAGE 2: htu byte-for-byte mismatch (re-encoded %2F vs /)",
+      "expect": {
+        "ok": false,
+        "code": "assertion_invalid"
+      },
+      "request": {
+        "method": "GET",
+        "target": "/api/alerts?q=a/b"
+      },
+      "assertion": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLWFzc2VydGlvbitqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoicmVsYXkiLCJraW5kIjoidXNlciIsInRlbmFudCI6InRlbl9leGFtcGxlXzAxIiwic3ViIjoidXNlcjp1c3JfMDEiLCJuYW1lIjoiYWxpY2UiLCJjaXAiOiIxOTguNTEuMTAwLjQyIiwicm9sZSI6Im9wZXJhdG9yIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTcwMCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsImh0bSI6IkdFVCIsImh0dSI6Ii9hcGkvYWxlcnRzP3E9YSUyRmIiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDAzMCwianRpIjoiR3RuZFBZcnlMU3VqMlAtWUgxd0JLdyJ9.Q--X9WWdRFX0j9VUkgM-a4Nb77V2-kN4WBy2Y2RxuSb6haCWrB0B8cQpwmy__qBXXhBoHXY6sJI34yHr74syDw"
+    },
+    {
+      "id": "stage2_fail_assertion_time_window",
+      "description": "STAGE 2: exp - iat > 30 triggers distinct assertion_time code",
+      "expect": {
+        "ok": false,
+        "code": "assertion_time"
+      },
+      "request": {
+        "method": "GET",
+        "target": "/api/alerts?q=a%2Fb"
+      },
+      "assertion": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLWFzc2VydGlvbitqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoicmVsYXkiLCJraW5kIjoidXNlciIsInRlbmFudCI6InRlbl9leGFtcGxlXzAxIiwic3ViIjoidXNlcjp1c3JfMDEiLCJuYW1lIjoiYWxpY2UiLCJjaXAiOiIxOTguNTEuMTAwLjQyIiwicm9sZSI6Im9wZXJhdG9yIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTcwMCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsImh0bSI6IkdFVCIsImh0dSI6Ii9hcGkvYWxlcnRzP3E9YSUyRmIiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDAzMSwianRpIjoiMFc2NnV0T3JLMmZ0bzJkNW1BakF4USJ9.fES3S7diedOGc6tW0yrD8yYvOGqULdjAyrMb65fRI1QOfCK0L6h3O-E__XtGK3u7cWBpRl7Y4wm69eioNls-BA"
+    },
+    {
+      "id": "stage2_fail_assertion_time_expired",
+      "description": "STAGE 2: exp < now - 10 triggers assertion_time",
+      "expect": {
+        "ok": false,
+        "code": "assertion_time"
+      },
+      "request": {
+        "method": "GET",
+        "target": "/api/alerts?q=a%2Fb"
+      },
+      "assertion": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLWFzc2VydGlvbitqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoicmVsYXkiLCJraW5kIjoidXNlciIsInRlbmFudCI6InRlbl9leGFtcGxlXzAxIiwic3ViIjoidXNlcjp1c3JfMDEiLCJuYW1lIjoiYWxpY2UiLCJjaXAiOiIxOTguNTEuMTAwLjQyIiwicm9sZSI6Im9wZXJhdG9yIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTcwMCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsImh0bSI6IkdFVCIsImh0dSI6Ii9hcGkvYWxlcnRzP3E9YSUyRmIiLCJpYXQiOjE3OTU4NTk5NTksImV4cCI6MTc5NTg1OTk4OSwianRpIjoiVGdMRVZaUHgtRFpYMFNlNG5iaExRdyJ9.ZGvWpkGrrAWh--RA5x1eGVObWFQcQJbn67c2eSUdRnNtx38-V53fqMBY94htuaumjjZQbxWDqNxL1ck_s1FGBA"
+    },
+    {
+      "id": "stage2_fail_kid_wrong_node",
+      "description": "STAGE 2: kid belongs to pi-01 while node claim names pi-02",
+      "expect": {
+        "ok": false,
+        "code": "assertion_key"
+      },
+      "request": {
+        "method": "GET",
+        "target": "/api/alerts?q=a%2Fb"
+      },
+      "assertion": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLWFzc2VydGlvbitqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAyIiwidmlhIjoicmVsYXkiLCJraW5kIjoidXNlciIsInRlbmFudCI6InRlbl9leGFtcGxlXzAxIiwic3ViIjoidXNlcjp1c3JfMDEiLCJuYW1lIjoiYWxpY2UiLCJjaXAiOiIxOTguNTEuMTAwLjQyIiwicm9sZSI6Im9wZXJhdG9yIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTcwMCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsImh0bSI6IkdFVCIsImh0dSI6Ii9hcGkvYWxlcnRzP3E9YSUyRmIiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDAzMCwianRpIjoiWmZPel9VSFBFRVVlMG1ycnBfbEZXdyJ9.CHBAuXX2WdyCJ91zHjrlwRbHFBTEDoOOJLWzICBSu9OsykgNPo0LWYv-amMcLgeq5UPhYLGV_y_Z0VOZcfbwAg"
+    }
+  ]
+}

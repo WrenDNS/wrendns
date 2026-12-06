@@ -9,9 +9,11 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use crate::dhcp_mutated;
 use crate::rules::clock;
 use crate::rules::contact::AckRecord;
 use crate::rules::contact::PeerRecordInfo;
+use crate::rules::sim_mut::SimMut;
 use crate::types::BootMs;
 use crate::types::DurMs;
 use crate::types::NodeId;
@@ -230,12 +232,20 @@ impl RecordState {
     /// Outgoing records carried on active/primary messages: effective + pending, stamped with
     /// running `mclt_win` and `l_win` durations from `now`.
     pub fn outgoing_records(&self, now: BootMs) -> Vec<NodeRecord> {
+        self.outgoing_records_with_mut(now, SimMut::NONE)
+    }
+
+    /// [`RecordState::outgoing_records`] with optional simulator mutation hooks
+    /// (`NoWindowsInRecord`).
+    pub fn outgoing_records_with_mut(&self, now: BootMs, mu: SimMut) -> Vec<NodeRecord> {
         let win = self.windows_left(now);
         let mut out: Vec<NodeRecord> = self.effective.iter().cloned().collect();
         out.extend(self.pending.iter().map(|p| p.rec.clone()));
-        for r in &mut out {
-            r.mclt_win.clone_from(&win.mclt);
-            r.l_win.clone_from(&win.lease);
+        if !dhcp_mutated!(mu, NoWindowsInRecord) {
+            for r in &mut out {
+                r.mclt_win.clone_from(&win.mclt);
+                r.l_win.clone_from(&win.lease);
+            }
         }
         out
     }
@@ -243,7 +253,15 @@ impl RecordState {
     /// Rule 2 (F6): seeds windows for configured `prev_lease`/`prev_mclt` if no window at least
     /// as large is already present (called at activation).
     pub fn seed_prev_windows(&mut self, own: NodeId, now: BootMs) {
-        if self.effective.as_ref().is_none_or(|r| r.active != own) {
+        self.seed_prev_windows_with_mut(own, now, SimMut::NONE);
+    }
+
+    /// [`RecordState::seed_prev_windows`] with optional simulator mutation hooks
+    /// (`NoPreviousLease`).
+    pub fn seed_prev_windows_with_mut(&mut self, own: NodeId, now: BootMs, mu: SimMut) {
+        if dhcp_mutated!(mu, NoPreviousLease)
+            || self.effective.as_ref().is_none_or(|r| r.active != own)
+        {
             return;
         }
         if let Some(v) = self.prev_lease
@@ -263,10 +281,17 @@ impl RecordState {
     /// Rule 2 (F6): returns `(clear_prev_lease, clear_prev_mclt)` once the active's windows for
     /// those previous values have ended.
     pub fn prev_ready(&mut self, own: NodeId, now: BootMs) -> (bool, bool) {
-        if self.effective.as_ref().is_none_or(|r| r.active != own) {
+        self.prev_ready_with_mut(own, now, SimMut::NONE)
+    }
+
+    /// [`RecordState::prev_ready`] with optional simulator mutation hooks (`NoPreviousLease`).
+    pub fn prev_ready_with_mut(&mut self, own: NodeId, now: BootMs, mu: SimMut) -> (bool, bool) {
+        if dhcp_mutated!(mu, NoPreviousLease)
+            || self.effective.as_ref().is_none_or(|r| r.active != own)
+        {
             return (false, false);
         }
-        self.seed_prev_windows(own, now);
+        self.seed_prev_windows_with_mut(own, now, mu);
         let clear_lease = self.prev_lease.is_some_and(|v| {
             self.lease_windows
                 .iter()
@@ -283,19 +308,29 @@ impl RecordState {
     }
 
     /// Persists `rec` locally as the new effective record, recording confirm-by deadlines,
-    /// superseded windows, previous values, and writer heads (when `!adopted`).
-    fn store_record(
+    /// superseded windows, previous values, and writer heads (when `!adopted`), with optional
+    /// simulator mutation hooks (`NoRelayFactor`, `ConfirmByActiveOnly`, `NoWindows`,
+    /// `NoHeadsInRecord`).
+    pub fn store_record_with_mut(
         &mut self,
         mut rec: NodeRecord,
         own_heads: Option<&RecordHeads>,
         now: BootMs,
         adopted: bool,
+        mu: SimMut,
     ) -> RecordEffect {
-        let factor = if adopted { RELAY } else { 1.0 };
+        let factor = if dhcp_mutated!(mu, NoRelayFactor) || !adopted {
+            1.0
+        } else {
+            RELAY
+        };
         for n in &rec.removed {
             let Some(&d) = rec.removed_wait.get(n) else {
                 continue;
             };
+            if adopted && dhcp_mutated!(mu, ConfirmByActiveOnly) {
+                continue;
+            }
             let until = now.plus(scale_dur(d, factor));
             let old = self.effective.as_ref();
             let was_removed = old.is_some_and(|o| o.removed.contains(n));
@@ -330,17 +365,23 @@ impl RecordState {
                 let v = self.prev_mclt.map_or(old.mclt, |p| p.max(old.mclt));
                 self.prev_mclt = Some(v);
             }
-            if old.mclt != rec.mclt {
-                self.mclt_windows
-                    .push((old.mclt, now.plus(scale_dur(old.mclt, 1.0 + RHO))));
-            }
-            if old.lease != rec.lease {
-                self.lease_windows
-                    .push((old.lease, now.plus(scale_dur(old.lease, 1.0 + RHO))));
+            if !dhcp_mutated!(mu, NoWindows) {
+                if old.mclt != rec.mclt {
+                    self.mclt_windows
+                        .push((old.mclt, now.plus(scale_dur(old.mclt, 1.0 + RHO))));
+                }
+                if old.lease != rec.lease {
+                    self.lease_windows
+                        .push((old.lease, now.plus(scale_dur(old.lease, 1.0 + RHO))));
+                }
             }
         }
-        if !adopted && let Some(h) = own_heads {
-            rec.heads.clone_from(h);
+        if !adopted {
+            if dhcp_mutated!(mu, NoHeadsInRecord) {
+                rec.heads.clear();
+            } else if let Some(h) = own_heads {
+                rec.heads.clone_from(h);
+            }
         }
         let persisted = Box::new(rec.clone());
         self.effective = Some(rec);
@@ -362,6 +403,34 @@ impl RecordState {
         peers_rec: &BTreeMap<NodeId, PeerRecordInfo>,
         wl_len: DurMs,
         now: BootMs,
+    ) -> Vec<RecordEffect> {
+        self.propose_with_mut(
+            writer,
+            epoch,
+            change,
+            own_heads,
+            peer_settle_left,
+            peers_rec,
+            wl_len,
+            now,
+            SimMut::NONE,
+        )
+    }
+
+    /// [`RecordState::propose`] with optional simulator mutation hooks (`LooseningImmediate`,
+    /// `RemovalNeedsNoAck`, plus `store_record_with_mut` hooks).
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_with_mut(
+        &mut self,
+        writer: NodeId,
+        epoch: u64,
+        change: RecordChange,
+        own_heads: &RecordHeads,
+        peer_settle_left: &BTreeMap<NodeId, DurMs>,
+        peers_rec: &BTreeMap<NodeId, PeerRecordInfo>,
+        wl_len: DurMs,
+        now: BootMs,
+        mu: SimMut,
     ) -> Vec<RecordEffect> {
         let Some(eff) = self.effective.clone() else {
             return Vec::new();
@@ -408,7 +477,10 @@ impl RecordState {
             }
         }
         let loosening = classify_loosening(&eff, &new, is_remove);
-        let needs = if loosening {
+        let needs = if loosening
+            && !dhcp_mutated!(mu, LooseningImmediate)
+            && !(dhcp_mutated!(mu, RemovalNeedsNoAck) && is_remove)
+        {
             let mut n = eff.set.clone();
             if let Some(target) = remove_target {
                 n.insert(target);
@@ -418,7 +490,7 @@ impl RecordState {
             BTreeSet::new()
         };
         self.pending.push(PendingVersion { rec: new, needs });
-        self.advance_pending(own_heads, peer_settle_left, peers_rec, now)
+        self.advance_pending_with_mut(own_heads, peer_settle_left, peers_rec, now, mu)
     }
 
     /// Rule 2: rewrites pending removals if the target reported a later settle deadline (F5), and
@@ -429,6 +501,18 @@ impl RecordState {
         peer_settle_left: &BTreeMap<NodeId, DurMs>,
         peers_rec: &BTreeMap<NodeId, PeerRecordInfo>,
         now: BootMs,
+    ) -> Vec<RecordEffect> {
+        self.advance_pending_with_mut(own_heads, peer_settle_left, peers_rec, now, SimMut::NONE)
+    }
+
+    /// [`RecordState::advance_pending`] with optional simulator mutation hooks.
+    pub fn advance_pending_with_mut(
+        &mut self,
+        own_heads: &RecordHeads,
+        peer_settle_left: &BTreeMap<NodeId, DurMs>,
+        peers_rec: &BTreeMap<NodeId, PeerRecordInfo>,
+        now: BootMs,
+        mu: SimMut,
     ) -> Vec<RecordEffect> {
         let mut bump = 0u64;
         let mut raised: BTreeMap<NodeId, DurMs> = BTreeMap::new();
@@ -480,7 +564,7 @@ impl RecordState {
                     by_statement: false,
                 });
             }
-            fx.push(self.store_record(p.rec, Some(own_heads), now, false));
+            fx.push(self.store_record_with_mut(p.rec, Some(own_heads), now, false, mu));
         }
         fx
     }
@@ -497,6 +581,32 @@ impl RecordState {
         own_settle_left: DurMs,
         now: BootMs,
     ) -> (AdoptOutcome, Option<RecordEffect>) {
+        self.adopt_with_mut(
+            own,
+            own_epoch,
+            is_primary,
+            is_single,
+            incoming,
+            own_settle_left,
+            now,
+            SimMut::NONE,
+        )
+    }
+
+    /// [`RecordState::adopt`] with optional simulator mutation hooks (`AdoptRecordAtSameEpoch`,
+    /// `RemovedConfirmsAtOnce`, plus `store_record_with_mut` hooks).
+    #[allow(clippy::too_many_arguments)]
+    pub fn adopt_with_mut(
+        &mut self,
+        own: NodeId,
+        own_epoch: u64,
+        is_primary: bool,
+        is_single: bool,
+        incoming: &NodeRecord,
+        own_settle_left: DurMs,
+        now: BootMs,
+        mu: SimMut,
+    ) -> (AdoptOutcome, Option<RecordEffect>) {
         if incoming.writer == own {
             return (AdoptOutcome::Ignored { saw_rival: false }, None);
         }
@@ -509,7 +619,7 @@ impl RecordState {
             None => incoming.names(own),
             Some(mine) => {
                 if mine.e == incoming.e && mine.writer != incoming.writer {
-                    false
+                    dhcp_mutated!(mu, AdoptRecordAtSameEpoch) && incoming.v > mine.v
                 } else {
                     incoming.version() > mine.version()
                 }
@@ -525,6 +635,7 @@ impl RecordState {
                 .effective
                 .as_ref()
                 .is_some_and(|x| x.removed.contains(&own))
+            && !dhcp_mutated!(mu, RemovedConfirmsAtOnce)
         {
             let carried = incoming.removed_wait.get(&own).copied().unwrap_or(0);
             if own_settle_left > carried {
@@ -543,7 +654,7 @@ impl RecordState {
             .is_some_and(|x| x.set.contains(&own));
         let now_in_set = incoming.set.contains(&own);
         let writer = incoming.writer;
-        let eff = self.store_record(incoming.clone(), None, now, true);
+        let eff = self.store_record_with_mut(incoming.clone(), None, now, true, mu);
         if incoming.active != own {
             self.pending.clear();
         }
@@ -570,6 +681,29 @@ impl RecordState {
         wl_len: DurMs,
         now: BootMs,
     ) -> Vec<RecordEffect> {
+        self.remove_by_statement_with_mut(
+            writer,
+            epoch,
+            target,
+            own_heads,
+            wl_len,
+            now,
+            SimMut::NONE,
+        )
+    }
+
+    /// [`RecordState::remove_by_statement`] with optional simulator mutation hooks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn remove_by_statement_with_mut(
+        &mut self,
+        writer: NodeId,
+        epoch: u64,
+        target: NodeId,
+        own_heads: &RecordHeads,
+        wl_len: DurMs,
+        now: BootMs,
+        mu: SimMut,
+    ) -> Vec<RecordEffect> {
         let Some(mut rec) = self.effective.clone() else {
             return Vec::new();
         };
@@ -587,7 +721,7 @@ impl RecordState {
         rec.e = epoch;
         rec.writer = writer;
         self.pending.clear();
-        let persist = self.store_record(rec, Some(own_heads), now, false);
+        let persist = self.store_record_with_mut(rec, Some(own_heads), now, false, mu);
         vec![
             RecordEffect::RemovalEffective {
                 node: target,
@@ -604,6 +738,16 @@ impl RecordState {
         &mut self,
         input: NewRecordInput,
         now: BootMs,
+    ) -> Vec<RecordEffect> {
+        self.switch_on_new_record_with_mut(input, now, SimMut::NONE)
+    }
+
+    /// [`RecordState::switch_on_new_record`] with optional simulator mutation hooks.
+    pub fn switch_on_new_record_with_mut(
+        &mut self,
+        input: NewRecordInput,
+        now: BootMs,
+        mu: SimMut,
     ) -> Vec<RecordEffect> {
         let NewRecordInput {
             writer,
@@ -657,8 +801,8 @@ impl RecordState {
                 by_statement: true,
             })
             .collect();
-        fx.push(self.store_record(rec, Some(&own_heads), now, false));
-        self.seed_prev_windows(writer, now);
+        fx.push(self.store_record_with_mut(rec, Some(&own_heads), now, false, mu));
+        self.seed_prev_windows_with_mut(writer, now, mu);
         fx.push(RecordEffect::StartWait(WaitCause::NewRecord));
         fx
     }
@@ -681,6 +825,30 @@ impl RecordState {
         old_active_ack: Option<&AckRecord>,
         now: BootMs,
     ) -> TakeOverOutcome {
+        self.take_over_with_mut(
+            own,
+            epoch,
+            own_clock,
+            own_heads,
+            old_active_ack,
+            now,
+            SimMut::NONE,
+        )
+    }
+
+    /// [`RecordState::take_over`] with optional simulator mutation hooks
+    /// (`NoRecheckAfterUnseenActive`, `DropEveryone`, plus `store_record_with_mut` hooks).
+    #[allow(clippy::too_many_arguments)]
+    pub fn take_over_with_mut(
+        &mut self,
+        own: NodeId,
+        epoch: u64,
+        own_clock: u64,
+        own_heads: &RecordHeads,
+        old_active_ack: Option<&AckRecord>,
+        now: BootMs,
+        mu: SimMut,
+    ) -> TakeOverOutcome {
         let Some(rec) = self.effective.clone() else {
             return TakeOverOutcome::None { saw_rival: false };
         };
@@ -691,7 +859,9 @@ impl RecordState {
         if rec.active == own && rec.e == epoch {
             return TakeOverOutcome::None { saw_rival: false };
         }
-        let recheck_needed = rec.active == own && epoch > rec.e.saturating_add(1);
+        let recheck_needed = rec.active == own
+            && epoch > rec.e.saturating_add(1)
+            && !dhcp_mutated!(mu, NoRecheckAfterUnseenActive);
         if rec.names(own) {
             let old_active = rec.active;
             let mut new = rec;
@@ -700,9 +870,13 @@ impl RecordState {
             new.writer = own;
             new.active = own;
             new.set.remove(&own);
-            new.set.remove(&old_active);
+            if dhcp_mutated!(mu, DropEveryone) {
+                new.set.clear();
+            } else {
+                new.set.remove(&old_active);
+            }
             self.pending.clear();
-            let effect = self.store_record(new, Some(own_heads), now, false);
+            let effect = self.store_record_with_mut(new, Some(own_heads), now, false, mu);
             return TakeOverOutcome::TookOver {
                 old_active,
                 recheck_needed,
@@ -734,7 +908,7 @@ impl RecordState {
                     new.added.insert(*n, own_heads.clone());
                 }
                 self.pending.clear();
-                let effect = self.store_record(new, Some(own_heads), now, false);
+                let effect = self.store_record_with_mut(new, Some(own_heads), now, false, mu);
                 return TakeOverOutcome::TookOver {
                     old_active,
                     recheck_needed: false,

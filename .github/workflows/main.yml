@@ -320,7 +320,7 @@ jobs:
       - run: python3 scripts/check-private.py
         env:
           WRENDNS_PRIVACY_DENYLIST_TEXT: ${{ secrets.PRIVACY_DENYLIST }}
-          WRENDNS_PRIVACY_REQUIRED: ${{ github.repository == 'nbacheller/wrendns' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+          WRENDNS_PRIVACY_REQUIRED: ${{ (github.repository == 'WrenDNS/wrendns' || github.repository == 'nbacheller/wrendns') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
       # REQ: OBS-005 — the Grafana dashboard is regenerated from deploy/grafana/build.py.
       - run: python3 deploy/grafana/build.py --check
       # T10.6 — every P0 requirement has tests or evidence, and docs/v1-requirements.md is current.

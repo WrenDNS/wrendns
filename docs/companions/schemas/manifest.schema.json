@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.wrendns.com/schemas/companions/v1/manifest.schema.json",
+  "title": "WrenDNS Companion Manifest v1",
+  "description": "Response body for GET /.well-known/wrendns-companion/v1/manifest (max 16 KiB). Contract v1 (API-906, ADR-1121).",
+  "type": "object",
+  "required": ["schema", "contract", "id", "name", "version", "publisher", "pages"],
+  "properties": {
+    "schema": {
+      "const": "wrendns.companion.manifest/1"
+    },
+    "contract": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Highest contract major version the companion speaks."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}$",
+      "description": "Proposed companion registry identifier."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Display name; used as proposed label if it fits the ASCII label rule."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[\\x20-\\x7e]{1,32}$",
+      "description": "Companion version string (1 to 32 printable ASCII characters)."
+    },
+    "publisher": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Publisher name, shown as plain text during discovery."
+    },
+    "pages": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "path"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "label": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9 _.&()-]{1,32}$"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^/(?!/)[^?#\\\\\\x00-\\x1f\\x7f]*$",
+            "description": "Companion-relative path without query or fragment."
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "section_hint": {
+      "type": ["string", "null"],
+      "enum": ["Monitor", "Devices", "Filtering & DNS", "System", "Companions", null]
+    },
+    "icon_hint": {
+      "type": ["string", "null"],
+      "enum": [
+        "dashboard", "queries", "explain", "anomalies", "clients", "groups",
+        "networks", "lists", "upstreams", "names", "rules", "cluster",
+        "settings", "search", "sun", "moon", "auto", "menu", "pause", "cache",
+        "book", "logout", "analyze", "traffic", "map", "world", "heatmap",
+        "flow", "wall", "bell", "inbox", "health-healthy", "health-degraded",
+        "health-severe", "health-info", "workload", "x", "chevron-right",
+        "chevron-down", "check", "alert", "star", "up", "down", "router",
+        "cmdb", "inventory", "wrench", null
+      ]
+    },
+    "roles": {
+      "type": ["object", "null"],
+      "description": "Display mapping from WrenDNS node roles to companion role names.",
+      "properties": {
+        "viewer": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+        "operator": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+        "admin": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 }
+      },
+      "additionalProperties": true
+    },
+    "product": {
+      "type": ["string", "null"],
+      "pattern": "^[a-z][a-z0-9.-]{1,63}$",
+      "description": "Product identifier for licensed companions requiring WrenDNS Cloud entitlement verification."
+    },
+    "request_headers": {
+      "type": ["array", "null"],
+      "maxItems": 8,
+      "description": "STAGE 2 (B4 pass-through only; omitted in v1): extra x-* request headers.",
+      "items": {
+        "type": "string",
+        "pattern": "^x-[a-z0-9-]{1,40}$"
+      }
+    },
+    "blocked_paths": {
+      "type": ["array", "null"],
+      "maxItems": 8,
+      "description": "STAGE 2 (B4 pass-through only; omitted in v1): path prefixes never forwarded by the node.",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^/"
+      }
+    }
+  },
+  "additionalProperties": true
+}

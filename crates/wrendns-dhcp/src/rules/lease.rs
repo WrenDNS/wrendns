@@ -8,11 +8,16 @@
 use core::net::Ipv4Addr;
 use std::collections::BTreeMap;
 
+use crate::dhcp_mutated;
+use crate::rules::contact::ext_end;
 use crate::rules::node::{Effect, NodeState, start_wait};
 use crate::rules::pick::{
     OfferBook, PoolDef, abandon_deadline, address_available, pick_address, reuse_deadline,
 };
-use crate::types::{BootMs, ClientKey, DurMs, LeaseRow, LeaseState, Stamp, WaitCause, WriteOrder};
+use crate::rules::sim_mut::SimMut;
+use crate::types::{
+    ABANDON_MS, BootMs, ClientKey, DurMs, LeaseRow, LeaseState, Stamp, WaitCause, WriteOrder,
+};
 
 /// RFC 2131 client state behind a `DHCPREQUEST`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -896,6 +901,566 @@ fn handle_dhcp_request(
     }
 }
 
+/// Active-holder status for a requested address in cluster lease rules (rule 4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HolderMatch {
+    /// Stored row is ACTIVE at `now` for the requesting client.
+    SameClient,
+    /// Stored row is ACTIVE at `now` for a different client.
+    OtherClient,
+    /// No ACTIVE row at `now`.
+    NoneActive,
+}
+
+/// Inputs to [`decide_cluster_request`] (rules 4, 5, 8, 9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct ClusterRequestInput {
+    /// Whether the requested address falls inside an active pool range (rule 9).
+    pub in_range: bool,
+    /// Whether the address is currently in conflict with an active reuse deadline (rules 4, 8).
+    pub in_conflict: bool,
+    /// Whether the store is checked, current, and not in `Wl` (`full` mode).
+    pub full_store: bool,
+    /// Whether the active holds contact (rule 3 (a) or (b)).
+    pub has_contact: bool,
+    /// Whether the active holds the full right to grant (rule 3).
+    pub has_right: bool,
+    /// Whether the address satisfies rule 5 reuse eligibility for this client.
+    pub reusable: bool,
+    /// RFC 2131 request state.
+    pub kind: RequestKind,
+    /// Current active-holder status in the store.
+    pub holder: HolderMatch,
+}
+
+/// Pure decision returned by [`decide_cluster_request`] (rules 4, 5, 8, 9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClusterRequestAction {
+    /// Rule 9: address outside configured ranges -> send NAK.
+    NakOutsideRange,
+    /// Rules 4 & 8: address in conflict -> send NAK to either client.
+    NakConflict,
+    /// Rule 4: address held by another client -> send NAK; when `mark_conflict` is true, also
+    /// mark the row in conflict (unchecked renewal saw another holder).
+    NakOtherHolder {
+        /// Whether to record a conflict on the row.
+        mark_conflict: bool,
+    },
+    /// Rule 4: extend the client's lease (`restricted = true` caps at MCLT).
+    Extend {
+        /// True when extending under restricted renewal rules (unchecked/not-current/in-Wl).
+        restricted: bool,
+    },
+    /// Rule 4: first grant (requires right + reusable; ends at most `min(MCLT, L)`).
+    FirstGrant,
+    /// Send no reply (rule 4 decision 16(a) no contact, or rule 5 wait / not reusable).
+    Silent,
+}
+
+/// Rule 5: whether `addr` can be allocated or reused for `client` at `now`.
+///
+/// The same client gets its own non-ABANDONED address back without waiting for the reuse deadline.
+pub fn reusable_for_address(
+    row_active: bool,
+    in_conflict: bool,
+    same_client_not_abandoned: bool,
+    reuse_until: Option<BootMs>,
+    now: BootMs,
+) -> bool {
+    if row_active || in_conflict {
+        return false;
+    }
+    if same_client_not_abandoned {
+        return true;
+    }
+    reuse_until.is_none_or(|u| u.reached(now))
+}
+
+/// Rules 4, 5, 8, and 9: decides how an answering cluster active handles a `DHCPREQUEST`.
+pub fn decide_cluster_request(input: ClusterRequestInput) -> ClusterRequestAction {
+    decide_cluster_request_with_mut(input, SimMut::NONE)
+}
+
+/// [`decide_cluster_request`] with optional simulator mutation hooks (`ExtendWithoutContact`,
+/// `UncheckedExtendsAnyKind`).
+pub fn decide_cluster_request_with_mut(
+    input: ClusterRequestInput,
+    mu: SimMut,
+) -> ClusterRequestAction {
+    if !input.in_range {
+        return ClusterRequestAction::NakOutsideRange;
+    }
+    if input.in_conflict {
+        return ClusterRequestAction::NakConflict;
+    }
+    let renewal = matches!(input.kind, RequestKind::Renewing | RequestKind::Rebinding);
+    let can_extend = input.has_contact || dhcp_mutated!(mu, ExtendWithoutContact);
+    match input.holder {
+        HolderMatch::SameClient => {
+            if !can_extend {
+                return ClusterRequestAction::Silent;
+            }
+            let restricted = !input.full_store;
+            if restricted && !renewal && !dhcp_mutated!(mu, UncheckedExtendsAnyKind) {
+                return ClusterRequestAction::Silent;
+            }
+            ClusterRequestAction::Extend { restricted }
+        }
+        HolderMatch::OtherClient => ClusterRequestAction::NakOtherHolder {
+            mark_conflict: !input.full_store && renewal,
+        },
+        HolderMatch::NoneActive => {
+            if renewal && !input.full_store {
+                if !can_extend {
+                    return ClusterRequestAction::Silent;
+                }
+                ClusterRequestAction::Extend { restricted: true }
+            } else if input.has_right && input.reusable {
+                ClusterRequestAction::FirstGrant
+            } else {
+                ClusterRequestAction::Silent
+            }
+        }
+    }
+}
+
+/// Outcome of deciding a cluster `DHCPRELEASE` or `DHCPDECLINE` (rules 5 and 9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClusterReleaseAction {
+    /// Ignore the message (forged/wrong holder, no contact, or unreadable store).
+    Ignore,
+    /// Commit the state change (`Released` or `Abandoned`).
+    Apply {
+        /// State written to the lease row.
+        new_state: LeaseState,
+        /// Minimum reuse deadline for `ABANDONED` (`now + 10 min`, rule 5), if applicable.
+        abandon_until: Option<BootMs>,
+        /// True only under the `ReleaseFreesNow` mutation (frees reuse wait immediately).
+        free_now: bool,
+    },
+}
+
+/// Rules 5 and 9: decides whether a `DHCPRELEASE` or `DHCPDECLINE` takes effect on a cluster
+/// active.
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn decide_cluster_release(
+    holder_matches: bool,
+    has_contact: bool,
+    is_single: bool,
+    store_ok: bool,
+    decline: bool,
+    now: BootMs,
+) -> ClusterReleaseAction {
+    decide_cluster_release_with_mut(
+        holder_matches,
+        has_contact,
+        is_single,
+        store_ok,
+        decline,
+        now,
+        SimMut::NONE,
+    )
+}
+
+/// [`decide_cluster_release`] with optional simulator mutation hooks (`ReleaseFromAnyone`,
+/// `NoAbandonWait`, `ReleaseFreesNow`).
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn decide_cluster_release_with_mut(
+    holder_matches: bool,
+    has_contact: bool,
+    is_single: bool,
+    store_ok: bool,
+    decline: bool,
+    now: BootMs,
+    mu: SimMut,
+) -> ClusterReleaseAction {
+    let counts = holder_matches || dhcp_mutated!(mu, ReleaseFromAnyone);
+    if !counts || (!has_contact && !is_single) || !store_ok {
+        return ClusterReleaseAction::Ignore;
+    }
+    let new_state = if decline {
+        LeaseState::Abandoned
+    } else {
+        LeaseState::Released
+    };
+    let abandon_until = if decline && !dhcp_mutated!(mu, NoAbandonWait) {
+        Some(now.plus(ABANDON_MS))
+    } else {
+        None
+    };
+    let free_now = !decline && dhcp_mutated!(mu, ReleaseFreesNow);
+    ClusterReleaseAction::Apply {
+        new_state,
+        abandon_until,
+        free_now,
+    }
+}
+
+/// Live cluster safety context supplied by the cluster DHCP engine to [`handle_cluster_request`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(clippy::struct_excessive_bools)] // flat snapshot of independent rule 1–6 predicates
+pub struct ClusterLeaseContext {
+    /// Rule 1: true only when this node is the cluster primary and the record names it active.
+    pub is_active: bool,
+    /// Rule 3(a): true when every peer in `set` has freshly acknowledged us.
+    pub contact_a: bool,
+    /// Rule 3: true when contact (a) or contact (b) holds and no same-epoch rival record exists.
+    pub has_contact: bool,
+    /// Rule 3: true when active, has contact, checked, current, and no wait (`W`/`Wl`) runs.
+    pub has_right: bool,
+    /// Rule 6: true when store is checked (confirmed by every eligible member or Wl elapsed).
+    pub checked: bool,
+    /// Rule 6: true when store holds every announced write.
+    pub current: bool,
+    /// Rule 6: true when store is checked, current, and not in `Wl`.
+    pub full_store: bool,
+    /// Rule 8: true when the local SQLite lease store is readable.
+    pub store_ok: bool,
+    /// Effective MCLT from the serving record (ms).
+    pub mclt_ms: DurMs,
+    /// Effective lease cap from the serving record (ms).
+    pub lease_ms: DurMs,
+}
+
+/// REQ: CLU-903, OPS-008 (T51.7; rules 1, 3, 4, 5, 8, 9) — processes one client DHCPv4 packet
+/// under the cluster rules proved by `wrendns-dhcp-sim`.
+///
+/// Calls the exact same pure decision functions (`decide_cluster_request`,
+/// `decide_cluster_release`, `reusable_for_address`, `ext_end`) driven by the
+/// 20,000-schedule simulator. `back_bound_for` computes rule 4's `*B*ack` for the stored row when
+/// extending an existing lease (`Some(None)` = empty set, `Some(Some(b))` = bound `b`, `None` =
+/// not yet acknowledged by all peers).
+#[must_use]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn handle_cluster_request<F>(
+    node: &mut NodeState,
+    book: &mut LeaseBook,
+    pool: &PoolDef,
+    server_ip: Ipv4Addr,
+    req: ClientRequest,
+    cluster: ClusterLeaseContext,
+    back_bound_for: F,
+    now: BootMs,
+) -> (LeaseDecision, Vec<LeaseEffect>)
+where
+    F: FnOnce(Option<&LeaseRow>) -> Option<Option<BootMs>>,
+{
+    book.offers.prune(now);
+    let mut fx = Vec::new();
+    // Rule 1: only the active node answers DHCP clients.
+    if !cluster.is_active {
+        return (
+            LeaseDecision::Silent {
+                reason: "not-active",
+            },
+            fx,
+        );
+    }
+
+    match req {
+        ClientRequest::Discover {
+            client, requested, ..
+        } => {
+            if !cluster.has_right {
+                return (
+                    LeaseDecision::Silent {
+                        reason: if cluster.has_contact {
+                            "no-right"
+                        } else {
+                            "no-contact"
+                        },
+                    },
+                    fx,
+                );
+            }
+            let Some(addr) = pick_address(
+                pool,
+                &client,
+                requested,
+                &book.rows,
+                &book.reuse,
+                &book.offers,
+                now,
+            ) else {
+                return (
+                    LeaseDecision::Silent {
+                        reason: "pool-full",
+                    },
+                    fx,
+                );
+            };
+            if !book.offers.record(addr, client, now) {
+                return (
+                    LeaseDecision::Silent {
+                        reason: "offer-cap-reached",
+                    },
+                    fx,
+                );
+            }
+            let first_dur = cluster.mclt_ms.min(pool.mclt_ms).min(pool.lease_ms);
+            let (lease_secs, t1_secs, t2_secs) = pool.reply_timers(first_dur);
+            (
+                LeaseDecision::Offer {
+                    addr,
+                    lease_secs,
+                    t1_secs,
+                    t2_secs,
+                },
+                fx,
+            )
+        }
+        ClientRequest::Request {
+            client,
+            kind,
+            ciaddr,
+            requested,
+            server_id,
+            hostname,
+        } => {
+            if kind == RequestKind::Selecting && server_id != Some(server_ip) {
+                return (
+                    LeaseDecision::Silent {
+                        reason: "other-server-selected",
+                    },
+                    fx,
+                );
+            }
+            let addr_opt = match kind {
+                RequestKind::Selecting | RequestKind::InitReboot => requested,
+                RequestKind::Renewing | RequestKind::Rebinding => ciaddr.or(requested),
+            };
+            let Some(addr) = addr_opt else {
+                return (
+                    LeaseDecision::Nak {
+                        reason: "missing-address",
+                    },
+                    fx,
+                );
+            };
+
+            let existing = book.rows.get(&addr).cloned();
+
+            // Admin Release (RESET) NAKs the client's next renewal when contact holds.
+            if cluster.has_contact
+                && matches!(kind, RequestKind::Renewing | RequestKind::Rebinding)
+                && let Some(ref row) = existing
+                && row.state == LeaseState::Reset
+                && row.client.as_ref() == Some(&client)
+            {
+                return (
+                    LeaseDecision::Nak {
+                        reason: "admin-reset",
+                    },
+                    fx,
+                );
+            }
+
+            let in_range = pool.valid_for(addr, &client);
+            let reuse_at = book.reuse.get(&addr).copied();
+            let in_conflict = in_range
+                && existing.as_ref().is_some_and(LeaseRow::in_conflict)
+                && reuse_at.is_some_and(|u| !u.reached(now));
+            let holder = if in_range {
+                match existing.as_ref().filter(|r| r.is_active(now)) {
+                    Some(row) if row.client.as_ref() == Some(&client) => HolderMatch::SameClient,
+                    Some(_) => HolderMatch::OtherClient,
+                    None => HolderMatch::NoneActive,
+                }
+            } else {
+                HolderMatch::NoneActive
+            };
+            let offer_ok = book
+                .offers
+                .get(addr, now)
+                .is_none_or(|o| o.client == client);
+            let row_active = existing.as_ref().is_some_and(|r| r.is_active(now));
+            let same_client_not_abandoned = existing.as_ref().is_some_and(|r| {
+                r.client.as_ref() == Some(&client) && r.state != LeaseState::Abandoned
+            });
+            let reusable = cluster.has_right
+                && in_range
+                && !in_conflict
+                && offer_ok
+                && reusable_for_address(
+                    row_active,
+                    in_conflict,
+                    same_client_not_abandoned,
+                    reuse_at,
+                    now,
+                );
+
+            let action = decide_cluster_request(ClusterRequestInput {
+                in_range,
+                in_conflict,
+                full_store: cluster.full_store,
+                has_contact: cluster.has_contact,
+                has_right: cluster.has_right,
+                reusable,
+                kind,
+                holder,
+            });
+
+            match action {
+                ClusterRequestAction::NakOutsideRange => (
+                    LeaseDecision::Nak {
+                        reason: "out-of-range-or-excluded",
+                    },
+                    fx,
+                ),
+                ClusterRequestAction::NakConflict => (
+                    LeaseDecision::Nak {
+                        reason: "address-in-conflict",
+                    },
+                    fx,
+                ),
+                ClusterRequestAction::NakOtherHolder { mark_conflict } => {
+                    if mark_conflict && let Some(row) = existing {
+                        let (stamp, ord) = book.next_stamp(node);
+                        let mut conflicted = row;
+                        conflicted.conflict = Some(client);
+                        conflicted.stamp = stamp;
+                        conflicted.ord = ord;
+                        let until = book
+                            .record_reuse(addr, conflicted.e.max(conflicted.p), now, conflicted.h)
+                            .max(now.plus(1));
+                        book.reuse.insert(addr, until);
+                        book.rows.insert(addr, conflicted.clone());
+                        fx.push(LeaseEffect::CommitRow(conflicted));
+                        fx.push(LeaseEffect::SetReuse { addr, until });
+                    }
+                    (
+                        LeaseDecision::Nak {
+                            reason: "address-held-by-other",
+                        },
+                        fx,
+                    )
+                }
+                ClusterRequestAction::FirstGrant => {
+                    let dur = cluster.mclt_ms.min(pool.mclt_ms).min(pool.lease_ms);
+                    let (lease_secs, t1_secs, t2_secs) =
+                        commit_grant(node, book, pool, addr, client, dur, hostname, now, &mut fx);
+                    (
+                        LeaseDecision::Ack {
+                            addr,
+                            lease_secs,
+                            t1_secs,
+                            t2_secs,
+                            renewed_in_wait: false,
+                        },
+                        fx,
+                    )
+                }
+                ClusterRequestAction::Extend { restricted } => {
+                    let back = back_bound_for(existing.as_ref());
+                    let mclt = cluster.mclt_ms.min(pool.mclt_ms);
+                    let desired_lease = pool.lease_ms.min(cluster.lease_ms);
+                    let target_e = ext_end(
+                        now,
+                        mclt,
+                        desired_lease,
+                        restricted,
+                        cluster.checked,
+                        cluster.current,
+                        cluster.contact_a,
+                        back,
+                    );
+                    let dur = target_e.since(now).max(1_000);
+                    let (lease_secs, t1_secs, t2_secs) =
+                        commit_grant(node, book, pool, addr, client, dur, hostname, now, &mut fx);
+                    (
+                        LeaseDecision::Ack {
+                            addr,
+                            lease_secs,
+                            t1_secs,
+                            t2_secs,
+                            renewed_in_wait: restricted || node.book.any_running(now),
+                        },
+                        fx,
+                    )
+                }
+                ClusterRequestAction::Silent => (
+                    LeaseDecision::Silent {
+                        reason: if !cluster.has_contact {
+                            "no-contact"
+                        } else if !cluster.has_right {
+                            "no-right"
+                        } else {
+                            "not-reusable"
+                        },
+                    },
+                    fx,
+                ),
+            }
+        }
+        ClientRequest::Release { client, ciaddr } => {
+            let existing = book.rows.get(&ciaddr).cloned();
+            let holder_matches = existing
+                .as_ref()
+                .is_some_and(|r| r.client.as_ref() == Some(&client) && r.is_active(now));
+            if let ClusterReleaseAction::Apply { .. } = decide_cluster_release(
+                holder_matches,
+                cluster.has_contact,
+                false,
+                cluster.store_ok,
+                false,
+                now,
+            ) && let Some(row_prev) = existing
+            {
+                let (stamp, ord) = book.next_stamp(node);
+                let row = LeaseRow {
+                    state: LeaseState::Released,
+                    e: now,
+                    stamp,
+                    ord,
+                    ..row_prev
+                };
+                let until = book.record_reuse(ciaddr, row_prev.e.max(row_prev.p), now, row_prev.h);
+                book.rows.insert(ciaddr, row.clone());
+                fx.push(LeaseEffect::CommitRow(row));
+                fx.push(LeaseEffect::SetReuse {
+                    addr: ciaddr,
+                    until,
+                });
+            }
+            (LeaseDecision::Silent { reason: "release" }, fx)
+        }
+        ClientRequest::Decline { client, addr } => {
+            let holds_lease = book
+                .rows
+                .get(&addr)
+                .is_some_and(|r| r.client.as_ref() == Some(&client) && r.is_active(now));
+            let holds_offer = book
+                .offers
+                .get(addr, now)
+                .is_some_and(|o| o.client == client);
+            if let ClusterReleaseAction::Apply { .. } = decide_cluster_release(
+                holds_lease || holds_offer,
+                cluster.has_contact,
+                false,
+                cluster.store_ok,
+                true,
+                now,
+            ) {
+                mark_abandoned(node, book, pool, addr, "decline", now, &mut fx);
+            }
+            (LeaseDecision::Silent { reason: "decline" }, fx)
+        }
+        ClientRequest::Inform { .. } => {
+            if cluster.has_contact {
+                (LeaseDecision::InformAck, fx)
+            } else {
+                (
+                    LeaseDecision::Silent {
+                        reason: "no-contact",
+                    },
+                    fx,
+                )
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1493,5 +2058,382 @@ mod tests {
             BootMs::new(3_000),
         );
         assert!(matches!(d2, LeaseDecision::Silent { .. }));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn clu_903_cluster_first_grant_mclt_and_renewal_respects_back_bound() {
+        let mut node = fresh_node(1_000);
+        let mut book = LeaseBook::default();
+        let p = pool();
+        let ctx = ClusterLeaseContext {
+            is_active: true,
+            contact_a: true,
+            has_contact: true,
+            has_right: true,
+            checked: true,
+            current: true,
+            full_store: true,
+            store_ok: true,
+            mclt_ms: 15 * MIN,
+            lease_ms: 24 * HOUR,
+        };
+        let now = BootMs::new(2_000);
+        let (offer, _) = handle_cluster_request(
+            &mut node,
+            &mut book,
+            &p,
+            SERVER_IP,
+            ClientRequest::Discover {
+                client: mac(1),
+                requested: None,
+                hostname: None,
+            },
+            ctx,
+            |_| None,
+            now,
+        );
+        let LeaseDecision::Offer {
+            addr,
+            lease_secs: 900,
+            ..
+        } = offer
+        else {
+            panic!("expected 900s MCLT offer, got {offer:?}");
+        };
+        let (ack, fx) = handle_cluster_request(
+            &mut node,
+            &mut book,
+            &p,
+            SERVER_IP,
+            ClientRequest::Request {
+                client: mac(1),
+                kind: RequestKind::Selecting,
+                ciaddr: None,
+                requested: Some(addr),
+                server_id: Some(SERVER_IP),
+                hostname: Some("laptop".into()),
+            },
+            ctx,
+            |_| None,
+            now.plus(100),
+        );
+        assert!(matches!(
+            ack,
+            LeaseDecision::Ack {
+                lease_secs: 900,
+                renewed_in_wait: false,
+                ..
+            }
+        ));
+        assert_ne!(fx, Vec::<LeaseEffect>::new());
+
+        // Renewal BEFORE peers ack (back_bound = None) stays capped at MCLT (900 s).
+        let t_renew = now.plus(7 * MIN);
+        let (r1, _) = handle_cluster_request(
+            &mut node,
+            &mut book,
+            &p,
+            SERVER_IP,
+            ClientRequest::Request {
+                client: mac(1),
+                kind: RequestKind::Renewing,
+                ciaddr: Some(addr),
+                requested: None,
+                server_id: None,
+                hostname: None,
+            },
+            ctx,
+            |_| None,
+            t_renew,
+        );
+        assert!(matches!(
+            r1,
+            LeaseDecision::Ack {
+                lease_secs: 900,
+                ..
+            }
+        ));
+
+        // Renewal AFTER peers ack (back_bound = row.p) extends to full 24h lease (86400 s).
+        let t_renew2 = t_renew.plus(7 * MIN);
+        let (r2, _) = handle_cluster_request(
+            &mut node,
+            &mut book,
+            &p,
+            SERVER_IP,
+            ClientRequest::Request {
+                client: mac(1),
+                kind: RequestKind::Renewing,
+                ciaddr: Some(addr),
+                requested: None,
+                server_id: None,
+                hostname: None,
+            },
+            ctx,
+            |row| Some(row.map(|r| r.p)),
+            t_renew2,
+        );
+        assert!(matches!(
+            r2,
+            LeaseDecision::Ack {
+                lease_secs: 86_400,
+                renewed_in_wait: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn clu_903_cluster_partitioned_active_extends_no_lease_decision_16() {
+        let mut node = fresh_node(1_000);
+        let mut book = LeaseBook::default();
+        let p = pool();
+        let healthy = ClusterLeaseContext {
+            is_active: true,
+            contact_a: true,
+            has_contact: true,
+            has_right: true,
+            checked: true,
+            current: true,
+            full_store: true,
+            store_ok: true,
+            mclt_ms: 15 * MIN,
+            lease_ms: 24 * HOUR,
+        };
+        let ip = Ipv4Addr::new(192, 0, 2, 100);
+        let _ = handle_cluster_request(
+            &mut node,
+            &mut book,
+            &p,
+            SERVER_IP,
+            ClientRequest::Request {
+                client: mac(1),
+                kind: RequestKind::Selecting,
+                ciaddr: None,
+                requested: Some(ip),
+                server_id: Some(SERVER_IP),
+                hostname: None,
+            },
+            healthy,
+            |_| None,
+            BootMs::new(2_000),
+        );
+        let end_before = book.rows[&ip].e;
+
+        // Partitioned active loses contact (has_contact = false): both RENEWING and REBINDING stay
+        // silent and never advance the lease end (ADR-1132 decision 16(a), T51.7 AC2a).
+        let partitioned = ClusterLeaseContext {
+            has_contact: false,
+            has_right: false,
+            ..healthy
+        };
+        for kind in [RequestKind::Renewing, RequestKind::Rebinding] {
+            let (d, fx) = handle_cluster_request(
+                &mut node,
+                &mut book,
+                &p,
+                SERVER_IP,
+                ClientRequest::Request {
+                    client: mac(1),
+                    kind,
+                    ciaddr: Some(ip),
+                    requested: None,
+                    server_id: None,
+                    hostname: None,
+                },
+                partitioned,
+                |row| Some(row.map(|r| r.p)),
+                BootMs::new(500_000),
+            );
+            assert!(matches!(
+                d,
+                LeaseDecision::Silent {
+                    reason: "no-contact"
+                }
+            ));
+            assert_eq!(fx, Vec::<LeaseEffect>::new());
+            assert_eq!(book.rows[&ip].e, end_before);
+        }
+    }
+
+    #[test]
+    fn clu_903_cluster_unchecked_renews_at_mclt_and_blocks_new_grants() {
+        let mut node = fresh_node(1_000);
+        let mut book = LeaseBook::default();
+        let p = pool();
+        let unchecked = ClusterLeaseContext {
+            is_active: true,
+            contact_a: false,
+            has_contact: true,
+            has_right: false,
+            checked: false,
+            current: true,
+            full_store: false,
+            store_ok: true,
+            mclt_ms: 15 * MIN,
+            lease_ms: 24 * HOUR,
+        };
+        let now = BootMs::new(2_000);
+        // New client gets nothing while unchecked / in Wl.
+        let (d_new, fx_new) = handle_cluster_request(
+            &mut node,
+            &mut book,
+            &p,
+            SERVER_IP,
+            ClientRequest::Discover {
+                client: mac(2),
+                requested: None,
+                hostname: None,
+            },
+            unchecked,
+            |_| None,
+            now,
+        );
+        assert!(matches!(
+            d_new,
+            LeaseDecision::Silent { reason: "no-right" }
+        ));
+        assert_eq!(fx_new, Vec::<LeaseEffect>::new());
+
+        // Existing client rebinding is renewed at MCLT even with an empty unchecked store.
+        let ip = Ipv4Addr::new(192, 0, 2, 100);
+        let (d_rebind, fx_rebind) = handle_cluster_request(
+            &mut node,
+            &mut book,
+            &p,
+            SERVER_IP,
+            ClientRequest::Request {
+                client: mac(1),
+                kind: RequestKind::Rebinding,
+                ciaddr: Some(ip),
+                requested: None,
+                server_id: None,
+                hostname: None,
+            },
+            unchecked,
+            |_| None,
+            now,
+        );
+        assert!(matches!(
+            d_rebind,
+            LeaseDecision::Ack {
+                lease_secs: 900,
+                renewed_in_wait: true,
+                ..
+            }
+        ));
+        assert_ne!(fx_rebind, Vec::<LeaseEffect>::new());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn clu_903_cluster_conflict_naks_and_marks_row_in_conflict() {
+        let mut node = fresh_node(1_000);
+        let mut book = LeaseBook::default();
+        let p = pool();
+        let ctx = ClusterLeaseContext {
+            is_active: true,
+            contact_a: true,
+            has_contact: true,
+            has_right: true,
+            checked: true,
+            current: true,
+            full_store: true,
+            store_ok: true,
+            mclt_ms: 15 * MIN,
+            lease_ms: 24 * HOUR,
+        };
+        let ip = Ipv4Addr::new(192, 0, 2, 100);
+        let _ = handle_cluster_request(
+            &mut node,
+            &mut book,
+            &p,
+            SERVER_IP,
+            ClientRequest::Request {
+                client: mac(1),
+                kind: RequestKind::Selecting,
+                ciaddr: None,
+                requested: Some(ip),
+                server_id: Some(SERVER_IP),
+                hostname: None,
+            },
+            ctx,
+            |_| None,
+            BootMs::new(2_000),
+        );
+        // With full_store = true, another client claiming mac(1)'s active IP receives a clean NAK.
+        let (d_full, fx_full) = handle_cluster_request(
+            &mut node,
+            &mut book,
+            &p,
+            SERVER_IP,
+            ClientRequest::Request {
+                client: mac(2),
+                kind: RequestKind::Rebinding,
+                ciaddr: Some(ip),
+                requested: None,
+                server_id: None,
+                hostname: None,
+            },
+            ctx,
+            |_| None,
+            BootMs::new(3_000),
+        );
+        assert!(matches!(d_full, LeaseDecision::Nak { .. }));
+        assert_eq!(fx_full, Vec::<LeaseEffect>::new());
+        assert!(!book.rows[&ip].in_conflict());
+
+        // With full_store = false (e.g. unchecked / Wl), a second client claiming an active IP
+        // marks the row in conflict AND NAKs both clients (rule 4 / rule 8).
+        let not_full = ClusterLeaseContext {
+            full_store: false,
+            has_right: false,
+            ..ctx
+        };
+        let (d, fx) = handle_cluster_request(
+            &mut node,
+            &mut book,
+            &p,
+            SERVER_IP,
+            ClientRequest::Request {
+                client: mac(2),
+                kind: RequestKind::Rebinding,
+                ciaddr: Some(ip),
+                requested: None,
+                server_id: None,
+                hostname: None,
+            },
+            not_full,
+            |_| None,
+            BootMs::new(3_500),
+        );
+        assert!(matches!(d, LeaseDecision::Nak { .. }));
+        assert_ne!(fx, Vec::<LeaseEffect>::new());
+        assert!(book.rows[&ip].in_conflict());
+        // Original holder now also gets NAK because the row is in conflict.
+        let (d_orig, _) = handle_cluster_request(
+            &mut node,
+            &mut book,
+            &p,
+            SERVER_IP,
+            ClientRequest::Request {
+                client: mac(1),
+                kind: RequestKind::Renewing,
+                ciaddr: Some(ip),
+                requested: None,
+                server_id: None,
+                hostname: None,
+            },
+            ctx,
+            |_| None,
+            BootMs::new(4_000),
+        );
+        assert!(matches!(
+            d_orig,
+            LeaseDecision::Nak {
+                reason: "address-in-conflict"
+            }
+        ));
     }
 }

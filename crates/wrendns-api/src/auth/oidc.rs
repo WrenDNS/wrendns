@@ -1114,6 +1114,7 @@ impl Auth {
             display: None,
             relay: None,
             session: None,
+            companion: None,
         })
     }
 

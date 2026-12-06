@@ -12,6 +12,7 @@
     up,
     failoverActive,
     dhcpInSet = false,
+    dhcpRemovePreview = '',
     onclose,
     ondone,
   }: {
@@ -23,6 +24,8 @@
     failoverActive: boolean;
     /** Whether this member is currently in the DHCP serving set. */
     dhcpInSet?: boolean;
+    /** DHCP impact preview text for member removal. */
+    dhcpRemovePreview?: string;
     onclose: () => void;
     ondone: (r: S['NodeRemoval']) => void;
   } = $props();
@@ -91,6 +94,9 @@
         </ul>
       {/if}
     </div>
+  {/if}
+  {#if dhcpInSet && dhcpRemovePreview}
+    <p class="small muted" data-testid="node-remove-dhcp-preview">{dhcpRemovePreview}</p>
   {/if}
   {#if dhcpInSet && !isUp}
     <p class="small" data-testid="node-remove-dhcp-statement-hint">

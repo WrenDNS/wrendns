@@ -149,8 +149,26 @@ pub const DEFAULT_SCOPES: &[&str] = &["analytics:read", "config:read"];
 /// token's claims.
 pub const NODE_TOKEN_ONLY: &[&str] = &["cmdb:observe"];
 
+/// REQ: API-906 (T31.21, §7.13, §8.12, Q8) — parses a companion API-client scope of the form
+/// `companion:<id>:<role>` (`viewer`, `operator`, or `admin`). Such a scope must be the sole scope
+/// of its token and is refused on every WrenDNS node route (verified only via
+/// `POST /api/v1/companions/self/introspect`).
+#[must_use]
+pub fn parse_companion_scope(scope: &str) -> Option<(&str, Role)> {
+    let rest = scope.strip_prefix("companion:")?;
+    let (id, role_str) = rest.split_once(':')?;
+    if !wrendns_config::companion::valid_companion_id(id) {
+        return None;
+    }
+    let role = Role::parse(role_str)?;
+    Some((id, role))
+}
+
 /// The role a scope needs from the token's owner (a token never exceeds its owner).
 fn scope_role(scope: &str) -> Role {
+    if let Some((_, role)) = parse_companion_scope(scope) {
+        return role;
+    }
     if scope == "cluster:admin" || scope == "ops:discovery_test" {
         Role::Admin
     } else if scope.starts_with("config:write:")
@@ -166,9 +184,11 @@ fn scope_role(scope: &str) -> Role {
     }
 }
 
-/// Parses requested scopes: known names only; `config:write:*` means every write area.
+/// Parses requested scopes: known names only; `config:write:*` means every write area;
+/// `companion:<id>:<role>` is allowed only as the token's sole scope (REQ: API-906, Q8).
 pub fn parse_scopes(list: &[String]) -> Result<BTreeSet<String>, Problem> {
     let mut out = BTreeSet::new();
+    let mut has_companion = false;
     for s in list {
         let s = s.trim();
         if s == "config:write:*" {
@@ -178,16 +198,31 @@ pub fn parse_scopes(list: &[String]) -> Result<BTreeSet<String>, Problem> {
                     .filter(|(n, _)| n.starts_with("config:write:"))
                     .map(|(n, _)| (*n).to_owned()),
             );
+        } else if parse_companion_scope(s).is_some() {
+            has_companion = true;
+            out.insert(s.to_owned());
         } else if SCOPES.iter().any(|(n, _)| *n == s) {
             out.insert(s.to_owned());
         } else {
             let known: Vec<&str> = SCOPES.iter().map(|(n, _)| *n).collect();
-            return Err(Problem::invalid(format!("unknown scope `{s}`"))
-                .hint(format!("Scopes: {}.", known.join(", "))));
+            return Err(
+                Problem::invalid(format!("unknown scope `{s}`")).hint(format!(
+                    "Scopes: {}, or companion:<id>:<viewer|operator|admin>.",
+                    known.join(", ")
+                )),
+            );
         }
     }
     if out.is_empty() {
         return Err(Problem::invalid("an agent token needs at least one scope"));
+    }
+    if has_companion && out.len() > 1 {
+        return Err(Problem::invalid(
+            "a `companion:<id>:<role>` scope cannot be combined with any other scope",
+        )
+        .hint(
+            "Create a dedicated token with only `companion:<id>:<role>` for companion API clients.",
+        ));
     }
     Ok(out)
 }
@@ -277,6 +312,9 @@ pub fn required(method: &Method, path: &str) -> Need {
             // REQ: CLD-904 (T36.10b) - the DNS providers' status and settings (the credential as a
             // name only). Every change is refused (`never_for_agents`).
             | "/api/v1/dns-providers"
+            // REQ: API-906 (T31.20, ADR-1121) - registered companion pages (no tokens). Every
+            // write and discovery route is refused (`never_for_agents`).
+            | "/api/v1/companions"
             | "/api/v1/alerts"
             | "/api/v1/forwards"
             | "/api/v1/rules"
@@ -500,10 +538,15 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
             && !(p == "/api/v1/cloud/status"
                 && (*method == Method::GET || *method == Method::HEAD)))
         || p.starts_with("/api/v1/auth/hosted/");
+    // REQ: API-906 (T31.20, ADR-1121) — companion discovery, edits and removal: admin sessions
+    // only, never agent tokens whatever their scopes (`GET /api/v1/companions` is read-only).
+    let companion_writes = p.starts_with("/api/v1/companions/")
+        || (p == "/api/v1/companions" && *method != Method::GET && *method != Method::HEAD);
     ((secret || pihole || providers) && write)
         || updates
         || dhcp_actions
         || cloud_non_status
+        || companion_writes
         || provider_records
         || (guarded && *method != Method::GET && *method != Method::HEAD)
         // The read of one pending change (T27.14b) names the staged addresses and probe errors.
@@ -778,6 +821,19 @@ pub fn check(
     reason: Option<&str>,
     charge_at_ms: Option<u64>,
 ) -> Result<(), Problem> {
+    // REQ: API-906 (T31.21, §7.13, Q8) — a token scoped to `companion:<id>:<role>` is exclusively
+    // for companion API-client introspection and is refused on every route of the node itself.
+    if grant
+        .scopes
+        .iter()
+        .any(|s| parse_companion_scope(s).is_some())
+    {
+        return Err(Problem::new(
+            Code::Forbidden,
+            "companion-scoped tokens cannot call WrenDNS routes",
+        )
+        .hint("Present this token to the companion's own API; the companion verifies it via introspection."));
+    }
     if !policy.enabled() {
         return Err(
             Problem::new(Code::Forbidden, "agents are switched off on this cluster")

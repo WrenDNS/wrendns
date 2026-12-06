@@ -99,6 +99,7 @@ fn ensure_default_section(
 /// `local` with every shared section replaced by the primary's `shared`, validated as a
 /// whole. Unknown sections in `shared` (a newer primary) are an error, so a replica never
 /// silently drops settings it doesn't understand.
+#[allow(clippy::too_many_lines)]
 pub fn with_shared(local: &Config, shared: &Value) -> Result<Config, Vec<ConfigError>> {
     let Value::Object(shared) = shared else {
         return Err(vec![ConfigError::new(
@@ -166,6 +167,15 @@ pub fn with_shared(local: &Config, shared: &Value) -> Result<Config, Vec<ConfigE
         if let Ok(d) = default {
             ensure_default_section(&mut merged, shared, key, d);
         }
+    }
+    // REQ: CLU-010, API-906 (T31.20; ADR-1121) — `[[companion]]` is omitted at default (empty),
+    // so a replica at defaults needs the key present for a primary's `[[companion]]` to replace.
+    if shared.contains_key("companion") {
+        merged
+            .entry("companion".to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+    } else {
+        merged.insert("companion".to_owned(), Value::Array(Vec::new()));
     }
     for (k, v) in shared {
         if NODE_LOCAL.contains(&k.as_str()) {

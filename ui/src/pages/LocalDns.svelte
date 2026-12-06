@@ -336,10 +336,10 @@
                   {/each}
                 </td>
                 <td class="small">{n.records.map((r) => r.ttl ?? 'default').join(', ')}</td>
-                <td class="small">{n.source === 'api' ? 'the UI / API' : 'config file'}</td>
+                <td class="small">{n.managedBy ? `Managed by companion ${n.managedBy}` : n.source === 'api' ? 'the UI / API' : 'config file'}</td>
                 <td class="num nowrap">
                   <a class="small" href={href('/explain', { name: n.name, client: '127.0.0.1' })}>Test</a>
-                  {#if n.source === 'api' && canEdit}
+                  {#if n.source === 'api' && !n.managedBy && canEdit}
                     <button class="link small" onclick={() => openEdit(n)}>Edit</button>
                     <button class="link small" onclick={() => removeName(n.name)} aria-label={`Remove ${n.name}`}>Remove</button>
                   {/if}

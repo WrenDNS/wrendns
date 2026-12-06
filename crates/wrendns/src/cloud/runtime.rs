@@ -1611,8 +1611,9 @@ impl RelayAcceptor for NodeRelayAcceptor {
                     );
                     self.ui_router.get_or_init(|| built).clone()
                 };
+                let sources_for_c = Arc::clone(&self.sources);
                 tokio::spawn(async move {
-                    serve_relayed_ui(io, guard, app, acceptor, hsts, stop).await;
+                    serve_relayed_ui(io, guard, app, sources_for_c, acceptor, hsts, stop).await;
                 });
             }
             (Budget::Dns, Acceptor::Dot) => {
@@ -1662,6 +1663,7 @@ async fn serve_relayed_ui(
     io: PipeIo,
     guard: RelayGuard,
     app: HttpRouter,
+    sources: Arc<Sources>,
     acceptor: tokio_rustls::TlsAcceptor,
     hsts: bool,
     mut stop: watch::Receiver<bool>,
@@ -1685,15 +1687,34 @@ async fn serve_relayed_ui(
         correlation_id: guard.header.unique_id,
         from_tunnel_address: guard.header.from_tunnel_address(),
     };
-    let sni_for_req = sni.clone();
     let svc = hyper::service::service_fn(move |mut req: Request<Incoming>| {
         let app = TowerToHyperService::new(app.clone());
-        let sni_for_req = sni_for_req.clone();
+        let src = Arc::clone(&sources);
+        let sni_for_req = sni.clone();
         async move {
             // REQ: CLD-901 (`spec/14` §6.1) — UI-name streams never serve `/dns-query`.
             let path = req.uri().path();
             if path == "/dns-query" || path.starts_with("/dns-query/") {
                 return Ok::<_, Infallible>(StatusCode::NOT_FOUND.into_response());
+            }
+            // REQ: API-906 (T31.27, §8.6, §8.14) — pre-router `/c/` choke point on relayed UI streams.
+            if crate::companion_proxy::is_companion_proxy_path(path) {
+                let mut resp = crate::companion_proxy::handle_c_request(
+                    src,
+                    peer,
+                    true,
+                    true,
+                    req.map(AxumBody::new),
+                )
+                .await
+                .into_response();
+                if hsts {
+                    resp.headers_mut().insert(
+                        header::STRICT_TRANSPORT_SECURITY,
+                        HeaderValue::from_static("max-age=31536000"),
+                    );
+                }
+                return Ok::<_, Infallible>(resp);
             }
             req.extensions_mut().insert(ConnectInfo(peer));
             req.extensions_mut().insert(TlsConnection);

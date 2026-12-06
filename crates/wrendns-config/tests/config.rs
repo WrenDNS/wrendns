@@ -3205,14 +3205,22 @@ fn ops_008_pool_range_and_reservation_checked() {
 }
 
 #[test]
-fn clu_903_two_eligible_nodes_is_validation_error() {
+fn clu_903_multiple_eligible_nodes_allowed_and_duplicates_rejected() {
     let two = DHCP_TOML.replace(
         "enabled = true",
         "enabled = true\neligible_nodes = [\"a\", \"b\"]",
     );
-    assert!(paths(&load_str(&two).unwrap_err()).contains(&"dhcp.eligible_nodes"));
-    let one = DHCP_TOML.replace("enabled = true", "enabled = true\neligible_nodes = [\"a\"]");
-    load_str(&one).unwrap();
+    load_str(&two).unwrap();
+    let three = DHCP_TOML.replace(
+        "enabled = true",
+        "enabled = true\neligible_nodes = [\"a\", \"b\", \"c\"]",
+    );
+    load_str(&three).unwrap();
+    let dup = DHCP_TOML.replace(
+        "enabled = true",
+        "enabled = true\neligible_nodes = [\"a\", \"a\"]",
+    );
+    assert!(paths(&load_str(&dup).unwrap_err()).contains(&"dhcp.eligible_nodes[1]"));
 }
 
 #[test]

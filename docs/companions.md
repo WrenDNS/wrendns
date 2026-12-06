@@ -1,0 +1,115 @@
+# Companion pages
+
+WrenDNS can host separate companion applications—such as the CMDB companion, WrenXDR, WrenHub, or third-party tools—inside the WrenDNS web interface while keeping DNS completely isolated from them (`CLU-004`, `API-906`, `ADR-1121`).
+
+Companions run as separate services on their own HTTPS origins under your home domain. No companion code ships in the WrenDNS binary, and no companion page traffic crosses the WrenDNS node in version 1.
+
+For companion developers implementing the protocol, see [WrenDNS Companion Contract v1](companions/contract-v1.md) and the standalone conformance suite in `tools/companion-conformance/`.
+
+---
+
+## 1. Prerequisites: a home-domain name and HTTPS on the node
+
+To frame a companion inside the WrenDNS shell (with the WrenDNS sidebar visible), browsers require both the WrenDNS node and the companion to be served over **HTTPS** under the **same site** (the same registrable home domain, such as `home.example.net`):
+
+- **WrenDNS nodes:** `https://pi-01.home.example.net` and `https://pi-02.home.example.net`
+- **Companion:** `https://xdr.home.example.net` (or `https://cmdb.home.example.net`, `https://wrenhub.home.example.net`)
+
+Enable HTTPS on each WrenDNS node under `[api] tls` (`docs/running.md`, *HTTPS without a proxy*) with a browser-trusted certificate for the node's home-domain name.
+
+If you open WrenDNS over plain HTTP, by IP address (for example `https://192.0.2.11:8053`), or over a `.local` name, WrenDNS automatically falls back to opening companions in a new browser tab (see [New-tab fallback](#5-new-tab-fallback-and-away-from-home-use)).
+
+---
+
+## 2. Registering a companion and its managed DNS record
+
+Only an administrator in an interactive session on the LAN can register a companion. Registration is a **cluster-wide guarded change** (`companions` row) that replicates to every full cluster member; API/agent tokens and MCP are refused (`403 agent_not_allowed`).
+
+1. Open **Settings → Companions** and select **Add companion**.
+2. Enter the companion's HTTPS origin (`upstream`, for example `https://xdr.home.example.net`) and its IP address(es) (`address`, for example `192.0.2.20`).
+3. Select **Discover** to probe `/.well-known/wrendns-companion/v1/manifest` by connecting directly to the entered address using the hostname as SNI. WrenDNS previews the manifest (label, menu section, up to 16 pages, required scopes, optional `product` identifier) and the TLS certificate's names, issuer, and expiry.
+4. Review the security summary and type the confirmation phrase to apply. Any widening change (new companion, wider claims or scopes, lower `min_role`, changed `upstream` or `tls_pin`) requires a fresh sign-in within the last 10 minutes.
+5. After registration, select **Issue pairing bundle** to generate the companion's one-time `wrendns.companion.pairing/1` bundle containing its `wdt_` token, cluster member list, and Ed25519 JWKS.
+
+### Managed DNS record
+
+By default (`record = "managed"`), registering a companion creates a local A/AAAA record for the companion's hostname pointing at `address` in the same atomic guarded write:
+
+- The record appears on **Names on your network** marked **Managed by companion** and cannot be edited or deleted through the ordinary records API (`409 managed_by_companion`).
+- Updating the companion's `address` updates the DNS record automatically.
+- If an ordinary local record with the same name and A/AAAA data already exists, WrenDNS adopts it cleanly in the same write with no gap in DNS answers.
+- Disabling the companion keeps the managed record answering so direct visits still resolve.
+- Removing the companion deletes the managed record unless you tick **Keep the DNS record as an ordinary record** during removal.
+
+Use `record = "own"` if another system already manages the companion's DNS name.
+
+---
+
+## 3. Companion certificates
+
+Companions use the same naming and certificate approach as WrenDNS itself: each companion holds its own browser-trusted TLS certificate for its hostname (for example, issued via ACME DNS-01 with a DNS credential scoped to its single challenge record).
+
+- **`tls_pin = "webpki"` (default):** validates the companion's certificate against standard WebPKI roots.
+- **`tls_pin = "spki_sha256:<base64url>"`:** pins a specific leaf or CA SubjectPublicKeyInfo SHA-256 digest (for private PKI).
+- WrenDNS polls `/.well-known/wrendns-companion/v1/health` on a dedicated low-priority background thread (`wrendns-companion`, only started while at least one companion is enabled). Certificate expiry warnings appear in Settings → Companions when remaining validity falls below one third of lifetime or `cert_warn_days`. A slow or unreachable companion marks only its own menu state as unavailable and never affects DNS resolution or node health.
+
+---
+
+## 4. What a companion learns and how sign-in works
+
+When an authenticated user opens a companion inside the shell:
+
+- The companion page requests a single-use, 60-second **Ed25519 handoff ticket** bound to a browser pre-session cookie and 22-character nonce (`POST /api/v1/companions/{id}/ticket`).
+- The ticket is signed by the answering node's per-node Ed25519 key (sealed in the node's secret store, rotated automatically every 90 days or on demand via **Rotate signing key**).
+- Tickets carry only the configured identity claims (`name`, optional `email`, optional `address`), the user's WrenDNS role (`viewer`, `operator`, or `admin`), session ID (`sid`), `auth_time`, `session_exp`, and—when the cluster is linked to WrenDNS Cloud—the cloud `tenant` ID.
+- The companion verifies tickets offline against `GET /api/v1/companions/self/keys` (JWKS) and polls `GET /api/v1/companions/self/ended-sessions` so signing out, changing a password, changing a role, or disabling a user on WrenDNS ends the user's companion session promptly.
+- For destructive actions inside a companion, the companion can request **step-up re-authentication** (`purpose: "step_up"`): WrenDNS renders its own confirmation dialog outside the frame and mints a fresh action-bound step-up ticket.
+- For automation and scripts calling a companion directly, admins can create single-scope API tokens (`companion:<id>:<max_role>`) in **Settings → API tokens**. Those tokens are refused (`403`) on all WrenDNS node routes and can only be verified by the target companion via `POST /api/v1/companions/self/introspect`.
+
+The companion's own `wdt_` token is restricted strictly to `/api/v1/companions/self*` routes and the scopes explicitly granted in its registration (`403 companion_token_refused` everywhere else). Removing a cluster member automatically rotates companion tokens and sends an empty revocation hint to `/.well-known/wrendns-companion/v1/revoke`.
+
+---
+
+## 5. Same-site controls and the one-time sign-out
+
+Framing same-site companions requires strict cookie and request isolation on the WrenDNS node:
+
+- **Host-only HTTPS session cookie (`__Host-wrendns_session`):** On HTTPS, WrenDNS issues `__Host-wrendns_session` (`Secure; HttpOnly; SameSite=Strict; Path=/`, no `Domain`) and refuses legacy unprefixed session cookies. Upgrading to this release over HTTPS signs browser sessions out once so every browser moves to the host-only cookie.
+- **Duplicate-cookie defence:** If a browser sends more than one session cookie (for example, a cookie planted on a parent domain), WrenDNS refuses the request and clears matching names across parent domain/path scopes.
+- **Fetch Metadata and `Origin` gate:** Same-site and cross-site browser `fetch` requests carrying session cookies to `/api/v1` or `/mcp` are refused, and non-GET requests must carry a matching `Origin`. Non-browser API/agent clients without Fetch Metadata headers are unaffected.
+- **Document isolation headers:** UI documents send `Cross-Origin-Opener-Policy: same-origin` and dynamic `Content-Security-Policy` (`frame-src` and `form-action` include only enabled HTTPS companion origins; with no enabled companions the CSP is unchanged). API answers send `Cross-Origin-Resource-Policy: same-origin`.
+- **Cookie-flood recovery (`431`):** Oversized cookie headers return a recovery page explaining how to clear site cookies.
+
+---
+
+## 6. New-tab fallback and away-from-home use
+
+- **Same-site HTTPS (`open: "frame"`):** Renders inside the WrenDNS shell pane (`#/c/<id>/...`) with deep-link mirroring, live theme token sync, and an uncoverable top bar showing the companion's host, health state, **Reload**, and **Open in new tab**.
+- **Cross-site HTTPS (`open: "tab_signin"`):** When WrenDNS is opened on an IP address, `.local` name, or another domain, clicking the companion shows a notice naming your node's home domain and opens the companion in a new tab using a form `POST` handoff (`#/c-launch/<id>`, stripping the one-time nonce from the URL immediately and never placing tickets in any URL).
+- **Plain HTTP (`open: "tab"`):** Opens the companion's own URL in a new tab with no handoff ticket; sign in directly on the companion.
+- **Relayed shell away from home (`open: "home_only"` or `"pass"`):** By default (`allow_relay = false`), companions accessed through a WrenDNS Cloud relayed shell display **Available at home** with your home domain. When an administrator enables **`allow_relay = true`** in the guarded registration (a weakening change), relayed shells open the companion through the node's **Stage 2 sealed pass-through** (`/c/<id>/p/<pass>/`):
+  - **Pass-through isolation:** `/c/` is intercepted before the API router and sealed on every response (`sandbox`, `frame-ancestors <exact origin>`, `object-src 'none'`, `nosniff`, `no-referrer`, `Set-Cookie` and disallowed headers stripped, off-companion `Location` refused with `502 redirect_off_companion`).
+  - **Short-lived bound passes:** Passes are bound to the browser's session, companion, node, cloud tenant, relay state, and session client addresses (up to 4 addresses over the last hour, IPv6 `/64`), expire after 15 minutes idle or 1 hour rolling (extended in place up to 8 hours), and end immediately if opened at top level (`303` to `#/c/<id>/...`).
+  - **Signed per-request assertions:** Every forwarded request carries a fresh Ed25519 `WrenDNS-Assertion` (`typ: "wrendns-companion-assertion+jwt"`, `exp - iat <= 30`, exact `htm`/`htu`, `via: "relay" | "lan"`, and optional `cip`).
+  - **API-client path (`/c/<id>/a/<path>`):** Automation clients holding a node token scoped to `companion:<id>:<max_role>` can reach the companion through the node without ever exposing the node token to the companion (`Authorization` is stripped and `role` is capped to the lower of the owner's role and the scope cap).
+  - **Browser floor:** Pass-through requires **Chromium 83+**, **Firefox 90+**, or **Safari 16.4+** (COOP and Fetch Metadata support).
+  - **Multi-node proxies:** Because passes are per-node, any reverse proxy or Kubernetes Service fronting multiple WrenDNS nodes must keep each browser on one node (`sessionAffinity: ClientIP` or sticky upstreams); otherwise the pane detects `pass_other_node` and stops reloading.
+
+---
+
+## 7. Free vs. licensed companions (WrenHub and commercial add-ons)
+
+- **Free companions** (no `product` field in their manifest, such as the CMDB companion) work on any cluster—linked to WrenDNS Cloud or completely offline/unlinked.
+- **Licensed companions** (manifest declares a `product` identifier, such as WrenHub) require the cluster to be linked to **WrenDNS Cloud** and verified by a cloud-signed entitlement (`ADR-1121` point 17, `T36.18`).
+  - WrenDNS never sends companion data to the cloud; it only checks tenant entitlements at registration, daily, and on demand.
+  - Once verified, companions keep operating through internet outages under the node's bounded billing (7 days) and offline (30 days) grace periods.
+  - Until the platform entitlement channel (`T36.18`) is live, `GET /api/v1/companions/self/entitlement` answers `404 not_in_version_1` and unlinked clusters cannot enable licensed companions.
+
+---
+
+## 8. Disabling, removing, and troubleshooting
+
+- **Disable / Enable:** Toggling a companion off via **Settings → Companions** is a non-weakening change (no fresh sign-in required). It removes the companion from the sidebar and dynamic CSP immediately while keeping its configuration and managed DNS record.
+- **Remove:** Permanently removes the companion from the cluster registry, revokes its companion token (`401 companion_removed`), clears any pending sessions, and removes its managed DNS record unless you choose to keep the record.
+- **Companion shows "did not answer":** Confirm the companion's HTTPS certificate is trusted by your browser, that its `Content-Security-Policy: frame-ancestors` includes your node's origin from `/api/v1/companions/self`, and that it loads `wrendns-companion.js` (or posts `hello` within 10 seconds).
+- **Rotate signing keys / re-pair:** Use **Rotate signing key** on Settings → Companions for immediate Ed25519 key rotation, or **Issue pairing bundle** on a companion row to rotate its `wdt_` token and generate a fresh bundle.

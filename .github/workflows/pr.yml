@@ -236,7 +236,7 @@ jobs:
       - run: python3 scripts/check-private.py
         env:
           WRENDNS_PRIVACY_DENYLIST_TEXT: ${{ secrets.PRIVACY_DENYLIST }}
-          WRENDNS_PRIVACY_REQUIRED: ${{ github.repository == 'nbacheller/wrendns' }}
+          WRENDNS_PRIVACY_REQUIRED: ${{ github.repository == 'WrenDNS/wrendns' || github.repository == 'nbacheller/wrendns' }}
 
   # REQ: API-005 — T3.9 AC: the UI type-checks, its API types match docs/api/openapi.json,
   # the bundle stays within 400 KiB gzipped, and the Playwright suite passes against the

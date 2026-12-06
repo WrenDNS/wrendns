@@ -10,6 +10,34 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use wrendns_dhcp::rules::checked::{
+    CheckedState, HeadCompareCtx, HeadTracker, checked_predicate_iter_with_mut,
+    compare_peer_heads_with_mut, grant_checked_flag_with_mut, is_checked_with_mut,
+    recheck_on_unseen_active_with_mut,
+};
+use wrendns_dhcp::rules::clock as prod_clock;
+use wrendns_dhcp::rules::contact::{
+    AckRecord, ElectSnapshot, PeerRecordInfo, answering_with_mut, back_bound_with_iter_mut,
+    contact_a_with_mut, contact_b_with_mut, ext_end_with_mut, has_contact_with_mut,
+    is_active_with_mut, record_ack_with_mut, right_core_with_mut, right_with_mut,
+    should_ack_with_mut,
+};
+use wrendns_dhcp::rules::r#gen::check_record_heads_with_mut;
+use wrendns_dhcp::rules::lease::{
+    ClusterReleaseAction, ClusterRequestAction, ClusterRequestInput, HolderMatch,
+    decide_cluster_release_with_mut, decide_cluster_request_with_mut, reusable_for_address,
+};
+use wrendns_dhcp::rules::pull::{
+    PULL_BATCH_LIMIT, cluster_reuse_deadline_with_mut, decode_wire, encode_pull_batch, encode_wire,
+    merge_row_with_mut,
+};
+use wrendns_dhcp::rules::record::{AdoptOutcome, NewRecordInput, RecordEffect, TakeOverOutcome};
+use wrendns_dhcp::rules::sim_mut::SimMut;
+use wrendns_dhcp::rules::start::is_store_lost_on_empty_with_mut;
+use wrendns_dhcp::rules::wait::{WaitBook, w_len_with_mut, widest_iter_with_mut, wl_len_with_mut};
+use wrendns_dhcp::types::{BootMs, NodeHeads, NodeId as ProdNodeId, NodeRecord};
+
+use crate::bridge;
 use crate::rng::Rng;
 
 /// Milliseconds.
@@ -80,145 +108,224 @@ impl Default for Params {
 }
 
 /// A switch on the model that breaks one rule (section 11: "each rule mutation-checked").
+///
+/// Bit positions match `wrendns_dhcp::rules::sim_mut::SimMutation` 1-to-1 so `Mutations::sim_mut`
+/// passes the active switches directly into the real product pure rule functions.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[repr(u8)]
 pub enum Mutation {
     /// Rule 1: a node that is not the active answers too.
-    ReplicaAnswers,
+    ReplicaAnswers = 0,
     /// Rule 3: contact is always true.
-    NoContactCheck,
+    NoContactCheck = 1,
     /// Rule 3 (a): an acknowledgement counts whatever its age (not only within the last I).
-    AckAnyAge,
+    AckAnyAge = 2,
     /// Rule 3 (a) and rule 7: acknowledgements survive a restart and the clock ID is not compared.
-    KeepAcksAcrossRestart,
+    KeepAcksAcrossRestart = 3,
     /// Rule 3: an acknowledgement from a node that says it is active counts.
-    AckFromActive,
+    AckFromActive = 4,
     /// Rule 3 (a): the acker need not be current (heads), so a node that lost its store counts.
-    AckIgnoresHeads,
+    AckIgnoresHeads = 5,
     /// Rule 4, fact 3: a node without contact still extends ("MCLT from now").
-    ExtendWithoutContact,
+    ExtendWithoutContact = 6,
     /// Rule 5: no W at an activation.
-    NoW,
+    NoW = 7,
     /// Rule 5: W counted from the activation only, not from the last message of the replaced node.
-    WFromActivation,
+    WFromActivation = 8,
     /// Rule 5: W without the isolation delay I.
-    WithoutI,
+    WithoutI = 9,
     /// Rule 6: no Wl at all (lost, restored or older stores wait nothing).
-    NoWl,
+    NoWl = 10,
     /// Rule 5: reuse without the reuse wait.
-    NoReuseWait,
+    NoReuseWait = 11,
     /// Rule 5: the reuse wait counts E only, not every P.
-    ReuseIgnoresP,
+    ReuseIgnoresP = 12,
     /// Rule 5: ABANDONED does not wait the longer.
-    NoAbandonWait,
+    NoAbandonWait = 13,
     /// Rule 6: a node grants from a store that is not checked.
-    NoCheckedRequirement,
+    NoCheckedRequirement = 14,
     /// Rule 6: a node grants from a store that is not current.
-    NoCurrentRequirement,
+    NoCurrentRequirement = 15,
     /// Rule 6: no comparison of the heads (no older-store detection).
-    NoOlderDetection,
+    NoOlderDetection = 16,
     /// Rule 7: a restart keeps every Back.
-    RestartKeepsBack,
+    RestartKeepsBack = 17,
     /// Rule 4: while the store is not checked the active extends INIT-REBOOT and SELECTING too.
-    UncheckedExtendsAnyKind,
+    UncheckedExtendsAnyKind = 18,
     /// Rule 2: a loosening version takes effect when written.
-    LooseningImmediate,
+    LooseningImmediate = 19,
     /// Rule 3: no fencing by a higher epoch.
-    NoFencing,
+    NoFencing = 20,
     /// Rule 2: a new primary drops every other node, not only the record's active.
-    DropEveryone,
+    DropEveryone = 21,
     /// Rule 3 (b): the automatic allowance uses a flag and not the election lease end.
-    IgnoreElectionLease,
+    IgnoreElectionLease = 22,
     /// Rule 2: a lowered MCLT or lease time shortens every wait at once (no windows).
-    NoWindows,
+    NoWindows = 23,
     /// Rule 4: Back uses the current MCLT, not the MCLT stored with the row.
-    BackUsesCurrentMclt,
+    BackUsesCurrentMclt = 24,
     /// Rule 9: a RELEASE counts from anyone.
-    ReleaseFromAnyone,
+    ReleaseFromAnyone = 25,
     /// Rule 5: a RELEASE frees the address at once.
-    ReleaseFreesNow,
+    ReleaseFreesNow = 26,
     /// Rule 5: a restart forgets the waits in progress.
-    WaitsNotKeptAcrossRestart,
+    WaitsNotKeptAcrossRestart = 27,
     /// Rule 8: the lease store commits without a sync, so a power cut loses recent commits.
-    NoFsync,
+    NoFsync = 28,
     /// Rule 2: two records at one epoch from different writers are ordered by counter and adopted.
-    AdoptRecordAtSameEpoch,
+    AdoptRecordAtSameEpoch = 29,
     /// Rule 2: at start the record is rebuilt from configuration, not read from its file.
-    RecordRebuiltAtStart,
+    RecordRebuiltAtStart = 30,
     /// Rule 7: no relay factor (1.004 per relay).
-    NoRelayFactor,
+    NoRelayFactor = 31,
     /// Rule 5/7: no rate margin rho in the reuse wait.
-    NoRho,
+    NoRho = 32,
     /// Rule 2: an acknowledged removal is not needed (only a removal of a node from the set takes
     /// effect when written; the other loosening versions still wait for acknowledgements).
-    RemovalNeedsNoAck,
+    RemovalNeedsNoAck = 33,
     /// Rule 3 (b): the automatic allowance does not test that every node in the set stored a
     /// version with mode automatic and this voter set.
-    ContactBNoStoredVersion,
+    ContactBNoStoredVersion = 34,
     /// Rule 8: a row whose write is older replaces a newer one (the merge can shorten an end).
-    MergeKeepsLastWriter,
+    MergeKeepsLastWriter = 35,
     /// Rule 6: a node's heads do not carry its own G at n = 0 (a never-active node is unknown).
-    HeadsWithoutOwnG,
+    HeadsWithoutOwnG = 36,
     /// Rule 2: a writer that sees another writer's record at its own epoch keeps the right.
-    IgnoreRival,
+    IgnoreRival = 37,
     /// Rule 6: a superseded chain entry does not confirm and starts Wl again at every connection
     /// ("a superseded entry confirms, so the same *G* never starts Wl again").
-    NoSupersession,
+    NoSupersession = 38,
     /// Rule 6 (H1): a member that is not settled (its store was lost, restored or found older less
     /// than Wl ago) still confirms a node's store. This is the break of finding H1.
-    UnsettledConfirms,
+    UnsettledConfirms = 39,
     /// Rule 6 (B2571): no re-check when a node whose record names it active is elected or promoted at
     /// an epoch above the record's epoch + 1. This is the break of finding B2571.
-    NoRecheckAfterUnseenActive,
+    NoRecheckAfterUnseenActive = 40,
     /// Rule 6 (RECLOSS): a store created empty at a start is lost only when the node's record
     /// exists (no first-start marker). This is the break of finding RECLOSS.
-    LostOnlyWithRecord,
+    LostOnlyWithRecord = 41,
     /// Rule 2 and rule 6 (F5): a removed member stops counting at once (no confirm-by time), so
     /// the removal of a member that is not settled ends a not-checked Wl. This is the break of
     /// finding F5.
-    RemovedConfirmsAtOnce,
+    RemovedConfirmsAtOnce = 42,
     /// Rule 2 (F5): only the node that writes the removal keeps the confirm-by time; the other
     /// nodes that store the version do not. Shows that the replication is needed.
-    ConfirmByActiveOnly,
+    ConfirmByActiveOnly = 43,
     /// Rule 2 (F6, C14): the pool's previous lease time and MCLT (kept in configuration beside a
     /// lowering) count in no wait. This is the break of C14 and of its mirror F6.
-    NoPreviousLease,
+    NoPreviousLease = 44,
     /// Rule 6 (finding 3): a start does not clear the checked flag (it survives a restart).
-    CheckedSurvivesStart,
+    CheckedSurvivesStart = 45,
     /// Rule 6 (finding 3): the re-check after an unseen active does not clear the checked flag.
-    CheckedSurvivesRecheck,
+    CheckedSurvivesRecheck = 46,
     /// Rule 2 (seed 12423): a version carries no heads of the writer, so a restore of the writer's
     /// store without the typed action is not shown by its own record.
-    NoHeadsInRecord,
+    NoHeadsInRecord = 47,
     /// Rule 2: the record does not carry the MCLT*w* and Lhw windows (an adopting node gets none).
-    NoWindowsInRecord,
+    NoWindowsInRecord = 48,
 }
 
-/// A set of mutations.
-#[derive(Clone, Debug, Default)]
-pub struct Mutations(BTreeSet<Mutation>);
+impl Mutation {
+    const ALL: [Mutation; 49] = [
+        Mutation::ReplicaAnswers,
+        Mutation::NoContactCheck,
+        Mutation::AckAnyAge,
+        Mutation::KeepAcksAcrossRestart,
+        Mutation::AckFromActive,
+        Mutation::AckIgnoresHeads,
+        Mutation::ExtendWithoutContact,
+        Mutation::NoW,
+        Mutation::WFromActivation,
+        Mutation::WithoutI,
+        Mutation::NoWl,
+        Mutation::NoReuseWait,
+        Mutation::ReuseIgnoresP,
+        Mutation::NoAbandonWait,
+        Mutation::NoCheckedRequirement,
+        Mutation::NoCurrentRequirement,
+        Mutation::NoOlderDetection,
+        Mutation::RestartKeepsBack,
+        Mutation::UncheckedExtendsAnyKind,
+        Mutation::LooseningImmediate,
+        Mutation::NoFencing,
+        Mutation::DropEveryone,
+        Mutation::IgnoreElectionLease,
+        Mutation::NoWindows,
+        Mutation::BackUsesCurrentMclt,
+        Mutation::ReleaseFromAnyone,
+        Mutation::ReleaseFreesNow,
+        Mutation::WaitsNotKeptAcrossRestart,
+        Mutation::NoFsync,
+        Mutation::AdoptRecordAtSameEpoch,
+        Mutation::RecordRebuiltAtStart,
+        Mutation::NoRelayFactor,
+        Mutation::NoRho,
+        Mutation::RemovalNeedsNoAck,
+        Mutation::ContactBNoStoredVersion,
+        Mutation::MergeKeepsLastWriter,
+        Mutation::HeadsWithoutOwnG,
+        Mutation::IgnoreRival,
+        Mutation::NoSupersession,
+        Mutation::UnsettledConfirms,
+        Mutation::NoRecheckAfterUnseenActive,
+        Mutation::LostOnlyWithRecord,
+        Mutation::RemovedConfirmsAtOnce,
+        Mutation::ConfirmByActiveOnly,
+        Mutation::NoPreviousLease,
+        Mutation::CheckedSurvivesStart,
+        Mutation::CheckedSurvivesRecheck,
+        Mutation::NoHeadsInRecord,
+        Mutation::NoWindowsInRecord,
+    ];
+
+    #[inline]
+    const fn bit(self) -> u64 {
+        1u64 << (self as u8)
+    }
+}
+
+/// A set of mutations (O(1) bitmask mirroring `wrendns_dhcp::rules::sim_mut::SimMut`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mutations(u64);
 
 impl Mutations {
     /// No mutation.
-    pub fn none() -> Self {
-        Mutations(BTreeSet::new())
+    pub const fn none() -> Self {
+        Mutations(0)
     }
     /// One mutation.
-    pub fn of(m: Mutation) -> Self {
-        Mutations(std::iter::once(m).collect())
+    pub const fn of(m: Mutation) -> Self {
+        Mutations(m.bit())
     }
     /// Adds a mutation.
     #[must_use]
-    pub fn with(mut self, m: Mutation) -> Self {
-        self.0.insert(m);
-        self
+    pub const fn with(self, m: Mutation) -> Self {
+        Mutations(self.0 | m.bit())
     }
     /// Whether `m` is on.
-    pub fn has(&self, m: Mutation) -> bool {
-        self.0.contains(&m)
+    #[inline]
+    pub const fn has(&self, m: Mutation) -> bool {
+        (self.0 & m.bit()) != 0
+    }
+    /// Converts to the product crate's [`SimMut`] bitmask.
+    #[inline]
+    pub const fn sim_mut(&self) -> SimMut {
+        #[cfg(feature = "sim-mutations")]
+        {
+            SimMut::from_bits(self.0)
+        }
+        #[cfg(not(feature = "sim-mutations"))]
+        {
+            SimMut::NONE
+        }
     }
     /// The mutations on.
     pub fn list(&self) -> Vec<Mutation> {
-        self.0.iter().copied().collect()
+        Mutation::ALL
+            .iter()
+            .copied()
+            .filter(|m| self.has(*m))
+            .collect()
     }
 }
 
@@ -347,10 +454,8 @@ pub struct ChainEntry {
 pub struct Store {
     /// Every write held, per G, by n.
     pub held: BTreeMap<Gen, BTreeMap<u64, WriteRec>>,
-    /// "the highest it holds with no gap", per G.
-    pub head: BTreeMap<Gen, u64>,
-    /// "the highest *n* announced to it", per G.
-    pub announced: BTreeMap<Gen, u64>,
+    /// Per-generation `(announced, held)` heads maintained by the real product [`HeadTracker`].
+    pub(crate) tracker: HeadTracker,
     /// The merged rows.
     pub rows: BTreeMap<Addr, Row>,
     /// The reuse deadline of each address (rule 5, Reuse).
@@ -373,8 +478,7 @@ impl Store {
     fn new(owner: NodeId, g: u32, mark: Ms) -> Self {
         Store {
             held: BTreeMap::new(),
-            head: BTreeMap::new(),
-            announced: BTreeMap::new(),
+            tracker: HeadTracker::default(),
             rows: BTreeMap::new(),
             reuse: BTreeMap::new(),
             waits: Vec::new(),
@@ -497,6 +601,8 @@ pub enum StoreState {
 pub struct Disk {
     /// The serving record (its own fsynced file).
     pub record: Option<Record>,
+    /// Product `NodeRecord` mirror kept in sync with `record` for zero-alloc hot rule reads.
+    pub(crate) prod_rec: Option<NodeRecord>,
     /// Versions written and not yet in effect.
     pub pending: Vec<Pend>,
     /// Superseded MCLT values with the end of their window (rule 2).
@@ -549,6 +655,18 @@ pub struct Disk {
     pub shadow: Option<Box<Store>>,
 }
 
+impl Disk {
+    /// Clears the record file and its side windows/deadlines (used by `Ev::RecordLost` / `DiskLost`).
+    pub fn lose_record(&mut self) {
+        self.record = None;
+        self.prod_rec = None;
+        self.l_hist.clear();
+        self.mclt_hist.clear();
+        self.removed_until.clear();
+        self.pending.clear();
+    }
+}
+
 /// A message between nodes. Every message carries the sender's epoch, role and heads (rule 3).
 #[derive(Clone, Debug)]
 pub struct Msg {
@@ -567,7 +685,7 @@ pub struct Msg {
     /// The sender's own n at the send ("every *n* written before the send").
     pub n_at_send: u64,
     /// The sender's heads, its own current G always included.
-    pub heads: Heads,
+    pub heads: NodeHeads,
     /// Rule 6: whether the sender is settled (its store is readable and its settle deadline passed).
     pub settled: bool,
     /// Rule 2 (F5): how long its settle deadline still lies ahead, as a duration (zero if settled).
@@ -575,7 +693,7 @@ pub struct Msg {
     /// The sender's stored record: (e, v, automatic, voters).
     pub rec_info: Option<(u64, u64, bool, u32)>,
     /// The versions the sender sends (it travels on the lease stream).
-    pub recs: Vec<Record>,
+    pub recs: Vec<NodeRecord>,
     /// The body.
     pub body: Body,
 }
@@ -867,7 +985,7 @@ pub struct Elect {
 #[derive(Clone, Debug, Default)]
 pub struct Peer {
     /// Its last heads.
-    pub heads: Heads,
+    pub heads: NodeHeads,
     /// Its stored record (e, v, automatic, voters).
     pub rec: Option<(u64, u64, bool, u32)>,
     /// When a message of it last arrived (local).
@@ -893,12 +1011,14 @@ pub struct Node {
     pub rate: f64,
     clock_ctr: u64,
     // ---- memory (lost at a restart) ----
-    /// Acknowledgements received.
-    pub acks: BTreeMap<NodeId, AckRec>,
+    /// Acknowledgements received (real product [`AckRecord`] map).
+    pub(crate) prod_acks: BTreeMap<ProdNodeId, AckRecord>,
     /// Peers' last state.
     pub peers: BTreeMap<NodeId, Peer>,
+    /// Peers' last stored record info (real product [`PeerRecordInfo`] map).
+    pub(crate) peer_recs: BTreeMap<ProdNodeId, PeerRecordInfo>,
     /// Members that confirmed the store (rule 6, checked).
-    pub confirmed: BTreeSet<NodeId>,
+    pub(crate) prod_confirmed: BTreeSet<ProdNodeId>,
     /// Rule 6: "Checked is a flag every start clears": set when the predicate holds (every eligible
     /// member confirmed, every confirm-by time passed), cleared only at a start or at a re-check.
     pub checked: bool,
@@ -908,6 +1028,8 @@ pub struct Node {
     pub rival: bool,
     /// The election snapshot.
     pub elect: Option<Elect>,
+    /// Product [`ElectSnapshot`] mirror kept in sync with `elect`.
+    pub(crate) prod_elect: Option<ElectSnapshot>,
     /// End of start-up listen-only.
     pub listen_until: Ms,
     /// Whether this process started (for listen-only).
@@ -915,7 +1037,7 @@ pub struct Node {
     /// Outstanding pulls: (peer, G) -> time.
     pub pulls: BTreeMap<(NodeId, Gen), Ms>,
     /// Whether this node's acknowledgements counted at a writer for rows it lacks (rule 6).
-    pub counted: BTreeMap<NodeId, bool>,
+    pub(crate) prod_counted: BTreeMap<ProdNodeId, bool>,
     /// The role in the cluster (primary or not).
     pub primary: bool,
     /// The node's current epoch.
@@ -947,12 +1069,17 @@ impl Node {
     pub fn new(id: NodeId, rate: f64, rng: &mut Rng, record: Option<Record>) -> Node {
         let g = rng.next_u64() as u32;
         let mut store = Store::new(id, g, 0);
-        store.announced.insert(store.cur_g, 0);
+        store
+            .tracker
+            .announced
+            .insert(bridge::gen_to_prod(store.cur_g), 0);
+        let prod_rec = record.as_ref().map(bridge::rec_to_prod);
         Node {
             id,
             up: false,
             disk: Disk {
                 record,
+                prod_rec,
                 pending: Vec::new(),
                 mclt_hist: Vec::new(),
                 l_hist: Vec::new(),
@@ -980,17 +1107,19 @@ impl Node {
             },
             rate,
             clock_ctr: 0,
-            acks: BTreeMap::new(),
+            prod_acks: BTreeMap::new(),
             peers: BTreeMap::new(),
-            confirmed: BTreeSet::new(),
+            peer_recs: BTreeMap::new(),
+            prod_confirmed: BTreeSet::new(),
             checked: false,
             offers: BTreeMap::new(),
             rival: false,
             elect: None,
+            prod_elect: None,
             listen_until: 0,
             reached: BTreeSet::new(),
             pulls: BTreeMap::new(),
-            counted: BTreeMap::new(),
+            prod_counted: BTreeMap::new(),
             primary: false,
             epoch: 1,
             next_try: 0,
@@ -1038,61 +1167,44 @@ impl Node {
 
     /// Quantities: "MCLTw: The largest MCLT in use now or within the last MCLT (rule 2)".
     pub fn mclt_w(&self, cx: &Cx) -> Ms {
-        let now = self.now(cx);
+        let now = BootMs::new(self.now(cx));
         let base = self.rec().map_or(cx.prm.mclt, |r| r.mclt);
-        // Rule 2 (F6): the pool's previous MCLT counts while it is set, with or without a record.
-        let prev = if cx.mu.has(Mutation::NoPreviousLease) {
-            None
-        } else {
-            self.disk.prev_mclt
-        };
-        self.disk
-            .mclt_hist
-            .iter()
-            .filter(|(_, u)| *u > now)
-            .map(|(v, _)| *v)
-            .chain(prev)
-            .fold(base, Ms::max)
+        widest_iter_with_mut(
+            base,
+            self.disk
+                .mclt_hist
+                .iter()
+                .map(|&(v, u)| (v, BootMs::new(u))),
+            self.disk.prev_mclt,
+            now,
+            cx.mu.sim_mut(),
+        )
     }
 
     /// Quantities: "Lhw is the largest lease time in use now or within the last Lhw (rule 2)".
     pub fn lhw(&self, cx: &Cx) -> Ms {
-        let now = self.now(cx);
+        let now = BootMs::new(self.now(cx));
         // Without a record file the node knows only the lease time in its configuration file.
         let base = self
             .rec()
             .map_or(self.disk.cfg_lease.unwrap_or(cx.prm.lease), |r| r.lease);
-        // Rule 2 (F6): the pool's previous lease time counts while it is set, with or without a
-        // record file.
-        let prev = if cx.mu.has(Mutation::NoPreviousLease) {
-            None
-        } else {
-            self.disk.prev_lease
-        };
-        self.disk
-            .l_hist
-            .iter()
-            .filter(|(_, u)| *u > now)
-            .map(|(v, _)| *v)
-            .chain(prev)
-            .fold(base, Ms::max)
+        widest_iter_with_mut(
+            base,
+            self.disk.l_hist.iter().map(|&(v, u)| (v, BootMs::new(u))),
+            self.disk.prev_lease,
+            now,
+            cx.mu.sim_mut(),
+        )
     }
 
     /// The waits: "W | (MCLTw + I) × (1 + ρ) + D: about 15½ minutes".
     pub fn w_len(&self, cx: &Cx) -> Ms {
-        let i = if cx.mu.has(Mutation::WithoutI) {
-            0
-        } else {
-            I_MS
-        };
-        let rho = if cx.mu.has(Mutation::NoRho) { 0.0 } else { RHO };
-        (((self.mclt_w(cx) + i) as f64) * (1.0 + rho)) as Ms + D_MS
+        w_len_with_mut(self.mclt_w(cx), cx.mu.sim_mut())
     }
 
     /// The waits: "Wl | (Lhw + I) × (1 + ρ) + D: about 24 h 15 min".
     pub fn wl_len(&self, cx: &Cx) -> Ms {
-        let rho = if cx.mu.has(Mutation::NoRho) { 0.0 } else { RHO };
-        (((self.lhw(cx) + I_MS) as f64) * (1.0 + rho)) as Ms + D_MS
+        wl_len_with_mut(self.lhw(cx), cx.mu.sim_mut())
     }
 
     // ------------------------------------------------------------------ rule 5: waits
@@ -1206,33 +1318,27 @@ impl Node {
     /// Rule 6: "In a cluster it is set when every eligible member that the record does not list as
     /// non-serving confirmed the store". A single node sets it at once.
     pub fn is_checked(&self, cx: &Cx) -> bool {
-        cx.mu.has(Mutation::NoCheckedRequirement) || cx.cfg.single || self.checked
+        is_checked_with_mut(self.checked, cx.cfg.single, cx.mu.sim_mut())
     }
 
     /// Rule 6: the predicate that sets the flag: every eligible member that the record does not list
     /// as non-serving confirmed the store and the confirm-by time of every removed member passed.
-    /// It is worked out when a member confirms and at each tick, never at each use: a later version
-    /// clears nothing.
     fn checked_predicate(&self, cx: &Cx) -> bool {
-        let Some(rec) = self.rec() else { return false };
-        let now = self.now(cx);
-        // Rule 6 (F5): "and the confirm-by time of every member the record lists as removed
-        // (rule 2) has passed".
-        let removed_done = cx.mu.has(Mutation::RemovedConfirmsAtOnce)
-            || rec
-                .removed
-                .iter()
-                .filter(|m| **m != self.id)
-                .all(|m| self.disk.removed_until.get(m).is_none_or(|u| now >= *u));
-        removed_done
-            && cx
-                .cfg
-                .members
-                .iter()
-                .filter(|m| {
-                    **m != self.id && !rec.nonserving.contains(m) && !rec.removed.contains(m)
-                })
-                .all(|m| self.confirmed.contains(m))
+        checked_predicate_iter_with_mut(
+            bridge::node_to_prod(self.id),
+            cx.cfg.members.iter().map(|&m| bridge::node_to_prod(m)),
+            self.disk.prod_rec.as_ref(),
+            &self.prod_confirmed,
+            |m| {
+                self.disk
+                    .removed_until
+                    .get(&bridge::prod_to_node(m))
+                    .copied()
+                    .map(BootMs::new)
+            },
+            BootMs::new(self.now(cx)),
+            cx.mu.sim_mut(),
+        )
     }
 
     /// Rule 6: sets the flag when the predicate holds.
@@ -1242,357 +1348,290 @@ impl Node {
         }
     }
 
-    /// Decision 13 (a) (rule 5: "Wl for a store lost, unreadable, restored, not checked (decision 13)"):
-    /// a node that is not checked may grant new addresses once the Wl that started for "not checked"
-    /// has ended (section 1.1: "new devices after up to 24 h 15 min" when a node never returns).
+    /// Decision 13 (a): a node that is not checked may grant new addresses once the Wl that
+    /// started for "not checked" has ended.
     pub fn grant_checked(&self, cx: &Cx) -> bool {
         let now = self.now(cx);
-        self.is_checked(cx)
-            || self
-                .disk
-                .store
-                .waits
-                .iter()
-                .any(|w| w.long && w.cause == NOT_CHECKED && w.until <= now)
+        let not_checked_ended = self
+            .disk
+            .store
+            .waits
+            .iter()
+            .any(|w| w.long && w.cause == NOT_CHECKED && w.until <= now);
+        grant_checked_flag_with_mut(
+            self.checked,
+            cx.cfg.single,
+            not_checked_ended,
+            cx.mu.sim_mut(),
+        )
     }
 
     /// Rule 6: "**Current**: for every *G* it has heard of, the store holds every *n* announced to it
     /// with no gap, and its record names the node."
     pub fn is_current(&self, cx: &Cx) -> bool {
-        if cx.mu.has(Mutation::NoCurrentRequirement) {
-            return true;
-        }
-        let named = self.rec().is_some_and(|r| r.names(self.id));
-        let st = &self.disk.store;
-        named
-            && st
-                .announced
-                .iter()
-                .all(|(g, a)| st.head.get(g).copied().unwrap_or(0) >= *a)
+        self.disk.store.tracker.is_current_with_mut(
+            bridge::node_to_prod(self.id),
+            self.disk.prod_rec.as_ref(),
+            cx.mu.sim_mut(),
+        )
     }
 
-    /// Rule 6: "At every start a node takes a new random *G* ... and adds the previous one to its
-    /// *chain*", and "Every message carries the sender's heads, its own current *G* always included,
+    /// Rule 6: "Every message carries the sender's heads, its own current *G* always included,
     /// at *n* = 0 before its first write".
-    fn my_heads(&self, cx: &Cx) -> Heads {
-        let st = &self.disk.store;
-        let mut h = Heads::new();
-        for (g, a) in &st.announced {
-            h.insert(*g, (*a, st.head.get(g).copied().unwrap_or(0)));
-        }
-        for g in st.head.keys() {
-            h.entry(*g).or_insert((0, st.head[g]));
-        }
-        if cx.mu.has(Mutation::HeadsWithoutOwnG) {
-            if st.cur_n == 0 {
-                h.remove(&st.cur_g);
-            }
-        } else {
-            h.entry(st.cur_g).or_insert((0, st.cur_n));
-        }
-        h
+    fn my_heads(&self, cx: &Cx) -> NodeHeads {
+        let gens = bridge::gens_to_prod(self);
+        self.disk
+            .store
+            .tracker
+            .my_heads_with_mut(&gens, cx.mu.sim_mut())
     }
 
-    /// Rule 6: "The comparison runs again on every connection, before any acknowledgement from that
-    /// peer counts". A higher *n* for a *G* of the chain, or a *G* for this node that is neither
-    /// current nor in the chain, means the store is older: "the node stops first grants and reuse
-    /// (renewals go on, rule 4), pulls, and waits Wl from that moment"; the *G* is added to the chain
-    /// as superseded.
-    fn compare_heads(&mut self, cx: &mut Cx, from: NodeId, heads: &Heads, sender_settled: bool) {
+    /// Rule 6: compares peer heads against local generation chain & held heads (driving
+    /// `wrendns_dhcp::rules::checked::compare_peer_heads_with_mut`).
+    fn compare_heads(
+        &mut self,
+        cx: &mut Cx,
+        from: NodeId,
+        peer_heads: &NodeHeads,
+        sender_settled: bool,
+    ) {
         let now = self.now(cx);
-        for (g, (a, h)) in heads {
-            let hi = (*a).max(*h);
-            let e = self.disk.store.announced.entry(*g).or_insert(0);
-            if hi > *e {
-                *e = hi;
-            }
-        }
-        let mut confirmed = false;
-        let mut older: Vec<(Gen, u64)> = Vec::new();
-        let cur = self.disk.store.cur_g;
-        if !cx.mu.has(Mutation::NoOlderDetection) {
-            for (g, (a, h)) in heads {
-                if g.owner != self.id {
-                    continue;
-                }
-                let n = (*a).max(*h);
-                if *g == cur {
-                    confirmed = true;
-                } else if let Some(c) = self.disk.store.chain.iter_mut().find(|c| c.g == *g) {
-                    if n <= c.end_n && !(c.superseded && cx.mu.has(Mutation::NoSupersession)) {
-                        confirmed = true;
-                    } else if c.superseded && !cx.mu.has(Mutation::NoSupersession) {
-                        c.end_n = n;
-                        confirmed = true;
-                    } else {
-                        // Also NoSupersession: a superseded entry does not confirm; Wl again.
-                        older.push((*g, n));
-                    }
-                } else {
-                    older.push((*g, n));
-                }
-            }
+        let members: Vec<u32> = cx
+            .cfg
+            .members
+            .iter()
+            .map(|&m| bridge::node_to_prod(m))
+            .collect();
+        let removed_until = if self.disk.removed_until.is_empty() {
+            BTreeMap::new()
         } else {
-            confirmed = true;
+            bridge::removed_until_to_boot(&self.disk.removed_until)
+        };
+        let is_active = self.is_active(cx);
+        let mut gens = bridge::gens_to_prod(self);
+        let mut checked = CheckedState {
+            confirmed: std::mem::take(&mut self.prod_confirmed),
+            checked: self.checked,
+            counted: std::mem::take(&mut self.prod_counted),
+        };
+        let out = {
+            let ctx = HeadCompareCtx {
+                own: bridge::node_to_prod(self.id),
+                from: bridge::node_to_prod(from),
+                sender_settled,
+                is_active,
+                is_single: cx.cfg.single,
+                members: &members,
+                rec: self.disk.prod_rec.as_ref(),
+                removed_until: &removed_until,
+                now: BootMs::new(now),
+            };
+            compare_peer_heads_with_mut(
+                &ctx,
+                peer_heads,
+                &mut gens,
+                &mut self.disk.store.tracker,
+                &mut checked,
+                cx.mu.sim_mut(),
+            )
+        };
+        if gens.chain.len() != self.disk.store.chain.len()
+            || gens
+                .chain
+                .iter()
+                .zip(&self.disk.store.chain)
+                .any(|(a, b)| a.superseded != b.superseded)
+        {
+            bridge::apply_prod_gens(self, &gens);
         }
-        if older.is_empty() {
-            // Rule 6 (H1): only a settled member confirms; a message from a member that is not
-            // settled neither adds nor removes a confirmation.
-            if confirmed && (sender_settled || cx.mu.has(Mutation::UnsettledConfirms)) {
-                self.confirmed.insert(from);
-                self.latch_checked(cx);
-            }
-        } else {
-            for (g, n) in older {
-                if let Some(c) = self.disk.store.chain.iter_mut().find(|c| c.g == g) {
-                    c.end_n = n;
-                    c.superseded = true;
-                } else {
-                    self.disk.store.chain.push(ChainEntry {
-                        g,
-                        end_n: n,
-                        superseded: true,
-                        placeholder: false,
-                    });
-                }
-                self.log(cx, || {
-                    format!("store found older: n{from} holds {g:?} up to {n}")
-                });
-                self.start_wait(cx, true, format!("{OLDER_PREFIX}{g:?}"), now, None);
-            }
-            self.confirmed.clear();
-            self.counted.clear();
+        self.prod_confirmed = checked.confirmed;
+        self.checked = checked.checked;
+        self.prod_counted = checked.counted;
+        for f in out.older_findings {
+            let g = bridge::prod_to_gen(f.g);
+            self.log(cx, || {
+                format!("store found older: n{from} holds {g:?} up to {}", f.n)
+            });
+            self.start_wait(cx, true, format!("{OLDER_PREFIX}{g:?}"), now, None);
         }
-        // Rule 6: "An active that sees a head above what it holds for another *G* has met another
-        // writer: the first case." (W from that moment.)
-        if self.is_active(cx) && !cx.cfg.single {
-            for (g, (a, h)) in heads {
-                if g.owner == self.id {
-                    continue;
-                }
-                let hi = (*a).max(*h);
-                if hi > self.disk.store.head.get(g).copied().unwrap_or(0) {
-                    self.start_wait(cx, false, format!("other writer {g:?}"), now, None);
-                }
-            }
+        for g in out.other_writers {
+            let g = bridge::prod_to_gen(g);
+            self.start_wait(cx, false, format!("other writer {g:?}"), now, None);
         }
     }
 
     // ------------------------------------------------------------------ rule 1: the answering node
 
-    /// Whether the node holds the primary role, is named as active in its own record and, when the
-    /// record says automatic, holds a live election lease (without the listen-only and store tests).
-    ///
-    /// Rule 1: "The *active* holds the cluster primary role ... and is named as active in its own
-    /// serving record; when that record says automatic, it must also hold a live election lease
-    /// (rule 3)."
+    /// Rule 1: active node holding primary role, named active in record, and live election lease
+    /// when record says automatic.
     pub fn is_active(&self, cx: &Cx) -> bool {
-        let Some(rec) = self.rec() else { return false };
-        if !self.up || rec.active != self.id {
-            return false;
-        }
-        if cx.cfg.single {
-            return true;
-        }
-        if !self.primary {
-            return false;
-        }
-        if rec.automatic && !cx.mu.has(Mutation::IgnoreElectionLease) && !self.elect_live(cx, rec) {
-            return false;
-        }
-        true
+        is_active_with_mut(
+            self.up,
+            bridge::node_to_prod(self.id),
+            self.primary,
+            cx.cfg.single,
+            self.disk.prod_rec.as_ref(),
+            self.prod_elect.as_ref(),
+            self.clock.id,
+            self.epoch,
+            BootMs::new(self.now(cx)),
+            cx.mu.sim_mut(),
+        )
     }
 
-    fn elect_live(&self, cx: &Cx, rec: &Record) -> bool {
-        let now = self.now(cx);
-        self.elect.as_ref().is_some_and(|e| {
-            e.clock == self.clock.id
-                && e.epoch == self.epoch
-                && e.voters == rec.voters
-                && now < e.lease_until
-        })
-    }
-
-    /// Rule 1 and rule 6: "At every start a node answers nothing (listen-only) until it has read its
-    /// record and store and, in a cluster, tried for up to I to reach every eligible member."
+    /// Rule 1 and rule 6: start-up listen-only completed.
     pub fn listening_done(&self, cx: &Cx) -> bool {
         cx.cfg.single || self.now(cx) >= self.listen_until
     }
 
-    /// Whether the node answers DHCP at all (rule 1: "Only the active node answers any DHCP message;
-    /// every other node is silent for every message type").
+    /// Rule 1: whether this node answers DHCP messages at all.
     pub fn answering(&self, cx: &Cx) -> bool {
-        if !self.up || self.disk.store_state != StoreState::Ok || !self.listening_done(cx) {
-            return false;
-        }
-        if cx.mu.has(Mutation::ReplicaAnswers) {
-            return self.rec().is_some();
-        }
-        self.is_active(cx)
+        answering_with_mut(
+            self.up,
+            self.disk.store_state == StoreState::Ok,
+            self.listening_done(cx),
+            self.is_active(cx),
+            self.disk.prod_rec.is_some(),
+            cx.mu.sim_mut(),
+        )
     }
 
     // ------------------------------------------------------------------ rule 3: contact and the right
 
-    /// Rule 3 (a): "Every node in its set acknowledged, as a non-active node at this node's epoch, a
-    /// message this node sent within the last I ... it counts only with this process's clock ID, a
-    /// send time not later than now, and an acknowledging node that is current: its heads reach the
-    /// heads in the version that added it and, for this node's own *G*, every *n* written before the
-    /// send. ... With an empty set the rule holds at once."
+    /// Rule 3 (a): base contact rule, valid in every mode.
     pub fn contact_a(&self, cx: &Cx) -> bool {
-        let Some(rec) = self.rec() else { return false };
-        let now = self.now(cx);
-        rec.set
-            .iter()
-            .all(|m| self.ack_counts(cx, rec, *m, now, I_MS))
-    }
-
-    fn ack_counts(&self, cx: &Cx, rec: &Record, m: NodeId, now: Ms, window: Ms) -> bool {
-        let Some(a) = self.acks.get(&m) else {
+        let Some(rec) = self.disk.prod_rec.as_ref() else {
             return false;
         };
-        let keep = cx.mu.has(Mutation::KeepAcksAcrossRestart);
-        if !keep && a.clock != self.clock.id {
-            return false;
-        }
-        if !keep && a.send > now {
-            return false;
-        }
-        if !cx.mu.has(Mutation::AckAnyAge) && a.send < now - window {
-            return false;
-        }
-        if a.epoch != self.epoch {
-            return false;
-        }
-        if a.active && !cx.mu.has(Mutation::AckFromActive) {
-            return false;
-        }
-        if cx.mu.has(Mutation::AckIgnoresHeads) {
-            return true;
-        }
-        let own = a.heads.get(&self.disk.store.cur_g).map_or(0, |x| x.1);
-        if own < a.n_at_send {
-            return false;
-        }
-        if let Some(added) = rec.added.get(&m) {
-            for (g, n) in added {
-                if a.heads.get(g).map_or(0, |x| x.1) < *n {
-                    return false;
-                }
-            }
-        }
-        true
+        contact_a_with_mut(
+            rec,
+            &self.prod_acks,
+            self.clock.id,
+            self.epoch,
+            bridge::gen_to_prod(self.disk.store.cur_g),
+            BootMs::new(self.now(cx)),
+            cx.mu.sim_mut(),
+        )
     }
 
-    /// Rule 3 (b): "Its record says automatic, every node in its set stored a version with mode
-    /// automatic and this voter set, its running election uses the record's voter set, and its
-    /// election lease has not ended."
+    /// Rule 3 (b): automatic allowance.
     pub fn contact_b(&self, cx: &Cx) -> bool {
-        let Some(rec) = self.rec() else { return false };
-        if !rec.automatic {
+        let Some(rec) = self.disk.prod_rec.as_ref() else {
             return false;
-        }
-        if !cx.mu.has(Mutation::IgnoreElectionLease) && !self.elect_live(cx, rec) {
-            return false;
-        }
-        rec.set.iter().all(|m| {
-            cx.mu.has(Mutation::ContactBNoStoredVersion)
-                || self
-                    .peers
-                    .get(m)
-                    .and_then(|p| p.rec)
-                    .is_some_and(|(_, _, auto, vs)| auto && vs == rec.voters)
-        })
+        };
+        contact_b_with_mut(
+            rec,
+            self.prod_elect.as_ref(),
+            &self.peer_recs,
+            self.clock.id,
+            self.epoch,
+            BootMs::new(self.now(cx)),
+            cx.mu.sim_mut(),
+        )
     }
 
     /// Rule 3: "A node has *contact* when one of these holds: (a) ... (b) ...".
     pub fn has_contact(&self, cx: &Cx) -> bool {
-        cx.mu.has(Mutation::NoContactCheck) || self.contact_a(cx) || self.contact_b(cx)
+        has_contact_with_mut(
+            self.disk.prod_rec.as_ref(),
+            &self.prod_acks,
+            self.prod_elect.as_ref(),
+            &self.peer_recs,
+            self.clock.id,
+            self.epoch,
+            bridge::gen_to_prod(self.disk.store.cur_g),
+            BootMs::new(self.now(cx)),
+            cx.mu.sim_mut(),
+        )
     }
 
-    /// Rule 3: "A node holds **the right to grant** when it is the active (rule 1), has contact, its
-    /// store is checked and current (rule 6), it is in no wait (rule 5), and it has seen no other
-    /// writer's record at its own epoch (rule 2)."
+    /// Rule 3: full right to grant.
     pub fn right(&self, cx: &Cx) -> bool {
-        self.answering(cx)
-            && self.has_contact(cx)
-            && self.grant_checked(cx)
-            && self.is_current(cx)
-            && !self.in_wait(cx)
-            && (!self.rival || cx.mu.has(Mutation::IgnoreRival))
+        right_with_mut(
+            self.answering(cx),
+            self.has_contact(cx),
+            self.grant_checked(cx),
+            self.is_current(cx),
+            self.in_wait(cx),
+            self.rival,
+            cx.mu.sim_mut(),
+        )
     }
 
-    /// The right ignoring the waits (for P6: "Two nodes never hold the right at the same moment,
-    /// except a new active during its wait W").
+    /// The right ignoring the waits (for P6).
     pub fn right_core(&self, cx: &Cx) -> bool {
-        self.answering(cx)
-            && self.has_contact(cx)
-            && self.grant_checked(cx)
-            && self.is_current(cx)
-            && (!self.rival || cx.mu.has(Mutation::IgnoreRival))
+        right_core_with_mut(
+            self.answering(cx),
+            self.has_contact(cx),
+            self.grant_checked(cx),
+            self.is_current(cx),
+            self.rival,
+            cx.mu.sim_mut(),
+        )
     }
 
     // ------------------------------------------------------------------ rule 4: bounded leases
 
-    /// Rule 4: "*B*ack is, over the nodes of the set, the smallest *P* + MCLT (the MCLT stored in the
-    /// row) of the latest row of this lease that each node holds, as its acknowledgements and latest
-    /// heads show. ... a node just added, or whose heads show a lost store, gives no *B*ack until it
-    /// holds a row. With an empty set it has no limit."
+    /// Rule 4: `*B*ack` over every node in `rec.set` (zero-allocation over `store.held`).
     pub fn back(&self, cx: &Cx, addr: Addr) -> Option<Option<Ms>> {
-        let rec = self.rec()?;
-        if rec.set.is_empty() {
-            return Some(None);
-        }
-        let mut best: Option<Ms> = None;
-        for m in &rec.set {
-            let a = self.acks.get(m)?;
-            let mut latest: Option<&WriteRec> = None;
-            for (g, log) in &self.disk.store.held {
-                let head = a.heads.get(g).map_or(0, |x| x.1);
-                for (n, w) in log {
-                    if *n <= head && w.addr == addr {
-                        let better = match latest {
-                            None => true,
-                            Some(l) => w.ord.cmp_to(&l.ord) == Some(Ordering::Greater),
-                        };
-                        if better {
-                            latest = Some(w);
+        let rec = self.disk.prod_rec.as_ref()?;
+        back_bound_with_iter_mut(
+            rec,
+            &self.prod_acks,
+            |a| {
+                let mut latest: Option<&WriteRec> = None;
+                for (g, log) in &self.disk.store.held {
+                    let head = a
+                        .heads
+                        .get(&bridge::gen_to_prod(*g))
+                        .map_or(0, |hp| hp.held);
+                    for (n, w) in log {
+                        if *n <= head && w.addr == addr {
+                            let better = match latest {
+                                None => true,
+                                Some(l) => w.ord.cmp_to(&l.ord) == Some(Ordering::Greater),
+                            };
+                            if better {
+                                latest = Some(w);
+                            }
                         }
                     }
                 }
-            }
-            let l = latest?;
-            let mclt = if cx.mu.has(Mutation::BackUsesCurrentMclt) {
-                rec.mclt
-            } else {
-                l.mclt
-            };
-            let v = l.p + mclt;
-            best = Some(best.map_or(v, |b| b.min(v)));
-        }
-        Some(best)
+                latest.map(|l| (BootMs::new(l.p), l.mclt))
+            },
+            cx.mu.sim_mut(),
+        )
+        .map(|opt| opt.map(BootMs::get))
     }
 
-    /// Rule 4: "an extension ... ends at most max(*B*ack, now + MCLT), and past now + MCLT only when
-    /// the store is checked and current and every node in the set acknowledged within the last I
-    /// (rule 3 (a)'s test, under (b) too)."
+    /// Rule 4: maximum allowed end `E` for an extension.
     fn ext_end(&self, cx: &Cx, addr: Addr, restricted: bool) -> Ms {
-        let now = self.now(cx);
-        let rec = self.rec();
-        let (mclt, l) = rec.map_or((cx.prm.mclt, cx.prm.lease), |r| (r.mclt, r.lease));
-        let short = now + mclt.min(l);
-        if restricted || !(self.is_checked(cx) && self.is_current(cx) && self.contact_a(cx)) {
-            if cx.mu.has(Mutation::RestartKeepsBack) {
-                if let Some(b) = self.kept_back.get(&addr) {
-                    return short.max((now + l).min(*b));
-                }
-            }
-            return short;
-        }
-        match self.back(cx, addr) {
-            Some(None) => now + l,
-            Some(Some(b)) => (now + l).min(b.max(now + mclt)),
-            None => short,
-        }
+        let now = BootMs::new(self.now(cx));
+        let (mclt, l) = self
+            .rec()
+            .map_or((cx.prm.mclt, cx.prm.lease), |r| (r.mclt, r.lease));
+        let checked = self.is_checked(cx);
+        let current = self.is_current(cx);
+        let ca = self.contact_a(cx);
+        let back = if !restricted && checked && current && ca {
+            self.back(cx, addr).map(|o| o.map(BootMs::new))
+        } else {
+            None
+        };
+        let kept = self.kept_back.get(&addr).copied().map(BootMs::new);
+        ext_end_with_mut(
+            now,
+            mclt,
+            l,
+            restricted,
+            checked,
+            current,
+            ca,
+            back,
+            kept,
+            cx.mu.sim_mut(),
+        )
+        .get()
     }
 
     fn row_active_for(&self, cx: &Cx, addr: Addr) -> Option<ClientId> {
@@ -1612,26 +1651,23 @@ impl Node {
         })
     }
 
-    /// Rule 5, Reuse: "An address goes to another client only when it is ACTIVE for nobody and not
-    /// in conflict, the node holds the right, and its reuse deadline has passed ... The same client
-    /// gets its own address back without the wait."
+    /// Rule 5, Reuse: delegates to `wrendns_dhcp::rules::lease::reusable_for_address`.
     fn reusable_for(&self, cx: &Cx, addr: Addr, c: ClientId) -> bool {
-        let now = self.now(cx);
-        if self.row_active_for(cx, addr).is_some() || self.conflict(cx, addr) {
-            return false;
-        }
-        match self.disk.store.rows.get(&addr) {
-            Some(r) if r.client == Some(c) && r.state != State::Abandoned => true,
-            _ => {
-                now >= self
-                    .disk
-                    .store
-                    .reuse
-                    .get(&addr)
-                    .copied()
-                    .unwrap_or(i64::MIN)
-            }
-        }
+        let now = BootMs::new(self.now(cx));
+        let same_client_not_abandoned = self
+            .disk
+            .store
+            .rows
+            .get(&addr)
+            .is_some_and(|r| r.client == Some(c) && r.state != State::Abandoned);
+        let reuse_until = self.disk.store.reuse.get(&addr).copied().map(BootMs::new);
+        reusable_for_address(
+            self.row_active_for(cx, addr).is_some(),
+            self.conflict(cx, addr),
+            same_client_not_abandoned,
+            reuse_until,
+            now,
+        )
     }
 
     // ------------------------------------------------------------------ rules 4, 5, 9: the DHCP side
@@ -1707,62 +1743,53 @@ impl Node {
         });
     }
 
-    /// Rule 4: "A **first grant** (a new address, a reused one, or the client's own address again)
-    /// needs the right and ends at most min(MCLT, L) from now. An **extension** is made only by the
-    /// active, only with contact, and never past now + L. ... A request for an address not ACTIVE in
-    /// this sense is a first grant."
+    /// Rule 4/5/8/9: delegates request decisions directly to
+    /// `wrendns_dhcp::rules::lease::decide_cluster_request_with_mut`.
     fn on_request(&mut self, cx: &mut Cx, c: ClientId, a: Addr, kind: ReqKind) {
-        if a == 0 || a > cx.prm.npool {
-            // Rule 9: "An address outside the active's current ranges ... is renewed no more (a NAK ...)".
-            self.emit(
+        let in_range = a != 0 && a <= cx.prm.npool;
+        let in_conflict = in_range && self.conflict(cx, a);
+        let full_store = self.is_checked(cx) && self.is_current(cx) && !self.in_wl(cx);
+        let has_contact = self.has_contact(cx);
+        let holder = if in_range {
+            match self.row_active_for(cx, a) {
+                Some(owner) if owner == c => HolderMatch::SameClient,
+                Some(_) => HolderMatch::OtherClient,
+                None => HolderMatch::NoneActive,
+            }
+        } else {
+            HolderMatch::NoneActive
+        };
+        let has_right =
+            matches!(holder, HolderMatch::NoneActive) && in_range && !in_conflict && self.right(cx);
+        let reusable = has_right && self.reusable_for(cx, a, c);
+        let action = decide_cluster_request_with_mut(
+            ClusterRequestInput {
+                in_range,
+                in_conflict,
+                full_store,
+                has_contact,
+                has_right,
+                reusable,
+                kind: bridge::req_kind_to_prod(kind),
+                holder,
+            },
+            cx.mu.sim_mut(),
+        );
+        match action {
+            ClusterRequestAction::NakOutsideRange => self.emit(
                 cx,
                 c,
                 Reply::Nak { addr: a },
                 "address outside the ranges".to_string(),
-            );
-            return;
-        }
-        // Rule 4: "An address in conflict (rule 8) gets a NAK for either client's renewal."
-        if self.conflict(cx, a) {
-            self.emit(
+            ),
+            ClusterRequestAction::NakConflict => self.emit(
                 cx,
                 c,
                 Reply::Nak { addr: a },
                 "address in conflict".to_string(),
-            );
-            return;
-        }
-        let full = self.is_checked(cx) && self.is_current(cx) && !self.in_wl(cx);
-        let renewal = matches!(kind, ReqKind::Renewing | ReqKind::Rebinding);
-        let contact = self.has_contact(cx);
-        match self.row_active_for(cx, a) {
-            Some(owner) if owner == c => {
-                // An extension: "Without contact a node moves no end later (decision 16 (a)): it
-                // answers no renewal".
-                if !contact && !cx.mu.has(Mutation::ExtendWithoutContact) {
-                    return;
-                }
-                let restricted = !full;
-                if restricted && !renewal && !cx.mu.has(Mutation::UncheckedExtendsAnyKind) {
-                    // "It does not hold for INIT-REBOOT or SELECTING".
-                    return;
-                }
-                self.extend(
-                    cx,
-                    c,
-                    a,
-                    restricted,
-                    if restricted {
-                        Grant::ExtRestricted
-                    } else {
-                        Grant::Ext
-                    },
-                );
-            }
-            Some(_) => {
-                if !full && renewal {
-                    // Rule 4: "for an address the store shows held by another client (marked in
-                    // conflict instead, rule 8)".
+            ),
+            ClusterRequestAction::NakOtherHolder { mark_conflict } => {
+                if mark_conflict {
                     let now = self.now(cx);
                     let reuse = self.disk.store.reuse.get(&a).copied().unwrap_or(now);
                     self.disk.store.reuse.insert(a, reuse.max(now + 1));
@@ -1777,22 +1804,19 @@ impl Node {
                     "address held by another client".to_string(),
                 );
             }
-            None => {
-                if renewal && !full {
-                    // Rule 4: "The active extends only a client in RENEWING or REBINDING ..., only
-                    // when its store shows the address ACTIVE for no other client and not in
-                    // conflict, at most MCLT from now, with contact."
-                    if !contact && !cx.mu.has(Mutation::ExtendWithoutContact) {
-                        return;
-                    }
-                    self.extend(cx, c, a, true, Grant::ExtRestricted);
+            ClusterRequestAction::Extend { restricted } => self.extend(
+                cx,
+                c,
+                a,
+                restricted,
+                if restricted {
+                    Grant::ExtRestricted
                 } else {
-                    if !self.right(cx) || !self.reusable_for(cx, a, c) {
-                        return;
-                    }
-                    self.first_grant(cx, c, a);
-                }
-            }
+                    Grant::Ext
+                },
+            ),
+            ClusterRequestAction::FirstGrant => self.first_grant(cx, c, a),
+            ClusterRequestAction::Silent => {}
         }
     }
 
@@ -1835,7 +1859,7 @@ impl Node {
             "first grant: the right (active, contact, checked {}, current, no wait), reuse deadline passed; ends in {:.0}s; Wl of this process: {longs:?}; confirmed by {:?}",
             self.is_checked(cx),
             (e - now) as f64 / 1000.0,
-            self.confirmed
+            self.prod_confirmed
         );
         self.emit(
             cx,
@@ -1883,32 +1907,35 @@ impl Node {
         );
     }
 
-    /// Rule 9: "A DECLINE or RELEASE counts only from the client that holds the lease or offer
-    /// (client identifier or MAC, and the address in option 50 or `ciaddr`); a forged one is
-    /// harmless for duplicates, because the address still waits (rule 5)." RELEASED and ABANDONED
-    /// only change the state; "ABANDONED waits the longer of 10 minutes and this wait".
+    /// Rule 9 & rule 5: delegates RELEASE/DECLINE directly to
+    /// `wrendns_dhcp::rules::lease::decide_cluster_release_with_mut`.
     fn on_release(&mut self, cx: &mut Cx, c: ClientId, a: Addr, decline: bool) {
         let now = self.now(cx);
         let holder = self.disk.store.rows.get(&a).and_then(|r| r.client);
-        let counts = holder == Some(c) || cx.mu.has(Mutation::ReleaseFromAnyone);
-        if !counts
-            || (!self.has_contact(cx) && !cx.cfg.single)
-            || self.disk.store_state != StoreState::Ok
-        {
+        let action = decide_cluster_release_with_mut(
+            holder == Some(c),
+            self.has_contact(cx),
+            cx.cfg.single,
+            self.disk.store_state == StoreState::Ok,
+            decline,
+            BootMs::new(now),
+            cx.mu.sim_mut(),
+        );
+        let ClusterReleaseAction::Apply {
+            new_state,
+            abandon_until,
+            free_now,
+        } = action
+        else {
             return;
-        }
-        let (e, p, m) = (now, now, self.rec().map_or(cx.prm.mclt, |r| r.mclt));
-        let st = if decline {
-            State::Abandoned
-        } else {
-            State::Released
         };
-        let _ = self.write_row(cx, a, holder, st, e, p, m);
-        if decline && !cx.mu.has(Mutation::NoAbandonWait) {
+        let (e, p, m) = (now, now, self.rec().map_or(cx.prm.mclt, |r| r.mclt));
+        let _ = self.write_row(cx, a, holder, bridge::prod_to_state(new_state), e, p, m);
+        if let Some(until) = abandon_until {
             let r = self.disk.store.reuse.get(&a).copied().unwrap_or(0);
-            self.disk.store.reuse.insert(a, r.max(now + ABANDON_MS));
+            self.disk.store.reuse.insert(a, r.max(until.get()));
         }
-        if !decline && cx.mu.has(Mutation::ReleaseFreesNow) {
+        if free_now {
             self.disk.store.reuse.insert(a, now);
         }
     }
@@ -1968,38 +1995,25 @@ impl Node {
     }
 
     fn wire(&self, g: Gen, n: u64, w: &WriteRec, send: Ms) -> Wire {
-        Wire {
-            g,
-            n,
-            addr: w.addr,
-            client: w.client,
-            state: w.state,
-            e_in: w.e - send,
-            p_in: w.p - send,
-            mclt: w.mclt,
-            h: w.h,
-            ord: w.ord,
-        }
+        let row = bridge::write_to_prod(g, n, w);
+        bridge::prod_to_wire(&encode_wire(&row, None, BootMs::new(send)))
     }
 
-    /// Rule 5, Reuse: "*t*0 + (*T* − *t*0) × (1 + ρ) × 1.004^*h* + D, with *h* the row's relays";
-    /// "*T* counts every *E* and *P* the node sent, received or acknowledged for it".
+    /// Rule 5 (Reuse) & rule 7 (relays): delegates directly to
+    /// `wrendns_dhcp::rules::pull::cluster_reuse_deadline_with_mut`.
     fn bump_reuse(&mut self, cx: &Cx, w: &WriteRec, now: Ms) {
-        if cx.mu.has(Mutation::NoReuseWait) {
+        let row = bridge::write_to_prod(
+            Gen {
+                owner: w.ord.owner,
+                id: 0,
+            },
+            w.ord.n,
+            w,
+        );
+        let Some(until) = cluster_reuse_deadline_with_mut(&row, BootMs::new(now), cx.mu.sim_mut())
+        else {
             return;
-        }
-        let t = if cx.mu.has(Mutation::ReuseIgnoresP) {
-            w.e + w.mclt
-        } else {
-            w.e.max(w.p) + w.mclt
         };
-        let rho = if cx.mu.has(Mutation::NoRho) { 0.0 } else { RHO };
-        let relay = if cx.mu.has(Mutation::NoRelayFactor) {
-            1.0
-        } else {
-            RELAY.powi(w.h as i32)
-        };
-        let len = ((((t - now).max(0)) as f64) * (1.0 + rho) * relay) as Ms + D_MS;
         let cur = self
             .disk
             .store
@@ -2007,7 +2021,7 @@ impl Node {
             .get(&w.addr)
             .copied()
             .unwrap_or(i64::MIN);
-        self.disk.store.reuse.insert(w.addr, cur.max(now + len));
+        self.disk.store.reuse.insert(w.addr, cur.max(until.get()));
     }
 
     /// Rule 8: "If two ever wrote, the merge keeps both: the same client gets the latest *E* and *P*;
@@ -2017,19 +2031,13 @@ impl Node {
     fn apply_write(&mut self, cx: &mut Cx, g: Gen, n: u64, w: WriteRec, now: Ms) {
         {
             let st = &mut self.disk.store;
-            if st.held.entry(g).or_default().contains_key(&n) {
+            let log = st.held.entry(g).or_default();
+            if log.contains_key(&n) {
                 return;
             }
-            st.held.entry(g).or_default().insert(n, w.clone());
-            let mut h = st.head.get(&g).copied().unwrap_or(0);
-            while st.held[&g].contains_key(&(h + 1)) {
-                h += 1;
-            }
-            st.head.insert(g, h);
-            let a = st.announced.entry(g).or_insert(0);
-            if *a < n {
-                *a = n;
-            }
+            log.insert(n, w.clone());
+            st.tracker
+                .advance_contiguous(bridge::gen_to_prod(g), n, log);
         }
         self.bump_reuse(cx, &w, now);
         let prev = self.disk.store.rows.get(&w.addr).cloned();
@@ -2055,62 +2063,16 @@ impl Node {
         out
     }
 
+    /// Rule 8: delegates conflict-preserving merge directly to
+    /// `wrendns_dhcp::rules::pull::merge_row_with_mut`.
     fn merge_inner(&mut self, cx: &mut Cx, r: Row, w: Row, now: Ms) -> Row {
-        let later = w.ord.cmp_to(&r.ord);
-        if cx.mu.has(Mutation::MergeKeepsLastWriter) {
-            return w;
-        }
-        let r_live = r.state == State::Active && r.e > now;
-        let w_live = w.state == State::Active && w.e > now;
-        if r.client == w.client {
-            if w.state == State::Active && r.state == State::Active {
-                // "the same client gets the latest E and P"
-                let mut m = if later == Some(Ordering::Less) {
-                    r.clone()
-                } else {
-                    w.clone()
-                };
-                m.e = r.e.max(w.e);
-                m.p = r.p.max(w.p);
-                m.conflict = r.conflict;
-                return m;
-            }
-            if later == Some(Ordering::Less)
-                || (later.is_none() && r_live && w.state != State::Active)
-            {
-                return r;
-            }
-            return Row {
-                conflict: r.conflict,
-                ..w
-            };
-        }
-        // Two clients.
-        if r_live
-            && w_live
-            && later != Some(Ordering::Less)
-            && !(later == Some(Ordering::Greater)
-                && w.ord.epoch == r.ord.epoch
-                && w.ord.owner == r.ord.owner)
-        {
-            // Two writers: both are kept and the address is in conflict.
+        let pr = bridge::row_to_prod(1, &r);
+        let pw = bridge::row_to_prod(1, &w);
+        let out = merge_row_with_mut(pr, pw, BootMs::new(now), cx.mu.sim_mut());
+        if out.conflict_detected {
             self.log_conflict(cx, &r, &w);
-            let mut m = r.clone();
-            m.conflict = Some(w.client.unwrap_or(0));
-            m.e = r.e.max(w.e);
-            m.p = r.p.max(w.p);
-            return m;
         }
-        if later == Some(Ordering::Less) && (r_live || !w_live) {
-            return r;
-        }
-        if w.state != State::Active && r_live && later.is_none() {
-            return r;
-        }
-        Row {
-            conflict: None,
-            ..w
-        }
+        bridge::prod_to_row(&out.row)
     }
 
     fn log_conflict(&self, cx: &mut Cx, r: &Row, w: &Row) {
@@ -2130,17 +2092,20 @@ impl Node {
         let now = self.now(cx);
         let active = self.is_active(cx);
         let recs = if active || self.primary {
-            let mut v: Vec<Record> = self.rec().into_iter().cloned().collect();
-            v.extend(self.disk.pending.iter().map(|p| p.rec.clone()));
-            // Rule 2: the record carries the MCLTw and Lhw windows, as durations from the send.
-            let (mw, lw) = self.windows_left(now);
-            if !cx.mu.has(Mutation::NoWindowsInRecord) {
-                for r in &mut v {
-                    r.mclt_win = mw.clone();
-                    r.l_win = lw.clone();
-                }
+            if self.disk.pending.is_empty()
+                && self.disk.mclt_hist.is_empty()
+                && self.disk.l_hist.is_empty()
+                && self
+                    .disk
+                    .prod_rec
+                    .as_ref()
+                    .is_none_or(|r| r.mclt_win.is_empty() && r.l_win.is_empty())
+            {
+                self.disk.prod_rec.iter().cloned().collect()
+            } else {
+                let rs = bridge::record_state_from_node(self);
+                rs.outgoing_records_with_mut(BootMs::new(now), cx.mu.sim_mut())
             }
-            v
         } else {
             Vec::new()
         };
@@ -2199,6 +2164,7 @@ impl Node {
             self.primary = false;
             self.disk.primary = false;
             self.elect = None;
+            self.prod_elect = None;
             self.rival = false;
         } else if m.epoch > self.epoch {
             self.epoch = m.epoch;
@@ -2217,6 +2183,7 @@ impl Node {
                 }
             }
         }
+        let prev_rec_info = self.peers.get(&m.from).and_then(|p| p.rec);
         self.peers.insert(
             m.from,
             Peer {
@@ -2227,48 +2194,52 @@ impl Node {
                 settle_left: m.settle_left,
             },
         );
+        if prev_rec_info != m.rec_info {
+            if let Some((e, v, automatic, voters)) = m.rec_info {
+                self.peer_recs.insert(
+                    bridge::node_to_prod(m.from),
+                    PeerRecordInfo {
+                        e,
+                        v,
+                        automatic,
+                        voters: bridge::voters_to_set(voters),
+                    },
+                );
+            } else {
+                self.peer_recs.remove(&bridge::node_to_prod(m.from));
+            }
+        }
         self.compare_heads(cx, m.from, &m.heads, m.settled);
         self.adopt_records(cx, &m);
         let from = m.from;
         match m.body {
-            Body::Ka => self.ack(
-                cx,
-                &Msg {
-                    body: Body::Ka,
-                    ..m
-                },
-            ),
+            Body::Ka => self.ack(cx, from, m.send_local, m.clock_id, m.n_at_send),
             Body::Update(ws) => {
                 self.apply_wires(cx, from, &ws, now, m.send_local);
-                self.ack(
-                    cx,
-                    &Msg {
-                        body: Body::Ka,
-                        ..m
-                    },
-                );
+                self.ack(cx, from, m.send_local, m.clock_id, m.n_at_send);
             }
             Body::Ack {
                 orig_send,
                 orig_clock,
                 orig_n,
             } => {
-                if orig_clock == self.clock.id || cx.mu.has(Mutation::KeepAcksAcrossRestart) {
-                    let newer = self.acks.get(&from).is_none_or(|a| a.send <= orig_send);
-                    if newer {
-                        self.acks.insert(
-                            from,
-                            AckRec {
-                                send: orig_send,
-                                clock: orig_clock,
-                                n_at_send: orig_n,
-                                epoch: m.epoch,
-                                active: m.active,
-                                heads: m.heads.clone(),
-                            },
-                        );
-                    }
-                } else {
+                let incoming = AckRecord {
+                    send: BootMs::new(orig_send),
+                    clock: orig_clock,
+                    n_at_send: orig_n,
+                    epoch: m.epoch,
+                    active: m.active,
+                    heads: m.heads,
+                };
+                if !record_ack_with_mut(
+                    &mut self.prod_acks,
+                    bridge::node_to_prod(from),
+                    self.clock.id,
+                    incoming,
+                    cx.mu.sim_mut(),
+                ) && orig_clock != self.clock.id
+                    && !cx.mu.has(Mutation::KeepAcksAcrossRestart)
+                {
                     self.log(cx, || {
                         format!("ignores an acknowledgement from n{from} of a previous process")
                     });
@@ -2276,16 +2247,27 @@ impl Node {
             }
             Body::PullReq { g, from_n } => {
                 if self.disk.store_state == StoreState::Ok {
-                    let mut ws = Vec::new();
-                    if let Some(log) = self.disk.store.held.get(&g) {
-                        for (n, w) in log.range(from_n..).take(64) {
-                            let mut ww = self.wire(g, *n, w, now);
-                            if g.owner != self.id {
-                                ww.h += 1;
-                            }
-                            ws.push(ww);
-                        }
-                    }
+                    let ws: Vec<Wire> = if let Some(log) = self.disk.store.held.get(&g) {
+                        let prod_log: BTreeMap<u64, wrendns_dhcp::types::LeaseRow> = log
+                            .iter()
+                            .map(|(&n, w)| (n, bridge::write_to_prod(g, n, w)))
+                            .collect();
+                        let empty_hosts = BTreeMap::new();
+                        encode_pull_batch(
+                            bridge::node_to_prod(self.id),
+                            &prod_log,
+                            &empty_hosts,
+                            bridge::gen_to_prod(g),
+                            from_n,
+                            PULL_BATCH_LIMIT,
+                            BootMs::new(now),
+                        )
+                        .iter()
+                        .map(bridge::prod_to_wire)
+                        .collect()
+                    } else {
+                        Vec::new()
+                    };
                     if !ws.is_empty() {
                         let msg = self.make_msg(cx, from, Body::PullData(ws));
                         cx.out.push(Out::Msg(msg));
@@ -2313,19 +2295,10 @@ impl Node {
             return;
         }
         for w in ws {
-            // Rule 7: "A lease update carries *E* and *P* as durations from its send time; the
-            // receiver adds them to its boot clock at receipt, which only makes them later."
-            let rec = WriteRec {
-                addr: w.addr,
-                client: w.client,
-                state: w.state,
-                e: now + w.e_in,
-                p: now + w.p_in,
-                mclt: w.mclt,
-                h: w.h,
-                ord: w.ord,
-            };
-            self.apply_write(cx, w.g, w.n, rec, now);
+            // Rule 7: delegates decoding to `wrendns_dhcp::rules::pull::decode_wire`.
+            let prod_w = bridge::wire_to_prod(w);
+            let decoded = decode_wire(&prod_w, BootMs::new(now));
+            self.apply_write(cx, w.g, w.n, bridge::prod_to_write(&decoded), now);
         }
         self.disk.store.mark = now;
     }
@@ -2335,44 +2308,44 @@ impl Node {
             return;
         }
         let now = self.now(cx);
-        let Some(p) = self.peers.get(&from).cloned() else {
-            return;
-        };
-        for (g, (_, h)) in &p.heads {
-            let mine = self.disk.store.head.get(g).copied().unwrap_or(0);
-            if *h > mine {
-                let key = (from, *g);
-                if self.pulls.get(&key).is_none_or(|t| now - *t >= 3 * SEC) {
-                    self.pulls.insert(key, now);
-                    let msg = self.make_msg(
-                        cx,
-                        from,
-                        Body::PullReq {
-                            g: *g,
-                            from_n: mine + 1,
-                        },
-                    );
-                    cx.out.push(Out::Msg(msg));
+        let mut needed: Vec<(Gen, u64)> = Vec::new();
+        if let Some(p) = self.peers.get(&from) {
+            for (g, hp) in &p.heads {
+                let mine = self.disk.store.tracker.head.get(g).copied().unwrap_or(0);
+                if hp.held > mine {
+                    let sim_g = bridge::prod_to_gen(*g);
+                    let key = (from, sim_g);
+                    if self.pulls.get(&key).is_none_or(|t| now - *t >= 3 * SEC) {
+                        needed.push((sim_g, mine + 1));
+                    }
                 }
             }
         }
+        for (g, from_n) in needed {
+            self.pulls.insert((from, g), now);
+            let msg = self.make_msg(cx, from, Body::PullReq { g, from_n });
+            cx.out.push(Out::Msg(msg));
+        }
     }
 
-    fn ack(&mut self, cx: &mut Cx, m: &Msg) {
-        // Rule 3: "A node acknowledges ... only while it is not the active".
-        if self.is_active(cx) && !cx.mu.has(Mutation::AckFromActive) {
-            return;
-        }
-        if self.rec().is_none_or(|r| !r.names(self.id)) || self.disk.store_state != StoreState::Ok {
+    fn ack(&mut self, cx: &mut Cx, from: NodeId, send_local: Ms, clock_id: u64, n_at_send: u64) {
+        // Rule 3: delegates to `wrendns_dhcp::rules::contact::should_ack_with_mut`.
+        if !should_ack_with_mut(
+            self.is_active(cx),
+            self.disk.prod_rec.as_ref(),
+            bridge::node_to_prod(self.id),
+            self.disk.store_state == StoreState::Ok,
+            cx.mu.sim_mut(),
+        ) {
             return;
         }
         let msg = self.make_msg(
             cx,
-            m.from,
+            from,
             Body::Ack {
-                orig_send: m.send_local,
-                orig_clock: m.clock_id,
-                orig_n: m.n_at_send,
+                orig_send: send_local,
+                orig_clock: clock_id,
+                orig_n: n_at_send,
             },
         );
         cx.out.push(Out::Msg(msg));
@@ -2380,523 +2353,315 @@ impl Node {
 
     // ------------------------------------------------------------------ rule 2: the serving record
 
-    /// Rule 2: "A node adopts a record with a higher (*e*, *v*) on contact. Two records at one epoch
-    /// from different writers are not ordered: a node adopts and acknowledges neither, and a writer
-    /// that sees another writer's record at its own epoch loses the right."
+    /// Rule 2: delegates record adoption directly to
+    /// `wrendns_dhcp::rules::record::RecordState::adopt_with_mut` and
+    /// `wrendns_dhcp::rules::checked::CheckedState::on_adopted_in_set`.
     fn adopt_records(&mut self, cx: &mut Cx, m: &Msg) {
-        for r in &m.recs {
-            if r.writer == self.id {
-                continue;
-            }
-            let now = self.now(cx);
-            if self.primary && r.e == self.epoch && !cx.cfg.single {
-                self.log(cx, || {
-                    format!(
-                        "sees n{}'s record at its own epoch {}: loses the right",
-                        r.writer, r.e
-                    )
-                });
-                self.rival = true;
-            }
-            let adopt = match self.rec().cloned() {
-                None => r.names(self.id),
-                Some(mine) => {
-                    if mine.e == r.e && mine.writer != r.writer {
-                        cx.mu.has(Mutation::AdoptRecordAtSameEpoch) && r.v > mine.v
-                    } else {
-                        (r.e, r.v) > mine.ver()
-                    }
-                }
-            };
-            if !adopt {
-                continue;
-            }
-            // Rule 2 (F5): a node acknowledges a version that removes it "only if its own settle
-            // deadline is not later" than the confirm-by time the version carries for it. It keeps
-            // the older record, so its stored version does not show the acknowledgement.
-            if r.removed.contains(&self.id)
-                && !self.rec().is_some_and(|x| x.removed.contains(&self.id))
-                && !cx.mu.has(Mutation::RemovedConfirmsAtOnce)
-            {
-                let by = r.removed_wait.get(&self.id).copied().unwrap_or(0);
-                let own = self.settle_left(cx);
-                if own > by {
-                    self.log(cx, || {
-                        format!(
-                            "does not acknowledge its removal (e{} v{}): settle deadline {:.0}s ahead, the version carries {:.0}s",
-                            r.e,
-                            r.v,
-                            own as f64 / 1000.0,
-                            by as f64 / 1000.0
-                        )
-                    });
-                    continue;
-                }
-            }
-            // A promoted primary does not adopt a lower record over its own at a higher epoch.
-            self.log(cx, || {
-                format!(
-                    "adopts record e{} v{} from n{}: active n{}, set {:?}",
-                    r.e, r.v, r.writer, r.active, r.set
-                )
-            });
-            let was_in_set = self.rec().is_some_and(|x| x.set.contains(&self.id));
-            self.store_record(cx, r.clone(), now, true);
-            if r.set.contains(&self.id) {
-                // Rule 6: acknowledgements "counted" only if the node was in the writer's set and
-                // current up to the heads that added it.
-                let ok = match r.added.get(&self.id) {
-                    Some(h) => h
-                        .iter()
-                        .all(|(g, n)| self.disk.store.head.get(g).copied().unwrap_or(0) >= *n),
-                    None => was_in_set || self.counted.get(&r.writer).copied().unwrap_or(true),
-                };
-                self.counted
-                    .insert(r.writer, ok && self.disk.store_state == StoreState::Ok);
-            }
-            if r.active != self.id {
-                self.pending_clear();
-            }
-        }
-    }
-
-    fn pending_clear(&mut self) {
-        self.disk.pending.clear();
-    }
-
-    /// Rule 2: the windows still running, as durations from `now`.
-    fn windows_left(&self, now: Ms) -> (Vec<(Ms, Ms)>, Vec<(Ms, Ms)>) {
-        let f = |h: &Vec<(Ms, Ms)>| {
-            h.iter()
-                .filter(|(_, u)| *u > now)
-                .map(|(v, u)| (*v, *u - now))
-                .collect::<Vec<_>>()
-        };
-        (f(&self.disk.mclt_hist), f(&self.disk.l_hist))
-    }
-
-    /// Rule 2: "MCLT*w* is the largest MCLT of the current version and of each version superseded
-    /// less than that version's MCLT × (1 + ρ) ago, counted from when this node stored the
-    /// superseding version; Lhw likewise. Each superseded value is stored with the end of its
-    /// window".
-    fn store_record(&mut self, cx: &Cx, r: Record, now: Ms, adopted: bool) {
-        self.ver_log.push(cx.real);
-        // Rule 2 (F5): "Each node that stores the version keeps it [the confirm-by time] as a
-        // deadline counted from receipt, with rule 7's factor 1.004 for each relay." A removal that
-        // is new to this node sets the deadline; a rewritten removal (a later value) raises it.
-        let factor = if cx.mu.has(Mutation::NoRelayFactor) || !adopted {
-            1.0
-        } else {
-            RELAY
-        };
-        for n in &r.removed {
-            let Some(d) = r.removed_wait.get(n).copied() else {
-                continue;
-            };
-            let until = now + ((d as f64) * factor) as Ms;
-            let old = self.disk.record.as_ref();
-            let was_removed = old.is_some_and(|o| o.removed.contains(n));
-            let same = old.is_some_and(|o| o.removed_wait.get(n) == Some(&d));
-            if adopted && cx.mu.has(Mutation::ConfirmByActiveOnly) {
-                continue;
-            }
-            if !was_removed {
-                self.disk.removed_until.insert(*n, until);
-            } else if !same {
-                let e = self.disk.removed_until.entry(*n).or_insert(0);
-                *e = (*e).max(until);
-            }
-        }
-        if adopted {
-            // Rule 2: a node that adopts the record gets the windows back (a node whose record file
-            // was lost has none); each window is a duration from receipt and only makes a wait later.
-            for (v, d) in &r.mclt_win {
-                let u = now + ((*d as f64) * factor) as Ms;
-                if !self.disk.mclt_hist.iter().any(|(x, y)| x == v && *y >= u) {
-                    self.disk.mclt_hist.push((*v, u));
-                }
-            }
-            for (v, d) in &r.l_win {
-                let u = now + ((*d as f64) * factor) as Ms;
-                if !self.disk.l_hist.iter().any(|(x, y)| x == v && *y >= u) {
-                    self.disk.l_hist.push((*v, u));
-                }
-            }
-        }
-        if let Some(old) = self.disk.record.as_ref() {
-            // Rule 2 (F6): a version that lowers a pool's lease time or MCLT also sets the pool's
-            // previous value in configuration (the larger of the old value and one still set), on
-            // every node that stores the version.
-            if r.lease < old.lease {
-                let v = self.disk.prev_lease.map_or(old.lease, |p| p.max(old.lease));
-                self.disk.prev_lease = Some(v);
-            }
-            if r.mclt < old.mclt {
-                let v = self.disk.prev_mclt.map_or(old.mclt, |p| p.max(old.mclt));
-                self.disk.prev_mclt = Some(v);
-            }
-            if !cx.mu.has(Mutation::NoWindows) {
-                if old.mclt != r.mclt {
-                    self.disk
-                        .mclt_hist
-                        .push((old.mclt, now + ((old.mclt as f64) * (1.0 + RHO)) as Ms));
-                }
-                if old.lease != r.lease {
-                    self.disk
-                        .l_hist
-                        .push((old.lease, now + ((old.lease as f64) * (1.0 + RHO)) as Ms));
-                }
-            }
-        }
-        let mut r = r;
-        if !adopted {
-            // Rule 2 (seed 12423): a version carries the heads of the node that wrote it, when it
-            // takes effect there (`!adopted`); an adopted version keeps its writer's.
-            r.heads = if cx.mu.has(Mutation::NoHeadsInRecord) {
-                BTreeMap::new()
-            } else {
-                self.record_heads()
-            };
-        }
-        self.disk.record = Some(r);
-        self.disk.rec_mark = now;
-        self.apply_clear();
-    }
-
-    /// Rule 2: the heads a version carries: for each *G*, the highest *n* this node holds with no
-    /// gap, its own current *G* included.
-    fn record_heads(&self) -> BTreeMap<Gen, u64> {
-        let st = &self.disk.store;
-        let mut h: BTreeMap<Gen, u64> = st.head.iter().map(|(g, n)| (*g, *n)).collect();
-        h.insert(
-            st.cur_g,
-            st.cur_n.max(h.get(&st.cur_g).copied().unwrap_or(0)),
-        );
-        h
-    }
-
-    /// Rule 2 (F6, finding 4): "an active with no such window (its record file was lost) first runs
-    /// one of the previous value x (1 + rho) from its activation": a node whose record names it as
-    /// the active starts, for each previous value that is set and has no window of at least that
-    /// size, one now. Called at the activation (a start as the active, a takeover, a new record).
-    fn seed_prev_windows(&mut self, cx: &Cx) {
-        if cx.mu.has(Mutation::NoPreviousLease) || self.rec().is_none_or(|r| r.active != self.id) {
+        if m.recs.is_empty() {
             return;
         }
         let now = self.now(cx);
-        if let Some(v) = self.disk.prev_lease {
-            if !self.disk.l_hist.iter().any(|(x, _)| *x >= v) {
-                self.disk
-                    .l_hist
-                    .push((v, now + ((v as f64) * (1.0 + RHO)) as Ms));
+        let mu = cx.mu.sim_mut();
+        let own = bridge::node_to_prod(self.id);
+        for incoming in &m.recs {
+            if incoming.writer == own {
+                continue;
             }
-        }
-        if let Some(v) = self.disk.prev_mclt {
-            if !self.disk.mclt_hist.iter().any(|(x, _)| *x >= v) {
-                self.disk
-                    .mclt_hist
-                    .push((v, now + ((v as f64) * (1.0 + RHO)) as Ms));
+            let saw_rival = self.primary && incoming.e == self.epoch && !cx.cfg.single;
+            if !saw_rival
+                && let Some(mine) = self.disk.prod_rec.as_ref()
+                && (mine.e != incoming.e || mine.writer == incoming.writer)
+                && incoming.version() <= mine.version()
+            {
+                continue;
+            }
+            let mut rs = bridge::record_state_from_node(self);
+            let own_settle_left = self.settle_left(cx);
+            let (outcome, eff) = rs.adopt_with_mut(
+                own,
+                self.epoch,
+                self.primary,
+                cx.cfg.single,
+                incoming,
+                own_settle_left,
+                BootMs::new(now),
+                mu,
+            );
+            match outcome {
+                AdoptOutcome::Ignored { saw_rival } => {
+                    if saw_rival {
+                        self.rival = true;
+                        self.log(cx, || {
+                            format!(
+                                "sees n{}'s record at its own epoch {}: loses the right",
+                                incoming.writer, incoming.e
+                            )
+                        });
+                    }
+                }
+                AdoptOutcome::RefusedConfirmBy {
+                    own_settle_left,
+                    carried,
+                } => {
+                    self.log(cx, || {
+                        format!(
+                            "does not acknowledge its removal (e{} v{}): settle deadline {:.0}s ahead, the version carries {:.0}s",
+                            incoming.e,
+                            incoming.v,
+                            own_settle_left as f64 / 1000.0,
+                            carried as f64 / 1000.0
+                        )
+                    });
+                }
+                AdoptOutcome::Adopted { was_in_set, .. } => {
+                    self.log(cx, || {
+                        format!(
+                            "adopts record e{} v{} from n{}: active n{}, set {:?}",
+                            incoming.e, incoming.v, incoming.writer, incoming.active, incoming.set
+                        )
+                    });
+                    bridge::apply_record_state_to_node(self, &rs);
+                    if eff.is_some() {
+                        self.ver_log.push(cx.real);
+                        self.disk.rec_mark = now;
+                        self.apply_clear();
+                    }
+                    let mut checked = CheckedState {
+                        confirmed: std::mem::take(&mut self.prod_confirmed),
+                        checked: self.checked,
+                        counted: std::mem::take(&mut self.prod_counted),
+                    };
+                    checked.on_adopted_in_set(
+                        own,
+                        incoming,
+                        was_in_set,
+                        &self.disk.store.tracker,
+                        self.disk.store_state == StoreState::Ok,
+                    );
+                    self.prod_confirmed = checked.confirmed;
+                    self.checked = checked.checked;
+                    self.prod_counted = checked.counted;
+                }
             }
         }
     }
 
-    /// Rule 2 (F6): the active's test for clearing the previous values: for each one that is set,
-    /// the active's own window for it (a superseded value at least as large, with the end of its
-    /// window) has ended. Returns (clear the lease time, clear the MCLT).
+    /// Rule 2: heads carried by a version written on this node (`HeadTracker::record_heads`).
+    fn record_heads(&self) -> BTreeMap<Gen, u64> {
+        let gens = bridge::gens_to_prod(self);
+        bridge::prod_to_record_heads(&self.disk.store.tracker.record_heads(&gens))
+    }
+
+    /// Rule 2 (F6, finding 4): delegates to `RecordState::seed_prev_windows_with_mut`.
+    fn seed_prev_windows(&mut self, cx: &Cx) {
+        let now = BootMs::new(self.now(cx));
+        let mut rs = bridge::record_state_from_node(self);
+        rs.seed_prev_windows_with_mut(bridge::node_to_prod(self.id), now, cx.mu.sim_mut());
+        bridge::apply_record_state_to_node(self, &rs);
+    }
+
+    /// Rule 2 (F6): delegates to `RecordState::prev_ready_with_mut`.
     pub fn prev_ready(&mut self, cx: &Cx) -> (bool, bool) {
-        if !self.is_active(cx) || cx.mu.has(Mutation::NoPreviousLease) {
+        if !self.is_active(cx) || (self.disk.prev_lease.is_none() && self.disk.prev_mclt.is_none())
+        {
             return (false, false);
         }
-        // A previous value that was set after the activation (no window yet) starts one now.
-        self.seed_prev_windows(cx);
-        let now = self.now(cx);
-        let mut out = (false, false);
-        if let Some(v) = self.disk.prev_lease {
-            out.0 = self
-                .disk
-                .l_hist
-                .iter()
-                .filter(|(x, _)| *x >= v)
-                .all(|(_, u)| *u <= now);
-        }
-        if let Some(v) = self.disk.prev_mclt {
-            out.1 = self
-                .disk
-                .mclt_hist
-                .iter()
-                .filter(|(x, _)| *x >= v)
-                .all(|(_, u)| *u <= now);
-        }
+        let now = BootMs::new(self.now(cx));
+        let mut rs = bridge::record_state_from_node(self);
+        let out = rs.prev_ready_with_mut(bridge::node_to_prod(self.id), now, cx.mu.sim_mut());
+        bridge::apply_record_state_to_node(self, &rs);
         out
     }
 
-    /// Rule 2: "Configuration says what the record should become; the active turns each change into
-    /// a version: Each new version is classified against the last version that took effect, and
-    /// takes effect only after every earlier pending version has. **Tightening** takes effect when
-    /// the active writes it: a node added, a lower MCLT or lease time, automatic to manual.
-    /// **Loosening** takes effect only after every node of the old set acknowledged it: a node
-    /// removed (its own acknowledgement included), a higher MCLT or lease time, manual to
-    /// automatic, another voter set."
+    /// Rule 2: delegates configuration proposals directly to `RecordState::propose_with_mut`.
     pub fn propose(&mut self, cx: &mut Cx, ch: Change) {
         if !self.is_active(cx) {
             return;
         }
-        let Some(eff) = self.rec().cloned() else {
-            return;
-        };
         let now = self.now(cx);
-        let base = self
-            .disk
-            .pending
-            .last()
-            .map_or_else(|| eff.clone(), |p| p.rec.clone());
-        let mut new = base.clone();
-        new.writer = self.id;
-        new.e = self.epoch;
-        new.v = if base.e == new.e && base.writer == self.id {
-            base.v + 1
-        } else {
-            1
-        };
-        let is_remove = matches!(ch, Change::Remove(_));
-        match ch {
-            Change::Add(n) => {
-                new.set.insert(n);
-                new.removed.remove(&n);
-                new.removed_wait.remove(&n);
-                new.nonserving.remove(&n);
-                let heads: BTreeMap<Gen, u64> =
-                    self.disk.store.head.iter().map(|(g, h)| (*g, *h)).collect();
-                new.added.insert(n, heads);
-            }
-            Change::Remove(n) => {
-                new.set.remove(&n);
-                new.removed.insert(n);
-                // Rule 2 (F5): "For a removal the node acknowledges, it is the node's settle
-                // deadline as its last message to the active gave it (zero if it was settled)". A
-                // node never heard from is taken as not settled for a Wl.
-                let left = match self.peers.get(&n) {
-                    Some(p) => p.settle_left,
-                    None => self.wl_len(cx),
-                };
-                new.removed_wait.insert(n, left);
-            }
-            Change::Mclt(x) => new.mclt = x,
-            Change::Lease(x) => new.lease = x,
-            Change::Mode(a, v) => {
-                new.automatic = a;
-                new.voters = v;
-            }
-        }
-        // Rule 2: "Loosening takes effect only after every node of the old set acknowledged it: a node
-        // removed (its own acknowledgement included)". A removal is a loosening even when the node
-        // is no longer in the set (an election dropped it), and the node itself must acknowledge.
-        let loosening = is_remove
-            || !new.set.is_superset(&eff.set)
-            || new.mclt > eff.mclt
-            || new.lease > eff.lease
-            || (!eff.automatic && new.automatic)
-            || new.voters != eff.voters;
-        let needs: BTreeSet<NodeId> = if loosening
-            && !cx.mu.has(Mutation::LooseningImmediate)
-            && !(cx.mu.has(Mutation::RemovalNeedsNoAck) && is_remove)
-        {
-            let mut n = eff.set.clone();
-            if let Change::Remove(t) = ch {
-                n.insert(t);
-            }
-            n
-        } else {
-            BTreeSet::new()
-        };
-        self.log(cx, || {
-            format!(
-                "writes record e{} v{} ({}): set {:?}",
-                new.e,
-                new.v,
-                if needs.is_empty() {
-                    "tightening/immediate"
-                } else {
-                    "loosening, waits for acks"
-                },
-                new.set
-            )
-        });
-        self.disk.pending.push(Pend { rec: new, needs });
-        self.advance_pending(cx, now);
-    }
-
-    fn advance_pending(&mut self, cx: &mut Cx, now: Ms) {
-        // Rule 2 (F5): a pending removal is rewritten (a new counter, a later confirm-by time) when
-        // the node it removes reports a settle deadline later than the one the version carries; the
-        // node does not acknowledge a version that carries less than its own deadline.
-        let mut bump = 0u64;
-        let mut raised: BTreeMap<NodeId, Ms> = BTreeMap::new();
-        for p in &mut self.disk.pending {
-            let mut changed = false;
-            let ns: Vec<NodeId> = p.rec.removed_wait.keys().copied().collect();
-            for n in ns {
-                let mut v = p.rec.removed_wait[&n];
-                if let Some(r) = raised.get(&n) {
-                    v = v.max(*r);
-                }
-                if p.needs.contains(&n) {
-                    if let Some(pe) = self.peers.get(&n) {
-                        v = v.max(pe.settle_left);
-                    }
-                }
-                if v != p.rec.removed_wait[&n] {
-                    p.rec.removed_wait.insert(n, v);
-                    raised.insert(n, v);
-                    changed = true;
-                }
-            }
-            if changed {
-                bump += 1;
-            }
-            p.rec.v += bump;
-        }
-        while let Some(front) = self.disk.pending.first() {
-            let ver = front.rec.ver();
-            let acked = front.needs.iter().all(|n| {
-                self.peers
-                    .get(n)
-                    .and_then(|p| p.rec)
-                    .is_some_and(|(e, v, _, _)| (e, v) >= ver)
-            });
-            if !acked {
-                break;
-            }
-            let p = self.disk.pending.remove(0);
+        let wl = self.wl_len(cx);
+        let own_heads = bridge::record_heads_to_prod(&self.record_heads());
+        let peer_settle = bridge::peer_settle_to_prod(&self.peers);
+        let mut rs = bridge::record_state_from_node(self);
+        let prev_len = rs.pending.len();
+        let prev_ver = rs.effective.as_ref().map(|r| (r.e, r.v));
+        let fx = rs.propose_with_mut(
+            bridge::node_to_prod(self.id),
+            self.epoch,
+            bridge::change_to_prod(ch),
+            &own_heads,
+            &peer_settle,
+            &self.peer_recs,
+            wl,
+            BootMs::new(now),
+            cx.mu.sim_mut(),
+        );
+        if let Some(p) = rs.pending.get(prev_len) {
+            let new = &p.rec;
+            let set: BTreeSet<NodeId> = new.set.iter().map(|&n| bridge::prod_to_node(n)).collect();
             self.log(cx, || {
-                format!("record e{} v{} takes effect", p.rec.e, p.rec.v)
+                format!(
+                    "writes record e{} v{} ({}): set {:?}",
+                    new.e,
+                    new.v,
+                    if p.needs.is_empty() {
+                        "tightening/immediate"
+                    } else {
+                        "loosening, waits for acks"
+                    },
+                    set
+                )
             });
-            let eff_removed = self.rec().map(|r| r.removed.clone()).unwrap_or_default();
-            for n in p.rec.removed.difference(&eff_removed) {
-                let settled = self.peers.get(n).is_some_and(|pe| pe.settle_left == 0);
-                self.removal_log.push(RemovalLog {
-                    node: *n,
-                    writer: self.id,
-                    settled,
-                    statement: false,
-                    real: cx.real,
-                });
+        } else if let Some(eff) = rs.effective.as_ref()
+            && Some((eff.e, eff.v)) != prev_ver
+        {
+            let set: BTreeSet<NodeId> = eff.set.iter().map(|&n| bridge::prod_to_node(n)).collect();
+            self.log(cx, || {
+                format!(
+                    "writes record e{} v{} (tightening/immediate): set {:?}",
+                    eff.e, eff.v, set
+                )
+            });
+        }
+        self.apply_record_effects(cx, &rs, &fx, now);
+    }
+
+    /// Rule 2: delegates pending-version promotion and confirm-by rewrites directly to
+    /// `RecordState::advance_pending_with_mut`.
+    fn advance_pending(&mut self, cx: &mut Cx, now: Ms) {
+        if self.disk.pending.is_empty() {
+            return;
+        }
+        let own_heads = bridge::record_heads_to_prod(&self.record_heads());
+        let peer_settle = bridge::peer_settle_to_prod(&self.peers);
+        let mut rs = bridge::record_state_from_node(self);
+        let fx = rs.advance_pending_with_mut(
+            &own_heads,
+            &peer_settle,
+            &self.peer_recs,
+            BootMs::new(now),
+            cx.mu.sim_mut(),
+        );
+        self.apply_record_effects(cx, &rs, &fx, now);
+    }
+
+    fn apply_record_effects(
+        &mut self,
+        cx: &mut Cx,
+        rs: &wrendns_dhcp::rules::record::RecordState,
+        fx: &[RecordEffect],
+        now: Ms,
+    ) {
+        bridge::apply_record_state_to_node(self, rs);
+        for e in fx {
+            match e {
+                RecordEffect::RemovalEffective { node, by_statement } => {
+                    let nid = bridge::prod_to_node(*node);
+                    let settled = !*by_statement
+                        && self.peers.get(&nid).is_some_and(|pe| pe.settle_left == 0);
+                    self.removal_log.push(RemovalLog {
+                        node: nid,
+                        writer: self.id,
+                        settled,
+                        statement: *by_statement,
+                        real: cx.real,
+                    });
+                }
+                RecordEffect::PersistRecord(rec) => {
+                    self.ver_log.push(cx.real);
+                    self.disk.rec_mark = now;
+                    self.apply_clear();
+                    self.log(cx, || format!("record e{} v{} takes effect", rec.e, rec.v));
+                }
+                RecordEffect::StartWait(_) => {}
             }
-            self.store_record(cx, p.rec, now, false);
         }
     }
 
-    /// Rule 2: "A promotion (record says manual) or an election (a live lease for the record's voter
-    /// set) is a loosening step with no acknowledgement. The new primary, if its record names it in
-    /// the set, writes a version at its new epoch that names itself active and drops the node its
-    /// record names as active, and nobody else." And: "A primary that its record does not name
-    /// writes a version in two cases only."
+    /// Rule 2 & rule 6: delegates takeover directly to `RecordState::take_over_with_mut` and
+    /// `recheck_on_unseen_active_with_mut`.
     pub fn take_over(&mut self, cx: &mut Cx) {
         if !self.up || !self.primary || cx.cfg.single {
             return;
         }
         let now = self.now(cx);
-        let Some(rec) = self.rec().cloned() else {
+        let Some(old_rec) = self.rec().cloned() else {
             return;
         };
-        if rec.e == self.epoch && rec.writer != self.id {
-            self.rival = true;
-            return;
-        }
-        if rec.active == self.id && rec.e == self.epoch {
-            return;
-        }
-        if rec.active == self.id
-            && self.epoch > rec.e + 1
-            && !cx.mu.has(Mutation::NoRecheckAfterUnseenActive)
-        {
-            // Rule 6: re-check after an unseen active. Another node may have held the role at an
-            // epoch in between and dropped this node: the flag is cleared as at a start and the
-            // not-checked Wl runs from this activation.
-            self.log(cx, || {
-                format!(
-                    "re-check: elected at epoch {} above its record's epoch {} + 1",
-                    self.epoch, rec.e
-                )
-            });
-            self.confirmed.clear();
-            if !cx.mu.has(Mutation::CheckedSurvivesRecheck) {
-                self.checked = false;
-            }
-            self.disk.store.waits.retain(|w| w.cause != NOT_CHECKED);
-            self.start_wait(cx, true, NOT_CHECKED.to_string(), now, None);
-        }
-        if rec.names(self.id) {
-            let old = rec.active;
-            let mut new = rec.clone();
-            new.e = self.epoch;
-            new.v = 1;
-            new.writer = self.id;
-            new.active = self.id;
-            new.set.remove(&self.id);
-            if cx.mu.has(Mutation::DropEveryone) {
-                new.set.clear();
-            } else {
-                new.set.remove(&old);
-            }
-            self.log(cx, || {
-                format!(
-                    "takes over at epoch {} from n{old}: writes record, set {:?}",
-                    self.epoch, new.set
-                )
-            });
-            self.disk.pending.clear();
-            self.store_record(cx, new, now, false);
-            self.activate(cx, Some(old));
-        } else if let Some(a) = self
-            .acks
-            .get(&rec.active)
-            .filter(|a| a.epoch == self.epoch && !a.active && a.clock == self.clock.id)
-            .cloned()
-        {
-            // First case: "If the record's active is in contact and acknowledges at the primary's
-            // epoch, the primary pulls from it up to its heads, then writes a tightening version
-            // that names itself active with every other serving node of the record in the set."
-            let caught_up = a
-                .heads
-                .iter()
-                .all(|(g, (_, h))| self.disk.store.head.get(g).copied().unwrap_or(0) >= *h);
-            if caught_up {
-                let mut new = rec.clone();
-                new.e = self.epoch;
-                new.v = 1;
-                new.writer = self.id;
-                let old = rec.active;
-                new.set.insert(old);
-                new.set.remove(&self.id);
-                // The version names this node active and serving: it is no longer a removed node.
-                new.removed.remove(&self.id);
-                new.removed_wait.remove(&self.id);
-                new.nonserving.remove(&self.id);
-                new.active = self.id;
-                let heads: BTreeMap<Gen, u64> =
-                    self.disk.store.head.iter().map(|(g, h)| (*g, *h)).collect();
-                for n in &new.set {
-                    new.added.insert(*n, heads.clone());
+        let own_heads = bridge::record_heads_to_prod(&self.record_heads());
+        let old_active_ack = self
+            .prod_acks
+            .get(&bridge::node_to_prod(old_rec.active))
+            .cloned();
+        let mut rs = bridge::record_state_from_node(self);
+        let outcome = rs.take_over_with_mut(
+            bridge::node_to_prod(self.id),
+            self.epoch,
+            self.clock.id,
+            &own_heads,
+            old_active_ack.as_ref(),
+            BootMs::new(now),
+            cx.mu.sim_mut(),
+        );
+        match outcome {
+            TakeOverOutcome::None { saw_rival } => {
+                if saw_rival {
+                    self.rival = true;
                 }
+            }
+            TakeOverOutcome::TookOver {
+                old_active,
+                recheck_needed,
+                effect,
+            } => {
+                if recheck_needed {
+                    self.log(cx, || {
+                        format!(
+                            "re-check: elected at epoch {} above its record's epoch {} + 1",
+                            self.epoch, old_rec.e
+                        )
+                    });
+                    let wl = self.wl_len(cx);
+                    let mut checked = CheckedState {
+                        confirmed: std::mem::take(&mut self.prod_confirmed),
+                        checked: self.checked,
+                        counted: std::mem::take(&mut self.prod_counted),
+                    };
+                    let mut book = WaitBook::default();
+                    let until = recheck_on_unseen_active_with_mut(
+                        &mut checked,
+                        &mut book,
+                        wl,
+                        BootMs::new(now),
+                        cx.mu.sim_mut(),
+                    );
+                    self.prod_confirmed = checked.confirmed;
+                    self.checked = checked.checked;
+                    self.prod_counted = checked.counted;
+                    self.disk.store.waits.retain(|w| w.cause != NOT_CHECKED);
+                    if !cx.mu.has(Mutation::NoWl) {
+                        self.disk.store.waits.push(Wait {
+                            long: true,
+                            cause: NOT_CHECKED.to_string(),
+                            until: until.get(),
+                            watch: None,
+                        });
+                    }
+                }
+                let old_id = bridge::prod_to_node(old_active);
                 self.log(cx, || {
                     format!(
-                        "not named: writes a tightening version naming itself active, set {:?}",
-                        new.set
+                        "takes over at epoch {} from n{old_id}: writes record",
+                        self.epoch
                     )
                 });
-                self.disk.pending.clear();
-                self.store_record(cx, new, now, false);
-                self.activate(cx, Some(old));
+                self.apply_record_effects(cx, &rs, &[effect], now);
+                self.activate(cx, Some(old_id));
             }
         }
     }
 
-    /// Rule 5: "**W** when a node becomes active in a cluster (a promotion, an election, any restart
-    /// as the active, whatever its set) ... A single node does not wait W." Rule 5: "W ... counted
-    /// from the later of the moment a node becomes active and its last message from the node it
-    /// replaced". Rule 6: a node that becomes active "while not current and whose acknowledgements
-    /// did not count" waits Wl from its activation.
+    /// Rule 5 & rule 6: activation waits (`W` and `acks did not count` `Wl`).
     fn activate(&mut self, cx: &mut Cx, old: Option<NodeId>) {
         self.seed_prev_windows(cx);
         if cx.cfg.single {
@@ -2918,13 +2683,12 @@ impl Node {
             );
         }
         if !self.is_current(cx) {
-            let st = &self.disk.store;
-            let lacks_uncounted = st.announced.iter().any(|(g, a)| {
-                st.head.get(g).copied().unwrap_or(0) < *a
-                    && g.owner != self.id
-                    && !self.counted.get(&g.owner).copied().unwrap_or(false)
-            });
-            if lacks_uncounted {
+            if self
+                .disk
+                .store
+                .tracker
+                .lacks_uncounted(bridge::node_to_prod(self.id), &self.prod_counted)
+            {
                 self.start_wait(
                     cx,
                     true,
@@ -2936,95 +2700,68 @@ impl Node {
         }
     }
 
-    /// A removal by statement (decision 14) of a node out of contact: "a DHCP operation ... with a
-    /// typed statement that the node is switched off and will not serve again with its identity and
-    /// store. The active then waits Wl."
+    /// Rule 2: delegates removal by statement directly to
+    /// `RecordState::remove_by_statement_with_mut`.
     pub fn remove_by_statement(&mut self, cx: &mut Cx, target: NodeId) {
         if !self.is_active(cx) {
             return;
         }
         let now = self.now(cx);
-        let Some(mut rec) = self.rec().cloned() else {
-            return;
-        };
-        rec.set.remove(&target);
-        rec.removed.insert(target);
-        // Rule 2 (F5): "For a removal by statement, it is the statement plus Wl."
         let wl = self.wl_len(cx);
-        rec.removed_wait.insert(target, wl);
-        rec.v = if rec.writer == self.id && rec.e == self.epoch {
-            rec.v + 1
-        } else {
-            1
-        };
-        rec.e = self.epoch;
-        rec.writer = self.id;
+        let own_heads = bridge::record_heads_to_prod(&self.record_heads());
+        let mut rs = bridge::record_state_from_node(self);
+        let fx = rs.remove_by_statement_with_mut(
+            bridge::node_to_prod(self.id),
+            self.epoch,
+            bridge::node_to_prod(target),
+            &own_heads,
+            wl,
+            BootMs::new(now),
+            cx.mu.sim_mut(),
+        );
+        if fx.is_empty() {
+            return;
+        }
         self.log(cx, || format!("removal of n{target} by statement"));
-        self.removal_log.push(RemovalLog {
-            node: target,
-            writer: self.id,
-            settled: false,
-            statement: true,
-            real: cx.real,
-        });
-        self.disk.pending.clear();
-        self.store_record(cx, rec, now, false);
+        self.apply_record_effects(cx, &rs, &fx, now);
         self.start_wait(cx, true, format!("statement removing n{target}"), now, None);
     }
 
-    /// Rule 2: "Otherwise only the guarded switch-on of a *new record* does: its set holds every
-    /// serving node it reaches, each one it cannot reach needs a removal by statement, and it waits
-    /// Wl."
+    /// Rule 2: delegates new-record switch-on directly to
+    /// `RecordState::switch_on_new_record_with_mut`.
     pub fn new_record(&mut self, cx: &mut Cx, set: BTreeSet<NodeId>, removed: BTreeSet<NodeId>) {
         if !self.up || !self.primary {
             return;
         }
-        // Rule 2: "each one it cannot reach needs a removal by statement": every serving member
-        // outside the set is listed as removed (by statement), so a configured member that the
-        // node does not reach still counts until its confirm-by time.
-        let mut removed = removed;
-        for m in &cx.cfg.serving {
-            if *m != self.id && !set.contains(m) {
-                removed.insert(*m);
-            }
-        }
         let now = self.now(cx);
         let (mclt, lease) = (cx.prm.mclt, self.disk.cfg_lease.unwrap_or(cx.prm.lease));
         let wl = self.wl_len(cx);
-        let heads: BTreeMap<Gen, u64> =
-            self.disk.store.head.iter().map(|(g, h)| (*g, *h)).collect();
-        let rec = Record {
-            e: self.epoch,
-            v: 1,
-            writer: self.id,
-            active: self.id,
-            added: set.iter().map(|n| (*n, heads.clone())).collect(),
-            // A node it cannot reach is removed by statement: the statement plus Wl (rule 2).
-            removed_wait: removed.iter().map(|n| (*n, wl)).collect(),
-            mclt_win: Vec::new(),
-            l_win: Vec::new(),
-            heads: BTreeMap::new(),
-            set,
-            nonserving: BTreeSet::new(),
-            removed,
-            automatic: cx.cfg.auto,
-            voters: cx.cfg.voter_set,
-            mclt,
-            lease,
-        };
+        let own_heads = bridge::record_heads_to_prod(&self.record_heads());
+        let mut rs = bridge::record_state_from_node(self);
+        let fx = rs.switch_on_new_record_with_mut(
+            NewRecordInput {
+                writer: bridge::node_to_prod(self.id),
+                epoch: self.epoch,
+                set: set.iter().map(|&n| bridge::node_to_prod(n)).collect(),
+                serving_members: cx
+                    .cfg
+                    .serving
+                    .iter()
+                    .map(|&n| bridge::node_to_prod(n))
+                    .collect(),
+                explicit_removed: removed.iter().map(|&n| bridge::node_to_prod(n)).collect(),
+                automatic: cx.cfg.auto,
+                voters: bridge::voters_to_set(cx.cfg.voter_set),
+                mclt,
+                lease,
+                own_heads,
+                wl_len: wl,
+            },
+            BootMs::new(now),
+            cx.mu.sim_mut(),
+        );
         self.log(cx, || "switches on a new record".to_string());
-        for n in &rec.removed {
-            self.removal_log.push(RemovalLog {
-                node: *n,
-                writer: self.id,
-                settled: false,
-                statement: true,
-                real: cx.real,
-            });
-        }
-        self.disk.pending.clear();
-        self.store_record(cx, rec, now, false);
-        self.seed_prev_windows(cx);
+        self.apply_record_effects(cx, &rs, &fx, now);
         self.start_wait(cx, true, "new record".to_string(), now, None);
     }
 
@@ -3060,12 +2797,14 @@ impl Node {
 
     /// Sets the election snapshot (rule 3 (b): "the elector writes inside `step`").
     pub fn set_elect(&mut self, voters: u32, epoch: u64, lease_until_local: Ms) {
-        self.elect = Some(Elect {
+        let e = Elect {
             clock: self.clock.id,
             epoch,
             voters,
             lease_until: lease_until_local,
-        });
+        };
+        self.prod_elect = Some(bridge::elect_to_prod(&e));
+        self.elect = Some(e);
     }
 
     // ------------------------------------------------------------------ tick
@@ -3154,19 +2893,23 @@ impl Node {
         // Rule 2 (finding 4): the configuration log brings a clearing of the previous values that
         // the active made while this node was down.
         self.apply_clear();
-        // Rule 7: the restart rewrite.
-        let d = now - self.disk.store.mark;
+        // Rule 7: the restart rewrite (delegates to `wrendns_dhcp::rules::clock`).
+        let d = prod_clock::offset(BootMs::new(now), Some(BootMs::new(self.disk.store.mark)));
         self.disk.store.shift(d);
-        let dr = now - self.disk.rec_mark;
-        for (_, u) in &mut self.disk.mclt_hist {
-            *u += dr;
-        }
-        for (_, u) in &mut self.disk.l_hist {
-            *u += dr;
-        }
-        self.disk.settle_until += dr;
+        let dr = prod_clock::offset(BootMs::new(now), Some(BootMs::new(self.disk.rec_mark)));
+        self.disk.mclt_hist =
+            prod_clock::rewrite_windows(&bridge::windows_to_boot(&self.disk.mclt_hist), dr)
+                .into_iter()
+                .map(|(v, u)| (v, u.get()))
+                .collect();
+        self.disk.l_hist =
+            prod_clock::rewrite_windows(&bridge::windows_to_boot(&self.disk.l_hist), dr)
+                .into_iter()
+                .map(|(v, u)| (v, u.get()))
+                .collect();
+        self.disk.settle_until = prod_clock::rewrite(BootMs::new(self.disk.settle_until), dr).get();
         for u in self.disk.removed_until.values_mut() {
-            *u += dr;
+            *u = prod_clock::rewrite(BootMs::new(*u), dr).get();
         }
         self.disk.store.mark = now;
         self.disk.rec_mark = now;
@@ -3175,18 +2918,20 @@ impl Node {
             .into_iter()
             .map(|(a, r)| (a, now + r))
             .collect();
-        let old_acks = std::mem::take(&mut self.acks);
-        self.acks = if keep_acks { old_acks } else { BTreeMap::new() };
+        let old_acks = std::mem::take(&mut self.prod_acks);
+        self.prod_acks = if keep_acks { old_acks } else { BTreeMap::new() };
         self.peers.clear();
-        self.confirmed.clear();
+        self.peer_recs.clear();
+        self.prod_confirmed.clear();
         if !cx.mu.has(Mutation::CheckedSurvivesStart) {
             self.checked = false;
         }
         self.offers.clear();
         self.pulls.clear();
-        self.counted.clear();
+        self.prod_counted.clear();
         self.rival = false;
         self.elect = None;
+        self.prod_elect = None;
         self.reached.clear();
         self.epoch = self.disk.epoch;
         self.primary = false;
@@ -3206,9 +2951,10 @@ impl Node {
                     .copied()
                     .filter(|m| *m != self.id)
                     .collect();
+                self.disk.prod_rec = Some(bridge::rec_to_prod(r));
             }
         }
-        // Rule 6: a lost store.
+        // Rule 6: a lost store (delegates to `is_store_lost_on_empty_with_mut`).
         let record_exists = self.disk.record.is_some();
         let first_start = std::mem::take(&mut self.disk.first_start_marker);
         let mut lost = false;
@@ -3221,9 +2967,7 @@ impl Node {
             self.disk.store.seq = seq;
             self.disk.store.chain = chain_prev;
             self.disk.store_state = StoreState::Ok;
-            // Rule 6: created empty at any start but the first (the join's marker), or while the
-            // record exists.
-            lost = record_exists || (!first_start && !cx.mu.has(Mutation::LostOnlyWithRecord));
+            lost = is_store_lost_on_empty_with_mut(record_exists, first_start, cx.mu.sim_mut());
             self.log(cx, || {
                 format!("store created empty (record exists: {record_exists})")
             });
@@ -3247,50 +2991,35 @@ impl Node {
             st.cur_n = 0;
             st.seq += 1;
             let g = st.cur_g;
-            st.announced.insert(g, 0);
+            st.tracker.announced.insert(bridge::gen_to_prod(g), 0);
         }
         let typed = std::mem::take(&mut self.disk.typed_restore);
-        // Rule 2 and rule 6 (seed 12423): the record carries the heads of the node that stored it.
-        // A higher *n* in them for a *G* of this node's chain, or a *G* of this node that its chain
-        // does not hold, shows that the store is older (restored without the typed action): the
-        // node waits Wl from this start and adds the *G* to its chain as superseded.
-        if !lost && !typed && !cx.mu.has(Mutation::NoHeadsInRecord) {
-            let heads: Vec<(Gen, u64)> = self
+        // Rule 2 & rule 6 (seed 12423): delegates to `check_record_heads_with_mut`.
+        if !lost && !typed {
+            if let Some(rec_heads) = self
                 .disk
                 .record
                 .as_ref()
-                .map(|r| r.heads.iter().map(|(g, n)| (*g, *n)).collect())
-                .unwrap_or_default();
-            for (g, n) in heads {
-                if g.owner != self.id || g == self.disk.store.cur_g {
-                    continue;
-                }
-                let fine = match self.disk.store.chain.iter_mut().find(|c| c.g == g) {
-                    Some(c) if n <= c.end_n => true,
-                    Some(c) if c.superseded => {
-                        c.end_n = n;
-                        true
-                    }
-                    _ => false,
-                };
-                if fine {
-                    continue;
-                }
-                if let Some(c) = self.disk.store.chain.iter_mut().find(|c| c.g == g) {
-                    c.end_n = n;
-                    c.superseded = true;
-                } else {
-                    self.disk.store.chain.push(ChainEntry {
-                        g,
-                        end_n: n,
-                        superseded: true,
-                        placeholder: false,
+                .map(|r| bridge::record_heads_to_prod(&r.heads))
+            {
+                let mut gens = bridge::gens_to_prod(self);
+                let found = check_record_heads_with_mut(
+                    &mut gens,
+                    &rec_heads,
+                    bridge::node_to_prod(self.id),
+                    cx.mu.sim_mut(),
+                );
+                bridge::apply_prod_gens(self, &gens);
+                for f in found {
+                    let g = bridge::prod_to_gen(f.g);
+                    self.log(cx, || {
+                        format!(
+                            "store found older: its own record's heads hold {g:?} up to {}",
+                            f.n
+                        )
                     });
+                    self.start_wait(cx, true, format!("{OLDER_PREFIX}{g:?}"), now, None);
                 }
-                self.log(cx, || {
-                    format!("store found older: its own record's heads hold {g:?} up to {n}")
-                });
-                self.start_wait(cx, true, format!("{OLDER_PREFIX}{g:?}"), now, None);
             }
         }
         self.next_try = now;
@@ -3342,10 +3071,10 @@ impl Node {
         }
         if lost || typed {
             // Rule 6: a node whose store was lost has no rows; its acknowledgements do not count.
-            self.counted.clear();
-        } else if let Some(r) = self.disk.record.clone() {
-            if r.set.contains(&self.id) {
-                self.counted.insert(r.writer, true);
+            self.prod_counted.clear();
+        } else if let Some(r) = self.disk.prod_rec.as_ref() {
+            if r.set.contains(&bridge::node_to_prod(self.id)) {
+                self.prod_counted.insert(r.writer, true);
             }
         }
     }
@@ -3376,6 +3105,7 @@ impl Node {
         }
         self.primary = false;
         self.elect = None;
+        self.prod_elect = None;
     }
 
     /// An offline promotion: "After an offline promotion, which needs a restart (`promote_offline`)".

@@ -14,6 +14,7 @@
   import MaintenanceForm from '../lib/components/MaintenanceForm.svelte';
   import DrillForm from '../lib/components/DrillForm.svelte';
   import NodeRemoveForm from '../lib/components/NodeRemoveForm.svelte';
+  import DhcpImpactPanel from '../lib/components/DhcpImpactPanel.svelte';
   import DrillPanel from '../lib/components/DrillPanel.svelte';
   // REQ: CLU-014 (T27.11) — the scheduled drills' schedule and nodes, above the drills.
   import DrillSchedule from '../lib/components/DrillSchedule.svelte';
@@ -450,7 +451,8 @@ wrendns cluster join tt_join_…</pre>
               {/if}
               {#if dhcpOn}
                 <p class="small muted" data-testid="promote-dhcp-note">
-                  DHCP: promoting this node makes it the active DHCP allocator after the short safety wait (W); if its lease store is not checked, new devices wait up to Wl while existing clients keep renewing.
+                  {dhcpCluster?.serviceImpact?.previews.promote ??
+                    'DHCP: promoting this node makes it the active DHCP allocator after the short safety wait (W); if its lease store is not checked, new devices wait up to Wl while existing clients keep renewing.'}
                 </p>
               {/if}
               <label class="field"
@@ -630,6 +632,9 @@ wrendns cluster join tt_join_…</pre>
                         <span class="muted">votes only</span>
                       {:else if dn}
                         <span class="badge {dn.role === 'active' ? 'ok' : dn.role === 'removed' ? 'warn' : ''}">{dn.role.replace('_', ' ')}</span>
+                        {#if dn.role === 'active'}
+                          <span class="badge {dn.hasContact ? 'ok' : 'warn'}" data-testid="cluster-node-dhcp-contact">{dn.hasContact ? `contact (${dn.contactKind})` : 'no contact'}</span>
+                        {/if}
                         {#if dn.hasRight}<span class="badge ok">right</span>{:else if dn.silent}<span class="muted">silent</span>{/if}
                         <div class="muted">
                           <span class={dn.checked ? '' : 'warn-text'}>{dn.checked ? 'checked' : 'unchecked'}</span> · {dn.current ? 'current' : 'behind'}
@@ -699,6 +704,7 @@ wrendns cluster join tt_join_…</pre>
                         up={n.up}
                         failoverActive={!!view?.failover?.active}
                         dhcpInSet={!!dhcpCluster?.record?.set?.includes(n.nodeId)}
+                        dhcpRemovePreview={dhcpCluster?.serviceImpact?.previews.remove ?? ''}
                         onclose={() => (removeFor = null)}
                         ondone={removed}
                       />
@@ -757,6 +763,11 @@ wrendns cluster join tt_join_…</pre>
               {dc.servingRefusedReason}
             </div>
           {/if}
+          {#if dc.noRight}
+            <div class="notice warn small" role="status" data-testid="dhcp-no-right-banner">
+              No cluster node currently holds the DHCPv4 serving right: new addresses are held back while contact, store confirmation, or a safety wait completes.
+            </div>
+          {/if}
           {#if dc.record}
             {@const r = dc.record}
             <dl class="facts small">
@@ -789,6 +800,9 @@ wrendns cluster join tt_join_…</pre>
             </dl>
           {:else}
             <p class="muted small">No DHCP serving record yet.</p>
+          {/if}
+          {#if dc.serviceImpact}
+            <DhcpImpactPanel impact={dc.serviceImpact} testId="dhcp-service-impact" showPreviews={true} />
           {/if}
           {#if can('admin')}
             <div class="dhcp-actions" data-testid="dhcp-cluster-actions">

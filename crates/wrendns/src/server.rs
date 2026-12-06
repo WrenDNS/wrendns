@@ -1318,8 +1318,11 @@ async fn start_http(
             },
         };
         let bound = match &tls {
-            Some(t) => crate::api_tls::serve(addr, app, t, stopped(stop.clone())).await,
-            None => http::serve(addr, app, stopped(stop.clone())).await,
+            Some(t) => {
+                crate::api_tls::serve_api(addr, app, t, Arc::clone(sources), stopped(stop.clone()))
+                    .await
+            }
+            None => http::serve_api(addr, app, Arc::clone(sources), stopped(stop.clone())).await,
         }
         .map_err(|e| io::Error::new(e.kind(), format!("api {addr}: {e}")))?;
         let scheme = if tls.is_some() { "https" } else { "http" };
@@ -1641,6 +1644,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         )),
         cloud: Arc::default(),
         platform: Arc::default(),
+        companions: Arc::default(),
     });
     // REQ: DSC-001 (T25.2, ADR-907) — the network inventory starts here only if `[discovery]` is
     // on and this node is the designated one (ephemeral pods and witnesses never are).
@@ -1656,6 +1660,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     // REQ: OPS-008, OPS-905 (T51.3 stage 2, ADR-1132) — the DHCP thread starts here only when
     // `[dhcp] enabled` is true and this node is eligible.
     reconcile_dhcp(&sources, &pipeline, &cfg);
+    // REQ: API-906 (T31.20; ADR-1121) — start the `wrendns-companion` thread only while at least
+    // one companion is enabled.
+    sources
+        .companions
+        .reconfigure(&cfg, crate::companions::member_ips_of(&sources));
     // REQ: API-902 (T27.14g0, ADR-1113) - announce the API URL to the cluster (the Hello and every
     // heartbeat carry it); `reload` refreshes it when the API address or scheme changes.
     if let Some(c) = sources.cluster.as_deref() {
@@ -2141,6 +2150,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dns_delegation(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),
+        crate::upgrade_gate::enforce_companions(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)
@@ -2281,6 +2291,9 @@ async fn reload(
     reconcile_discovery(sources, pipeline, &new);
     reconcile_cmdb(sources, pipeline, &new);
     reconcile_dhcp(sources, pipeline, &new);
+    sources
+        .companions
+        .reconfigure(&new, crate::companions::member_ips_of(sources));
     // REQ: DSC-925 (T44.0) - a device name that changed in this reload is recorded with what changed
     // it (the write's hint, else the files). Off the main loop's thread; DNS never waits on it.
     {

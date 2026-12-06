@@ -1,0 +1,313 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.wrendns.com/schemas/companions/v1/messages.schema.json",
+  "title": "WrenDNS Companion postMessage Protocol wrendns.companion/1",
+  "description": "All 15 message types of the wrendns.companion/1 postMessage contract (§7.14.8, max 8 KiB serialized JSON). Contract v1 (API-906, ADR-1121).",
+  "$defs": {
+    "id22": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22}$"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,32}$"
+    },
+    "nullableRequestId": {
+      "oneOf": [
+        { "$ref": "#/$defs/requestId" },
+        { "type": "null" }
+      ]
+    },
+    "routeFrom": {
+      "type": "string",
+      "enum": ["load", "menu", "frame"]
+    },
+    "routeParts": {
+      "type": "object",
+      "required": ["path", "query", "fragment"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^/"
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "fragment": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": true
+    },
+    "themeObj": {
+      "type": "object",
+      "required": ["scheme", "tokens"],
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "tokens": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      },
+      "additionalProperties": true
+    },
+    "hello": {
+      "type": "object",
+      "required": ["wrendns", "type", "contract", "doc", "doc_id"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "hello" },
+        "contract": { "type": "integer", "minimum": 1 },
+        "doc": { "type": "string", "enum": ["embed", "app"] },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "nonce": { "$ref": "#/$defs/id22" }
+      },
+      "if": {
+        "properties": { "doc": { "const": "embed" } },
+        "required": ["doc"]
+      },
+      "then": {
+        "required": ["nonce"]
+      },
+      "else": {
+        "not": { "required": ["nonce"] }
+      },
+      "additionalProperties": true
+    },
+    "init": {
+      "type": "object",
+      "required": [
+        "wrendns", "type", "doc_id", "contract", "companion",
+        "label", "node", "via", "route", "route_from", "theme", "locale"
+      ],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "init" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "contract": { "type": "integer", "minimum": 1 },
+        "companion": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,31}$" },
+        "label": { "type": "string", "pattern": "^[A-Za-z0-9 _.&()-]{1,32}$" },
+        "node": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$" },
+        "via": { "type": "string", "enum": ["lan", "relay"] },
+        "route": { "$ref": "#/$defs/routeParts" },
+        "route_from": { "$ref": "#/$defs/routeFrom" },
+        "theme": { "$ref": "#/$defs/themeObj" },
+        "locale": { "type": "string", "minLength": 1, "maxLength": 35 }
+      },
+      "additionalProperties": true
+    },
+    "handoff": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "ticket", "request_id"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "handoff" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "ticket": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+        },
+        "request_id": { "$ref": "#/$defs/nullableRequestId" }
+      },
+      "additionalProperties": true
+    },
+    "ticket_refused": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "request_id", "code"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "ticket_refused" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "request_id": { "$ref": "#/$defs/nullableRequestId" },
+        "code": {
+          "type": "string",
+          "enum": [
+            "signed_out", "rate_limited", "step_up_too_soon",
+            "no_second_factor", "below_min_role", "not_licensed",
+            "not_found", "secrets_locked", "node_unreachable", "internal"
+          ]
+        },
+        "retry_after": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    },
+    "handoff_failed": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "request_id", "code"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "handoff_failed" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "request_id": { "$ref": "#/$defs/nullableRequestId" },
+        "code": {
+          "type": "string",
+          "enum": [
+            "ticket_invalid", "ticket_key", "ticket_time", "ticket_expired",
+            "ticket_nonce", "presession_expired", "ticket_replayed",
+            "ticket_tenant", "ticket_subject", "not_licensed",
+            "not_registered", "session_ended", "poll_failing",
+            "local_session", "nothing_pending", "origin_refused",
+            "bad_request", "internal"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "navigated": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "path", "query", "fragment", "title"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "navigated" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "path": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^/" },
+        "query": { "type": "string", "maxLength": 2048 },
+        "fragment": { "type": "string", "maxLength": 256 },
+        "title": { "type": "string", "maxLength": 80 }
+      },
+      "additionalProperties": true
+    },
+    "route": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "path", "query", "fragment", "route_from"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "route" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "path": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^/" },
+        "query": { "type": "string", "maxLength": 2048 },
+        "fragment": { "type": "string", "maxLength": 256 },
+        "route_from": { "$ref": "#/$defs/routeFrom" }
+      },
+      "additionalProperties": true
+    },
+    "theme": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "scheme", "tokens"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "theme" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "scheme": { "type": "string", "enum": ["light", "dark"] },
+        "tokens": { "type": "object", "additionalProperties": { "type": "string" } }
+      },
+      "additionalProperties": true
+    },
+    "reauth": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "nonce", "request_id"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "reauth" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "nonce": { "$ref": "#/$defs/id22" },
+        "request_id": { "$ref": "#/$defs/requestId" }
+      },
+      "additionalProperties": true
+    },
+    "step_up": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "reason", "nonce", "request_id"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "step_up" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "nonce": { "$ref": "#/$defs/id22" },
+        "request_id": { "$ref": "#/$defs/requestId" },
+        "action": { "type": ["string", "null"], "pattern": "^[\\x20-\\x7e]{1,64}$" },
+        "require_second_factor": { "type": ["boolean", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "step_up_cancelled": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "request_id"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "step_up_cancelled" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "request_id": { "$ref": "#/$defs/requestId" }
+      },
+      "additionalProperties": true
+    },
+    "open_tab": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "path", "query", "fragment"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "open_tab" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "path": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^/" },
+        "query": { "type": "string", "maxLength": 2048 },
+        "fragment": { "type": "string", "maxLength": 256 }
+      },
+      "additionalProperties": true
+    },
+    "open_node": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "route", "params"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "open_node" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "route": { "type": "string", "enum": ["queries", "clients", "device"] },
+        "params": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      },
+      "additionalProperties": true
+    },
+    "expiring": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "seconds"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "expiring" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "seconds": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "signed_out": {
+      "type": "object",
+      "required": ["wrendns", "type", "doc_id", "sid"],
+      "properties": {
+        "wrendns": { "const": 1 },
+        "type": { "const": "signed_out" },
+        "doc_id": { "$ref": "#/$defs/id22" },
+        "sid": { "$ref": "#/$defs/id22" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/hello" },
+    { "$ref": "#/$defs/init" },
+    { "$ref": "#/$defs/handoff" },
+    { "$ref": "#/$defs/ticket_refused" },
+    { "$ref": "#/$defs/handoff_failed" },
+    { "$ref": "#/$defs/navigated" },
+    { "$ref": "#/$defs/route" },
+    { "$ref": "#/$defs/theme" },
+    { "$ref": "#/$defs/reauth" },
+    { "$ref": "#/$defs/step_up" },
+    { "$ref": "#/$defs/step_up_cancelled" },
+    { "$ref": "#/$defs/open_tab" },
+    { "$ref": "#/$defs/open_node" },
+    { "$ref": "#/$defs/expiring" },
+    { "$ref": "#/$defs/signed_out" }
+  ]
+}

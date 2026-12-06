@@ -111,6 +111,9 @@ pub fn answer(cluster: &Cluster, peer: &str, body: &[u8]) -> Result<Vec<u8>, Str
     let (reply, ballot) = if let Some(el) = guard.as_mut() {
         // Stored (or refused) before the vote leaves this node.
         let reply = answer_with_election(el, &ask, now, |b| cluster.identity.save_ballot(b))?;
+        // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — an ask at a higher epoch steps down a
+        // leader inside `on_ask`; refresh the snapshot under the election lock before returning.
+        cluster.set_lease_snapshot(el.lease_snapshot(crate::clock::id()));
         (reply, None)
     } else {
         let mut b = load_ballot(cluster, now);
@@ -340,6 +343,9 @@ fn step(
     if !active(id) {
         // Manual mode: roles change only by `promote` (ADR-051).
         *guard = None;
+        // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — dropped elector clears the lease snapshot
+        // under the election lock.
+        cluster.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
         drop(guard);
         // REQ: CLU-005 (T24.26): leaving automatic mode ends a lapse without a "renewed" claim.
         cluster.end_lease_lapse_for_manual_mode();
@@ -394,6 +400,9 @@ fn step(
             );
         }
         info!(voters = el.voters.len(), can_lead, "automatic failover on");
+        // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — rebuilt or resumed elector clears the lease
+        // snapshot until a majority grants a fresh round.
+        cluster.set_lease_snapshot(el.lease_snapshot(crate::clock::id()));
         *guard = Some(el);
     }
     let Some(el) = guard.as_mut() else {
@@ -440,6 +449,9 @@ fn step(
     outs.extend(el.tick(now, jitter));
     log_round(el, before, now);
     let outs = store_or_withhold(cluster, el, &stored_ballot, outs, now, jitter);
+    // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — update the DHCP-readable lease snapshot under
+    // the election lock after every turn.
+    cluster.set_lease_snapshot(el.lease_snapshot(crate::clock::id()));
     // A primary writes only while its lease holds.
     cluster.set_lease_ok(!cluster.is_primary() || el.writable(now));
     let (fb_name, fb_since, fb_epoch) = fallback_known(el, primary, now);
@@ -1137,5 +1149,279 @@ mod tests {
         }
         // The reasons name the way out where there is one.
         assert!(refusals[0].is_some_and(|r| r.contains("promote")));
+    }
+
+    fn auto_three_voter_cluster() -> (tempfile::TempDir, Arc<Cluster>, Identity, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut id = Identity::init(dir.path(), "test", vec![], "").unwrap();
+        let me = id.meta.node_id.clone();
+        id.save_registry(&[
+            record(&me, true, false),
+            record("node-b", true, false),
+            record("witness-w", false, true),
+        ])
+        .unwrap();
+        id.save_failover("auto").unwrap();
+        id = id.reload();
+        let cluster = Cluster::new(id.clone(), "0.1.0");
+        (dir, cluster, id, me)
+    }
+
+    /// Drives a freshly created 3-voter primary cluster through one renewal round so it holds a
+    /// live leadership lease snapshot at `now`, returning `(epoch, expected_lease_until)`.
+    fn elect_primary_with_live_snapshot(
+        cluster: &Cluster,
+        id: &Identity,
+        primary: &mut PrimaryState,
+        now: u64,
+    ) -> (u64, u64) {
+        let outs = step(cluster, id, None, now, primary);
+        assert_eq!(
+            cluster.lease_snapshot().lease_until_ms,
+            0,
+            "resumed primary has zero snapshot before a majority grants"
+        );
+        let ask = outs
+            .iter()
+            .find_map(|o| match o {
+                Out::Send { ask, .. } => Some(ask.clone()),
+                _ => None,
+            })
+            .expect("resumed primary sends a renewal round");
+        let reply = Reply {
+            round: ask.round,
+            granted: true,
+            epoch: ask.epoch,
+        };
+        let _ = step(
+            cluster,
+            id,
+            Some(("node-b".into(), reply)),
+            now + 50,
+            primary,
+        );
+        let expected_until = now + LEASE_MS - crate::election::MARGIN_MS;
+        let snap = cluster.lease_snapshot();
+        assert_eq!(snap.clock_id, crate::clock::id());
+        assert_eq!(snap.epoch, ask.epoch);
+        assert_eq!(snap.lease_until_ms, expected_until);
+        (ask.epoch, expected_until)
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — elector snapshot populates when a majority
+    /// grants a Leader round, hashes voters deterministically independent of order, and validates
+    /// `clock_id`, epoch, `voters_hash`, and boot-clock expiry.
+    #[test]
+    fn clu_903_lease_snapshot_populated_on_leader_and_matches_voters_hash() {
+        let (_dir, cluster, id, me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let now = 10_000;
+        let (epoch, until) = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, now);
+        let snap = cluster.lease_snapshot();
+        let h_a = crate::election::voters_hash([me.as_str(), "node-b", "witness-w"]);
+        let h_b = crate::election::voters_hash(["witness-w", me.as_str(), "node-b", "node-b"]);
+        assert_eq!(h_a, h_b, "voters_hash is order- and duplicate-independent");
+        assert_eq!(snap.voters_hash, h_a);
+        assert!(snap.is_live(crate::clock::id(), epoch, h_a, until - 1));
+        assert!(!snap.is_live(crate::clock::id(), epoch, h_a, until));
+        assert!(!snap.is_live(crate::clock::id().wrapping_add(1), epoch, h_a, now));
+        assert!(!snap.is_live(crate::clock::id(), epoch + 1, h_a, now));
+        let other_voters = crate::election::voters_hash([me.as_str(), "node-b", "node-c"]);
+        assert!(!snap.is_live(crate::clock::id(), epoch, other_voters, now));
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 1: observing a higher epoch from a voter
+    /// via `observe_peer_epoch` clears the snapshot and steps down the elector immediately before
+    /// the next failover tick; a non-voter is ignored.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_on_observe_peer_epoch() {
+        let (_dir, cluster, id, _me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let (epoch, _) = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        // Unknown / non-voter peer must NOT clear the snapshot.
+        assert!(!cluster.observe_peer_epoch("resolver-pod", epoch + 5));
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        // Voter peer with higher epoch fences immediately.
+        assert!(cluster.observe_peer_epoch("node-b", epoch + 1));
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+        assert_eq!(cluster.role(), (Role::Replica, epoch + 1));
+        let guard = cluster.election.lock().unwrap();
+        assert_eq!(
+            guard.as_ref().map(crate::election::Elector::leading),
+            Some(None),
+            "elector stepped down immediately inside observe_peer_epoch"
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 2: receiving a higher-epoch `elect.ask`
+    /// in `failover::answer` steps down the leader and clears the snapshot immediately under the
+    /// election lock.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_on_higher_epoch_ask_in_answer() {
+        let (_dir, cluster, id, _me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let (epoch, _) = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        // Advance past the self-granted ballot lease so `node-b`'s higher-epoch ask is granted.
+        {
+            let mut guard = cluster.election.lock().unwrap();
+            if let Some(el) = guard.as_mut() {
+                el.ballot.lease_until_ms = 0;
+            }
+        }
+        let ask = Ask {
+            epoch: epoch + 1,
+            candidate: "node-b".into(),
+            round: 99,
+            pre: false,
+            applied: (epoch + 1, 0),
+            fallback: None,
+        };
+        let body = serde_json::to_vec(&ask).unwrap();
+        let reply_bytes = answer(&cluster, "node-b", &body).unwrap();
+        let reply: Reply = serde_json::from_slice(&reply_bytes).unwrap();
+        assert!(reply.granted);
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 3: receiving a refused `Reply` carrying a
+    /// higher epoch in `failover::step` steps down the leader and clears the snapshot.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_on_higher_epoch_reply_in_step() {
+        let (_dir, cluster, id, _me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let (epoch, _) = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        let refusal = Reply {
+            round: 1,
+            granted: false,
+            epoch: epoch + 1,
+        };
+        let outs = step(
+            &cluster,
+            &id,
+            Some(("node-b".into(), refusal)),
+            10_500,
+            &mut primary,
+        );
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::StepDown { epoch: e } if *e == epoch))
+        );
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 4: dropping the elector when leaving
+    /// automatic mode (`!active(id)`) clears the snapshot.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_when_elector_dropped_for_manual_mode() {
+        let (_dir, cluster, mut id, _me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let _ = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        id.save_failover("manual").unwrap();
+        id = id.reload();
+        let outs = step(&cluster, &id, None, 11_000, &mut primary);
+        assert_eq!(outs, Vec::<Out>::new());
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 5: rebuilding the elector when the voter
+    /// set changes clears the snapshot until the new voter set grants a fresh round.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_when_elector_rebuilt_for_voter_change() {
+        let (_dir, cluster, mut id, me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let _ = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        // Add a fourth voter: `step` rebuilds the elector and resumes with `lease_until_ms == 0`.
+        id.save_registry(&[
+            record(&me, true, false),
+            record("node-b", true, false),
+            record("node-c", true, false),
+            record("witness-w", false, true),
+        ])
+        .unwrap();
+        id = id.reload();
+        let _ = step(&cluster, &id, None, 11_000, &mut primary);
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 6: `Elector::resume`, `Follower`,
+    /// `PreCandidate`, and `Candidate` phases all yield a cleared snapshot.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_on_resume_and_non_leader_phases() {
+        let mut el = voter("x");
+        assert_eq!(
+            el.lease_snapshot(42),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+        // PreCandidate phase (from tick after election timeout).
+        let _ = el.tick(30_000, 0);
+        assert!(matches!(
+            el.phase,
+            crate::election::Phase::PreCandidate { .. }
+        ));
+        assert_eq!(
+            el.lease_snapshot(42),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+        // Candidate phase (after a majority pre-vote grant from voter "y").
+        let crate::election::Phase::PreCandidate {
+            round: pre_round, ..
+        } = el.phase
+        else {
+            unreachable!()
+        };
+        let _ = el.on_reply(
+            "y",
+            &Reply {
+                round: pre_round,
+                granted: true,
+                epoch: 0,
+            },
+            30_050,
+        );
+        assert!(matches!(el.phase, crate::election::Phase::Candidate { .. }));
+        assert_eq!(
+            el.lease_snapshot(42),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+        // Resumed primary has `lease_until_ms == 0` -> cleared until renewed.
+        el.resume(5);
+        assert_eq!(
+            el.lease_snapshot(42),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 7: demoting role via `Cluster::set_role`
+    /// clears the lease snapshot immediately.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_on_set_role_demotion() {
+        let (_dir, cluster, id, _me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let (epoch, _) = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        cluster.set_role(Role::Replica, epoch + 1).unwrap();
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
     }
 }

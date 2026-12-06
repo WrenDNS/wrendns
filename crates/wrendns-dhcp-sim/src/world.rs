@@ -483,7 +483,7 @@ impl World {
                 lines: Vec::new(),
             },
             prm: wc.prm.clone(),
-            mu: wc.mu.clone(),
+            mu: wc.mu,
             cfg,
             rng,
             applied: Vec::new(),
@@ -700,22 +700,13 @@ impl World {
             }
             Ev::RecordLost(n) => {
                 self.note(format!("record of n{n} lost"));
-                let nd = &mut self.nodes[n as usize];
-                nd.disk.record = None;
-                nd.disk.l_hist.clear();
-                nd.disk.mclt_hist.clear();
-                nd.disk.removed_until.clear();
-                nd.disk.pending.clear();
+                self.nodes[n as usize].disk.lose_record();
             }
             Ev::DiskLost(n) => {
                 self.note(format!("whole disk of n{n} lost"));
                 let nd = &mut self.nodes[n as usize];
                 nd.disk.store_state = StoreState::Gone;
-                nd.disk.record = None;
-                nd.disk.l_hist.clear();
-                nd.disk.mclt_hist.clear();
-                nd.disk.removed_until.clear();
-                nd.disk.pending.clear();
+                nd.disk.lose_record();
                 // The settle-deadline file and the first-start marker are gone too: no marker
                 // means the empty store at the next start is lost.
                 nd.disk.settle_until = 0;
@@ -1463,7 +1454,7 @@ impl World {
 impl World {
     /// A one-line account of why a node does or does not hold the right now (for traces and tests).
     pub fn explain(&mut self, n: NodeId) -> String {
-        let mu = self.mu.clone();
+        let mu = self.mu;
         let cx = Cx {
             real: self.now,
             out: Vec::new(),

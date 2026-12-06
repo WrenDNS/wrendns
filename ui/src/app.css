@@ -666,3 +666,36 @@ td.name {
   color: var(--text);
   background: color-mix(in srgb, var(--gc, var(--muted)) 14%, transparent);
 }
+
+/* REQ: API-906 (T31.22) — Companion pane strip, sandboxed frame, and step-up modal outside the frame. */
+.comp-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: calc(100vh - 110px);
+}
+.comp-strip {
+  padding: var(--space-3) var(--space-4);
+}
+.comp-frame {
+  display: block;
+  width: 100%;
+  flex: 1 1 70vh;
+  min-height: 520px;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.comp-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: color-mix(in srgb, var(--bg) 75%, transparent);
+}
+.comp-modal {
+  width: min(440px, 100%);
+}

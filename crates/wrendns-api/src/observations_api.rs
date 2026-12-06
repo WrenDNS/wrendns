@@ -559,6 +559,7 @@ mod tests {
                 display: None,
                 relay: None,
                 session: None,
+                companion: None,
             });
             r
         };

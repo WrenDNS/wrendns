@@ -21,6 +21,7 @@ pub mod cloud_api;
 pub mod cluster_nodes_api;
 pub mod cmdb_api;
 pub mod cmdb_hint_api;
+pub mod companions_api;
 pub mod compare;
 pub mod config_api;
 pub mod dhcp_actions_api;
@@ -1351,6 +1352,170 @@ pub trait Backend: Send + Sync + 'static {
     fn secrets_over_http_allowed(&self) -> bool {
         false
     }
+    /// REQ: API-906 (T31.20, ADR-1121) — registered companion pages and their latest health state
+    /// (tokens are never returned).
+    fn companions(&self, admin: bool) -> companions_api::CompanionsList {
+        let _ = admin;
+        companions_api::CompanionsList::default()
+    }
+    /// REQ: API-906 (T31.20 AC 1, T31.22) — enabled HTTPS companion origins for the shell CSP
+    /// (`frame-src` / `form-action`). Empty when no HTTPS companion is enabled, keeping [`ui::CSP`]
+    /// byte-equal.
+    fn companion_origins(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// REQ: API-906 (T31.20) — probe a candidate companion on the `wrendns-companion` thread.
+    fn companion_discover(
+        &self,
+        req: companions_api::CompanionDiscoverRequest,
+    ) -> BoxFuture<Result<companions_api::CompanionDiscovery, Problem>> {
+        let _ = req;
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion discovery isn't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.20) — update non-weakening companion fields through the primary.
+    fn companion_patch(
+        &self,
+        id: String,
+        patch: companions_api::CompanionPatch,
+        by: String,
+    ) -> BoxFuture<Result<companions_api::CompanionEntry, Problem>> {
+        let _ = (id, patch, by);
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion editing isn't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.20, P3) — remove a companion entry (and its managed record unless
+    /// `keep_record` is true) through the primary.
+    fn companion_delete(
+        &self,
+        id: String,
+        keep_record: bool,
+        by: String,
+    ) -> BoxFuture<Result<(), Problem>> {
+        let _ = (id, keep_record, by);
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion removal isn't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.21, §7.14.2) — fast pre-check before ticket rate-limiting/step-up:
+    /// verifies companion exists & is enabled (`404 companion_not_found`), is licensed if
+    /// `product` is set (`403 companion_needs_cloud_link` / `companion_not_licensed`), and caller
+    /// meets `min_role` (`403 below_min_role`).
+    fn companion_ticket_precheck(&self, id: &str, role: auth::Role) -> Result<(), Problem> {
+        let _ = (id, role);
+        Err(Problem::new(
+            problem::Code::CompanionNotFound,
+            "companion tickets aren't available on this node",
+        ))
+    }
+    /// REQ: API-906 (T31.21, §7.14.4) — signs a 60-second compact `EdDSA` JWS companion handoff
+    /// ticket using this node's sealed Ed25519 key ring (`503 secrets_locked` if locked).
+    fn companion_sign_ticket(
+        &self,
+        req: companions_api::CompanionTicketSignInput,
+    ) -> BoxFuture<Result<companions_api::CompanionTicketAnswer, Problem>> {
+        let _ = req;
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion ticket signing isn't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.21, §7.14.2) — `GET /api/v1/companions/self` view for a companion token.
+    fn companion_self(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<companions_api::CompanionSelf, Problem>> {
+        let _ = id;
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion self view isn't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.21, §7.14.5) — `GET /api/v1/companions/self/keys` JWKS & member list.
+    fn companion_keys(&self) -> BoxFuture<Result<companions_api::CompanionKeys, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion keys aren't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.21, §8.5) — rotates this node's Ed25519 signing key on demand.
+    fn companion_rotate_keys(
+        &self,
+        by: String,
+    ) -> BoxFuture<Result<companions_api::CompanionKeys, Problem>> {
+        let _ = by;
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion key rotation isn't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.21, §7.14.5) — issues/rotates a companion token and builds its version 1
+    /// pairing bundle.
+    fn companion_issue_token(
+        &self,
+        id: String,
+        by: String,
+    ) -> BoxFuture<Result<companions_api::CompanionPairingBundle, Problem>> {
+        let _ = (id, by);
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion pairing bundles aren't available on this node",
+        ))))
+    }
+    /// REQ: API-906 (T31.21, §7.14.2, §8.5) — returns `(node_name, registry_id)` for deriving
+    /// deterministic per-companion `sid` values on `GET /api/v1/companions/self/ended-sessions`.
+    fn companion_registry_id(&self) -> Option<(String, String)> {
+        None
+    }
+    /// REQ: API-906 (T31.21, §8.5) — rotates companion tokens and queues empty `revoke` hints
+    /// after a cluster member removal completes.
+    fn companion_member_removed(&self) {}
+    /// REQ: API-906 (T31.27, §8.6) — returns true if `host` (under `https`/`relayed`) matches one
+    /// of this node's shell origins.
+    fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {
+        let _ = (host, https, relayed);
+        false
+    }
+    /// REQ: API-906 (T31.27, §8.3) — pre-checks companion existence, enabled state, `allow_relay`
+    /// when `relayed`, licensed status, and `min_role` before minting a browser pass.
+    fn companion_pass_precheck(
+        &self,
+        id: &str,
+        role: auth::Role,
+        relayed: bool,
+    ) -> Result<(), Problem> {
+        let _ = (id, role, relayed);
+        Err(Problem::new(
+            problem::Code::CompanionNotFound,
+            "companion passes aren't available on this node",
+        ))
+    }
+    /// REQ: API-906 (T31.27, §8.3) — creates a Stage 2 browser pass bound to the caller's session,
+    /// companion, node, tenant, relay state, theme, and client addresses.
+    fn companion_create_pass(
+        &self,
+        input: companions_api::CompanionPassInput,
+    ) -> Result<companions_api::CompanionPassAnswer, Problem> {
+        let _ = input;
+        Err(Problem::unavailable(
+            "companion passes aren't available on this node",
+        ))
+    }
+    /// REQ: API-906 (T31.27, §8.3) — ends active browser passes for `(session, companion)` on
+    /// route leave.
+    fn companion_delete_pass(&self, id: &str, session_id_hash: &[u8]) {
+        let _ = (id, session_id_hash);
+    }
+    /// REQ: API-906 (T31.27, §8.10) — returns this node's shell origins for narrowing the UI's
+    /// `script-src` and `style-src` to `<origin>/assets/` when companions are enabled and the
+    /// request's `(scheme, Host)` matches a verified shell origin with no untrusted proxy headers.
+    fn companion_shell_origins_for_csp(
+        &self,
+        host: &str,
+        https: bool,
+        relayed: bool,
+        has_forwarding: bool,
+    ) -> Vec<String> {
+        let _ = (host, https, relayed, has_forwarding);
+        Vec::new()
+    }
 }
 
 /// REQ: CLU-001 (ADR-155) — a request to remove a node, as the API checked it (and as it crosses
@@ -1841,6 +2006,7 @@ pub fn router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             get(resource_metadata),
         )
         .with_state(Arc::clone(&auth));
+    let auth_for_gate = Arc::clone(&auth);
     let mcp_routes = Router::new()
         .route("/mcp", axum::routing::post(mcp::post).get(mcp::get))
         .with_state(mcp)
@@ -1848,7 +2014,15 @@ pub fn router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             auth,
             auth::routes::authenticate,
         ));
-    api.merge(mcp_routes).merge(well_known)
+    // REQ: API-906 (T31.20 AC 6 & AC 7, ADR-1121 point 7) — 431 cookie-flood page, duplicate
+    // session cookie refusal & clearing, Fetch Metadata gate, non-GET Origin check, and CORP
+    // across `/api/v1`, `/mcp`, and UI.
+    api.merge(mcp_routes)
+        .merge(well_known)
+        .layer(axum::middleware::from_fn_with_state(
+            auth_for_gate,
+            auth::routes::same_site_gate,
+        ))
 }
 
 /// RFC 9728 metadata for `/mcp`: the resource, its authorization server (the configured OIDC
@@ -1955,6 +2129,11 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         .merge(dhcp_api::read_routes(Arc::clone(&backend)))
         // REQ: CLD-904 (T36.10b) - the DNS providers (the credential as a name, never a value).
         .merge(dns_providers_api::read_routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
+        // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (viewer+; never tokens).
+        .merge(companions_api::read_routes(
             Arc::clone(&backend),
             Arc::clone(&auth),
         ))
@@ -2219,10 +2398,21 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             // REQ: API-015 (ADR-903 §4) — stored secrets: operators read metadata, admins set and
             // clear values (never agents); each route checks its own role.
             .merge(secrets_api::routes(Arc::clone(&backend), Arc::clone(&auth)))
+            // REQ: API-906 (T31.20, ADR-1121) — companion discovery, non-weakening edits, and
+            // removal (admin sessions only, never agent tokens).
+            .merge(
+                companions_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
+            )
             .layer(from_fn_with_state(
                 Arc::clone(&auth),
                 auth::routes::authenticate,
             ));
+    let backend_for_ui = (Arc::clone(&backend), Arc::clone(&auth));
     Router::new()
         .route("/api/v1/openapi.json", get(openapi_json))
         // REQ: CLU-003 (ADR-049) — authenticated by its HMAC signature, not a session.
@@ -2249,19 +2439,34 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         .merge(hosted_api::public_routes(Arc::clone(&auth)))
         .merge(auth::routes::public(auth, Arc::clone(&backend)))
         .merge(protected)
-        .fallback(fallback)
+        .fallback_service(axum::handler::Handler::with_state(fallback, backend_for_ui))
 }
 
 /// `/api/*` misses are problem+json; everything else is the web UI (REQ: API-005).
 async fn fallback(
+    State((backend, auth)): State<(Shared, Arc<auth::Auth>)>,
     method: axum::http::Method,
     uri: axum::http::Uri,
     headers: axum::http::HeaderMap,
+    ext: axum::http::Extensions,
 ) -> Response {
     if uri.path() == "/api" || uri.path().starts_with("/api/") {
         not_found(&uri).into_response()
     } else {
-        ui::serve(&method, &uri, &headers)
+        let origins = backend.companion_origins();
+        let shells = if origins.is_empty() {
+            Vec::new()
+        } else {
+            let https = auth::routes::is_https(&auth, &ext, &headers);
+            let relayed = auth::is_relayed(&ext);
+            let has_fwd = auth::routes::has_forwarding_headers(&headers);
+            let host = headers
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            backend.companion_shell_origins_for_csp(host, https, relayed, has_fwd)
+        };
+        ui::serve_with_companions_and_shells(&method, &uri, &headers, &origins, &shells)
     }
 }
 /// The OpenAPI 3.1 document for every route above.
@@ -2294,7 +2499,16 @@ async fn fallback(
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
         config_api::put_qlog_settings, config_api::delete_qlog_settings, config_api::put_metrics_settings, config_api::delete_metrics_settings, config_api::put_dnstap_settings, config_api::delete_dnstap_settings,
         config_api::delete_alert_destination, config_api::put_alert_rule, config_api::delete_alert_rule, config_api::test_alert_destination, config_api::check_upstream, config_api::check_list, config_api::put_schedule, config_api::delete_schedule, config_api::put_anomaly_mute, config_api::delete_anomaly_mute, config_api::put_ratelimit, config_api::delete_ratelimit, config_api::put_exclusions, config_api::delete_exclusions, config_api::put_simulate_settings, config_api::delete_simulate_settings, config_api::put_map_settings, config_api::delete_map_settings, config_api::put_special, config_api::delete_special, config_api::put_local, config_api::delete_local, config_api::put_clients_settings, config_api::delete_clients_settings, config_api::put_discovery_settings, config_api::delete_discovery_settings, config_api::put_cmdb_settings, config_api::delete_cmdb_settings, config_api::put_cmdb_feed_settings, config_api::delete_cmdb_feed_settings, cmdb_api::cmdb_status, cmdb_api::cmdb_cis, cmdb_api::cmdb_ci, cmdb_api::cmdb_proposals, cmdb_api::cmdb_link, cmdb_api::cmdb_unlink, cmdb_api::cmdb_merge, cmdb_api::cmdb_split, observations_api::observations, observations_api::observations_snapshot, observations_api::observations_status, discovery_status, discovery_api::snmp_test, config_api::put_rollout_settings, config_api::delete_rollout_settings, rollout_api::rollout_status, rollout_api::cluster_versions, rollout_api::rollout_promote, rollout_api::rollout_abort, rollout_api::pin_version, rollout_api::unpin_cluster, cluster_nodes_api::remove_node, simulate_api::simulate, identify_api::identities, identify_api::identity, kubernetes_api::workloads, kubernetes_api::status, config_api::put_kubernetes_map, config_api::delete_kubernetes_map, forwards, rules, anomalies, annotations_api::list_annotations, annotations_api::add_note, anomaly_api::acknowledge, anomaly_api::unacknowledge, new_domains, vqlog_query, dhcp_leases, networks, cache_api::stats, recursor_api::trace, recursor_api::anchors, cache_api::lookup, cache_api::entries, cache_api::flush, lists_api::refresh_lists, blocking_api::state, blocking_api::pause, blocking_api::resume, config_entries, upstream_presets, pihole_import_api::preview, pihole_import_api::apply, pihole_import_api::discard, config_api::put_upstream, config_api::delete_upstream, config_api::put_upstream_group, config_api::delete_upstream_group, config_api::put_list, config_api::delete_list, config_api::put_group, config_api::delete_group, config_api::put_records, config_api::delete_records, config_api::put_rule, config_api::delete_rule, config_api::put_router, config_api::delete_router, routers_api::list_routers, routers_api::check_router, routers_api::check_router_certificate, oidc_providers_api::list_oidc_providers, config_api::put_oidc_provider, config_api::delete_oidc_provider, guarded_api::guarded_status, guarded_api::guarded_node_api, guarded_api::guarded_preview, guarded_api::guarded_apply, guarded_api::guarded_confirm, guarded_api::guarded_pending, guarded_api::guarded_cancel, guarded_api::guarded_confirm_relay, sinks_api::list_sinks, sinks_api::get_otlp, node_settings_api::get_node_settings, node_settings_api::get_this_node_settings, config_api::put_cache_settings, config_api::delete_cache_settings, config_api::put_support_settings, config_api::delete_support_settings, config_api::put_updates_settings, config_api::delete_updates_settings, config_api::put_dnssec_settings, config_api::delete_dnssec_settings, config_api::put_filter_settings, config_api::delete_filter_settings, config_api::put_drill_settings, config_api::delete_drill_settings, config_api::put_access_settings, config_api::delete_access_settings, config_api::put_sink, config_api::delete_sink, config_api::put_otlp, config_api::delete_otlp, lists_overlap::overlap, lists_overlap::prune_plan, lists_overlap::prune,
-        config_api::put_forward, config_api::delete_forward
+        config_api::put_forward, config_api::delete_forward,
+        companions_api::list_companions, companions_api::discover_companion,
+        companions_api::patch_companion, companions_api::delete_companion,
+        companions_api::issue_companion_token, companions_api::rotate_companion_keys,
+        companions_api::issue_companion_ticket, companions_api::issue_companion_pass,
+        companions_api::delete_companion_pass, companions_api::step_up_companion_pass,
+        companions_api::companion_self,
+        companions_api::companion_self_keys, companions_api::companion_self_ended_sessions,
+        companions_api::companion_self_introspect, companions_api::companion_self_rotated_token,
+        companions_api::companion_self_entitlement
     ),
     components(schemas(
         guarded::GuardedStatus, guarded::GuardedNodeApi, guarded::GuardedNodeStatus, guarded::GuardedSetting, guarded::GuardedPending, guarded::GuardedOutcome, guarded::Supervisor, guarded::GuardedPreviewRequest, guarded::GuardedPreview, guarded::GuardedCheck, guarded::GuardedApplyRequest, guarded::GuardedApplied, guarded::GuardedConfirmRequest, guarded::GuardedRelayRequest, guarded::GuardedResult, guarded::GuardedPendingView, guarded::GuardedProbeLine, guarded::GuardedListenerLine, guarded::ListenValue, guarded::ListenEntry, guarded::ListenTls,
@@ -2322,7 +2536,22 @@ async fn fallback(
         auth::hosted::HostedPendingInfo, auth::hosted::CtAlertInfo,
         auth::hosted::HostedAuthState, auth::hosted::ApprovePendingRequest,
         auth::hosted::UpsertHostedSubjectRequest, auth::hosted::HostedSettingsUpdateRequest,
-        auth::hosted::CtAlertAckRequest
+        auth::hosted::CtAlertAckRequest,
+        companions_api::CompanionPageInfo, companions_api::CompanionCertInfo,
+        companions_api::CompanionNodeHealth, companions_api::CompanionEntry,
+        companions_api::CompanionsList, companions_api::CompanionDiscoverRequest,
+        companions_api::CompanionDiscoverTls, companions_api::CompanionNameHolder,
+        companions_api::CompanionDiscoverManifest, companions_api::CompanionDiscovery,
+        companions_api::CompanionPatch, companions_api::CompanionShellOrigins,
+        companions_api::CompanionMemberInfo, companions_api::CompanionJwk,
+        companions_api::CompanionJwks, companions_api::CompanionKeys,
+        companions_api::CompanionSelf, companions_api::CompanionPairingBundle,
+        companions_api::CompanionTicketReauth, companions_api::CompanionTicketRequest,
+        companions_api::CompanionTicketAnswer, companions_api::CompanionEndedSessions,
+        companions_api::CompanionIntrospectRequest, companions_api::CompanionIntrospectAnswer,
+        companions_api::CompanionRotatedToken, companions_api::CompanionPassRequest,
+        companions_api::CompanionPassAnswer, companions_api::CompanionPassStepUpRequest,
+        companions_api::CompanionPassStepUpAnswer, auth::CompanionEndedEntry
     )),
     modifiers(&Security),
     security(("session" = []), ("bearer" = []), ("basic" = [])),

@@ -688,6 +688,35 @@ impl Host for ProdHost {
                 .map_err(|e| Problem::new(wrendns_api::problem::Code::Conflict, e))
         })
     }
+
+    fn check_companions_gate(&self, before: &Config, after: &Config) -> Result<(), Problem> {
+        crate::upgrade_gate::enforce_companions(self.src.cluster.as_deref(), before, after).map_err(
+            |why| {
+                Problem::new(Code::UpgradeRequired, why)
+                    .hint("Upgrade every member named, then repeat the write. DNS is unaffected.")
+            },
+        )
+    }
+
+    fn apply_companions(
+        &self,
+        companions: Vec<wrendns_config::CompanionConfig>,
+        adopt_records: Vec<String>,
+        by: &str,
+    ) -> BoxFuture<Result<(), Problem>> {
+        let src = Arc::clone(&self.src);
+        let by = by.to_owned();
+        Box::pin(async move {
+            crate::companions::write_cluster_companions(
+                &src,
+                companions,
+                adopt_records,
+                Vec::new(),
+                by,
+            )
+            .await
+        })
+    }
 }
 
 /// The primary's side of [`KIND_ENTRY`]: a replica writes its own entry through here.

@@ -349,6 +349,17 @@ static REAL: &[Row] = &[
         weakens: cloud_settings_weakened,
         test_only: false,
     },
+    // REQ: API-906, API-902 (T31.20; ADR-1121 point 3, amends ADR-956 point 5) — cluster-wide
+    // companion registry: adding an entry or widening upstream/pin/scopes/claims/role/relay.
+    Row {
+        id: COMPANIONS,
+        label: "Companion pages",
+        paths: &["companion"],
+        mode: Mode::Immediate,
+        proof: None,
+        weakens: crate::companion::companion_widened,
+        test_only: false,
+    },
 ];
 
 /// The ID of the WrenDNS Cloud link action (T36.5, CLD-902, ADR-1048).
@@ -379,6 +390,9 @@ pub fn cloud_settings_weakened(old: &Value, new: &Value) -> bool {
     let new_nets = new.get("lan_networks").map(strings).unwrap_or_default();
     old_nets.into_iter().any(|n| !new_nets.contains(&n))
 }
+
+/// The ID of the cluster-wide companion registry row (T31.20, API-906).
+pub const COMPANIONS: &str = "companions";
 
 /// The ID of the DHCP serving switch-on row (T51.3 stage 3, OPS-905).
 pub const DHCP_SERVE: &str = "dhcp-serve";

@@ -585,6 +585,22 @@ pub(crate) fn rpc_handler(
                     crate::guarded::prod::handle_entry(&src, &cluster, &peer, &body)
                 };
             }
+            if kind == crate::companions::KIND_WRITE {
+                // REQ: API-906 (T31.20; ADR-1121 point 3) — cluster-wide companion write forwarded
+                // from a replica to the primary.
+                if ephemeral {
+                    return Err("an ephemeral member can't write companions".into());
+                }
+                return crate::companions::handle_cluster_write(src, cluster, peer, body).await;
+            }
+            if kind == crate::companion_keys::KIND_KEYS {
+                // REQ: API-906 (T31.21; ADR-1121 point 6) — each full member answers with its own
+                // Ed25519 public JWKS, API addresses, TLS pins, and HTTPS shell origins.
+                if ephemeral {
+                    return Err("an ephemeral member holds no companion signing keys".into());
+                }
+                return crate::companion_keys::handle_keys_rpc(&src);
+            }
             if kind == crate::secrets::sync::KIND_FETCH {
                 // REQ: CLU-015 (ADR-903 §6) — a full member reads this node's stored secrets (the
                 // primary's rows, or a replica's for the primary's reverse heal). Over mTLS only.
@@ -719,7 +735,11 @@ pub(crate) fn rpc_handler(
                 if ephemeral {
                     return Err("an ephemeral member can't remove cluster members".into());
                 }
-                return crate::node_removal::handle(src, cluster, peer, body).await;
+                let res = crate::node_removal::handle(Arc::clone(&src), cluster, peer, body).await;
+                if res.is_ok() {
+                    crate::companion_keys::on_member_removed(&src);
+                }
+                return res;
             }
             if kind == crate::devices::KIND {
                 // REQ: CLU-002 (ADR-125) — the device names this node's routers and mDNS know.
@@ -3148,15 +3168,26 @@ impl Backend for Federated {
         w: wrendns_api::NodeRemoveWrite,
     ) -> BoxFuture<Result<wrendns_api::model::NodeRemoval, Problem>> {
         let cluster = Arc::clone(&self.cluster);
+        let dry_run = w.dry_run;
+        let local = Arc::clone(&self.local);
         if cluster.is_primary() {
-            return Box::pin(crate::node_removal::remove(
-                self.sources.clone(),
-                cluster,
-                w,
-            ));
+            let sources = self.sources.clone();
+            return Box::pin(async move {
+                let res = crate::node_removal::remove(sources, cluster, w).await?;
+                if !dry_run && res.removed {
+                    local.companion_member_removed();
+                }
+                Ok(res)
+            });
         }
         let primary = cluster.reachable_primary();
-        Box::pin(crate::node_removal::send(cluster, primary, w))
+        Box::pin(async move {
+            let res = crate::node_removal::send(cluster, primary, w).await?;
+            if !dry_run && res.removed {
+                local.companion_member_removed();
+            }
+            Ok(res)
+        })
     }
     // REQ: OBS-010 (T9.6) — alerts are evaluated here (the primary) or nowhere: this node's.
     fn alerts_status(&self) -> wrendns_api::model::AlertsStatus {
@@ -4188,6 +4219,107 @@ impl Backend for Federated {
     }
     fn guarded_pending_proxies(&self) -> Option<Vec<(std::net::IpAddr, u8)>> {
         self.local.guarded_pending_proxies()
+    }
+    fn companion_origins(&self) -> Vec<String> {
+        self.local.companion_origins()
+    }
+    fn companions(&self, is_admin: bool) -> wrendns_api::companions_api::CompanionsList {
+        self.local.companions(is_admin)
+    }
+    fn companion_discover(
+        &self,
+        req: wrendns_api::companions_api::CompanionDiscoverRequest,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionDiscovery, Problem>> {
+        self.local.companion_discover(req)
+    }
+    fn companion_patch(
+        &self,
+        id: String,
+        patch: wrendns_api::companions_api::CompanionPatch,
+        by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionEntry, Problem>> {
+        self.local.companion_patch(id, patch, by)
+    }
+    fn companion_delete(
+        &self,
+        id: String,
+        keep_record: bool,
+        by: String,
+    ) -> BoxFuture<Result<(), Problem>> {
+        self.local.companion_delete(id, keep_record, by)
+    }
+    fn companion_ticket_precheck(
+        &self,
+        id: &str,
+        role: wrendns_api::auth::Role,
+    ) -> Result<(), Problem> {
+        self.local.companion_ticket_precheck(id, role)
+    }
+    fn companion_sign_ticket(
+        &self,
+        req: wrendns_api::companions_api::CompanionTicketSignInput,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionTicketAnswer, Problem>> {
+        self.local.companion_sign_ticket(req)
+    }
+    fn companion_self(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionSelf, Problem>> {
+        self.local.companion_self(id)
+    }
+    fn companion_keys(
+        &self,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {
+        self.local.companion_keys()
+    }
+    fn companion_rotate_keys(
+        &self,
+        by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {
+        self.local.companion_rotate_keys(by)
+    }
+    fn companion_issue_token(
+        &self,
+        id: String,
+        by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionPairingBundle, Problem>> {
+        self.local.companion_issue_token(id, by)
+    }
+    fn companion_registry_id(&self) -> Option<(String, String)> {
+        self.local.companion_registry_id()
+    }
+    fn companion_member_removed(&self) {
+        self.local.companion_member_removed();
+    }
+    fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {
+        self.local.companion_host_allowed(host, https, relayed)
+    }
+    fn companion_pass_precheck(
+        &self,
+        id: &str,
+        role: wrendns_api::auth::Role,
+        relayed: bool,
+    ) -> Result<(), Problem> {
+        self.local.companion_pass_precheck(id, role, relayed)
+    }
+    fn companion_create_pass(
+        &self,
+        input: wrendns_api::companions_api::CompanionPassInput,
+    ) -> Result<wrendns_api::companions_api::CompanionPassAnswer, Problem> {
+        self.local.companion_create_pass(input)
+    }
+    fn companion_delete_pass(&self, id: &str, session_id_hash: &[u8]) {
+        self.local.companion_delete_pass(id, session_id_hash);
+    }
+    fn companion_shell_origins_for_csp(
+        &self,
+        host: &str,
+        https: bool,
+        relayed: bool,
+        has_forwarding: bool,
+    ) -> Vec<String> {
+        self.local
+            .companion_shell_origins_for_csp(host, https, relayed, has_forwarding)
     }
 }
 

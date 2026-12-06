@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,6 +30,10 @@ jobs:
         env:
           WRENDNS_BIN: target/bench-fast/wrendns
         run: bash deploy/dhcp/e2e.sh
+      - name: "Cluster DHCP kill tests (manual 3-voter + auto witness + old/deleted store Wl, T51.7 AC4)"
+        env:
+          WRENDNS_BIN: target/bench-fast/wrendns
+        run: bash deploy/dhcp/cluster_e2e.sh
       - name: "Power-cut proof on dm-flakey loop filesystem (AC6)"
         env:
           WRENDNS_BIN: target/bench-fast/wrendns
