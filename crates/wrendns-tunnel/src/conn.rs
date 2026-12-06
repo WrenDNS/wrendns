@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
@@ -109,10 +111,22 @@ impl Limits {
     };
 }
 
+/// Optional hostname resolver for dialling [`Config::connect`] (REQ: UPS-009).
+/// When `None`, `TcpStream::connect` resolves directly.
+pub trait HostResolver: Send + Sync + 'static {
+    fn resolve(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send>>;
+}
+
 /// The tunnel's configuration: everything it needs to dial, from the cloud identity on disk.
 pub struct Config {
     /// `host:port` to dial (the edge; tests dial a local address).
     pub connect: String,
+    /// Optional hostname resolver (REQ: UPS-009); `None` uses direct TCP resolution.
+    pub resolver: Option<Arc<dyn HostResolver>>,
     /// The SNI and certificate name: `tunnel.<suffix>`, set explicitly (§2.1).
     pub server_name: String,
     /// The tenant-name domain, for classifying relayed streams.
@@ -213,7 +227,7 @@ pub struct RelayedStream {
     pub class: Class,
     abort: Arc<Notify>,
     status: Arc<Status>,
-    _guard: StreamGuard,
+    guard: StreamGuard,
 }
 
 impl RelayedStream {
@@ -231,7 +245,7 @@ impl RelayedStream {
             class,
             abort,
             status,
-            _guard: guard,
+            guard,
         }
     }
 
@@ -245,6 +259,53 @@ impl RelayedStream {
     /// The `sni_mismatch` check (§2.3): after the inner handshake, compare the server name seen in
     /// the caller's ClientHello with the AUTHORITY TLV. On a mismatch the stream is ended with
     /// `RST_STREAM(CANCEL)` and counted; the return value says whether to go on.
+    #[must_use]
+    pub fn check_sni(&self, seen: Option<&str>) -> bool {
+        if seen.is_some_and(|s| crate::relay::sni_matches(&self.header.authority, s)) {
+            return true;
+        }
+        self.status.metrics.header_refused(Refusal::SniMismatch);
+        self.abort.notify_one();
+        false
+    }
+
+    /// Splits the stream into its byte pipe and its metadata/budget guard, keeping the budget
+    /// place held until the returned [`RelayGuard`] is dropped.
+    #[must_use]
+    pub fn split(self) -> (PipeIo, RelayGuard) {
+        (
+            self.io,
+            RelayGuard {
+                header: self.header,
+                class: self.class,
+                abort: self.abort,
+                status: self.status,
+                _guard: self.guard,
+            },
+        )
+    }
+}
+
+/// The metadata, SNI check hook, and budget slot of a [`RelayedStream`], split from its `PipeIo`
+/// so an inner acceptor can move the stream into a TLS handshake while keeping the budget place
+/// held until the session finishes.
+#[derive(Debug)]
+pub struct RelayGuard {
+    pub header: RelayHeader,
+    pub class: Class,
+    abort: Arc<Notify>,
+    status: Arc<Status>,
+    _guard: StreamGuard,
+}
+
+impl RelayGuard {
+    /// Always true: a relayed stream is remote (§12.2).
+    #[must_use]
+    pub fn is_relayed(&self) -> bool {
+        true
+    }
+
+    /// The `sni_mismatch` check (§2.3); see [`RelayedStream::check_sni`].
     #[must_use]
     pub fn check_sni(&self, seen: Option<&str>) -> bool {
         if seen.is_some_and(|s| crate::relay::sni_matches(&self.header.authority, s)) {

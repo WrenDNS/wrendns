@@ -145,6 +145,9 @@ pub(crate) struct Sources {
     /// REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database on this node: fetched only when an
     /// admin turned `[map.geoip]` on, never on the query path.
     pub(crate) geoip: Arc<crate::geoip::GeoIp>,
+    /// REQ: CLD-901, CLD-902 (T36.4, T36.5) — outbound WrenDNS Cloud tunnel runtime; started
+    /// lazily only when linked, zero cost when unlinked, never on the DNS query path.
+    pub(crate) cloud: Arc<crate::cloud::runtime::CloudRuntime>,
 }
 
 impl Sources {
@@ -218,6 +221,37 @@ pub(crate) fn api_router(src: Arc<Sources>, auth: Arc<wrendns_api::auth::Auth>) 
         .layer(middleware::from_fn_with_state(src, only_allowed))
 }
 
+/// Builds the authenticated API + `/metrics` router without `[access] allowed_networks` or
+/// unauthenticated health probes, for relayed UI/API/MCP streams arriving through the WrenDNS
+/// Cloud tunnel (REQ: CLD-901, `spec/14` §6.1, §12.2). Every request carries `RelayContext`,
+/// `ThroughTunnel`, and `TlsConnection` injected by `cloud::runtime`.
+pub(crate) fn relayed_api_router(
+    src: Arc<Sources>,
+    auth: Arc<wrendns_api::auth::Auth>,
+) -> HttpRouter {
+    use wrendns_api::auth::routes::{authenticate, require_viewer};
+    let local: wrendns_api::Shared = Arc::new(crate::api_backend::ApiBackend {
+        src: Arc::clone(&src),
+    });
+    let backend: wrendns_api::Shared = match &src.cluster {
+        Some(c) => Arc::new(crate::federated::Federated::new(
+            local,
+            Arc::clone(c),
+            Arc::clone(&src.cmdb),
+        )),
+        None => local,
+    };
+    let metrics = HttpRouter::new()
+        .route("/metrics", get(metrics))
+        .with_state(src)
+        .route_layer(middleware::from_fn(require_viewer))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&auth),
+            authenticate,
+        ));
+    wrendns_api::router(backend, auth).merge(metrics)
+}
+
 /// Serves `app` until `shutdown` resolves.
 pub(crate) async fn serve(
     addr: SocketAddr,
@@ -241,6 +275,11 @@ pub(crate) async fn only_allowed(
     req: axum::extract::Request,
     next: Next,
 ) -> Response {
+    // REQ: CLD-901 (`spec/14` §12.2) — a relayed request is always remote and never admitted
+    // through LAN `allowed_networks`.
+    if wrendns_api::auth::is_relayed(req.extensions()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if wrendns_policy::is_allowed(&src.allowed.load(), peer.ip()) {
         next.run(req).await
     } else {
@@ -882,6 +921,8 @@ pub(crate) fn render(src: &Sources) -> String {
     src.identify.render(&mut w);
     // REQ: FLT-017 — the workload table's size, age, and the watcher's errors.
     src.pipeline.kube.render(&mut w, crate::kubernetes::now_s());
+    // REQ: CLD-901 (`spec/14` §13) — cloud tunnel metrics, emitted ONLY when linked.
+    src.cloud.render_metrics(&mut w);
     // REQ: CLU-014 — drills: running, dropped, and the last report's numbers.
     crate::drill::render(src, &mut w);
     render_slo(&mut w, &src.config.load().slo);

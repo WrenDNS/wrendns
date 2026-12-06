@@ -3508,6 +3508,9 @@ impl Backend for ApiBackend {
         reasons.extend(crate::health::listener_not_applied_reasons(
             &crate::gate_host::mismatched(&self.src.config.load().listen),
         ));
+        // REQ: CLD-901 (`spec/14` §13) — cloud tunnel health reasons (degraded, DNS unaffected);
+        // empty when unlinked.
+        reasons.extend(self.src.cloud.health_reasons());
         // REQ: OPS-010 — a standalone node in maintenance leaves its own conditions out (in a
         // cluster, the federated health does it from every node's heartbeats).
         let mut maintenance = Vec::new();

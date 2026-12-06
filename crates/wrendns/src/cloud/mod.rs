@@ -6,7 +6,7 @@
 //! far; the linking flow, the status read and the tunnel are wired by the steps that follow, so
 //! nothing here is called from the rest of the binary yet.
 
-// REQ: CLD-902 — the identity store has no caller yet; the steps that follow wire it.
+// REQ: CLD-902 — the identity store and link helpers; later steps wire remaining surfaces.
 #[allow(dead_code)]
 pub(crate) mod binding;
 #[allow(dead_code)]
@@ -15,6 +15,8 @@ pub(crate) mod identity;
 pub(crate) mod link;
 #[allow(dead_code)]
 pub(crate) mod requests;
+#[allow(dead_code)]
+pub(crate) mod runtime;
 pub(crate) mod sync;
 
 #[cfg(test)]
@@ -25,3 +27,5 @@ mod identity_tests;
 mod link_tests;
 #[cfg(test)]
 mod link_vectors;
+#[cfg(test)]
+mod runtime_tests;

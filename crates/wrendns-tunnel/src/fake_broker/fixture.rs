@@ -193,6 +193,7 @@ impl Fixture {
         });
         let cfg = Config {
             connect: o.connect.unwrap_or_else(|| broker.addr.to_string()),
+            resolver: None,
             server_name: host,
             suffix: SUFFIX.into(),
             binding: Binding {

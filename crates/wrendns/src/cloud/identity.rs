@@ -491,6 +491,38 @@ impl Identity {
         Ok(Fingerprint::of_spki(&self.spki()?))
     }
 
+    /// Loads the node's Ed25519 key pair for signing tunnel leases and countersignatures
+    /// (`spec/14` §4, §5). The raw PKCS#8 bytes stay inside this module and are zeroized on drop.
+    pub(crate) fn load_keypair(&self) -> Result<Ed25519KeyPair, IdentityError> {
+        let pkcs8 = self.key_pkcs8()?;
+        Ed25519KeyPair::from_pkcs8_maybe_unchecked(&pkcs8).map_err(|_| IdentityError::BadKey)
+    }
+
+    /// Loads the node's client certificate chain and private key for the outbound mTLS tunnel
+    /// (`spec/14` §2.1). Returns `Ok(None)` if no matching certificate is stored yet.
+    pub(crate) fn load_tls_identity(
+        &self,
+    ) -> Result<
+        Option<(
+            Vec<rustls::pki_types::CertificateDer<'static>>,
+            rustls::pki_types::PrivateKeyDer<'static>,
+        )>,
+        IdentityError,
+    > {
+        let Some(chain) = self.load_chain()? else {
+            return Ok(None);
+        };
+        let pkcs8 = self.key_pkcs8()?;
+        let certs = chain
+            .into_iter()
+            .map(rustls::pki_types::CertificateDer::from)
+            .collect();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(pkcs8.to_vec()),
+        );
+        Ok(Some((certs, key)))
+    }
+
     /// The PKCS#10 request, signed by the cloud key, that proves possession when linking
     /// (spec/14 §4.4: "the node puts its node ID in the subject's common name and adds no
     /// extension"; the portal uses only the public key). `common_name` is the node ID.
@@ -606,6 +638,16 @@ impl Identity {
     }
 
     // ---- pins and binding ----------------------------------------------------------------
+
+    /// The path of `tunnel-ca.json` (passed to the tunnel client so rollovers persist atomically).
+    pub(crate) fn pins_path(&self) -> PathBuf {
+        self.path(layout::PINS)
+    }
+
+    /// Whether `binding.json` exists on disk (cheap check without parsing or creating anything).
+    pub(crate) fn has_binding(&self) -> bool {
+        self.path(layout::BINDING).is_file()
+    }
 
     /// Stores the pins (the tunnel crate's JSON, written by this module's atomic writer).
     pub(crate) fn save_pins(&self, pins: &PinSet) -> Result<(), IdentityError> {

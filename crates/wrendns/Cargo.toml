@@ -139,3 +139,6 @@ time = "0.3.55"
 tokio = { version = "1.53.1", features = ["io-util", "test-util"] }
 # REQ: OPS-006 (T10.6) — health endpoint tests call the router directly.
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
+# REQ: CLD-901 — integration tests drive the real tunnel runtime against the in-process fake broker.
+# Never in `[dependencies]` or `[features]`; tested by `cld_901_fake_broker_never_in_runtime_deps`.
+wrendns-tunnel = { version = "1.1.0", path = "../wrendns-tunnel", features = ["fake-broker-dev"] }

@@ -523,7 +523,7 @@ async fn connect_once(sh: &Arc<Shared>) -> (End, Option<Instant>) {
     let Ok(name) = ServerName::try_from(sh.cfg.server_name.clone()) else {
         return (End::Failed("bad server name".into()), None);
     };
-    let tcp = match tokio::time::timeout(t.connect, TcpStream::connect(&sh.cfg.connect)).await {
+    let tcp = match tokio::time::timeout(t.connect, dial_tcp(sh)).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => return (End::Failed(format!("connect: {e}")), None),
         Err(_) => return (End::Failed("connect timed out".into()), None),
@@ -1331,4 +1331,45 @@ impl Ctl {
         conn.finish(end);
         Flow::Go
     }
+}
+
+/// Connects to `sh.cfg.connect`, using the configured custom [`crate::conn::HostResolver`] when
+/// `connect` is a hostname (REQ: UPS-009) and connecting directly for numeric `SocketAddr`s.
+async fn dial_tcp(sh: &Shared) -> std::io::Result<TcpStream> {
+    if let Ok(addr) = sh.cfg.connect.parse::<std::net::SocketAddr>() {
+        return TcpStream::connect(addr).await;
+    }
+    let Some(resolver) = &sh.cfg.resolver else {
+        return TcpStream::connect(&sh.cfg.connect).await;
+    };
+    let (host, port) = split_host_port(&sh.cfg.connect)?;
+    let addrs = resolver.resolve(host, port).await?;
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect(addr).await {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            "no addresses resolved",
+        )
+    }))
+}
+
+fn split_host_port(s: &str) -> std::io::Result<(&str, u16)> {
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad host:port");
+    let (host, port_str) = if let Some(rest) = s.strip_prefix('[') {
+        let (h, tail) = rest.split_once("]:").ok_or_else(invalid)?;
+        (h, tail)
+    } else {
+        s.rsplit_once(':').ok_or_else(invalid)?
+    };
+    let port: u16 = port_str.parse().map_err(|_| invalid())?;
+    if host.is_empty() {
+        return Err(invalid());
+    }
+    Ok((host, port))
 }

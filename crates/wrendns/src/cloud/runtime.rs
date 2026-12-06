@@ -1,0 +1,1958 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: CLD-901, CLD-902 (T36.4, T36.5; `spec/14` §2.3, §4.5, §5, §6.1, §7.1, §12.2, §13) —
+//! the node's outbound cloud tunnel runtime and in-memory inner relay acceptors.
+//!
+//! * **Lazy / zero cost when unlinked (`CLD-901`, `CLU-004`):** [`CloudRuntime::default`] spawns
+//!   no tasks, opens no sockets, allocates nothing, and emits zero `wrendns_cloud_*` metrics or
+//!   health reasons. [`CloudRuntime::start_if_linked`] checks for `<data_dir>/cloud/binding.json`
+//!   first and returns immediately without creating `cloud/` when unlinked.
+//! * **DNS isolation (`CLU-004`):** the tunnel and its `identity-v1` event handler run on
+//!   background tasks with bounded queues and share no lock with the DNS query hot path.
+//! * **In-memory relay acceptors (`spec/14` §6.1):** relayed UI/API/MCP, DoT, and DoH streams are
+//!   served directly over the tunnel's `PipeIo` (never opening a local TCP port) with `check_sni`
+//!   enforced before reading any application bytes.
+//! * **UPS-009:** outbound tunnel hostnames are resolved through [`crate::node_resolver::shared`].
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::Router as HttpRouter;
+use axum::body::Body as AxumBody;
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderValue, Request, StatusCode, header};
+use axum::response::IntoResponse;
+use hyper::body::Incoming;
+use hyper::service::Service as _;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
+use ring::rand::{SecureRandom as _, SystemRandom};
+use ring::signature::Ed25519KeyPair;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
+use wrendns_api::auth::routes::TlsConnection;
+use wrendns_api::auth::{Actor, RelayContext, ThroughTunnel};
+use wrendns_api::model::HealthReason;
+use wrendns_cluster::node::Role;
+use wrendns_config::{Config, ListenProto};
+use wrendns_net::{
+    CertStore, DohConfig, IfAddr, Relay, RelayedDoh, RelayedDot, TcpConfig, Transport,
+};
+use wrendns_telemetry::prom::PromWriter;
+use wrendns_tunnel::client::Tunnel;
+use wrendns_tunnel::conn::{
+    Binding, ClusterView, Config as TunnelConfig, HeartbeatState, HostResolver, IdentityEvent,
+    Limits, PipeIo, RelayAcceptor, RelayGuard, RelayedStream, Timeouts,
+};
+use wrendns_tunnel::proto::{
+    self, Body, CloudCert, CloudCertRenew, Countersign, CountersignSigned, Disconnect, IDENTITY_V1,
+    Lease, LeaseSigned, MemberCertRequest, MemberRemoved, MemberRemovedResult, MoveSlugConfirm,
+    MoveSlugDecision, MoveSlugRequest, MoveSlugResult, NodeName, NodeNames, NodeNamesResult,
+};
+use wrendns_tunnel::relay::{Acceptor, AddressTable, Budget, Net, Refusal};
+use wrendns_tunnel::status::{Snapshot, State, health as tunnel_health, metric as tunnel_metric};
+use wrendns_tunnel::tls::cpu_has_aes;
+
+use super::binding::{
+    BindingFile, NameEntryResult, NamesCode, NamesResult, Removal, RemovalAnswer, UnlinkMarker,
+    UnlinkReason,
+};
+use super::identity::{CertRefusal, Identity, IdentityError, NodeKind, Renewal, SystemClock};
+use super::requests::SlugMovedMarker;
+use super::sync::{self, CommitMeta};
+use crate::api_tls::ApiTlsSetup;
+use crate::http::Sources;
+
+/// TLS handshake timeout on a relayed UI stream (`spec/14` §7.1: inner server's own timeouts).
+const UI_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// HTTP/1.1 header read timeout on a relayed UI stream.
+const UI_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default HTTPS port of the tunnel edge (`spec/14` §2.1).
+const TUNNEL_PORT: u16 = 443;
+/// Primary lease lifetime in seconds (`spec/14` §5).
+const LEASE_LIFETIME_SECS: u64 = 60;
+/// Periodic check interval for certificate renewal and `NodeNames` transitions.
+const HOOK_TICK: Duration = Duration::from_secs(30);
+
+/// Reserved node labels refused by `spec/14` §4 "Node names".
+const RESERVED_NODE_NAMES: [&str; 11] = [
+    "dns",
+    "tunnel",
+    "www",
+    "api",
+    "portal",
+    "cloud",
+    "mail",
+    "ns",
+    "ns1",
+    "ns2",
+    "localhost",
+];
+
+/// Fixed label values for `wrendns_cloud_cert_refused_total{reason}` (`spec/14` §13).
+const CERT_REFUSED_REASONS: [&str; 4] = ["malformed", "wrong_key", "dates", "untrusted"];
+
+/// Optional overrides for starting [`CloudRuntime`] (production uses [`RuntimeOptions::default`];
+/// integration tests inject the fake broker address, test address table, short timeouts, and test
+/// inner certificates).
+#[derive(Default)]
+pub(crate) struct RuntimeOptions {
+    pub(crate) connect_override: Option<String>,
+    pub(crate) table_override: Option<AddressTable>,
+    pub(crate) timeouts: Option<Timeouts>,
+    pub(crate) ids_override: Option<([u8; 8], [u8; 8])>,
+    pub(crate) ui_tls: Option<ApiTlsSetup>,
+    pub(crate) dns_tls: Option<Arc<CertStore>>,
+}
+
+/// A standing `MoveSlugRequest` waiting for a node admin's Confirm or Decline (`spec/14` §4.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingMoveSlug {
+    pub(crate) move_id: [u8; 16],
+    pub(crate) slug: String,
+    pub(crate) target_cluster_id: [u8; 8],
+    pub(crate) target_cluster_name: String,
+    pub(crate) expires_in_s: u32,
+    pub(crate) received_at: Instant,
+}
+
+impl PendingMoveSlug {
+    /// Seconds left until the move expires by this node's own monotonic clock (`spec/14` §4.5).
+    #[must_use]
+    pub(crate) fn remaining_secs(&self) -> u32 {
+        let elapsed = u32::try_from(self.received_at.elapsed().as_secs()).unwrap_or(u32::MAX);
+        self.expires_in_s.saturating_sub(elapsed)
+    }
+
+    /// True once `expires_in_s` has elapsed since the latest notice for this move arrived.
+    #[must_use]
+    pub(crate) fn expired(&self) -> bool {
+        self.remaining_secs() == 0
+    }
+}
+
+#[derive(Debug, Clone)]
+enum PendingCertKind {
+    SelfRenew,
+    MemberFirst { node_id: [u8; 8] },
+}
+
+#[derive(Debug, Default)]
+struct CertRefusedCounts {
+    malformed: AtomicU64,
+    wrong_key: AtomicU64,
+    dates: AtomicU64,
+    untrusted: AtomicU64,
+}
+
+impl CertRefusedCounts {
+    fn bump(&self, refusal: CertRefusal) {
+        let c = match refusal {
+            CertRefusal::Malformed(_) => &self.malformed,
+            CertRefusal::WrongKey => &self.wrong_key,
+            CertRefusal::Dates => &self.dates,
+            CertRefusal::Untrusted => &self.untrusted,
+        };
+        c.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn get(&self, reason: &str) -> u64 {
+        match reason {
+            "malformed" => self.malformed.load(Ordering::Relaxed),
+            "wrong_key" => self.wrong_key.load(Ordering::Relaxed),
+            "dates" => self.dates.load(Ordering::Relaxed),
+            "untrusted" => self.untrusted.load(Ordering::Relaxed),
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct HookState {
+    pending_move: Option<PendingMoveSlug>,
+    pending_move_confirm: Option<([u8; 16], MoveSlugConfirm)>,
+    pending_certs: HashMap<[u8; 16], PendingCertKind>,
+    pending_removals: HashMap<[u8; 16], String>,
+    pending_names: Option<([u8; 16], u64)>,
+    last_lease_ok: bool,
+    renew_in_flight: bool,
+    slug_may_have_moved: Option<String>,
+}
+
+struct ActiveRuntime {
+    tunnel: Tunnel,
+    identity: Identity,
+    binding: BindingFile,
+    cluster_id: [u8; 8],
+    signer: Arc<RwLock<Arc<Ed25519KeyPair>>>,
+    hooks: Arc<Mutex<HookState>>,
+    cert_refused: Arc<CertRefusedCounts>,
+    stop_tx: watch::Sender<bool>,
+    hook_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for ActiveRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActiveRuntime")
+            .field("slug", &self.binding.state.binding.slug)
+            .field("state", &self.tunnel.status.state())
+            .finish_non_exhaustive()
+    }
+}
+
+/// REQ: CLD-901, CLD-902 — manages the node's outbound cloud tunnel lifecycle.
+///
+/// Zero tasks, sockets, or metrics are allocated when unlinked (`active` is `None`).
+#[derive(Debug, Default)]
+pub(crate) struct CloudRuntime {
+    active: RwLock<Option<Arc<ActiveRuntime>>>,
+}
+
+impl CloudRuntime {
+    /// True when the node has an active cloud tunnel runtime (linked).
+    #[must_use]
+    pub(crate) fn is_linked(&self) -> bool {
+        self.active().is_some()
+    }
+
+    fn active(&self) -> Option<Arc<ActiveRuntime>> {
+        self.active
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Starts the outbound tunnel lazily ONLY when `<data_dir>/cloud/binding.json` and a matching
+    /// identity exist on a full member (`spec/14` §4.4, `CLD-901`). Unlinked nodes, witnesses, and
+    /// ephemeral resolver pods return immediately without creating `cloud/` or spawning any task.
+    pub(crate) fn start_if_linked(
+        &self,
+        sources: &Arc<Sources>,
+        cfg: &Config,
+        ui_tls: Option<ApiTlsSetup>,
+        stop: watch::Receiver<bool>,
+    ) {
+        let opts = RuntimeOptions {
+            ui_tls,
+            ..RuntimeOptions::default()
+        };
+        if let Err(why) = self.start_with_options(sources, cfg, opts, stop) {
+            warn!("cloud: tunnel not started: {why}");
+        }
+    }
+
+    /// Starts the tunnel runtime with explicit [`RuntimeOptions`] (used directly by integration
+    /// tests against `wrendns_tunnel::fake_broker`). Returns `Ok(false)` when unlinked (nothing
+    /// started) and `Ok(true)` once the background tunnel task is running.
+    #[allow(clippy::too_many_lines)] // startup wiring from disk identity -> tunnel -> hook task
+    pub(crate) fn start_with_options(
+        &self,
+        sources: &Arc<Sources>,
+        cfg: &Config,
+        opts: RuntimeOptions,
+        stop: watch::Receiver<bool>,
+    ) -> Result<bool, String> {
+        if self.is_linked() {
+            return Ok(true);
+        }
+        let kind = node_kind(sources, cfg);
+        if kind.witness || kind.ephemeral {
+            return Ok(false);
+        }
+        let data_dir = Path::new(cfg.node.data_dir.as_str());
+        let identity = Identity::open(data_dir, kind).map_err(|e| e.to_string())?;
+        // Fast path for unlinked nodes: never touch or create `<data_dir>/cloud/`.
+        if !identity.has_binding() {
+            return Ok(false);
+        }
+        let Some(binding) = identity.load_binding().map_err(|e| e.to_string())? else {
+            return Ok(false);
+        };
+        // A cluster whose slug moved has already had every key denied by the broker (`spec/14`
+        // §4.5): never send `Disconnect` or dial again.
+        if matches!(
+            binding.state.unlink,
+            Some(UnlinkMarker {
+                reason: UnlinkReason::SlugMoved
+            })
+        ) {
+            return Ok(false);
+        }
+        let Some((chain, key)) = identity.load_tls_identity().map_err(|e| e.to_string())? else {
+            return Ok(false);
+        };
+        let Some(pins) = identity.load_pins().map_err(|e| e.to_string())? else {
+            return Ok(false);
+        };
+        let keypair = Arc::new(identity.load_keypair().map_err(|e| e.to_string())?);
+        let tenant_id = decode_hex_16(&binding.state.binding.tenant_id)
+            .ok_or_else(|| "invalid tenant_id in cloud binding".to_owned())?;
+        let (cluster_id, node_id) = resolve_cluster_node_ids(sources, opts.ids_override)?;
+
+        let own_name = validate_node_name(&crate::http::node_name(cfg));
+        let table = opts
+            .table_override
+            .unwrap_or_else(|| AddressTable::production(effective_lan_networks(cfg)));
+        let connect = opts
+            .connect_override
+            .unwrap_or_else(|| format!("{}:{TUNNEL_PORT}", binding.state.binding.tunnel_host));
+
+        // If the stored certificate is already expired at startup, arm renew-only mode (`spec/14`
+        // §4.1) so the tunnel asks for renewal instead of failing normal dials.
+        let initial_renew_only = match identity.renewal(&SystemClock) {
+            Ok(Renewal::Expired) => build_self_renew_request(&identity, node_id).ok(),
+            _ => None,
+        };
+
+        let signer = Arc::new(RwLock::new(keypair));
+        let view = Arc::new(NodeClusterView {
+            sources: Arc::clone(sources),
+            tenant_id,
+            cluster_id,
+            node_id,
+            signer: Arc::clone(&signer),
+        });
+
+        let (local_stop_tx, local_stop_rx) = watch::channel(false);
+        // Propagate server shutdown into our local stop watch.
+        {
+            let mut outer = stop;
+            let inner_tx = local_stop_tx.clone();
+            tokio::spawn(async move {
+                let _ = outer.wait_for(|v| *v).await;
+                let _ = inner_tx.send(true);
+            });
+        }
+
+        let acceptor = Arc::new(build_relay_acceptor(
+            sources,
+            cfg,
+            opts.ui_tls,
+            opts.dns_tls,
+            local_stop_rx.clone(),
+        ));
+
+        let tunnel_cfg = TunnelConfig {
+            connect,
+            resolver: Some(Arc::new(NodeHostResolver)),
+            server_name: binding.state.binding.tunnel_host.clone(),
+            suffix: binding.state.binding.suffix.clone(),
+            binding: Binding {
+                tenant_id,
+                slug: binding.state.binding.slug.clone(),
+            },
+            ids: proto::CertIds {
+                tenant_id,
+                cluster_id,
+                node_id,
+            },
+            chain,
+            key,
+            pins_path: Some(identity.pins_path()),
+            features: vec![IDENTITY_V1.to_owned()],
+            has_aes: cpu_has_aes(),
+            table,
+            timeouts: opts.timeouts.unwrap_or_else(Timeouts::production),
+            limits: Limits::PRODUCTION,
+            initial_renew_only,
+        };
+
+        let tunnel = Tunnel::start(tunnel_cfg, pins, view, acceptor, None);
+        tunnel.set_own_name(own_name);
+
+        // Honour any pending disconnect (`unlink` marker or persisted `requests.json` disconnect).
+        let pending_disconnect = pending_disconnect_reason(&identity, &binding);
+        if let Some(reason) = pending_disconnect {
+            tunnel.disconnect(Disconnect {
+                request_id: random_16().to_vec(),
+                reason,
+            });
+        }
+
+        let events = tunnel.identity_events();
+        let hooks = Arc::new(Mutex::new(HookState::default()));
+        let cert_refused = Arc::new(CertRefusedCounts::default());
+
+        let active = Arc::new(ActiveRuntime {
+            tunnel,
+            identity,
+            binding,
+            cluster_id,
+            signer,
+            hooks,
+            cert_refused,
+            stop_tx: local_stop_tx,
+            hook_task: Mutex::new(None),
+        });
+
+        let task = tokio::spawn(run_identity_hooks(
+            Arc::clone(&active),
+            Arc::clone(sources),
+            events,
+            local_stop_rx,
+        ));
+        *active
+            .hook_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(task);
+
+        *self.active.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&active));
+        info!(
+            slug = %active.binding.state.binding.slug,
+            tunnel_host = %active.binding.state.binding.tunnel_host,
+            "cloud: outbound tunnel started"
+        );
+        Ok(true)
+    }
+
+    /// Updates the tunnel's LAN address table and own node name after a config reload without
+    /// reconnecting (`spec/14` §6.1, §12.2). No-op when unlinked.
+    pub(crate) fn refresh_config(&self, cfg: &Config) {
+        let Some(active) = self.active() else {
+            return;
+        };
+        active
+            .tunnel
+            .set_address_table(AddressTable::production(effective_lan_networks(cfg)));
+        active
+            .tunnel
+            .set_own_name(validate_node_name(&crate::http::node_name(cfg)));
+    }
+
+    /// Stops the outbound tunnel and its background hook task cleanly (no-op when unlinked).
+    pub(crate) async fn stop(&self) {
+        let active = self
+            .active
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(active) = active else {
+            return;
+        };
+        let _ = active.stop_tx.send(true);
+        active.tunnel.stop().await;
+        let task = active
+            .hook_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(h) = task {
+            let _ = h.await;
+        }
+    }
+
+    /// Current tunnel status snapshot, or `None` when unlinked.
+    #[must_use]
+    pub(crate) fn status_snapshot(&self) -> Option<Snapshot> {
+        self.active().map(|a| a.tunnel.status.snapshot())
+    }
+
+    /// Current standing `MoveSlugRequest`, if one is active and unexpired.
+    #[must_use]
+    pub(crate) fn active_move_slug(&self) -> Option<PendingMoveSlug> {
+        let active = self.active()?;
+        let guard = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.pending_move.clone().filter(|m| !m.expired())
+    }
+
+    /// Sends a node admin's `MoveSlugConfirm` (`confirm` or `decline`, `spec/14` §4.5).
+    pub(crate) fn send_move_slug_confirm(
+        &self,
+        move_id: [u8; 16],
+        slug: String,
+        target_cluster_id: [u8; 8],
+        decision: MoveSlugDecision,
+    ) -> Result<[u8; 16], String> {
+        let active = self
+            .active()
+            .ok_or_else(|| "node is not linked to WrenDNS Cloud".to_owned())?;
+        let req_id = random_16();
+        let msg = MoveSlugConfirm {
+            request_id: req_id.to_vec(),
+            move_id: move_id.to_vec(),
+            slug,
+            target_cluster_id: target_cluster_id.to_vec(),
+            decision: decision as i32,
+        };
+        active
+            .tunnel
+            .send_identity(proto::frame(Body::MoveSlugConfirm(msg.clone())))
+            .map_err(|e| format!("failed to queue MoveSlugConfirm: {e:?}"))?;
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.pending_move_confirm = Some((req_id, msg));
+        Ok(req_id)
+    }
+
+    /// Sends a `NodeNames` set from the primary (`spec/14` §4.5).
+    pub(crate) fn send_node_names(
+        &self,
+        entries: Vec<NodeName>,
+        seq: u64,
+    ) -> Result<[u8; 16], String> {
+        let active = self
+            .active()
+            .ok_or_else(|| "node is not linked to WrenDNS Cloud".to_owned())?;
+        let req_id = random_16();
+        let msg = NodeNames {
+            request_id: req_id.to_vec(),
+            entries,
+            seq,
+        };
+        active
+            .tunnel
+            .send_identity(proto::frame(Body::NodeNames(msg)))
+            .map_err(|e| format!("failed to queue NodeNames: {e:?}"))?;
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.pending_names = Some((req_id, seq));
+        Ok(req_id)
+    }
+
+    /// Sends a `MemberRemoved` notice from the primary (`spec/14` §4.5, §9).
+    pub(crate) fn send_member_removed(&self, node_id: [u8; 8]) -> Result<[u8; 16], String> {
+        let active = self
+            .active()
+            .ok_or_else(|| "node is not linked to WrenDNS Cloud".to_owned())?;
+        let req_id = random_16();
+        let msg = MemberRemoved {
+            request_id: req_id.to_vec(),
+            node_id: node_id.to_vec(),
+        };
+        active
+            .tunnel
+            .send_identity(proto::frame(Body::MemberRemoved(msg)))
+            .map_err(|e| format!("failed to queue MemberRemoved: {e:?}"))?;
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.pending_removals.insert(req_id, hex_bytes(&node_id));
+        Ok(req_id)
+    }
+
+    /// Sends a countersigned `MemberCertRequest` for a joining full member (`spec/14` §4, §4.5).
+    pub(crate) fn send_member_cert_request(
+        &self,
+        csr: Vec<u8>,
+        countersign: Countersign,
+        node_name: String,
+        member_node_id: [u8; 8],
+    ) -> Result<[u8; 16], String> {
+        let active = self
+            .active()
+            .ok_or_else(|| "node is not linked to WrenDNS Cloud".to_owned())?;
+        let req_id = random_16();
+        let msg = MemberCertRequest {
+            request_id: req_id.to_vec(),
+            csr,
+            countersign: Some(countersign),
+            node_name,
+        };
+        active
+            .tunnel
+            .send_identity(proto::frame(Body::MemberCertRequest(msg)))
+            .map_err(|e| format!("failed to queue MemberCertRequest: {e:?}"))?;
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.pending_certs.insert(
+            req_id,
+            PendingCertKind::MemberFirst {
+                node_id: member_node_id,
+            },
+        );
+        Ok(req_id)
+    }
+
+    /// Sends a `CloudCertRenew` for this node's own certificate (`spec/14` §4, §4.5).
+    pub(crate) fn send_self_renew(
+        &self,
+        csr: Vec<u8>,
+        countersign: Option<Countersign>,
+    ) -> Result<[u8; 16], String> {
+        let active = self
+            .active()
+            .ok_or_else(|| "node is not linked to WrenDNS Cloud".to_owned())?;
+        let req_id = random_16();
+        let msg = CloudCertRenew {
+            request_id: req_id.to_vec(),
+            csr,
+            countersign,
+        };
+        active
+            .tunnel
+            .send_identity(proto::frame(Body::CloudCertRenew(msg)))
+            .map_err(|e| format!("failed to queue CloudCertRenew: {e:?}"))?;
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.pending_certs.insert(req_id, PendingCertKind::SelfRenew);
+        h.renew_in_flight = true;
+        Ok(req_id)
+    }
+
+    /// Initiates `Disconnect` (`leave` or `unlink`) on the active tunnel (`spec/14` §9). The
+    /// local cloud identity is deleted only once the broker confirms via `Close{removed}` or
+    /// `certificate_revoked` (`IdentityEvent::Disconnected`).
+    pub(crate) fn request_disconnect(&self, reason: &str) -> Result<(), String> {
+        let active = self
+            .active()
+            .ok_or_else(|| "node is not linked to WrenDNS Cloud".to_owned())?;
+        active.tunnel.disconnect(Disconnect {
+            request_id: random_16().to_vec(),
+            reason: reason.to_owned(),
+        });
+        Ok(())
+    }
+
+    /// REQ: CLD-901 (`spec/14` §13) — exports `wrendns_cloud_*` Prometheus metrics ONLY when
+    /// linked. Unlinked nodes emit zero cloud metrics.
+    #[allow(clippy::too_many_lines)] // one PromWriter sample family per spec/14 §13 metric
+    pub(crate) fn render_metrics(&self, w: &mut PromWriter) {
+        let Some(active) = self.active() else {
+            return;
+        };
+        let m = &active.tunnel.status.metrics;
+        let up = u64::from(m.up.load(Ordering::Relaxed));
+        w.family(
+            tunnel_metric::UP,
+            "gauge",
+            "1 while the outbound tunnel to WrenDNS Cloud is up and heartbeating, else 0.",
+        )
+        .sample(tunnel_metric::UP, &[], up);
+        w.family(
+            tunnel_metric::RECONNECTS,
+            "counter",
+            "Reconnections of the outbound tunnel to WrenDNS Cloud since start.",
+        )
+        .sample(
+            tunnel_metric::RECONNECTS,
+            &[],
+            m.reconnects.load(Ordering::Relaxed),
+        );
+
+        w.family(
+            tunnel_metric::STREAMS,
+            "gauge",
+            "Active streams on the WrenDNS Cloud tunnel, by budget class.",
+        );
+        for (budget, val) in [
+            ("dns", m.streams_dns.load(Ordering::Relaxed)),
+            ("ui", m.streams_ui.load(Ordering::Relaxed)),
+            ("blob", m.streams_blob.load(Ordering::Relaxed)),
+        ] {
+            w.sample(tunnel_metric::STREAMS, &[("budget", budget)], val);
+        }
+
+        w.family(
+            tunnel_metric::STREAMS_REFUSED,
+            "counter",
+            "Relayed or blob streams refused because their class budget was full.",
+        );
+        for (budget, val) in [
+            ("dns", m.refused_dns.load(Ordering::Relaxed)),
+            ("ui", m.refused_ui.load(Ordering::Relaxed)),
+            ("blob", m.refused_blob.load(Ordering::Relaxed)),
+        ] {
+            w.sample(tunnel_metric::STREAMS_REFUSED, &[("budget", budget)], val);
+        }
+
+        w.family(
+            tunnel_metric::RELAY_HEADER_REFUSED,
+            "counter",
+            "Relayed streams refused by PROXY header, SNI, or address sanity checks, by reason.",
+        );
+        for r in Refusal::ALL {
+            w.sample(
+                tunnel_metric::RELAY_HEADER_REFUSED,
+                &[("reason", r.as_str())],
+                m.header_refused_count(r),
+            );
+        }
+
+        for (name, help, val) in [
+            (
+                tunnel_metric::HEARTBEATS_DROPPED,
+                "Tunnel heartbeats dropped because the control stream send queue was full.",
+                m.heartbeats_dropped.load(Ordering::Relaxed),
+            ),
+            (
+                tunnel_metric::FRAMES_IGNORED,
+                "Control frames ignored on the cloud tunnel (unknown type, unknown request ID, or out-of-scope notice).",
+                m.frames_ignored.load(Ordering::Relaxed),
+            ),
+            (
+                tunnel_metric::REFUSED_AFTER_CLOSE,
+                "Streams refused with REFUSED_STREAM after Close had started draining.",
+                m.refused_after_close.load(Ordering::Relaxed),
+            ),
+            (
+                tunnel_metric::UNREAD_RESETS,
+                "Relayed or blob streams reset because inbound data went unread past the stall bound.",
+                m.unread_resets.load(Ordering::Relaxed),
+            ),
+            (
+                tunnel_metric::ROLLOVER_IGNORED,
+                "Tunnel CA rollover announcements ignored because verification or policy checks failed.",
+                m.rollover_ignored.load(Ordering::Relaxed),
+            ),
+            (
+                tunnel_metric::QUEUE_FULL,
+                "Non-heartbeat control frames that found the tunnel control send queue full.",
+                m.queue_full.load(Ordering::Relaxed),
+            ),
+            (
+                tunnel_metric::PIN_SAVE_FAILED,
+                "Attempts to persist updated tunnel CA pins to disk that failed.",
+                m.pin_save_failed.load(Ordering::Relaxed),
+            ),
+        ] {
+            w.family(name, "counter", help).sample(name, &[], val);
+        }
+
+        let blob_failures = m.blob_failures();
+        w.family(
+            tunnel_metric::BLOBS_FAILED,
+            "counter",
+            "Blob transfers on the cloud tunnel that failed, by reason.",
+        );
+        for reason in proto::BLOB_REASONS {
+            w.sample(
+                tunnel_metric::BLOBS_FAILED,
+                &[("reason", reason)],
+                blob_failures.get(reason).copied().unwrap_or(0),
+            );
+        }
+        if let Some(&unk) = blob_failures.get("unknown") {
+            w.sample(tunnel_metric::BLOBS_FAILED, &[("reason", "unknown")], unk);
+        }
+
+        w.family(
+            "wrendns_cloud_cert_refused_total",
+            "counter",
+            "Cloud certificates received over the tunnel that failed validation, by reason.",
+        );
+        for reason in CERT_REFUSED_REASONS {
+            w.sample(
+                "wrendns_cloud_cert_refused_total",
+                &[("reason", reason)],
+                active.cert_refused.get(reason),
+            );
+        }
+    }
+
+    /// REQ: CLD-901 (`spec/14` §13) — health reasons raised by the cloud tunnel (always degraded,
+    /// never severe; DNS is unaffected). Empty when unlinked.
+    #[must_use]
+    pub(crate) fn health_reasons(&self) -> Vec<HealthReason> {
+        let Some(active) = self.active() else {
+            return Vec::new();
+        };
+        let snap = active.tunnel.status.snapshot();
+        snap.reasons
+            .iter()
+            .map(|code| cloud_health_reason(code, &snap))
+            .collect()
+    }
+}
+
+fn cloud_health_reason(code: &str, snap: &Snapshot) -> HealthReason {
+    let summary = match code {
+        tunnel_health::UNREACHABLE => {
+            "WrenDNS Cloud tunnel has not received a heartbeat acknowledgement for 60 s. DNS is unaffected"
+                .to_owned()
+        }
+        tunnel_health::CERTIFICATE_EXPIRED => {
+            "this node's WrenDNS Cloud certificate has expired. DNS is unaffected".to_owned()
+        }
+        tunnel_health::TUNNEL_UNTRUSTED => {
+            "the WrenDNS Cloud broker certificate does not match any pinned tunnel CA key. DNS is unaffected"
+                .to_owned()
+        }
+        tunnel_health::VERSION_UNSUPPORTED => {
+            "WrenDNS Cloud does not support this node's tunnel protocol version; update WrenDNS. DNS is unaffected"
+                .to_owned()
+        }
+        tunnel_health::NODE_REMOVED => {
+            "this node was removed from WrenDNS Cloud; link it again or retry. DNS is unaffected"
+                .to_owned()
+        }
+        tunnel_health::LEASE_REFUSED => {
+            let status = if snap.lease_status.is_empty() {
+                "unknown"
+            } else {
+                snap.lease_status.as_str()
+            };
+            format!(
+                "WrenDNS Cloud refused this primary's lease ({status}). DNS is unaffected"
+            )
+        }
+        other => format!("WrenDNS Cloud reported {other}. DNS is unaffected"),
+    };
+    HealthReason {
+        level: crate::health::DEGRADED.to_owned(),
+        code: code.to_owned(),
+        summary,
+        node: None,
+        link: Some("#/settings?tab=cloud".to_owned()),
+    }
+}
+
+// ---- Hostname resolution (UPS-009) ----------------------------------------------------------
+
+/// Resolves outbound tunnel hostnames through [`crate::node_resolver::shared`] so tunnel dials
+/// bypass local block lists (`REQ: UPS-009`).
+struct NodeHostResolver;
+
+impl HostResolver for NodeHostResolver {
+    fn resolve(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send>> {
+        let host = host.to_owned();
+        Box::pin(async move {
+            let resolver = crate::node_resolver::shared();
+            let ips = resolver
+                .resolve(&host)
+                .await
+                .map_err(std::io::Error::other)?;
+            Ok(ips
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, port))
+                .collect())
+        })
+    }
+}
+
+// ---- Cluster state & signing (§4, §5) -------------------------------------------------------
+
+/// Signs a primary `Lease` (`spec/14` §5): `wrendns-tunnel-lease-v1 || 0x00 || prost(LeaseSigned)`.
+#[must_use]
+pub(crate) fn sign_lease(
+    key: &Ed25519KeyPair,
+    tenant_id: [u8; 16],
+    cluster_id: [u8; 8],
+    node_id: [u8; 8],
+    epoch: u64,
+    now_unix: u64,
+) -> Lease {
+    let payload = LeaseSigned {
+        tenant_id: tenant_id.to_vec(),
+        cluster_id: cluster_id.to_vec(),
+        node_id: node_id.to_vec(),
+        epoch,
+        issued: now_unix,
+        expires: now_unix.saturating_add(LEASE_LIFETIME_SECS),
+    };
+    let signed = proto::encode_lease_signed(&payload);
+    let mut msg = Vec::with_capacity(proto::LEASE_DOMAIN.len() + 1 + signed.len());
+    msg.extend_from_slice(proto::LEASE_DOMAIN);
+    msg.push(0x00);
+    msg.extend_from_slice(&signed);
+    let sig = key.sign(&msg).as_ref().to_vec();
+    Lease { signed, sig }
+}
+
+/// Signs a `Countersign` (`spec/14` §4):
+/// `wrendns-tunnel-countersign-v1 || 0x00 || prost(CountersignSigned)`.
+#[must_use]
+pub(crate) fn sign_countersign(key: &Ed25519KeyPair, payload: &CountersignSigned) -> Countersign {
+    let signed = proto::encode_countersign_signed(payload);
+    let mut msg = Vec::with_capacity(proto::COUNTERSIGN_DOMAIN.len() + 1 + signed.len());
+    msg.extend_from_slice(proto::COUNTERSIGN_DOMAIN);
+    msg.push(0x00);
+    msg.extend_from_slice(&signed);
+    let sig = key.sign(&msg).as_ref().to_vec();
+    Countersign { signed, sig }
+}
+
+struct NodeClusterView {
+    sources: Arc<Sources>,
+    tenant_id: [u8; 16],
+    cluster_id: [u8; 8],
+    node_id: [u8; 8],
+    signer: Arc<RwLock<Arc<Ed25519KeyPair>>>,
+}
+
+impl ClusterView for NodeClusterView {
+    fn heartbeat(&self) -> HeartbeatState {
+        let ready = self.sources.readiness.ready();
+        let maintenance = self
+            .sources
+            .maintenance
+            .current(crate::maintenance::now_ms())
+            .is_some();
+        let version = crate::build_info::VERSION.to_owned();
+        let Some(c) = self.sources.cluster.as_deref() else {
+            return HeartbeatState {
+                role: "replica".to_owned(),
+                epoch: 0,
+                ready,
+                maintenance,
+                version,
+                primary_node_id: Vec::new(),
+                lease: None,
+            };
+        };
+        let (role_enum, cur_epoch) = c.role();
+        let role = match role_enum {
+            Role::Primary => "primary",
+            Role::Emergency => "emergency",
+            Role::Replica => "replica",
+        }
+        .to_owned();
+
+        // REQ: CLD-902 (`spec/14` §5, ADR-1120 point 4) — sign a lease ONLY while holding a valid
+        // cluster lease as primary, or while acting as emergency primary. Replicas never sign.
+        let lease_epoch = sync::write_epoch(c, true).ok();
+        let epoch = lease_epoch.unwrap_or(cur_epoch);
+        let lease = lease_epoch.map(|ep| {
+            let key = Arc::clone(&self.signer.read().unwrap_or_else(PoisonError::into_inner));
+            sign_lease(
+                &key,
+                self.tenant_id,
+                self.cluster_id,
+                self.node_id,
+                ep,
+                unix_now(),
+            )
+        });
+        let primary_node_id = match role_enum {
+            Role::Primary | Role::Emergency => self.node_id.to_vec(),
+            Role::Replica => {
+                let reachable = c.reachable_peers();
+                c.members()
+                    .into_iter()
+                    .filter(|m| m.primary && reachable.contains(&m.node_id))
+                    .max_by_key(|m| m.epoch)
+                    .and_then(|m| decode_hex_8(&m.node_id))
+                    .map_or_else(Vec::new, |id| id.to_vec())
+            }
+        };
+
+        HeartbeatState {
+            role,
+            epoch,
+            ready,
+            maintenance,
+            version,
+            primary_node_id,
+            lease,
+        }
+    }
+}
+
+// ---- LAN network prefixes & node name validation (§4, §12.2) --------------------------------
+
+/// Builds the full LAN prefix list (`spec/14` §12.2): this host's local interface prefixes plus
+/// `[cloud] lan_networks`.
+#[must_use]
+pub(crate) fn effective_lan_networks(cfg: &Config) -> Vec<Net> {
+    let ifaddrs = wrendns_net::local_addrs().unwrap_or_default();
+    lan_networks_from(&ifaddrs, &cfg.cloud.lan_networks)
+}
+
+/// Pure combiner for local interface addresses and `[cloud] lan_networks`.
+#[must_use]
+pub(crate) fn lan_networks_from(ifaddrs: &[IfAddr], configured: &[String]) -> Vec<Net> {
+    let mut out = Vec::new();
+    for ifa in ifaddrs {
+        if !ifa.up || !include_iface_ip(ifa.ip) {
+            continue;
+        }
+        let masked = mask_ip(ifa.ip, ifa.prefix);
+        let cidr = format!("{masked}/{}", ifa.prefix);
+        if let Ok(net) = Net::parse(&cidr)
+            && !out.contains(&net)
+        {
+            out.push(net);
+        }
+    }
+    for raw in configured {
+        if let Ok(net) = Net::parse(raw.trim())
+            && !out.contains(&net)
+        {
+            out.push(net);
+        }
+    }
+    out
+}
+
+fn include_iface_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() && !v4.is_multicast()
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            !v6.is_loopback() && !is_link_local && !v6.is_unspecified() && !v6.is_multicast()
+        }
+    }
+}
+
+fn mask_ip(ip: IpAddr, prefix: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => {
+            let bits = u32::from(v4);
+            let mask = if prefix == 0 {
+                0
+            } else if prefix >= 32 {
+                u32::MAX
+            } else {
+                u32::MAX << (32 - u32::from(prefix))
+            };
+            IpAddr::V4(Ipv4Addr::from(bits & mask))
+        }
+        IpAddr::V6(v6) => {
+            let bits = u128::from(v6);
+            let mask = if prefix == 0 {
+                0
+            } else if prefix >= 128 {
+                u128::MAX
+            } else {
+                u128::MAX << (128 - u32::from(prefix))
+            };
+            IpAddr::V6(Ipv6Addr::from(bits & mask))
+        }
+    }
+}
+
+/// Validates a node label for `<node>.<slug>.<suffix>` (`spec/14` §4 "Node names", ADR-1117 p61).
+/// Returns the lowercased label if valid, or `None` if it must be sent empty.
+#[must_use]
+pub(crate) fn validate_node_name(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.len() > 63 {
+        return None;
+    }
+    if lower.starts_with('-') || lower.ends_with('-') {
+        return None;
+    }
+    if !lower
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return None;
+    }
+    if lower.starts_with("xn--") || RESERVED_NODE_NAMES.contains(&lower.as_str()) {
+        return None;
+    }
+    // Refuse 26-character RFC 4648 base32 labels (device-key shape, `spec/14` §14.5).
+    if lower.len() == 26
+        && lower
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+    {
+        return None;
+    }
+    Some(lower)
+}
+
+// ---- Inner relay acceptors (§6.1, §12.2) ----------------------------------------------------
+
+struct NodeRelayAcceptor {
+    sources: Arc<Sources>,
+    ui_tls: Option<(tokio_rustls::TlsAcceptor, bool)>,
+    ui_router: OnceLock<HttpRouter>,
+    dot: Option<Arc<RelayedDot<crate::pipeline::Handler>>>,
+    doh: Option<Arc<RelayedDoh<crate::pipeline::Handler>>>,
+    stop: watch::Receiver<bool>,
+}
+
+fn build_relay_acceptor(
+    sources: &Arc<Sources>,
+    cfg: &Config,
+    ui_tls_setup: Option<ApiTlsSetup>,
+    dns_tls_override: Option<Arc<CertStore>>,
+    stop: watch::Receiver<bool>,
+) -> NodeRelayAcceptor {
+    // UI/API relayed streams ALWAYS speak TLS (`spec/14` §6.1). If the operator has `[api] tls`,
+    // reuse it; otherwise lazily ensure the node's own self-signed API cert (only when linked!).
+    let ui_setup = ui_tls_setup.or_else(|| {
+        let tls_cfg = cfg.api.tls.clone().unwrap_or_default();
+        crate::api_tls::setup(cfg, &tls_cfg)
+            .map_err(|e| warn!("cloud: relayed UI TLS certificate unavailable: {e}"))
+            .ok()
+    });
+    let ui_store = ui_setup.as_ref().map(|s| Arc::clone(&s.store));
+    let ui_tls = ui_setup.and_then(|s| {
+        s.store
+            .server_config(&[b"http/1.1"])
+            .map(|sc| (tokio_rustls::TlsAcceptor::from(sc), s.hsts))
+            .map_err(|e| warn!("cloud: relayed UI TLS config failed: {e}"))
+            .ok()
+    });
+
+    // DNS relayed streams use the explicit override (tests / future T36.7 hosted certs), else the
+    // first configured DoT/DoH listener's cert, else fall back to the UI cert store.
+    let dns_store = dns_tls_override
+        .or_else(|| load_dns_listener_cert(cfg))
+        .or(ui_store);
+    let handler = Arc::new(crate::pipeline::Handler(Arc::clone(&sources.pipeline)));
+    let (dot, doh) = match dns_store {
+        Some(store) => {
+            let mut tcp_cfg = TcpConfig::new(SocketAddr::from(([0, 0, 0, 0], 853)));
+            tcp_cfg.transport = Transport::Dot;
+            tcp_cfg.tls = Some(Arc::clone(&store));
+            tcp_cfg.require_client_id = true;
+            let dot = RelayedDot::new(tcp_cfg, Arc::clone(&handler))
+                .map(Arc::new)
+                .map_err(|e| warn!("cloud: relayed DoT acceptor init failed: {e}"))
+                .ok();
+
+            let mut doh_cfg = DohConfig::new(SocketAddr::from(([0, 0, 0, 0], 443)), store);
+            doh_cfg.require_client_id = true;
+            let doh = RelayedDoh::new(doh_cfg, handler)
+                .map(Arc::new)
+                .map_err(|e| warn!("cloud: relayed DoH acceptor init failed: {e}"))
+                .ok();
+            (dot, doh)
+        }
+        None => (None, None),
+    };
+
+    NodeRelayAcceptor {
+        sources: Arc::clone(sources),
+        ui_tls,
+        ui_router: OnceLock::new(),
+        dot,
+        doh,
+        stop,
+    }
+}
+
+fn load_dns_listener_cert(cfg: &Config) -> Option<Arc<CertStore>> {
+    for l in &cfg.listen {
+        if matches!(l.proto, ListenProto::Dot | ListenProto::Doh)
+            && let Some(tls) = &l.tls
+            && let Ok(store) = CertStore::load(tls.cert.as_str(), tls.key.as_str())
+        {
+            return Some(store);
+        }
+    }
+    None
+}
+
+impl RelayAcceptor for NodeRelayAcceptor {
+    fn accept(&self, stream: RelayedStream) {
+        let (io, guard) = stream.split();
+        let stop = self.stop.clone();
+        match (guard.class.budget, guard.class.acceptor) {
+            (Budget::Ui, Acceptor::Https) => {
+                let Some((acceptor, hsts)) = self.ui_tls.clone() else {
+                    debug!("cloud: dropping relayed UI stream (no TLS certificate)");
+                    return;
+                };
+                let app = if let Some(cached) = self.ui_router.get() {
+                    cached.clone()
+                } else {
+                    let Some(auth) = self.sources.auth.get() else {
+                        debug!("cloud: dropping relayed UI stream (API auth unavailable)");
+                        return;
+                    };
+                    let built = crate::http::relayed_api_router(
+                        Arc::clone(&self.sources),
+                        Arc::clone(auth),
+                    );
+                    self.ui_router.get_or_init(|| built).clone()
+                };
+                tokio::spawn(async move {
+                    serve_relayed_ui(io, guard, app, acceptor, hsts, stop).await;
+                });
+            }
+            (Budget::Dns, Acceptor::Dot) => {
+                let Some(dot) = self.dot.clone() else {
+                    debug!("cloud: dropping relayed DoT stream (no TLS certificate)");
+                    return;
+                };
+                tokio::spawn(async move {
+                    let relay = relay_meta(&guard);
+                    let _ = dot.serve(io, relay, stop, |sni| guard.check_sni(sni)).await;
+                    // `guard` stays alive until `serve` returns so the DNS stream budget holds.
+                    drop(guard);
+                });
+            }
+            (Budget::Dns, Acceptor::Https) => {
+                let Some(doh) = self.doh.clone() else {
+                    debug!("cloud: dropping relayed DoH stream (no TLS certificate)");
+                    return;
+                };
+                tokio::spawn(async move {
+                    let relay = relay_meta(&guard);
+                    let _ = doh.serve(io, relay, stop, |sni| guard.check_sni(sni)).await;
+                    drop(guard);
+                });
+            }
+            (Budget::Ui, Acceptor::Dot) => {
+                // `classify_named` already refuses UI names on port 853; drop defensively.
+                drop(guard);
+            }
+        }
+    }
+}
+
+fn relay_meta(guard: &RelayGuard) -> Relay {
+    Relay {
+        peer: guard.header.src,
+        correlation_id: guard.header.unique_id.unwrap_or([0u8; 16]),
+        marks: guard.header.marks,
+    }
+}
+
+/// Serves one relayed UI/API/MCP HTTPS connection over an in-memory `PipeIo` (`spec/14` §6.1,
+/// §12.2). Enforces `check_sni`, refuses `/dns-query` with 404, and injects `TlsConnection`,
+/// `ThroughTunnel`, and `RelayContext` on every request.
+async fn serve_relayed_ui(
+    io: PipeIo,
+    guard: RelayGuard,
+    app: HttpRouter,
+    acceptor: tokio_rustls::TlsAcceptor,
+    hsts: bool,
+    mut stop: watch::Receiver<bool>,
+) {
+    let Ok(Ok(tls)) = tokio::time::timeout(UI_HANDSHAKE_TIMEOUT, acceptor.accept(io)).await else {
+        return;
+    };
+    let sni = tls.get_ref().1.server_name().map(str::to_owned);
+    if !guard.check_sni(sni.as_deref()) {
+        return;
+    }
+    let peer = guard.header.src;
+    let relay_ctx = RelayContext {
+        reported_ip: peer.ip(),
+        correlation_id: guard.header.unique_id,
+        from_tunnel_address: guard.header.from_tunnel_address(),
+    };
+    let svc = hyper::service::service_fn(move |mut req: Request<Incoming>| {
+        let app = TowerToHyperService::new(app.clone());
+        async move {
+            // REQ: CLD-901 (`spec/14` §6.1) — UI-name streams never serve `/dns-query`.
+            let path = req.uri().path();
+            if path == "/dns-query" || path.starts_with("/dns-query/") {
+                return Ok::<_, Infallible>(StatusCode::NOT_FOUND.into_response());
+            }
+            req.extensions_mut().insert(ConnectInfo(peer));
+            req.extensions_mut().insert(TlsConnection);
+            req.extensions_mut().insert(ThroughTunnel);
+            req.extensions_mut().insert(relay_ctx);
+            let mut resp = app.call(req.map(AxumBody::new)).await?;
+            if hsts {
+                resp.headers_mut().insert(
+                    header::STRICT_TRANSPORT_SECURITY,
+                    HeaderValue::from_static("max-age=31536000"),
+                );
+            }
+            Ok(resp)
+        }
+    });
+    let conn = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(UI_HEADER_TIMEOUT)
+        .serve_connection(TokioIo::new(tls), svc);
+    tokio::pin!(conn);
+    tokio::select! {
+        _ = conn.as_mut() => {}
+        () = stopped(&mut stop) => {
+            conn.as_mut().graceful_shutdown();
+            let _ = conn.await;
+        }
+    }
+    // Keep `guard` alive until the HTTP/1.1 connection closes so the UI stream budget holds.
+    drop(guard);
+}
+
+/// Resolves once `stop` turns true without holding a `watch::Ref` guard across another `.await`.
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|v| *v).await;
+}
+
+// ---- `identity-v1` background event loop (§4.5, §9) -----------------------------------------
+
+async fn run_identity_hooks(
+    active: Arc<ActiveRuntime>,
+    sources: Arc<Sources>,
+    mut events: mpsc::UnboundedReceiver<IdentityEvent>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut tick = tokio::time::interval(HOOK_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // First tick fires immediately; skip it so startup settles cleanly.
+    let _ = tick.tick().await;
+    loop {
+        tokio::select! {
+            () = stopped(&mut stop) => return,
+            maybe = events.recv() => {
+                let Some(ev) = maybe else { return };
+                handle_identity_event(&active, &sources, ev).await;
+            }
+            _ = tick.tick() => {
+                periodic_hook_tick(&active, &sources).await;
+            }
+        }
+    }
+}
+
+async fn handle_identity_event(
+    active: &Arc<ActiveRuntime>,
+    sources: &Arc<Sources>,
+    ev: IdentityEvent,
+) {
+    match ev {
+        IdentityEvent::MoveSlugRequest(req) => on_move_slug_request(active, req),
+        IdentityEvent::MoveSlugResult(res) => on_move_slug_result(active, sources, res).await,
+        IdentityEvent::NodeNamesResult(res) => on_node_names_result(active, sources, res).await,
+        IdentityEvent::CloudCert(cert) => on_cloud_cert(active, cert).await,
+        IdentityEvent::RenewCertReceived {
+            certificate_chain, ..
+        } => {
+            apply_self_cert_chain(active, &certificate_chain).await;
+        }
+        IdentityEvent::MemberRemovedResult(res) => {
+            on_member_removed_result(active, sources, res).await;
+        }
+        IdentityEvent::Disconnected => {
+            // REQ: CLD-902 (`spec/14` §9) — delete the local cloud identity ONLY after the broker
+            // confirms `Disconnect` (`Close{removed}` or `certificate_revoked`).
+            let dir = active.identity.dir().to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(parent) = dir.parent()
+                    && let Ok(id) = Identity::open(
+                        parent,
+                        NodeKind {
+                            witness: false,
+                            ephemeral: false,
+                        },
+                    )
+                    && let Err(e) = id.delete()
+                {
+                    warn!("cloud: failed to delete identity after Disconnect confirmation: {e}");
+                }
+            })
+            .await;
+        }
+        IdentityEvent::KeyReplaced => {
+            warn!("cloud: broker closed tunnel with key_replaced; node needs a new cloud key");
+        }
+        IdentityEvent::Removed => {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((_, ref confirm)) = h.pending_move_confirm
+                && confirm.decision == MoveSlugDecision::Confirm as i32
+            {
+                let target = h.pending_move.as_ref().map_or_else(
+                    || "another cluster".to_owned(),
+                    |m| m.target_cluster_name.clone(),
+                );
+                h.slug_may_have_moved = Some(format!(
+                    "the slug may have moved to the cluster {target}, or this node was removed"
+                ));
+                warn!(
+                    target = %target,
+                    "cloud: tunnel removed while MoveSlugConfirm was pending"
+                );
+            }
+        }
+        IdentityEvent::RenewRefused { message } => {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.renew_in_flight = false;
+            warn!(message = %message, "cloud: renew-only tunnel refused renewal");
+        }
+        IdentityEvent::RenewPending { message } => {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.renew_in_flight = false;
+            info!(message = %message, "cloud: certificate renewal pending portal approval");
+        }
+        IdentityEvent::RenewOnlyDisagreement => {
+            warn!("cloud: broker disagreed on renew-only mode (treats certificate as expired)");
+        }
+    }
+}
+
+fn on_move_slug_request(active: &Arc<ActiveRuntime>, req: MoveSlugRequest) {
+    let my_slug = &active.binding.state.binding.slug;
+    let Ok(move_id): Result<[u8; 16], _> = req.move_id.as_slice().try_into() else {
+        wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
+        return;
+    };
+    let Ok(target_cluster_id): Result<[u8; 8], _> = req.target_cluster_id.as_slice().try_into()
+    else {
+        wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
+        return;
+    };
+    // REQ: CLD-902 (`spec/14` §4.5) — ignore & count MoveSlugRequest for another slug or naming
+    // this cluster itself as target.
+    if !req.slug.eq_ignore_ascii_case(my_slug) || target_cluster_id == active.cluster_id {
+        wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
+        return;
+    }
+    let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+    h.pending_move = Some(PendingMoveSlug {
+        move_id,
+        slug: req.slug,
+        target_cluster_id,
+        target_cluster_name: req.target_cluster_name,
+        expires_in_s: req.expires_in_s,
+        received_at: Instant::now(),
+    });
+}
+
+async fn on_move_slug_result(
+    active: &Arc<ActiveRuntime>,
+    sources: &Arc<Sources>,
+    res: MoveSlugResult,
+) {
+    let req_id: Option<[u8; 16]> = res.request_id.as_slice().try_into().ok();
+    let matched = {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        match (req_id, &h.pending_move_confirm) {
+            (Some(id), Some((pending_id, _))) if id == *pending_id => {
+                if res.result != "store_unavailable" {
+                    h.pending_move_confirm = None;
+                    h.pending_move = None;
+                }
+                true
+            }
+            _ => false,
+        }
+    };
+    if !matched {
+        wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
+        return;
+    }
+    if res.result == "move_applied" {
+        record_slug_moved(active, sources).await;
+    } else {
+        info!(result = %res.result, "cloud: MoveSlugResult received");
+    }
+}
+
+async fn record_slug_moved(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
+    let tenant_id = active.binding.state.binding.tenant_id.clone();
+    let slug = active.binding.state.binding.slug.clone();
+    let Some(cluster) = sources.cluster.as_ref() else {
+        return;
+    };
+    if sync::write_epoch(cluster, true).is_ok() {
+        let meta = CommitMeta {
+            actor: Actor::system("cloud"),
+            action: "cloud.slug_moved",
+            detail: serde_json::json!({ "reason": "slug_moved" }),
+            allow_emergency: true,
+        };
+        if let Err(e) = sync::commit_binding(sources, cluster, meta, move |cur| {
+            let Some(cur) = cur else {
+                return Ok(None);
+            };
+            let mut next = cur.clone();
+            next.unlink = Some(UnlinkMarker {
+                reason: UnlinkReason::SlugMoved,
+            });
+            Ok(Some(next))
+        })
+        .await
+        {
+            warn!("cloud: failed to record slug_moved marker on primary: {e}");
+        }
+    } else if let Err(e) = sync::report_slug_moved(sources, cluster, &tenant_id, &slug).await {
+        warn!("cloud: replica could not report slug_moved to primary yet: {e}");
+        let dir = active.identity.dir().to_path_buf();
+        let now = unix_now();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(parent) = dir.parent()
+                && let Ok(id) = Identity::open(
+                    parent,
+                    NodeKind {
+                        witness: false,
+                        ephemeral: false,
+                    },
+                )
+            {
+                let mut reqs = id.load_requests().ok().flatten().unwrap_or_default();
+                reqs.slug_moved = Some(SlugMovedMarker { since_unix: now });
+                let _ = id.save_requests(&reqs);
+            }
+        })
+        .await;
+    }
+}
+
+async fn on_node_names_result(
+    active: &Arc<ActiveRuntime>,
+    sources: &Arc<Sources>,
+    res: NodeNamesResult,
+) {
+    let req_id: Option<[u8; 16]> = res.request_id.as_slice().try_into().ok();
+    let matched_seq = {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        match (req_id, h.pending_names) {
+            (Some(id), Some((pending_id, seq))) if id == pending_id => {
+                h.pending_names = None;
+                Some(seq)
+            }
+            _ => None,
+        }
+    };
+    let Some(sent_seq) = matched_seq else {
+        wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
+        return;
+    };
+    let code = match res.result.as_str() {
+        "names_recorded" => Some(NamesCode::NamesRecorded),
+        "names_refused" => Some(NamesCode::NamesRefused),
+        "names_stale" => Some(NamesCode::NamesStale),
+        "store_unavailable" => Some(NamesCode::StoreUnavailable),
+        _ => None,
+    };
+    let parsed_entries: Vec<(String, NameEntryResult)> = res
+        .entries
+        .iter()
+        .filter(|e| e.node_id.len() == 8)
+        .map(|e| {
+            (
+                hex_bytes(&e.node_id),
+                NameEntryResult::from(e.result.clone()),
+            )
+        })
+        .collect();
+    let next_seq = if res.result == "names_stale" {
+        res.recorded_seq.max(sent_seq).saturating_add(1)
+    } else {
+        sent_seq
+    };
+
+    if let (Some(cluster), Some(code)) = (sources.cluster.as_ref(), code)
+        && sync::write_epoch(cluster, true).is_ok()
+    {
+        let meta = CommitMeta {
+            actor: Actor::system("cloud"),
+            action: "cloud.node_names_result",
+            detail: serde_json::json!({ "result": res.result, "seq": next_seq }),
+            allow_emergency: true,
+        };
+        let _ = sync::commit_binding(sources, cluster, meta, move |cur| {
+            let Some(cur) = cur else { return Ok(None) };
+            let mut next = cur.clone();
+            next.names_seq = next.names_seq.max(next_seq);
+            next.names_result = Some(NamesResult {
+                code,
+                entries: parsed_entries,
+            });
+            Ok(Some(next))
+        })
+        .await;
+    }
+
+    // REQ: CLD-902 (`spec/14` §4.5) — on `names_stale`, immediately resend with `seq > recorded_seq`.
+    if res.result == "names_stale"
+        && let Some(cluster) = sources.cluster.as_ref()
+        && let Ok(entries) = collect_cluster_node_names(cluster, sources).await
+    {
+        let req_id = random_16();
+        let msg = NodeNames {
+            request_id: req_id.to_vec(),
+            entries,
+            seq: next_seq,
+        };
+        if active
+            .tunnel
+            .send_identity(proto::frame(Body::NodeNames(msg)))
+            .is_ok()
+        {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.pending_names = Some((req_id, next_seq));
+        }
+    }
+}
+
+async fn on_cloud_cert(active: &Arc<ActiveRuntime>, cert: CloudCert) {
+    let req_id: Option<[u8; 16]> = cert.request_id.as_slice().try_into().ok();
+    let kind = {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        req_id.and_then(|id| h.pending_certs.remove(&id))
+    };
+    let Some(kind) = kind else {
+        wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
+        return;
+    };
+    if matches!(kind, PendingCertKind::SelfRenew) {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.renew_in_flight = false;
+    }
+    if !cert.refusal.is_empty() {
+        warn!(
+            refusal = %super::link::shown(&cert.refusal),
+            "cloud: broker refused certificate request"
+        );
+        return;
+    }
+    match kind {
+        PendingCertKind::SelfRenew => {
+            apply_self_cert_chain(active, &cert.certificate_chain).await;
+        }
+        PendingCertKind::MemberFirst { node_id } => {
+            info!(
+                member = %hex_bytes(&node_id),
+                certs = cert.certificate_chain.len(),
+                "cloud: received member certificate chain from broker"
+            );
+        }
+    }
+}
+
+async fn apply_self_cert_chain(active: &Arc<ActiveRuntime>, chain: &[Vec<u8>]) {
+    let dir = active.identity.dir().to_path_buf();
+    let chain = chain.to_vec();
+    let stored = tokio::task::spawn_blocking(move || {
+        let parent = dir
+            .parent()
+            .ok_or(IdentityError::Invalid("missing cloud data dir"))?;
+        let id = Identity::open(
+            parent,
+            NodeKind {
+                witness: false,
+                ephemeral: false,
+            },
+        )?;
+        let Some(pins) = id.load_pins()? else {
+            return Err(IdentityError::Invalid("missing tunnel CA pins"));
+        };
+        id.store_certificate(&chain, &pins, &SystemClock)?;
+        let Some((certs, key)) = id.load_tls_identity()? else {
+            return Err(IdentityError::NoKey);
+        };
+        let kp = id.load_keypair()?;
+        Ok((certs, key, kp))
+    })
+    .await;
+    match stored {
+        Ok(Ok((certs, key, kp))) => {
+            *active
+                .signer
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = Arc::new(kp);
+            let swapped = active.tunnel.swap_cert(certs, key);
+            info!(swapped, "cloud: applied renewed node certificate");
+        }
+        Ok(Err(IdentityError::Certificate(refusal))) => {
+            active.cert_refused.bump(refusal);
+            warn!(
+                reason = refusal.cloud_cert_reason(),
+                "cloud: refused received certificate chain ({refusal})"
+            );
+        }
+        Ok(Err(e)) => {
+            warn!("cloud: failed to store renewed certificate: {e}");
+        }
+        Err(e) => {
+            warn!("cloud: certificate storage worker failed: {e}");
+        }
+    }
+}
+
+async fn on_member_removed_result(
+    active: &Arc<ActiveRuntime>,
+    sources: &Arc<Sources>,
+    res: MemberRemovedResult,
+) {
+    let req_id: Option<[u8; 16]> = res.request_id.as_slice().try_into().ok();
+    let node_id_hex = {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        req_id.and_then(|id| h.pending_removals.remove(&id))
+    };
+    let Some(node_id_hex) = node_id_hex else {
+        wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
+        return;
+    };
+    let answer = match res.result.as_str() {
+        "removal_applied" => Some(RemovalAnswer::RemovalApplied),
+        "removal_held" => Some(RemovalAnswer::RemovalHeld),
+        "removal_refused" => Some(RemovalAnswer::RemovalRefused),
+        "removal_unknown" => Some(RemovalAnswer::RemovalUnknown),
+        "store_unavailable" => Some(RemovalAnswer::StoreUnavailable),
+        _ => None,
+    };
+    if let (Some(cluster), Some(answer)) = (sources.cluster.as_ref(), answer)
+        && sync::write_epoch(cluster, true).is_ok()
+    {
+        let target = node_id_hex.clone();
+        let meta = CommitMeta {
+            actor: Actor::system("cloud"),
+            action: "cloud.member_removed_result",
+            detail: serde_json::json!({ "nodeId": node_id_hex, "result": res.result }),
+            allow_emergency: true,
+        };
+        let _ = sync::commit_binding(sources, cluster, meta, move |cur| {
+            let Some(cur) = cur else { return Ok(None) };
+            let mut next = cur.clone();
+            if let Some(existing) = next.removals.iter_mut().find(|r| r.node_id == target) {
+                existing.latest_answer = Some(answer);
+            } else {
+                next.removals.push(Removal {
+                    node_id: target,
+                    latest_answer: Some(answer),
+                });
+            }
+            Ok(Some(next))
+        })
+        .await;
+    }
+}
+
+async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
+    let snap = active.tunnel.status.snapshot();
+    // 1. Detect transition to `lease_status == "ok"` on primary and push `NodeNames`.
+    let lease_ok = snap.state == State::Up && snap.lease_status == "ok";
+    let became_ok = {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        let prev = h.last_lease_ok;
+        h.last_lease_ok = lease_ok;
+        lease_ok && !prev
+    };
+    if became_ok
+        && let Some(cluster) = sources.cluster.as_ref()
+        && sync::write_epoch(cluster, true).is_ok()
+        && let Ok(entries) = collect_cluster_node_names(cluster, sources).await
+        && !entries.is_empty()
+    {
+        let dir = active.identity.dir().to_path_buf();
+        let next_seq = tokio::task::spawn_blocking(move || {
+            dir.parent()
+                .and_then(|p| {
+                    Identity::open(
+                        p,
+                        NodeKind {
+                            witness: false,
+                            ephemeral: false,
+                        },
+                    )
+                    .ok()
+                })
+                .and_then(|id| id.load_binding().ok().flatten())
+                .map_or(1, |b| b.state.names_seq.saturating_add(1))
+        })
+        .await
+        .unwrap_or(1);
+        let req_id = random_16();
+        let msg = NodeNames {
+            request_id: req_id.to_vec(),
+            entries,
+            seq: next_seq,
+        };
+        if active
+            .tunnel
+            .send_identity(proto::frame(Body::NodeNames(msg)))
+            .is_ok()
+        {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.pending_names = Some((req_id, next_seq));
+        }
+    }
+
+    // 2. Proactive certificate renewal at 2/3 of certificate lifetime (`spec/14` §4, ADR-1048).
+    let already_in_flight = active
+        .hooks
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .renew_in_flight;
+    if snap.state == State::Up && !already_in_flight {
+        let dir = active.identity.dir().to_path_buf();
+        let node_id_hex = sources.cluster.as_ref().map_or_else(
+            || "0000000000000001".to_owned(),
+            |c| c.identity.meta.node_id.clone(),
+        );
+        let maybe_req = tokio::task::spawn_blocking(move || {
+            let parent = dir.parent()?;
+            let id = Identity::open(
+                parent,
+                NodeKind {
+                    witness: false,
+                    ephemeral: false,
+                },
+            )
+            .ok()?;
+            match id.renewal(&SystemClock) {
+                Ok(Renewal::Due) => id.csr(&node_id_hex).ok(),
+                _ => None,
+            }
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(csr) = maybe_req {
+            let req_id = random_16();
+            let msg = CloudCertRenew {
+                request_id: req_id.to_vec(),
+                csr,
+                countersign: None,
+            };
+            if active
+                .tunnel
+                .send_identity(proto::frame(Body::CloudCertRenew(msg)))
+                .is_ok()
+            {
+                let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+                h.pending_certs.insert(req_id, PendingCertKind::SelfRenew);
+                h.renew_in_flight = true;
+            }
+        }
+    }
+}
+
+async fn collect_cluster_node_names(
+    cluster: &Arc<wrendns_cluster::net::Cluster>,
+    sources: &Arc<Sources>,
+) -> Result<Vec<NodeName>, String> {
+    let c = Arc::clone(cluster);
+    let own_name = validate_node_name(&crate::http::node_name(&sources.config.load()));
+    tokio::task::spawn_blocking(move || {
+        let me = c.identity.meta.node_id.as_str();
+        let mut full: Vec<_> = c
+            .identity
+            .registry()
+            .into_iter()
+            .filter(|n| !n.ephemeral && !n.witness && !c.is_removed(&n.node_id))
+            .collect();
+        full.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        // At most 64 entries (`spec/14` §4.5): always include self, plus up to 63 lowest IDs.
+        let mut chosen = Vec::with_capacity(full.len().min(super::binding::MAX_NAME_ENTRIES));
+        if let Some(self_entry) = full.iter().find(|n| n.node_id == me) {
+            chosen.push(self_entry.clone());
+        }
+        for n in full {
+            if chosen.len() >= super::binding::MAX_NAME_ENTRIES {
+                break;
+            }
+            if n.node_id != me {
+                chosen.push(n);
+            }
+        }
+        let mut out = Vec::with_capacity(chosen.len());
+        for n in chosen {
+            let Some(id_bytes) = decode_hex_8(&n.node_id) else {
+                continue;
+            };
+            let name = if n.node_id == me {
+                own_name.clone().unwrap_or_default()
+            } else {
+                validate_node_name(&n.site).unwrap_or_default()
+            };
+            out.push(NodeName {
+                node_id: id_bytes.to_vec(),
+                name,
+            });
+        }
+        out
+    })
+    .await
+    .map_err(|e| format!("failed to collect cluster node names: {e}"))
+}
+
+// ---- Helpers --------------------------------------------------------------------------------
+
+fn node_kind(sources: &Sources, cfg: &Config) -> NodeKind {
+    match sources.cluster.as_deref() {
+        Some(c) => NodeKind {
+            witness: c.identity.meta.witness,
+            ephemeral: c.is_ephemeral() || cfg.cluster.ephemeral,
+        },
+        None => NodeKind {
+            witness: false,
+            ephemeral: cfg.cluster.ephemeral,
+        },
+    }
+}
+
+fn resolve_cluster_node_ids(
+    sources: &Sources,
+    override_ids: Option<([u8; 8], [u8; 8])>,
+) -> Result<([u8; 8], [u8; 8]), String> {
+    if let Some(ids) = override_ids {
+        return Ok(ids);
+    }
+    let Some(c) = sources.cluster.as_deref() else {
+        return Err("cluster identity is required to dial the cloud tunnel".to_owned());
+    };
+    let cluster_id = decode_hex_8(&c.identity.meta.cluster_id)
+        .ok_or_else(|| "malformed cluster_id in cluster identity".to_owned())?;
+    let node_id = decode_hex_8(&c.identity.meta.node_id)
+        .ok_or_else(|| "malformed node_id in cluster identity".to_owned())?;
+    Ok((cluster_id, node_id))
+}
+
+fn pending_disconnect_reason(identity: &Identity, binding: &BindingFile) -> Option<String> {
+    if matches!(
+        binding.state.unlink,
+        Some(UnlinkMarker {
+            reason: UnlinkReason::Unlink
+        })
+    ) {
+        return Some("unlink".to_owned());
+    }
+    identity
+        .load_requests()
+        .ok()
+        .flatten()
+        .and_then(|r| r.disconnect)
+        .map(|d| d.reason)
+}
+
+fn build_self_renew_request(
+    identity: &Identity,
+    node_id: [u8; 8],
+) -> Result<CloudCertRenew, IdentityError> {
+    let csr = identity.csr(&hex_bytes(&node_id))?;
+    Ok(CloudCertRenew {
+        request_id: random_16().to_vec(),
+        csr,
+        countersign: None,
+    })
+}
+
+pub(crate) fn decode_hex_16(s: &str) -> Option<[u8; 16]> {
+    if s.len() != 32 {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, pair) in s.as_bytes().chunks(2).enumerate() {
+        let hex = std::str::from_utf8(pair).ok()?;
+        out[i] = u8::from_str_radix(hex, 16).ok()?;
+    }
+    out.iter().any(|&b| b != 0).then_some(out)
+}
+
+pub(crate) fn decode_hex_8(s: &str) -> Option<[u8; 8]> {
+    if s.len() != 16 {
+        return None;
+    }
+    let mut out = [0u8; 8];
+    for (i, pair) in s.as_bytes().chunks(2).enumerate() {
+        let hex = std::str::from_utf8(pair).ok()?;
+        out[i] = u8::from_str_radix(hex, 16).ok()?;
+    }
+    out.iter().any(|&b| b != 0).then_some(out)
+}
+
+pub(crate) fn hex_bytes(b: &[u8]) -> String {
+    use std::fmt::Write as _;
+    b.iter()
+        .fold(String::with_capacity(b.len() * 2), |mut s, x| {
+            let _ = write!(s, "{x:02x}");
+            s
+        })
+}
+
+pub(crate) fn random_16() -> [u8; 16] {
+    let rng = SystemRandom::new();
+    loop {
+        let mut b = [0u8; 16];
+        if rng.fill(&mut b).is_ok() && b.iter().any(|&x| x != 0) {
+            return b;
+        }
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}

@@ -761,4 +761,50 @@ impl Relay {
             }
         }
     }
+
+    /// Bridges this relayed stream into an in-memory [`tokio::io::DuplexStream`] so tests can run
+    /// real TLS / HTTPS / DoT / DoH clients over the fake broker's HTTP/2 relay.
+    #[must_use]
+    pub fn into_duplex(mut self) -> tokio::io::DuplexStream {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (client, bridge) = tokio::io::duplex(64 * 1024);
+        let (mut br_rd, mut br_wr) = tokio::io::split(bridge);
+        let mut tx = self.tx.take();
+        let mut body = self.body.take();
+        let prefix = std::mem::take(&mut self.buf);
+        tokio::spawn(async move {
+            let Some(tx) = tx.as_mut() else { return };
+            let mut buf = [0u8; 8192];
+            loop {
+                match br_rd.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx
+                            .send_data(Bytes::copy_from_slice(&buf[..n]))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        tokio::spawn(async move {
+            if !prefix.is_empty() && br_wr.write_all(&prefix).await.is_err() {
+                return;
+            }
+            if let Some(b) = body.as_mut() {
+                while let Some(Ok(frame)) = b.frame().await {
+                    if let Ok(data) = frame.into_data()
+                        && br_wr.write_all(&data).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+            let _ = br_wr.shutdown().await;
+        });
+        client
+    }
 }

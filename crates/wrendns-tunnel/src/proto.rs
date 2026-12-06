@@ -179,6 +179,14 @@ pub struct LeaseSigned {
     pub expires: u64,
 }
 
+/// Encodes `LeaseSigned` to deterministic prost bytes (§5).
+#[must_use]
+pub fn encode_lease_signed(s: &LeaseSigned) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.encoded_len());
+    let _ = s.encode(&mut out);
+    out
+}
+
 /// Down: the answer to every heartbeat (§5). Fields 3 and 4 are reserved for T36.18 and T37.3.
 #[derive(Clone, PartialEq, Message)]
 pub struct HeartbeatAck {
