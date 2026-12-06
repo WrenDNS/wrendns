@@ -12,11 +12,12 @@ use arc_swap::ArcSwap;
 use wrendns_dhcp::types::WaitKind;
 use wrendns_telemetry::prom::PromWriter;
 
-/// REQ: CLU-903, OPS-905 (T51.6) — cluster DHCP safety & replication metrics snapshot.
+/// REQ: CLU-903, OPS-905 (T51.6, T51.7) — cluster DHCP safety & replication metrics snapshot.
 #[derive(Clone, Debug, Default)]
 struct ClusterMetricsSnap {
     clustered: bool,
     store_unchecked: bool,
+    no_right: bool,
     peer_lag_secs: BTreeMap<String, f64>,
 }
 
@@ -25,15 +26,18 @@ fn cluster_metrics_slot() -> &'static ArcSwap<ClusterMetricsSnap> {
     SLOT.get_or_init(|| ArcSwap::from_pointee(ClusterMetricsSnap::default()))
 }
 
-/// Publishes the cluster DHCP unchecked flag and per-peer replication lag (T51.6).
+/// Publishes the cluster DHCP unchecked flag, no-right flag, and per-peer replication lag
+/// (T51.6, T51.7).
 pub(crate) fn set_cluster_metrics(
     clustered: bool,
     store_unchecked: bool,
+    no_right: bool,
     peer_lag_secs: BTreeMap<String, f64>,
 ) {
     cluster_metrics_slot().store(std::sync::Arc::new(ClusterMetricsSnap {
         clustered,
         store_unchecked,
+        no_right,
         peer_lag_secs,
     }));
 }
@@ -187,6 +191,14 @@ fn render_cluster(w: &mut PromWriter) {
         &[],
         u64::from(cm.store_unchecked),
     );
+
+    // REQ: CLU-903, OPS-905 (T51.7) — DHCPNoRight alert metric.
+    w.family(
+        "wrendns_dhcp_no_right",
+        "gauge",
+        "Whether clustered DHCPv4 serving is enabled and eligible but no node currently holds the right to grant new addresses (1 = no right, 0 = right held or serving off).",
+    );
+    w.sample("wrendns_dhcp_no_right", &[], u64::from(cm.no_right));
 
     if !cm.peer_lag_secs.is_empty() {
         w.family(

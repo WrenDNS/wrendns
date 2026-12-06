@@ -266,11 +266,24 @@ impl Applier for DhcpServe {
             return Err(Problem::new(Code::InvalidConfig, reason));
         }
 
-        let preview = self.build_enable_preview(cx)?;
+        let preview = self.build_enable_preview(cx, &cluster_info)?;
+        let mode_desc = cluster_info.service_impact.as_ref().map_or_else(
+            || "Single-node mode (section 1.1): no failover standby.".to_owned(),
+            |si| {
+                if cluster_info.clustered && cluster_info.eligible_count > 1 {
+                    format!(
+                        "{} (section 1.1: W {}s, Wl {}s): {}",
+                        si.mode_label, si.w_secs, si.wl_secs, si.current_summary
+                    )
+                } else {
+                    "Single-node mode (section 1.1): no failover standby.".to_owned()
+                }
+            },
+        );
         Ok(Checked {
             effect: format!(
-                "Enables DHCPv4 serving on {} for {} pool(s). Single-node mode (section 1.1): no failover standby.",
-                cx.node, preview.pool_count
+                "Enables DHCPv4 serving on {} for {} pool(s). {}",
+                cx.node, preview.pool_count, mode_desc
             ),
             warnings: preview.warnings,
             checks: preview.checks,
@@ -282,7 +295,11 @@ impl Applier for DhcpServe {
 }
 
 impl DhcpServe {
-    fn build_enable_preview(&self, cx: &CheckCx<'_>) -> Result<EnablePreview, Problem> {
+    fn build_enable_preview(
+        &self,
+        cx: &CheckCx<'_>,
+        cluster_info: &wrendns_api::dhcp_api::DhcpClusterResponse,
+    ) -> Result<EnablePreview, Problem> {
         let status = cx.host.dhcp_status();
         let obs = cx.host.dhcp_observations();
         let router_view = cx.host.dhcp_router_view();
@@ -360,7 +377,7 @@ impl DhcpServe {
             SwitchOnOutcome::Allowed { warnings } => warnings,
         };
 
-        let warnings = build_enable_warnings(warnings, &obs);
+        let warnings = build_enable_warnings(warnings, &obs, cluster_info);
         let checks = build_enable_checks(min_secs, &router_view.gateway_status);
         let mut acknowledgements = Vec::new();
         if self.unreadable_policy == UnreadablePolicy::WarnAndAudit
@@ -384,6 +401,7 @@ impl DhcpServe {
 fn build_enable_warnings(
     mut warnings: Vec<String>,
     obs: &crate::dhcp::observe::ObservationSnapshot,
+    cluster_info: &wrendns_api::dhcp_api::DhcpClusterResponse,
 ) -> Vec<String> {
     let mut seen_ips: BTreeSet<Ipv4Addr> = BTreeSet::new();
     for c in &obs.claims {
@@ -406,10 +424,20 @@ fn build_enable_warnings(
         "Static devices must be outside the configured pool range (or given a reservation); listen-only cannot observe a static device that stayed silent."
             .to_owned(),
     );
-    warnings.push(
-        "Single-node mode (section 1.1): if this node stops, leased devices keep their addresses until expiry and no new addresses are handed out until this node returns."
-            .to_owned(),
-    );
+    if cluster_info.clustered
+        && cluster_info.eligible_count > 1
+        && let Some(si) = cluster_info.service_impact.as_ref()
+    {
+        warnings.push(format!(
+            "Cluster mode ({}, section 1.1): W = {}s, Wl = {}s. {}",
+            si.mode_label, si.w_secs, si.wl_secs, si.current_summary
+        ));
+    } else {
+        warnings.push(
+            "Single-node mode (section 1.1): if this node stops, leased devices keep their addresses until expiry and no new addresses are handed out until this node returns."
+                .to_owned(),
+        );
+    }
     warnings
 }
 

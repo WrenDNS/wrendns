@@ -241,6 +241,13 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "DHCP lease replication from {{ "{{" }} $labels.instance {{ "}}" }} to serving peer {{ "{{" }} $labels.peer {{ "}}" }} has lagged for {{ "{{" }} $value {{ "}}" }} s; check the peer and cluster link."
+        # REQ: CLU-903, OPS-905 (T51.7) — clustered DHCP allocator has no serving right.
+        - alert: DHCPNoRight
+          expr: wrendns_dhcp_no_right{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 2m
+          labels: { severity: warning }
+          annotations:
+            summary: "No cluster node holds the DHCPv4 serving right as seen by {{ "{{" }} $labels.instance {{ "}}" }}: new IPv4 addresses are held back until contact, store confirmation, and safety waits complete. See Cluster and DHCP in the web UI."
     {{- with .Values.prometheusRule.slo }}
     {{- if .enabled }}
     # REQ: OBS-016 (ADR-105) — the objectives over every node (a cluster is one service): error

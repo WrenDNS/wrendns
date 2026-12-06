@@ -24429,6 +24429,30 @@
           }
         }
       },
+      "DhcpActionPreviews": {
+        "type": "object",
+        "description": "REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §10) — DHCP impact preview text shown\nbefore promoting a node, removing a member, switching failover mode, or joining a witness.",
+        "required": [
+          "promote",
+          "remove",
+          "failoverMode",
+          "witnessJoin"
+        ],
+        "properties": {
+          "failoverMode": {
+            "type": "string"
+          },
+          "promote": {
+            "type": "string"
+          },
+          "remove": {
+            "type": "string"
+          },
+          "witnessJoin": {
+            "type": "string"
+          }
+        }
+      },
       "DhcpCheckResponse": {
         "type": "object",
         "description": "Result of `POST /api/v1/dhcp/check`.",
@@ -24505,9 +24529,17 @@
             "type": "boolean",
             "description": "Whether this node's lease store has been confirmed by every eligible member (`checked`)."
           },
+          "contactKind": {
+            "type": "string",
+            "description": "Which contact form currently holds (`\"a\"`, `\"b\"`, or `\"none\"`)."
+          },
           "current": {
             "type": "boolean",
             "description": "Whether this node holds every write announced to it (`current`)."
+          },
+          "hasContact": {
+            "type": "boolean",
+            "description": "Whether this node currently holds rule 3 contact (`(a)` peer acks or `(b)` election lease)."
           },
           "hasRight": {
             "type": "boolean",
@@ -24574,13 +24606,17 @@
       },
       "DhcpClusterResponse": {
         "type": "object",
-        "description": "REQ: CLU-903, OPS-905, API-901 (T51.6) — cluster DHCP replication, serving record, roles, and\nwaits (`GET /api/v1/dhcp/cluster`).",
+        "description": "REQ: CLU-903, OPS-905, API-901 (T51.6, T51.7) — cluster DHCP replication, serving record,\nroles, waits, and section 1.1 service impact (`GET /api/v1/dhcp/cluster`).",
         "required": [
           "enabled",
           "clustered",
           "ownNodeId"
         ],
         "properties": {
+          "automatic": {
+            "type": "boolean",
+            "description": "True when cluster failover mode is automatic (`auto`)."
+          },
           "clustered": {
             "type": "boolean",
             "description": "Whether this node is part of a cluster."
@@ -24596,9 +24632,19 @@
               }
             ]
           },
+          "eligibleCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Eligible non-witness serving members registered in the cluster.",
+            "minimum": 0
+          },
           "enabled": {
             "type": "boolean",
             "description": "Whether `[dhcp] enabled` is true."
+          },
+          "noRight": {
+            "type": "boolean",
+            "description": "True when clustered DHCP serving is enabled & eligible, and no node currently holds the\nserving right (`DHCPNoRight`)."
           },
           "nodes": {
             "type": "array",
@@ -24629,12 +24675,35 @@
               }
             ]
           },
+          "serviceImpact": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DhcpServiceImpactView",
+                "description": "Section 1.1 service-impact summary, rows, and action previews (`T51.7 AC5`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "servingRefusedReason": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Why cluster serving is currently refused, if any (e.g., >1 eligible node until T51.7, or an\nold member missing `dhcp_replication`)."
+            "description": "Why cluster serving is currently refused, if any (e.g., manual pair with `< 3` voters, or\nan old member missing `dhcp_replication`)."
+          },
+          "voterCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total voters (eligible members + witnesses).",
+            "minimum": 0
+          },
+          "witnessCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Witness voters registered in the cluster.",
+            "minimum": 0
           }
         }
       },
@@ -25513,6 +25582,78 @@
           }
         }
       },
+      "DhcpServiceImpactRow": {
+        "type": "object",
+        "description": "REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §1.1) — one row of the service-impact\ntable describing what devices see for an event under this cluster's failover mode and timers.",
+        "required": [
+          "event",
+          "impact",
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "True when this row describes the cluster's current condition."
+          },
+          "event": {
+            "type": "string",
+            "description": "Section 1.1 event label (e.g. `\"The primary dies\"`)."
+          },
+          "impact": {
+            "type": "string",
+            "description": "Service impact tailored to this cluster's mode, lease time, and MCLT."
+          }
+        }
+      },
+      "DhcpServiceImpactView": {
+        "type": "object",
+        "description": "REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §1.1) — section 1.1 service-impact\nsummary, `W`/`Wl` durations, rows, and cluster action previews.",
+        "required": [
+          "modeKey",
+          "modeLabel",
+          "wSecs",
+          "wlSecs",
+          "currentSummary",
+          "previews"
+        ],
+        "properties": {
+          "currentSummary": {
+            "type": "string",
+            "description": "One-line summary of the row that applies right now."
+          },
+          "modeKey": {
+            "type": "string",
+            "description": "Machine mode key (`single_node`, `manual_pair_refused`, `pair_witness`, `three_auto`,\n`three_manual`)."
+          },
+          "modeLabel": {
+            "type": "string",
+            "description": "Human-readable failover mode title."
+          },
+          "previews": {
+            "$ref": "#/components/schemas/DhcpActionPreviews",
+            "description": "Preview descriptions for promotion, removal, failover mode change, and witness join."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpServiceImpactRow"
+            },
+            "description": "Section 1.1 rows tailored to this topology."
+          },
+          "wSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Short activation wait `W` in seconds.",
+            "minimum": 0
+          },
+          "wlSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Long lease-time wait `Wl` in seconds.",
+            "minimum": 0
+          }
+        }
+      },
       "DhcpStatusResponse": {
         "type": "object",
         "description": "Overall DHCPv4 runtime status (`GET /api/v1/dhcp/status`).",
@@ -25544,6 +25685,24 @@
             "format": "int32",
             "description": "Active telemetry privacy level (0, 1, 2 or 3).",
             "minimum": 0
+          },
+          "serviceImpact": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DhcpServiceImpactView",
+                "description": "Section 1.1 service-impact summary and rows for the current topology (`T51.7 AC5`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "servingRefusedReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why cluster DHCP serving is currently refused (e.g., manual pair with `< 3` voters or an\nolder member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`)."
           }
         }
       },

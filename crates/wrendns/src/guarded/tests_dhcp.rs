@@ -787,8 +787,11 @@ async fn clu_903_dhcp_serve_refused_when_cluster_has_multiple_eligible_nodes() {
         enabled: true,
         clustered: true,
         own_node_id: "node-a".to_owned(),
+        eligible_count: 2,
+        voter_count: 2,
+        witness_count: 0,
         serving_refused_reason: Some(
-            "serving DHCP on a cluster with more than one eligible node is refused until T51.7"
+            "DHCP serving on a cluster requires at least three voters (three eligible nodes, or two serving nodes plus a witness); this cluster has 2 eligible node(s) and 0 witness(es) (2 voters total), so a manual pair cannot serve DHCP (ADR-1132 decision 2a)."
                 .to_owned(),
         ),
         ..DhcpClusterResponse::default()
@@ -805,9 +808,46 @@ async fn clu_903_dhcp_serve_refused_when_cluster_has_multiple_eligible_nodes() {
         .unwrap_err();
     assert_eq!(err.code, Code::InvalidConfig);
     assert!(
-        err.detail.contains("T51.7"),
-        "expected T51.7 cluster serving refusal, got: {}",
+        err.detail.contains("three voters") && err.detail.contains("manual pair"),
+        "expected manual-pair cluster serving refusal, got: {}",
         err.detail
+    );
+
+    // Once a witness joins (3 voters), preview succeeds and reports cluster mode + W/Wl.
+    *host.inner.dhcp_cluster.lock().unwrap() = Some(DhcpClusterResponse {
+        enabled: true,
+        clustered: true,
+        own_node_id: "node-a".to_owned(),
+        eligible_count: 2,
+        voter_count: 3,
+        witness_count: 1,
+        automatic: true,
+        serving_refused_reason: None,
+        service_impact: Some(wrendns_api::dhcp_api::DhcpServiceImpactView {
+            mode_key: "pair_witness".to_owned(),
+            mode_label: "Automatic failover (pair with a witness)".to_owned(),
+            w_secs: 930,
+            wl_secs: 87_300,
+            current_summary: "Healthy (pair with a witness).".to_owned(),
+            rows: Vec::new(),
+            previews: wrendns_api::dhcp_api::DhcpActionPreviews::default(),
+        }),
+        ..DhcpClusterResponse::default()
+    });
+    let ok_prev = eng
+        .preview(
+            &admin_caller(),
+            DHCP_SERVE,
+            preview_req(json!({"serve": true})),
+        )
+        .await
+        .expect("3-voter pair+witness cluster serving preview must succeed");
+    assert!(
+        ok_prev.effect.contains("pair with a witness")
+            && ok_prev.effect.contains("W 930s")
+            && ok_prev.effect.contains("Wl 87300s"),
+        "unexpected cluster preview effect: {}",
+        ok_prev.effect
     );
 }
 

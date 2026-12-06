@@ -60,8 +60,9 @@ pub struct DhcpConfig {
     /// and no socket opens. A node that is allowed starts listen-only and serves only after its own
     /// checks pass and an administrator switches it on (a guarded action).
     pub enabled: bool,
-    /// The nodes that may serve DHCP, by node name. Empty: this node (a single node). More than one
-    /// is a validation error until replication ships (T51.7).
+    /// The nodes that may serve DHCP, by node name or cluster node ID. Empty means every eligible
+    /// non-witness cluster member (or this node when standalone). Serving on a cluster with more
+    /// than one eligible node requires at least three voters (ADR-1132 decision 2a, T51.7).
     pub eligible_nodes: Vec<SafeString>,
     /// Address pools.
     pub pool: Vec<DhcpPoolConfig>,
@@ -330,17 +331,21 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
     if let Some(msg) = file_serve_flag_error(cfg, FILE_SERVE_FLAG_POLICY) {
         err("node.dhcp_serve".into(), msg.into());
     }
-    if dhcp.eligible_nodes.len() > 1 {
-        err(
-            "dhcp.eligible_nodes".into(),
-            "at most one eligible node until DHCP replication ships (T51.7): serving on a cluster with more than one is refused".into(),
-        );
-    }
+    // REQ: CLU-903 (T51.7; ADR-1132 decision 2a) — multiple eligible DHCP serving nodes are
+    // permitted in configuration; the cluster runtime enforces the >=3 voters rule (refusing a
+    // manual pair with no witness).
+    let mut elig_seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for (j, n) in dhcp.eligible_nodes.iter().enumerate() {
-        if n.trim().is_empty() || n.len() > 63 {
+        let trimmed = n.trim();
+        if trimmed.is_empty() || n.len() > 63 {
             err(
                 format!("dhcp.eligible_nodes[{j}]"),
                 "a node name of 1 to 63 characters".into(),
+            );
+        } else if !elig_seen.insert(trimmed) {
+            err(
+                format!("dhcp.eligible_nodes[{j}]"),
+                format!("`{trimmed}` is listed twice in dhcp.eligible_nodes"),
             );
         }
     }

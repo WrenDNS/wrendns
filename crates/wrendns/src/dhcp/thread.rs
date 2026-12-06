@@ -42,8 +42,7 @@ use wrendns_store::dhcp::{
 };
 
 use super::cluster::{
-    ApplyCtx, ClusterDhcp, DhcpClusterSnapshot, INBOX_CAP, dhcp_node_id, eligible_serving_count,
-    missing_replication_capability,
+    ApplyCtx, ClusterDhcp, DhcpClusterSnapshot, INBOX_CAP, dhcp_node_id, serving_refusal_reason,
 };
 use super::observe::{
     ConflictRecord, ObservationSnapshot, ObserveState, ServerSeenRecord, active_lease_holders,
@@ -165,12 +164,22 @@ fn start_config_of(cfg: &DhcpConfig) -> StartConfig {
         .map(|p| i64::from(p.lease_time_secs).saturating_mul(1000))
         .max()
         .unwrap_or(i64::from(wrendns_config::dhcp::LEASE_DEFAULT_SECS) * 1000);
-    let mclt = cfg
+    let cfg_mclt = cfg
         .pool
         .iter()
         .map(|p| i64::from(p.mclt_secs).saturating_mul(1000))
         .max()
         .unwrap_or(i64::from(wrendns_config::dhcp::MCLT_DEFAULT_SECS) * 1000);
+    let mclt = {
+        #[cfg(feature = "e2e")]
+        {
+            super::e2e_fixture::mclt_override_ms().unwrap_or(cfg_mclt)
+        }
+        #[cfg(not(feature = "e2e"))]
+        {
+            cfg_mclt
+        }
+    };
     let prev_lease = cfg
         .pool
         .iter()
@@ -677,6 +686,7 @@ impl ThreadCtx {
         let Some(cd) = self.cluster_dhcp.as_ref() else {
             return;
         };
+        let serving_requested = !self.serving.requested.is_empty();
         let serving_active = self.sock.as_ref().is_some_and(ModeSocket::is_serving)
             && !self.serving.active.is_empty();
         let unix = u64::try_from(unix_now()).unwrap_or(0);
@@ -684,11 +694,17 @@ impl ThreadCtx {
             &self.args.cfg,
             &self.opened.node_state,
             !self.opened.store_unreadable && self.opened.store.is_some(),
+            serving_requested,
             serving_active,
             now,
             unix,
         );
-        metrics::set_cluster_metrics(true, snap.store_unchecked, snap.peer_lag_secs.clone());
+        metrics::set_cluster_metrics(
+            true,
+            snap.store_unchecked,
+            snap.no_right,
+            snap.peer_lag_secs.clone(),
+        );
         self.args.cluster_snap.store(Arc::new(snap));
     }
 
@@ -761,7 +777,24 @@ impl ThreadCtx {
                 if let Some(ref s) = self.sock
                     && s.is_serving()
                 {
+                    let send_now = boot_now();
                     for rep in replies {
+                        // REQ: CLU-903 (T51.7, rule 3(b)) — re-read the elector's lease snapshot
+                        // and cluster contact right before transmitting, AFTER SQLite commit.
+                        if let Some(cd) = self.cluster_dhcp.as_ref()
+                            && !cd.can_send_reply(
+                                &self.opened.node_state,
+                                rep.requires_right,
+                                send_now,
+                            )
+                        {
+                            tracing::warn!(
+                                dest = %rep.dest,
+                                requires_right = rep.requires_right,
+                                "DHCP cluster contact/right lost before send; dropped reply"
+                            );
+                            continue;
+                        }
                         if let Err(e) = s
                             .send_reply(&rep.payload, rep.dest, rep.src_ip, rep.ifindex)
                             .await
@@ -787,11 +820,12 @@ impl ThreadCtx {
     /// with `serving.held_back` populated (driving `wrendns_dhcp_serving_held_back`).
     fn reconcile_serving(&mut self, now: BootMs) {
         self.serving.held_back.clear();
-        // REQ: CLU-903, CLU-010 (T51.6) — serving DHCP on a cluster with >1 eligible node (or
-        // any member missing `Feature::DhcpReplication`) stays refused until T51.7 while
-        // replication runs in listen-only mode.
+        // REQ: CLU-903, CLU-010 (T51.6 AC4, T51.7 AC5; ADR-1132 decision 2a) — refuse cluster
+        // serving if any member lacks `Feature::DhcpReplication` OR if a multi-node cluster has
+        // fewer than 3 voters (manual pair with no witness). Clusters with >= 3 voters serve under
+        // rules 1-9.
         if let Some(c) = self.args.feeds.cluster.as_deref()
-            && (eligible_serving_count(c) > 1 || !missing_replication_capability(c).is_empty())
+            && serving_refusal_reason(c).is_some()
         {
             for pool_name in &self.serving.requested {
                 self.serving
@@ -952,6 +986,12 @@ impl ThreadCtx {
                     incoming_ifindex,
                 ) && let Some(pool_cfg) = self.args.cfg.pool.get(pool_idx)
                 {
+                    let store_ok = !self.opened.store_unreadable && self.opened.store.is_some();
+                    let cd_ref = self.cluster_dhcp.as_ref();
+                    let cluster_ctx = cd_ref.map(|cd| {
+                        self.book.epoch = cd.current_epoch();
+                        cd.lease_context(&self.opened.node_state, store_ok, now)
+                    });
                     let outcome = serve::process_serving_packet(
                         &mut self.opened.node_state,
                         &mut self.book,
@@ -965,6 +1005,8 @@ impl ThreadCtx {
                         self.args.privacy_level,
                         DHCP_CLIENT_PORT,
                         DHCP_SERVER_PORT,
+                        cluster_ctx,
+                        |row| cd_ref.and_then(|cd| cd.back_bound_for(row)),
                         now,
                     );
                     if outcome.unanswered {
@@ -987,18 +1029,23 @@ impl ThreadCtx {
             };
 
             if let Some(outcome) = outcome {
-                if let Some(rep) = outcome.immediate_reply
-                    && let Some(ref s) = self.sock
-                    && let Err(e) = s
-                        .send_reply(&rep.payload, rep.dest, rep.src_ip, rep.ifindex)
-                        .await
-                {
-                    tracing::warn!(
-                        error = %e,
-                        dest = %rep.dest,
-                        src = %rep.src_ip,
-                        "DHCP immediate reply send failed"
-                    );
+                if let Some(rep) = outcome.immediate_reply {
+                    let allow_send = self.cluster_dhcp.as_ref().is_none_or(|cd| {
+                        cd.can_send_reply(&self.opened.node_state, rep.requires_right, boot_now())
+                    });
+                    if allow_send
+                        && let Some(ref s) = self.sock
+                        && let Err(e) = s
+                            .send_reply(&rep.payload, rep.dest, rep.src_ip, rep.ifindex)
+                            .await
+                    {
+                        tracing::warn!(
+                            error = %e,
+                            dest = %rep.dest,
+                            src = %rep.src_ip,
+                            "DHCP immediate reply send failed"
+                        );
+                    }
                 }
                 if !outcome.effects.is_empty() || outcome.queued_reply.is_some() {
                     self.apply_hostname_effects(&outcome.effects);
@@ -1331,6 +1378,7 @@ impl ThreadCtx {
         };
         cd.on_tick(&mut acx, now);
         let changed = acx.leases_changed;
+        self.book.epoch = cd.current_epoch();
         self.cluster_dhcp = Some(cd);
         if changed {
             self.publish_leases(now);
@@ -1811,7 +1859,7 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
     ctx.args
         .cluster_snap
         .store(Arc::new(DhcpClusterSnapshot::default()));
-    metrics::set_cluster_metrics(false, false, BTreeMap::new());
+    metrics::set_cluster_metrics(false, false, false, BTreeMap::new());
     ctx.args.bound_port.store(0, Ordering::Release);
     metrics::set_serving_held_back(BTreeSet::new());
     crate::api_backend::dhcp_handle().set_store(None);

@@ -124,6 +124,9 @@ pub(crate) struct QueuedReply {
     pub(crate) dest: SocketAddrV4,
     pub(crate) src_ip: Ipv4Addr,
     pub(crate) ifindex: u32,
+    /// True when sending this reply requires the full cluster serving right (OFFER or first-grant
+    /// ACK); false when contact alone suffices (renewal ACK, NAK, INFORM-ACK).
+    pub(crate) requires_right: bool,
 }
 
 /// Abstract commit sink so tests can prove commit-before-answer under both real `DhcpStore`
@@ -403,6 +406,7 @@ mod tests {
             dest: SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 100), 68),
             src_ip: Ipv4Addr::new(192, 0, 2, 2),
             ifindex: 0,
+            requires_right: true,
         });
         let mut failing = FailingSink;
         let err = pending
@@ -425,6 +429,7 @@ mod tests {
             dest: SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 100), 68),
             src_ip: Ipv4Addr::new(192, 0, 2, 2),
             ifindex: 0,
+            requires_right: true,
         });
         let to_send = pending
             .flush(Some(&mut sink), &rec_file, Some(&record2), now)
