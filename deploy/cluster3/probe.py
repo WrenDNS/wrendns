@@ -4,6 +4,7 @@
   probe.py dns PORT NAME                    one A query on 127.0.0.1:PORT -> "STATUS IP" (STATUS: NOERROR, NXDOMAIN, SERVFAIL, ..., TIMEOUT)
   probe.py login BASE JAR PASSFILE         first admin (setup token on stdin) or sign-in -> JAR (cookies and CSRF)
   probe.py req BASE JAR METHOD PATH [JSONFILE]   one API call -> first line the HTTP status, then the body
+  probe.py ticket BASE JAR COMP_ID NONCE         companion handoff ticket over loopback HTTPS proxy headers
   probe.py jq JSONFILE EXPR                 print EXPR evaluated over the JSON document (variable d)
   probe.py load PORT NAME SECS RATE         a steady query loop -> "sent ok servfail timeout other"
   probe.py regression ...                   the upstream #7 check (see main)
@@ -169,6 +170,34 @@ def req(base, jar_path, method, path, json_file=None):
         absorb_cookies(jar, headers)
         jar.save()
     return status, data
+
+
+def ticket(base, jar_path, companion_id, nonce):
+    """REQ: API-906 (T31.25) — request a companion handoff ticket over loopback TLS proxy headers."""
+    jar = Jar(jar_path)
+    sess = jar.data["cookies"].get("__Host-wrendns_session") or jar.data["cookies"].get("wrendns_session", "")
+    https_origin = base.replace("http://", "https://", 1)
+    headers = {
+        "content-type": "application/json",
+        "x-forwarded-proto": "https",
+        "origin": https_origin,
+        "sec-fetch-site": "same-origin",
+        "cookie": f"__Host-wrendns_session={sess}",
+    }
+    if jar.data.get("csrf"):
+        headers["x-csrf-token"] = jar.data["csrf"]
+    body = json.dumps({"nonce": nonce, "purpose": "signin"}).encode()
+    r = urllib.request.Request(
+        f"{base}/api/v1/companions/{companion_id}/ticket", data=body, method="POST", headers=headers
+    )
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(r, timeout=20.0) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+    except (OSError, http.client.HTTPException, TimeoutError) as e:
+        return 0, str(e).encode()
 
 
 # --- scenarios ----------------------------------------------------------------------------------
@@ -380,6 +409,14 @@ def main(argv):
         return 0 if status in (200, 201) else 1
     if cmd == "req":
         status, data = req(argv[2], argv[3], argv[4], argv[5], argv[6] if len(argv) > 6 else None)
+        out = sys.stdout.buffer
+        out.write(f"{status}\n".encode())
+        out.write(data)
+        out.write(b"\n")
+        out.flush()
+        return 0
+    if cmd == "ticket":
+        status, data = ticket(argv[2], argv[3], argv[4], argv[5])
         out = sys.stdout.buffer
         out.write(f"{status}\n".encode())
         out.write(data)
