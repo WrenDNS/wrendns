@@ -1666,10 +1666,24 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
     let cfg = src.config.load();
     let snaps = src.companions.snapshots();
     let node = crate::http::node_name(&cfg);
+    let now = crate::companion_keys::now_secs();
     let companions = cfg
         .companion
         .iter()
-        .map(|c| entry_from_config(c, snaps.get(c.id.as_str()), &node, is_admin))
+        .map(|c| {
+            let mut entry = entry_from_config(c, snaps.get(c.id.as_str()), &node, is_admin);
+            if c.enabled
+                && let Some(product) = &c.product
+            {
+                let (status, _) =
+                    crate::companion_keys::evaluate_product_entitlement(src, product.as_str(), now);
+                if !status.permits_access() {
+                    entry.state = "licence_ended".to_owned();
+                    entry.reason = status.error_code().map(str::to_owned);
+                }
+            }
+            entry
+        })
         .collect();
     let home_domain = cfg
         .local
@@ -1909,19 +1923,21 @@ async fn apply_local_write(
     let member_ips = member_ips_of(src);
     let device_names = src.pipeline.device_names.load_full();
 
+    let now = crate::companion_keys::now_secs();
     // Validate candidate configuration before mutating state.db.
     for c in &companions {
         for &ip in &c.address {
             check_target_ip(ip, &member_ips)?;
         }
-        if c.enabled && c.product.is_some() {
-            return Err(Problem::new(
-                Code::CompanionNeedsCloudLink,
-                format!(
-                    "licensed companion `{}` requires a linked WrenDNS Cloud entitlement (T31.21)",
-                    c.id
-                ),
-            ));
+        if c.enabled
+            && let Some(product) = &c.product
+        {
+            crate::companion_keys::check_product_entitlement(
+                src,
+                c.id.as_str(),
+                product.as_str(),
+                now,
+            )?;
         }
     }
 

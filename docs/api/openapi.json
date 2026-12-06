@@ -7282,6 +7282,7 @@
           {
             "name": "since",
             "in": "query",
+            "description": "Opaque sequence cursor from the previous ended-sessions response; omit on first poll or after 410 cursor_expired.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7337,10 +7338,20 @@
         "tags": [
           "config"
         ],
-        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.13) — fetch this companion's cloud-signed entitlement.",
-        "description": "Authenticated by a companion token (`wdt_…`). Answers `404 not_in_version_1` until the T36.18\nplatform-channel entitlement statements are wired.",
+        "summary": "REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §7.14.13, §8.18) — fetch this companion's\ncloud-signed entitlement.",
+        "description": "Authenticated by a companion token (`wdt_…`). For a licensed companion (`product` declared)\nwith an active or in-grace platform entitlement, returns `200 OK` with the signed platform\nenvelope, base64 payload, parsed statement, evaluated status, and current root-signed key\nmanifest. Returns `403 companion_needs_cloud_link` or `403 companion_not_licensed` when the\ncluster is unlinked or holds no valid entitlement, and `404 not_in_version_1` for unlicensed\ncompanions (`product` unset).",
         "operationId": "companion_self_entitlement",
         "responses": {
+          "200": {
+            "description": "Verified cloud-signed entitlement bundle and key manifest for this licensed companion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionEntitlementAnswer"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Invalid, rotated, or removed companion token.",
             "content": {
@@ -7352,7 +7363,7 @@
             }
           },
           "403": {
-            "description": "Companion token required.",
+            "description": "Companion token required, cluster not linked (`companion_needs_cloud_link`), or no active entitlement (`companion_not_licensed`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7362,7 +7373,7 @@
             }
           },
           "404": {
-            "description": "Not active in version 1 (entitlements wait for T36.18).",
+            "description": "Unlicensed companion (no `product` declared).",
             "content": {
               "application/json": {
                 "schema": {
@@ -27364,6 +27375,126 @@
             "type": "boolean"
           },
           "node": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionEntitlementAnswer": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions/self/entitlement` (`REQ: API-906, CLD-912`,\n`docs/design/companion-plugins.md` §7.14.2, §7.14.13, §8.18).",
+        "required": [
+          "schema",
+          "status",
+          "signed",
+          "payload",
+          "statement"
+        ],
+        "properties": {
+          "days_left": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "manifest": {
+            "description": "Currently held root-signed platform key manifest for offline verification by the companion."
+          },
+          "payload": {
+            "type": "string",
+            "description": "Standard base64 of the exact verified `EntitlementStatement` bytes matching\n`signed.envelope.sha256`."
+          },
+          "schema": {
+            "type": "string"
+          },
+          "signed": {
+            "description": "Raw cloud-signed platform `SignedEnvelope` (`envelope`, `key_id`, `signature`)."
+          },
+          "statement": {
+            "$ref": "#/components/schemas/CompanionEntitlementStatement",
+            "description": "Parsed verified entitlement statement (frozen snake_case field names)."
+          },
+          "status": {
+            "type": "string",
+            "description": "Evaluated licence state: `\"licensed\"`, `\"fetch_needed\"`, `\"billing_grace\"`,\n`\"offline_grace\"`, or `\"revoked_billing_grace\"`."
+          }
+        }
+      },
+      "CompanionEntitlementStatement": {
+        "type": "object",
+        "description": "Verified entitlement statement payload carried inside a cloud-signed platform envelope\n(`REQ: API-906, CLD-912`, `ADR-1121` point 17, `docs/design/companion-plugins.md` §8.18).",
+        "required": [
+          "id",
+          "scope",
+          "tenant",
+          "product",
+          "edition",
+          "not_after",
+          "billing_grace_days",
+          "offline_grace_days",
+          "sequence"
+        ],
+        "properties": {
+          "billing_grace_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "clusters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "edition": {
+            "type": "string"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "limits": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "not_after": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "offline_grace_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "product": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tenant": {
             "type": "string"
           }
         }

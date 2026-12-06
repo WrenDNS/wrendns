@@ -39,8 +39,8 @@ use wrendns_config::companion::{CompanionConfig, parse_upstream};
 use wrendns_telemetry::prom::PromWriter;
 
 use crate::companion_keys::{
-    ASSERTION_TTL_SECS, AssertionClaims, cloud_tenant_of, ensure_registry_id, node_name_of,
-    random_id_22, verify_shell_origin,
+    ASSERTION_TTL_SECS, AssertionClaims, ensure_registry_id, node_name_of, random_id_22,
+    verify_shell_origin,
 };
 use crate::companions::{PinnedVerifier, host_header_for, member_ips_of, resolve_target_ips};
 use crate::http::Sources;
@@ -646,20 +646,26 @@ pub(crate) async fn handle_c_request(
             &ctx,
         );
     }
-    if entry.product.is_some() {
-        let code = if cloud_tenant_of(&src).is_some() {
-            "companion_not_licensed"
-        } else {
-            "companion_needs_cloud_link"
-        };
-        return node_error_response(
-            StatusCode::FORBIDDEN,
-            code,
-            "licensed companions require an active cloud entitlement",
-            None,
-            is_iframe_doc_request(&headers),
-            &ctx,
-        );
+    let now = now_secs();
+    if let Some(product) = &entry.product {
+        let (status, _) =
+            crate::companion_keys::evaluate_product_entitlement(&src, product.as_str(), now);
+        if !status.permits_access() {
+            let p = crate::companion_keys::entitlement_refusal_problem(
+                &comp_id,
+                product.as_str(),
+                &status,
+            );
+            let code_str = status.error_code().unwrap_or("companion_not_licensed");
+            return node_error_response(
+                StatusCode::FORBIDDEN,
+                code_str,
+                &p.detail,
+                None,
+                is_iframe_doc_request(&headers),
+                &ctx,
+            );
+        }
     }
 
     // 8. `OPTIONS` preflight answered directly by the node — NEVER forwarded and NOT counted
@@ -690,9 +696,8 @@ pub(crate) async fn handle_c_request(
         return seal(resp, &ctx);
     }
 
-    let now = now_secs();
     let client_ip = remote(&auth, req.extensions(), &headers);
-    let current_tenant = cloud_tenant_of(&src);
+    let current_tenant = crate::companion_keys::tenant_for_companion(&src, &entry);
     let prefix = match &raw_pass_opt {
         Some(p) => format!("/c/{comp_id}/p/{p}/"),
         None => format!("/c/{comp_id}/a/"),

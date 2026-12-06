@@ -23,13 +23,14 @@ use rustls::pki_types::pem::PemObject as _;
 use serde::{Deserialize, Serialize};
 use wrendns_api::auth::{Role, companion_sid};
 use wrendns_api::companions_api::{
-    CompanionJwk, CompanionJwks, CompanionKeys, CompanionMemberInfo, CompanionPairingBundle,
-    CompanionSelf, CompanionShellOrigins, CompanionTicketAnswer, CompanionTicketSignInput,
-    same_site,
+    CompanionEntitlementAnswer, CompanionEntitlementStatement, CompanionJwk, CompanionJwks,
+    CompanionKeys, CompanionMemberInfo, CompanionPairingBundle, CompanionSelf,
+    CompanionShellOrigins, CompanionTicketAnswer, CompanionTicketSignInput, same_site,
 };
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::Config;
 use wrendns_config::companion::{CompanionConfig, CompanionRecord, parse_upstream};
+use wrendns_platform::{EndedReason, EntitlementStatus};
 use wrendns_store::state::State;
 use x509_parser::prelude::{FromDer as _, X509Certificate};
 
@@ -130,7 +131,7 @@ pub(crate) struct KeyStore {
     lock: Mutex<()>,
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -621,6 +622,124 @@ pub(crate) fn cloud_tenant_of(src: &Sources) -> Option<String> {
     cloud_binding_of(src).map(|(tenant_id, _, _)| tenant_id)
 }
 
+/// REQ: API-906, CLD-912 (T31.21, T36.18, ADR-1121 point 17, §8.18) — evaluates a licensed
+/// companion's cloud-signed entitlement against `PlatformService` (in-memory only, never on the
+/// DNS query path and never waiting on the network).
+pub(crate) fn evaluate_product_entitlement(
+    src: &Sources,
+    product: &str,
+    now: u64,
+) -> (EntitlementStatus, Option<Vec<u8>>) {
+    let binding_tenant = cloud_tenant_of(src);
+    let linked = binding_tenant.is_some();
+    let (mut status, mut bundle) = src.platform.evaluate_entitlement(linked, product, now);
+    if let Some(expected_tenant) = binding_tenant {
+        // Cluster is linked on disk; if PlatformService has not yet adopted any link state,
+        // there is no active entitlement for this product yet (`NotLicensed`, not `NeedsCloudLink`).
+        if status == EntitlementStatus::NeedsCloudLink {
+            status = EntitlementStatus::NotLicensed;
+            bundle = None;
+        } else if let Some(stored) = src.platform.stored_entitlement(product)
+            && stored.statement.tenant != expected_tenant
+        {
+            // Defense-in-depth: never honor an entitlement belonging to another tenant.
+            status = EntitlementStatus::NotLicensed;
+            bundle = None;
+        }
+    }
+    (status, bundle)
+}
+
+/// Maps an evaluated [`EntitlementStatus`] that permits access to its API wire label.
+const fn entitlement_status_str(status: &EntitlementStatus) -> &'static str {
+    match status {
+        EntitlementStatus::Licensed { .. } => "licensed",
+        EntitlementStatus::FetchNeeded { .. } => "fetch_needed",
+        EntitlementStatus::BillingGrace { .. } => "billing_grace",
+        EntitlementStatus::OfflineGrace { .. } => "offline_grace",
+        EntitlementStatus::RevokedBillingGrace { .. } => "revoked_billing_grace",
+        EntitlementStatus::NeedsCloudLink => "needs_cloud_link",
+        EntitlementStatus::NotLicensed => "not_licensed",
+        EntitlementStatus::Ended { .. } => "ended",
+    }
+}
+
+/// Converts a refusing [`EntitlementStatus`] into an RFC 9457 [`Problem`] (`403`) with a clear
+/// operator hint naming the reason (`companion_needs_cloud_link` or `companion_not_licensed`).
+pub(crate) fn entitlement_refusal_problem(
+    companion_id: &str,
+    product: &str,
+    status: &EntitlementStatus,
+) -> Problem {
+    match status {
+        EntitlementStatus::NeedsCloudLink => Problem::new(
+            Code::CompanionNeedsCloudLink,
+            format!(
+                "licensed companion `{companion_id}` (product `{product}`) requires this cluster to be linked to WrenDNS Cloud"
+            ),
+        )
+        .hint("Link this cluster to WrenDNS Cloud in Settings -> WrenDNS Cloud, or register the companion disabled."),
+        EntitlementStatus::NotLicensed => Problem::new(
+            Code::CompanionNotLicensed,
+            format!(
+                "no active WrenDNS Cloud entitlement for companion `{companion_id}` (product `{product}`)"
+            ),
+        )
+        .hint("Verify your subscription for this product in WrenDNS Cloud and wait for the platform entitlement sync."),
+        EntitlementStatus::Ended { reason } => {
+            let why = match reason {
+                EndedReason::BillingGraceExpired => "billing grace period has expired",
+                EndedReason::OfflineGraceExpired => "offline grace period has expired",
+                EndedReason::KeyRevoked => {
+                    "its signing key was revoked in the platform key manifest"
+                }
+            };
+            Problem::new(
+                Code::CompanionNotLicensed,
+                format!(
+                    "WrenDNS Cloud entitlement for companion `{companion_id}` (product `{product}`) has ended: {why}"
+                ),
+            )
+            .hint("Renew or refresh this product's entitlement in WrenDNS Cloud.")
+        }
+        _ => Problem::new(
+            Code::CompanionNotLicensed,
+            format!("companion `{companion_id}` (product `{product}`) is not entitled"),
+        ),
+    }
+}
+
+/// REQ: API-906, CLD-912 (T31.21, T36.18, ADR-1121 point 17, §8.18) — checks that a licensed
+/// companion has an active or in-grace entitlement in `PlatformService`.
+pub(crate) fn check_product_entitlement(
+    src: &Sources,
+    companion_id: &str,
+    product: &str,
+    now: u64,
+) -> Result<EntitlementStatus, Problem> {
+    let (status, _) = evaluate_product_entitlement(src, product, now);
+    if status.permits_access() {
+        return Ok(status);
+    }
+    Err(entitlement_refusal_problem(companion_id, product, &status))
+}
+
+/// REQ: API-906, CLD-912 (T31.21, ADR-1121 point 17, §7.14.4, §8.5) — returns the `tenant` claim
+/// for tickets and Stage 2 B4 `WrenDNS-Assertion` headers:
+/// * For a licensed companion (`product: Some(p)`), populated from the active entitlement's
+///   `tenant` (verified equal to the cluster's linked cloud tenant).
+/// * For an unlicensed companion (`product: None`), `None` when unlinked (or the linked cluster's
+///   cloud tenant when linked per §7.14.4 / §8.5).
+pub(crate) fn tenant_for_companion(src: &Sources, entry: &CompanionConfig) -> Option<String> {
+    if let Some(product) = &entry.product {
+        let expected = cloud_tenant_of(src)?;
+        let stored = src.platform.stored_entitlement(product.as_str())?;
+        (stored.statement.tenant == expected).then_some(stored.statement.tenant)
+    } else {
+        cloud_tenant_of(src)
+    }
+}
+
 fn format_origin_with_scheme(scheme: &str, host: &str, port: u16) -> Option<String> {
     let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if h.is_empty() || h.contains('/') || h.contains('@') || h.contains(char::is_whitespace) {
@@ -1108,9 +1227,19 @@ fn build_keys_response(node: String, snapshots: &[NodeKeySnapshot], now: u64) ->
     }
 }
 
-/// REQ: API-906 (T31.21, §7.14.2) — pre-checks companion availability, licensing, and `min_role`
-/// before consuming ticket rate limits or step-up lockout attempts.
+/// REQ: API-906, CLD-912 (T31.21, §7.14.2, §8.18) — pre-checks companion availability, live
+/// platform entitlement (when `product` is declared), and `min_role` before consuming ticket rate
+/// limits or step-up lockout attempts.
 pub(crate) fn ticket_precheck(src: &Sources, id: &str, role: Role) -> Result<(), Problem> {
+    ticket_precheck_at(src, id, role, now_secs())
+}
+
+pub(crate) fn ticket_precheck_at(
+    src: &Sources,
+    id: &str,
+    role: Role,
+    now: u64,
+) -> Result<(), Problem> {
     let cfg = src.config.load();
     let Some(entry) = cfg
         .companion
@@ -1122,17 +1251,8 @@ pub(crate) fn ticket_precheck(src: &Sources, id: &str, role: Role) -> Result<(),
             format!("no enabled companion `{id}`"),
         ));
     };
-    if entry.product.is_some() {
-        if cloud_tenant_of(src).is_none() {
-            return Err(Problem::new(
-                Code::CompanionNeedsCloudLink,
-                format!("licensed companion `{id}` requires a WrenDNS Cloud link"),
-            ));
-        }
-        return Err(Problem::new(
-            Code::CompanionNotLicensed,
-            format!("no active cloud entitlement for companion `{id}`"),
-        ));
+    if let Some(product) = &entry.product {
+        check_product_entitlement(src, id, product.as_str(), now)?;
     }
     let min = match entry.min_role.as_str() {
         "admin" => Role::Admin,
@@ -1152,12 +1272,36 @@ pub(crate) fn ticket_precheck(src: &Sources, id: &str, role: Role) -> Result<(),
     Ok(())
 }
 
+/// REQ: API-906, CLD-912 (T31.21, §7.14.2, §8.18) — enforces live platform entitlement on
+/// `POST /api/v1/companions/self/introspect` for licensed companions (unlicensed entries pass).
+pub(crate) fn introspect_precheck(src: &Sources, companion_id: &str) -> Result<(), Problem> {
+    introspect_precheck_at(src, companion_id, now_secs())
+}
+
+pub(crate) fn introspect_precheck_at(
+    src: &Sources,
+    companion_id: &str,
+    now: u64,
+) -> Result<(), Problem> {
+    let cfg = src.config.load();
+    let Some(entry) = cfg.companion.iter().find(|c| c.id.as_str() == companion_id) else {
+        return Err(Problem::new(
+            Code::CompanionRemoved,
+            format!("companion `{companion_id}` is no longer registered"),
+        ));
+    };
+    if let Some(product) = &entry.product {
+        check_product_entitlement(src, companion_id, product.as_str(), now)?;
+    }
+    Ok(())
+}
+
 /// REQ: API-906 (T31.21, §7.14.4) — mints and signs a 60-second compact `EdDSA` JWS handoff ticket.
 pub(crate) fn sign_ticket(
     src: &Sources,
     input: CompanionTicketSignInput,
 ) -> Result<CompanionTicketAnswer, Problem> {
-    ticket_precheck(src, &input.companion_id, input.role)?;
+    ticket_precheck_at(src, &input.companion_id, input.role, input.now)?;
     let cfg = src.config.load_full();
     let entry = cfg
         .companion
@@ -1177,7 +1321,7 @@ pub(crate) fn sign_ticket(
         .ok_or_else(|| Problem::unavailable("state store is not ready"))?;
     let registry_id = ensure_registry_id(src)?;
     let node = node_name_of(src);
-    let tenant = cloud_tenant_of(src);
+    let tenant = tenant_for_companion(src, &entry);
     let sid = companion_sid(&registry_id, &input.companion_id, &input.session_id_hash);
     let jti = random_b64url_16()?;
     let release_name = entry.claims.iter().any(|c| c.as_str() == "name");
@@ -1279,6 +1423,82 @@ pub(crate) async fn build_keys(src: &Sources) -> Result<CompanionKeys, Problem> 
     let node = node_name_of(src);
     let snapshots = cluster_key_snapshots(src).await?;
     Ok(build_keys_response(node, &snapshots, now_secs()))
+}
+
+/// REQ: API-906, CLD-912 (T31.21, T36.18, ADR-1121 point 17, §7.14.2, §7.14.13, §8.18) — builds
+/// `GET /api/v1/companions/self/entitlement` from `PlatformService::evaluate_entitlement`.
+pub(crate) fn build_self_entitlement(
+    src: &Sources,
+    companion_id: &str,
+) -> Result<CompanionEntitlementAnswer, Problem> {
+    build_self_entitlement_at(src, companion_id, now_secs())
+}
+
+pub(crate) fn build_self_entitlement_at(
+    src: &Sources,
+    companion_id: &str,
+    now: u64,
+) -> Result<CompanionEntitlementAnswer, Problem> {
+    let cfg = src.config.load();
+    let Some(entry) = cfg.companion.iter().find(|c| c.id.as_str() == companion_id) else {
+        return Err(Problem::new(
+            Code::CompanionRemoved,
+            format!("companion `{companion_id}` is no longer registered"),
+        ));
+    };
+    let Some(product) = entry.product.as_ref() else {
+        return Err(Problem::new(
+            Code::NotInVersion1,
+            format!("companion `{companion_id}` does not declare a licensed product entitlement"),
+        )
+        .hint("Unlicensed companions work without a WrenDNS Cloud entitlement."));
+    };
+    let (status, bundle_bytes) = evaluate_product_entitlement(src, product.as_str(), now);
+    if !status.permits_access() {
+        return Err(entitlement_refusal_problem(
+            companion_id,
+            product.as_str(),
+            &status,
+        ));
+    }
+    let raw_bytes = bundle_bytes.ok_or_else(|| {
+        Problem::new(
+            Code::CompanionNotLicensed,
+            format!(
+                "no verified entitlement bundle available for companion `{companion_id}` (product `{product}`)"
+            ),
+        )
+    })?;
+    let mut bundle_val: serde_json::Value = serde_json::from_slice(&raw_bytes)
+        .map_err(|e| Problem::internal(format!("decode companion entitlement bundle: {e}")))?;
+    let signed = bundle_val
+        .get_mut("signed")
+        .map(serde_json::Value::take)
+        .ok_or_else(|| Problem::internal("entitlement bundle missing signed envelope"))?;
+    let payload = bundle_val
+        .get("payload")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| Problem::internal("entitlement bundle missing payload"))?
+        .to_owned();
+    let statement_val = bundle_val
+        .get_mut("statement")
+        .map(serde_json::Value::take)
+        .ok_or_else(|| Problem::internal("entitlement bundle missing statement"))?;
+    let statement: CompanionEntitlementStatement = serde_json::from_value(statement_val)
+        .map_err(|e| Problem::internal(format!("decode companion entitlement statement: {e}")))?;
+    let manifest = bundle_val
+        .get_mut("manifest")
+        .map(serde_json::Value::take)
+        .filter(|v| !v.is_null());
+    Ok(CompanionEntitlementAnswer {
+        schema: "wrendns.companion.entitlement/1".to_owned(),
+        status: entitlement_status_str(&status).to_owned(),
+        days_left: status.days_left(),
+        signed,
+        payload,
+        statement,
+        manifest,
+    })
 }
 
 /// REQ: API-906 (T31.21, §8.5) — rotates this node's Ed25519 key on demand and returns updated JWKS.

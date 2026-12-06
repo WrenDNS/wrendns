@@ -698,6 +698,20 @@ impl Host for ProdHost {
         )
     }
 
+    fn check_companion_entitlement(
+        &self,
+        companion_id: &str,
+        product: &str,
+    ) -> Result<(), Problem> {
+        crate::companion_keys::check_product_entitlement(
+            &self.src,
+            companion_id,
+            product,
+            crate::companion_keys::now_secs(),
+        )
+        .map(|_| ())
+    }
+
     fn apply_companions(
         &self,
         companions: Vec<wrendns_config::CompanionConfig>,

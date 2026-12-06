@@ -5358,6 +5358,18 @@ impl Backend for ApiBackend {
         Box::pin(async move { crate::companion_keys::build_self(&src, &id).await })
     }
 
+    fn companion_introspect_precheck(&self, id: &str) -> Result<(), Problem> {
+        crate::companion_keys::introspect_precheck(&self.src, id)
+    }
+
+    fn companion_self_entitlement(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionEntitlementAnswer, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::build_self_entitlement(&src, &id) })
+    }
+
     fn companion_keys(
         &self,
     ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {
@@ -5424,7 +5436,12 @@ impl Backend for ApiBackend {
         input: wrendns_api::companions_api::CompanionPassInput,
     ) -> Result<wrendns_api::companions_api::CompanionPassAnswer, Problem> {
         self.companion_pass_precheck(&input.companion_id, input.role, input.relayed)?;
-        let tenant = crate::companion_keys::cloud_tenant_of(&self.src);
+        let cfg = self.src.config.load();
+        let tenant = cfg
+            .companion
+            .iter()
+            .find(|c| c.id.as_str() == input.companion_id && c.enabled)
+            .and_then(|entry| crate::companion_keys::tenant_for_companion(&self.src, entry));
         self.src.companions.proxy.passes.create(input, tenant)
     }
 

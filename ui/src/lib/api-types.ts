@@ -2816,9 +2816,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * REQ: API-906 (T31.21, §7.14.2, §7.14.13) — fetch this companion's cloud-signed entitlement.
-         * @description Authenticated by a companion token (`wdt_…`). Answers `404 not_in_version_1` until the T36.18
-         *     platform-channel entitlement statements are wired.
+         * REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §7.14.13, §8.18) — fetch this companion's
+         *     cloud-signed entitlement.
+         * @description Authenticated by a companion token (`wdt_…`). For a licensed companion (`product` declared)
+         *     with an active or in-grace platform entitlement, returns `200 OK` with the signed platform
+         *     envelope, base64 payload, parsed statement, evaluated status, and current root-signed key
+         *     manifest. Returns `403 companion_needs_cloud_link` or `403 companion_not_licensed` when the
+         *     cluster is unlinked or holds no valid entitlement, and `404 not_in_version_1` for unlicensed
+         *     companions (`product` unset).
          */
         get: operations["companion_self_entitlement"];
         put?: never;
@@ -9552,6 +9557,55 @@ export interface components {
             ended: components["schemas"]["CompanionEndedEntry"][];
             more: boolean;
             node: string;
+        };
+        /**
+         * @description Answer of `GET /api/v1/companions/self/entitlement` (`REQ: API-906, CLD-912`,
+         *     `docs/design/companion-plugins.md` §7.14.2, §7.14.13, §8.18).
+         */
+        CompanionEntitlementAnswer: {
+            /** Format: int64 */
+            days_left?: number | null;
+            /** @description Currently held root-signed platform key manifest for offline verification by the companion. */
+            manifest?: unknown;
+            /**
+             * @description Standard base64 of the exact verified `EntitlementStatement` bytes matching
+             *     `signed.envelope.sha256`.
+             */
+            payload: string;
+            schema: string;
+            /** @description Raw cloud-signed platform `SignedEnvelope` (`envelope`, `key_id`, `signature`). */
+            signed: unknown;
+            /** @description Parsed verified entitlement statement (frozen snake_case field names). */
+            statement: components["schemas"]["CompanionEntitlementStatement"];
+            /**
+             * @description Evaluated licence state: `"licensed"`, `"fetch_needed"`, `"billing_grace"`,
+             *     `"offline_grace"`, or `"revoked_billing_grace"`.
+             */
+            status: string;
+        };
+        /**
+         * @description Verified entitlement statement payload carried inside a cloud-signed platform envelope
+         *     (`REQ: API-906, CLD-912`, `ADR-1121` point 17, `docs/design/companion-plugins.md` §8.18).
+         */
+        CompanionEntitlementStatement: {
+            /** Format: int32 */
+            billing_grace_days: number;
+            clusters?: string[] | null;
+            edition: string;
+            features?: string[];
+            id: string;
+            limits?: {
+                [key: string]: number;
+            };
+            /** Format: int64 */
+            not_after: number;
+            /** Format: int32 */
+            offline_grace_days: number;
+            product: string;
+            scope: string;
+            /** Format: int64 */
+            sequence: number;
+            tenant: string;
         };
         /**
          * @description One registered companion (`GET /api/v1/companions`, §7.14.2). Viewers and operators receive
@@ -23766,6 +23820,7 @@ export interface operations {
     companion_self_ended_sessions: {
         parameters: {
             query?: {
+                /** @description Opaque sequence cursor from the previous ended-sessions response; omit on first poll or after 410 cursor_expired. */
                 since?: string;
             };
             header?: never;
@@ -23821,6 +23876,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Verified cloud-signed entitlement bundle and key manifest for this licensed companion. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionEntitlementAnswer"];
+                };
+            };
             /** @description Invalid, rotated, or removed companion token. */
             401: {
                 headers: {
@@ -23830,7 +23894,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Companion token required. */
+            /** @description Companion token required, cluster not linked (`companion_needs_cloud_link`), or no active entitlement (`companion_not_licensed`). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -23839,7 +23903,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Not active in version 1 (entitlements wait for T36.18). */
+            /** @description Unlicensed companion (no `product` declared). */
             404: {
                 headers: {
                     [name: string]: unknown;

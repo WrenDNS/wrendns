@@ -4267,6 +4267,15 @@ impl Backend for Federated {
     ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionSelf, Problem>> {
         self.local.companion_self(id)
     }
+    fn companion_introspect_precheck(&self, id: &str) -> Result<(), Problem> {
+        self.local.companion_introspect_precheck(id)
+    }
+    fn companion_self_entitlement(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionEntitlementAnswer, Problem>> {
+        self.local.companion_self_entitlement(id)
+    }
     fn companion_keys(
         &self,
     ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {

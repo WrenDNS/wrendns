@@ -456,6 +456,7 @@ pub struct CompanionTicketSignInput {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct CompanionEndedQuery {
+    /// Opaque sequence cursor from the previous ended-sessions response; omit on first poll or after 410 cursor_expired.
     #[serde(default)]
     pub since: Option<String>,
 }
@@ -495,6 +496,49 @@ pub struct CompanionIntrospectAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CompanionRotatedToken {
     pub token: String,
+}
+
+/// Verified entitlement statement payload carried inside a cloud-signed platform envelope
+/// (`REQ: API-906, CLD-912`, `ADR-1121` point 17, `docs/design/companion-plugins.md` §8.18).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionEntitlementStatement {
+    pub id: String,
+    pub scope: String,
+    pub tenant: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clusters: Option<Vec<String>>,
+    pub product: String,
+    pub edition: String,
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub limits: BTreeMap<String, u64>,
+    pub not_after: u64,
+    pub billing_grace_days: u32,
+    pub offline_grace_days: u32,
+    pub sequence: u64,
+}
+
+/// Answer of `GET /api/v1/companions/self/entitlement` (`REQ: API-906, CLD-912`,
+/// `docs/design/companion-plugins.md` §7.14.2, §7.14.13, §8.18).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionEntitlementAnswer {
+    pub schema: String,
+    /// Evaluated licence state: `"licensed"`, `"fetch_needed"`, `"billing_grace"`,
+    /// `"offline_grace"`, or `"revoked_billing_grace"`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_left: Option<u64>,
+    /// Raw cloud-signed platform `SignedEnvelope` (`envelope`, `key_id`, `signature`).
+    pub signed: serde_json::Value,
+    /// Standard base64 of the exact verified `EntitlementStatement` bytes matching
+    /// `signed.envelope.sha256`.
+    pub payload: String,
+    /// Parsed verified entitlement statement (frozen snake_case field names).
+    pub statement: CompanionEntitlementStatement,
+    /// Currently held root-signed platform key manifest for offline verification by the companion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<serde_json::Value>,
 }
 
 /// Request body of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3).
@@ -1519,6 +1563,8 @@ pub(crate) async fn companion_self_introspect(
     raw: Result<Json<CompanionIntrospectRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<CompanionIntrospectAnswer>, Problem> {
     let grant = require_companion_token(&ext)?;
+    st.backend
+        .companion_introspect_precheck(&grant.companion_id)?;
     let req = body(raw)?;
     let auth = Arc::clone(&st.auth);
     let caller_id = grant.companion_id;
@@ -1587,26 +1633,37 @@ pub(crate) async fn companion_self_rotated_token(
     Ok(Json(CompanionRotatedToken { token }))
 }
 
-/// REQ: API-906 (T31.21, §7.14.2, §7.14.13) — fetch this companion's cloud-signed entitlement.
+/// REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §7.14.13, §8.18) — fetch this companion's
+/// cloud-signed entitlement.
 ///
-/// Authenticated by a companion token (`wdt_…`). Answers `404 not_in_version_1` until the T36.18
-/// platform-channel entitlement statements are wired.
+/// Authenticated by a companion token (`wdt_…`). For a licensed companion (`product` declared)
+/// with an active or in-grace platform entitlement, returns `200 OK` with the signed platform
+/// envelope, base64 payload, parsed statement, evaluated status, and current root-signed key
+/// manifest. Returns `403 companion_needs_cloud_link` or `403 companion_not_licensed` when the
+/// cluster is unlinked or holds no valid entitlement, and `404 not_in_version_1` for unlicensed
+/// companions (`product` unset).
 #[utoipa::path(get, path = "/api/v1/companions/self/entitlement", tag = "config",
     responses(
-        (status = 404, body = Problem, description = "Not active in version 1 (entitlements wait for T36.18)."),
+        (status = 200, body = CompanionEntitlementAnswer, description = "Verified cloud-signed entitlement bundle and key manifest for this licensed companion."),
         (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
-        (status = 403, body = Problem, description = "Companion token required.")
+        (status = 403, body = Problem, description = "Companion token required, cluster not linked (`companion_needs_cloud_link`), or no active entitlement (`companion_not_licensed`)."),
+        (status = 404, body = Problem, description = "Unlicensed companion (no `product` declared).")
     ))]
 pub(crate) async fn companion_self_entitlement(
-    State(_st): State<CompanionsState>,
+    State(st): State<CompanionsState>,
     ext: axum::http::Extensions,
 ) -> Result<Response, Problem> {
-    let _grant = require_companion_token(&ext)?;
-    Err(Problem::new(
-        Code::NotInVersion1,
-        "cloud-signed companion entitlements are not active until the T36.18 platform channel is wired",
-    )
-    .hint("Version 1 companions register without a licensed `product` field."))
+    let grant = require_companion_token(&ext)?;
+    let ans = st
+        .backend
+        .companion_self_entitlement(grant.companion_id)
+        .await?;
+    let mut resp = Json(ans).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(resp)
 }
 
 #[cfg(test)]

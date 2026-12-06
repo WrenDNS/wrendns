@@ -1431,6 +1431,27 @@ pub trait Backend: Send + Sync + 'static {
             "companion self view isn't available on this node",
         ))))
     }
+    /// REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §8.18) — verifies live platform
+    /// entitlement for a licensed companion before introspecting an API-client token.
+    fn companion_introspect_precheck(&self, id: &str) -> Result<(), Problem> {
+        let _ = id;
+        Ok(())
+    }
+    /// REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §7.14.13, §8.18) — returns the verified
+    /// cloud-signed entitlement bundle and key manifest for `GET /api/v1/companions/self/entitlement`.
+    fn companion_self_entitlement(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<companions_api::CompanionEntitlementAnswer, Problem>> {
+        let _ = id;
+        Box::pin(std::future::ready(Err(Problem::new(
+            problem::Code::NotInVersion1,
+            "this companion does not declare a licensed product entitlement",
+        )
+        .hint(
+            "Unlicensed companions work without a WrenDNS Cloud entitlement.",
+        ))))
+    }
     /// REQ: API-906 (T31.21, §7.14.5) — `GET /api/v1/companions/self/keys` JWKS & member list.
     fn companion_keys(&self) -> BoxFuture<Result<companions_api::CompanionKeys, Problem>> {
         Box::pin(std::future::ready(Err(Problem::unavailable(
@@ -2549,7 +2570,8 @@ async fn fallback(
         companions_api::CompanionTicketReauth, companions_api::CompanionTicketRequest,
         companions_api::CompanionTicketAnswer, companions_api::CompanionEndedSessions,
         companions_api::CompanionIntrospectRequest, companions_api::CompanionIntrospectAnswer,
-        companions_api::CompanionRotatedToken, companions_api::CompanionPassRequest,
+        companions_api::CompanionRotatedToken, companions_api::CompanionEntitlementStatement,
+        companions_api::CompanionEntitlementAnswer, companions_api::CompanionPassRequest,
         companions_api::CompanionPassAnswer, companions_api::CompanionPassStepUpRequest,
         companions_api::CompanionPassStepUpAnswer, auth::CompanionEndedEntry
     )),
