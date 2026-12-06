@@ -2822,6 +2822,46 @@
       "example": "Reserve 192.0.2.50 for aa:bb:cc:dd:ee:01 from the Devices or Discovered tab: the device keeps its address and its policy groups stay untouched.",
       "caution": "Admins only (no agent tokens). Linking a reservation to a client by ID is for display only and never changes the client's group. At privacy level 1, lease host names are shown hashed; at level 2 and above, lease host names are omitted and non-admins see pool counts only.",
       "docs": "running"
+    },
+    {
+      "id": "cluster-dhcp",
+      "title": "Cluster DHCP replication status",
+      "term": "DHCP column",
+      "summary": "Shows each cluster member's DHCP role (active, standby, non-serving, removed, or witness), whether it holds the right or is silent, whether its lease store is checked and current, active safety waits (W/Wl), and replication lag.",
+      "when": "Checking that every serving member has confirmed its lease store and stays caught up with the active allocator.",
+      "example": "Standby shows checked, current, and replication lag under 2 s.",
+      "caution": "An unchecked store holds back new grants (DHCPStoreUnchecked). Witnesses vote only and hold no leases.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-serving-record",
+      "title": "DHCP serving record",
+      "term": "Serving record",
+      "summary": "Displays the cluster's current DHCP serving record version (epoch and counter), active allocator, serving set, removed members, confirm-by deadlines, MCLT/lease times, pending removals, and election RTT.",
+      "when": "Verifying cluster DHCP membership, failover mode, or pending removal acknowledgements.",
+      "example": "Epoch 2, v3 lists active site-a and standby site-b with 15 min MCLT and 24 h lease.",
+      "caution": "Members running a build without dhcp_replication must be upgraded before cluster DHCP serving can turn on.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-member-remove-statement",
+      "title": "Remove member from DHCP by statement",
+      "term": "dhcp-member-remove-statement",
+      "summary": "Guarded admin action removing an unreachable member from the DHCP serving set after a typed statement that it is permanently powered off and will not serve again. Starts Wl and records a confirm-by deadline on every serving node.",
+      "when": "A serving member has permanently failed and cannot acknowledge ordinary cluster removal.",
+      "example": "Enter the permanent-off statement for a retired node, confirm the guarded phrase, then remove the node from the cluster.",
+      "caution": "Admins only (no agent tokens). Removing a node that is still serving DHCP can hand one IPv4 address to two devices.",
+      "docs": "recovery"
+    },
+    {
+      "id": "dhcp-record-new",
+      "title": "Start new DHCP serving record",
+      "term": "dhcp-record-new",
+      "summary": "Guarded admin action starting a fresh DHCP serving record on the current primary covering all reachable eligible members, marking unreachable members removed with confirm-by Wl, and starting Wl immediately.",
+      "when": "Recovering after a serving-record loss or split where no previous active is reachable.",
+      "example": "Confirm the guarded phrase on the new primary once no previous allocator is still running.",
+      "caution": "Admins only (no agent tokens). Only run when no other node is actively handing out DHCP leases under an older record.",
+      "docs": "recovery"
     }
   ]
 }
