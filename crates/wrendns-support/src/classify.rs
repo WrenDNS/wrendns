@@ -122,6 +122,8 @@ const TABLE: &[(&str, Class)] = &[
     ("dhcp.pool[].ntp[]", Scan),
     ("dhcp.pool[].range_end", Scan),
     ("dhcp.pool[].range_start", Scan),
+    // REQ: OPS-008, OPS-011 (T51.8) - authorized DHCPv4 relay-agent IPv4 addresses.
+    ("dhcp.pool[].relay_agents[]", Scan),
     ("dhcp.pool[].router", Scan),
     ("dhcp.pool[].search[]", Scan),
     ("dhcp.reservation[].client", Name(C::Device)),
