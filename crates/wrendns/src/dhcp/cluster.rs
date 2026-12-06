@@ -128,7 +128,20 @@ pub(crate) fn voter_and_witness_counts(cluster: &Cluster) -> (usize, usize) {
 /// 1. Any cluster member lacks `Feature::DhcpReplication`;
 /// 2. Multi-node cluster (`> 1` eligible node) has `< 3` voters (manual pair without witness).
 pub(crate) fn serving_refusal_reason(cluster: &Cluster) -> Option<String> {
-    let old_nodes = missing_replication_capability(cluster);
+    serving_refusal_reason_for_resume(cluster, None)
+}
+
+/// REQ: CLU-010, CLU-903 (T51.7, design §1.1 row 2 & §11 liveness 4; owner decision 2026-12-05) —
+/// like [`serving_refusal_reason`], but when resuming already-enabled serving with a persisted
+/// `existing_record` on disk, an unreachable peer already named in that record (for example a dead
+/// primary during survivor restart) is not treated as an unupgraded build. Connected peers lacking
+/// `Feature::DhcpReplication`, unproven peers absent from `existing_record`, and Decision 2(a)
+/// `< 3` voter pairs remain strictly refused.
+pub(crate) fn serving_refusal_reason_for_resume(
+    cluster: &Cluster,
+    existing_record: Option<&NodeRecord>,
+) -> Option<String> {
+    let old_nodes = missing_replication_capability_for_resume(cluster, existing_record);
     if !old_nodes.is_empty() {
         return Some(format!(
             "cluster member(s) {} do not support DHCP lease replication; upgrade them first",
@@ -169,6 +182,17 @@ pub(crate) fn impact_to_api(s: &ServiceImpact) -> DhcpServiceImpactView {
 /// Returns cluster members (including registered peers that never reported) missing
 /// [`Feature::DhcpReplication`] (`CLU-010`, T51.6 AC4).
 pub(crate) fn missing_replication_capability(cluster: &Cluster) -> Vec<String> {
+    missing_replication_capability_for_resume(cluster, None)
+}
+
+/// Like [`missing_replication_capability`], except when `existing_record` is `Some`, unreachable
+/// peers already part of that persisted cluster serving record are not flagged as unupgraded
+/// during survivor restart resume (connected peers lacking `Feature::DhcpReplication` and
+/// unproven registered peers outside the record are still flagged).
+pub(crate) fn missing_replication_capability_for_resume(
+    cluster: &Cluster,
+    existing_record: Option<&NodeRecord>,
+) -> Vec<String> {
     let own = cluster.identity.meta.node_id.as_str();
     let removed = cluster.identity.removed();
     let registered: Vec<String> = cluster
@@ -176,7 +200,23 @@ pub(crate) fn missing_replication_capability(cluster: &Cluster) -> Vec<String> {
         .registry()
         .into_iter()
         .map(|n| n.node_id)
-        .filter(|id| id != own && !removed.contains(id))
+        .filter(|id| {
+            if id == own || removed.contains(id) {
+                return false;
+            }
+            if let Some(rec) = existing_record {
+                let nid = dhcp_node_id(id);
+                let in_record = rec.active == nid
+                    || rec.set.contains(&nid)
+                    || rec.nonserving.contains(&nid)
+                    || rec.removed.contains(&nid)
+                    || rec.voters.contains(&nid);
+                if in_record {
+                    return false;
+                }
+            }
+            true
+        })
         .collect();
     match gate::check_members(&cluster.members(), &registered, Feature::DhcpReplication) {
         Ok(()) => Vec::new(),
@@ -2278,10 +2318,13 @@ impl ClusterDhcp {
                 .cloned()
                 .unwrap_or_else(|| format!("node-{nid}"))
         };
-        let old_nodes = missing_replication_capability(&self.cluster);
+        let resume_rec = serving_requested
+            .then_some(self.record_state.effective.as_ref())
+            .flatten();
+        let old_nodes = missing_replication_capability_for_resume(&self.cluster, resume_rec);
         let elig_count = eligible_serving_count(&self.cluster);
         let (voter_count, witness_count) = voter_and_witness_counts(&self.cluster);
-        let serving_refused_reason = serving_refusal_reason(&self.cluster);
+        let serving_refused_reason = serving_refusal_reason_for_resume(&self.cluster, resume_rec);
         let automatic = self.cluster.identity.reload().meta.failover == "auto";
 
         let pending_removal = self.record_state.pending.first().and_then(|p| {
@@ -2594,8 +2637,9 @@ mod tests {
     use super::super::thread::Feeds;
     use super::super::{ThreadMsg, boot_now};
     use super::{
-        eligible_serving_count, missing_replication_capability, serving_refusal_reason,
-        voter_and_witness_counts,
+        dhcp_node_id, eligible_serving_count, missing_replication_capability,
+        missing_replication_capability_for_resume, serving_refusal_reason,
+        serving_refusal_reason_for_resume, voter_and_witness_counts,
     };
 
     fn cluster_dhcp_cfg() -> Config {
@@ -3604,5 +3648,65 @@ mod tests {
             p_rt.stop();
             let _ = stop_tx.send(true);
         });
+    }
+
+    #[test]
+    fn clu_010_resume_allows_offline_record_peer_while_blocking_unproven_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Identity::init(
+            dir.path(),
+            "dhcp-resume",
+            vec!["https://127.0.0.1:18443".to_owned()],
+            "site-a",
+        )
+        .unwrap();
+        let own_str = id.meta.node_id.clone();
+        let mut reg = id.registry();
+        let peer_dead = "aaaaaaaaaaaaaaaa".to_owned();
+        let peer_other = "bbbbbbbbbbbbbbbb".to_owned();
+        let peer_unproven = "cccccccccccccccc".to_owned();
+        for (nid, site) in [
+            (&peer_dead, "site-b"),
+            (&peer_other, "site-c"),
+            (&peer_unproven, "site-d"),
+        ] {
+            reg.push(wrendns_cluster::node::NodeRecord {
+                node_id: nid.clone(),
+                site: site.to_owned(),
+                eligible: true,
+                advertise: vec![],
+                joined: 0,
+                witness: false,
+                ephemeral: false,
+            });
+        }
+        id.save_registry(&reg).unwrap();
+        let cluster = Cluster::new(id.reload(), "1.1.0");
+
+        // Strict switch-on gate flags all 3 offline peers.
+        let strict = missing_replication_capability(&cluster);
+        assert!(strict.contains(&peer_dead));
+        assert!(strict.contains(&peer_other));
+        assert!(strict.contains(&peer_unproven));
+        assert!(serving_refusal_reason(&cluster).is_some());
+
+        // Persisted record naming own, peer_dead, and peer_other (but NOT peer_unproven):
+        // resume gate clears the record-proven offline peers while still blocking peer_unproven.
+        let mut rec =
+            wrendns_dhcp::types::NodeRecord::single(dhcp_node_id(&own_str), 2, 900_000, 86_400_000);
+        rec.voters.insert(dhcp_node_id(&own_str));
+        rec.voters.insert(dhcp_node_id(&peer_dead));
+        rec.voters.insert(dhcp_node_id(&peer_other));
+        let resume_missing = missing_replication_capability_for_resume(&cluster, Some(&rec));
+        assert_eq!(resume_missing, vec![peer_unproven.clone()]);
+        assert!(serving_refusal_reason_for_resume(&cluster, Some(&rec)).is_some());
+
+        // Once peer_unproven is also in the persisted record, resume is allowed (3+ voters).
+        rec.voters.insert(dhcp_node_id(&peer_unproven));
+        assert!(missing_replication_capability_for_resume(&cluster, Some(&rec)).is_empty());
+        assert_eq!(
+            serving_refusal_reason_for_resume(&cluster, Some(&rec)),
+            None
+        );
     }
 }

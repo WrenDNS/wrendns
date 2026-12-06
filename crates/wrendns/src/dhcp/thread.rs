@@ -42,7 +42,8 @@ use wrendns_store::dhcp::{
 };
 
 use super::cluster::{
-    ApplyCtx, ClusterDhcp, DhcpClusterSnapshot, INBOX_CAP, dhcp_node_id, serving_refusal_reason,
+    ApplyCtx, ClusterDhcp, DhcpClusterSnapshot, INBOX_CAP, dhcp_node_id,
+    serving_refusal_reason_for_resume,
 };
 use super::observe::{
     ConflictRecord, ObservationSnapshot, ObserveState, ServerSeenRecord, active_lease_holders,
@@ -830,7 +831,7 @@ impl ThreadCtx {
         // fewer than 3 voters (manual pair with no witness). Clusters with >= 3 voters serve under
         // rules 1-9.
         if let Some(c) = self.args.feeds.cluster.as_deref()
-            && serving_refusal_reason(c).is_some()
+            && serving_refusal_reason_for_resume(c, self.opened.record.as_ref()).is_some()
         {
             for pool_name in &self.serving.requested {
                 self.serving
