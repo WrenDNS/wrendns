@@ -18,6 +18,9 @@ addr = "0.0.0.0:2153"
 [api]
 listen = "0.0.0.0:8053"
 allow_secrets_over_http = true
+# TEST ONLY: lets host-side probe.py send X-Forwarded-Proto: https over Docker's bridge NAT for
+# HTTPS-only companion ticket and Stage 2 pass checks.
+trusted_proxies = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 
 [cluster]
 name = "cluster3"
