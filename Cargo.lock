@@ -3499,6 +3499,7 @@ name = "wrendns-dhcp-sim"
 version = "1.1.0"
 dependencies = [
  "wrendns-dhcp",
+ "wrendns-dhcp-sim",
 ]
 
 [[package]]

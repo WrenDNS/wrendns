@@ -232,6 +232,80 @@ pub enum Phase {
     },
 }
 
+/// REQ: CLU-903, CLU-005 (T51.7, `docs/design/dhcp.md` §4.5 rule 3(b)) — deterministic hash of a
+/// voter set (sorted, deduplicated, length-prefixed BLAKE3), so the DHCP thread compares the
+/// elector's voter set with the serving record's voter set without heap allocation.
+#[must_use]
+pub fn voters_hash<S: AsRef<str>>(voters: impl IntoIterator<Item = S>) -> [u8; 32] {
+    let mut sorted: Vec<String> = voters.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    sorted.sort();
+    sorted.dedup();
+    let mut h = blake3::Hasher::new();
+    h.update(b"wrendns:elect-voters:v1\0");
+    for v in &sorted {
+        let len = u32::try_from(v.len()).unwrap_or(u32::MAX);
+        h.update(&len.to_le_bytes());
+        h.update(v.as_bytes());
+    }
+    *h.finalize().as_bytes()
+}
+
+/// REQ: CLU-903, CLU-005 (T51.7, `docs/design/dhcp.md` §4.5 rule 3(b)) — the elector's lease
+/// snapshot written under the election lock after every turn and cleared (`lease_until_ms = 0`)
+/// whenever the phase is not `Leader` (a step-down in `observe_epoch`, a dropped or rebuilt
+/// elector in `failover.rs`, a `resume`, or leaving the primary role).
+///
+/// The DHCP thread reads this directly and compares `lease_until_ms` with `clock::now_ms()` just
+/// before each send — never `may_publish()` or `FailoverView`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeaseSnapshot {
+    /// Process election-clock ID (`crate::clock::id()`).
+    pub clock_id: u64,
+    /// Epoch of the active leadership lease (`0` when cleared).
+    pub epoch: u64,
+    /// BLAKE3 hash of the sorted voter set (`[0; 32]` when cleared).
+    pub voters_hash: [u8; 32],
+    /// Boot-clock deadline (`LEASE_MS - MARGIN_MS` after the sending of the granted round);
+    /// `0` whenever the phase is not `Leader` or no majority has granted yet.
+    pub lease_until_ms: u64,
+}
+
+impl LeaseSnapshot {
+    /// An empty/cleared snapshot (`lease_until_ms == 0`).
+    pub const CLEARED: Self = Self {
+        clock_id: 0,
+        epoch: 0,
+        voters_hash: [0u8; 32],
+        lease_until_ms: 0,
+    };
+
+    /// Whether this snapshot grants a live election lease for `(clock_id, epoch, voters_hash)` at
+    /// `now_ms`.
+    #[must_use]
+    pub const fn is_live(
+        &self,
+        clock_id: u64,
+        epoch: u64,
+        voters_hash: [u8; 32],
+        now_ms: u64,
+    ) -> bool {
+        if self.lease_until_ms == 0 || now_ms >= self.lease_until_ms {
+            return false;
+        }
+        if self.clock_id != clock_id || self.epoch != epoch {
+            return false;
+        }
+        let mut i = 0;
+        while i < 32 {
+            if self.voters_hash[i] != voters_hash[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+}
+
 /// REQ: CLU-005 (ADR-1130, 3a) - what a voter last heard in a renewal it granted: who the primary
 /// is and which replica it named as its fallback. In memory only. It counts only while it matches
 /// the voter's ballot ([`Elector::valid_naming`]).
@@ -628,6 +702,27 @@ impl Elector {
         match self.phase {
             Phase::Leader { epoch, .. } => Some(epoch),
             _ => None,
+        }
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, `docs/design/dhcp.md` §4.5 rule 3(b)) — builds the
+    /// DHCP-readable lease snapshot from the elector's current phase. Always returns
+    /// [`LeaseSnapshot::CLEARED`] (`lease_until_ms == 0`) whenever `self.phase` is not
+    /// `Phase::Leader` or `lease_until_ms == 0` (such as right after [`Elector::resume`]).
+    #[must_use]
+    pub fn lease_snapshot(&self, clock_id: u64) -> LeaseSnapshot {
+        match self.phase {
+            Phase::Leader {
+                epoch,
+                lease_until_ms,
+                ..
+            } if lease_until_ms > 0 => LeaseSnapshot {
+                clock_id,
+                epoch,
+                voters_hash: voters_hash(&self.voters),
+                lease_until_ms,
+            },
+            _ => LeaseSnapshot::CLEARED,
         }
     }
 

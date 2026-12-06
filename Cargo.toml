@@ -48,6 +48,15 @@ opt-level = 3
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
 
+# REQ: CLU-903 (T51.7) - DHCP failover simulator runs hundreds of multi-day schedules in
+# `cargo test --workspace`; optimizing the simulator and pure DHCP rule crates in dev keeps
+# debug test suites fast without affecting release binaries.
+[profile.dev.package.wrendns-dhcp]
+opt-level = 2
+
+[profile.dev.package.wrendns-dhcp-sim]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "fat"

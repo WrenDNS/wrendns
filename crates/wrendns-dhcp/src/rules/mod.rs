@@ -21,5 +21,6 @@ pub mod node;
 pub mod pick;
 pub mod pull;
 pub mod record;
+pub mod sim_mut;
 pub mod start;
 pub mod wait;

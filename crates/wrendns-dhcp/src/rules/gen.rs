@@ -5,6 +5,8 @@
 //! previous one to its chain with the n where it ended." The random id is an argument (this crate
 //! draws nothing). The chain only grows; nothing here removes an entry.
 
+use crate::dhcp_mutated;
+use crate::rules::sim_mut::SimMut;
 use crate::types::{ChainEntry, Gen, NodeId, RecordHeads};
 
 /// A node's generation state as the lease store keeps it.
@@ -115,6 +117,19 @@ pub fn check_record_heads(
     heads: &RecordHeads,
     own: NodeId,
 ) -> Vec<OlderFinding> {
+    check_record_heads_with_mut(gens, heads, own, SimMut::NONE)
+}
+
+/// [`check_record_heads`] with optional simulator mutation hooks (`NoHeadsInRecord`).
+pub fn check_record_heads_with_mut(
+    gens: &mut GenState,
+    heads: &RecordHeads,
+    own: NodeId,
+    mu: SimMut,
+) -> Vec<OlderFinding> {
+    if dhcp_mutated!(mu, NoHeadsInRecord) {
+        return Vec::new();
+    }
     let mut found = Vec::new();
     for (g, n) in heads {
         if g.owner != own || *g == gens.cur {

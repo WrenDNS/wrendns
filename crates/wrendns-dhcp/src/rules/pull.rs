@@ -10,17 +10,22 @@ use core::cmp::Ordering;
 use core::net::Ipv4Addr;
 use std::collections::BTreeMap;
 
+use crate::dhcp_mutated;
 use crate::rules::checked::HeadTracker;
 use crate::rules::lease::LeaseBook;
 use crate::rules::pick::abandon_deadline;
 use crate::rules::pick::reuse_deadline;
+use crate::rules::sim_mut::SimMut;
 use crate::types::BootMs;
 use crate::types::ClientKey;
+use crate::types::D_MS;
 use crate::types::DurMs;
 use crate::types::Gen;
 use crate::types::LeaseRow;
 use crate::types::LeaseState;
 use crate::types::NodeId;
+use crate::types::RELAY;
+use crate::types::RHO;
 use crate::types::Stamp;
 use crate::types::WriteOrder;
 
@@ -128,6 +133,43 @@ pub fn cluster_reuse_deadline(row: &LeaseRow, now: BootMs) -> BootMs {
     }
 }
 
+/// [`cluster_reuse_deadline`] with optional simulator mutation hooks (`NoReuseWait`,
+/// `ReuseIgnoresP`, `NoRho`, `NoRelayFactor`, `NoAbandonWait`). Returns `None` when
+/// `NoReuseWait` suppresses reuse-deadline bumping.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
+pub fn cluster_reuse_deadline_with_mut(row: &LeaseRow, now: BootMs, mu: SimMut) -> Option<BootMs> {
+    if dhcp_mutated!(mu, NoReuseWait) {
+        return None;
+    }
+    let t = if dhcp_mutated!(mu, ReuseIgnoresP) {
+        row.e.plus(row.mclt)
+    } else {
+        row.e.max(row.p).plus(row.mclt)
+    };
+    let rho = if dhcp_mutated!(mu, NoRho) { 0.0 } else { RHO };
+    let relay = if dhcp_mutated!(mu, NoRelayFactor) {
+        1.0
+    } else {
+        let mut r = 1.0_f64;
+        for _ in 0..row.h.min(64) {
+            r *= RELAY;
+        }
+        r
+    };
+    let span = t.since(now).max(0) as f64;
+    let len = (span * (1.0 + rho) * relay) as DurMs;
+    let base = now.plus(len.saturating_add(D_MS));
+    if row.state == LeaseState::Abandoned && !dhcp_mutated!(mu, NoAbandonWait) {
+        Some(abandon_deadline(Some(base), now))
+    } else {
+        Some(base)
+    }
+}
+
 /// Result of merging an incoming replicated row with an existing stored row (rule 8).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct MergeOutcome {
@@ -145,6 +187,22 @@ pub struct MergeOutcome {
 /// - `EXPIRED`, `RELEASED`, or `RESET` never replaces a later or concurrent live `ACTIVE` grant.
 /// - Updates from a stale epoch are applied (caller still bumps reuse deadline before merge).
 pub fn merge_row(existing: LeaseRow, incoming: LeaseRow, now: BootMs) -> MergeOutcome {
+    merge_row_with_mut(existing, incoming, now, SimMut::NONE)
+}
+
+/// [`merge_row`] with optional simulator mutation hooks (`MergeKeepsLastWriter`).
+pub fn merge_row_with_mut(
+    existing: LeaseRow,
+    incoming: LeaseRow,
+    now: BootMs,
+    mu: SimMut,
+) -> MergeOutcome {
+    if dhcp_mutated!(mu, MergeKeepsLastWriter) {
+        return MergeOutcome {
+            row: incoming,
+            conflict_detected: false,
+        };
+    }
     let later = incoming.ord.compare(&existing.ord);
     let r_live = existing.is_active(now);
     let w_live = incoming.is_active(now);

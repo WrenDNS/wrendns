@@ -7,6 +7,8 @@
 //! a lost, unreadable, restored or older store starts, never moves earlier, and an admin's early
 //! end of Wl does not change it.
 
+use crate::dhcp_mutated;
+use crate::rules::sim_mut::SimMut;
 use crate::types::{BootMs, D_MS, DurMs, I_MS, RHO, Wait, WaitCause, WaitKind};
 
 /// The longest value of a quantity (MCLT or lease time): the base, every superseded value whose
@@ -18,23 +20,64 @@ pub fn widest(
     previous: Option<DurMs>,
     now: BootMs,
 ) -> DurMs {
+    widest_with_mut(base, windows, previous, now, SimMut::NONE)
+}
+
+/// [`widest`] with optional simulator mutation hooks (`NoPreviousLease`).
+pub fn widest_with_mut(
+    base: DurMs,
+    windows: &[(DurMs, BootMs)],
+    previous: Option<DurMs>,
+    now: BootMs,
+    mu: SimMut,
+) -> DurMs {
+    widest_iter_with_mut(base, windows.iter().copied(), previous, now, mu)
+}
+
+/// Zero-allocation iterator form of [`widest_with_mut`].
+pub fn widest_iter_with_mut(
+    base: DurMs,
+    windows: impl IntoIterator<Item = (DurMs, BootMs)>,
+    previous: Option<DurMs>,
+    now: BootMs,
+    mu: SimMut,
+) -> DurMs {
+    let prev = if dhcp_mutated!(mu, NoPreviousLease) {
+        None
+    } else {
+        previous
+    };
     windows
-        .iter()
+        .into_iter()
         .filter(|(_, until)| *until > now)
-        .map(|(v, _)| *v)
-        .chain(previous)
+        .map(|(v, _)| v)
+        .chain(prev)
         .fold(base, DurMs::max)
 }
 
 /// W: `(mclt_w + I)(1 + rho) + D`.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 pub fn w_len(mclt_w: DurMs) -> DurMs {
-    ((((mclt_w.max(0).saturating_add(I_MS)) as f64) * (1.0 + RHO)) as DurMs).saturating_add(D_MS)
+    w_len_with_mut(mclt_w, SimMut::NONE)
+}
+
+/// [`w_len`] with optional simulator mutation hooks (`WithoutI`, `NoRho`).
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+pub fn w_len_with_mut(mclt_w: DurMs, mu: SimMut) -> DurMs {
+    let i = if dhcp_mutated!(mu, WithoutI) { 0 } else { I_MS };
+    let rho = if dhcp_mutated!(mu, NoRho) { 0.0 } else { RHO };
+    ((((mclt_w.max(0).saturating_add(i)) as f64) * (1.0 + rho)) as DurMs).saturating_add(D_MS)
 }
 
 /// Wl: `(lhw + I)(1 + rho) + D`.
 pub fn wl_len(lhw: DurMs) -> DurMs {
-    w_len(lhw)
+    wl_len_with_mut(lhw, SimMut::NONE)
+}
+
+/// [`wl_len`] with optional simulator mutation hooks (`NoRho`).
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+pub fn wl_len_with_mut(lhw: DurMs, mu: SimMut) -> DurMs {
+    let rho = if dhcp_mutated!(mu, NoRho) { 0.0 } else { RHO };
+    ((((lhw.max(0).saturating_add(I_MS)) as f64) * (1.0 + rho)) as DurMs).saturating_add(D_MS)
 }
 
 /// The length of a wait of this kind from the two quantities.
@@ -79,9 +122,24 @@ impl WaitBook {
     /// ends later raises it (conservative). A running wait of
     /// the same cause is kept as it is. An ended one of the cause is replaced.
     pub fn start(&mut self, cause: WaitCause, start: BootMs, len: DurMs, now: BootMs) -> Started {
+        self.start_with_mut(cause, start, len, now, SimMut::NONE)
+    }
+
+    /// [`WaitBook::start`] with optional simulator mutation hooks (`NoWl`).
+    pub fn start_with_mut(
+        &mut self,
+        cause: WaitCause,
+        start: BootMs,
+        len: DurMs,
+        now: BootMs,
+        mu: SimMut,
+    ) -> Started {
         let until = start.plus(len);
         if cause.raises_settle() {
             self.settle_until = self.settle_until.max(until);
+        }
+        if cause.kind() == WaitKind::Wl && dhcp_mutated!(mu, NoWl) {
+            return Started::Running(now);
         }
         if let Some(w) = self
             .waits
@@ -152,6 +210,15 @@ impl WaitBook {
     /// What a restart keeps (rule 5 and rule 6): the waits continue with their deadlines, the memory
     /// only `watch` is dropped, and a wait that ended before the start is gone.
     pub fn after_restart(&mut self, now: BootMs) {
+        self.after_restart_with_mut(now, SimMut::NONE);
+    }
+
+    /// [`WaitBook::after_restart`] with optional simulator mutation hooks (`WaitsNotKeptAcrossRestart`).
+    pub fn after_restart_with_mut(&mut self, now: BootMs, mu: SimMut) {
+        if dhcp_mutated!(mu, WaitsNotKeptAcrossRestart) {
+            self.waits.clear();
+            return;
+        }
         self.prune(now);
         for w in &mut self.waits {
             w.watch = None;

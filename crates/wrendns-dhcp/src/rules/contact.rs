@@ -10,13 +10,17 @@ use core::net::Ipv4Addr;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use crate::dhcp_mutated;
+use crate::rules::sim_mut::SimMut;
 use crate::types::BootMs;
+use crate::types::DurMs;
 use crate::types::Gen;
 use crate::types::I_MS;
 use crate::types::LeaseRow;
 use crate::types::NodeHeads;
 use crate::types::NodeId;
 use crate::types::NodeRecord;
+use crate::types::WriteOrder;
 
 /// An acknowledgement received from a peer (memory only; dropped at every restart, rule 7).
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -94,7 +98,20 @@ impl PeerRecordInfo {
 /// Rule 3: "A node acknowledges lease updates, record versions and keep-alives only while it is
 /// not the active" and while its record names it and its store is readable.
 pub fn should_ack(is_active: bool, rec: Option<&NodeRecord>, own: NodeId, store_ok: bool) -> bool {
-    !is_active && store_ok && rec.is_some_and(|r| r.names(own))
+    should_ack_with_mut(is_active, rec, own, store_ok, SimMut::NONE)
+}
+
+/// [`should_ack`] with optional simulator mutation hooks (`AckFromActive`).
+pub fn should_ack_with_mut(
+    is_active: bool,
+    rec: Option<&NodeRecord>,
+    own: NodeId,
+    store_ok: bool,
+    mu: SimMut,
+) -> bool {
+    (!is_active || dhcp_mutated!(mu, AckFromActive))
+        && store_ok
+        && rec.is_some_and(|r| r.names(own))
 }
 
 /// Records an incoming acknowledgement from `from`.
@@ -107,7 +124,18 @@ pub fn record_ack(
     own_clock: u64,
     ack: AckRecord,
 ) -> bool {
-    if ack.clock != own_clock {
+    record_ack_with_mut(acks, from, own_clock, ack, SimMut::NONE)
+}
+
+/// [`record_ack`] with optional simulator mutation hooks (`KeepAcksAcrossRestart`).
+pub fn record_ack_with_mut(
+    acks: &mut BTreeMap<NodeId, AckRecord>,
+    from: NodeId,
+    own_clock: u64,
+    ack: AckRecord,
+    mu: SimMut,
+) -> bool {
+    if ack.clock != own_clock && !dhcp_mutated!(mu, KeepAcksAcrossRestart) {
         return false;
     }
     let newer = acks.get(&from).is_none_or(|prev| prev.send <= ack.send);
@@ -116,6 +144,62 @@ pub fn record_ack(
     }
     acks.insert(from, ack);
     true
+}
+
+/// Rule 1: whether this node holds the primary role, is named as active in its record, and (when
+/// the record says automatic) holds a live election lease.
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+pub fn is_active_with_mut(
+    up: bool,
+    own: NodeId,
+    is_primary: bool,
+    is_single: bool,
+    rec: Option<&NodeRecord>,
+    elect: Option<&ElectSnapshot>,
+    own_clock: u64,
+    own_epoch: u64,
+    now: BootMs,
+    mu: SimMut,
+) -> bool {
+    let Some(r) = rec else {
+        return false;
+    };
+    if !up || r.active != own {
+        return false;
+    }
+    if is_single {
+        return true;
+    }
+    if !is_primary {
+        return false;
+    }
+    if r.automatic
+        && !dhcp_mutated!(mu, IgnoreElectionLease)
+        && !elect.is_some_and(|e| e.is_live(own_clock, own_epoch, r, now))
+    {
+        return false;
+    }
+    true
+}
+
+/// Rule 1: whether this node answers DHCP at all (active, readable store, start-up listen-only
+/// completed).
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn answering_with_mut(
+    up: bool,
+    store_ok: bool,
+    listening_done: bool,
+    is_active: bool,
+    has_record: bool,
+    mu: SimMut,
+) -> bool {
+    if !up || !store_ok || !listening_done {
+        return false;
+    }
+    if dhcp_mutated!(mu, ReplicaAnswers) {
+        return has_record;
+    }
+    is_active
 }
 
 /// Rule 3 (a): whether `peer`'s latest acknowledgement counts toward contact at `now`.
@@ -135,17 +219,49 @@ pub fn ack_counts(
     peer: NodeId,
     now: BootMs,
 ) -> bool {
-    if ack.clock != own_clock {
+    ack_counts_with_mut(
+        ack,
+        own_clock,
+        own_epoch,
+        own_cur_g,
+        rec,
+        peer,
+        now,
+        SimMut::NONE,
+    )
+}
+
+/// [`ack_counts`] with optional simulator mutation hooks (`KeepAcksAcrossRestart`, `AckAnyAge`,
+/// `AckFromActive`, `AckIgnoresHeads`).
+#[allow(clippy::too_many_arguments)]
+pub fn ack_counts_with_mut(
+    ack: &AckRecord,
+    own_clock: u64,
+    own_epoch: u64,
+    own_cur_g: Gen,
+    rec: &NodeRecord,
+    peer: NodeId,
+    now: BootMs,
+    mu: SimMut,
+) -> bool {
+    let keep = dhcp_mutated!(mu, KeepAcksAcrossRestart);
+    if !keep && ack.clock != own_clock {
         return false;
     }
-    if ack.send > now {
+    if !keep && ack.send > now {
         return false;
     }
-    if now.since(ack.send) > I_MS {
+    if !dhcp_mutated!(mu, AckAnyAge) && now.since(ack.send) > I_MS {
         return false;
     }
-    if ack.epoch != own_epoch || ack.active {
+    if ack.epoch != own_epoch {
         return false;
+    }
+    if ack.active && !dhcp_mutated!(mu, AckFromActive) {
+        return false;
+    }
+    if dhcp_mutated!(mu, AckIgnoresHeads) {
+        return true;
     }
     let own_held = ack.heads.get(&own_cur_g).map_or(0, |h| h.held);
     if own_held < ack.n_at_send {
@@ -170,9 +286,31 @@ pub fn contact_a(
     own_cur_g: Gen,
     now: BootMs,
 ) -> bool {
+    contact_a_with_mut(
+        rec,
+        acks,
+        own_clock,
+        own_epoch,
+        own_cur_g,
+        now,
+        SimMut::NONE,
+    )
+}
+
+/// [`contact_a`] with optional simulator mutation hooks.
+pub fn contact_a_with_mut(
+    rec: &NodeRecord,
+    acks: &BTreeMap<NodeId, AckRecord>,
+    own_clock: u64,
+    own_epoch: u64,
+    own_cur_g: Gen,
+    now: BootMs,
+    mu: SimMut,
+) -> bool {
     rec.set.iter().all(|m| {
-        acks.get(m)
-            .is_some_and(|a| ack_counts(a, own_clock, own_epoch, own_cur_g, rec, *m, now))
+        acks.get(m).is_some_and(|a| {
+            ack_counts_with_mut(a, own_clock, own_epoch, own_cur_g, rec, *m, now, mu)
+        })
     })
 }
 
@@ -187,17 +325,96 @@ pub fn contact_b(
     own_epoch: u64,
     now: BootMs,
 ) -> bool {
+    contact_b_with_mut(
+        rec,
+        elect,
+        peer_recs,
+        own_clock,
+        own_epoch,
+        now,
+        SimMut::NONE,
+    )
+}
+
+/// [`contact_b`] with optional simulator mutation hooks (`IgnoreElectionLease`,
+/// `ContactBNoStoredVersion`).
+pub fn contact_b_with_mut(
+    rec: &NodeRecord,
+    elect: Option<&ElectSnapshot>,
+    peer_recs: &BTreeMap<NodeId, PeerRecordInfo>,
+    own_clock: u64,
+    own_epoch: u64,
+    now: BootMs,
+    mu: SimMut,
+) -> bool {
     if !rec.automatic {
         return false;
     }
-    if !elect.is_some_and(|e| e.is_live(own_clock, own_epoch, rec, now)) {
+    if !dhcp_mutated!(mu, IgnoreElectionLease)
+        && !elect.is_some_and(|e| e.is_live(own_clock, own_epoch, rec, now))
+    {
         return false;
     }
     rec.set.iter().all(|m| {
-        peer_recs
-            .get(m)
-            .is_some_and(|p| p.automatic && p.voters == rec.voters)
+        dhcp_mutated!(mu, ContactBNoStoredVersion)
+            || peer_recs
+                .get(m)
+                .is_some_and(|p| p.automatic && p.voters == rec.voters)
     })
+}
+
+/// Rule 3: whether the node has contact (`contact_a || contact_b`).
+#[allow(clippy::too_many_arguments)]
+pub fn has_contact_with_mut(
+    rec: Option<&NodeRecord>,
+    acks: &BTreeMap<NodeId, AckRecord>,
+    elect: Option<&ElectSnapshot>,
+    peer_recs: &BTreeMap<NodeId, PeerRecordInfo>,
+    own_clock: u64,
+    own_epoch: u64,
+    own_cur_g: Gen,
+    now: BootMs,
+    mu: SimMut,
+) -> bool {
+    if dhcp_mutated!(mu, NoContactCheck) {
+        return true;
+    }
+    let Some(r) = rec else {
+        return false;
+    };
+    contact_a_with_mut(r, acks, own_clock, own_epoch, own_cur_g, now, mu)
+        || contact_b_with_mut(r, elect, peer_recs, own_clock, own_epoch, now, mu)
+}
+
+/// Rule 3: right to grant excluding waits (P6 core check).
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn right_core_with_mut(
+    answering: bool,
+    has_contact: bool,
+    grant_checked: bool,
+    is_current: bool,
+    rival: bool,
+    mu: SimMut,
+) -> bool {
+    answering
+        && has_contact
+        && grant_checked
+        && is_current
+        && (!rival || dhcp_mutated!(mu, IgnoreRival))
+}
+
+/// Rule 3: full right to grant (active, contact, checked, current, no wait, no rival).
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn right_with_mut(
+    answering: bool,
+    has_contact: bool,
+    grant_checked: bool,
+    is_current: bool,
+    in_wait: bool,
+    rival: bool,
+    mu: SimMut,
+) -> bool {
+    right_core_with_mut(answering, has_contact, grant_checked, is_current, rival, mu) && !in_wait
 }
 
 /// Rule 4: `*B*ack` for `addr` over every node in `rec.set`.
@@ -214,32 +431,127 @@ pub fn back_bound(
     held: &BTreeMap<Gen, BTreeMap<u64, LeaseRow>>,
     addr: Ipv4Addr,
 ) -> Option<Option<BootMs>> {
+    back_bound_with_mut(rec, acks, held, addr, SimMut::NONE)
+}
+
+/// [`back_bound`] with optional simulator mutation hooks (`BackUsesCurrentMclt`).
+pub fn back_bound_with_mut(
+    rec: &NodeRecord,
+    acks: &BTreeMap<NodeId, AckRecord>,
+    held: &BTreeMap<Gen, BTreeMap<u64, LeaseRow>>,
+    addr: Ipv4Addr,
+    mu: SimMut,
+) -> Option<Option<BootMs>> {
+    back_bound_with_iter_mut(
+        rec,
+        acks,
+        |a| {
+            let mut latest: Option<(WriteOrder, BootMs, DurMs)> = None;
+            for (g, log) in held {
+                let peer_head = a.heads.get(g).map_or(0, |hp| hp.held);
+                for (n, row) in log {
+                    if *n <= peer_head && row.addr == addr {
+                        let better = match latest {
+                            None => true,
+                            Some((cur_ord, _, _)) => {
+                                row.ord.compare(&cur_ord) == Some(Ordering::Greater)
+                            }
+                        };
+                        if better {
+                            latest = Some((row.ord, row.p, row.mclt));
+                        }
+                    }
+                }
+            }
+            latest.map(|(_, p, mclt)| (p, mclt))
+        },
+        mu,
+    )
+}
+
+/// Zero-allocation core of Rule 4's `*B*ack` bound: takes a callback returning the latest
+/// `(p, mclt)` of the target address held by an acknowledging peer (ordered by [`WriteOrder`]).
+pub fn back_bound_with_iter_mut(
+    rec: &NodeRecord,
+    acks: &BTreeMap<NodeId, AckRecord>,
+    latest_for_ack: impl Fn(&AckRecord) -> Option<(BootMs, DurMs)>,
+    mu: SimMut,
+) -> Option<Option<BootMs>> {
     if rec.set.is_empty() {
         return Some(None);
     }
     let mut best: Option<BootMs> = None;
     for m in &rec.set {
         let a = acks.get(m)?;
-        let mut latest: Option<&LeaseRow> = None;
-        for (g, log) in held {
-            let peer_head = a.heads.get(g).map_or(0, |hp| hp.held);
-            for (n, row) in log {
-                if *n <= peer_head && row.addr == addr {
-                    let better = match latest {
-                        None => true,
-                        Some(cur) => row.ord.compare(&cur.ord) == Some(Ordering::Greater),
-                    };
-                    if better {
-                        latest = Some(row);
-                    }
-                }
-            }
-        }
-        let l = latest?;
-        let v = l.p.plus(l.mclt);
+        let (p, row_mclt) = latest_for_ack(a)?;
+        let mclt = if dhcp_mutated!(mu, BackUsesCurrentMclt) {
+            rec.mclt
+        } else {
+            row_mclt
+        };
+        let v = p.plus(mclt);
         best = Some(best.map_or(v, |b| b.min(v)));
     }
     Some(best)
+}
+
+/// Rule 4: computes the maximum allowed end `E` for an extension at `now`.
+///
+/// Past `now + min(mclt, lease)` only when `!restricted`, `checked`, `current`, and `contact_a`
+/// all hold (rule 3 (a)'s test applies under rule 3 (b) too).
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+pub fn ext_end(
+    now: BootMs,
+    mclt: DurMs,
+    lease: DurMs,
+    restricted: bool,
+    checked: bool,
+    current: bool,
+    contact_a: bool,
+    back: Option<Option<BootMs>>,
+) -> BootMs {
+    ext_end_with_mut(
+        now,
+        mclt,
+        lease,
+        restricted,
+        checked,
+        current,
+        contact_a,
+        back,
+        None,
+        SimMut::NONE,
+    )
+}
+
+/// [`ext_end`] with optional simulator mutation hooks (`RestartKeepsBack`).
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+pub fn ext_end_with_mut(
+    now: BootMs,
+    mclt: DurMs,
+    lease: DurMs,
+    restricted: bool,
+    checked: bool,
+    current: bool,
+    contact_a: bool,
+    back: Option<Option<BootMs>>,
+    kept_back: Option<BootMs>,
+    mu: SimMut,
+) -> BootMs {
+    let short = now.plus(mclt.min(lease));
+    if restricted || !(checked && current && contact_a) {
+        if dhcp_mutated!(mu, RestartKeepsBack)
+            && let Some(b) = kept_back
+        {
+            return short.max(now.plus(lease).min(b));
+        }
+        return short;
+    }
+    match back {
+        Some(None) => now.plus(lease),
+        Some(Some(b)) => now.plus(lease).min(b.max(now.plus(mclt))),
+        None => short,
+    }
 }
 
 #[cfg(test)]
