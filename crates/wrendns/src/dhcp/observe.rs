@@ -315,6 +315,7 @@ pub(crate) fn pool_defs(cfg: &DhcpConfig) -> Vec<PoolDef> {
                     range_end: p.range_end,
                     exclusions: Vec::new(),
                     reservations: BTreeMap::new(),
+                    relay_agents: Vec::new(),
                     lease_ms: 0,
                     mclt_ms: 0,
                     t1_ms: None,
@@ -344,6 +345,7 @@ pub(crate) fn pool_defs(cfg: &DhcpConfig) -> Vec<PoolDef> {
             range_end: p.range_end,
             exclusions,
             reservations,
+            relay_agents: p.parsed_relay_agents(),
             lease_ms: i64::from(p.lease_time_secs).saturating_mul(1000),
             mclt_ms,
             t1_ms: p.t1_secs.map(|s| i64::from(s).saturating_mul(1000)),
@@ -396,7 +398,33 @@ fn find_pool_for_addr(pools: &[PoolDef], addr: Ipv4Addr) -> Option<&PoolDef> {
 }
 
 fn fallback_pool_name(pools: &[PoolDef]) -> &str {
-    pools.first().map_or("*", |p| p.name.as_str())
+    pools
+        .iter()
+        .find(|p| !p.is_relayed())
+        .or_else(|| pools.first())
+        .map_or("*", |p| p.name.as_str())
+}
+
+/// REQ: OPS-008 (T51.8) - resolves a listen-only packet's pool name: relayed packets (`giaddr`
+/// set) match only relayed pools whose `relay_agents` covers `giaddr` (returning `None` for
+/// unconfigured relays so unrelated relayed traffic never pollutes direct pools).
+fn observe_pool_name<'a>(
+    pkt: &Packet,
+    pools: &'a [PoolDef],
+    preferred_addrs: &[Ipv4Addr],
+) -> Option<&'a str> {
+    if !pkt.giaddr.is_unspecified() {
+        return pools
+            .iter()
+            .find(|p| p.matches_relay(pkt.giaddr))
+            .map(|p| p.name.as_str());
+    }
+    for &addr in preferred_addrs {
+        if let Some(p) = find_pool_for_addr(pools, addr) {
+            return Some(p.name.as_str());
+        }
+    }
+    Some(fallback_pool_name(pools))
 }
 
 fn detail_for(privacy_level: u8, detail: impl FnOnce() -> String) -> String {
@@ -451,9 +479,9 @@ pub(crate) fn observe_packet_with_preview(
             if let Some(sid) = pkt.server_id {
                 // SELECTING: server identifier names the server the client chose (RFC 2131).
                 let target_ip = pkt.requested.unwrap_or(sid);
-                let pool_name = find_pool_for_addr(pools, target_ip)
-                    .or_else(|| find_pool_for_addr(pools, sid))
-                    .map_or_else(|| fallback_pool_name(pools), |p| p.name.as_str());
+                let Some(pool_name) = observe_pool_name(pkt, pools, &[target_ip, sid]) else {
+                    return out;
+                };
                 let is_own = own_ips.contains(&sid);
                 if !sid.is_unspecified() && !is_own && state.note_server(pool_name, sid, now) {
                     out.push(StoreObservation {
@@ -480,8 +508,9 @@ pub(crate) fn observe_packet_with_preview(
                 }
             } else if !pkt.ciaddr.is_unspecified() {
                 // REBINDING (or RENEWING broadcast): client claims `ciaddr`.
-                let pool_name = find_pool_for_addr(pools, pkt.ciaddr)
-                    .map_or_else(|| fallback_pool_name(pools), |p| p.name.as_str());
+                let Some(pool_name) = observe_pool_name(pkt, pools, &[pkt.ciaddr]) else {
+                    return out;
+                };
                 let client_mac = pkt.mac_text();
                 let emit = state.insert_claim(ClaimRecord {
                     pool: pool_name.to_owned(),
@@ -512,8 +541,9 @@ pub(crate) fn observe_packet_with_preview(
                 }
             } else if let Some(req_ip) = pkt.requested {
                 // INIT-REBOOT: client asks to confirm `requested` with no server_id.
-                let pool_name = find_pool_for_addr(pools, req_ip)
-                    .map_or_else(|| fallback_pool_name(pools), |p| p.name.as_str());
+                let Some(pool_name) = observe_pool_name(pkt, pools, &[req_ip]) else {
+                    return out;
+                };
                 let client_mac = pkt.mac_text();
                 let emit = state.insert_claim(ClaimRecord {
                     pool: pool_name.to_owned(),
@@ -545,8 +575,9 @@ pub(crate) fn observe_packet_with_preview(
         }
         MessageType::Decline => {
             if let Some(ip) = pkt.requested.filter(|a| !a.is_unspecified()) {
-                let pool_name = find_pool_for_addr(pools, ip)
-                    .map_or_else(|| fallback_pool_name(pools), |p| p.name.as_str());
+                let Some(pool_name) = observe_pool_name(pkt, pools, &[ip]) else {
+                    return out;
+                };
                 let client_mac = pkt.mac_text();
                 if state.insert_conflict(ConflictRecord {
                     pool: pool_name.to_owned(),
@@ -566,10 +597,13 @@ pub(crate) fn observe_packet_with_preview(
             }
         }
         MessageType::Discover => {
-            let pool_name = pkt
-                .requested
-                .and_then(|ip| find_pool_for_addr(pools, ip))
-                .map_or_else(|| fallback_pool_name(pools), |p| p.name.as_str());
+            let Some(pool_name) = observe_pool_name(
+                pkt,
+                pools,
+                &[pkt.requested.unwrap_or(Ipv4Addr::UNSPECIFIED)],
+            ) else {
+                return out;
+            };
             state.bump_unanswered(pool_name);
             if record_preview {
                 state.push_would_have_done(WouldHaveDone {

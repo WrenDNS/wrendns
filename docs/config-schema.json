@@ -2198,6 +2198,14 @@
           "type": "string",
           "format": "ipv4"
         },
+        "relay_agents": {
+          "description": "REQ: OPS-008 (T51.8; ADR-1132 point 4) — DHCP relay agents (`giaddr`) allowed to forward\nrequests into this pool: IPv4 addresses (`10.20.0.1`) or IPv4 CIDRs (`10.20.0.0/24`).\nEmpty: direct LAN pool only. Non-empty: relayed pool matched by `giaddr`, with replies\nsent unicast to `giaddr:67` and local-interface checks skipped for this subnet.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
         "router": {
           "description": "The default router (option 3), inside the network. Left out: none is sent.",
           "type": [

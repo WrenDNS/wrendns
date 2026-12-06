@@ -145,4 +145,46 @@ test.describe('ops_008 DHCP config UI', () => {
       await page.context().close();
     }
   });
+
+  test('ops_008 t51.8 relayed pool editor, Networks badge, and help topic', async ({ browser }) => {
+    const page = await signedIn(browser, 'dhcp');
+    try {
+      await page.getByTestId('dhcp-add-pool').click();
+      const form = page.getByTestId('dhcp-pool-form');
+      await expect(form).toBeVisible();
+      await form.getByLabel('Pool name').fill('e2e-vlan20');
+      await form.getByLabel('Network CIDR').fill('10.20.0.0/24');
+      await form.getByLabel('Range start').fill('10.20.0.100');
+      await form.getByLabel('Range end').fill('10.20.0.199');
+      await form.getByLabel('Router (option 3)').fill('10.20.0.1');
+      await form.getByTestId('dhcp-pool-relay-agents').fill('10.20.0.1, 10.20.1.0/24');
+      await form.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByTestId('dhcp-pool-preview')).toContainText('Check passed.');
+      await form.getByRole('button', { name: 'Apply' }).click();
+
+      const card = page.getByTestId('dhcp-pool-card').filter({ hasText: 'e2e-vlan20' });
+      await expect(card).toBeVisible();
+      await expect(card.getByTestId('dhcp-pool-relay-agents-row')).toContainText('10.20.0.1, 10.20.1.0/24');
+
+      // Networks page shows the relayed pool with the relayed badge and help topic.
+      await page.goto('/#/networks');
+      const netRow = page.getByTestId('network-row').filter({ hasText: '10.20.0.0/24' });
+      await expect(netRow).toBeVisible({ timeout: 15_000 });
+      await expect(netRow.getByTestId('network-dhcp-relayed')).toHaveText('relayed');
+      await netRow.locator('[data-help="dhcp-relayed-pools"]').click();
+      await expect(page.getByTestId('help-panel')).toContainText('giaddr:67');
+      await expect(page.getByTestId('help-panel')).toContainText('Kubernetes');
+      await page.keyboard.press('Escape');
+
+      // Clean up the API-created relayed pool.
+      await page.goto('/#/dhcp');
+      const cleanupCard = page.getByTestId('dhcp-pool-card').filter({ hasText: 'e2e-vlan20' });
+      await expect(cleanupCard).toBeVisible();
+      await cleanupCard.getByRole('button', { name: 'Delete' }).click();
+      await cleanupCard.getByRole('button', { name: 'Confirm delete' }).click();
+      await expect(cleanupCard).toHaveCount(0);
+    } finally {
+      await page.context().close();
+    }
+  });
 });

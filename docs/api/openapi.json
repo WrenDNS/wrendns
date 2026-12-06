@@ -29748,6 +29748,13 @@
             "type": "string",
             "description": "The first address handed out."
           },
+          "relay_agents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or IPv4 CIDRs (`giaddr` match).\nEmpty means direct LAN only; non-empty means relayed pool matched by `giaddr`."
+          },
           "router": {
             "type": [
               "string",
@@ -40060,6 +40067,13 @@
           "rangeStart": {
             "type": "string",
             "description": "First address in the dynamic range."
+          },
+          "relayAgents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or CIDRs; non-empty marks a relayed pool."
           },
           "routerDhcpOverlap": {
             "type": "boolean",

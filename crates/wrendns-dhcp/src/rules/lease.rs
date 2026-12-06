@@ -1482,6 +1482,7 @@ mod tests {
             mclt_ms: 15 * MIN,
             t1_ms: None,
             t2_ms: None,
+            relay_agents: Vec::new(),
         }
     }
 

@@ -69,6 +69,10 @@ pub struct DhcpPoolBody {
     /// The least listen-only time in seconds before the switch-on is offered, 600 to 86400.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_only_min_secs: Option<u32>,
+    /// REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or IPv4 CIDRs (`giaddr` match).
+    /// Empty means direct LAN only; non-empty means relayed pool matched by `giaddr`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_agents: Vec<String>,
 }
 
 /// One pool in effect.
