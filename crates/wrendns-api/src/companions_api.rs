@@ -456,6 +456,7 @@ pub struct CompanionTicketSignInput {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct CompanionEndedQuery {
+    /// Opaque sequence cursor from the previous `ended-sessions` response; omit on first poll or after `410 cursor_expired`.
     #[serde(default)]
     pub since: Option<String>,
 }
@@ -1589,6 +1590,7 @@ pub(crate) async fn companion_self_rotated_token(
 /// platform-channel entitlement statements are wired.
 #[utoipa::path(get, path = "/api/v1/companions/self/entitlement", tag = "config",
     responses(
+        (status = 200, body = serde_json::Value, description = "Cloud-signed companion entitlement statement (active once T36.18 platform channel is wired)."),
         (status = 404, body = Problem, description = "Not active in version 1 (entitlements wait for T36.18)."),
         (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
         (status = 403, body = Problem, description = "Companion token required.")

@@ -5869,6 +5869,7 @@
           {
             "name": "since",
             "in": "query",
+            "description": "Opaque sequence cursor from the previous `ended-sessions` response; omit on first poll or after `410 cursor_expired`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -5928,6 +5929,14 @@
         "description": "Authenticated by a companion token (`wdt_…`). Answers `404 not_in_version_1` until the T36.18\nplatform-channel entitlement statements are wired.",
         "operationId": "companion_self_entitlement",
         "responses": {
+          "200": {
+            "description": "Cloud-signed companion entitlement statement (active once T36.18 platform channel is wired).",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
           "401": {
             "description": "Invalid, rotated, or removed companion token.",
             "content": {

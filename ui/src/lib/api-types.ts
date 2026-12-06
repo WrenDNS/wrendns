@@ -21556,6 +21556,7 @@ export interface operations {
     companion_self_ended_sessions: {
         parameters: {
             query?: {
+                /** @description Opaque sequence cursor from the previous `ended-sessions` response; omit on first poll or after `410 cursor_expired`. */
                 since?: string;
             };
             header?: never;
@@ -21611,6 +21612,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Cloud-signed companion entitlement statement (active once T36.18 platform channel is wired). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
             /** @description Invalid, rotated, or removed companion token. */
             401: {
                 headers: {
