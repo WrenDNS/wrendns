@@ -709,6 +709,15 @@ export const api = {
   // REQ: OPS-905, OPS-008, ADR-907 (T51.3 stage 3) — admin Check now probe and lease release (RESET).
   dhcpCheckNow: () => post<S['DhcpCheckResponse']>('/dhcp/check'),
   dhcpReleaseLease: (mac: string) => post<S['DhcpReleaseResponse']>(`/dhcp/leases/${enc(mac)}/release`),
+  // REQ: CLD-901, CLD-902 (T36.5; spec/14 §4.4, §4.5, §9, §12.2, §13) — WrenDNS Cloud status and guarded LAN-only admin actions.
+  cloudStatus: () => get<S['CloudStatus']>('/cloud/status'),
+  cloudLinkStart: (b: S['CloudLinkStartRequest'] = {}) => post<S['CloudLinkStartResponse']>('/cloud/link/start', b),
+  cloudLinkPoll: (attemptId: string) => get<S['CloudLinkPollResponse']>(`/cloud/link/poll/${enc(attemptId)}`),
+  cloudUnlink: (b: S['CloudActionRequest'] = {}) => post<S['CloudUnlinkResponse']>('/cloud/unlink', b),
+  cloudNewKey: (b: S['CloudActionRequest'] = {}) => post<S['CloudNewKeyResponse']>('/cloud/key/new', b),
+  cloudMoveSlug: (b: S['CloudMoveSlugRequestBody']) => post<S['CloudMoveSlugResponse']>('/cloud/move-slug', b),
+  cloudRetry: (b: S['CloudActionRequest'] = {}) => post<S['CloudRetryResponse']>('/cloud/retry', b),
+  cloudUpdateSettings: (b: S['CloudSettingsRequest']) => call<S['CloudSettingsResponse']>('PUT', '/cloud/settings', { body: b }),
   putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string) =>
     putCfg(`/${path}/${enc(name)}`, body, dryRun, simulate),
   deleteEntry: (path: EntryPath, name: string, dryRun = false) => delCfg(`/${path}/${enc(name)}`, dryRun),

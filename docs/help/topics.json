@@ -2862,6 +2862,16 @@
       "example": "Confirm the guarded phrase on the new primary once no previous allocator is still running.",
       "caution": "Admins only (no agent tokens). Only run when no other node is actively handing out DHCP leases under an older record.",
       "docs": "recovery"
+    },
+    {
+      "id": "wrendns-cloud",
+      "title": "Connect a cluster to WrenDNS Cloud",
+      "term": "WrenDNS Cloud",
+      "summary": "Links a WrenDNS cluster to WrenDNS Cloud over an outbound mutually authenticated tunnel for encrypted remote access, certificate renewal, and multi-site management. Local DNS answering never depends on the cloud tunnel.",
+      "when": "You want encrypted remote access to your cluster UI or roaming DNS through WrenDNS Cloud without opening inbound firewall ports.",
+      "example": "On the cluster primary under Settings -> WrenDNS Cloud, select Link to WrenDNS Cloud, compare the grouped 8x8 cloud key fingerprint with the portal confirmation page, and confirm the code.",
+      "caution": "Linking, unlinking, key recovery, slug moves, and cloud settings are admin-only and LAN-only by default (refused over the cloud relay and refused to agent tokens). Replace a cloud key only for manual recovery after removal or key_in_use; losing the cloud raises degraded health only and never interrupts local DNS.",
+      "docs": "wrendns-cloud"
     }
   ]
 }
