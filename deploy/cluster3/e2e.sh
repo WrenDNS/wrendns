@@ -1135,7 +1135,7 @@ assert match, f"kid {hdr[\"kid\"]} not found for node {claims[\"node\"]} in JWKS
   CROSS_ERR=$(printf '%s\n' "$CROSS_OUT" | sed -n 2p)
   CROSS_CSP=$(printf '%s\n' "$CROSS_OUT" | sed -n 3p)
   [ "$CROSS_RS" = 401 ] && [ "$CROSS_ERR" = pass_other_node ] || bad "cross-node pass on replica-a answered $CROSS_RS ($CROSS_ERR), expected 401 pass_other_node"
-  printf '%s' "$CROSS_CSP" | grep -q 'sandbox ' || bad "cross-node 401 was not sealed: $CROSS_CSP"
+  grep -q 'sandbox ' <<<"$CROSS_CSP" || bad "cross-node 401 was not sealed: $CROSS_CSP"
 
   # Pause the primary: both replicas keep minting valid tickets, passes, and answering DNS throughout!
   "${COMPOSE[@]}" pause primary >/dev/null

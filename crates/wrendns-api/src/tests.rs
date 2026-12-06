@@ -1516,14 +1516,18 @@ fn with_session(
     uri: &str,
     body: serde_json::Value,
 ) -> Request<Body> {
-    Request::builder()
+    let mut req = Request::builder()
         .method(method)
         .uri(uri)
         .header("cookie", cookie)
         .header("x-csrf-token", csrf)
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
-        .unwrap()
+        .unwrap();
+    if cookie.starts_with(auth::routes::HOST_COOKIE) {
+        req.extensions_mut().insert(auth::routes::TlsConnection);
+    }
+    req
 }
 
 /// Sessions are checked against the real clock, not [`NOW`].

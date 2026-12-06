@@ -300,6 +300,9 @@ async fn cld_901_display_open_and_session_refused_over_relay() {
     lan_open
         .extensions_mut()
         .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 20], 5000))));
+    lan_open
+        .extensions_mut()
+        .insert(crate::auth::routes::TlsConnection);
     let (s, headers, v) = send(&app, lan_open).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let set_cookie = headers

@@ -415,6 +415,9 @@ async fn csrf_for_cookie(
         .header("cookie", cookie)
         .body(Body::empty())
         .unwrap();
+    if cookie.starts_with(HOST_COOKIE) {
+        req.extensions_mut().insert(TlsConnection);
+    }
     if let Some(r) = relay {
         req.extensions_mut().insert(r);
     }
@@ -933,14 +936,12 @@ async fn api_004_t36_6_ac4_unmapped_subject_is_pending_and_cannot_read_query_log
     .await;
     assert_eq!(res2.callback_status, StatusCode::FOUND);
     let scookie = first_cookie_pair(&res2.callback_headers, HOST_COOKIE).unwrap();
-    let (s, _, v) = send(
-        &app,
-        Request::get("/api/v1/queries")
-            .header("cookie", scookie)
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
+    let mut qreq = Request::get("/api/v1/queries")
+        .header("cookie", scookie)
+        .body(Body::empty())
+        .unwrap();
+    qreq.extensions_mut().insert(TlsConnection);
+    let (s, _, v) = send(&app, qreq).await;
     assert_eq!(s, StatusCode::OK, "{v}");
 }
 
@@ -1346,7 +1347,14 @@ async fn api_004_t36_6_ac6_lan_session_refused_over_relay() {
     let (s, _, _) = send(&app, app.signed_in("GET", "/api/v1/auth/me", Value::Null)).await;
     assert_eq!(s, StatusCode::OK);
 
-    let mut rel_pw = app.signed_in("GET", "/api/v1/auth/me", Value::Null);
+    let host_pw_cookie = app.cookie.replacen(COOKIE, HOST_COOKIE, 1);
+    let mut rel_pw = with_session(
+        &host_pw_cookie,
+        &app.csrf,
+        "GET",
+        "/api/v1/auth/me",
+        Value::Null,
+    );
     rel_pw.extensions_mut().insert(rctx);
     let (s, _, v) = send(&app, rel_pw).await;
     assert_eq!(
@@ -1355,7 +1363,13 @@ async fn api_004_t36_6_ac6_lan_session_refused_over_relay() {
         "LAN password session over relay: {v}"
     );
 
-    let mut tunnel_pw = app.signed_in("GET", "/api/v1/auth/me", Value::Null);
+    let mut tunnel_pw = with_session(
+        &host_pw_cookie,
+        &app.csrf,
+        "GET",
+        "/api/v1/auth/me",
+        Value::Null,
+    );
     tunnel_pw.extensions_mut().insert(ThroughTunnel);
     let (s, _, v) = send(&app, tunnel_pw).await;
     assert_eq!(
@@ -1390,14 +1404,12 @@ async fn api_004_t36_6_ac6_lan_session_refused_over_relay() {
     )
     .await;
     let lan_cookie = first_cookie_pair(&lan.callback_headers, HOST_COOKIE).unwrap();
-    let (s, _, _) = send(
-        &app,
-        Request::get("/api/v1/auth/me")
-            .header("cookie", &lan_cookie)
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
+    let mut lan_me = Request::get("/api/v1/auth/me")
+        .header("cookie", &lan_cookie)
+        .body(Body::empty())
+        .unwrap();
+    lan_me.extensions_mut().insert(TlsConnection);
+    let (s, _, _) = send(&app, lan_me).await;
     assert_eq!(s, StatusCode::OK);
 
     let mut rel_lan = Request::get("/api/v1/auth/me")
