@@ -4,12 +4,27 @@
 //! parsing and checking of a success answer. No network code and nothing here calls the portal;
 //! the flow that does is a later step.
 
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use wrendns_cluster::gate::{self, Feature};
+use wrendns_cluster::net::Cluster;
+use wrendns_cluster::node::{Meta as ClusterMeta, Role};
+use wrendns_filter::fetch::{Client as FetchClient, HttpError};
 use wrendns_tunnel::tls::{CaKey, PinSet};
+use zeroize::Zeroizing;
 
-use super::binding::{LinkBinding, hex_id};
-use super::identity::{CertRefusal, Validity, check_chain};
+use super::binding::{
+    BUILTIN_PORTAL_BASE, BindingFile, BindingStore, CloudState, LinkBinding, hex_id, https_url,
+    portal_base_ok,
+};
+use super::identity::{CertRefusal, Clock, Identity, IdentityError, Validity, check_chain};
+use super::requests::Requests;
+use super::sync::{self, CommitMeta};
+use crate::http::Sources;
 
 /// "`protocol` | integer | `1`, the version of this exchange".
 pub(crate) const PROTOCOL: u32 = 1;
@@ -608,4 +623,953 @@ pub(crate) fn retry_after_secs(header: Option<&str>) -> u64 {
 /// The panel's line for a `429`.
 pub(crate) fn rate_limit_text(wait_secs: u64) -> String {
     format!("the portal asked to wait {wait_secs} s")
+}
+
+// ---- Live HTTPS portal link exchange (`spec/14` §4.4, §14.9; CLD-902) --------------------------
+
+/// OAuth 2.0 public client ID for the device authorization flow (`spec/14` §4.4).
+pub(crate) const CLIENT_ID: &str = "wrendns-node";
+/// OAuth 2.0 scope for linking (`spec/14` §4.4).
+pub(crate) const SCOPE_LINK: &str = "link";
+/// RFC 8628 device code grant type.
+pub(crate) const GRANT_DEVICE_CODE: &str = "urn:ietf:params:oauth:grant-type:device_code";
+/// Enrolment token grant type, form-encoded (`spec/14` §4.4, §14.9).
+pub(crate) const GRANT_ENROL_TOKEN_ENCODED: &str =
+    "urn%3Awrendns%3Aparams%3Aoauth%3Agrant-type%3Aenrol-token";
+/// Required prefix of every enrolment token (`spec/14` §4.4).
+pub(crate) const TOKEN_PREFIX: &str = "wren_enrol_";
+/// Maximum length of an enrolment token in bytes (`spec/14` §4.4).
+pub(crate) const MAX_TOKEN_BYTES: usize = 256;
+/// Per-request deadline for HTTPS calls to the portal (`spec/14` §4.4: 30 s).
+pub(crate) const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+/// Consecutive transient (`5xx` / transport / timeout) failures before `link_unreachable`.
+pub(crate) const MAX_CONSECUTIVE_UNREACHABLE: u32 = 3;
+/// Re-send delays after a lost enrolment-token answer (`spec/14` §4.4: 10 s, 30 s, 90 s).
+pub(crate) const ENROL_TOKEN_RETRIES: [Duration; 3] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(90),
+];
+
+/// Exact refusal reason required on an emergency primary (`spec/14` §4.4, ADR-1120 point 5).
+pub(crate) const EMERGENCY_PRIMARY_REFUSAL: &str =
+    "the cluster's Git-managed primary is down; link once it is back";
+
+/// Why a link exchange attempt was refused or ended (`spec/14` §4.4, §11).
+/// Never embeds raw enrolment tokens or private keys.
+#[derive(Debug)]
+pub(crate) enum ExchangeError {
+    /// Pre-flight refusal ("who links", >16 members, token on bound cluster, bad portal URL).
+    Refused(String),
+    /// Enrolment token file missing, unreadable, or malformed (`link_token_malformed`).
+    TokenMalformed(String),
+    /// Portal answered `3xx`; redirects are never followed (`link_redirect`).
+    Redirect,
+    /// Portal certificate failed `WebPKI` verification (`link_untrusted`).
+    Untrusted(String),
+    /// Three consecutive `5xx` or transport failures (`link_unreachable`).
+    Unreachable(String),
+    /// Two `429` responses in a row (`link_rate_limited`).
+    RateLimited,
+    /// Malformed or oversized (>64 KiB) portal response (`link_malformed`).
+    Malformed(&'static str),
+    /// Returned certificate chain failed the profile checks (`cert_refused`).
+    CertRefused(CertRefusal),
+    /// Typed HTTP `400` portal error code (`spec/14` §4.4 table).
+    Portal(PortalError),
+    /// Could not assemble a valid `link_request`.
+    RequestBuild(LinkRequestError),
+    /// Local identity file error.
+    Identity(IdentityError),
+    /// Cluster binding commit error.
+    Commit(String),
+}
+
+impl ExchangeError {
+    /// Spec §11 machine code when one applies.
+    #[must_use]
+    pub(crate) fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::TokenMalformed(_) => Some("link_token_malformed"),
+            Self::Redirect => Some("link_redirect"),
+            Self::Untrusted(_) => Some("link_untrusted"),
+            Self::Unreachable(_) => Some("link_unreachable"),
+            Self::RateLimited => Some("link_rate_limited"),
+            Self::Malformed(_) => Some("link_malformed"),
+            Self::CertRefused(_) => Some("cert_refused"),
+            Self::Refused(_)
+            | Self::Portal(_)
+            | Self::RequestBuild(_)
+            | Self::Identity(_)
+            | Self::Commit(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ExchangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(why) | Self::Commit(why) => f.write_str(why),
+            Self::TokenMalformed(why) => write!(f, "link_token_malformed: {why}"),
+            Self::Redirect => {
+                f.write_str("link_redirect: the portal responded with a redirect (never followed)")
+            }
+            Self::Untrusted(why) => {
+                write!(f, "link_untrusted: portal TLS verification failed ({why})")
+            }
+            Self::Unreachable(why) => write!(f, "link_unreachable: {why}"),
+            Self::RateLimited => f.write_str("link_rate_limited: the portal rate-limited linking"),
+            Self::Malformed(why) => write!(f, "link_malformed ({why})"),
+            Self::CertRefused(CertRefusal::Dates) => f.write_str(
+                "cert_refused (dates): the certificate is not valid yet by this node's clock; check the node's clock (NTP)",
+            ),
+            Self::CertRefused(r) => write!(f, "{r}"),
+            Self::Portal(e) => f.write_str(&e.text()),
+            Self::RequestBuild(e) => write!(f, "{e}"),
+            Self::Identity(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ExchangeError {}
+
+impl From<LinkError> for ExchangeError {
+    fn from(e: LinkError) -> Self {
+        match e {
+            LinkError::Malformed(why) => Self::Malformed(why),
+            LinkError::CertRefused(r) => Self::CertRefused(r),
+        }
+    }
+}
+
+impl From<LinkRequestError> for ExchangeError {
+    fn from(e: LinkRequestError) -> Self {
+        Self::RequestBuild(e)
+    }
+}
+
+impl From<IdentityError> for ExchangeError {
+    fn from(e: IdentityError) -> Self {
+        Self::Identity(e)
+    }
+}
+
+// ---- "Who links" enforcement (`spec/14` §4.4, ADR-1120 p5/p6) ---------------------------------
+
+/// Inputs to the "who links" authority check (`spec/14` §4.4).
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // mirrors the four independent authority predicates of §4.4
+pub(crate) struct WhoLinksInput<'a> {
+    /// `None` for a standalone node (no `<data_dir>/cluster/` identity).
+    pub role: Option<Role>,
+    pub witness: bool,
+    pub ephemeral: bool,
+    /// Primary label/URL to name when refusing on a replica.
+    pub primary_hint: Option<&'a str>,
+    /// First full member that does not announce `Feature::Cloud`, if any.
+    pub member_missing_cloud: Option<&'a str>,
+    /// True when `<data_dir>/cloud/binding.json` already exists (without slug-moved unlink).
+    pub already_bound: bool,
+    /// True for `--token-file` / enrolment-token linking.
+    pub using_token: bool,
+}
+
+/// Enforces all "Who links" rules of `spec/14` §4.4 and ADR-1120 points 5 and 6 before any
+/// outbound request is made.
+pub(crate) fn check_who_links(input: &WhoLinksInput<'_>) -> Result<(), ExchangeError> {
+    if input.witness {
+        return Err(ExchangeError::Refused(
+            "a witness cannot link to WrenDNS Cloud".to_owned(),
+        ));
+    }
+    if input.ephemeral {
+        return Err(ExchangeError::Refused(
+            "an ephemeral resolver pod cannot link to WrenDNS Cloud".to_owned(),
+        ));
+    }
+    match input.role {
+        None => {
+            return Err(ExchangeError::Refused(
+                "this node is standalone and has no cluster identity; run `wrendns cluster init` first, then link"
+                    .to_owned(),
+            ));
+        }
+        Some(Role::Replica) => {
+            let msg = match input.primary_hint.filter(|s| !s.is_empty()) {
+                Some(p) => format!(
+                    "only the cluster primary can link to WrenDNS Cloud; run this on primary {p}"
+                ),
+                None => "only the cluster primary can link to WrenDNS Cloud".to_owned(),
+            };
+            return Err(ExchangeError::Refused(msg));
+        }
+        Some(Role::Emergency) => {
+            return Err(ExchangeError::Refused(EMERGENCY_PRIMARY_REFUSAL.to_owned()));
+        }
+        Some(Role::Primary) => {}
+    }
+    if let Some(member) = input.member_missing_cloud {
+        return Err(ExchangeError::Refused(format!(
+            "cannot link while cluster member {member} does not announce cloud support; update to link"
+        )));
+    }
+    if input.using_token && input.already_bound {
+        return Err(ExchangeError::Refused(
+            "this cluster is already linked; link again by device code, not an enrolment token"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Evaluates [`check_who_links`] against a running [`Cluster`].
+pub(crate) fn check_who_links_online(
+    cluster: &Cluster,
+    already_bound: bool,
+    using_token: bool,
+) -> Result<(), ExchangeError> {
+    let (role, _) = cluster.role();
+    let members = cluster.members();
+    let primary_hint = members
+        .iter()
+        .filter(|m| m.primary)
+        .max_by_key(|m| m.epoch)
+        .map(|m| m.node_id.clone());
+    let me = cluster.identity.meta.node_id.as_str();
+    let registry = cluster.identity.registry();
+    let missing = registry
+        .iter()
+        .filter(|n| {
+            n.node_id != me && !n.witness && !n.ephemeral && !cluster.is_removed(&n.node_id)
+        })
+        .find_map(|n| {
+            let live = members.iter().find(|m| m.node_id == n.node_id);
+            match live {
+                Some(m) if !gate::knows(&m.features, Feature::Cloud) => Some(n.node_id.clone()),
+                _ => None,
+            }
+        });
+    check_who_links(&WhoLinksInput {
+        role: Some(role),
+        witness: cluster.identity.meta.witness,
+        ephemeral: cluster.is_ephemeral(),
+        primary_hint: primary_hint.as_deref(),
+        member_missing_cloud: missing.as_deref(),
+        already_bound,
+        using_token,
+    })
+}
+
+/// Evaluates [`check_who_links`] offline from `<data_dir>/cluster/cluster.json` (used by CLI).
+pub(crate) fn check_who_links_offline(
+    meta: Option<&ClusterMeta>,
+    ephemeral: bool,
+    already_bound: bool,
+    using_token: bool,
+) -> Result<(), ExchangeError> {
+    let Some(m) = meta else {
+        return check_who_links(&WhoLinksInput {
+            role: None,
+            witness: false,
+            ephemeral,
+            primary_hint: None,
+            member_missing_cloud: None,
+            already_bound,
+            using_token,
+        });
+    };
+    let primary_hint = m.primary_urls.first().map(String::as_str);
+    check_who_links(&WhoLinksInput {
+        role: m.role,
+        witness: m.witness,
+        ephemeral,
+        primary_hint,
+        member_missing_cloud: None,
+        already_bound,
+        using_token,
+    })
+}
+
+// ---- Enrolment token secret file (`spec/14` §4.4) ---------------------------------------------
+
+/// A validated enrolment token read from a secret file (`spec/14` §4.4).
+/// Zeroized on drop; `Debug` exposes only the 8-character SHA-256 audit prefix.
+pub(crate) struct EnrolToken {
+    secret: Zeroizing<String>,
+    sha256_hex: String,
+}
+
+impl std::fmt::Debug for EnrolToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnrolToken")
+            .field("sha256_prefix", &self.audit_prefix())
+            .finish()
+    }
+}
+
+impl EnrolToken {
+    /// Reads and validates an enrolment token from `path` (`spec/14` §4.4: `wren_enrol_` + visible
+    /// ASCII, at most 256 bytes, at most one trailing newline ignored).
+    pub(crate) fn from_file(path: &Path) -> Result<Self, ExchangeError> {
+        let meta = std::fs::metadata(path).map_err(|e| {
+            ExchangeError::TokenMalformed(format!("cannot read token file {}: {e}", path.display()))
+        })?;
+        if meta.len() > 512 {
+            return Err(ExchangeError::TokenMalformed(
+                "enrolment token exceeds 256 bytes".to_owned(),
+            ));
+        }
+        let raw = Zeroizing::new(std::fs::read_to_string(path).map_err(|e| {
+            ExchangeError::TokenMalformed(format!("cannot read token file {}: {e}", path.display()))
+        })?);
+        Self::parse(&raw)
+    }
+
+    /// Parses and validates an enrolment token string (ignoring at most one trailing `\n`/`\r\n`).
+    pub(crate) fn parse(raw: &str) -> Result<Self, ExchangeError> {
+        let trimmed = raw
+            .strip_suffix("\r\n")
+            .or_else(|| raw.strip_suffix('\n'))
+            .unwrap_or(raw);
+        if trimmed.len() > MAX_TOKEN_BYTES {
+            return Err(ExchangeError::TokenMalformed(
+                "enrolment token exceeds 256 bytes".to_owned(),
+            ));
+        }
+        if !trimmed.starts_with(TOKEN_PREFIX) || trimmed.len() <= TOKEN_PREFIX.len() {
+            return Err(ExchangeError::TokenMalformed(
+                "enrolment token must start with wren_enrol_".to_owned(),
+            ));
+        }
+        if !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(ExchangeError::TokenMalformed(
+                "enrolment token must contain visible ASCII characters only".to_owned(),
+            ));
+        }
+        let digest = ring::digest::digest(&ring::digest::SHA256, trimmed.as_bytes());
+        let sha256_hex = super::runtime::hex_bytes(digest.as_ref());
+        Ok(Self {
+            secret: Zeroizing::new(trimmed.to_owned()),
+            sha256_hex,
+        })
+    }
+
+    /// Full 64-char lowercase hex SHA-256 recorded in `requests.json` after success.
+    #[must_use]
+    pub(crate) fn sha256_hex(&self) -> &str {
+        &self.sha256_hex
+    }
+
+    /// First 8 hex chars of SHA-256 (the only identifier ever written to audit logs, `spec/14` §4.4).
+    #[must_use]
+    pub(crate) fn audit_prefix(&self) -> &str {
+        self.sha256_hex.get(..8).unwrap_or(&self.sha256_hex)
+    }
+
+    /// Refuses re-presenting a token already recorded in `requests.json` `used_tokens`.
+    pub(crate) fn check_unused(&self, reqs: &Requests) -> Result<(), ExchangeError> {
+        if reqs.used_tokens.iter().any(|h| h == &self.sha256_hex) {
+            return Err(ExchangeError::Refused(
+                "this enrolment token was already used by this node".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn bearer_header(&self) -> Zeroizing<String> {
+        Zeroizing::new(format!("Bearer {}", self.secret.as_str()))
+    }
+}
+
+// ---- RFC 8628 Response 1 (`device_authorization`) ---------------------------------------------
+
+/// Validated Response 1 from `POST <base>device_authorization` (`spec/14` §4.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeviceAuthResponse {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Deserialize)]
+struct DeviceAuthRaw {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    verification_uri_complete: String,
+    expires_in: u64,
+    #[serde(default)]
+    interval: Option<u64>,
+}
+
+/// Validates Response 1 of `device_authorization` (`spec/14` §4.4).
+pub(crate) fn parse_device_auth(
+    body: &[u8],
+    portal_base: &str,
+) -> Result<DeviceAuthResponse, ExchangeError> {
+    if body.len() > MAX_ANSWER_BYTES {
+        return Err(ExchangeError::Malformed("the answer is over 64 KiB"));
+    }
+    let raw: DeviceAuthRaw = serde_json::from_slice(body)
+        .map_err(|_| ExchangeError::Malformed("device_authorization answer is not valid JSON"))?;
+    if raw.device_code.is_empty()
+        || raw.device_code.len() > 1024
+        || !raw.device_code.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(ExchangeError::Malformed("malformed device_code"));
+    }
+    let user_chars = raw.user_code.chars().count();
+    if !(1..=16).contains(&user_chars) {
+        return Err(ExchangeError::Malformed("malformed user_code"));
+    }
+    let base_host =
+        url_host(portal_base).ok_or(ExchangeError::Malformed("malformed portal base host"))?;
+    for u in [&raw.verification_uri, &raw.verification_uri_complete] {
+        if !https_url(u, 512) {
+            return Err(ExchangeError::Malformed(
+                "verification_uri is not an https URL <= 512 bytes",
+            ));
+        }
+        let Some(h) = url_host(u) else {
+            return Err(ExchangeError::Malformed("verification_uri has no host"));
+        };
+        if !h.eq_ignore_ascii_case(base_host) {
+            return Err(ExchangeError::Malformed(
+                "verification_uri host does not match portal base host",
+            ));
+        }
+    }
+    if !(1..=600).contains(&raw.expires_in) {
+        return Err(ExchangeError::Malformed("expires_in out of 1..=600 range"));
+    }
+    let interval = match raw.interval {
+        None => 5,
+        Some(n) if (1..=60).contains(&n) => n,
+        Some(_) => return Err(ExchangeError::Malformed("interval out of 1..=60 range")),
+    };
+    Ok(DeviceAuthResponse {
+        device_code: raw.device_code,
+        user_code: raw.user_code,
+        verification_uri: raw.verification_uri,
+        verification_uri_complete: raw.verification_uri_complete,
+        expires_in: raw.expires_in,
+        interval,
+    })
+}
+
+fn url_host(u: &str) -> Option<&str> {
+    let rest = u.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+    (!host.is_empty()).then_some(host)
+}
+
+// ---- Portal HTTPS client (`NodeResolver` + WebPKI; UPS-009) -----------------------------------
+
+/// Timing parameters for [`PortalClient`]; production uses spec/14 constants while tests shorten
+/// sleeps so full polling / retry flows execute in milliseconds.
+#[derive(Debug, Clone)]
+pub(crate) struct ExchangeTuning {
+    pub request_deadline: Duration,
+    /// Scales polling and `Retry-After` waits (`1.0` in production; e.g. `0.002` in tests).
+    pub wait_scale_ms_per_sec: u64,
+    pub enrol_retries: [Duration; 3],
+}
+
+impl Default for ExchangeTuning {
+    fn default() -> Self {
+        Self {
+            request_deadline: REQUEST_DEADLINE,
+            wait_scale_ms_per_sec: 1000,
+            enrol_retries: ENROL_TOKEN_RETRIES,
+        }
+    }
+}
+
+impl ExchangeTuning {
+    fn scaled_secs(&self, secs: u64) -> Duration {
+        Duration::from_millis(secs.saturating_mul(self.wait_scale_ms_per_sec))
+    }
+}
+
+/// Callbacks invoked during a device-code or enrolment-token link exchange.
+pub(crate) trait ExchangeObserver {
+    /// Called immediately after Response 1 with the user code and verification URLs.
+    fn on_device_code(&mut self, _resp: &DeviceAuthResponse) {}
+    /// Called on status updates (`authorization_pending`, `slow_down`, `429` wait message).
+    fn on_notice(&mut self, _message: &str) {}
+}
+
+/// No-op observer.
+#[derive(Debug, Default)]
+pub(crate) struct SilentObserver;
+impl ExchangeObserver for SilentObserver {}
+
+/// Outbound HTTPS portal client built on [`FetchClient`] + [`crate::node_resolver::shared`]
+/// (`REQ: UPS-009`, `spec/14` §4.4: `WebPKI` roots, no redirects, 64 KiB cap, 30 s deadline).
+#[derive(Clone, Debug)]
+pub(crate) struct PortalClient {
+    http: FetchClient,
+    tuning: ExchangeTuning,
+}
+
+enum PostOutcome {
+    Ok(Vec<u8>),
+    BadRequest(Vec<u8>),
+    RateLimited(u64),
+    Transient(String),
+}
+
+impl PortalClient {
+    /// Production client: built-in Mozilla `WebPKI` roots and [`crate::node_resolver::shared`].
+    pub(crate) fn production() -> Result<Self, ExchangeError> {
+        let http = FetchClient::new(crate::node_resolver::shared(), &[])
+            .map_err(|e| ExchangeError::Untrusted(format!("TLS client init: {e}")))?;
+        Ok(Self {
+            http,
+            tuning: ExchangeTuning::default(),
+        })
+    }
+
+    /// Custom client (for tests injecting a mock resolver, test CA root, and shortened sleeps).
+    #[cfg(test)]
+    pub(crate) fn with_client(http: FetchClient, tuning: ExchangeTuning) -> Self {
+        Self { http, tuning }
+    }
+
+    /// Executes one `POST` to `url` with `application/x-www-form-urlencoded`, optional `Bearer`
+    /// authorization, 64 KiB cap, 30 s deadline, and strict no-redirect / `WebPKI` checks.
+    async fn post_form(
+        &self,
+        url: &str,
+        body: Vec<u8>,
+        bearer: Option<&str>,
+    ) -> Result<PostOutcome, ExchangeError> {
+        let mut builder = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(url)
+            .header(
+                http::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .header(http::header::ACCEPT, "application/json");
+        if let Some(auth) = bearer {
+            builder = builder.header(http::header::AUTHORIZATION, auth);
+        }
+        let req = builder
+            .body(body)
+            .map_err(|_| ExchangeError::Malformed("failed to build HTTP request"))?;
+
+        let res = tokio::time::timeout(
+            self.tuning.request_deadline,
+            self.http.request(req, MAX_ANSWER_BYTES as u64),
+        )
+        .await;
+
+        let resp = match res {
+            Err(_) => return Ok(PostOutcome::Transient("request timed out".to_owned())),
+            Ok(Err(err)) => return classify_http_error(err),
+            Ok(Ok(r)) => r,
+        };
+
+        let status = resp.status();
+        if status.is_redirection() {
+            return Err(ExchangeError::Redirect);
+        }
+        if status == http::StatusCode::OK {
+            return Ok(PostOutcome::Ok(resp.into_body()));
+        }
+        if status == http::StatusCode::BAD_REQUEST {
+            return Ok(PostOutcome::BadRequest(resp.into_body()));
+        }
+        if status == http::StatusCode::TOO_MANY_REQUESTS {
+            let hdr = resp
+                .headers()
+                .get(http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok());
+            return Ok(PostOutcome::RateLimited(retry_after_secs(hdr)));
+        }
+        if status.is_server_error() {
+            return Ok(PostOutcome::Transient(format!("HTTP {}", status.as_u16())));
+        }
+        Err(ExchangeError::Malformed(
+            "unexpected HTTP status from portal",
+        ))
+    }
+
+    /// Request 1 (`POST <base>device_authorization`, `spec/14` §4.4): validates `portal_base` and
+    /// `request_input`, posts the device-authorization form, and returns the parsed user code and
+    /// verification URLs.
+    pub(crate) async fn request_device_code(
+        &self,
+        portal_base: &str,
+        request_input: &LinkRequestInput,
+        observer: &mut impl ExchangeObserver,
+    ) -> Result<DeviceAuthResponse, ExchangeError> {
+        if !portal_base_ok(portal_base) {
+            return Err(ExchangeError::Refused(
+                "portal base URL must be an https host URL ending in / with no IP literal, query, fragment, or userinfo"
+                    .to_owned(),
+            ));
+        }
+        let req_json = build_link_request(request_input)?;
+        let param = link_request_param(&req_json);
+
+        let auth_url = format!("{portal_base}device_authorization");
+        let auth_body =
+            format!("client_id={CLIENT_ID}&scope={SCOPE_LINK}&link_request={param}").into_bytes();
+        let dev_auth = self
+            .start_device_authorization(&auth_url, portal_base, auth_body, observer)
+            .await?;
+        observer.on_device_code(&dev_auth);
+        Ok(dev_auth)
+    }
+
+    /// Request 2 (`POST <base>token`, `spec/14` §4.4): polls the portal for `dev_auth` honoring
+    /// `interval`, `slow_down` (+5 s), `429 Retry-After`, `expires_in`, and the 3-failure
+    /// `link_unreachable` cap until confirmed or ended.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(crate) async fn poll_device_code(
+        &self,
+        portal_base: &str,
+        dev_auth: &DeviceAuthResponse,
+        request_input: &LinkRequestInput,
+        own_spki: &[u8],
+        full_members: &[String],
+        clock: &dyn Clock,
+        observer: &mut impl ExchangeObserver,
+    ) -> Result<LinkSuccess, ExchangeError> {
+        let requested_ids = request_input.requested_ids();
+        let token_url = format!("{portal_base}token");
+        let poll_body = format!(
+            "grant_type={}&device_code={}&client_id={CLIENT_ID}",
+            percent_encode_form(GRANT_DEVICE_CODE),
+            percent_encode_form(&dev_auth.device_code),
+        )
+        .into_bytes();
+
+        let started = Instant::now();
+        let expires_at = started + self.tuning.scaled_secs(dev_auth.expires_in);
+        let mut interval_secs = dev_auth.interval;
+        let mut consecutive_429: u32 = 0;
+        let mut consecutive_unreachable: u32 = 0;
+        let mut next_wait = self.tuning.scaled_secs(interval_secs);
+
+        loop {
+            if Instant::now() + next_wait > expires_at {
+                return Err(ExchangeError::Portal(PortalError::ExpiredToken));
+            }
+            tokio::time::sleep(next_wait).await;
+
+            match self.post_form(&token_url, poll_body.clone(), None).await? {
+                PostOutcome::Ok(bytes) => {
+                    let ctx = SuccessContext {
+                        own_spki,
+                        node_id: &request_input.node_id,
+                        full_members,
+                        now: clock.now_unix(),
+                        requested: &requested_ids,
+                    };
+                    return Ok(parse_success(&bytes, &ctx)?);
+                }
+                PostOutcome::BadRequest(bytes) => {
+                    consecutive_429 = 0;
+                    consecutive_unreachable = 0;
+                    let err = read_error_body(&bytes, ErrorSite::Polling)?;
+                    match err.action() {
+                        ErrorAction::PollAgain => {
+                            observer.on_notice(&err.text());
+                            next_wait = self.tuning.scaled_secs(interval_secs);
+                        }
+                        ErrorAction::SlowDown => {
+                            interval_secs = slow_down_interval(interval_secs);
+                            observer.on_notice(&err.text());
+                            next_wait = self.tuning.scaled_secs(interval_secs);
+                        }
+                        ErrorAction::End => return Err(ExchangeError::Portal(err)),
+                    }
+                }
+                PostOutcome::RateLimited(wait_secs) => {
+                    consecutive_unreachable = 0;
+                    consecutive_429 = consecutive_429.saturating_add(1);
+                    if consecutive_429 >= 2 {
+                        return Err(ExchangeError::RateLimited);
+                    }
+                    observer.on_notice(&rate_limit_text(wait_secs));
+                    next_wait = self.tuning.scaled_secs(wait_secs);
+                }
+                PostOutcome::Transient(why) => {
+                    consecutive_429 = 0;
+                    consecutive_unreachable = consecutive_unreachable.saturating_add(1);
+                    if consecutive_unreachable >= MAX_CONSECUTIVE_UNREACHABLE {
+                        return Err(ExchangeError::Unreachable(why));
+                    }
+                    next_wait = self.tuning.scaled_secs(interval_secs);
+                }
+            }
+        }
+    }
+
+    /// Runs the full RFC 8628 device-code link exchange (`Request 1` + `Request 2` polling loop)
+    /// against `portal_base` (`spec/14` §4.4).
+    pub(crate) async fn exchange_device_code(
+        &self,
+        portal_base: &str,
+        request_input: &LinkRequestInput,
+        own_spki: &[u8],
+        full_members: &[String],
+        clock: &dyn Clock,
+        observer: &mut impl ExchangeObserver,
+    ) -> Result<LinkSuccess, ExchangeError> {
+        let dev_auth = self
+            .request_device_code(portal_base, request_input, observer)
+            .await?;
+        self.poll_device_code(
+            portal_base,
+            &dev_auth,
+            request_input,
+            own_spki,
+            full_members,
+            clock,
+            observer,
+        )
+        .await
+    }
+
+    async fn start_device_authorization(
+        &self,
+        auth_url: &str,
+        portal_base: &str,
+        body: Vec<u8>,
+        observer: &mut impl ExchangeObserver,
+    ) -> Result<DeviceAuthResponse, ExchangeError> {
+        let mut consecutive_429: u32 = 0;
+        let mut consecutive_unreachable: u32 = 0;
+        loop {
+            match self.post_form(auth_url, body.clone(), None).await? {
+                PostOutcome::Ok(bytes) => return parse_device_auth(&bytes, portal_base),
+                PostOutcome::BadRequest(bytes) => {
+                    let err = read_error_body(&bytes, ErrorSite::Request1)?;
+                    return Err(ExchangeError::Portal(err));
+                }
+                PostOutcome::RateLimited(wait_secs) => {
+                    consecutive_429 = consecutive_429.saturating_add(1);
+                    if consecutive_429 >= 2 {
+                        return Err(ExchangeError::RateLimited);
+                    }
+                    observer.on_notice(&rate_limit_text(wait_secs));
+                    tokio::time::sleep(self.tuning.scaled_secs(wait_secs)).await;
+                }
+                PostOutcome::Transient(why) => {
+                    consecutive_unreachable = consecutive_unreachable.saturating_add(1);
+                    if consecutive_unreachable >= MAX_CONSECUTIVE_UNREACHABLE {
+                        return Err(ExchangeError::Unreachable(why));
+                    }
+                    tokio::time::sleep(self.tuning.scaled_secs(2)).await;
+                }
+            }
+        }
+    }
+
+    /// Runs the enrolment-token exchange (`POST <base>token` with `Authorization: Bearer ...` and
+    /// no `client_id`, `spec/14` §4.4 & §14.9). Re-sends identical request up to 3 times on
+    /// transient failure (10 s, 30 s, 90 s in production).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn exchange_enrol_token(
+        &self,
+        portal_base: &str,
+        token: &EnrolToken,
+        request_input: &LinkRequestInput,
+        own_spki: &[u8],
+        full_members: &[String],
+        clock: &dyn Clock,
+        observer: &mut impl ExchangeObserver,
+    ) -> Result<LinkSuccess, ExchangeError> {
+        if !portal_base_ok(portal_base) {
+            return Err(ExchangeError::Refused(
+                "portal base URL must be an https host URL ending in / with no IP literal, query, fragment, or userinfo"
+                    .to_owned(),
+            ));
+        }
+        let req_json = build_link_request(request_input)?;
+        let param = link_request_param(&req_json);
+        let requested_ids = request_input.requested_ids();
+        let token_url = format!("{portal_base}token");
+        let body =
+            format!("grant_type={GRANT_ENROL_TOKEN_ENCODED}&link_request={param}").into_bytes();
+        let bearer = token.bearer_header();
+
+        let mut consecutive_429: u32 = 0;
+        let mut retry_idx: usize = 0;
+        loop {
+            match self
+                .post_form(&token_url, body.clone(), Some(bearer.as_str()))
+                .await?
+            {
+                PostOutcome::Ok(bytes) => {
+                    let ctx = SuccessContext {
+                        own_spki,
+                        node_id: &request_input.node_id,
+                        full_members,
+                        now: clock.now_unix(),
+                        requested: &requested_ids,
+                    };
+                    return Ok(parse_success(&bytes, &ctx)?);
+                }
+                PostOutcome::BadRequest(bytes) => {
+                    let err = read_error_body(&bytes, ErrorSite::EnrolToken)?;
+                    return Err(ExchangeError::Portal(err));
+                }
+                PostOutcome::RateLimited(wait_secs) => {
+                    consecutive_429 = consecutive_429.saturating_add(1);
+                    if consecutive_429 >= 2 {
+                        return Err(ExchangeError::RateLimited);
+                    }
+                    observer.on_notice(&rate_limit_text(wait_secs));
+                    tokio::time::sleep(self.tuning.scaled_secs(wait_secs)).await;
+                }
+                PostOutcome::Transient(why) => {
+                    if let Some(&delay) = self.tuning.enrol_retries.get(retry_idx) {
+                        retry_idx += 1;
+                        tokio::time::sleep(delay).await;
+                    } else {
+                        return Err(ExchangeError::Unreachable(why));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn classify_http_error(err: HttpError) -> Result<PostOutcome, ExchangeError> {
+    if err.message.starts_with("response larger than ") {
+        return Err(ExchangeError::Malformed("the answer is over 64 KiB"));
+    }
+    if err.message.starts_with("TLS with ") || err.message.contains("invalid DNS name") {
+        return Err(ExchangeError::Untrusted(err.message));
+    }
+    Ok(PostOutcome::Transient(err.message))
+}
+
+fn percent_encode_form(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+// ---- Persisting link success (`spec/14` §4.4 "Storing, and what follows") ----------------------
+
+fn build_cloud_state(
+    success: &LinkSuccess,
+    portal_base: &str,
+    linked_by: &str,
+    now_unix: u64,
+) -> CloudState {
+    let stored_portal = (portal_base != BUILTIN_PORTAL_BASE).then(|| portal_base.to_owned());
+    CloudState {
+        binding: success.binding.clone(),
+        portal_base: stored_portal,
+        linked_at: now_unix,
+        linked_by: linked_by.to_owned(),
+        needs_new_key: success.needs_new_key.clone(),
+        removals: Vec::new(),
+        names_seq: 0,
+        names_result: None,
+        unlink: None,
+    }
+}
+
+fn record_used_token(identity: &Identity, token_sha256: &str) -> Result<(), IdentityError> {
+    let mut reqs = identity.load_requests()?.unwrap_or_default();
+    if !reqs.used_tokens.iter().any(|h| h == token_sha256) {
+        reqs.used_tokens.push(token_sha256.to_owned());
+        identity.save_requests(&reqs)?;
+    }
+    Ok(())
+}
+
+/// Persists a verified [`LinkSuccess`] on a running primary node: writes `tunnel-ca.json` and
+/// `cloud-cert.json` atomically, records `used_tokens` if an enrolment token was used, and commits
+/// `cloud_binding` via [`sync::commit_binding`] (with `allow_emergency: false`!).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn persist_link_success_online(
+    sources: &Arc<Sources>,
+    cluster: &Arc<Cluster>,
+    identity: &Identity,
+    success: &LinkSuccess,
+    portal_base: &str,
+    used_token_sha256: Option<&str>,
+    actor: wrendns_api::auth::Actor,
+    clock: &dyn Clock,
+) -> Result<BindingFile, ExchangeError> {
+    let now = clock.now_unix();
+    identity.save_pins(&success.pins)?;
+    identity.store_certificate(&success.chain, &success.pins, clock)?;
+    if let Some(hash) = used_token_sha256 {
+        record_used_token(identity, hash)?;
+    }
+    let next_state = build_cloud_state(success, portal_base, &cluster.identity.meta.node_id, now);
+    let mut detail = serde_json::json!({
+        "portalBase": portal_base,
+        "members": success.members.len(),
+    });
+    if let Some(hash) = used_token_sha256
+        && let Some(obj) = detail.as_object_mut()
+    {
+        obj.insert(
+            "tokenSha256Prefix".to_owned(),
+            serde_json::Value::String(hash.get(..8).unwrap_or(hash).to_owned()),
+        );
+    }
+    let meta = CommitMeta {
+        actor,
+        action: "cloud.link",
+        detail,
+        allow_emergency: false,
+    };
+    sync::commit_binding(sources, cluster, meta, move |_| Ok(Some(next_state)))
+        .await
+        .map_err(ExchangeError::Commit)
+}
+
+/// Persists a verified [`LinkSuccess`] offline from the CLI on a primary node: verifies
+/// `Role::Primary` (refusing replica and emergency primary), saves `tunnel-ca.json`,
+/// `cloud-cert.json`, `used_tokens`, and `binding.json` atomically.
+pub(crate) fn persist_link_success_offline(
+    cluster_meta: &ClusterMeta,
+    identity: &Identity,
+    success: &LinkSuccess,
+    portal_base: &str,
+    used_token_sha256: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<BindingFile, ExchangeError> {
+    check_who_links_offline(Some(cluster_meta), false, false, false)?;
+    let now = clock.now_unix();
+    identity.save_pins(&success.pins)?;
+    identity.store_certificate(&success.chain, &success.pins, clock)?;
+    if let Some(hash) = used_token_sha256 {
+        record_used_token(identity, hash)?;
+    }
+    let current = identity.load_binding()?;
+    let epoch = cluster_meta.epoch.max(1);
+    let (new_epoch, new_seq) =
+        sync::next_stamp(current.as_ref(), epoch).map_err(ExchangeError::Commit)?;
+    let state = build_cloud_state(success, portal_base, &cluster_meta.node_id, now);
+    let file = BindingFile::new(new_epoch, new_seq, state);
+    match identity.save_binding(&file)? {
+        BindingStore::Stored => Ok(file),
+        BindingStore::Stale => Err(ExchangeError::Commit(
+            "cloud_binding stamp did not advance over stored copy".to_owned(),
+        )),
+    }
 }

@@ -36,6 +36,12 @@ const GUARDED_IDS: &[&str] = &[
     "dhcp-wait-end",
     "dhcp-member-remove-statement",
     "dhcp-record-new",
+    "cloud-link",
+    "cloud-unlink",
+    "cloud-new-key",
+    "cloud-move-slug",
+    "cloud-settings",
+    "companions",
 ];
 
 fn sample_args() -> Value {
@@ -68,11 +74,15 @@ fn api_902_guarded_routes_not_in_mcp_or_plans() {
         "a tool names a guarded route"
     );
     for t in crate::mcp::tools() {
-        assert!(
-            !GUARDED_IDS.iter().any(|id| t.name.contains(id)),
-            "{}",
-            t.name
-        );
+        // REQ: API-906 (T31.20) — `list_companions` is the one read-only MCP tool for the
+        // companion registry (`GET /api/v1/companions`, never `/api/v1/guarded`).
+        if t.name != "list_companions" {
+            assert!(
+                !GUARDED_IDS.iter().any(|id| t.name.contains(id)),
+                "{}",
+                t.name
+            );
+        }
         for args in [sample_args(), json!({})] {
             if let Ok(calls) = (t.calls)(&args) {
                 assert!(calls.iter().all(|(_, p)| !is_guarded_path(p)), "{}", t.name);

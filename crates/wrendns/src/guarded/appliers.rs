@@ -48,6 +48,7 @@ fn applier_for(id: &str) -> Option<Arc<dyn Applier>> {
             Some(Arc::new(super::dhcp::DhcpMemberRemoveStatement))
         }
         guarded::DHCP_RECORD_NEW => Some(Arc::new(super::dhcp::DhcpRecordNew)),
+        guarded::COMPANIONS => Some(Arc::new(super::companions::Companions)),
         #[cfg(feature = "e2e")]
         "e2e-immediate" | "e2e-file" => Some(Arc::new(test::Immediate)),
         #[cfg(feature = "e2e")]
@@ -769,6 +770,7 @@ mod redirect_tests {
                 kind: "session",
                 remote: None,
                 reason: None,
+                relay: None,
             },
             username: "admin".to_owned(),
             session: None,
@@ -867,6 +869,7 @@ pub(crate) mod listen_access_tests {
                 kind: "session",
                 remote: None,
                 reason: None,
+                relay: None,
             },
             username: "admin".to_owned(),
             session: None,

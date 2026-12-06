@@ -55,6 +55,17 @@ async fn api_910_update_operations_need_an_admins_session() {
     .await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let agent = v["token"].as_str().unwrap().to_owned();
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "PUT",
+            "/api/v1/cloud/settings",
+            serde_json::json!({"allowRemoteAdmin": true}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (rel_cookie, rel_csrf) = app.relayed_hosted_session(Role::Admin);
     for uri in OPS {
         let (s, _, v) = send(&app, bearer("POST", uri, &agent, &start_body())).await;
         assert_eq!(
@@ -68,7 +79,7 @@ async fn api_910_update_operations_need_an_admins_session() {
             (StatusCode::FORBIDDEN, Some("reauth_required")),
             "an admin's token: {uri}"
         );
-        let mut req = app.signed_in("POST", uri, start_body());
+        let mut req = with_session(&rel_cookie, &rel_csrf, "POST", uri, start_body());
         req.extensions_mut().insert(ThroughTunnel);
         let (s, _, v) = send(&app, req).await;
         assert_eq!(
@@ -329,6 +340,9 @@ fn api_910_the_update_guard_per_credential() {
         via,
         agent: None,
         display: None,
+        relay: None,
+        session: None,
+        companion: None,
     };
     let none = axum::http::Extensions::new();
     let code = |p: &Principal, ext: &axum::http::Extensions| {
@@ -546,12 +560,29 @@ async fn api_910_plans_are_limited_per_caller_on_the_entry_node() {
 #[tokio::test]
 async fn api_910_from_ui_is_not_turned_on_through_the_tunnel() {
     let (app, _) = app();
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "PUT",
+            "/api/v1/cloud/settings",
+            serde_json::json!({"allowRemoteAdmin": true}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (rel_cookie, rel_csrf) = app.relayed_hosted_session(Role::Admin);
     for (m, body) in [
         ("PUT", serde_json::json!({"from_ui": true})),
         ("PUT", serde_json::json!({"check": true})),
         ("DELETE", serde_json::Value::Null),
     ] {
-        let mut req = app.signed_in(m, "/api/v1/updates-settings/local", body.clone());
+        let mut req = with_session(
+            &rel_cookie,
+            &rel_csrf,
+            m,
+            "/api/v1/updates-settings/local",
+            body.clone(),
+        );
         req.extensions_mut().insert(ThroughTunnel);
         let (s, _, v) = send(&app, req).await;
         assert_eq!(
@@ -561,7 +592,9 @@ async fn api_910_from_ui_is_not_turned_on_through_the_tunnel() {
         );
     }
     // Turning it off is not refused for the tunnel (the fake backend answers what it answers).
-    let mut req = app.signed_in(
+    let mut req = with_session(
+        &rel_cookie,
+        &rel_csrf,
         "PUT",
         "/api/v1/updates-settings/local",
         serde_json::json!({"from_ui": false}),
@@ -632,6 +665,7 @@ fn with_provider(app: &TestApp) {
                 roles: vec![("dns-admins".into(), Role::Admin)],
                 default_role: None,
                 require_verified_email: false,
+                hosted: None,
             }],
             mcp: None,
         },
@@ -668,7 +702,16 @@ fn set_cookies(h: &axum::http::HeaderMap) -> Vec<String> {
 #[tokio::test]
 async fn api_910_the_proof_routes_need_an_admins_session() {
     let (app, fake) = app();
-    with_provider(&app);
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "PUT",
+            "/api/v1/cloud/settings",
+            serde_json::json!({"allowRemoteAdmin": true}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
     let (s, _, v) = send(
         &app,
         app.signed_in(
@@ -686,7 +729,7 @@ async fn api_910_the_proof_routes_need_an_admins_session() {
         .create_user("olive", "correct horse battery", Role::Operator, false, NOW)
         .unwrap();
     let (cookie, csrf) = app.session_for(&op);
-    let (ana, ana_csrf) = oidc_admin(&app);
+    let (rel, rel_csrf) = app.relayed_hosted_session(Role::Admin);
     for (uri, body) in [
         (PROOFS[0], oidc_body()),
         (
@@ -704,7 +747,7 @@ async fn api_910_the_proof_routes_need_an_admins_session() {
         )
         .await;
         assert_eq!(s, StatusCode::FORBIDDEN, "operator: {uri}");
-        let mut req = with_session(&ana, &ana_csrf, "POST", uri, body.clone());
+        let mut req = with_session(&rel, &rel_csrf, "POST", uri, body.clone());
         req.extensions_mut().insert(ThroughTunnel);
         let (_, _, v) = send(&app, req).await;
         assert_eq!(v["code"], "remote_not_allowed", "{uri}");

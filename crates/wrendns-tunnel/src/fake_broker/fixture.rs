@@ -107,6 +107,10 @@ pub struct Opts {
     pub pins: Option<(Vec<u8>, Option<Vec<u8>>)>,
     /// Dial this address instead of the fake broker's (a peer that never answers).
     pub connect: Option<String>,
+    /// Override client certificate validity dates (for expired-grace renew-only tests, §4.1).
+    pub cert_valid: Option<(time::OffsetDateTime, time::OffsetDateTime)>,
+    /// Arm renew-only mode before the first dial (§4.1).
+    pub initial_renew_only: Option<crate::proto::CloudCertRenew>,
 }
 
 impl Default for Opts {
@@ -135,6 +139,8 @@ impl Default for Opts {
             features: vec![],
             pins: None,
             connect: None,
+            cert_valid: None,
+            initial_renew_only: None,
         }
     }
 }
@@ -168,7 +174,10 @@ impl Fixture {
         let mut bo = BrokerOpts::new(Arc::clone(&tunnel_ca), Arc::clone(&cloud_ca), &host);
         (o.broker)(&mut bo);
         let broker = FakeBroker::start(bo).await;
-        let (cert, key) = cloud_ca.client_cert(&o.cert_ids, 30);
+        let (cert, key) = match o.cert_valid {
+            Some(valid) => cloud_ca.client_cert_valid(&o.cert_ids, valid),
+            None => cloud_ca.client_cert(&o.cert_ids, 30),
+        };
         let node_key_der = key.secret_der().to_vec();
         let dir = tempfile::tempdir().expect("tempdir");
         let view = Arc::new(TestView(Mutex::new(HeartbeatState {
@@ -184,6 +193,7 @@ impl Fixture {
         });
         let cfg = Config {
             connect: o.connect.unwrap_or_else(|| broker.addr.to_string()),
+            resolver: None,
             server_name: host,
             suffix: SUFFIX.into(),
             binding: Binding {
@@ -199,6 +209,7 @@ impl Fixture {
             table: o.table,
             timeouts: o.timeouts,
             limits: o.limits,
+            initial_renew_only: o.initial_renew_only,
         };
         let pins = match o.pins {
             Some((cur, bk)) => PinSet::new(

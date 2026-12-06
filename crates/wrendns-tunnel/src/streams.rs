@@ -170,7 +170,19 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
         Ok(Err(r)) => return refuse_header(r),
         Err(_) => return refuse_header(Refusal::Malformed),
     };
-    let class = match relay::admit(&header, &sh.cfg.table, &sh.cfg.binding.slug, &sh.cfg.suffix) {
+    let (table, own_name) = (
+        sh.table
+            .read()
+            .map_or_else(|_| sh.cfg.table.clone(), |t| t.clone()),
+        sh.own_name.read().ok().and_then(|n| n.clone()),
+    );
+    let class = match relay::admit_named(
+        &header,
+        &table,
+        own_name.as_deref(),
+        &sh.cfg.binding.slug,
+        &sh.cfg.suffix,
+    ) {
         Ok(c) => c,
         Err(r) => return refuse_header(r),
     };

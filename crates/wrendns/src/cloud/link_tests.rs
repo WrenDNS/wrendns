@@ -888,3 +888,662 @@ fn cld_902_sixteen_requested_nodes_get_sixteen_members_in_request_order() {
     assert_eq!(got, want);
     assert_eq!(s.ignored_members.len(), 0);
 }
+
+// ---- Live HTTPS portal exchange & CLI tests (`spec/14` §4.4, §14.9; CLD-902) -------------------
+
+mod portal_exchange_tests {
+    use std::collections::VecDeque;
+    use std::convert::Infallible;
+    use std::future::Future;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use axum::body::{Body, to_bytes};
+    use hyper::body::Incoming;
+    use hyper_util::rt::TokioIo;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use wrendns_cluster::node::{Meta as ClusterMeta, Role};
+    use wrendns_config::Config;
+    use wrendns_filter::fetch::{Client as FetchClient, Resolve};
+
+    use super::*;
+    use crate::cloud::cli::{run_link, run_status, run_unlink};
+    use crate::cloud::link::{
+        DeviceAuthResponse, EMERGENCY_PRIMARY_REFUSAL, EnrolToken, ExchangeError, ExchangeObserver,
+        ExchangeTuning, PortalClient, SilentObserver, WhoLinksInput, check_who_links,
+        check_who_links_offline, persist_link_success_offline,
+    };
+
+    const PORTAL_HOST: &str = "portal.wrendns.test";
+
+    /// Test resolver returning loopback without calling the OS resolver (UPS-009).
+    struct LoopbackResolve;
+
+    impl Resolve for LoopbackResolve {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+            Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]) })
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct CapturedReq {
+        path: String,
+        auth: Option<String>,
+        body: String,
+    }
+
+    struct ScriptedReply {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    impl ScriptedReply {
+        fn json(status: u16, body: impl Into<Vec<u8>>) -> Self {
+            Self {
+                status,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: body.into(),
+            }
+        }
+    }
+
+    struct MockPortal {
+        base_url: String,
+        root_der: CertificateDer<'static>,
+        captured: Arc<Mutex<Vec<CapturedReq>>>,
+        _task: tokio::task::JoinHandle<()>,
+    }
+
+    impl MockPortal {
+        async fn start(replies: Vec<ScriptedReply>) -> Self {
+            let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+            let mut params = rcgen::CertificateParams::new(vec![PORTAL_HOST.to_owned()]).unwrap();
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, PORTAL_HOST);
+            let cert = params.self_signed(&kp).unwrap();
+            let root_der = cert.der().clone();
+
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let mut srv_cfg = rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![root_der.clone()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(kp.serialize_der())),
+                )
+                .unwrap();
+            srv_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(srv_cfg));
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr: SocketAddr = listener.local_addr().unwrap();
+            let queue = Arc::new(Mutex::new(VecDeque::from(replies)));
+            let captured = Arc::new(Mutex::new(Vec::new()));
+            let cap_bg = Arc::clone(&captured);
+
+            let task = tokio::spawn(async move {
+                while let Ok((tcp, _)) = listener.accept().await {
+                    let acceptor = acceptor.clone();
+                    let queue = Arc::clone(&queue);
+                    let cap = Arc::clone(&cap_bg);
+                    tokio::spawn(async move {
+                        let Ok(tls) = acceptor.accept(tcp).await else {
+                            return;
+                        };
+                        let svc =
+                            hyper::service::service_fn(move |req: http::Request<Incoming>| {
+                                let queue = Arc::clone(&queue);
+                                let cap = Arc::clone(&cap);
+                                async move {
+                                    let path = req.uri().path().to_owned();
+                                    let auth = req
+                                        .headers()
+                                        .get(http::header::AUTHORIZATION)
+                                        .and_then(|v| v.to_str().ok())
+                                        .map(str::to_owned);
+                                    let body_bytes =
+                                        to_bytes(Body::new(req.into_body()), 64 * 1024)
+                                            .await
+                                            .map(|b| b.to_vec())
+                                            .unwrap_or_default();
+                                    cap.lock().unwrap().push(CapturedReq {
+                                        path,
+                                        auth,
+                                        body: String::from_utf8_lossy(&body_bytes).into_owned(),
+                                    });
+                                    let reply =
+                                        queue.lock().unwrap().pop_front().unwrap_or_else(|| {
+                                            ScriptedReply::json(
+                                                500,
+                                                b"{\"error\":\"empty\"}".to_vec(),
+                                            )
+                                        });
+                                    let mut rb = http::Response::builder().status(reply.status);
+                                    for (k, v) in reply.headers {
+                                        rb = rb.header(k, v);
+                                    }
+                                    Ok::<_, Infallible>(rb.body(Body::from(reply.body)).unwrap())
+                                }
+                            });
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(TokioIo::new(tls), svc)
+                            .await;
+                    });
+                }
+            });
+
+            Self {
+                base_url: format!("https://{PORTAL_HOST}:{}/link/v1/", addr.port()),
+                root_der,
+                captured,
+                _task: task,
+            }
+        }
+
+        fn client(&self) -> PortalClient {
+            let http = FetchClient::new(
+                Arc::new(LoopbackResolve),
+                std::slice::from_ref(&self.root_der),
+            )
+            .unwrap();
+            PortalClient::with_client(
+                http,
+                ExchangeTuning {
+                    request_deadline: Duration::from_secs(5),
+                    wait_scale_ms_per_sec: 1,
+                    enrol_retries: [
+                        Duration::from_millis(5),
+                        Duration::from_millis(5),
+                        Duration::from_millis(5),
+                    ],
+                },
+            )
+        }
+    }
+
+    fn vector_input() -> LinkRequestInput {
+        LinkRequestInput {
+            node_version: "1.0.0".into(),
+            cluster_id: "0123456789abcdef".into(),
+            cluster_name: "home".into(),
+            node_id: NODE_ID.into(),
+            node_name: "pi-a".into(),
+            csr: unhex(CSR_HEX),
+            members: vec![LinkMember {
+                id: MEMBER_ID.into(),
+                name: "pi-b".into(),
+                spki: Some(unhex(SPKI_05)),
+            }],
+        }
+    }
+
+    fn sample_meta(role: Role) -> ClusterMeta {
+        ClusterMeta {
+            cluster_id: "0123456789abcdef".into(),
+            cluster_name: "home".into(),
+            node_id: NODE_ID.into(),
+            site: "pi-a".into(),
+            eligible: true,
+            advertise: vec!["https://10.0.0.1:8443".into()],
+            primary_urls: if role == Role::Replica {
+                vec!["https://10.0.0.1:8443".into()]
+            } else {
+                vec![]
+            },
+            epoch: 2,
+            role: Some(role),
+            config_authority: "api".into(),
+            witness: false,
+            failover: "manual".into(),
+        }
+    }
+
+    fn write_cluster_meta(dir: &std::path::Path, meta: &ClusterMeta) {
+        let cdir = wrendns_cluster::node::dir_of(dir);
+        std::fs::create_dir_all(&cdir).unwrap();
+        std::fs::write(
+            cdir.join("cluster.json"),
+            serde_json::to_vec_pretty(meta).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(cdir.join("node.key"), b"test-placeholder").unwrap();
+        std::fs::write(cdir.join("node.crt"), b"test-placeholder").unwrap();
+        std::fs::write(cdir.join("ca.crt"), b"test-placeholder").unwrap();
+    }
+
+    struct RecordingObserver {
+        auth: Option<DeviceAuthResponse>,
+        notices: Vec<String>,
+    }
+
+    impl ExchangeObserver for RecordingObserver {
+        fn on_device_code(&mut self, resp: &DeviceAuthResponse) {
+            self.auth = Some(resp.clone());
+        }
+        fn on_notice(&mut self, message: &str) {
+            self.notices.push(message.to_owned());
+        }
+    }
+
+    /// REQ: CLD-902 (`spec/14` §4.4, §14.9) — end-to-end RFC 8628 device-code link exchange
+    /// against an in-process mock HTTPS portal: verifies Request 1 carries L2 verbatim, handles
+    /// `authorization_pending`, `slow_down`, `429 Retry-After` (single retry), transient `500`,
+    /// validates and stores L3 (cert chain, pins, binding), and verifies `wrendns cloud status`
+    /// and `wrendns cloud unlink`.
+    #[tokio::test]
+    async fn cld_902_device_code_link_exchange() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = identity_with_seed(dir.path(), 4);
+        let spki = unhex(SPKI_04);
+        let full = vec![NODE_ID.into(), MEMBER_ID.into()];
+        let inp = vector_input();
+
+        let dev_resp = json!({
+            "device_code": "dev-code-1234",
+            "user_code": "WDNS-4821",
+            "verification_uri": format!("https://{PORTAL_HOST}/link"),
+            "verification_uri_complete": format!("https://{PORTAL_HOST}/link?user_code=WDNS-4821"),
+            "expires_in": 600,
+            "interval": 5
+        });
+        let portal = MockPortal::start(vec![
+            ScriptedReply::json(200, serde_json::to_vec(&dev_resp).unwrap()),
+            ScriptedReply::json(400, br#"{"error":"authorization_pending"}"#.to_vec()),
+            ScriptedReply::json(400, br#"{"error":"slow_down"}"#.to_vec()),
+            ScriptedReply {
+                status: 429,
+                headers: vec![("retry-after".into(), "2".into())],
+                body: Vec::new(),
+            },
+            ScriptedReply::json(500, b"temporary error".to_vec()),
+            ScriptedReply::json(200, L3.as_bytes().to_vec()),
+        ])
+        .await;
+
+        let client = portal.client();
+        let mut obs = RecordingObserver {
+            auth: None,
+            notices: Vec::new(),
+        };
+        let success = client
+            .exchange_device_code(&portal.base_url, &inp, &spki, &full, &At(NOW), &mut obs)
+            .await
+            .unwrap();
+
+        assert_eq!(obs.auth.as_ref().unwrap().user_code, "WDNS-4821");
+        assert!(
+            obs.notices.iter().any(|n| n.contains("asked to wait 2 s")),
+            "expected 429 notice, got: {:?}",
+            obs.notices
+        );
+
+        let reqs = portal.captured.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 6);
+        assert_eq!(reqs[0].path, "/link/v1/device_authorization");
+        assert_eq!(
+            reqs[0].body,
+            format!("client_id=wrendns-node&scope=link&link_request={L2}")
+        );
+        for poll in &reqs[1..] {
+            assert_eq!(poll.path, "/link/v1/token");
+            assert!(poll.body.contains("device_code=dev-code-1234"));
+            assert!(poll.body.contains("client_id=wrendns-node"));
+        }
+
+        // Persist offline on primary and verify `cloud status` + `cloud unlink` CLI helpers.
+        let meta = sample_meta(Role::Primary);
+        write_cluster_meta(dir.path(), &meta);
+        let stored =
+            persist_link_success_offline(&meta, &id, &success, &portal.base_url, None, &At(NOW))
+                .unwrap();
+        assert_eq!(stored.state.binding.slug, "example");
+        assert_eq!(
+            stored.state.portal_base.as_deref(),
+            Some(portal.base_url.as_str())
+        );
+        assert!(id.load_chain().unwrap().is_some());
+        assert!(id.load_pins().unwrap().is_some());
+
+        let mut cfg = Config::default();
+        cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+        let mut status_out = Vec::new();
+        run_status(&cfg, false, &mut status_out).unwrap();
+        let status_text = String::from_utf8(status_out).unwrap();
+        assert!(status_text.contains("example.wrendns.net"), "{status_text}");
+        assert!(
+            status_text.contains("not the production cloud"),
+            "{status_text}"
+        );
+
+        let mut unlink_out = Vec::new();
+        run_unlink(&cfg, &mut unlink_out).unwrap();
+        let updated = id.load_binding().unwrap().unwrap();
+        assert!(updated.state.unlink.is_some());
+        assert!(id.load_requests().unwrap().unwrap().disconnect.is_some());
+        assert!(
+            id.has_key(),
+            "unlink must keep local cloud key until broker confirms Disconnect"
+        );
+    }
+
+    /// REQ: CLD-902 (`spec/14` §4.4, §14.9) — end-to-end enrolment-token link exchange:
+    /// reads token from file (0600), rejects malformed tokens before any request, never leaks
+    /// secret in `Debug`, retries once on `500` with identical `Bearer` request and no
+    /// `client_id`, validates and stores L3, and records SHA-256 in `requests.json` `used_tokens`.
+    #[tokio::test]
+    async fn cld_902_enrolment_token_link_exchange() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = identity_with_seed(dir.path(), 4);
+        let spki = unhex(SPKI_04);
+        let full = vec![NODE_ID.into(), MEMBER_ID.into()];
+        let inp = vector_input();
+
+        // Malformed token files fail before any network request.
+        assert_eq!(
+            EnrolToken::parse("not_valid_prefix").unwrap_err().code(),
+            Some("link_token_malformed")
+        );
+        assert_eq!(
+            EnrolToken::parse("wren_enrol_has space")
+                .unwrap_err()
+                .code(),
+            Some("link_token_malformed")
+        );
+        assert_eq!(
+            EnrolToken::parse(&format!("wren_enrol_{}", "a".repeat(250)))
+                .unwrap_err()
+                .code(),
+            Some("link_token_malformed")
+        );
+
+        let secret = "wren_enrol_supersecretvalue0123456789";
+        let tok_path = dir.path().join("enrol.token");
+        std::fs::write(&tok_path, format!("{secret}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let token = EnrolToken::from_file(&tok_path).unwrap();
+        let dbg = format!("{token:?}");
+        assert!(
+            !dbg.contains(secret),
+            "EnrolToken Debug must never leak secret"
+        );
+        assert!(dbg.contains(token.audit_prefix()));
+
+        let portal = MockPortal::start(vec![
+            ScriptedReply::json(500, b"transient".to_vec()),
+            ScriptedReply::json(200, L3.as_bytes().to_vec()),
+        ])
+        .await;
+        let client = portal.client();
+        let mut obs = SilentObserver;
+        let success = client
+            .exchange_enrol_token(
+                &portal.base_url,
+                &token,
+                &inp,
+                &spki,
+                &full,
+                &At(NOW),
+                &mut obs,
+            )
+            .await
+            .unwrap();
+
+        let reqs = portal.captured.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 2);
+        let want_body = format!(
+            "grant_type=urn%3Awrendns%3Aparams%3Aoauth%3Agrant-type%3Aenrol-token&link_request={L2}"
+        );
+        for r in &reqs {
+            assert_eq!(r.path, "/link/v1/token");
+            assert_eq!(
+                r.auth.as_deref(),
+                Some("Bearer wren_enrol_supersecretvalue0123456789")
+            );
+            assert_eq!(r.body, want_body);
+            assert!(!r.body.contains("client_id"));
+        }
+
+        let meta = sample_meta(Role::Primary);
+        persist_link_success_offline(
+            &meta,
+            &id,
+            &success,
+            &portal.base_url,
+            Some(token.sha256_hex()),
+            &At(NOW),
+        )
+        .unwrap();
+        let stored_reqs = id.load_requests().unwrap().unwrap();
+        assert!(
+            stored_reqs
+                .used_tokens
+                .contains(&token.sha256_hex().to_owned())
+        );
+        assert!(
+            token.check_unused(&stored_reqs).is_err(),
+            "used token must never be presented again"
+        );
+    }
+
+    /// REQ: CLD-902 (`spec/14` §4.4, ADR-1120 points 5 and 6) — enforces "who links": refuses
+    /// standalone (naming `wrendns cluster init`), replica (naming primary), emergency primary
+    /// (with the exact spec string), witness, ephemeral pod, cluster with a member missing
+    /// `Feature::Cloud`, and token linking on an already-bound cluster.
+    #[tokio::test]
+    async fn cld_902_refuses_replica_and_emergency_primary() {
+        // Standalone node -> must name `wrendns cluster init`.
+        let standalone = check_who_links_offline(None, false, false, false).unwrap_err();
+        assert!(
+            standalone.to_string().contains("wrendns cluster init"),
+            "standalone refusal must name `wrendns cluster init`: {standalone}"
+        );
+
+        // Replica -> must name the primary.
+        let replica_meta = sample_meta(Role::Replica);
+        let replica =
+            check_who_links_offline(Some(&replica_meta), false, false, false).unwrap_err();
+        assert!(
+            replica.to_string().contains("https://10.0.0.1:8443"),
+            "replica refusal must name primary: {replica}"
+        );
+
+        // Emergency primary -> exact spec string.
+        let emerg_meta = sample_meta(Role::Emergency);
+        let emerg = check_who_links_offline(Some(&emerg_meta), false, false, false).unwrap_err();
+        assert_eq!(emerg.to_string(), EMERGENCY_PRIMARY_REFUSAL);
+
+        // Witness and ephemeral pod -> refused.
+        let mut witness_meta = sample_meta(Role::Primary);
+        witness_meta.witness = true;
+        assert!(check_who_links_offline(Some(&witness_meta), false, false, false).is_err());
+        let primary_meta = sample_meta(Role::Primary);
+        assert!(check_who_links_offline(Some(&primary_meta), true, false, false).is_err());
+
+        // Member missing `Feature::Cloud` -> refused naming that member.
+        let missing = check_who_links(&WhoLinksInput {
+            role: Some(Role::Primary),
+            witness: false,
+            ephemeral: false,
+            primary_hint: None,
+            member_missing_cloud: Some("1122334455667788"),
+            already_bound: false,
+            using_token: false,
+        })
+        .unwrap_err();
+        assert!(missing.to_string().contains("1122334455667788"));
+        assert!(missing.to_string().contains("update to link"));
+
+        // Already bound: device code allowed (re-link), enrolment token refused before request.
+        assert!(check_who_links_offline(Some(&primary_meta), false, true, false).is_ok());
+        assert!(check_who_links_offline(Some(&primary_meta), false, true, true).is_err());
+
+        // CLI `run_link` on emergency primary fails cleanly before any network call.
+        let dir = tempfile::tempdir().unwrap();
+        write_cluster_meta(dir.path(), &emerg_meta);
+        let mut cfg = Config::default();
+        cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+        let portal = MockPortal::start(vec![]).await;
+        let client = portal.client();
+        let mut out = Vec::new();
+        let err = run_link(
+            &cfg,
+            None,
+            Some(&portal.base_url),
+            &client,
+            &At(NOW),
+            &mut out,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), EMERGENCY_PRIMARY_REFUSAL);
+        assert!(
+            portal.captured.lock().unwrap().is_empty(),
+            "emergency primary must make zero portal requests"
+        );
+    }
+
+    /// REQ: CLD-902 (`spec/14` §4.4, §14.9) — verifies transport security & error bounds:
+    /// redirects (`302`) fail as `link_redirect` without following, untrusted TLS fails as
+    /// `link_untrusted`, three consecutive `500`s fail as `link_unreachable`, two consecutive
+    /// `429`s fail as `link_rate_limited`, and unknown error codes such as `slug_held` end the
+    /// attempt cleanly.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn cld_902_portal_transport_security_and_error_bounds() {
+        let spki = unhex(SPKI_04);
+        let full = vec![NODE_ID.into(), MEMBER_ID.into()];
+        let inp = vector_input();
+
+        // 1. 302 redirect -> link_redirect, never followed.
+        let p_redir = MockPortal::start(vec![ScriptedReply {
+            status: 302,
+            headers: vec![("location".into(), "https://evil.example/steal".into())],
+            body: Vec::new(),
+        }])
+        .await;
+        let err = p_redir
+            .client()
+            .exchange_device_code(
+                &p_redir.base_url,
+                &inp,
+                &spki,
+                &full,
+                &At(NOW),
+                &mut SilentObserver,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Some("link_redirect"));
+        assert_eq!(p_redir.captured.lock().unwrap().len(), 1);
+
+        // 2. Untrusted TLS (self-signed cert NOT passed as extra root) -> link_untrusted.
+        let p_untrusted = MockPortal::start(vec![]).await;
+        let untrusted_http = FetchClient::new(Arc::new(LoopbackResolve), &[]).unwrap();
+        let untrusted_client = PortalClient::with_client(untrusted_http, ExchangeTuning::default());
+        let err = untrusted_client
+            .exchange_device_code(
+                &p_untrusted.base_url,
+                &inp,
+                &spki,
+                &full,
+                &At(NOW),
+                &mut SilentObserver,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Some("link_untrusted"));
+
+        // 3. Three 500s in a row -> link_unreachable.
+        let p_500 = MockPortal::start(vec![
+            ScriptedReply::json(500, b"err".to_vec()),
+            ScriptedReply::json(500, b"err".to_vec()),
+            ScriptedReply::json(500, b"err".to_vec()),
+        ])
+        .await;
+        let err = p_500
+            .client()
+            .exchange_device_code(
+                &p_500.base_url,
+                &inp,
+                &spki,
+                &full,
+                &At(NOW),
+                &mut SilentObserver,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Some("link_unreachable"));
+        assert_eq!(p_500.captured.lock().unwrap().len(), 3);
+
+        // 4. Two 429s in a row -> link_rate_limited.
+        let p_429 = MockPortal::start(vec![
+            ScriptedReply {
+                status: 429,
+                headers: vec![("retry-after".into(), "1".into())],
+                body: Vec::new(),
+            },
+            ScriptedReply {
+                status: 429,
+                headers: vec![("retry-after".into(), "1".into())],
+                body: Vec::new(),
+            },
+        ])
+        .await;
+        let err = p_429
+            .client()
+            .exchange_device_code(
+                &p_429.base_url,
+                &inp,
+                &spki,
+                &full,
+                &At(NOW),
+                &mut SilentObserver,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Some("link_rate_limited"));
+
+        // 5. `slug_held` during polling ends attempt cleanly.
+        let dev_resp = json!({
+            "device_code": "dc-slug-held",
+            "user_code": "ABCD-1234",
+            "verification_uri": format!("https://{PORTAL_HOST}/link"),
+            "verification_uri_complete": format!("https://{PORTAL_HOST}/link?user_code=ABCD-1234"),
+            "expires_in": 600,
+            "interval": 1
+        });
+        let p_held = MockPortal::start(vec![
+            ScriptedReply::json(200, serde_json::to_vec(&dev_resp).unwrap()),
+            ScriptedReply::json(400, br#"{"error":"slug_held"}"#.to_vec()),
+        ])
+        .await;
+        let err = p_held
+            .client()
+            .exchange_device_code(
+                &p_held.base_url,
+                &inp,
+                &spki,
+                &full,
+                &At(NOW),
+                &mut SilentObserver,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ExchangeError::Portal(PortalError::Unknown(ref s)) if s == "slug_held")
+        );
+        assert_eq!(err.to_string(), "unknown (slug_held)");
+    }
+}
