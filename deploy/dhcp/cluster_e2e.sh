@@ -353,8 +353,9 @@ trigger_udhcpc_renew_and_verify() { # ctr_name expected_ip expected_srv_ip
   docker exec "$name" sh -c 'kill -USR1 $(pidof udhcpc)' >/dev/null 2>&1 || true
   for i in $(seq 1 40); do
     # If prior server died, a second SIGUSR1 transitions BusyBox udhcpc immediately from
-    # RENEWING to REBINDING (broadcast), reaching the new active without waiting for T2.
-    if [ "$i" = 5 ] || [ "$i" = 15 ]; then
+    # RENEWING to REBINDING (broadcast). Never send a third SIGUSR1: in BusyBox udhcpc
+    # a SIGUSR1 while already in REBINDING runs deconfig and drops the lease to INIT_SELECTING.
+    if [ "$i" = 5 ]; then
       docker exec "$name" sh -c 'kill -USR1 $(pidof udhcpc)' >/dev/null 2>&1 || true
     fi
     after=$(docker exec "$name" cat /tmp/last-ack 2>/dev/null || echo 0)
@@ -555,8 +556,8 @@ for _ in $(seq 1 35); do
 done
 [ "$prom_code" = 200 ] || bad "manual promotion on node-b timed out with HTTP $prom_code ($(head -n -1 <<<"$prom_resp"))"
 
-wait_dhcp_cond 192.0.2.21 "promoted node-b becomes active in W" 20 \
-  '.ownNodeId as $me | (.nodes[] | select(.nodeId == $me) | .role == "active")'
+wait_dhcp_cond 192.0.2.21 "promoted node-b becomes active with contact (a) in W" 25 \
+  '.ownNodeId as $me | (.nodes[] | select(.nodeId == $me) | (.role == "active" and .hasContact == true))'
 
 trigger_udhcpc_renew_and_verify dhcp-clu-m1 "$m1_ip" 192.0.2.21
 m_during_w=$(try_udhcpc_once manual-during-w)
@@ -606,12 +607,12 @@ docker run --rm -v "$WORK/data-b:/data" -v "$WORK/old-db:/old:ro" --entrypoint s
 start_serving_ctr b 192.0.2.21
 wait_dhcp_serving 192.0.2.21 15
 
-wait_dhcp_cond 192.0.2.21 "old-copy restart enters Wl" 25 \
-  '.ownNodeId as $me | (.nodes[] | select(.nodeId == $me) | (.wait != null and .wait.kind == "Wl"))'
+wait_dhcp_cond 192.0.2.21 "old-copy restart enters Wl with contact (a)" 25 \
+  '.ownNodeId as $me | (.nodes[] | select(.nodeId == $me) | (.hasContact == true and .wait != null and .wait.kind == "Wl"))'
 
+trigger_udhcpc_renew_and_verify dhcp-clu-m1 "$m1_ip" 192.0.2.21
 m_old_new=$(try_udhcpc_once manual-during-old-wl)
 [ -z "$m_old_new" ] || bad "old-store node-b granted new IP $m_old_new during Wl!"
-trigger_udhcpc_renew_and_verify dhcp-clu-m1 "$m1_ip" 192.0.2.21
 pass "old store copy: Wl active, new client refused, rebinding client renewed $m1_ip"
 
 step "Phase 4b: Restart active with DELETED store -> Wl (renews rebinding, gives nothing new, serves after Wl)"
@@ -621,8 +622,8 @@ docker run --rm -v "$WORK/data-b:/data" --entrypoint sh "$CLIENTS_IMG" -ec \
 start_serving_ctr b 192.0.2.21
 wait_dhcp_serving 192.0.2.21 15
 
-wait_dhcp_cond 192.0.2.21 "deleted-store restart enters Wl" 25 \
-  '.ownNodeId as $me | (.nodes[] | select(.nodeId == $me) | (.wait != null and .wait.kind == "Wl"))'
+wait_dhcp_cond 192.0.2.21 "deleted-store restart enters Wl with contact (a)" 25 \
+  '.ownNodeId as $me | (.nodes[] | select(.nodeId == $me) | (.hasContact == true and .wait != null and .wait.kind == "Wl"))'
 
 # Renew rebinding client m1 immediately while Wl is active, then verify new client gets nothing.
 trigger_udhcpc_renew_and_verify dhcp-clu-m1 "$m1_ip" 192.0.2.21
