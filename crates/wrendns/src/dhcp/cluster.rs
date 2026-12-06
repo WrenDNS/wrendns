@@ -45,8 +45,8 @@ use wrendns_dhcp::rules::record::{
 use wrendns_dhcp::rules::sim_mut::SimMut;
 use wrendns_dhcp::rules::wait::{len_of, widest};
 use wrendns_dhcp::types::{
-    BootMs, ClientKey, DurMs, Gen, HeadPair, LeaseRow, LeaseState, NodeHeads, NodeId, NodeRecord,
-    RecordHeads, WaitCause, WaitKind, WriteOrder,
+    BootMs, ClientKey, DurMs, Gen, HeadPair, I_MS, LeaseRow, LeaseState, NodeHeads, NodeId,
+    NodeRecord, RecordHeads, WaitCause, WaitKind, WriteOrder,
 };
 use wrendns_store::dhcp::{
     Batch, DhcpStore, Observation as StoreObservation, RecordFile, RecordWrite, SettleFile,
@@ -128,7 +128,20 @@ pub(crate) fn voter_and_witness_counts(cluster: &Cluster) -> (usize, usize) {
 /// 1. Any cluster member lacks `Feature::DhcpReplication`;
 /// 2. Multi-node cluster (`> 1` eligible node) has `< 3` voters (manual pair without witness).
 pub(crate) fn serving_refusal_reason(cluster: &Cluster) -> Option<String> {
-    let old_nodes = missing_replication_capability(cluster);
+    serving_refusal_reason_for_resume(cluster, None)
+}
+
+/// REQ: CLU-010, CLU-903 (T51.7, design §1.1 row 2 & §11 liveness 4; owner decision 2026-12-05) —
+/// like [`serving_refusal_reason`], but when resuming already-enabled serving with a persisted
+/// `existing_record` on disk, an unreachable peer already named in that record (for example a dead
+/// primary during survivor restart) is not treated as an unupgraded build. Connected peers lacking
+/// `Feature::DhcpReplication`, unproven peers absent from `existing_record`, and Decision 2(a)
+/// `< 3` voter pairs remain strictly refused.
+pub(crate) fn serving_refusal_reason_for_resume(
+    cluster: &Cluster,
+    existing_record: Option<&NodeRecord>,
+) -> Option<String> {
+    let old_nodes = missing_replication_capability_for_resume(cluster, existing_record);
     if !old_nodes.is_empty() {
         return Some(format!(
             "cluster member(s) {} do not support DHCP lease replication; upgrade them first",
@@ -169,6 +182,17 @@ pub(crate) fn impact_to_api(s: &ServiceImpact) -> DhcpServiceImpactView {
 /// Returns cluster members (including registered peers that never reported) missing
 /// [`Feature::DhcpReplication`] (`CLU-010`, T51.6 AC4).
 pub(crate) fn missing_replication_capability(cluster: &Cluster) -> Vec<String> {
+    missing_replication_capability_for_resume(cluster, None)
+}
+
+/// Like [`missing_replication_capability`], except when `existing_record` is `Some`, unreachable
+/// peers already part of that persisted cluster serving record are not flagged as unupgraded
+/// during survivor restart resume (connected peers lacking `Feature::DhcpReplication` and
+/// unproven registered peers outside the record are still flagged).
+pub(crate) fn missing_replication_capability_for_resume(
+    cluster: &Cluster,
+    existing_record: Option<&NodeRecord>,
+) -> Vec<String> {
     let own = cluster.identity.meta.node_id.as_str();
     let removed = cluster.identity.removed();
     let registered: Vec<String> = cluster
@@ -176,7 +200,23 @@ pub(crate) fn missing_replication_capability(cluster: &Cluster) -> Vec<String> {
         .registry()
         .into_iter()
         .map(|n| n.node_id)
-        .filter(|id| id != own && !removed.contains(id))
+        .filter(|id| {
+            if id == own || removed.contains(id) {
+                return false;
+            }
+            if let Some(rec) = existing_record {
+                let nid = dhcp_node_id(id);
+                let in_record = rec.active == nid
+                    || rec.set.contains(&nid)
+                    || rec.nonserving.contains(&nid)
+                    || rec.removed.contains(&nid)
+                    || rec.voters.contains(&nid);
+                if in_record {
+                    return false;
+                }
+            }
+            true
+        })
         .collect();
     match gate::check_members(&cluster.members(), &registered, Feature::DhcpReplication) {
         Ok(()) => Vec::new(),
@@ -529,6 +569,7 @@ pub(crate) struct ClusterDhcp {
     own_str: String,
     own_id: NodeId,
     clock_id: u64,
+    started_at: BootMs,
     id_to_str: BTreeMap<NodeId, String>,
     str_to_id: BTreeMap<String, NodeId>,
     id_to_site: BTreeMap<NodeId, String>,
@@ -541,6 +582,8 @@ pub(crate) struct ClusterDhcp {
     peer_settle_left: BTreeMap<NodeId, DurMs>,
     peer_heads: BTreeMap<NodeId, NodeHeads>,
     peer_settled: BTreeMap<NodeId, bool>,
+    /// Last `(epoch, seen_at)` received on a DHCP frame from each peer (rule 2 reconcile).
+    peer_seen: BTreeMap<NodeId, (u64, BootMs)>,
     pending_pulls: BTreeMap<Gen, BootMs>,
     last_keepalive: BootMs,
     removal_waiters: Vec<RemovalWaiter>,
@@ -551,26 +594,36 @@ pub(crate) struct ClusterDhcp {
 
 impl ClusterDhcp {
     /// Initializes cluster DHCP state from disk + cluster registry and enables DHCP meshing.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(crate) fn new(
         cluster: Arc<Cluster>,
         cfg: &DhcpConfig,
-        node_state: &NodeState,
+        node_state: &mut NodeState,
         persisted_record: Option<NodeRecord>,
         persisted_heads: BTreeMap<Gen, u64>,
         store_intact: bool,
         now: BootMs,
-    ) -> (Self, Option<NodeRecord>) {
+    ) -> (Self, Option<NodeRecord>, bool) {
         let own_str = cluster.identity.meta.node_id.clone();
         let own_id = dhcp_node_id(&own_str);
         // Share the process election clock ID so rule 3(b) `LeaseSnapshot.clock_id` matches directly.
         let clock_id = wrendns_cluster::clock::id();
+
+        // REQ: CLU-903 (T51.7; Decision 13(a)) — an expired `NotChecked` wait belongs to an
+        // earlier process and must not carry across restarts.
+        let prev_waits_len = node_state.book.waits.len();
+        node_state
+            .book
+            .waits
+            .retain(|w| !(w.cause == WaitCause::NotChecked && w.until.reached(now)));
+        let mut waits_dirty = node_state.book.waits.len() != prev_waits_len;
 
         let mut engine = Self {
             cluster,
             own_str,
             own_id,
             clock_id,
+            started_at: now,
             id_to_str: BTreeMap::new(),
             str_to_id: BTreeMap::new(),
             id_to_site: BTreeMap::new(),
@@ -583,6 +636,7 @@ impl ClusterDhcp {
             peer_settle_left: BTreeMap::new(),
             peer_heads: BTreeMap::new(),
             peer_settled: BTreeMap::new(),
+            peer_seen: BTreeMap::new(),
             pending_pulls: BTreeMap::new(),
             last_keepalive: BootMs::new(now.0.saturating_sub(KEEPALIVE_MS)),
             removal_waiters: Vec::new(),
@@ -639,11 +693,28 @@ impl ClusterDhcp {
             engine.record_state.effective = Some(rec);
         }
 
+        // REQ: CLU-903 (T51.7; rule 5) — any restart as the active in manual mode starts `W`.
+        if initial_to_persist.is_none()
+            && engine.cluster.is_primary()
+            && engine
+                .record_state
+                .effective
+                .as_ref()
+                .is_some_and(|r| !r.automatic && r.active == own_id)
+        {
+            let epoch = engine.cluster.role().1.max(1);
+            let w_len = engine.w_len_now(node_state, now);
+            let _ = node_state
+                .book
+                .start(WaitCause::Activation { epoch }, now, w_len, now);
+            waits_dirty = true;
+        }
+
         engine
             .checked
             .on_start(own_id, engine.record_state.effective.as_ref(), store_intact);
         engine.cluster.set_dhcp_mesh(true);
-        (engine, initial_to_persist)
+        (engine, initial_to_persist, waits_dirty)
     }
 
     /// Re-reads the cluster registry to keep node-ID and site mappings fresh.
@@ -1150,6 +1221,7 @@ impl ClusterDhcp {
             .entry(peer_id)
             .or_insert_with(|| peer_str.to_owned());
         self.str_to_id.entry(peer_str.to_owned()).or_insert(peer_id);
+        self.peer_seen.insert(peer_id, (frame.epoch, now));
         match frame.kind.as_str() {
             KIND_HEADS => {
                 if let Ok(msg) = serde_json::from_slice::<HeadsMsg>(&frame.payload) {
@@ -1218,6 +1290,18 @@ impl ClusterDhcp {
         let mut batch = Batch::default();
         let mut need_commit = false;
         let mut raise_settle = false;
+
+        if self.checked.checked {
+            let prev = ctx.node_state.book.waits.len();
+            ctx.node_state
+                .book
+                .waits
+                .retain(|w| w.cause != WaitCause::NotChecked);
+            if ctx.node_state.book.waits.len() != prev {
+                batch.waits.clone_from(&ctx.node_state.book.waits);
+                need_commit = true;
+            }
+        }
 
         if !outcome.older_findings.is_empty() {
             let wl = self.wl_len_now(ctx.node_state, now);
@@ -1318,6 +1402,18 @@ impl ClusterDhcp {
                 now,
             ) {
                 ctx.node_state.checked = true;
+                let prev = ctx.node_state.book.waits.len();
+                ctx.node_state
+                    .book
+                    .waits
+                    .retain(|w| w.cause != WaitCause::NotChecked);
+                if ctx.node_state.book.waits.len() != prev
+                    && let Some(store) = ctx.store.as_deref_mut()
+                {
+                    let mut b = Batch::default();
+                    b.waits.clone_from(&ctx.node_state.book.waits);
+                    let _ = store.commit(&b, None);
+                }
             }
         }
     }
@@ -1837,6 +1933,37 @@ impl ClusterDhcp {
         ) {
             ctx.node_state.checked = true;
         }
+        // REQ: CLU-903 (T51.7; Decision 13(a), rule 6) — "no new address until every member
+        // confirms, at most Wl": start `NotChecked` anchored at startup while unchecked, and clear
+        // it immediately once every settled member confirms (`checked == true`).
+        let mut waits_changed = false;
+        if self.checked.checked {
+            let prev = ctx.node_state.book.waits.len();
+            ctx.node_state
+                .book
+                .waits
+                .retain(|w| w.cause != WaitCause::NotChecked);
+            waits_changed = ctx.node_state.book.waits.len() != prev;
+        } else if self.record_state.effective.is_some()
+            && !ctx
+                .node_state
+                .book
+                .waits
+                .iter()
+                .any(|w| w.cause == WaitCause::NotChecked)
+        {
+            let wl = self.wl_len_now(ctx.node_state, now);
+            let _ = ctx
+                .node_state
+                .book
+                .start(WaitCause::NotChecked, self.started_at, wl, now);
+            waits_changed = true;
+        }
+        if waits_changed && let Some(store) = ctx.store.as_deref_mut() {
+            let mut b = Batch::default();
+            b.waits.clone_from(&ctx.node_state.book.waits);
+            let _ = store.commit(&b, None);
+        }
 
         // Retry pulls if behind.
         if !self
@@ -1926,26 +2053,42 @@ impl ClusterDhcp {
         let want_mclt = ctx.node_state.quantities.mclt;
         let want_lease = ctx.node_state.quantities.lease;
 
+        let reachable: BTreeSet<String> = self.cluster.reachable_peers().into_iter().collect();
         let mut changes: Vec<RecordChange> = Vec::new();
-        if let Some(r) = self.record_state.effective.as_ref() {
+        if let Some(eff) = self.record_state.effective.as_ref() {
+            let last = self.record_state.pending.last().map_or(eff, |p| &p.rec);
             for nid in want_set {
-                if !r.set.contains(&nid)
-                    && !r.removed.contains(&nid)
-                    && !r.nonserving.contains(&nid)
+                if !last.set.contains(&nid)
+                    && !last.removed.contains(&nid)
+                    && !last.nonserving.contains(&nid)
                 {
-                    changes.push(RecordChange::Add(nid));
+                    // REQ: CLU-903 (T51.7; rule 2, matching simulator `reconcile`) — only add a
+                    // serving member back into `set` once it is reachable and has exchanged DHCP
+                    // frames at this epoch within `I_MS`, never re-adding a dead old active
+                    // dropped by `take_over`.
+                    let is_reachable = self
+                        .id_to_str
+                        .get(&nid)
+                        .is_some_and(|s| reachable.contains(s));
+                    let seen_at_epoch = self
+                        .peer_seen
+                        .get(&nid)
+                        .is_some_and(|&(pe, at)| pe == epoch && now.since(at) <= I_MS);
+                    if is_reachable && seen_at_epoch {
+                        changes.push(RecordChange::Add(nid));
+                    }
                 }
             }
-            if r.automatic != want_auto || r.voters != want_voters {
+            if last.automatic != want_auto || last.voters != want_voters {
                 changes.push(RecordChange::Mode {
                     automatic: want_auto,
                     voters: want_voters,
                 });
             }
-            if r.mclt != want_mclt {
+            if last.mclt != want_mclt {
                 changes.push(RecordChange::Mclt(want_mclt));
             }
-            if r.lease != want_lease {
+            if last.lease != want_lease {
                 changes.push(RecordChange::Lease(want_lease));
             }
         }
@@ -2175,10 +2318,13 @@ impl ClusterDhcp {
                 .cloned()
                 .unwrap_or_else(|| format!("node-{nid}"))
         };
-        let old_nodes = missing_replication_capability(&self.cluster);
+        let resume_rec = serving_requested
+            .then_some(self.record_state.effective.as_ref())
+            .flatten();
+        let old_nodes = missing_replication_capability_for_resume(&self.cluster, resume_rec);
         let elig_count = eligible_serving_count(&self.cluster);
         let (voter_count, witness_count) = voter_and_witness_counts(&self.cluster);
-        let serving_refused_reason = serving_refusal_reason(&self.cluster);
+        let serving_refused_reason = serving_refusal_reason_for_resume(&self.cluster, resume_rec);
         let automatic = self.cluster.identity.reload().meta.failover == "auto";
 
         let pending_removal = self.record_state.pending.first().and_then(|p| {
@@ -2491,8 +2637,9 @@ mod tests {
     use super::super::thread::Feeds;
     use super::super::{ThreadMsg, boot_now};
     use super::{
-        eligible_serving_count, missing_replication_capability, serving_refusal_reason,
-        voter_and_witness_counts,
+        dhcp_node_id, eligible_serving_count, missing_replication_capability,
+        missing_replication_capability_for_resume, serving_refusal_reason,
+        serving_refusal_reason_for_resume, voter_and_witness_counts,
     };
 
     fn cluster_dhcp_cfg() -> Config {
@@ -2911,11 +3058,16 @@ mod tests {
             std::fs::copy(&rec_src, &rec_bak).unwrap();
 
             // Restart primary, write 2 more leases in a new generation, replicate to standby.
+            // Rule 5 runs `W` (not `Wl`) on a normal restart of a manual active.
             start_rt(&p_rt, &cfg, cl.pdir.path(), &cl.primary, "primary", true);
             wait_until(
                 "primary normal restart checked without Wl",
                 Duration::from_secs(10),
-                || own_node_view(&p_rt).is_some_and(|n| n.checked && n.current && n.wait.is_none()),
+                || {
+                    own_node_view(&p_rt).is_some_and(|n| {
+                        n.checked && n.current && n.wait.as_ref().is_none_or(|w| w.kind != "Wl")
+                    })
+                },
             )
             .await;
             let ip_new_1 = Ipv4Addr::new(192, 0, 2, 130);
@@ -2989,7 +3141,13 @@ mod tests {
             wait_until(
                 "isolated primary boots with no Older Wl yet",
                 Duration::from_secs(5),
-                || own_node_view(&p_rt).is_some_and(|n| n.wait.is_none()),
+                || {
+                    own_node_view(&p_rt).is_some_and(|n| {
+                        n.wait
+                            .as_ref()
+                            .is_none_or(|w| !w.cause.starts_with("older "))
+                    })
+                },
             )
             .await;
 
@@ -3490,5 +3648,68 @@ mod tests {
             p_rt.stop();
             let _ = stop_tx.send(true);
         });
+    }
+
+    #[test]
+    fn clu_010_resume_allows_offline_record_peer_while_blocking_unproven_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Identity::init(
+            dir.path(),
+            "dhcp-resume",
+            vec!["https://127.0.0.1:18443".to_owned()],
+            "site-a",
+        )
+        .unwrap();
+        let own_str = id.meta.node_id.clone();
+        let mut reg = id.registry();
+        let peer_dead = "aaaaaaaaaaaaaaaa".to_owned();
+        let peer_other = "bbbbbbbbbbbbbbbb".to_owned();
+        let peer_unproven = "cccccccccccccccc".to_owned();
+        for (nid, site) in [
+            (&peer_dead, "site-b"),
+            (&peer_other, "site-c"),
+            (&peer_unproven, "site-d"),
+        ] {
+            reg.push(wrendns_cluster::node::NodeRecord {
+                node_id: nid.clone(),
+                site: site.to_owned(),
+                eligible: true,
+                advertise: vec![],
+                joined: 0,
+                witness: false,
+                ephemeral: false,
+            });
+        }
+        id.save_registry(&reg).unwrap();
+        let cluster = Cluster::new(id.reload(), "1.1.0");
+
+        // Strict switch-on gate flags all 3 offline peers.
+        let strict = missing_replication_capability(&cluster);
+        assert!(strict.contains(&peer_dead));
+        assert!(strict.contains(&peer_other));
+        assert!(strict.contains(&peer_unproven));
+        assert!(serving_refusal_reason(&cluster).is_some());
+
+        // Persisted record naming own, peer_dead, and peer_other (but NOT peer_unproven):
+        // resume gate clears the record-proven offline peers while still blocking peer_unproven.
+        let mut rec =
+            wrendns_dhcp::types::NodeRecord::single(dhcp_node_id(&own_str), 2, 900_000, 86_400_000);
+        rec.voters.insert(dhcp_node_id(&own_str));
+        rec.voters.insert(dhcp_node_id(&peer_dead));
+        rec.voters.insert(dhcp_node_id(&peer_other));
+        let resume_missing = missing_replication_capability_for_resume(&cluster, Some(&rec));
+        assert_eq!(resume_missing, vec![peer_unproven.clone()]);
+        assert!(serving_refusal_reason_for_resume(&cluster, Some(&rec)).is_some());
+
+        // Once peer_unproven is also in the persisted record, resume is allowed (3+ voters).
+        rec.voters.insert(dhcp_node_id(&peer_unproven));
+        assert_eq!(
+            missing_replication_capability_for_resume(&cluster, Some(&rec)),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            serving_refusal_reason_for_resume(&cluster, Some(&rec)),
+            None
+        );
     }
 }
