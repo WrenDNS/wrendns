@@ -2862,6 +2862,16 @@
       "example": "Confirm the guarded phrase on the new primary once no previous allocator is still running.",
       "caution": "Admins only (no agent tokens). Only run when no other node is actively handing out DHCP leases under an older record.",
       "docs": "recovery"
+    },
+    {
+      "id": "dhcp-service-impact",
+      "title": "DHCP service impact and safety waits",
+      "term": "Service impact",
+      "summary": "Summarizes what devices experience during a dead primary, dead replica, power cut, or partition under this cluster's failover mode, lease time, and MCLT, along with the short wait W and long wait Wl.",
+      "when": "Checking failover impact, understanding why new addresses wait after a takeover or restart, or planning a promotion, removal, or witness join.",
+      "example": "Pair with a witness (automatic): a dead primary keeps renewals running and serves new devices after about 16 minutes (W).",
+      "caution": "Clustered DHCP serving requires at least three voters (three eligible nodes, or two serving nodes plus a witness); a manual pair cannot serve DHCP.",
+      "docs": "running"
     }
   ]
 }
