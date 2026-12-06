@@ -28,7 +28,8 @@
     upstreamsOnly,
     whyUnavailable,
     type World,
-  } from '../lib/world';
+  } from '../lib/world-core';
+  import { ensureWorldAtlas, worldAtlas } from '../lib/world-atlas.svelte';
   import { HOME_COUNTRY_LINK } from '../lib/home-link';
 
   const nodeFilter = $derived(route.params.get('node') ?? '');
@@ -97,14 +98,22 @@
     };
   });
 
-  const land = landPath();
+  $effect(() => {
+    ensureWorldAtlas();
+  });
+
+  const land = $derived(worldAtlas.ready ? landPath() : '');
   const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined;
   const w = $derived<World | null>(
     raw ? { ...raw, regions: raw.regions.filter((r) => !healthFilter || r.health === healthFilter) } : null,
   );
-  const placed = $derived(w ? place(w, { maxAnimated: animatedBudget(cores) }) : null);
+  const placed = $derived(worldAtlas.ready && w ? place(w, { maxAnimated: animatedBudget(cores) }) : null);
   // The upstreams in three groups (on a country, anycast, not placed); one point per country.
-  const groups = $derived(groupUpstreams(w && showUpstreams ? w.markers.filter((m) => !healthFilter || m.health === healthFilter) : []));
+  const groups = $derived(
+    worldAtlas.ready
+      ? groupUpstreams(w && showUpstreams ? w.markers.filter((m) => !healthFilter || m.health === healthFilter) : [])
+      : { countries: [], anycast: [], unplaced: [] },
+  );
   const markers = $derived(placed ? placeMarkers(groups, placed.arcs.map((a) => a.cc)) : []);
   const anyUpstreams = $derived(groups.countries.length + groups.anycast.length + groups.unplaced.length > 0);
   let activeCc = $state('');
@@ -122,7 +131,7 @@
   const anyCities = $derived(!!w && w.regions.some((r) => (r.cities ?? []).length > 0));
   const cities = $derived(w ? cityRows(w) : []);
   const owners = $derived(raw?.owners ?? []);
-  const drawable = $derived(!!raw && (raw.available || raw.markers.length > 0));
+  const drawable = $derived(worldAtlas.ready && !!raw && (raw.available || raw.markers.length > 0));
 </script>
 
 <div class="page worldpage">
