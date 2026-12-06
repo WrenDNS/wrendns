@@ -29,6 +29,10 @@ const GLOSSARY_PATH: &str = "help/topics.json";
 /// first brand icon is drawn.
 static BRANDS: &[u8] = include_bytes!("../../../ui/src/lib/icons/brands.json");
 const BRANDS_PATH: &str = "icons/brands.json";
+/// World-view static land mask and country coordinates (REQ: OBS-902, API-005; ADR-1020 amendment):
+/// served outside `ui/dist` and fetched lazily by the World page.
+static WORLD_DATA: &[u8] = include_bytes!("../../../ui/src/lib/world-data.json");
+const WORLD_DATA_PATH: &str = "world/data.json";
 
 /// Content Security Policy for every UI response. Styles are only stylesheets: the UI sets
 /// dynamic styles through the CSSOM, which CSP allows, never through `style` attributes.
@@ -165,6 +169,7 @@ pub fn serve(method: &Method, uri: &Uri, headers: &HeaderMap) -> Response {
     let (body, encoded): (Cow<'static, [u8]>, bool) = match Assets::get(&format!("{path}.gz")) {
         _ if path == GLOSSARY_PATH => (Cow::Borrowed(GLOSSARY), false),
         _ if path == BRANDS_PATH => (Cow::Borrowed(BRANDS), false),
+        _ if path == WORLD_DATA_PATH => (Cow::Borrowed(WORLD_DATA), false),
         // A client that accepts gzip gets the stored file; any other gets it inflated.
         Some(f) if accepts_gzip(headers) => (f.data, true),
         Some(f) => match gunzip(&f.data) {
@@ -189,7 +194,7 @@ pub fn serve(method: &Method, uri: &Uri, headers: &HeaderMap) -> Response {
         header::CACHE_CONTROL,
         HeaderValue::from_static(if path.starts_with("assets/") {
             "public, max-age=31536000, immutable"
-        } else if path == GLOSSARY_PATH || path == BRANDS_PATH {
+        } else if path == GLOSSARY_PATH || path == BRANDS_PATH || path == WORLD_DATA_PATH {
             "public, max-age=3600"
         } else {
             "no-cache"
@@ -278,6 +283,26 @@ mod tests {
         );
     }
 
+    // REQ: OBS-902, API-005 (ADR-1020 amendment) — the world atlas is served outside `ui/dist`
+    // with the UI's security headers.
+    #[test]
+    fn obs_902_world_data_is_served_from_the_binary() {
+        let uri: Uri = "/world/data.json?v=0".parse().unwrap();
+        let resp = serve(&Method::GET, &uri, &HeaderMap::new());
+        assert_eq!(resp.status(), StatusCode::OK);
+        let h = resp.headers();
+        assert_eq!(h[header::CONTENT_TYPE], "application/json");
+        assert!(h.contains_key(header::CONTENT_SECURITY_POLICY));
+        assert_eq!(h[header::CACHE_CONTROL], "public, max-age=3600");
+        let v: serde_json::Value = serde_json::from_slice(WORLD_DATA).unwrap();
+        assert!(v["landMask"].as_str().unwrap().len() > 1000);
+        assert!(
+            v["countryData"]
+                .as_str()
+                .unwrap()
+                .contains("US|United States")
+        );
+    }
     // REQ: NFR-001 (ADR-168) — a UI file is stored gzipped and inflated for a client that
     // doesn't accept gzip.
     #[test]
