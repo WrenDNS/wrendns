@@ -483,7 +483,7 @@
   };
 </script>
 
-<div class="page">
+<div class="page pg-cmdb">
   <div class="page-head">
     <h1>CMDB<HelpButton id="cmdb" /></h1>
     <span class="muted small">Devices</span>
@@ -803,48 +803,3 @@
     <ErrorNote error={detailError} />
   {/if}
 </div>
-
-<style>
-  tr.pick {
-    cursor: pointer;
-  }
-  tr.selected td {
-    background: color-mix(in srgb, var(--accent, currentColor) 12%, transparent);
-  }
-  button.sort {
-    all: unset;
-    cursor: pointer;
-    font: inherit;
-    text-transform: inherit;
-    letter-spacing: inherit;
-  }
-  button.sort:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
-  }
-  .arrow {
-    margin-left: var(--space-1);
-    opacity: 0.6;
-    font-size: 0.8em;
-  }
-  tr.differs th,
-  tr.differs td {
-    background: color-mix(in srgb, var(--warn) 12%, transparent);
-  }
-  ul.plain {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-  }
-  ul.plain li {
-    margin: 0.35rem 0;
-  }
-  .chip {
-    display: inline-block;
-    padding: 0 var(--space-1);
-    margin-right: var(--space-1);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    font-size: var(--type-mono-sm-size);
-  }
-</style>

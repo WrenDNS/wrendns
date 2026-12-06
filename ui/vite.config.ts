@@ -14,6 +14,7 @@ const helpVersion = createHash('sha256').update(readFileSync('../docs/help/topic
 const brandsVersion = createHash('sha256').update(readFileSync('src/lib/icons/brands.json')).digest('hex').slice(0, 12);
 const brandMapVersion = createHash('sha256').update(readFileSync('src/lib/icons/brand-map.json')).digest('hex').slice(0, 12);
 const worldDataVersion = createHash('sha256').update(readFileSync('src/lib/world-data.json')).digest('hex').slice(0, 12);
+const uiDataVersion = createHash('sha256').update(readFileSync('src/lib/ui-data.json')).digest('hex').slice(0, 12);
 
 export default defineConfig({
   plugins: [svelte()],
@@ -22,6 +23,7 @@ export default defineConfig({
     __BRANDS_VERSION__: JSON.stringify(brandsVersion),
     __BRAND_MAP_VERSION__: JSON.stringify(brandMapVersion),
     __WORLD_DATA_VERSION__: JSON.stringify(worldDataVersion),
+    __UI_DATA_VERSION__: JSON.stringify(uiDataVersion),
   },
   base: '/',
   build: {
@@ -32,9 +34,30 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     // The binary serves these files under a strict CSP: never inline anything.
     assetsInlineLimit: 0,
+    // Keep all eagerly-loaded JS in the entry chunk so gzip shares one dictionary instead of
+    // splitting a second synchronous shared chunk, while Map, World, and UpdateFlow (plus their
+    // CSS files) stay lazy-loaded.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'index',
+              test: (id: string) =>
+                !id.includes('/pages/Map.svelte') &&
+                !id.includes('/pages/World.svelte') &&
+                !id.includes('/lib/map.ts') &&
+                !id.includes('/lib/world-core.ts') &&
+                !id.includes('/lib/world-atlas') &&
+                !id.includes('/components/update/'),
+            },
+          ],
+        },
+      },
+    },
   },
   server: {
-    proxy: { '/api': api, '/metrics': api, '/help': api, '/icons': api, '/world': api },
+    proxy: { '/api': api, '/metrics': api, '/help': api, '/icons': api, '/world': api, '/data': api },
     // The help glossary lives in docs/help/ (shared with the site).
     fs: { allow: ['..'] },
   },

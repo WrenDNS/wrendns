@@ -403,7 +403,7 @@
             {/if}
           </div>
         {/if}
-        <p class="legend small muted" aria-label="Legend">
+        <p class="map-legend small muted" aria-label="Legend">
           {#each HEALTH_ORDER as h (h)}
             <span class="lg {h}"><svg width="16" height="16" viewBox="-9 -9 18 18" aria-hidden="true"><path d={HEALTH_SHAPE[h]} /></svg>{HEALTH_SHORT[h]}</span>
           {/each}
@@ -514,44 +514,6 @@
     stroke: var(--border);
     stroke-width: 1.2;
   }
-  .pulse {
-    fill: none;
-    stroke-linecap: round;
-    opacity: 0.95;
-  }
-  .pulse.green {
-    stroke: var(--ok);
-  }
-  .pulse.yellow {
-    stroke: var(--warn);
-  }
-  .pulse.red {
-    stroke: var(--bad);
-  }
-  .pulse.idle {
-    stroke: var(--muted);
-  }
-  .pulse.run {
-    animation: worldflow var(--secs) linear infinite;
-    animation-delay: var(--delay);
-  }
-  .paused .pulse.run {
-    animation-play-state: paused;
-  }
-  @keyframes worldflow {
-    from {
-      stroke-dashoffset: 0;
-    }
-    to {
-      stroke-dashoffset: calc(var(--period) * -1);
-    }
-  }
-  /* Reduced motion: nothing moves, whatever the script thinks. */
-  @media (prefers-reduced-motion: reduce) {
-    .pulse.run {
-      animation: none;
-    }
-  }
   /* The drawing is scaled to the page's width; --k undoes that for text, so a label is the page's
      label size (not a size that grows with the window) and its halo keeps the same width. */
   .ratelabel {
@@ -611,49 +573,6 @@
   .marker.idle .diamond {
     stroke: var(--muted);
   }
-  .legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 14px;
-    align-items: center;
-    margin: 10px 0 0;
-  }
-  .lg {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-  .lg path {
-    fill: none;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke: currentColor;
-  }
-  .lg svg {
-    min-width: 0;
-  }
-  .lg.green {
-    color: var(--ok-strong);
-  }
-  .lg.yellow {
-    color: var(--warn-strong);
-  }
-  .lg.red {
-    color: var(--bad-strong);
-  }
-  .lg.idle,
-  .lg.marker-lg {
-    color: var(--muted);
-  }
-  .tabletitle {
-    font-size: 14px;
-    margin: 4px 0 8px;
-  }
-  .tablewrap {
-    overflow-x: auto;
-    margin-bottom: 14px;
-  }
   table {
     width: 100%;
     border-collapse: collapse;
@@ -665,10 +584,6 @@
     text-align: left;
     padding: 5px 8px;
     border-bottom: 1px solid var(--surface-2);
-  }
-  .num {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
   }
   .attribution {
     margin: 12px 0 0;
