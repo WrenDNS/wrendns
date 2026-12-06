@@ -121,6 +121,7 @@ pub(crate) struct PendingMoveSlug {
     pub(crate) target_cluster_name: String,
     pub(crate) expires_in_s: u32,
     pub(crate) received_at: Instant,
+    pub(crate) received_unix: u64,
 }
 
 impl PendingMoveSlug {
@@ -129,6 +130,13 @@ impl PendingMoveSlug {
     pub(crate) fn remaining_secs(&self) -> u32 {
         let elapsed = u32::try_from(self.received_at.elapsed().as_secs()).unwrap_or(u32::MAX);
         self.expires_in_s.saturating_sub(elapsed)
+    }
+
+    /// Unix timestamp in seconds when this move expires by this node's clock.
+    #[must_use]
+    pub(crate) fn expires_at_unix(&self) -> u64 {
+        self.received_unix
+            .saturating_add(u64::from(self.expires_in_s))
     }
 
     /// True once `expires_in_s` has elapsed since the latest notice for this move arrived.
@@ -213,6 +221,7 @@ impl std::fmt::Debug for ActiveRuntime {
 #[derive(Debug, Default)]
 pub(crate) struct CloudRuntime {
     active: RwLock<Option<Arc<ActiveRuntime>>>,
+    pub(crate) api: super::api::ApiState,
 }
 
 impl CloudRuntime {
@@ -460,6 +469,38 @@ impl CloudRuntime {
         let active = self.active()?;
         let guard = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
         guard.pending_move.clone().filter(|m| !m.expired())
+    }
+
+    /// Notice text set if the tunnel received `Close{removed}` while a `MoveSlugConfirm` was in
+    /// flight (`spec/14` §4.5).
+    #[must_use]
+    pub(crate) fn slug_may_have_moved(&self) -> Option<String> {
+        let active = self.active()?;
+        let guard = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.slug_may_have_moved.clone()
+    }
+
+    /// True when the active tunnel is up and the broker confirmed this primary's lease (`ok`).
+    #[must_use]
+    pub(crate) fn is_lease_ok(&self) -> bool {
+        self.active().is_some_and(|a| {
+            let snap = a.tunnel.status.snapshot();
+            snap.state == State::Up && snap.lease_status == "ok"
+        })
+    }
+
+    /// Wakes a backed-off or stopped tunnel and clears in-flight renewal retry gates (admin
+    /// "Retry now", `spec/14` §4.5, §8.2).
+    pub(crate) fn trigger_retry(&self) -> bool {
+        let Some(active) = self.active() else {
+            return false;
+        };
+        {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.renew_in_flight = false;
+        }
+        active.tunnel.retry_now();
+        true
     }
 
     /// Sends a node admin's `MoveSlugConfirm` (`confirm` or `decline`, `spec/14` §4.5).
@@ -1393,6 +1434,7 @@ fn on_move_slug_request(active: &Arc<ActiveRuntime>, req: MoveSlugRequest) {
         target_cluster_name: req.target_cluster_name,
         expires_in_s: req.expires_in_s,
         received_at: Instant::now(),
+        received_unix: unix_now(),
     });
 }
 

@@ -128,6 +128,13 @@ pub const SCOPES: &[(&str, &str)] = &[
         "cmdb:writeback",
         "write the CMDB companion's display hint for a device (its confirmed name and class, shown beside the configured name)",
     ),
+    // REQ: CLD-901, CLD-902 (T36.4, T36.5; `spec/13` §3.1, §3.2) — read-only WrenDNS Cloud
+    // status (link state, tunnel health, grouped fingerprint, certificate validity, removals, node
+    // names); never keys or tokens, and no write scope exists for agents.
+    (
+        "cloud:read",
+        "read WrenDNS Cloud link, tunnel, certificate, removal, and node-name status (never keys or tokens)",
+    ),
     (
         "cluster:admin",
         "promote a node to primary; change the staged-rollout settings; promote or abort a rollout; pin and unpin the cluster",
@@ -297,6 +304,11 @@ pub fn required(method: &Method, path: &str) -> Need {
             // rollout (MCP `update_status`).
             | "/api/v1/updates" => {
                 return Need::Scope("config:read");
+            }
+            // REQ: CLD-901, CLD-902 (T36.4, T36.5; `spec/13` §3.1) — WrenDNS Cloud status read
+            // (MCP `cloud_status`). Every other `/api/v1/cloud/*` route is refused (`never_for_agents`).
+            "/api/v1/cloud/status" => {
+                return Need::Scope("cloud:read");
             }
             // REQ: DSC-918 (T31.9b, ADR-1118) - the observation feed (no default or wildcard grant).
             "/api/v1/observations"
@@ -479,9 +491,18 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // admin only, never agent tokens whatever their scopes.
     let dhcp_actions = p == "/api/v1/dhcp/check"
         || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"));
+    // REQ: CLD-901, CLD-902 (T36.5; ADR-1048 point 5, `spec/13` §3.2) — WrenDNS Cloud Link,
+    // Unlink, Make a new cloud key, MoveSlugConfirm, Retry, and `[cloud]` guarded settings are
+    // admin-only, LAN-only, and never for agent tokens whatever their scopes; only
+    // `GET /api/v1/cloud/status` is readable with `cloud:read`.
+    let cloud_non_status = p == "/api/v1/cloud"
+        || (p.starts_with("/api/v1/cloud/")
+            && !(p == "/api/v1/cloud/status"
+                && (*method == Method::GET || *method == Method::HEAD)));
     ((secret || pihole || providers) && write)
         || updates
         || dhcp_actions
+        || cloud_non_status
         || provider_records
         || (guarded && *method != Method::GET && *method != Method::HEAD)
         // The read of one pending change (T27.14b) names the staged addresses and probe errors.

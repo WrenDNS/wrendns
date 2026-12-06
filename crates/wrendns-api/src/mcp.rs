@@ -1025,6 +1025,13 @@ pub fn tools() -> Vec<Tool> {
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("updates".into(), "/api/v1/updates".into())]),
         },
+        // REQ: CLD-901, CLD-902 (T36.4, T36.5; `spec/13` §3.1, §3.2; `spec/14` §13)
+        Tool {
+            name: "cloud_status",
+            description: "Read-only. WrenDNS Cloud link, tunnel, certificate, and cluster state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, and relay opt-ins. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("cloud".into(), "/api/v1/cloud/status".into())]),
+        },
         Tool {
             name: "plan_update_cluster",
             description: "Read-only. Nothing is planned for apply_plan and nothing changes. The plan an update of the cluster would follow now, made by the primary: from and to per node, the order (canaries, replicas, witnesses, the primary last), the nodes not updated and why (up to date, container or Helm, no helper, updates off, offline or in maintenance as warnings), the release notes link and the index's date, the blockers (pinned, a configuration bake, a drill, too few nodes), and whether DNS stops (a single node). Propose it to an admin with the numbers: the start is their click in the web UI with their password; apply_plan refuses an update plan for every agent token. Needs config:read.",

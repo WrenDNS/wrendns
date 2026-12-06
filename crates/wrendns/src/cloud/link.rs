@@ -1200,18 +1200,15 @@ impl PortalClient {
         ))
     }
 
-    /// Runs the full RFC 8628 device-code link exchange (`Request 1` + `Request 2` polling loop)
-    /// against `portal_base` (`spec/14` §4.4).
-    #[allow(clippy::too_many_lines)] // follows spec/14 §4.4 Request 1 + polling state machine
-    pub(crate) async fn exchange_device_code(
+    /// Request 1 (`POST <base>device_authorization`, `spec/14` §4.4): validates `portal_base` and
+    /// `request_input`, posts the device-authorization form, and returns the parsed user code and
+    /// verification URLs.
+    pub(crate) async fn request_device_code(
         &self,
         portal_base: &str,
         request_input: &LinkRequestInput,
-        own_spki: &[u8],
-        full_members: &[String],
-        clock: &dyn Clock,
         observer: &mut impl ExchangeObserver,
-    ) -> Result<LinkSuccess, ExchangeError> {
+    ) -> Result<DeviceAuthResponse, ExchangeError> {
         if !portal_base_ok(portal_base) {
             return Err(ExchangeError::Refused(
                 "portal base URL must be an https host URL ending in / with no IP literal, query, fragment, or userinfo"
@@ -1220,9 +1217,7 @@ impl PortalClient {
         }
         let req_json = build_link_request(request_input)?;
         let param = link_request_param(&req_json);
-        let requested_ids = request_input.requested_ids();
 
-        // Request 1: POST <base>device_authorization
         let auth_url = format!("{portal_base}device_authorization");
         let auth_body =
             format!("client_id={CLIENT_ID}&scope={SCOPE_LINK}&link_request={param}").into_bytes();
@@ -1230,8 +1225,24 @@ impl PortalClient {
             .start_device_authorization(&auth_url, portal_base, auth_body, observer)
             .await?;
         observer.on_device_code(&dev_auth);
+        Ok(dev_auth)
+    }
 
-        // Request 2: polling loop against POST <base>token
+    /// Request 2 (`POST <base>token`, `spec/14` §4.4): polls the portal for `dev_auth` honoring
+    /// `interval`, `slow_down` (+5 s), `429 Retry-After`, `expires_in`, and the 3-failure
+    /// `link_unreachable` cap until confirmed or ended.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(crate) async fn poll_device_code(
+        &self,
+        portal_base: &str,
+        dev_auth: &DeviceAuthResponse,
+        request_input: &LinkRequestInput,
+        own_spki: &[u8],
+        full_members: &[String],
+        clock: &dyn Clock,
+        observer: &mut impl ExchangeObserver,
+    ) -> Result<LinkSuccess, ExchangeError> {
+        let requested_ids = request_input.requested_ids();
         let token_url = format!("{portal_base}token");
         let poll_body = format!(
             "grant_type={}&device_code={}&client_id={CLIENT_ID}",
@@ -1300,6 +1311,32 @@ impl PortalClient {
                 }
             }
         }
+    }
+
+    /// Runs the full RFC 8628 device-code link exchange (`Request 1` + `Request 2` polling loop)
+    /// against `portal_base` (`spec/14` §4.4).
+    pub(crate) async fn exchange_device_code(
+        &self,
+        portal_base: &str,
+        request_input: &LinkRequestInput,
+        own_spki: &[u8],
+        full_members: &[String],
+        clock: &dyn Clock,
+        observer: &mut impl ExchangeObserver,
+    ) -> Result<LinkSuccess, ExchangeError> {
+        let dev_auth = self
+            .request_device_code(portal_base, request_input, observer)
+            .await?;
+        self.poll_device_code(
+            portal_base,
+            &dev_auth,
+            request_input,
+            own_spki,
+            full_members,
+            clock,
+            observer,
+        )
+        .await
     }
 
     async fn start_device_authorization(

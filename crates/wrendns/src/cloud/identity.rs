@@ -86,7 +86,7 @@ fn binding_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// The time source, injected so renewal and date checks are tested without waiting.
-pub(crate) trait Clock {
+pub(crate) trait Clock: Send + Sync {
     /// Unix seconds.
     fn now_unix(&self) -> u64;
 }

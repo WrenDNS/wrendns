@@ -4072,6 +4072,11 @@ impl Backend for Federated {
     fn secrets_over_http_allowed(&self) -> bool {
         self.local.secrets_over_http_allowed()
     }
+    // REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status and guarded actions run on this
+    // node's local cloud runtime (which enforces primary/member authority itself).
+    fn cloud_backend(&self) -> Option<&dyn wrendns_api::cloud_api::CloudBackend> {
+        self.local.cloud_backend()
+    }
     // REQ: API-902 (T27.13, ADR-956 §5) — guarded changes are node-local: the engine on this node
     // forwards a request for another node itself (only the primary does), over the cluster
     // channel with a signed assertion; nothing here gathers or fans out.

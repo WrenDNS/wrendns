@@ -7,6 +7,7 @@
 //! nothing here is called from the rest of the binary yet.
 
 // REQ: CLD-902 — the identity store and link helpers; later steps wire remaining surfaces.
+pub(crate) mod api;
 #[allow(dead_code)]
 pub(crate) mod binding;
 pub(crate) mod cli;

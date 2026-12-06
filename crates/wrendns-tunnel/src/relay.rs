@@ -374,6 +374,12 @@ pub struct Net {
     prefix: u8,
 }
 
+impl std::fmt::Display for Net {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.addr, self.prefix)
+    }
+}
+
 impl Net {
     /// Parses `a.b.c.d/n` or an IPv6 prefix. A prefix shorter than /8 (IPv4) or /32 (IPv6) is
     /// refused, so a mistyped `0.0.0.0/0` cannot refuse every stream (§12.2).

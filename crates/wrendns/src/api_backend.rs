@@ -5137,6 +5137,11 @@ impl Backend for ApiBackend {
         self.src.config.load().api.allow_secrets_over_http
     }
 
+    // REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status and guarded admin operations.
+    fn cloud_backend(&self) -> Option<&dyn wrendns_api::cloud_api::CloudBackend> {
+        Some(self)
+    }
+
     // REQ: API-902 (T27.13, ADR-956) — guarded changes: the node's engine does the work; the routes
     // have checked who is asking.
     fn guarded_status(
@@ -6384,6 +6389,101 @@ fn owner_of_write(
             .hint("Upgrade the member named, then set the owner again. DNS is unaffected."));
     }
     Ok(owner)
+}
+
+// REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status and guarded admin operations backed
+// by `CloudRuntime` + `cloud::sync`.
+impl wrendns_api::cloud_api::CloudBackend for ApiBackend {
+    fn cloud_status(
+        &self,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::api::build_status(src).await })
+    }
+
+    fn cloud_remote_guarded_allowed(&self) -> bool {
+        let cfg = self.src.config.load();
+        self.src
+            .cloud
+            .api
+            .relay_policy(std::path::Path::new(cfg.node.data_dir.as_str()))
+            .allow_remote_guarded
+    }
+
+    fn cloud_remote_admin_allowed(&self) -> bool {
+        let cfg = self.src.config.load();
+        self.src
+            .cloud
+            .api
+            .relay_policy(std::path::Path::new(cfg.node.data_dir.as_str()))
+            .allow_remote_admin
+    }
+
+    fn cloud_link_start(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_api::CloudLinkStartRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudLinkStartResponse, Problem>>
+    {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::api::start_link(src, caller, req).await })
+    }
+
+    fn cloud_link_poll(
+        &self,
+        attempt_id: String,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudLinkPollResponse, Problem>>
+    {
+        let res = crate::cloud::api::poll_link(&self.src, &attempt_id);
+        Box::pin(std::future::ready(res))
+    }
+
+    fn cloud_unlink(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_api::CloudActionRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudUnlinkResponse, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::api::unlink(src, caller, req).await })
+    }
+
+    fn cloud_new_key(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_api::CloudActionRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudNewKeyResponse, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::api::make_new_key(src, caller, req).await })
+    }
+
+    fn cloud_move_slug(
+        &self,
+        _caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_api::CloudMoveSlugRequestBody,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudMoveSlugResponse, Problem>>
+    {
+        let res = crate::cloud::api::move_slug(&self.src, req);
+        Box::pin(std::future::ready(res))
+    }
+
+    fn cloud_retry(
+        &self,
+        _caller: wrendns_api::cloud_api::CloudCaller,
+        _req: wrendns_api::cloud_api::CloudActionRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudRetryResponse, Problem>> {
+        let res = crate::cloud::api::retry_now(&self.src);
+        Box::pin(std::future::ready(res))
+    }
+
+    fn cloud_update_settings(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_api::CloudSettingsRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudSettingsResponse, Problem>>
+    {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::api::update_settings(src, caller, req).await })
+    }
 }
 
 /// The `state.db` kind for an API kind.

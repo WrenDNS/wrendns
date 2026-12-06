@@ -4052,6 +4052,471 @@
         }
       }
     },
+    "/api/v1/cloud/key/new": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Generate a fresh Ed25519 cloud key on this node (\"Make a new cloud key\").",
+        "description": "Manual recovery for `cloud_node_removed` or `key_in_use` (`spec/14` §4, §8.2): replaces the\nnode-local key and deletes the mismatched certificate. On a replica whose primary holds a\nconfirmed lease, requests a `first` certificate through the primary (`pending` until confirmed\nin the portal); on a primary or sole member, instructs the admin to link again by device code.\nNever automatic, admin interactive LAN session only, never for agent tokens.",
+        "operationId": "cloud_new_key",
+        "requestBody": {
+          "description": "Optional confirmation phrase and audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New cloud key generated; returns its grouped 8x8 fingerprint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudNewKeyResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Node is a witness or ephemeral pod.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/link/poll/{attempt_id}": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Poll the progress of an active WrenDNS Cloud device-code link attempt.",
+        "description": "Returns `pending`, `complete`, `expired`, or `error` (with typed portal error codes and whether\n\"Make a new cloud key\" is offered). Admin interactive LAN session only; never reachable by\nagent tokens (`403 agent_not_allowed`) or over the cloud relay without explicit opt-in.",
+        "operationId": "cloud_link_poll",
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "description": "Attempt identifier returned by POST /api/v1/cloud/link/start.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current status of the device-code link attempt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudLinkPollResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No link attempt with that ID (unknown or cleared by restart).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/link/start": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Start an RFC 8628 device-code link attempt with WrenDNS Cloud.",
+        "description": "Runs on the cluster primary (refuses standalone nodes, replicas, emergency primaries, witnesses,\nand clusters with a member missing the `cloud` gate feature). Queries reachable full members\nfor their cloud SPKI fingerprints, requests a device code from the portal, and polls in the\nbackground until confirmed, declined, or expired. Admin interactive LAN session only; refused\nfor agent tokens (`403 agent_not_allowed`) and over the cloud relay (`403 remote_not_allowed`)\nunless explicitly opted in.",
+        "operationId": "cloud_link_start",
+        "requestBody": {
+          "description": "Optional staging portal URL override and audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudLinkStartRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Device code and member key fingerprints to confirm in the portal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudLinkStartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid portal URL or malformed request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Cluster cannot link now (standalone, replica, emergency primary, upgrade gate holding, or another attempt is running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/move-slug": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Confirm or decline a standing WrenDNS Cloud Move slug request.",
+        "description": "Sends `MoveSlugConfirm` (`confirm` or `decline`) up this confirmed member's tunnel (`spec/14`\n§4.5). When the broker answers `move_applied`, records the `slug_moved` unlink marker in\n`cloud_binding` through the primary. Admin interactive LAN session only; never reachable by\nagent tokens (`403 agent_not_allowed`).",
+        "operationId": "cloud_move_slug",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudMoveSlugRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "MoveSlugConfirm queued on the tunnel.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudMoveSlugResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid move_id or decision (must be `confirm` or `decline`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No matching standing MoveSlugRequest on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/retry": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Trigger an immediate WrenDNS Cloud retry (\"Retry now\").",
+        "description": "Clears wait gates for `csr_refused` / `countersign_refused` certificate requests and wakes a\nbacked-off or stopped tunnel (`cloud_node_removed`) to attempt a fresh dial immediately\n(`spec/14` §4.5, §8.2). Admin interactive LAN session only; never reachable by agent tokens\n(`403 agent_not_allowed`).",
+        "operationId": "cloud_retry",
+        "requestBody": {
+          "description": "Optional audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Retry triggered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudRetryResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Node is not linked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/settings": {
+      "put": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Update guarded WrenDNS Cloud settings (`[cloud] lan_networks` and node-local relay opt-ins).",
+        "description": "Updates the replicated `[cloud] lan_networks` list (stored as `cloud_settings` behind the\n`Feature::Cloud` upgrade gate; config files win when they set `cloud.lan_networks`) and/or\nthis node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin\ninteractive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the\ncloud relay (`403 remote_not_allowed`) unless opted in.",
+        "operationId": "cloud_update_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated WrenDNS Cloud settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSettingsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid CIDR or prefix shorter than IPv4 /8 or IPv6 /32.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Config files set `cloud.lan_networks`, node is not primary, or a cluster member lacks `Feature::Cloud`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/status": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Read WrenDNS Cloud link, tunnel, certificate, removal, and node-name status.",
+        "description": "Returns whether this node is linked to WrenDNS Cloud, tunnel health and cipher suite, grouped\n8x8 cloud key fingerprint, certificate validity and two-thirds-life renewal timestamp, lease\nverdict, pending disconnects or slug moves, member removals, node-name sync results, configured\nLAN refusal networks, and node-local relay opt-ins. Never returns private keys, tokens, or raw\nDER bytes. Readable by viewers and by agents with the `cloud:read` scope (MCP `cloud_status`).",
+        "operationId": "cloud_status",
+        "responses": {
+          "200": {
+            "description": "Current WrenDNS Cloud status on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent token lacks the `cloud:read` scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/unlink": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Unlink this cluster from WrenDNS Cloud.",
+        "description": "Commits the `unlink` marker to `cloud_binding` on the primary (allowed on an emergency primary\ntoo) so every full member sends `Disconnect{unlink}` on its tunnel and deletes its local cloud\nkey only once the broker confirms denial (`Close{removed}` or `certificate_revoked`). Admin\ninteractive LAN session only; never reachable by agent tokens (`403 agent_not_allowed`).",
+        "operationId": "cloud_unlink",
+        "requestBody": {
+          "description": "Optional confirmation phrase and audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Unlink marker committed and Disconnect queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudUnlinkResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Node is not linked or not the primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cluster": {
       "get": {
         "tags": [
@@ -21803,6 +22268,740 @@
             "format": "int64",
             "description": "Answered by an upstream.",
             "minimum": 0
+          }
+        }
+      },
+      "CloudActionRequest": {
+        "type": "object",
+        "description": "Request body for admin-only cloud actions (`unlink`, `key/new`, `retry`).",
+        "properties": {
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudLinkMemberPreview": {
+        "type": "object",
+        "description": "Member fingerprint summary shown while confirming a device-code link attempt (`spec/14` §4.4).",
+        "required": [
+          "nodeId",
+          "name"
+        ],
+        "properties": {
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Grouped 8x8 SHA-256 fingerprint of the member's cloud key, or null if it did not answer."
+          },
+          "name": {
+            "type": "string",
+            "description": "Validated node name label, or empty if invalid/colliding."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID."
+          }
+        }
+      },
+      "CloudLinkPollResponse": {
+        "type": "object",
+        "description": "Response body for `GET /api/v1/cloud/link/poll/{attempt_id}`.",
+        "required": [
+          "attemptId",
+          "status",
+          "offersNewKey"
+        ],
+        "properties": {
+          "attemptId": {
+            "type": "string",
+            "description": "Attempt identifier from `POST /api/v1/cloud/link/start`."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable error text when `status` is `expired` or `error`."
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Typed error code when `status` is `expired` or `error` (e.g. `access_denied`, `key_in_use`)."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudMemberStatus"
+            },
+            "description": "Per-member states returned by the portal once `status == \"complete\"`."
+          },
+          "notice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest non-fatal progress notice (e.g. waiting for confirmation or portal rate-limit wait)."
+          },
+          "offersNewKey": {
+            "type": "boolean",
+            "description": "True when the error calls for the admin-only \"Make a new cloud key\" action (`key_denied` or\n`key_in_use`)."
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound slug once `status == \"complete\"`."
+          },
+          "status": {
+            "type": "string",
+            "description": "Attempt state: `pending`, `complete`, `expired`, or `error`."
+          },
+          "suffix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound suffix once `status == \"complete\"`."
+          },
+          "tenantId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound tenant ID once `status == \"complete\"`."
+          },
+          "tunnelHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound tunnel host once `status == \"complete\"`."
+          }
+        }
+      },
+      "CloudLinkStartRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/link/start`.",
+        "properties": {
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase (`<node> cloud-link`)."
+          },
+          "portalBase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional non-production portal base HTTPS URL (host name, ending in `/`)."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudLinkStartResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/link/start`.",
+        "required": [
+          "attemptId",
+          "userCode",
+          "verificationUri",
+          "verificationUriComplete",
+          "expiresIn",
+          "interval",
+          "fingerprint",
+          "members"
+        ],
+        "properties": {
+          "attemptId": {
+            "type": "string",
+            "description": "Opaque identifier used to poll `GET /api/v1/cloud/link/poll/{attempt_id}`."
+          },
+          "expiresIn": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lifetime of the user code in seconds (1..=600).",
+            "minimum": 0
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "Grouped 8x8 SHA-256 fingerprint of the linking primary's cloud key."
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Recommended polling interval in seconds.",
+            "minimum": 0
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudLinkMemberPreview"
+            },
+            "description": "Cluster full members included in the link request and any fingerprints they reported."
+          },
+          "userCode": {
+            "type": "string",
+            "description": "Verbatim RFC 8628 user code to enter in the portal confirmation page."
+          },
+          "verificationUri": {
+            "type": "string",
+            "description": "Verification URL to open in a browser."
+          },
+          "verificationUriComplete": {
+            "type": "string",
+            "description": "Verification URL pre-filled with the user code."
+          }
+        }
+      },
+      "CloudMemberStatus": {
+        "type": "object",
+        "description": "Observed cloud registration state for one cluster member (`spec/14` §4 \"The register\").",
+        "required": [
+          "nodeId",
+          "state"
+        ],
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID."
+          },
+          "state": {
+            "type": "string",
+            "description": "Registration state (`confirmed`, `named`, `pending`, `denied`, `needs_new_key`, or\n`unknown (<state>)`)."
+          }
+        }
+      },
+      "CloudMoveSlugRequestBody": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/move-slug`.",
+        "required": [
+          "moveId",
+          "decision"
+        ],
+        "properties": {
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase (`<node> cloud-move-slug`)."
+          },
+          "decision": {
+            "type": "string",
+            "description": "Administrator decision: `\"confirm\"` or `\"decline\"`."
+          },
+          "moveId": {
+            "type": "string",
+            "description": "32-character lowercase hexadecimal `move_id` from the standing `MoveSlugRequest`."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudMoveSlugResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/move-slug`.",
+        "required": [
+          "moveId",
+          "decision",
+          "queued",
+          "message"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "description": "Decision submitted (`confirm` or `decline`)."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable summary."
+          },
+          "moveId": {
+            "type": "string",
+            "description": "32-character lowercase hexadecimal `move_id`."
+          },
+          "queued": {
+            "type": "boolean",
+            "description": "True once `MoveSlugConfirm` has been queued on the tunnel."
+          }
+        }
+      },
+      "CloudNewKeyResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/key/new` (\"Make a new cloud key\").",
+        "required": [
+          "fingerprint",
+          "requestedFirst",
+          "needsRelink",
+          "message"
+        ],
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "description": "Grouped 8x8 SHA-256 fingerprint of the newly generated cloud key."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable next step for the administrator."
+          },
+          "needsRelink": {
+            "type": "boolean",
+            "description": "True when this node is the primary or sole member and must link again by device code."
+          },
+          "requestedFirst": {
+            "type": "boolean",
+            "description": "True when this replica immediately requested a `first` certificate through the primary."
+          }
+        }
+      },
+      "CloudNodeNameStatus": {
+        "type": "object",
+        "description": "Name-sync status for one full cluster member (`spec/14` §4 \"Node names\", §4.5).",
+        "required": [
+          "nodeId",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Member label sent for `<node>.<slug>.<suffix>`, or empty when invalid/colliding."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID."
+          },
+          "result": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest per-entry result code (`name_applied`, `name_invalid`, `name_reserved`,\n`name_taken`, `name_unknown`, `name_removed`, or `unknown (<code>)`), or null if pending."
+          }
+        }
+      },
+      "CloudPendingMoveSlug": {
+        "type": "object",
+        "description": "Standing `MoveSlugRequest` waiting for a node admin's confirmation or decline (`spec/14` §4.5).",
+        "required": [
+          "moveId",
+          "slug",
+          "targetClusterId",
+          "targetClusterName",
+          "expiresAt"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix timestamp in seconds when this move notice expires by this node's clock.",
+            "minimum": 0
+          },
+          "moveId": {
+            "type": "string",
+            "description": "32-character lowercase hexadecimal move identifier minted by the portal."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Slug requested to move away from this cluster."
+          },
+          "targetClusterId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal cluster ID of the destination cluster."
+          },
+          "targetClusterName": {
+            "type": "string",
+            "description": "Human-readable display name of the destination cluster (untrusted input; escape on render)."
+          }
+        }
+      },
+      "CloudRemovalStatus": {
+        "type": "object",
+        "description": "Latest cloud answer recorded for a member removed from the cluster registry (`spec/14` §9).",
+        "required": [
+          "nodeId"
+        ],
+        "properties": {
+          "latestAnswer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest `MemberRemovedResult` code (`removal_applied`, `removal_held`, `removal_refused`,\n`removal_unknown`, `store_unavailable`), or null while unanswered."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID of the removed member."
+          }
+        }
+      },
+      "CloudRetryResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/retry`.",
+        "required": [
+          "retried",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Human-readable summary."
+          },
+          "retried": {
+            "type": "boolean",
+            "description": "True when a retry or immediate redial was triggered."
+          }
+        }
+      },
+      "CloudSettingsRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/cloud/settings`.",
+        "properties": {
+          "allowRemoteAdmin": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Node-local opt-in allowing non-guarded admin routes over the cloud relay. Omit to leave\nunchanged."
+          },
+          "allowRemoteGuarded": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Node-local opt-in allowing guarded actions over the cloud relay. Omit to leave unchanged."
+          },
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase (`<node> cloud-settings`)."
+          },
+          "lanNetworks": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Replicated `[cloud] lan_networks` CIDRs refused on relayed streams (IPv4 `/8..=32`, IPv6\n`/32..=128`, up to 64 entries). Omit to leave unchanged."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudSettingsResponse": {
+        "type": "object",
+        "description": "Response body for `PUT /api/v1/cloud/settings`.",
+        "required": [
+          "lanNetworks",
+          "effectiveLanNetworks",
+          "allowRemoteAdmin",
+          "allowRemoteGuarded"
+        ],
+        "properties": {
+          "allowRemoteAdmin": {
+            "type": "boolean",
+            "description": "Active node-local `allow_remote_admin` opt-in."
+          },
+          "allowRemoteGuarded": {
+            "type": "boolean",
+            "description": "Active node-local `allow_remote_guarded` opt-in."
+          },
+          "effectiveLanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`)."
+          },
+          "lanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Stored `[cloud] lan_networks` CIDRs."
+          }
+        }
+      },
+      "CloudStatus": {
+        "type": "object",
+        "description": "Current WrenDNS Cloud status on this node (`GET /api/v1/cloud/status`, MCP `cloud_status`).\n\nContains metadata, health, tunnel metrics, and grouped key fingerprints only; never contains\nprivate keys, enrolment tokens, or raw DER material.",
+        "required": [
+          "linked",
+          "nonProductionCloud",
+          "tunnelUp",
+          "tunnelState",
+          "renewOnly",
+          "healthReasons",
+          "pendingDisconnect",
+          "removals",
+          "nodeNames",
+          "members",
+          "lanNetworks",
+          "effectiveLanNetworks",
+          "allowRemoteAdmin",
+          "allowRemoteGuarded"
+        ],
+        "properties": {
+          "allowRemoteAdmin": {
+            "type": "boolean",
+            "description": "Node-local opt-in allowing non-guarded admin routes over the cloud relay (default false)."
+          },
+          "allowRemoteGuarded": {
+            "type": "boolean",
+            "description": "Node-local opt-in allowing guarded actions over the cloud relay (default false)."
+          },
+          "certNotAfter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Leaf cloud certificate `notAfter` in Unix seconds, when a certificate is stored.",
+            "minimum": 0
+          },
+          "certNotBefore": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Leaf cloud certificate `notBefore` in Unix seconds, when a certificate is stored.",
+            "minimum": 0
+          },
+          "clockOffsetSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Broker clock minus this node's clock in seconds (display only; never used to sign)."
+          },
+          "effectiveLanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`)."
+          },
+          "healthReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Active cloud health reason codes (always degraded, never severe; DNS unaffected)."
+          },
+          "keyFingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars."
+          },
+          "lanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Configured `[cloud] lan_networks` CIDRs refused on relayed streams."
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest human-readable cloud error or status detail, when any."
+          },
+          "leaseStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest `HeartbeatAck.lease_status` code from the broker (`ok`, `unconfirmed`, or refusal)."
+          },
+          "linked": {
+            "type": "boolean",
+            "description": "True when this node holds a stored cluster binding to WrenDNS Cloud."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudMemberStatus"
+            },
+            "description": "Full cluster members and their cloud enrolment states."
+          },
+          "nodeNames": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudNodeNameStatus"
+            },
+            "description": "Per-member `<node>` label sync results from the latest `NodeNamesResult`."
+          },
+          "nonProductionCloud": {
+            "type": "boolean",
+            "description": "True when `portalBase` points to a non-production staging cloud (`spec/14` §4.4)."
+          },
+          "pendingDisconnect": {
+            "type": "boolean",
+            "description": "True when a `Disconnect` is queued waiting for broker confirmation before key deletion."
+          },
+          "pendingMoveSlug": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudPendingMoveSlug",
+                "description": "Active `MoveSlugRequest` waiting for an admin's confirm or decline, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "portalBase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Portal base URL used for linking (`https://dns.wrendns.com/link/v1/` in production)."
+          },
+          "removals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudRemovalStatus"
+            },
+            "description": "Member removals reported to the cloud and their latest answers."
+          },
+          "renewAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Scheduled two-thirds-life renewal timestamp in Unix seconds, when a certificate is stored.",
+            "minimum": 0
+          },
+          "renewOnly": {
+            "type": "boolean",
+            "description": "True when the tunnel is currently operating in renew-only mode (`spec/14` §4.1)."
+          },
+          "roundTripMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Latest heartbeat round-trip time in milliseconds (`spec/14` §5, §13).",
+            "minimum": 0
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Cluster slug bound in WrenDNS Cloud when linked."
+          },
+          "suffix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tenant domain suffix (e.g. `wrendns.net`) when linked."
+          },
+          "suite": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Negotiated TLS 1.3 cipher suite name when connected (`spec/14` §2.1, §13)."
+          },
+          "tenantId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "32-character lowercase hexadecimal tenant ID when linked."
+          },
+          "tunnelHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Outbound tunnel host (`tunnel.<suffix>`) when linked."
+          },
+          "tunnelState": {
+            "type": "string",
+            "description": "Tunnel lifecycle state (`off`, `connecting`, `up`, `backoff`, `stopped`)."
+          },
+          "tunnelUp": {
+            "type": "boolean",
+            "description": "True while the outbound tunnel is up and heartbeating."
+          }
+        }
+      },
+      "CloudUnlinkResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/unlink`.",
+        "required": [
+          "unlinking",
+          "slug",
+          "disconnectPending",
+          "message"
+        ],
+        "properties": {
+          "disconnectPending": {
+            "type": "boolean",
+            "description": "True while this node waits for the broker to confirm `Disconnect` before deleting its key."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable summary of what happened."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Slug being unlinked."
+          },
+          "unlinking": {
+            "type": "boolean",
+            "description": "True once the `unlink` marker is committed to `cloud_binding`."
           }
         }
       },
@@ -42628,6 +43827,10 @@
     {
       "name": "dhcp",
       "description": "REQ: OPS-008 (T51.3, ADR-1132) - the DHCPv4 server's configuration: pools and reservations. This build stores and validates them; it serves no address."
+    },
+    {
+      "name": "cloud",
+      "description": "REQ: CLD-901, CLD-902 (T36.4, T36.5; ADR-1047, ADR-1048, ADR-1120) — WrenDNS Cloud status (`cloud:read` for MCP) and guarded LAN-only admin actions (Link, Unlink, Make a new cloud key, MoveSlugConfirm, Retry, `[cloud]` settings); never for agent tokens."
     },
     {
       "name": "agents",

@@ -289,7 +289,96 @@ static REAL: &[Row] = &[
         weakens: always,
         test_only: false,
     },
+    // REQ: CLD-902, API-902 (T36.5; ADR-1048 point 5, ADR-956, ADR-1120) - linking this cluster
+    // to WrenDNS Cloud opens an outbound tunnel to the cloud broker; admin-only, guarded, never for
+    // agents.
+    Row {
+        id: CLOUD_LINK,
+        label: "Link cluster to WrenDNS Cloud",
+        paths: &[],
+        mode: Mode::Action,
+        proof: None,
+        weakens: always,
+        test_only: false,
+    },
+    // REQ: CLD-902, API-902 (T36.5; ADR-1048 point 5, ADR-956, ADR-1120) - unlinking marks the
+    // cluster binding and sends Disconnect from each full member; admin-only, guarded, never for
+    // agents.
+    Row {
+        id: CLOUD_UNLINK,
+        label: "Unlink cluster from WrenDNS Cloud",
+        paths: &[],
+        mode: Mode::Action,
+        proof: None,
+        weakens: never,
+        test_only: false,
+    },
+    // REQ: CLD-902, API-902 (T36.5; ADR-1117 p35, p62, ADR-956) - replacing this node's cloud key
+    // after removal or key_in_use; admin-only, guarded, never automatic, never for agents.
+    Row {
+        id: CLOUD_NEW_KEY,
+        label: "Make a new cloud key",
+        paths: &[],
+        mode: Mode::Action,
+        proof: None,
+        weakens: always,
+        test_only: false,
+    },
+    // REQ: CLD-902, API-902 (T36.5; ADR-1048 point 4, ADR-1120 point 2, ADR-956) - confirming or
+    // declining a tenant admin's Move slug request on the holding cluster; admin-only, guarded,
+    // never for agents.
+    Row {
+        id: CLOUD_MOVE_SLUG,
+        label: "Confirm or decline WrenDNS Cloud slug move",
+        paths: &[],
+        mode: Mode::Action,
+        proof: None,
+        weakens: always,
+        test_only: false,
+    },
+    // REQ: CLD-901, CLD-902, API-902 (T36.4, T36.5; ADR-956, ADR-1047, ADR-1120 point 5) -
+    // `[cloud] lan_networks` (replicated `cloud_settings`) and node-local relay opt-ins
+    // (`allow_remote_admin`, `allow_remote_guarded`); turning remote opt-ins on or removing a
+    // LAN refusal range weakens safety.
+    Row {
+        id: CLOUD_SETTINGS,
+        label: "WrenDNS Cloud settings",
+        paths: &["cloud.lan_networks"],
+        mode: Mode::Immediate,
+        proof: None,
+        weakens: cloud_settings_weakened,
+        test_only: false,
+    },
 ];
+
+/// The ID of the WrenDNS Cloud link action (T36.5, CLD-902, ADR-1048).
+pub const CLOUD_LINK: &str = "cloud-link";
+
+/// The ID of the WrenDNS Cloud unlink action (T36.5, CLD-902, ADR-1048).
+pub const CLOUD_UNLINK: &str = "cloud-unlink";
+
+/// The ID of the WrenDNS Cloud key replacement action (T36.5, CLD-902, ADR-1117).
+pub const CLOUD_NEW_KEY: &str = "cloud-new-key";
+
+/// The ID of the WrenDNS Cloud move-slug confirmation action (T36.5, CLD-902, ADR-1120).
+pub const CLOUD_MOVE_SLUG: &str = "cloud-move-slug";
+
+/// The ID of the WrenDNS Cloud settings row (T36.4/T36.5, CLD-901/CLD-902, ADR-1120).
+pub const CLOUD_SETTINGS: &str = "cloud-settings";
+
+/// REQ: CLD-901, CLD-902 (ADR-1047, ADR-1120) — turning remote admin/guarded opt-ins on or
+/// dropping a configured `[cloud] lan_networks` CIDR weakens relay isolation.
+pub fn cloud_settings_weakened(old: &Value, new: &Value) -> bool {
+    let flag = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
+    if (!flag(old, "allow_remote_admin") && flag(new, "allow_remote_admin"))
+        || (!flag(old, "allow_remote_guarded") && flag(new, "allow_remote_guarded"))
+    {
+        return true;
+    }
+    let old_nets = old.get("lan_networks").map(strings).unwrap_or_default();
+    let new_nets = new.get("lan_networks").map(strings).unwrap_or_default();
+    old_nets.into_iter().any(|n| !new_nets.contains(&n))
+}
 
 /// The ID of the DHCP serving switch-on row (T51.3 stage 3, OPS-905).
 pub const DHCP_SERVE: &str = "dhcp-serve";

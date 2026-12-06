@@ -217,6 +217,12 @@ impl Tunnel {
         self.shared.redial_now.notify_waiters();
     }
 
+    /// Wakes a backed-off or stopped tunnel to attempt a fresh dial immediately (admin "Retry
+    /// now", §8.2).
+    pub fn retry_now(&self) {
+        self.shared.redial_now.notify_waiters();
+    }
+
     /// Enqueues an `identity-v1` up request (§4.5, §7.2: bounded at 64, rate-limited at 20/60 s,
     /// re-sent on new full tunnel and every 5 minutes with the same `request_id`).
     pub fn send_identity(&self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {

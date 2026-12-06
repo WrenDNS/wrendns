@@ -9,6 +9,7 @@ use super::*;
 
 mod api_910_updates;
 mod cld_901_relay;
+mod cld_902_cloud_api;
 mod flt_901_content;
 mod obs_901_map;
 mod obs_902_geoip;
@@ -50,6 +51,9 @@ struct Fake {
     oidc_returns: Mutex<Vec<crate::updates_api::UpdateOidcCallback>>,
     oidc_answer: Mutex<Option<Result<crate::updates_api::UpdateOidcReturn, Problem>>>,
     code_calls: Mutex<Vec<crate::updates_api::UpdateCodeCall>>,
+    /// REQ: CLD-901, CLD-902 (T36.5) — controllable WrenDNS Cloud state for API/MCP tests.
+    cloud_state: Mutex<Option<crate::cloud_api::CloudStatus>>,
+    cloud_calls: Mutex<Vec<String>>,
 }
 
 /// What the fake's primary did: the rollout `r1`, performed on `pi-a` for `pi-b`.
@@ -90,6 +94,9 @@ const NOW: u64 = 1_791_072_000;
 impl Backend for Fake {
     fn now_unix_seconds(&self) -> u64 {
         NOW
+    }
+    fn cloud_backend(&self) -> Option<&dyn crate::cloud_api::CloudBackend> {
+        Some(self)
     }
     // REQ: API-910 (T43.6) - the update routes: the call is recorded and answered as performed.
     fn update_operate(
@@ -2550,7 +2557,9 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 231 with OPS-008/OPS-905's /dhcp/status and /dhcp/observations (T51.3 stage 2).
     // 233 with OPS-905/OPS-008's /dhcp/check and /dhcp/leases/{mac}/release (T51.3 stage 3).
     // 234 with CLU-903/API-901's GET /dhcp/cluster (T51.6 stage 3).
-    assert_eq!(paths.len(), 234);
+    // 242 with CLD-901/CLD-902's /cloud/status, /cloud/link/start, /cloud/link/poll/{attempt_id},
+    // /cloud/unlink, /cloud/key/new, /cloud/move-slug, /cloud/retry, and /cloud/settings (T36.5 B5).
+    assert_eq!(paths.len(), 242);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
