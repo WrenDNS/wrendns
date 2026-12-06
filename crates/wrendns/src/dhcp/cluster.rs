@@ -3703,7 +3703,10 @@ mod tests {
 
         // Once peer_unproven is also in the persisted record, resume is allowed (3+ voters).
         rec.voters.insert(dhcp_node_id(&peer_unproven));
-        assert!(missing_replication_capability_for_resume(&cluster, Some(&rec)).is_empty());
+        assert_eq!(
+            missing_replication_capability_for_resume(&cluster, Some(&rec)),
+            Vec::<String>::new()
+        );
         assert_eq!(
             serving_refusal_reason_for_resume(&cluster, Some(&rec)),
             None
