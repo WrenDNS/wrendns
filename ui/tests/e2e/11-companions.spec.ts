@@ -457,3 +457,174 @@ test('api_906 t31_22 frame postMessage state machine, doc_id, route, step_up, an
 
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
+
+test('api_906 t31_23 real Rust node interop with Contract v1 schemas and Ed25519 conformance verifier', async () => {
+  // Dynamically import the independent Node.js Contract v1 verifier & JSON Schema validator.
+  const { CompanionState } = await import('../../../tools/companion-conformance/verifier.mjs');
+  const { validateSchema } = await import('../../../tools/companion-conformance/validate.mjs');
+  const schemaDir = resolve(process.cwd(), '../docs/companions/schemas');
+  const loadSchema = (name: string) => JSON.parse(readFileSync(resolve(schemaDir, name), 'utf8'));
+
+  // Register a real companion on the real Rust server via Settings UI (guarded write).
+  await page.goto('/#/settings?tab=companions');
+  const card = page.getByTestId('companions-card');
+  await card.getByTestId('companion-add-btn').click();
+  await card.getByTestId('companion-upstream').fill('https://stub-live.home.example.net');
+  await card.getByTestId('companion-address').fill('192.0.2.55');
+  await card.getByTestId('companion-id').fill('stub-live');
+  await card.getByTestId('companion-label').fill('Stub Live');
+  await card.getByRole('button', { name: 'Review registration' }).click();
+  const phraseEl = card.locator('code').filter({ hasText: /companions/ }).first();
+  await expect(phraseEl).toBeVisible({ timeout: 15_000 });
+  const phrase = (await phraseEl.innerText()).trim();
+  await card.getByLabel('Confirmation phrase').fill(phrase);
+  await card.getByRole('button', { name: /Apply|Confirm/ }).click();
+  await expect(card.getByTestId('companion-row-stub-live')).toBeVisible({ timeout: 15_000 });
+
+  try {
+    // 1. Issue real pairing bundle and validate against pairing-bundle.schema.json.
+    // The e2e server runs on plain HTTP loopback (127.0.0.1), while the production schema requires
+    // https:// origins for member API URLs; normalize only that test-harness loopback scheme.
+    const httpsNorm = <T>(v: T): T =>
+      JSON.parse(JSON.stringify(v).replaceAll('http://127.0.0.1:', 'https://127.0.0.1:')) as T;
+    const tokRes = await page.request.post('/api/v1/companions/stub-live/token', { headers: h() });
+    expect(tokRes.status()).toBe(200);
+    const bundle = await tokRes.json();
+    expect(validateSchema(loadSchema('pairing-bundle.schema.json'), httpsNorm(bundle)), 'pairing bundle matches schema').toEqual([]);
+
+    const compAuth = { Authorization: `Bearer ${bundle.token}` };
+
+    // 2. Call real /self, /self/keys, and /self/ended-sessions and validate all 3 against Contract v1 schemas.
+    const selfJson = await (await page.request.get('/api/v1/companions/self', { headers: compAuth })).json();
+    expect(validateSchema(loadSchema('self.schema.json'), httpsNorm(selfJson)), '/self matches schema').toEqual([]);
+
+    const keysJson = await (await page.request.get('/api/v1/companions/self/keys', { headers: compAuth })).json();
+    expect(validateSchema(loadSchema('keys.schema.json'), httpsNorm(keysJson)), '/self/keys matches schema').toEqual([]);
+
+    const endedJson = await (await page.request.get('/api/v1/companions/self/ended-sessions', { headers: compAuth })).json();
+    expect(validateSchema(loadSchema('ended-sessions.schema.json'), endedJson), '/self/ended-sessions matches schema').toEqual([]);
+
+    // 3. Instantiate the independent Node.js Contract v1 CompanionState strictly from the real node's responses.
+    const state = new CompanionState({
+      companionId: selfJson.companion_id,
+      label: selfJson.label,
+      issuer: selfJson.issuer,
+      origin: selfJson.upstream,
+      members: keysJson.members,
+      jwks: { keys: keysJson.keys },
+      frameOrigins: selfJson.frame_origins,
+      launchOrigins: selfJson.launch_origins,
+      shells: selfJson.shells,
+      token: bundle.token,
+      enabled: selfJson.enabled,
+    });
+    state.recordPollSuccess(selfJson.node, endedJson);
+
+    // 4. Companion creates a pre-session nonce; real Rust node mints a real Ed25519-signed signin ticket.
+    const pre = state.createPreSession({
+      body: { purpose: 'signin', mode: 'frame' },
+      bindingCookie: null,
+      sessionCookie: null,
+      remoteAddr: '192.0.2.10',
+    });
+    expect(pre.status).toBe(200);
+
+    const selfOrigin = new URL(page.url()).origin;
+    // Missing Sec-Fetch-Site: same-origin is refused with 403 cross_site_refused (§7.14.2).
+    const noOriginRes = await page.request.post('/api/v1/companions/stub-live/ticket', {
+      headers: h(),
+      data: { nonce: pre.body.nonce, purpose: 'signin' },
+    });
+    expect(noOriginRes.status()).toBe(403);
+    expect((await noOriginRes.json()).code).toBe('cross_site_refused');
+
+    // Plain HTTP ticket request with same-origin Fetch Metadata is refused with 403 https_required (§7.14.2).
+    const plainTicketRes = await page.request.post('/api/v1/companions/stub-live/ticket', {
+      headers: { ...h(), origin: selfOrigin, 'sec-fetch-site': 'same-origin' },
+      data: { nonce: pre.body.nonce, purpose: 'signin' },
+    });
+    expect(plainTicketRes.status()).toBe(403);
+    expect((await plainTicketRes.json()).code).toBe('companion_needs_https');
+
+    // Over HTTPS (loopback TLS proxy header + __Host-wrendns_session cookie + HTTPS Origin + Sec-Fetch-Site: same-origin),
+    // the real Rust node mints a real Ed25519-signed ticket!
+    const cookies = await ctx.cookies();
+    const sessCookie = cookies.find((c) => c.name === 'wrendns_session' || c.name === '__Host-wrendns_session');
+    expect(sessCookie).toBeTruthy();
+    const httpsOrigin = selfOrigin.replace(/^http:/, 'https:');
+    const httpsHeaders = {
+      ...h(),
+      'x-forwarded-proto': 'https',
+      origin: httpsOrigin,
+      'sec-fetch-site': 'same-origin',
+      cookie: `__Host-wrendns_session=${sessCookie!.value}`,
+    };
+    const ticketRes = await page.request.post('/api/v1/companions/stub-live/ticket', {
+      headers: httpsHeaders,
+      data: { nonce: pre.body.nonce, purpose: 'signin' },
+    });
+    expect(ticketRes.status(), await ticketRes.text()).toBe(200);
+    const ticketAns = await ticketRes.json();
+    const payloadJson = JSON.parse(Buffer.from(ticketAns.ticket.split('.')[1], 'base64url').toString('utf8'));
+    expect(validateSchema(loadSchema('ticket-claims.schema.json'), payloadJson), 'real ticket claims match schema').toEqual([]);
+
+    // 5. Independent Node.js verifier verifies the real Rust Ed25519 signature + all 11 checks!
+    const handoff = await state.handoff({
+      body: { ticket: ticketAns.ticket },
+      bindingCookie: pre.bindingCookie,
+      sessionCookie: null,
+    });
+    expect(handoff.status, JSON.stringify(handoff.body)).toBe(200);
+    expect(handoff.sessionCookie).toBeTruthy();
+    expect(handoff.body.source).toBe('wrendns');
+    expect(handoff.body.name).toBe(ADMIN.user);
+    expect(handoff.body.role).toBe('admin');
+    expect(handoff.body.sid).toBe(ticketAns.sid);
+
+    // Replay of the exact same real ticket MUST fail check 10 with 401 ticket_replayed!
+    const replay = await state.handoff({
+      body: { ticket: ticketAns.ticket },
+      bindingCookie: pre.bindingCookie,
+      sessionCookie: null,
+    });
+    expect(replay.status).toBe(401);
+    expect(replay.body.code).toBe('ticket_replayed');
+
+    // 6. Step-up ticket minted by the real Rust node verifies cleanly against the same companion session!
+    const preSu = state.createPreSession({
+      body: { purpose: 'step_up', mode: 'frame', action: 'isolate_host', reason: 'Isolate host' },
+      bindingCookie: pre.bindingCookie,
+      sessionCookie: handoff.sessionCookie,
+      remoteAddr: '192.0.2.10',
+    });
+    expect(preSu.status).toBe(200);
+
+    const suTicketRes = await page.request.post('/api/v1/companions/stub-live/ticket', {
+      headers: httpsHeaders,
+      data: {
+        nonce: preSu.body.nonce,
+        purpose: 'step_up',
+        reason: 'Isolate host',
+        action: 'isolate_host',
+        reauth: { password: ADMIN.pass },
+      },
+    });
+    expect(suTicketRes.status()).toBe(200);
+    const suAns = await suTicketRes.json();
+    const suPayload = JSON.parse(Buffer.from(suAns.ticket.split('.')[1], 'base64url').toString('utf8'));
+    expect(validateSchema(loadSchema('ticket-claims.schema.json'), suPayload), 'real step-up claims match schema').toEqual([]);
+
+    const suHandoff = await state.handoff({
+      body: { ticket: suAns.ticket },
+      bindingCookie: preSu.bindingCookie,
+      sessionCookie: handoff.sessionCookie,
+    });
+    expect(suHandoff.status, JSON.stringify(suHandoff.body)).toBe(200);
+    expect(suHandoff.body.source).toBe('wrendns');
+    const updatedSess = state.getSessionByCookie(handoff.sessionCookie);
+    expect(updatedSess?.stepUp?.action).toBe('isolate_host');
+  } finally {
+    await page.request.delete('/api/v1/companions/stub-live', { headers: h() }).catch(() => {});
+    await page.request.delete('/api/v1/records/stub-live.home.example.net', { headers: h() }).catch(() => {});
+  }
+});
