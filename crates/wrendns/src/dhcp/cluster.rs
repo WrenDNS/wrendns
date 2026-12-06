@@ -45,8 +45,8 @@ use wrendns_dhcp::rules::record::{
 use wrendns_dhcp::rules::sim_mut::SimMut;
 use wrendns_dhcp::rules::wait::{len_of, widest};
 use wrendns_dhcp::types::{
-    BootMs, ClientKey, DurMs, Gen, HeadPair, LeaseRow, LeaseState, NodeHeads, NodeId, NodeRecord,
-    RecordHeads, WaitCause, WaitKind, WriteOrder,
+    BootMs, ClientKey, DurMs, Gen, HeadPair, I_MS, LeaseRow, LeaseState, NodeHeads, NodeId,
+    NodeRecord, RecordHeads, WaitCause, WaitKind, WriteOrder,
 };
 use wrendns_store::dhcp::{
     Batch, DhcpStore, Observation as StoreObservation, RecordFile, RecordWrite, SettleFile,
@@ -542,6 +542,8 @@ pub(crate) struct ClusterDhcp {
     peer_settle_left: BTreeMap<NodeId, DurMs>,
     peer_heads: BTreeMap<NodeId, NodeHeads>,
     peer_settled: BTreeMap<NodeId, bool>,
+    /// Last `(epoch, seen_at)` received on a DHCP frame from each peer (rule 2 reconcile).
+    peer_seen: BTreeMap<NodeId, (u64, BootMs)>,
     pending_pulls: BTreeMap<Gen, BootMs>,
     last_keepalive: BootMs,
     removal_waiters: Vec<RemovalWaiter>,
@@ -594,6 +596,7 @@ impl ClusterDhcp {
             peer_settle_left: BTreeMap::new(),
             peer_heads: BTreeMap::new(),
             peer_settled: BTreeMap::new(),
+            peer_seen: BTreeMap::new(),
             pending_pulls: BTreeMap::new(),
             last_keepalive: BootMs::new(now.0.saturating_sub(KEEPALIVE_MS)),
             removal_waiters: Vec::new(),
@@ -1178,6 +1181,7 @@ impl ClusterDhcp {
             .entry(peer_id)
             .or_insert_with(|| peer_str.to_owned());
         self.str_to_id.entry(peer_str.to_owned()).or_insert(peer_id);
+        self.peer_seen.insert(peer_id, (frame.epoch, now));
         match frame.kind.as_str() {
             KIND_HEADS => {
                 if let Ok(msg) = serde_json::from_slice::<HeadsMsg>(&frame.payload) {
@@ -2009,26 +2013,42 @@ impl ClusterDhcp {
         let want_mclt = ctx.node_state.quantities.mclt;
         let want_lease = ctx.node_state.quantities.lease;
 
+        let reachable: BTreeSet<String> = self.cluster.reachable_peers().into_iter().collect();
         let mut changes: Vec<RecordChange> = Vec::new();
-        if let Some(r) = self.record_state.effective.as_ref() {
+        if let Some(eff) = self.record_state.effective.as_ref() {
+            let last = self.record_state.pending.last().map_or(eff, |p| &p.rec);
             for nid in want_set {
-                if !r.set.contains(&nid)
-                    && !r.removed.contains(&nid)
-                    && !r.nonserving.contains(&nid)
+                if !last.set.contains(&nid)
+                    && !last.removed.contains(&nid)
+                    && !last.nonserving.contains(&nid)
                 {
-                    changes.push(RecordChange::Add(nid));
+                    // REQ: CLU-903 (T51.7; rule 2, matching simulator `reconcile`) — only add a
+                    // serving member back into `set` once it is reachable and has exchanged DHCP
+                    // frames at this epoch within `I_MS`, never re-adding a dead old active
+                    // dropped by `take_over`.
+                    let is_reachable = self
+                        .id_to_str
+                        .get(&nid)
+                        .is_some_and(|s| reachable.contains(s));
+                    let seen_at_epoch = self
+                        .peer_seen
+                        .get(&nid)
+                        .is_some_and(|&(pe, at)| pe == epoch && now.since(at) <= I_MS);
+                    if is_reachable && seen_at_epoch {
+                        changes.push(RecordChange::Add(nid));
+                    }
                 }
             }
-            if r.automatic != want_auto || r.voters != want_voters {
+            if last.automatic != want_auto || last.voters != want_voters {
                 changes.push(RecordChange::Mode {
                     automatic: want_auto,
                     voters: want_voters,
                 });
             }
-            if r.mclt != want_mclt {
+            if last.mclt != want_mclt {
                 changes.push(RecordChange::Mclt(want_mclt));
             }
-            if r.lease != want_lease {
+            if last.lease != want_lease {
                 changes.push(RecordChange::Lease(want_lease));
             }
         }
