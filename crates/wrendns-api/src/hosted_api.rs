@@ -1039,7 +1039,7 @@ pub(crate) async fn ack_ct_alert(
     State(auth): State<AuthState>,
     headers: HeaderMap,
     req_ext: axum::http::Extensions,
-    raw: axum::body::Bytes,
+    body: Result<Json<CtAlertAckRequest>, JsonRejection>,
 ) -> Result<Json<HostedAuthState>, Problem> {
     let p = principal(&req_ext)?;
     require_lan_admin_session(
@@ -1049,11 +1049,16 @@ pub(crate) async fn ack_ct_alert(
         &headers,
         "acknowledging a Certificate Transparency alert",
     )?;
-    let req: CtAlertAckRequest = if raw.iter().all(u8::is_ascii_whitespace) {
-        CtAlertAckRequest::default()
-    } else {
-        serde_json::from_slice(&raw)
-            .map_err(|_| Problem::invalid("the request body isn't valid JSON"))?
+    let req: CtAlertAckRequest = match body {
+        Ok(Json(v)) => v,
+        Err(JsonRejection::MissingJsonContentType(_)) => CtAlertAckRequest::default(),
+        Err(JsonRejection::JsonSyntaxError(e))
+            if e.body_text()
+                .contains("EOF while parsing a value at line 1 column 0") =>
+        {
+            CtAlertAckRequest::default()
+        }
+        Err(_) => return Err(Problem::invalid("the request body isn't valid JSON")),
     };
     let (ip, why) = (remote(&auth, &req_ext, &headers), reason(&headers));
     blocking(move || {

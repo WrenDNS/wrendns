@@ -604,15 +604,18 @@ pub(crate) fn admin_routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router
         .with_state((backend, auth))
 }
 
-fn parse_optional_body<T: Default + for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Problem> {
-    if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Ok(T::default());
+fn parse_optional_body<T: Default>(body: Result<Json<T>, JsonRejection>) -> Result<T, Problem> {
+    match body {
+        Ok(Json(v)) => Ok(v),
+        Err(JsonRejection::MissingJsonContentType(_)) => Ok(T::default()),
+        Err(JsonRejection::JsonSyntaxError(e))
+            if e.body_text()
+                .contains("EOF while parsing a value at line 1 column 0") =>
+        {
+            Ok(T::default())
+        }
+        Err(e) => Err(json_err(&e)),
     }
-    serde_json::from_slice(bytes).map_err(|_| {
-        Problem::invalid(
-            "the request body isn't valid JSON or has an unknown or wrongly typed field",
-        )
-    })
 }
 
 fn json_err(e: &JsonRejection) -> Problem {
@@ -723,9 +726,9 @@ pub async fn cloud_link_start(
     State((backend, auth)): State<Ctx>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    body: axum::body::Bytes,
+    body: Result<Json<CloudLinkStartRequest>, JsonRejection>,
 ) -> Response {
-    let req: CloudLinkStartRequest = match parse_optional_body(&body) {
+    let req: CloudLinkStartRequest = match parse_optional_body(body) {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -821,9 +824,9 @@ pub async fn cloud_unlink(
     State((backend, auth)): State<Ctx>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    body: axum::body::Bytes,
+    body: Result<Json<CloudActionRequest>, JsonRejection>,
 ) -> Response {
-    let req: CloudActionRequest = match parse_optional_body(&body) {
+    let req: CloudActionRequest = match parse_optional_body(body) {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -883,9 +886,9 @@ pub async fn cloud_new_key(
     State((backend, auth)): State<Ctx>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    body: axum::body::Bytes,
+    body: Result<Json<CloudActionRequest>, JsonRejection>,
 ) -> Response {
-    let req: CloudActionRequest = match parse_optional_body(&body) {
+    let req: CloudActionRequest = match parse_optional_body(body) {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -1010,9 +1013,9 @@ pub async fn cloud_retry(
     State((backend, auth)): State<Ctx>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    body: axum::body::Bytes,
+    body: Result<Json<CloudActionRequest>, JsonRejection>,
 ) -> Response {
-    let req: CloudActionRequest = match parse_optional_body(&body) {
+    let req: CloudActionRequest = match parse_optional_body(body) {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
